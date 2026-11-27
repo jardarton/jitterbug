@@ -17,7 +17,11 @@
  *   soft-drop-last-fill  the software backend losing the last fill of a
  *                     batch when the batch is finished by a flush
  *                     (backend_select.c): a backend that forgets queued
- *                     work, which only finishing the queue shows.
+ *                     work, which only finishing the queue shows;
+ *   soft-merged-loads  the software backend losing the first row of a load
+ *                     that comes straight after another (backend_select.c):
+ *                     a fault of batching, which a raw read between the two
+ *                     loads hides.
  * Any other name, or a backend that cannot be created (with why:
  * unsupported or out of memory), also fails with exit status 2.
  *

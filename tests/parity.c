@@ -18,6 +18,22 @@
  * per-operation run shows no difference, the difference depends on
  * batching and the report says so.
  *
+ * Each input is played twice, and differs if either run differs:
+ *   - plain: compared only where the stream itself looks (a capture the
+ *     trace records, a store, a scanout, a GPUREAD or GPUSTAT read, a
+ *     return value) and at the end, so the batching is the stream's own;
+ *   - instrumented: the raw planes compared as well at every observation
+ *     point, before any call that can finish queued work or fill in stale
+ *     tiles (and after it), and at a conformance list's pass boundaries.
+ *     A raw read makes a backend that records work run what it recorded
+ *     (backend.h, "Released work"), which changes how that backend batches:
+ *     a fault that needs two operations batched together can be hidden by
+ *     a read between them, which is why the plain run is there.
+ * The instrumented run's frequent points (a raw snapshot after every seed
+ * GP0 command, and at every wait of a conformance list) are sampled: the
+ * first, every SAMPLE-th and, for waits, the last; --exhaustive takes them
+ * all.
+ *
  *   parity [OPTIONS] seed TRACE.jbt...
  *       the seed traces (tests/seed/FORMAT.md) in sequence on one pair of
  *       contexts (with --alone, each from its prelude on fresh ones),
@@ -51,6 +67,9 @@
  *                      contexts run on N rasterising threads (jbi_threads):
  *                      a run meant to test queued work must not quietly
  *                      draw at once, as a build without threads would
+ *   --run plain|instrumented|both   which of the two runs (default both)
+ *   --exhaustive       every frequent observation point of the instrumented
+ *                      run, not a sample
  *   --per-op           compare after every operation (localising mode)
  *   --no-localise      report a difference without localising it
  *
@@ -95,7 +114,12 @@ static struct {
     int per_op, localise, alone;
     int scale, threads, exact_1x, passes;
     int require_threads; /* --require-threads: 0, or the threads both must run on */
-} opt = {{"soft", NULL}, {NULL, NULL}, {NULL, NULL}, 0, 1, 0, 0, 0, 1, 3, 0};
+    int runs;            /* --run: bit 0 plain, bit 1 instrumented */
+    int exhaustive;
+} opt = {{"soft", NULL}, {NULL, NULL}, {NULL, NULL}, 0, 1, 0, 0, 0, 1, 3, 0, 3, 0};
+
+/* The instrumented run's sampling of frequent observation points. */
+enum { SAMPLE = 256 };
 
 static void die(const char *fmt, ...)
 {
@@ -186,6 +210,8 @@ typedef struct {
     Fake fake[2];
     jbi_precise_source source[2];
     int per_op;
+    int instrumented;  /* the instrumented run (above), or the plain one */
+    unsigned long frequent; /* frequent observation points met so far */
     unsigned op;       /* the current operation's index in the input */
     char what[256];    /* the current operation */
     int differs;
@@ -336,6 +362,25 @@ static void compare_planes(Pair *p, const char *where)
                    count == 1 ? "s" : "", x0, y0, x1, y1, fx, fy,
                    opt.name[0], fa, opt.name[1], fb);
     }
+}
+
+/* The raw planes at an observation point of the instrumented run only:
+   a raw read changes how a backend that records work batches it. */
+static void observe(Pair *p, const char *where)
+{
+    if (p->instrumented)
+        compare_planes(p, where);
+}
+
+/* The same at a frequent point (a seed GP0 command, a conformance list's
+   wait), sampled: the first, every SAMPLE-th, and last when the caller
+   knows it is the last; every one with --exhaustive or op by op. */
+static void observe_frequent(Pair *p, const char *where, int last)
+{
+    unsigned long k = p->frequent++;
+
+    if (p->instrumented && (opt.exhaustive || p->per_op || last || k % SAMPLE == 0))
+        compare_planes(p, where);
 }
 
 /* After an operation: in the localising mode, everything finished on both
@@ -497,13 +542,13 @@ static void seed_store(Pair *p, trace_reader *r)
     add_what(p, " (%d, %d) %d x %d", v[0], v[1], v[2], v[3]);
     /* Raw first: the store finishes queued work and may fill in stale
        tiles, which could hide a difference in either. */
-    compare_planes(p, "the planes before the store");
+    observe(p, "the planes before the store");
     for (k = 0; k < 2; ++k) {
         got[k] = xmalloc((size_t)n * sizeof *got[k]);
         jbi_store(p->ctx[k], v[0], v[1], v[2], v[3], got[k]);
     }
     compare_pixels(p, "the pixels stored", got[0], got[1], n, ((v[2] - 1) & 0x3ff) + 1);
-    compare_planes(p, "the planes after the store");
+    observe(p, "the planes after the store");
     free(got[0]);
     free(got[1]);
 }
@@ -516,7 +561,7 @@ static void compare_scanout(Pair *p, int x, int y, int w, int h, int rgb24, int 
 
     /* Raw first, as before a store: a scanout finishes queued work and
        fills in the stale tiles it reads. */
-    compare_planes(p, "the planes before the scanout");
+    observe(p, "the planes before the scanout");
     for (k = 0; k < 2; ++k) {
         f[k] = xmalloc(jbi_scanout_bytes(p->ctx[k]));
         ff[k] = jbi_scanout(p->ctx[k], x, y, w, h, rgb24, enabled, f[k], &fw[k], &fh[k], &fs[k]);
@@ -528,7 +573,7 @@ static void compare_scanout(Pair *p, int x, int y, int w, int h, int rgb24, int 
     if (!p->differs)
         compare_bytes(p, "the scanout's bytes", f[0], f[1], (size_t)fs[0] * fh[0],
                       (size_t)fs[0]);
-    compare_planes(p, "the planes after the scanout");
+    observe(p, "the planes after the scanout");
     free(f[0]);
     free(f[1]);
 }
@@ -592,7 +637,7 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
         for (k = 0; k < 2; ++k)
             ret[k] = jbi_gp0(p->ctx[k], words, (int)n);
         compare_int(p, "jbi_gp0's words consumed", ret[0], ret[1]);
-        compare_planes(p, "the planes after jbi_gp0");
+        observe_frequent(p, "the planes after jbi_gp0", 0);
         free(words);
         break;
     }
@@ -656,7 +701,7 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
                  opt.threads > 0 ? opt.threads : v[2]);
         /* Raw first: a configuration finishes queued work and fills in
            every stale tile. */
-        compare_planes(p, "the planes before jbi_configure");
+        observe(p, "the planes before jbi_configure");
         for (k = 0; k < 2; ++k) {
             ret[k] = jbi_configure(p->ctx[k], map_scale(v[0]), v[1],
                                    opt.threads > 0 ? opt.threads : v[2]);
@@ -664,7 +709,7 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
         }
         compare_int(p, "jbi_configure's scale", ret[0], ret[1]);
         compare_int(p, "jbi_threads", threads[0], threads[1]);
-        compare_planes(p, "the planes after jbi_configure");
+        observe(p, "the planes after jbi_configure");
         break;
     }
     case TRACE_OP_SET_EXACT_1X:
@@ -678,10 +723,10 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
             jbi_set_texture_mapping(p->ctx[k], v[0]);
         break;
     case TRACE_OP_VRAM_GET:
-        compare_planes(p, "the planes before VRAM_GET");
+        observe(p, "the planes before VRAM_GET");
         for (k = 0; k < 2; ++k)
             jbt_ops(p->ctx[k])->resolve(jbi_context_backend(p->ctx[k]));
-        compare_planes(p, "the planes after VRAM_GET");
+        observe(p, "the planes after VRAM_GET");
         break;
     case TRACE_OP_PRECISE_ENABLE:
         v[0] = trace_i32(r);
@@ -706,7 +751,7 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
     case TRACE_OP_PRECISE_STATS:
         (void)trace_i32(r);
         (void)trace_i32(r);
-        compare_planes(p, "the planes at PRECISE_STATS");
+        observe(p, "the planes at PRECISE_STATS");
         compare_int(p, "precise lookups", p->fake[0].lookups, p->fake[1].lookups);
         compare_int(p, "precise hits", p->fake[0].hits, p->fake[1].hits);
         for (k = 0; k < 2; ++k)
@@ -762,7 +807,7 @@ static void seed_run(Pair *p, char **paths, int n)
                 if (opt.alone || i == n - 1)
                     compare_end(p, "the end of the input");
                 else
-                    compare_planes(p, "the scene's end");
+                    observe(p, "the scene's end");
                 break;
             }
             seed_op(p, &r, code);
@@ -781,8 +826,11 @@ static void jbc_vram(Pair *p, const char *where)
     int k, ret[2];
     char what[96];
 
-    /* Raw first: jb_vram_read finishes queued work and fills in stale
-       tiles. */
+    /* The harness's own read, not the stream's: the instrumented run only
+       (it finishes queued work). Raw first: jb_vram_read finishes queued
+       work and fills in stale tiles. */
+    if (!p->instrumented)
+        return;
     snprintf(what, sizeof what, "the planes at %s, before jb_vram_read", where);
     compare_planes(p, what);
     for (k = 0; k < 2; ++k)
@@ -824,6 +872,28 @@ static void jbc_frame(Pair *p)
     free(copy);
 }
 
+/* The waits (WAIT, DRAWSYNC) a play of the list meets, so that the last
+   one can be sampled: those before LOOP once, those of the main loop's
+   body once for each pass after the first. */
+static unsigned long jbc_waits(const jbc_list *l)
+{
+    unsigned long before = 0, body = 0;
+    int in_body = 0;
+    size_t i;
+
+    for (i = l->first;; i += 1 + JBC_OP_COUNT(l->w[i])) {
+        unsigned code = JBC_OP_CODE(l->w[i]);
+
+        if (code == JBC_END)
+            break;
+        if (code == JBC_LOOP)
+            in_body = 1;
+        if (code == JBC_WAIT || code == JBC_DRAWSYNC)
+            ++*(in_body ? &body : &before);
+    }
+    return before + (opt.passes > 1 ? body * (unsigned long)(opt.passes - 1) : 0);
+}
+
 static void jbc_run(Pair *p, const char *path)
 {
     jbc_list l;
@@ -831,10 +901,12 @@ static void jbc_run(Pair *p, const char *path)
     char err[512];
     size_t i, body = 0;
     unsigned pass = 0;
+    unsigned long waits;
     int k;
 
     if (jbc_load(path, &l, err, sizeof err) != 0)
         die("%s: %s", path, err);
+    waits = jbc_waits(&l);
     memset(&cfg, 0, sizeof cfg);
     cfg.scale = opt.scale;
     cfg.threads = opt.threads > 0 ? opt.threads : 1;
@@ -879,7 +951,7 @@ static void jbc_run(Pair *p, const char *path)
             }
             break;
         case JBC_READ:
-            compare_planes(p, "the planes before the reads");
+            observe(p, "the planes before the reads");
             for (j = 0; j < w[1]; ++j) {
                 uint32_t got[2];
 
@@ -892,7 +964,7 @@ static void jbc_run(Pair *p, const char *path)
             break;
         case JBC_WAIT:
         case JBC_DRAWSYNC:
-            compare_planes(p, "the planes at a wait");
+            observe_frequent(p, "the planes at a wait", p->frequent + 1 == waits);
             compare_int(p, "GPUSTAT at a wait", jb_gpustat(p->ctx[0]), jb_gpustat(p->ctx[1]));
             break;
         case JBC_LOOP:
@@ -1207,13 +1279,13 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             ww = extent(JBI_VRAM_W), hh = extent(64);
             set_what(p, "op %u of seed %u: %s (%d, %d) %d x %d", p->op, seed,
                      one ? "store_1x" : "store", x, y, ww, hh);
-            compare_planes(p, "the planes before the store");
+            observe(p, "the planes before the store");
             for (k = 0; k < 2; ++k) {
                 got[k] = xmalloc((size_t)ww * hh * sizeof *got[k]);
                 (one ? jbi_store_1x : jbi_store)(p->ctx[k], x, y, ww, hh, got[k]);
             }
             compare_pixels(p, "the pixels stored", got[0], got[1], (size_t)ww * hh, ww);
-            compare_planes(p, "the planes after the store");
+            observe(p, "the planes after the store");
             free(got[0]);
             free(got[1]);
             break;
@@ -1339,7 +1411,7 @@ static void describe(const Input *in, char *buf, size_t size)
 
 /* Plays the input once; 1 if the backends differ (pair.diff, pair.what).
    A localising run's observations are not counted. */
-static int play(const Input *in, int per_op, int localising)
+static int play(const Input *in, int per_op, int instrumented, int localising)
 {
     Pair *p = &pair;
     unsigned long observations = p->observations;
@@ -1349,6 +1421,8 @@ static int play(const Input *in, int per_op, int localising)
     p->unsupported = 0;
     p->kind = "";
     p->per_op = per_op;
+    p->instrumented = instrumented || per_op;
+    p->frequent = 0;
     if (in->kind == 0)
         seed_run(p, in->paths, in->npaths);
     else if (in->kind == 1)
@@ -1365,15 +1439,31 @@ static int run(const Input *in)
 {
     char name[512];
 
+    static const char *const run_name[2] = {"plain", "instrumented"};
+    int k, differs = 0, unsupported = 0;
+
     describe(in, name, sizeof name);
-    if (!play(in, opt.per_op, 0))
+    if (opt.per_op) {
+        if (!play(in, 1, 1, 0))
+            return 0;
+        printf("DIFF %s: after %s: %s\n", name, pair.what, pair.diff);
+        return 1;
+    }
+    /* Plain first, then instrumented: each its own play from the start. */
+    for (k = 0; k < 2; ++k) {
+        if (!(opt.runs & 1 << k) || !play(in, 0, k, 0))
+            continue;
+        printf("DIFF %s (%s run): at %s: %s\n", name, run_name[k], pair.what, pair.diff);
+        differs = 1;
+        unsupported |= pair.unsupported;
+    }
+    if (!differs)
         return 0;
-    printf("DIFF %s: %s %s: %s\n", name, opt.per_op ? "after" : "at", pair.what, pair.diff);
-    if (opt.per_op || !opt.localise || pair.unsupported)
+    if (!opt.localise || unsupported)
         return 1;
     /* The first mismatch of any kind under per-operation flushing: the
        planes after an operation, or a value, pixels or bytes it returned. */
-    if (play(in, 1, 1))
+    if (play(in, 1, 1, 1))
         printf("LOCALISED %s: op by op, with all queued work finished after each, the first "
                "mismatch is in %s, at %s: %s\n",
                name, pair.kind, pair.what, pair.diff);
@@ -1393,7 +1483,8 @@ static void usage(void)
             "       parity [OPTIONS] fuzz FIRST LAST OPS FEATURES\n"
             "options: --backend NAME, --reference NAME, --scale S, --threads N, "
             "--exact-1x 0|1,\n"
-            "         --passes P, --alone, --require-threads N, --per-op, --no-localise\n");
+            "         --passes P, --alone, --require-threads N, --run plain|instrumented|both,\n"
+            "         --exhaustive, --per-op, --no-localise\n");
     exit(2);
 }
 
@@ -1420,7 +1511,17 @@ int main(int argc, char **argv)
             opt.passes = atoi(argv[++i]);
         else if (strcmp(argv[i], "--alone") == 0)
             opt.alone = 1;
-        else if (strcmp(argv[i], "--per-op") == 0)
+        else if (strcmp(argv[i], "--exhaustive") == 0)
+            opt.exhaustive = 1;
+        else if (strcmp(argv[i], "--run") == 0 && i + 1 < argc) {
+            ++i;
+            opt.runs = strcmp(argv[i], "plain") == 0          ? 1
+                       : strcmp(argv[i], "instrumented") == 0 ? 2
+                       : strcmp(argv[i], "both") == 0         ? 3
+                                                              : 0;
+            if (opt.runs == 0)
+                usage();
+        } else if (strcmp(argv[i], "--per-op") == 0)
             opt.per_op = 1;
         else if (strcmp(argv[i], "--no-localise") == 0)
             opt.localise = 0;

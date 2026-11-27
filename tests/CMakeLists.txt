@@ -1676,6 +1676,13 @@ endif()
 # finish their queued work (exit status 1; built with threads only, and
 # refusing to run if the contexts do not queue):
 #   parity_dropped_fill
+# and against one that loses a row of a load straight after another load
+# (soft-merged-loads), a fault of batching alone: parity/merged-loads.jbc,
+# written by hand, loads row 0, waits (DRAWSYNC) and loads row 1. The
+# instrumented run's raw read at the wait separates the two loads and
+# hides the fault; the plain run, with only the stream's own
+# observations, must catch it:
+#   parity_merged_loads
 # and, without the Vulkan backend in the build, it and a test asked for
 # vk refuse to run rather than run on soft (exit status 2):
 #   parity_vk_missing, backend_vk_missing
@@ -1713,6 +1720,9 @@ jb_expect_status(backend_broken_copy 1 "FAIL 08-transfers_and_order op [0-9]+ \\
   COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/08-transfers_and_order.jbt)
 set_tests_properties(backend_broken_copy PROPERTIES ENVIRONMENT JB_TEST_BACKEND=soft-broken-copy
   WORKING_DIRECTORY ${_jb_seed_out})
+jb_expect_status(parity_merged_loads 1
+  "DIFF [^\n]*merged-loads.jbc \\(plain run\\)" NOT "\\(instrumented run\\)"
+  COMMAND test_parity --backend soft-merged-loads jbc ${CMAKE_CURRENT_SOURCE_DIR}/parity/merged-loads.jbc)
 if(JB_THREADS)
   jb_expect_status(parity_dropped_fill 1
     "DIFF fuzz seed 1[^\n]*the end of the input, with everything queued drawn: the 1x plane"
@@ -1735,9 +1745,11 @@ endif()
 # the environment of the other Vulkan tests (_jb_vk_env). Only what the
 # Vulkan backend draws so far is registered, labelled "vk" besides its
 # soft twin's labels:
-#   parity_fuzz_phase2_vk      parity_fuzz_phase2 on Vulkan (draws at once,
+#   parity_fuzz_phase2_vk      parity_fuzz_phase2's first 16 seeds on Vulkan
+#                              (each readback waits for the device, so 16
+#                              keep it to a few seconds; draws at once,
 #                              as soft on one thread)
-#   parity_fuzz_phase2_4t_vk   the same on four threads (queued: fills wait
+#   parity_fuzz_phase2_4t_vk   the next 16 seeds on four threads (queued: fills wait
 #                              for the policy's flushes)
 #   parity_seed_phase2_vk      the one seed scene of transfers and scanout
 #                              alone (09-display_24bit)
@@ -1760,12 +1772,12 @@ endif()
 if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set(_jb_vk_variants parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
     parity_jbc_phase2_vk seed_09-display_24bit_vk)
-  add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 40 300 phase2)
+  add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 16 300 phase2)
   # Queued only where there are threads (--require-threads refuses a run
   # that would draw at once).
   if(JB_THREADS)
     add_test(NAME parity_fuzz_phase2_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 1 40 300 phase2)
+      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase2)
   else()
     list(REMOVE_ITEM _jb_vk_variants parity_fuzz_phase2_4t_vk)
   endif()

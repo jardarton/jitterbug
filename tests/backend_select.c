@@ -29,11 +29,17 @@
  *                        released work only, which a held fill is not, so
  *                        with a queue (threads above 1, where the software
  *                        backend's fills wait too) only finishing the queue
- *                        shows it.
+ *                        shows it;
+ *   soft-merged-loads    a load that reaches the backend straight after
+ *                        another load, with no other operation between
+ *                        them (a raw read included), loses its first row,
+ *                        as a backend coalescing consecutive loads into one
+ *                        upload might: a fault of batching alone, which a
+ *                        raw read between the two hides.
  * Every other operation is the software backend's.
  */
 
-enum { BROKEN_COPY, BROKEN_DROP_FILL };
+enum { BROKEN_COPY, BROKEN_DROP_FILL, BROKEN_MERGED_LOADS };
 
 typedef struct {
     jbi_backend base; /* first: the interface */
@@ -42,6 +48,7 @@ typedef struct {
     jbi_allocator alloc;
     int mode;
     int held; /* soft-drop-last-fill: a fill not passed on yet */
+    int after_load; /* soft-merged-loads: the last operation was a load */
     int fx, fy, fw, fh;
     uint16_t fcolor;
 } Broken;
@@ -57,6 +64,7 @@ static jbi_backend *inner(jbi_backend *b)
 {
     Broken *k = (Broken *)b;
 
+    k->after_load = 0;
     if (k->held) {
         k->held = 0;
         k->soft->fill(k->soft, k->fx, k->fy, k->fw, k->fh, k->fcolor);
@@ -125,7 +133,15 @@ static void broken_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t col
 static void broken_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
                         jbi_mask mask)
 {
-    inner(b)->load(inner(b), x, y, w, h, src, mask);
+    Broken *k = (Broken *)b;
+    int merged = k->mode == BROKEN_MERGED_LOADS && k->after_load;
+    jbi_backend *s = inner(b);
+
+    if (!merged)
+        s->load(s, x, y, w, h, src, mask);
+    else if (h > 1) /* rows wrap at the bottom edge */
+        s->load(s, x, (y + 1) & (JBI_VRAM_H - 1), w, h - 1, src + w, mask);
+    k->after_load = 1;
 }
 
 static void broken_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
@@ -188,6 +204,7 @@ static void broken_read_raw(jbi_backend *b, int plane, int x, int y, int w, int 
 {
     jbi_backend *s = ((Broken *)b)->soft;
 
+    ((Broken *)b)->after_load = 0; /* a read runs what was recorded */
     s->test->read_raw(s, plane, x, y, w, h, dst);
 }
 
@@ -274,6 +291,13 @@ static jbi_backend *broken_copy_factory(const jbi_config *cfg, void *user, int *
     return broken_make(cfg, BROKEN_COPY, scale, status);
 }
 
+static jbi_backend *merged_loads_factory(const jbi_config *cfg, void *user, int *scale,
+                                         jbi_create_status *status)
+{
+    (void)user;
+    return broken_make(cfg, BROKEN_MERGED_LOADS, scale, status);
+}
+
 static jbi_backend *drop_fill_factory(const jbi_config *cfg, void *user, int *scale,
                                       jbi_create_status *status)
 {
@@ -308,6 +332,10 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
         *factory = drop_fill_factory;
         return 0;
     }
+    if (strcmp(name, "soft-merged-loads") == 0) {
+        *factory = merged_loads_factory;
+        return 0;
+    }
     if (strcmp(name, "vk") == 0) {
 #ifdef JB_TEST_VK
         *factory = jbi_vk_factory;
@@ -317,8 +345,8 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
         return -1;
 #endif
     }
-    *why = "unknown backend; the backends are soft, vk, soft-broken-copy and "
-           "soft-drop-last-fill";
+    *why = "unknown backend; the backends are soft, vk, soft-broken-copy, "
+           "soft-drop-last-fill and soft-merged-loads";
     return -1;
 }
 

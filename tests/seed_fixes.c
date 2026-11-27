@@ -63,6 +63,28 @@ static void check(const char *what, long long got, long long want)
     }
 }
 
+/*
+ * A context on JB_TEST_BACKEND's backend at the scale cfg asks, or NULL,
+ * with a failed check saying so, when the backend draws at another (a
+ * backend without that scale, or without memory for it): the cases read
+ * the scaled plane, which is then not there.
+ */
+static jb_context *create_at(const jbi_config *cfg, const char *what)
+{
+    jb_context *ctx = jbt_create(cfg);
+    int want = cfg->scale > 1 ? cfg->scale : 1, w, h;
+    char msg[160];
+
+    snprintf(msg, sizeof msg, "%s: the scale in effect", what);
+    check(msg, jbi_scale(ctx), want);
+    snprintf(msg, sizeof msg, "%s: a scaled plane", what);
+    check(msg, jbt_plane_size(ctx, JBI_PLANE_SCALED, &w, &h), want > 1);
+    if (jbi_scale(ctx) == want && jbt_plane_size(ctx, JBI_PLANE_SCALED, &w, &h) == (want > 1))
+        return ctx;
+    jbi_context_destroy(ctx);
+    return NULL;
+}
+
 /* (a) */
 static void truncated_vram_to_cpu(jb_context *ctx)
 {
@@ -144,7 +166,9 @@ static uint64_t vram_after(const uint32_t *w, int n, int threads, int scale)
     cfg.threads = threads;
     cfg.scale = scale;
     cfg.exact_1x = 1;
-    ctx = jbt_create(&cfg);
+    ctx = create_at(&cfg, "thread counts");
+    if (ctx == NULL)
+        return 0;
     jbi_reset_state(ctx);
     jbi_gp0(ctx, w, n);
     jbi_store_1x(ctx, 0, 0, 0, 0, v);
@@ -278,7 +302,10 @@ static uint64_t shifted(int scale, int threads, int dx, int dy, const uint32_t *
     cfg.scale = scale;
     cfg.exact_1x = 0;
     cfg.precise = &src;
-    ctx = jbt_create(&cfg);
+    *wrong = 0;
+    ctx = create_at(&cfg, "precise bounds");
+    if (ctx == NULL)
+        return 0;
     jbi_reset_state(ctx);
     jbi_gp0(ctx, area, 2);
     jbi_gp0(ctx, words, n);
@@ -423,7 +450,9 @@ static void persp_queued_writes(int scale, int threads)
     cfg.scale = scale;
     cfg.exact_1x = 1;
     cfg.texture_perspective = 1;
-    ctx = jbt_create(&cfg);
+    ctx = create_at(&cfg, "perspective after a queued fill");
+    if (ctx == NULL)
+        return;
     jbi_reset_state(ctx);
     {
         static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10,
@@ -499,7 +528,10 @@ static uint64_t persp_stale(int exact_1x, int threads, int *old)
     cfg.scale = 2;
     cfg.exact_1x = exact_1x;
     cfg.texture_perspective = 1;
-    ctx = jbt_create(&cfg);
+    *old = 0;
+    ctx = create_at(&cfg, "perspective stale tile");
+    if (ctx == NULL)
+        return 0;
     jbi_reset_state(ctx);
     {
         static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10,

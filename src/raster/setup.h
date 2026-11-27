@@ -32,26 +32,32 @@
  * How a pixel is computed from a record
  * -------------------------------------
  *
- * Soft steps values along a row for speed; the closed forms below give
- * every pixel the same values exactly, so an invocation that owns a pixel
- * can compute it alone.
+ * Soft steps values along a row for speed; the rules below give every
+ * pixel the same result exactly, so an invocation that owns a pixel can
+ * compute it alone. floor() and ceil() are of exact quotients (wide.h's
+ * floordiv64 and ceildiv64), trunc() is C's division, ">> k" of a value
+ * that can be negative means floor(value / 2^k), and every value written
+ * is a 16-bit VRAM word. dither(x, y) is jbi_dither_matrix[y & 3][x & 3]
+ * of the 1x pixel (at scale n, of (x / n, y / n)).
  *
  * Triangles at 1x (jbi_tri_rec). Row y in [y0, y1]: the edges are those
- * of the sorted vertices top, mid, bot, the long one top-bot and the short
- * one top-mid above mid's row, mid-bot from it; each gives the first
- * column at or right of it, ceil((a.x dy + (y - a.y)(b.x - a.x)) / dy)
- * with dy = b.y - a.y. With cross < 0 the long edge is the right one. The
- * row covers [max(xl, x0), min(xr, x1 + 1)). At covered pixel (x, y) each
- * interpolated attribute k (r, g, b where JBI_RM_GOURAUD, u, v where
+ * of the sorted vertices top (tx, ty), mid and bot, the long one top-bot
+ * and the short one top-mid on rows y < my, mid-bot on the rest; each
+ * gives the first column at or right of it, ceil((a.x dy + (y - a.y)
+ * (b.x - a.x)) / dy) with dy = b.y - a.y (> 0 wherever an edge is used).
+ * xl is the long edge's and xr the short one's, swapped when cross < 0.
+ * The row covers [max(xl, x0), min(xr, x1 + 1)). At covered pixel (x, y)
+ * each interpolated attribute k (r, g, b where JBI_RM_GOURAUD, u, v where
  * textured and not JBI_RM_PERSP) is, in 32-bit fixed point,
  *
  *     start[k] + dx[k] (x - ax) + dy[k] (y - ay)
  *
- * exactly (int64), its integer part the value used; colours not
+ * exactly (int64), and the value used is that >> 32; colours not
  * interpolated are the record's flat r, g, b.
  *
  * Triangles scaled (jbi_htri_rec). Rows and columns as at 1x on the 1/256
- * scaled-pixel grid: row y is taken at Y = 256 y, an edge's first column is
+ * scaled-pixel grid: row y is taken at Y = 256 y, the short edge top-mid
+ * serves rows with 256 y < my, an edge's first column is
  * ceil((a.X dY + (256 y - a.Y)(b.X - a.X)) / (256 dY)), and the row covers
  * [max(xl, x0), min(xr, x1 + 1)). Attribute k at covered pixel (x, y) is
  * taken at the centre of the scaled pixel relative to its 1x pixel, the
@@ -67,41 +73,87 @@
  * in 40-bit fixed point: 128-bit sx, sy and sums, through wide.h (mul32,
  * add, sar by 8, clamp64). Without JBI_RM_WIDE the value before the clamp
  * also fits 64 bits at every covered pixel, where it can be computed
- * modulo 2^64 instead (raster_hires.c, hvalue64).
+ * modulo 2^64 instead (raster_hires.c, hvalue64). The value used is
+ * that >> 40; 15-bit texels also use the fraction (below).
  *
  * Perspective-correct triangles (JBI_RM_PERSP, either pass). Coverage as
- * above. A row's covered span [xl, xr) is cut every persp.span pixels from
- * xl; for the pixel x, its segment starts at x0 = xl + span floor((x - xl)
- * / span) and its end is e = x0 + span, or xr - 1 for the last segment
- * (x0 + span >= xr). With A and B the exact values at x0 and e (persp.h,
- * jbi_persp_rec_at; frac 32 at 1x, 40 scaled, bias 2^(frac - 16)), each
- * attribute is A + (x - x0) trunc((B - A) / (e - x0)), or A when e = x0;
- * u, v, and r, g, b when persp.count is 5 (else the flat colour).
+ * above. A row's covered span [xl, xr), after the bounds, is cut every
+ * persp.span pixels from that xl (so a row clipped on the left starts its
+ * segments at the clip); for the pixel x, its segment starts at
+ * x0 = xl + span floor((x - xl) / span) and its end is e = x0 + span, or
+ * xr - 1 for the last segment (x0 + span >= xr). With A and B the exact
+ * values at (x0, y) and (e, y) (persp.h, jbi_persp_rec_at; frac 32 at 1x,
+ * 40 scaled, bias 2^(frac - 16)), each attribute is
+ * A + (x - x0) trunc((B - A) / (e - x0)), or A when e = x0, and is not
+ * clamped again; u, v, and r, g, b when persp.count is 5 (else the flat
+ * colour). The value used is that >> frac, and scaled 15-bit texels use
+ * the fraction as below.
  *
- * Every triangle then: texel (u, v) from the integer parts through the
- * texture window ((c & 0xff & and) | or), 4- and 8-bit indices into the
- * palette (the pool at clut, else VRAM at clut_x, clut_y), texel 0
- * transparent, modulation, dithering by the 1x pixel's (x & 3, y & 3) (at
- * scale n: x / n, y / n), semi-transparency, the mask check and set.
+ * Every triangle's pixel then, in this order:
+ *   - mask: with JBI_RM_CHECK_MASK, a pixel whose bit 15 is set is kept;
+ *   - texel (textured): u and v, the integer parts above, each taken as
+ *     (c & 0xff & and) | or through the window. 4-bit: word w of row
+ *     (tpy + v) & 511, column (tpx + (u >> 2)) & 1023, index
+ *     (w >> 4 (u & 3)) & 15; 8-bit: column (tpx + (u >> 1)) & 1023, index
+ *     (w >> 8 (u & 1)) & 255; the colour is entry index of the pool at clut,
+ *     or with JBI_REC_NO_CLUT the 1x VRAM's word at row clut_y, column
+ *     (clut_x + index) & 1023. Both from the 1x VRAM in either pass.
+ *     15-bit at 1x: row (tpy + v) & 511, column (tpx + u) & 1023. 15-bit
+ *     scaled: from the scaled VRAM, row ((tpy + v) & 511) n + sv, column
+ *     ((tpx + u) & 1023) n + su, with the sub-texel su = floor(fract(U) n)
+ *     = ((U & (2^40 - 1)) n) >> 40 of the unwindowed 40-bit value U, and
+ *     sv likewise from V. Texel 0 is transparent: the pixel is kept;
+ *   - colour, c the 8-bit colour (interpolated or flat) and t the texel's
+ *     5-bit channel: raw (JBI_RM_RAW) t; with JBI_RM_DITHER
+ *     clamp(((t c) >> 4) + dither(x, y), 0, 255) >> 3; else
+ *     min((t c) >> 7, 31). Untextured: with JBI_RM_DITHER
+ *     clamp(c + dither(x, y), 0, 255) >> 3, else c >> 3;
+ *   - write: with JBI_RM_SEMI, and untextured or the texel's bit 15 set,
+ *     the channels blend with the pixel's by semi_mode (soft/raster.h,
+ *     jbi_blend); the word is the channels, the texel's bit 15 and
+ *     set_mask.
  *
- * Rectangles (jbi_rect_rec, both passes, n 1 at 1x). Pixel (x, y) in the
- * bounds is texel (u + du floor((x - ox) / n), v + dv floor((y - oy) / n)),
- * with sub-texel (x - ox) mod n (n - 1 less that for du < 0) and likewise
- * in y for 15-bit texels scaled.
+ * Rectangles (jbi_rect_rec, both passes, n 1 at 1x). Every pixel (x, y)
+ * in the bounds, with tx = floor((x - ox) / n), sx = (x - ox) - n tx and
+ * ty, sy likewise from y and oy (x - ox, y - oy >= 0 in the bounds), has
+ * texel (u + du tx, v + dv ty) through the window as for triangles, and
+ * at scale n a 15-bit texel's sub-texel (du > 0 ? sx : n - 1 - sx,
+ * dv > 0 ? sy : n - 1 - sy); 4- and 8-bit ones from the 1x VRAM. Colour:
+ * raw the texel; else min((t c) >> 7, 31) with c the record's r, g, b;
+ * untextured c >> 3. Never dithered. Mask, transparency, semi-
+ * transparency and the write as for triangles.
  *
- * Lines at 1x (jbi_line_rec). Step i in [0, steps] draws (ax + sgn i,
- * ay + round(i dy / steps)) along x (x_major), else (ax + round(i dx /
- * steps), ay + sgn i), halves to the larger row along x and the smaller
- * column along y (raster.c, line_minor), with colour c[k] + i cs[k]. The
- * step of a pixel along the major axis is fixed by its major coordinate.
+ * Lines at 1x (jbi_line_rec). Step i in [0, steps]: along x (x_major,
+ * where steps > 0) the pixel (ax + sgn i, ay + floor((2 i dy + steps) /
+ * (2 steps))); along y with steps > 0 (ax + floor((2 i dx + steps - 1) /
+ * (2 steps)), ay + sgn i); with steps 0, a one-pixel line, (ax, ay) alone.
+ * So an exact half goes to the larger row along x and to the smaller
+ * column along y. A pixel's step is fixed by its major coordinate,
+ * i = sgn (x - ax) (or sgn (y - ay)), and it is drawn if i is in
+ * [0, steps], its minor coordinate is the step's, and it is in the
+ * bounds. Channel k is (c[k] + i cs[k]) >> 32; with JBI_RM_DITHER
+ * clamp(that + dither(x, y), 0, 255) >> 3, else that >> 3. No texture;
+ * mask, semi-transparency (whenever JBI_RM_SEMI) and the write as for
+ * triangles.
  *
- * Lines scaled (jbi_hline_rec). Major-axis pixel m in [ms, me] draws n
- * minor pixels from the nearest to the minor coordinate at fraction
- * (2 (m - ms) - (n - 1)) / (2 len) of the way (raster_hires.c, nearest),
- * with the 1x line's colour at that fraction (line_colour).
+ * Lines scaled (jbi_hline_rec; minor = 1 - major). Major-axis pixel m in
+ * [ms, me], with num = 2 (m - ms) - (n - 1) and den = 2 len: num' is num
+ * clamped to [0, den] (0 if den is 0), and with c = p0[minor] den' +
+ * (p1[minor] - p0[minor]) num' (den' = den, or 1 if den or num is 0 or
+ * less), the first minor pixel is lo = floor((c + 128 den') / (256 den'))
+ * along x (major 0: an exact half to the larger row) and
+ * ceil((c - 128 den') / (256 den')) along y (the smaller column)
+ * (jbi_line_nearest). The pixels (m, k) along x, (k, m) along y, for k in
+ * [lo, lo + n) and in the bounds. The colour fraction is f = num, or
+ * den - num' when swapped (the scaled line runs from the 1x line's last
+ * vertex); channel k is (c0[k] 2^12 + 2^11 + (den > 0 && f > 0 ?
+ * floor(g12[k] steps min(f, den) / den) : 0)) >> 12, then dithered by
+ * dither(x, y) as at 1x. Mask, semi-transparency and the write as at 1x.
  *
- * Fills (jbi_fill_rec): every pixel of the rectangle, wrapping at the
- * VRAM's edges, is color.
+ * Fills (jbi_fill_rec), in 1x pixels: rows (y + j) & 511 for j in [0, h)
+ * and columns (x + i) & 1023 for i in [0, w); at scale n each such 1x
+ * pixel's n by n block. Every pixel becomes color, with no mask check,
+ * set or blend.
  */
 #ifndef JBI_RASTER_SETUP_H
 #define JBI_RASTER_SETUP_H

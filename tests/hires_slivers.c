@@ -3,9 +3,10 @@
  * scaled pass (src/soft/raster_hires.c) against a slow exact evaluation
  * of the rule, pixel by pixel; at 1x the same rule is the 1x pass's.
  *
- * The rule (raster_hires.c, the file's top and hgradient): with vertex
- * positions q in 1/256 1x pixels (whole pixels without precise vertices,
- * and always at 1x), an attribute's gradients per 1x pixel are
+ * The rule (raster_hires.c, the file's top; src/raster/setup.c,
+ * hgradient): with vertex positions q in 1/256 1x pixels (whole pixels
+ * without precise vertices, and always at 1x), an attribute's gradients
+ * per 1x pixel are
  *   gx = trunc(ax * 2^20 / A), gy = trunc(ay * 2^20 / A)
  * (12 fractional bits, truncated toward zero; A the doubled area, ax, ay
  * the attribute's plane normal, all in 1/256 pixels), and scaled pixel

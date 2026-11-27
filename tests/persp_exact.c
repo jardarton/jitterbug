@@ -1,11 +1,11 @@
 /*
- * persp_exact: the integer perspective evaluator of src/soft/raster.h
+ * persp_exact: the integer perspective evaluator of src/raster/persp.h
  * (jbi_persp_setup, jbi_persp_row, jbi_persp_at) against an exact
  * evaluation, over the inputs the rasterisers can give it and beyond.
  *
  * The reference takes N_k and M straight from the vertices at each point
  * (no planes) in __int128, and divides them exactly to 48 fraction bits by
- * long division. raster.h states what it checks: the planes are exact; at
+ * long division. persp.h states what it checks: the planes are exact; at
  * every covered end point the value before the bias is within the proved
  * bound of the exact one (q 2^-22 - t in (-(2^-22 + 2^-30), 255 * 2^-30)),
  * so no texel truncates below the exact one, and integer values come out
@@ -36,7 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "soft/raster.h"
+#include "raster/persp.h"
 
 typedef int64_t i64;
 typedef uint64_t u64;

@@ -5,7 +5,7 @@
  * software backend bit for bit.
  *
  * Every 128-bit value of that work goes through these: the perspective
- * planes and quotients (src/soft/raster.h) and the scaled pass's values
+ * planes and quotients (src/raster/persp.h) and the scaled pass's values
  * for thin triangles, and for narrow ones in 64 bits
  * (src/soft/raster_hires.c). Set-up that only the CPU runs (the steps of
  * a scaled triangle, hstep, and the clamp runs a span is cut into,

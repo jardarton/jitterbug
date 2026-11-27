@@ -962,6 +962,9 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->exact_1x = cfg->exact_1x != 0;
     s->target.persp_span = span_or(cfg->persp_span_1x, JBI_PERSP_SPAN_1X);
     s->hires.persp_span = span_or(cfg->persp_span, JBI_PERSP_SPAN);
+    /* Records name a primitive's palette by its place in the pool. */
+    s->target.palettes = s->palettes;
+    s->hires.palettes = s->palettes;
     s->scale = 1;
     s->threads = 1;
     s->dither = -1;

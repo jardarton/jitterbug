@@ -1,0 +1,702 @@
+/*
+ * The record builders (setup.h): every per-primitive decision and start
+ * value of the 1x pass (src/soft/raster.c) and the scaled pass
+ * (raster_hires.c), and the checks that the records' layout is std430's.
+ */
+#include "raster/setup.h"
+
+#include <stddef.h>
+#include <string.h>
+
+typedef int64_t i64;
+
+#define FRAC JBI_REC_FRAC
+#define HF JBI_REC_HF
+#define GFRAC JBI_REC_GFRAC
+/* The console's interpolators: gradients with GFRAC fractional bits, and
+   half a unit added to the start value (gradient(), jbi_rec_line). In
+   FRAC fixed point every value is then a multiple of 2^(FRAC - GFRAC), so
+   stepping is exact. */
+#define GSCALE ((i64)1 << (FRAC - GFRAC))
+#define HALF ((i64)1 << (FRAC - 1))
+/* The scaled pass's start: half a unit, and HBIAS (raster_hires.c). */
+#define HHALF ((i64)1 << (HF - 1))
+#define HBIAS ((i64)1 << 20)
+
+/* ------------------------------------------------------------------------ */
+/* The layout: std430 places a struct's members at multiples of their
+   alignment (8 for int64, 4 for int32, 8 for a struct holding an int64)
+   and rounds its size to its alignment, as C does here. That C adds no
+   padding of its own is checked by every member's offset following the
+   last one's end. */
+
+#define AT(T, m, off) _Static_assert(offsetof(T, m) == (off), #T "." #m " at " #off)
+#define SIZE(T, n) _Static_assert(sizeof(T) == (n) && (n) % 8 == 0, #T " is " #n " bytes")
+
+AT(jbi_rec_draw, kind, 0);
+AT(jbi_rec_draw, x0, 8);
+AT(jbi_rec_draw, depth, 24);
+AT(jbi_rec_draw, r, 36);
+AT(jbi_rec_draw, tpx, 48);
+AT(jbi_rec_draw, and_x, 64);
+AT(jbi_rec_draw, clut, 80);
+SIZE(jbi_rec_draw, 88);
+
+AT(jbi_persp_rec, zeta, 0);
+AT(jbi_persp_rec, d0, 24);
+AT(jbi_persp_rec, ddx, 48);
+AT(jbi_persp_rec, ddy, 72);
+AT(jbi_persp_rec, xa, 96);
+AT(jbi_persp_rec, count, 104);
+AT(jbi_persp_rec, attr, 112);
+AT(jbi_persp_rec, pad, 132);
+SIZE(jbi_persp_rec, 136);
+
+SIZE(jbi_w128, 16);
+
+AT(jbi_tri_rec, start, 88);
+AT(jbi_tri_rec, dx, 128);
+AT(jbi_tri_rec, dy, 168);
+AT(jbi_tri_rec, ax, 208);
+AT(jbi_tri_rec, tx, 216);
+AT(jbi_tri_rec, cross, 240);
+AT(jbi_tri_rec, persp, 248);
+SIZE(jbi_tri_rec, 384);
+
+AT(jbi_htri_rec, sx, 88);
+AT(jbi_htri_rec, sy, 168);
+AT(jbi_htri_rec, lo, 248);
+AT(jbi_htri_rec, hi, 288);
+AT(jbi_htri_rec, ax, 328);
+AT(jbi_htri_rec, tx, 336);
+AT(jbi_htri_rec, cross, 360);
+AT(jbi_htri_rec, n, 364);
+AT(jbi_htri_rec, a0, 368);
+AT(jbi_htri_rec, persp, 392);
+SIZE(jbi_htri_rec, 528);
+
+AT(jbi_rect_rec, ox, 88);
+AT(jbi_rect_rec, n, 112);
+SIZE(jbi_rect_rec, 120);
+
+AT(jbi_line_rec, c, 88);
+AT(jbi_line_rec, cs, 112);
+AT(jbi_line_rec, ax, 136);
+AT(jbi_line_rec, sgn, 160);
+SIZE(jbi_line_rec, 168);
+
+AT(jbi_hline_rec, g12, 88);
+AT(jbi_hline_rec, p0, 112);
+AT(jbi_hline_rec, p1, 120);
+AT(jbi_hline_rec, major, 128);
+AT(jbi_hline_rec, steps, 152);
+AT(jbi_hline_rec, c0, 156);
+SIZE(jbi_hline_rec, 168);
+
+AT(jbi_fill_rec, color, 20);
+SIZE(jbi_fill_rec, 32);
+
+#undef AT
+#undef SIZE
+
+/* ------------------------------------------------------------------------ */
+/* Shared */
+
+static inline i64 floor_div64(i64 n, i64 d) /* d > 0 */
+{
+    i64 q = n / d;
+    return (n % d != 0 && n < 0) ? q - 1 : q;
+}
+
+static inline i64 ceil_div64(i64 n, i64 d) /* d > 0 */
+{
+    return -floor_div64(-n, d);
+}
+
+static int too_far(const jbi_vertex *a, const jbi_vertex *b)
+{
+    int dx = a->x - b->x, dy = a->y - b->y;
+    return dx > 1023 || dx < -1023 || dy > 511 || dy < -511;
+}
+
+/* The draw state every record starts with. textured: the texture source
+   and depth are the primitive's (else none). The bounds and mode are the
+   builder's. */
+static void draw_state(jbi_rec_draw *d, const jbi_prim *p, const jbi_pass *ps, int textured)
+{
+    d->kind = p->kind;
+    d->mode = p->check_mask ? JBI_RM_CHECK_MASK : 0;
+    d->depth = !textured ? 0 : p->depth == 4 ? 4 : p->depth == 8 ? 8 : 15;
+    d->semi_mode = p->semi_mode;
+    d->set_mask = p->set_mask;
+    d->r = d->g = d->b = 0;
+    d->pad = 0;
+    if (textured) {
+        d->tpx = p->tex.tpx;
+        d->tpy = p->tex.tpy;
+        d->clut_x = p->tex.clut_x;
+        d->clut_y = p->tex.clut_y;
+        d->and_x = p->tex.and_x;
+        d->or_x = p->tex.or_x;
+        d->and_y = p->tex.and_y;
+        d->or_y = p->tex.or_y;
+        d->clut = p->tex.clut != NULL ? (int32_t)(p->tex.clut - ps->palettes) : JBI_REC_NO_CLUT;
+    } else {
+        d->tpx = d->tpy = d->clut_x = d->clut_y = 0;
+        d->and_x = d->or_x = d->and_y = d->or_y = 0;
+        d->clut = JBI_REC_NO_CLUT;
+    }
+}
+
+/* Whether a perspective triangle's colours (prim.h, u.tri.pattr) differ. */
+static int persp_gouraud(const jbi_prim *p)
+{
+    const uint8_t(*pa)[5] = p->u.tri.pattr;
+
+    return !(pa[0][2] == pa[1][2] && pa[0][2] == pa[2][2] && pa[0][3] == pa[1][3] &&
+             pa[0][3] == pa[2][3] && pa[0][4] == pa[1][4] && pa[0][4] == pa[2][4]);
+}
+
+static int same_colour(const jbi_vertex *v)
+{
+    return v[0].r == v[1].r && v[0].r == v[2].r && v[0].g == v[1].g && v[0].g == v[2].g &&
+           v[0].b == v[1].b && v[0].b == v[2].b;
+}
+
+/* Vertex v's attribute k: r, g, b, u, v. */
+static int vattr(const jbi_vertex *v, int k)
+{
+    return k == 0 ? v->r : k == 1 ? v->g : k == 2 ? v->b : k == 3 ? v->u : v->v;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Triangles at 1x */
+
+/*
+ * Gradient of attribute values a0..a2 in FRAC fixed point: the console's,
+ * with GFRAC (12) fractional bits, the quotient truncated toward zero (C's
+ * division), then scaled to FRAC. Fitted to ps1-tests' dumps, not taken
+ * from psx-spx, which does not give the precision: with the start value
+ * a0 + 1/2 (jbi_rec_tri), it reproduces every pixel of triangle's three
+ * Gouraud triangles (157440 pixels, with and without dithering) and of
+ * uv-interpolation's 512 Gouraud quads (65280) and 256 textured quads (u,
+ * 32640), and no other choice tried does (11 or 13 bits, rounding or
+ * flooring the quotient, other start biases, another reference vertex:
+ * docs/conformance.md, "`triangle` and `uv-interpolation`: polygon
+ * attribute interpolation"). The numerators can be negative, so they are
+ * scaled by multiplying (a left shift of a negative value is undefined);
+ * |ax|, |ay| < 2^20, so the products fit.
+ */
+static inline void gradient(int a0, int a1, int a2, const jbi_vertex *v0,
+                            const jbi_vertex *v1, const jbi_vertex *v2, int area,
+                            i64 *ddx, i64 *ddy)
+{
+    i64 ax = (i64)(a1 - a0) * (v2->y - v0->y) - (i64)(a2 - a0) * (v1->y - v0->y);
+    i64 ay = (i64)(a2 - a0) * (v1->x - v0->x) - (i64)(a1 - a0) * (v2->x - v0->x);
+    *ddx = ax * ((i64)1 << GFRAC) / area * GSCALE;
+    *ddy = ay * ((i64)1 << GFRAC) / area * GSCALE;
+}
+
+int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    const jbi_vertex *v = p->u.tri.v, *top, *mid, *bot, *tmp;
+    int flags = p->flags;
+    int gouraud = (flags & JBI_F_GOURAUD) != 0;
+    int textured = (flags & JBI_F_TEXTURED) != 0;
+    int raw = textured && (flags & JBI_F_RAW);
+    int persp = 0, dither, area, k, minx, maxx, x0, x1, y0, y1;
+
+    if (flags & JBI_F_NO_1X)
+        return 0; /* drawn in the scaled pass only (prim.h) */
+    if (too_far(&v[0], &v[1]) || too_far(&v[1], &v[2]) || too_far(&v[2], &v[0]))
+        return 0;
+    area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
+    if (area == 0)
+        return 0;
+
+    /* Sort by y. */
+    top = &v[0];
+    mid = &v[1];
+    bot = &v[2];
+    if (mid->y < top->y) {
+        tmp = top; top = mid; mid = tmp;
+    }
+    if (bot->y < top->y) {
+        tmp = top; top = bot; bot = tmp;
+    }
+    if (bot->y < mid->y) {
+        tmp = mid; mid = bot; bot = tmp;
+    }
+    if (top->y == bot->y)
+        return 0;
+    /* The rows and columns it can cover: the vertices' least to greatest
+       less one (right and bottom edges are excluded), in the clip. Every
+       edge's column on a row lies between its ends', so these clip a row
+       exactly as the clip window does. */
+    minx = v[0].x < v[1].x ? v[0].x : v[1].x;
+    minx = v[2].x < minx ? v[2].x : minx;
+    maxx = v[0].x > v[1].x ? v[0].x : v[1].x;
+    maxx = v[2].x > maxx ? v[2].x : maxx;
+    y0 = top->y < p->clip_y0 ? p->clip_y0 : top->y;
+    y1 = bot->y > p->clip_y1 + 1 ? p->clip_y1 : bot->y - 1;
+    x0 = minx < p->clip_x0 ? p->clip_x0 : minx;
+    x1 = maxx > p->clip_x1 + 1 ? p->clip_x1 : maxx - 1;
+    if (y0 > y1 || x0 > x1)
+        return 0;
+
+    /* Gouraud with equal vertex colours renders as flat (still dithered);
+       raw textures ignore colour. */
+    if (raw)
+        gouraud = 0;
+    dither = p->dither && ps->dither && (gouraud || (textured && !raw));
+
+    /* Perspective-correct only where this pass is the one displayed. Its
+       colours are the perspective attributes (prim.h), so whether it is
+       flat, and its colour if so, come from those; the affine pass, and a
+       perspective set-up that fails, use the vertices'. */
+    draw_state(&r->d, p, ps, textured);
+    r->d.x0 = x0;
+    r->d.y0 = y0;
+    r->d.x1 = x1;
+    r->d.y1 = y1;
+    r->d.r = v[0].r;
+    r->d.g = v[0].g;
+    r->d.b = v[0].b;
+    if (textured && (flags & JBI_F_PERSP) && ps->persp) {
+        int64_t X[3] = {(int64_t)v[0].x * 256, (int64_t)v[1].x * 256, (int64_t)v[2].x * 256};
+        int64_t Y[3] = {(int64_t)v[0].y * 256, (int64_t)v[1].y * 256, (int64_t)v[2].y * 256};
+        int pg = gouraud && persp_gouraud(p);
+
+        persp = jbi_persp_rec_setup(&r->persp, p, X, Y, pg, ps->persp_span);
+        if (persp) {
+            gouraud = pg;
+            r->d.r = p->u.tri.pattr[0][2];
+            r->d.g = p->u.tri.pattr[0][3];
+            r->d.b = p->u.tri.pattr[0][4];
+        }
+    }
+    if (!persp && gouraud && same_colour(v))
+        gouraud = 0;
+    if (!persp) /* not read; zero so that a record's bytes are its inputs' */
+        memset(&r->persp, 0, sizeof r->persp);
+
+    /* The affine values: interpolated colours, and texture coordinates
+       unless they are perspective-correct. The values at vertex 0 are its
+       own plus half a unit (gradient()). */
+    for (k = 0; k < 5; ++k) {
+        int used = k < 3 ? gouraud && !persp : textured && !persp;
+
+        r->start[k] = r->dx[k] = r->dy[k] = 0;
+        if (used) {
+            gradient(vattr(&v[0], k), vattr(&v[1], k), vattr(&v[2], k), &v[0], &v[1], &v[2],
+                     area, &r->dx[k], &r->dy[k]);
+            r->start[k] = ((i64)vattr(&v[0], k) << FRAC) + HALF;
+        }
+    }
+    r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | (raw ? JBI_RM_RAW : 0) |
+                 ((flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) | (dither ? JBI_RM_DITHER : 0) |
+                 (persp ? JBI_RM_PERSP : 0);
+    r->ax = v[0].x;
+    r->ay = v[0].y;
+    r->tx = top->x;
+    r->ty = top->y;
+    r->mx = mid->x;
+    r->my = mid->y;
+    r->bx = bot->x;
+    r->by = bot->y;
+    /* < 0: the middle vertex is left of the long edge top-bottom. */
+    k = (mid->x - top->x) * (bot->y - top->y) - (bot->x - top->x) * (mid->y - top->y);
+    r->cross = k < 0 ? -1 : k > 0;
+    r->pad = 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Triangles scaled */
+
+/*
+ * The bounds. A vertex's 1x position is a drawing offset (-1024..1023)
+ * plus an 11-bit coordinate (-1024..1023), so -2048..2046, and a precise
+ * one lies within 1 1/8 pixels (288/256) of it (gp0.c, PRECISE_SLACK):
+ * |qx|, |qy| <= 2048 * 256 + 288 = 2^19 + 288 in 1/256 pixels. Two
+ * vertices of a triangle drawn are at most 1023 pixels apart in x and 511
+ * in y (too_far), so their qx differ by at most 1023 * 256 + 576 = 262464
+ * (just over 2^18) and their qy by at most 511 * 256 + 576 = 131392 (just
+ * over 2^17); X and Y (1/256 scaled pixels) are those times the scale
+ * n <= 8, under 2^22.01, so int32 in a record. The doubled area in 1/256
+ * pixels is a non-zero integer: at least 1 for precise vertices, 65536 for
+ * integer ones, and n^2 times that in X, Y.
+ *
+ * The gradients per 1x pixel of attribute values a0..a2 (0..255) at
+ * vertices X, Y, with the console's GFRAC fractional bits truncated toward
+ * zero (gradient()): the 1x pass's for integer vertices. area is
+ * the doubled signed area. nx = a0 (Y1 - Y2) + a1 (Y2 - Y0) + a2 (Y0 - Y1),
+ * whose three coefficients sum to zero, so |nx| <= 255 times the largest
+ * of them: |nx| <= 255 * 131392 * n and |ny| <= 255 * 262464 * n, both
+ * under 2^26 * n <= 2^29. The products are under 2^29 * 2^20 * 2^3 =
+ * 2^52, and the quotient is under 2^26 * n * 2^20 * n / n^2 = 2^46 (2^34 a
+ * pixel: a sliver from precise vertices, area 1). For integer vertices it
+ * is at most 255 * 1023 * 2^12 < 2^30 (the largest coefficient is a
+ * difference of two vertices' positions, at most 1023 pixels, and the area
+ * at least 65536 n^2). Nothing is capped: the gradient keeps the
+ * triangle's direction however steep, and the values are held to the
+ * vertices' range only where they are used (raster_hires.c, hi_rows).
+ */
+static void hgradient(int a0, int a1, int a2, const i64 *X, const i64 *Y, i64 area, int n,
+                      i64 *gx, i64 *gy)
+{
+    i64 nx = (i64)(a1 - a0) * (Y[2] - Y[0]) - (i64)(a2 - a0) * (Y[1] - Y[0]);
+    i64 ny = (i64)(a2 - a0) * (X[1] - X[0]) - (i64)(a1 - a0) * (X[2] - X[0]);
+
+    *gx = nx * ((i64)1 << (GFRAC + 8)) * n / area;
+    *gy = ny * ((i64)1 << (GFRAC + 8)) * n / area;
+}
+
+/* A gradient per 1x pixel (under 2^46) as the step per scaled pixel, in
+   HF, rounded down: under 2^74 / n, so in 128 bits (CPU only). */
+static jbi_w128 hstep(i64 g, int n)
+{
+    jbi_i128 v = (jbi_i128)g * ((jbi_i128)1 << (HF - GFRAC)), q = v / n;
+
+    return jbi_w_words((v % n != 0 && v < 0) ? q - 1 : q);
+}
+
+/*
+ * The triangles whose gradients are all under JBI_NARROW_G in magnitude
+ * (2^18 a 1x pixel) have values that fit 64 bits at every pixel drawn
+ * (raster_hires.c, hvalue64): every integer-vertex triangle the GPU draws
+ * (the bound above), and every precise one but slivers. The rest are
+ * JBI_RM_WIDE.
+ */
+#define NARROW_G ((i64)1 << 30)
+
+int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    const jbi_vertex *v = p->u.tri.v;
+    int n = ps->scale, flags = p->flags;
+    int gouraud = (flags & JBI_F_GOURAUD) != 0;
+    int textured = (flags & JBI_F_TEXTURED) != 0;
+    int raw = textured && (flags & JBI_F_RAW);
+    int persp = 0, wide = 0, dither, top, mid, bot, i;
+    i64 X[3], Y[3], area, cross, minx, maxx, x0, x1, y0, y1;
+
+    if (flags & JBI_F_NO_SCALED)
+        return 0; /* drawn in the 1x pass only (prim.h) */
+    if (too_far(&v[0], &v[1]) || too_far(&v[1], &v[2]) || too_far(&v[2], &v[0]))
+        return 0;
+    for (i = 0; i < 3; ++i) {
+        X[i] = (i64)p->u.tri.qx[i] * n;
+        Y[i] = (i64)p->u.tri.qy[i] * n;
+    }
+    area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
+    if (area == 0)
+        return 0;
+
+    top = 0;
+    mid = 1;
+    bot = 2;
+    if (Y[mid] < Y[top]) {
+        i = top; top = mid; mid = i;
+    }
+    if (Y[bot] < Y[top]) {
+        i = top; top = bot; bot = i;
+    }
+    if (Y[bot] < Y[mid]) {
+        i = mid; mid = bot; bot = i;
+    }
+    if (Y[top] == Y[bot])
+        return 0;
+    /* Rows from the first at or below the top vertex to the last above the
+       bottom one, and columns likewise from the least X to the greatest,
+       in the clip: as at 1x these clip each row as the window does. */
+    minx = X[0] < X[1] ? X[0] : X[1];
+    minx = X[2] < minx ? X[2] : minx;
+    maxx = X[0] > X[1] ? X[0] : X[1];
+    maxx = X[2] > maxx ? X[2] : maxx;
+    y0 = ceil_div64(Y[top], 256);
+    y1 = ceil_div64(Y[bot], 256) - 1;
+    x0 = ceil_div64(minx, 256);
+    x1 = ceil_div64(maxx, 256) - 1;
+    if (y0 < p->clip_y0 * n)
+        y0 = p->clip_y0 * n;
+    if (y1 > (p->clip_y1 + 1) * n - 1)
+        y1 = (p->clip_y1 + 1) * n - 1;
+    if (x0 < p->clip_x0 * n)
+        x0 = p->clip_x0 * n;
+    if (x1 > (p->clip_x1 + 1) * n - 1)
+        x1 = (p->clip_x1 + 1) * n - 1;
+    if (y0 > y1 || x0 > x1)
+        return 0;
+
+    if (raw)
+        gouraud = 0;
+    dither = ps->dither && p->dither && (gouraud || (textured && !raw));
+    draw_state(&r->d, p, ps, textured);
+    r->d.x0 = (int32_t)x0;
+    r->d.y0 = (int32_t)y0;
+    r->d.x1 = (int32_t)x1;
+    r->d.y1 = (int32_t)y1;
+
+    /* Perspective-correct: flat or not, and the flat colour, from the
+       perspective attributes this pass draws with (prim.h), as at 1x; a
+       failed set-up falls back to the vertices'. */
+    r->d.r = v[0].r;
+    r->d.g = v[0].g;
+    r->d.b = v[0].b;
+    if (textured && (flags & JBI_F_PERSP)) {
+        int pg = gouraud && persp_gouraud(p);
+
+        persp = jbi_persp_rec_setup(&r->persp, p, X, Y, pg, ps->persp_span);
+        if (persp) {
+            gouraud = pg;
+            r->d.r = p->u.tri.pattr[0][2];
+            r->d.g = p->u.tri.pattr[0][3];
+            r->d.b = p->u.tri.pattr[0][4];
+        }
+    }
+    if (!persp && gouraud && same_colour(v))
+        gouraud = 0;
+    if (!persp)
+        memset(&r->persp, 0, sizeof r->persp);
+
+    for (i = 0; i < 5; ++i) {
+        /* The range each value is held to: integer parts from the
+           vertices' least to their greatest. */
+        int a0 = vattr(&v[0], i), a1 = vattr(&v[1], i), a2 = vattr(&v[2], i);
+        int lo = a0 < a1 ? a0 : a1, hi = a0 > a1 ? a0 : a1;
+        int used = i < 3 ? gouraud && !persp : textured && !persp;
+        i64 gx = 0, gy = 0;
+
+        lo = a2 < lo ? a2 : lo;
+        hi = a2 > hi ? a2 : hi;
+        r->lo[i] = (i64)lo << HF;
+        r->hi[i] = ((i64)(hi + 1) << HF) - 1;
+        r->a0[i] = a0;
+        if (used) {
+            hgradient(a0, a1, a2, X, Y, area, n, &gx, &gy);
+            if (gx >= NARROW_G || gx <= -NARROW_G || gy >= NARROW_G || gy <= -NARROW_G)
+                wide = 1;
+        }
+        r->sx[i] = hstep(gx, n);
+        r->sy[i] = hstep(gy, n);
+    }
+    r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | (raw ? JBI_RM_RAW : 0) |
+                 ((flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) | (dither ? JBI_RM_DITHER : 0) |
+                 (persp ? JBI_RM_PERSP : 0) | (wide ? JBI_RM_WIDE : 0);
+    r->ax = (int32_t)X[0];
+    r->ay = (int32_t)Y[0];
+    r->tx = (int32_t)X[top];
+    r->ty = (int32_t)Y[top];
+    r->mx = (int32_t)X[mid];
+    r->my = (int32_t)Y[mid];
+    r->bx = (int32_t)X[bot];
+    r->by = (int32_t)Y[bot];
+    cross = (X[mid] - X[top]) * (Y[bot] - Y[top]) - (X[bot] - X[top]) * (Y[mid] - Y[top]);
+    r->cross = cross < 0 ? -1 : cross > 0;
+    r->n = n;
+    r->pad = 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Rectangles (TILE, SPRT): no shading, no dithering, texture coordinates
+   step by one texel per 1x pixel from the top-left corner. Above 1x each
+   texel or pixel is an N x N block. */
+
+int jbi_rec_rect(jbi_rect_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    int n = ps->scale, textured = (p->flags & JBI_F_TEXTURED) != 0;
+    int x0 = p->u.rect.x * n, y0 = p->u.rect.y * n;
+    int x1 = (p->u.rect.x + p->u.rect.w) * n, y1 = (p->u.rect.y + p->u.rect.h) * n;
+
+    if (x0 < p->clip_x0 * n)
+        x0 = p->clip_x0 * n;
+    if (y0 < p->clip_y0 * n)
+        y0 = p->clip_y0 * n;
+    if (x1 > (p->clip_x1 + 1) * n)
+        x1 = (p->clip_x1 + 1) * n;
+    if (y1 > (p->clip_y1 + 1) * n)
+        y1 = (p->clip_y1 + 1) * n;
+    if (x0 >= x1 || y0 >= y1)
+        return 0;
+    draw_state(&r->d, p, ps, textured);
+    r->d.x0 = x0;
+    r->d.y0 = y0;
+    r->d.x1 = x1 - 1;
+    r->d.y1 = y1 - 1;
+    r->d.r = p->u.rect.r;
+    r->d.g = p->u.rect.g;
+    r->d.b = p->u.rect.b;
+    r->d.mode |= (textured && (p->flags & JBI_F_RAW) ? JBI_RM_RAW : 0) |
+                 ((p->flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0);
+    r->ox = p->u.rect.x * n;
+    r->oy = p->u.rect.y * n;
+    r->u = p->u.rect.u;
+    r->v = p->u.rect.v;
+    r->du = p->flip_x ? -1 : 1;
+    r->dv = p->flip_y ? -1 : 1;
+    r->n = n;
+    r->pad = 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Lines */
+
+int jbi_rec_line(jbi_line_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    const jbi_vertex *a = &p->u.line.v[0], *b = &p->u.line.v[1];
+    int dx = b->x - a->x, dy = b->y - a->y;
+    int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    int steps = adx > ady ? adx : ady;
+    int gouraud = (p->flags & JBI_F_GOURAUD) != 0;
+    int x_major = adx > ady, k, x0, x1, y0, y1;
+
+    if (adx > 1023 || ady > 511)
+        return 0;
+    /* Every pixel lies between the ends on both axes (a rounded fraction
+       of the way). */
+    x0 = a->x < b->x ? a->x : b->x;
+    x1 = a->x > b->x ? a->x : b->x;
+    y0 = a->y < b->y ? a->y : b->y;
+    y1 = a->y > b->y ? a->y : b->y;
+    x0 = x0 < p->clip_x0 ? p->clip_x0 : x0;
+    y0 = y0 < p->clip_y0 ? p->clip_y0 : y0;
+    x1 = x1 > p->clip_x1 ? p->clip_x1 : x1;
+    y1 = y1 > p->clip_y1 ? p->clip_y1 : y1;
+    if (x0 > x1 || y0 > y1)
+        return 0;
+    draw_state(&r->d, p, ps, 0);
+    r->d.x0 = x0;
+    r->d.y0 = y0;
+    r->d.x1 = x1;
+    r->d.y1 = y1;
+    r->d.r = a->r;
+    r->d.g = a->g;
+    r->d.b = a->b;
+    /* Every line is dithered, flat or Gouraud (psx-spx, Line Commands). */
+    r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | ((p->flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) |
+                 (p->dither && ps->dither ? JBI_RM_DITHER : 0);
+    /* Colours as the console steps them: the first vertex's plus half a
+       unit, and per step the difference over the steps with GFRAC
+       fractional bits, truncated toward zero, as for polygons
+       (gradient()). That reproduces every Gouraud pixel of ps1-tests'
+       lines (with and without dithering, the polylines) but the 64 its
+       program leaves undefined (tests/conformance/lines.exclude); 12 or
+       more fractional bits all do, 11 or fewer do not, and the dump does not
+       tell truncating from flooring a negative step. The differences can be
+       negative, so they are scaled by multiplying. */
+    for (k = 0; k < 3; ++k) {
+        int c0 = k == 0 ? a->r : k == 1 ? a->g : a->b, c1 = k == 0 ? b->r : k == 1 ? b->g : b->b;
+
+        r->c[k] = ((i64)c0 << FRAC) + HALF;
+        r->cs[k] = steps > 0 && gouraud ? (i64)(c1 - c0) * ((i64)1 << GFRAC) / steps * GSCALE : 0;
+    }
+    r->ax = a->x;
+    r->ay = a->y;
+    r->dx = dx;
+    r->dy = dy;
+    r->steps = steps;
+    r->x_major = x_major;
+    r->sgn = (x_major ? dx : dy) < 0 ? -1 : 1;
+    r->pad = 0;
+    return 1;
+}
+
+int jbi_rec_hline(jbi_hline_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    const jbi_vertex *a = &p->u.line.v[0], *b = &p->u.line.v[1];
+    int n = ps->scale;
+    int adx = a->x > b->x ? a->x - b->x : b->x - a->x;
+    int ady = a->y > b->y ? a->y - b->y : b->y - a->y;
+    int gouraud = (p->flags & JBI_F_GOURAUD) != 0;
+    i64 P0[2], P1[2], dmaj, dmin;
+    int c1[3], major, steps, k, lo0, lo1, mlo[2], mhi[2], clo[2], chi[2];
+
+    if (adx > 1023 || ady > 511)
+        return 0;
+    P0[0] = (i64)p->u.line.qx[0] * n;
+    P0[1] = (i64)p->u.line.qy[0] * n;
+    P1[0] = (i64)p->u.line.qx[1] * n;
+    P1[1] = (i64)p->u.line.qy[1] * n;
+    r->c0[0] = a->r, r->c0[1] = a->g, r->c0[2] = a->b;
+    c1[0] = gouraud ? b->r : a->r;
+    c1[1] = gouraud ? b->g : a->g;
+    c1[2] = gouraud ? b->b : a->b;
+    dmaj = P1[0] - P0[0];
+    dmin = P1[1] - P0[1];
+    major = (dmaj < 0 ? -dmaj : dmaj) > (dmin < 0 ? -dmin : dmin) ? 0 : 1;
+    /* The colour steps of the 1x line (jbi_rec_line), from its first
+       vertex. */
+    steps = adx > ady ? adx : ady;
+    for (k = 0; k < 3; ++k)
+        r->g12[k] = steps > 0 ? (i64)(c1[k] - r->c0[k]) * ((i64)1 << GFRAC) / steps : 0;
+    r->swapped = P1[major] < P0[major];
+    if (r->swapped) {
+        for (k = 0; k < 2; ++k) {
+            i64 tq = P0[k];
+            P0[k] = P1[k];
+            P1[k] = tq;
+        }
+    }
+    /* Major-axis pixels [ms, me]: the end points' N-pixel blocks and those
+       between. The minor coordinate and colour run from the first block's
+       centre to the last's. */
+    r->ms = (int32_t)floor_div64(P0[major] + 128, 256);
+    r->me = (int32_t)floor_div64(P1[major] + 128, 256) + n - 1;
+    r->len = r->me - r->ms - (n - 1);
+    /* The minor pixels run monotonically from the first block's to the
+       last's, n of them each. */
+    lo0 = jbi_line_nearest(P0[major ^ 1], P1[major ^ 1], -(i64)(n - 1), 2 * (i64)r->len,
+                           major == 0);
+    lo1 = jbi_line_nearest(P0[major ^ 1], P1[major ^ 1], 2 * (i64)(r->me - r->ms) - (n - 1),
+                           2 * (i64)r->len, major == 0);
+    mlo[major] = r->ms;
+    mhi[major] = r->me;
+    mlo[major ^ 1] = lo0 < lo1 ? lo0 : lo1;
+    mhi[major ^ 1] = (lo0 > lo1 ? lo0 : lo1) + n - 1;
+    clo[0] = p->clip_x0 * n;
+    clo[1] = p->clip_y0 * n;
+    chi[0] = (p->clip_x1 + 1) * n - 1;
+    chi[1] = (p->clip_y1 + 1) * n - 1;
+    for (k = 0; k < 2; ++k) {
+        mlo[k] = mlo[k] < clo[k] ? clo[k] : mlo[k];
+        mhi[k] = mhi[k] > chi[k] ? chi[k] : mhi[k];
+        if (mlo[k] > mhi[k])
+            return 0;
+    }
+    draw_state(&r->d, p, ps, 0);
+    r->d.x0 = mlo[0];
+    r->d.y0 = mlo[1];
+    r->d.x1 = mhi[0];
+    r->d.y1 = mhi[1];
+    r->d.r = a->r;
+    r->d.g = a->g;
+    r->d.b = a->b;
+    /* flat lines too, as at 1x */
+    r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | ((p->flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) |
+                 (ps->dither && p->dither ? JBI_RM_DITHER : 0);
+    for (k = 0; k < 2; ++k) {
+        r->p0[k] = (int32_t)P0[k];
+        r->p1[k] = (int32_t)P1[k];
+    }
+    r->major = major;
+    r->n = n;
+    r->steps = steps;
+    return 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Fills (GP0(02h)): already aligned and wrapped by jbi_fill's rules. */
+
+void jbi_rec_fill(jbi_fill_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    r->kind = JBI_PRIM_FILL;
+    r->x = p->u.fill.x;
+    r->y = p->u.fill.y;
+    r->w = p->u.fill.w;
+    r->h = p->u.fill.h;
+    r->color = p->u.fill.color;
+    r->n = ps->scale;
+    r->pad = 0;
+}

@@ -268,6 +268,7 @@ int main(void)
             ha.dither_col = cols;
             ha.vram = vram;
             ha.persp_span = 8;
+            ha.palettes = palette;
             hb = ha;
             hb.pix = pb;
             for (t = 0; t < PER_SET; ++t) {

@@ -141,12 +141,12 @@ jb_seed_test(checkpoint checkpoint.c)
 # scenes never do (the scaled rasteriser's sub-texel sampling).
 jb_seed_test(seed_rtt seed_rtt.c precise_stub.c)
 
-# seed_persp: the perspective helpers in src/soft/raster.h, which a call
+# seed_persp: the perspective helpers in src/raster/persp.h, which a call
 # trace can't reach (the arithmetic half of the seed test's perspective
 # clamp checks).
 jb_seed_test(seed_persp seed_persp.c)
 
-# persp_exact: the integer perspective evaluator of src/soft/raster.h
+# persp_exact: the integer perspective evaluator of src/raster/persp.h
 # against an exact evaluation: a seeded fuzz over the inputs the
 # rasterisers can give it (slivers, extreme depths, representative scales
 # and span lengths) and far outside them, the thin strip outside a triangle where
@@ -1487,12 +1487,21 @@ if(NOT MSVC)
 endif()
 # ---- end of Scaled triangle set-ups ------------------------------------------
 
-# ---- Wide helpers (src/raster) -----------------------------------------------
+# ---- Set-up records and wide helpers (src/raster) ----------------------------
+# raster_records: the per-primitive records against the rasterisers that
+#   draw from them. Both passes are compiled again with their per-pixel
+#   hooks, and every pixel of random triangles (1x affine and perspective,
+#   scaled narrow, wide and perspective, at 2x, 3x and 8x) is computed alone
+#   from its record by the closed forms of src/raster/setup.h, the
+#   perspective and scaled values on two 64-bit words as a shader would,
+#   and compared with what the span loops draw; every pixel written by
+#   random triangles, rectangles and lines lies within its record's bounds.
 # raster_wide: src/raster/wide.h's helpers, on __int128 and on two words,
 #   against the boundary vectors of wide_vectors.h (which a shader test can
 #   reuse) and against __int128 on random inputs.
 # __int128, so not with MSVC.
 if(NOT MSVC)
+  jb_seed_test(raster_records raster_records.c raster_records_1x.c raster_records_hi.c)
   jb_seed_test(raster_wide raster_wide.c)
 endif()
-# ---- end of Wide helpers ---------------------------------------------------
+# ---- end of Set-up records and wide helpers --------------------------------

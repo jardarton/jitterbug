@@ -3,14 +3,14 @@
  * exact evaluation of the line rules, at 1x and in the scaled pass at 2x,
  * 3x, 4x and 8x, each line drawn from either end; and the 1x VRAM of every
  * scaled context against the 1x rule, which the console's dumps pin
- * (src/soft/raster.c, raster_line), unchanged by the scaled pass.
+ * (src/soft/raster.c, draw_line), unchanged by the scaled pass.
  *
  * The 1x rule: one pixel per step along the major axis (x when |dx| >
  * |dy|), both ends drawn; at step i of n the minor coordinate is the
  * start's plus i * d / n, rounded to the nearest, an exact half to the
  * larger row along x and the smaller column along y.
  *
- * The scaled rule (src/soft/raster_hires.c, the file's top and hi_line):
+ * The scaled rule (src/soft/raster_hires.c, the file's top and draw_hline):
  * with the end points P0, P1 at S times their positions (1/256 pixels;
  * precise ones with precise vertices), a band of S pixels across the major
  * axis at every major pixel m from the first end's S-pixel block to the

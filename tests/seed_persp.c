@@ -1,5 +1,5 @@
 /*
- * The perspective-correct texturing helpers of src/soft/raster.h
+ * The perspective-correct texturing helpers of src/raster/persp.h
  * (jbi_persp_setup, jbi_persp_row, jbi_persp_at) on a local triangle: the
  * part of the seed GPU test's perspective clamp checks that a call trace
  * cannot carry (tests/seed holds the drawn part). Exact values at a vertex
@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "soft/raster.h"
+#include "raster/persp.h"
 
 static int failures, checks;
 

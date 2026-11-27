@@ -7,11 +7,12 @@
 #   tools/fuzz-diff/mutate.sh ROOT NAME
 # ROOT a copy of the repository; NAME one of:
 #   line-clip   a dithered line loses its pixels in the drawing area's first
-#               column (raster_line)
+#               column (jbi_rec_line's bounds, which clip it)
 #   gouraud-tex a Gouraud textured triangle whose colours vary blends B - F
-#               whatever its mode (raster_triangle)
+#               whatever its mode (draw_tri)
 #   uv-varies   a textured triangle whose texture coordinates vary blends
-#               B - F whatever its mode (raster_triangle)
+#               B - F whatever its mode (draw_tri: their gradients are not
+#               zero)
 #   avg-up      blend mode 0 rounds up: (B + F + 1) / 2 (jbi_blend)
 #   outside-right
 #               a polygon clipped at the drawing area's right edge also
@@ -19,7 +20,7 @@
 #               (tri_rows)
 #   stray-above a rectangle clipped at the drawing area's top edge also
 #               writes its first column's pixel in the row above the area
-#               (raster_rect)
+#               (draw_rect)
 #   near-drop   a Gouraud textured triangle whose colours vary leaves out
 #               every pixel whose 5-bit channels are each within one step
 #               of the destination's, the colour bits not equal, the mask
@@ -32,7 +33,7 @@
 #               bit flipped (GPUREAD)
 #   mask-through
 #               a Gouraud polygon whose colours vary ignores the mask check
-#               (raster_triangle)
+#               (draw_tri)
 # Fails when the text it replaces is not found exactly once.
 set -eu
 root=$1
@@ -46,24 +47,24 @@ sub() { # FILE OLD NEW
 }
 case $name in
 line-clip)
-    sub src/soft/raster.c "if (px < p->clip_x0 || px > p->clip_x1" \
-        "if (px < p->clip_x0 + dither || px > p->clip_x1" ;;
+    sub src/raster/setup.c "    x0 = x0 < p->clip_x0 ? p->clip_x0 : x0;" \
+        "    x0 = x0 < p->clip_x0 + (p->dither && ps->dither) ? p->clip_x0 + (p->dither && ps->dither) : x0;" ;;
 gouraud-tex)
-    sub src/soft/raster.c "    s.semi_mode = p->semi_mode;" \
-        "    s.semi_mode = textured && gouraud ? 2 : p->semi_mode;" ;;
+    sub src/soft/raster.c "    s.semi_mode = r->d.semi_mode;" \
+        "    s.semi_mode = t.textured && t.gouraud ? 2 : r->d.semi_mode;" ;;
 uv-varies)
-    sub src/soft/raster.c "    s.semi_mode = p->semi_mode;" \
-        "    s.semi_mode = textured && (v0->u != v1->u || v0->u != v2->u || v0->v != v1->v || v0->v != v2->v) ? 2 : p->semi_mode;" ;;
+    sub src/soft/raster.c "    s.semi_mode = r->d.semi_mode;" \
+        "    s.semi_mode = t.textured && (r->dx[3] || r->dy[3] || r->dx[4] || r->dy[4]) ? 2 : r->d.semi_mode;" ;;
 avg-up)
     sub src/soft/raster.h "        r = (br + r) >> 1;" "        r = (br + r + 1) >> 1;"
     sub src/soft/raster.h "        g = (bg + g) >> 1;" "        g = (bg + g + 1) >> 1;"
     sub src/soft/raster.h "        b = (bb + b) >> 1;" "        b = (bb + b + 1) >> 1;" ;;
 outside-right)
-    sub src/soft/raster.c "            xr = p->clip_x1 + 1;" \
-        "            xr = p->clip_x1 + 1 + (y == t->y && p->clip_x1 < 1023);" ;;
+    sub src/soft/raster.c "            xr = r->d.x1 + 1;" \
+        "            xr = r->d.x1 + 1 + (y == r->d.y0 && r->d.x1 < 1023);" ;;
 stray-above)
-    sub src/soft/raster.c "    if (y0 < p->clip_y0)" \
-        "    if (y0 < p->clip_y0 && p->clip_y0 > 0 && y1 > p->clip_y0 && x0 < x1 && x0 <= p->clip_x1) VROW(vram, p->clip_y0 - 1)[x0] = (uint16_t)flat; if (y0 < p->clip_y0)" ;;
+    sub src/soft/raster.c "    for (py = y0; py < y1; ++py) {" \
+        "    if (rc->oy < y0 && y0 > 0) VROW(vram, y0 - 1)[x0] = (uint16_t)flat; for (py = y0; py < y1; ++py) {" ;;
 near-drop)
     sub src/soft/raster.c "        *dst = (uint16_t)(out | stp | s->set_mask);" \
         "        { int ndr = (int)(out & 31) - (int)(*dst & 31), ndg = (int)((out >> 5) & 31) - (int)((*dst >> 5) & 31), ndb = (int)((out >> 10) & 31) - (int)((*dst >> 10) & 31); if (depth && gouraud && (out & 0x7fffu) != (*dst & 0x7fffu) && ndr >= -1 && ndr <= 1 && ndg >= -1 && ndg <= 1 && ndb >= -1 && ndb <= 1) goto next; } *dst = (uint16_t)(out | stp | s->set_mask);" ;;
@@ -74,8 +75,8 @@ read-last)
     sub src/api/stream.c "        a->latch = v;" \
         "        if (a->rd_next == a->rd_count) v ^= 1u; a->latch = v;" ;;
 mask-through)
-    sub src/soft/raster.c "    s.check_mask = p->check_mask;" \
-        "    s.check_mask = gouraud ? 0 : p->check_mask;" ;;
+    sub src/soft/raster.c "    s.check_mask = (r->d.mode & JBI_RM_CHECK_MASK) != 0;" \
+        "    s.check_mask = t.gouraud ? 0 : (r->d.mode & JBI_RM_CHECK_MASK) != 0;" ;;
 *)
     echo "mutate.sh: unknown mutation $name" >&2
     exit 1 ;;

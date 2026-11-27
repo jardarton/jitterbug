@@ -152,6 +152,8 @@ endif()
 # for byte, through the backend operations: fills, loads, copies, stores
 # and scanout, and its creation and configuration (vk_backend.c). It must
 # run on lavapipe ("llvmpipe"), with no validation error.
+# vk_wide: src/vk/shaders/wide.glsl on the device against src/raster/wide.h
+# on the shared boundary vectors and random inputs.
 if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
   add_executable(test_vk_backend vk_backend.c)
   target_link_libraries(test_vk_backend PRIVATE jitterbug_vk jb_internal jb_build_flags)
@@ -159,9 +161,21 @@ if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   add_test(NAME vk_backend
     COMMAND test_vk_backend ${_jb_vk_validation} --expect-device llvmpipe)
-  set_tests_properties(vk_backend PROPERTIES ENVIRONMENT "${_jb_vk_env}")
+
+  set(_jb_vk_test_spv "${CMAKE_CURRENT_BINARY_DIR}/vk_shaders")
+  file(MAKE_DIRECTORY "${_jb_vk_test_spv}")
+  jb_vk_shader(_jb_vk_wide_inc "${CMAKE_CURRENT_SOURCE_DIR}/vk_wide.comp" "${_jb_vk_test_spv}")
+  add_executable(test_vk_wide vk_wide.c "${_jb_vk_wide_inc}")
+  target_include_directories(test_vk_wide PRIVATE "${_jb_vk_test_spv}")
+  target_link_libraries(test_vk_wide PRIVATE jitterbug_vk jb_internal jb_build_flags)
+  set_target_properties(test_vk_wide PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  add_test(NAME vk_wide COMMAND test_vk_wide ${_jb_vk_validation})
+
+  set_tests_properties(vk_backend vk_wide PROPERTIES ENVIRONMENT "${_jb_vk_env}")
   if(_jb_vk_env_mod)
-    set_tests_properties(vk_backend PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
+    set_tests_properties(vk_backend vk_wide PROPERTIES ENVIRONMENT_MODIFICATION
+      "${_jb_vk_env_mod}")
   endif()
 endif()
 

@@ -1,0 +1,85 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// vk_wide's shader (tests/vk_wide.c): one wide.glsl operation, pc.op, on
+// pc.count cases of 8 64-bit words each, the inputs in words 0-3 and the
+// results written to words 4-7 (the layouts are vk_wide.c's OP_*).
+
+#include "wide.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0, std430) buffer Cases { uint64_t c[]; };
+
+layout(push_constant) uniform Push {
+    uint op, count;
+} pc;
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count)
+        return;
+    uint b = i * 8u;
+    uint64_t w0 = c[b], w1 = c[b + 1u], w2 = c[b + 2u], w3 = c[b + 3u];
+    jbi_w128 a = jbi_w2_make(w0, w1), r;
+
+    switch (pc.op) {
+    case 0u: // add: a (w0, w1), b (w2, w3)
+        r = jbi_w2_add(a, jbi_w2_make(w2, w3));
+        c[b + 4u] = r.lo;
+        c[b + 5u] = r.hi;
+        break;
+    case 1u: // mul32: a, m (w2's low 32 bits, signed)
+        r = jbi_w2_mul32(a, int(uint(w2)));
+        c[b + 4u] = r.lo;
+        c[b + 5u] = r.hi;
+        break;
+    case 2u: // mul64: a (w0), b (w1), signed
+        r = jbi_w2_mul64(int64_t(w0), int64_t(w1));
+        c[b + 4u] = r.lo;
+        c[b + 5u] = r.hi;
+        break;
+    case 3u: // shifts: a, s (w2)
+        r = jbi_w2_shr(a, int(w2));
+        c[b + 4u] = r.lo;
+        c[b + 5u] = r.hi;
+        r = jbi_w2_sar(a, int(w2));
+        c[b + 6u] = r.lo;
+        c[b + 7u] = r.hi;
+        break;
+    case 4u: // bits: bitlen, pos, neg of a
+        c[b + 4u] = uint64_t(jbi_w2_bitlen(a));
+        c[b + 5u] = jbi_w2_pos(a) ? 1ul : 0ul;
+        c[b + 6u] = jbi_w2_neg(a) ? 1ul : 0ul;
+        break;
+    case 5u: // lt: a, b (w2, w3)
+        c[b + 4u] = jbi_w2_lt(a, jbi_w2_make(w2, w3)) ? 1ul : 0ul;
+        break;
+    case 6u: // clamp64: a, lo (w2), hi (w3)
+        c[b + 4u] = uint64_t(jbi_w2_clamp64(a, int64_t(w2), int64_t(w3)));
+        break;
+    case 7u: // clz64 and msb32 of w0 (msb32 of its low half when not 0)
+        c[b + 4u] = uint64_t(jbi_w_clz64(w0));
+        c[b + 5u] = uint(w0) != 0u ? uint64_t(jbi_w_msb32(uint(w0))) : 0ul;
+        break;
+    case 8u: // wrap64: a (w0) + b (w1), a * b
+        c[b + 4u] = uint64_t(jbi_w_addw64(int64_t(w0), int64_t(w1)));
+        c[b + 5u] = uint64_t(jbi_w_mulw64(int64_t(w0), int64_t(w1)));
+        break;
+    case 9u: // div64: n (w0), d (w1) > 0
+        c[b + 4u] = uint64_t(jbi_w_floordiv64(int64_t(w0), int64_t(w1)));
+        c[b + 5u] = uint64_t(jbi_w_ceildiv64(int64_t(w0), int64_t(w1)));
+        c[b + 6u] = uint64_t(jbi_w_tdiv64(int64_t(w0), int64_t(w1)));
+        c[b + 7u] = jbi_w_udiv64(w0, w1);
+        break;
+    case 10u: // tdiv64: n (w0), d (w1) != 0
+        c[b + 4u] = uint64_t(jbi_w_tdiv64(int64_t(w0), int64_t(w1)));
+        break;
+    default: // from64 of w0, and from_u64 of w1
+        r = jbi_w2_from64(int64_t(w0));
+        c[b + 4u] = r.lo;
+        c[b + 5u] = r.hi;
+        c[b + 6u] = uint64_t(jbi_w_from_u64(w1));
+        break;
+    }
+}

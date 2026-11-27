@@ -1486,3 +1486,13 @@ if(NOT MSVC)
   add_test(NAME hires_wide COMMAND test_hires_wide)
 endif()
 # ---- end of Scaled triangle set-ups ------------------------------------------
+
+# ---- Wide helpers (src/raster) -----------------------------------------------
+# raster_wide: src/raster/wide.h's helpers, on __int128 and on two words,
+#   against the boundary vectors of wide_vectors.h (which a shader test can
+#   reuse) and against __int128 on random inputs.
+# __int128, so not with MSVC.
+if(NOT MSVC)
+  jb_seed_test(raster_wide raster_wide.c)
+endif()
+# ---- end of Wide helpers ---------------------------------------------------

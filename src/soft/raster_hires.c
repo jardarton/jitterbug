@@ -44,8 +44,7 @@
 #include <stddef.h>
 
 typedef int64_t i64;
-/* __int128 is a GNU extension; this only quiets -Wpedantic about it. */
-__extension__ typedef __int128 i128;
+typedef jbi_i128 i128;
 
 /* Values in HF fixed point. The gradients' 12 fractional bits (GFRAC) are
    divided by the scale, so HF has many more; the steps per scaled pixel are
@@ -61,7 +60,7 @@ __extension__ typedef __int128 i128;
 
 /* Right shifts. C99 leaves the right shift of a negative value to the
    implementation, so a value that can be negative is divided instead
-   (floor_div64, floor_div128); every value shifted right in this file is
+   (floor_div64, floor_div128, jbi_w_sar); every value shifted right in this file is
    non-negative: the values a span function steps through are in their
    ranges, 0..255 in HF (hclamp_span; jbi_persp_at clamps), and colours are
    0..255 before >> 3. Conversions to a narrower signed type are of values
@@ -331,7 +330,7 @@ static __attribute__((noinline)) void hpersp_span(HSpan *s, HSpanFn fn, const jb
         if (e > x0) {
             jbi_persp_at(pp, row, e, HF, HPBIAS, b);
             for (k = 0; k < n; ++k)
-                step[k] = (b[k] - a[k]) / (e - x0);
+                step[k] = jbi_w_tdiv64(b[k] - a[k], e - x0);
         }
         s->u = a[0];
         s->v = a[1];
@@ -436,24 +435,14 @@ static inline i64 hstep64(i64 g, int n)
    the value is at most 2^-26 low, which HBIAS covers. |dxq|, |dyq| <
    2^23 (a span starts inside the drawing area, xl * 256 < 2^21; vertex 0
    is at most 8 * (2^19 + 288) < 2^22 + 2^12 from the origin; the centre
-   offset is under 2^10), so |d| < 2 * 2^74 * 2^23 = 2^98 and the value is
-   under 2^91: 128 bits again. The floor is a division (C99 leaves the
-   right shift of a negative value to the implementation). */
+   offset is under 2^10), so int32, |d| < 2 * 2^74 * 2^23 = 2^98 and the
+   value is under 2^91: 128 bits again. The floor is an arithmetic shift
+   (jbi_w_sar). */
 static inline i128 hvalue(int a0, i128 sx, i128 sy, i64 dxq, i64 dyq)
 {
-    i128 d = sx * dxq + sy * dyq;
+    i128 d = jbi_w_add(jbi_w_mul32(sx, (int32_t)dxq), jbi_w_mul32(sy, (int32_t)dyq));
 
-    return ((i128)a0 << HF) + HHALF + HBIAS + floor_div128(d, 256);
-}
-
-/*
- * The 64-bit int whose value is that of u modulo 2^64, for a value known
- * to fit (a conversion of an unsigned value that doesn't fit to a signed
- * type is implementation-defined, so not a cast).
- */
-static inline i64 from_u64(uint64_t u)
-{
-    return u <= (uint64_t)INT64_MAX ? (i64)u : -(i64)(UINT64_MAX - u) - 1;
+    return jbi_w_add(jbi_w_sar(d, 8), ((i64)a0 << HF) + HHALF + HBIAS);
 }
 
 /*
@@ -462,7 +451,7 @@ static inline i64 from_u64(uint64_t u)
  *   floor(d / 256) = (shx dxq + shy dyq) + floor((slx dxq + sly dyq) / 256).
  * The second term is under 2 * 2^8 * 2^23 = 2^32. The first may pass
  * through products of 2^72 (|sh| < 2^50, |dxq| < 2^23) on its way, so it
- * is summed modulo 2^64 (unsigned, which wraps), and that is its value
+ * is summed modulo 2^64 (jbi_w_mulw64, jbi_w_addw64), and that is its value
  * because the value itself fits: every span hi_rows sets up starts and
  * ends at a pixel (xl, y), (xr - 1, y) inside the triangle (on or right of
  * its left edge, left of its right edge, on or below its top and above its
@@ -479,16 +468,16 @@ static inline i64 from_u64(uint64_t u)
  */
 static inline i64 hvalue64(int a0, i64 shx, i64 slx, i64 shy, i64 sly, i64 dxq, i64 dyq)
 {
-    uint64_t hi = (uint64_t)shx * (uint64_t)dxq + (uint64_t)shy * (uint64_t)dyq;
+    i64 hi = jbi_w_addw64(jbi_w_mulw64(shx, dxq), jbi_w_mulw64(shy, dyq));
 
-    return ((i64)a0 << HF) + HHALF + HBIAS + from_u64(hi) + floor_div64(slx * dxq + sly * dyq, 256);
+    return ((i64)a0 << HF) + HHALF + HBIAS + hi + jbi_w_floordiv64(slx * dxq + sly * dyq, 256);
 }
 
 /* First scaled column at or right of edge a-b on the row at yq (1/256). */
 static inline int hedge(i64 xa, i64 ya, i64 xb, i64 yb, i64 yq)
 {
     i64 dy = yb - ya;
-    return (int)ceil_div64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
+    return (int)jbi_w_ceildiv64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
 }
 
 /* What a triangle's rows need once it is set up (hi_triangle). */
@@ -611,8 +600,9 @@ static __attribute__((noinline)) void hwide_row(const HTri *t, HSpan *s, HSpanFn
         i128 e;
 
         a[k] = hvalue(t->a0[k], t->sx[k], t->sy[k], dxq, dyq);
-        e = a[k] + t->sx[k] * (xr - xl - 1);
-        clamp |= a[k] < s->lo[k] || a[k] > s->hi[k] || e < s->lo[k] || e > s->hi[k];
+        e = jbi_w_add(a[k], jbi_w_mul32(t->sx[k], xr - xl - 1));
+        clamp |= jbi_w_lt(a[k], s->lo[k]) || jbi_w_lt(s->hi[k], a[k]) || jbi_w_lt(e, s->lo[k]) ||
+                 jbi_w_lt(s->hi[k], e);
     }
     if (clamp) {
         for (k = t->first; k < t->first + t->count; ++k)
@@ -849,7 +839,7 @@ static void hi_triangle(const jbi_prim *p, const jbi_rows *rows, const jbi_hires
             /* The steps of a span whose values stay in range (hwide_row):
                there |sx| <= hi - lo, unless the span is one pixel and never
                steps. */
-            t.step[i] = t.sx[i] > most ? most : t.sx[i] < -most ? -most : (i64)t.sx[i];
+            t.step[i] = jbi_w_clamp64(t.sx[i], -most, most);
         } else {
             i64 sy = hstep64(gy[i], n);
 
@@ -1041,7 +1031,7 @@ static inline int line_colour(int c0, i64 g12, int steps, i64 num, i64 den)
     i64 v = ((i64)c0 << GFRAC) + ((i64)1 << (GFRAC - 1));
 
     if (den > 0 && num > 0)
-        v += floor_div64(g12 * steps * (num < den ? num : den), den);
+        v += jbi_w_floordiv64(g12 * steps * (num < den ? num : den), den);
     /* v >= 2^(GFRAC - 1): g12 * steps is truncated toward zero from
        (c1 - c0) 2^GFRAC, so v is at least min(c0, c1) 2^GFRAC plus the
        half. */

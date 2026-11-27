@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "core/prim.h"
+#include "raster/wide.h"
 
 /*
  * The rows one rasterising worker owns: those whose band (row >> shift)
@@ -160,64 +161,12 @@ void jbi_raster_prim_hires(const jbi_prim *p, const jbi_rows *rows, const jbi_hi
  * are linear. Outside the triangle every result is defined and within
  * [lo_k, hi_k]. tests/persp_exact.c checks all of this against a direct
  * exact evaluation.
+ *
+ * Every 128-bit operation goes through src/raster/wide.h, which a backend
+ * without 128-bit integers mirrors.
  */
 
 enum { JBI_PERSP_ATTRS = 5 }; /* u, v, r, g, b */
-
-/* __int128 is a GNU extension (GCC and Clang, as raster_hires.c); this
-   only quiets -Wpedantic about it. */
-__extension__ typedef __int128 jbi_i128;
-__extension__ typedef unsigned __int128 jbi_u128;
-
-/*
- * The 128-bit operations of the planes. Every one goes through these, so
- * that a backend without 128-bit integers (two 64-bit words) has exactly
- * these to mirror. Adds and multiplies wrap, which gives the exact result
- * wherever it fits (the bounds above).
- */
-
-/* a * b, exact (set-up only). */
-static inline jbi_i128 jbi_w_mul64(int64_t a, int64_t b)
-{
-    return (jbi_i128)a * b;
-}
-
-static inline jbi_i128 jbi_w_add(jbi_i128 a, jbi_i128 b)
-{
-    return (jbi_i128)((jbi_u128)a + (jbi_u128)b);
-}
-
-/* a * m for a signed 32-bit m. */
-static inline jbi_i128 jbi_w_mul32(jbi_i128 a, int32_t m)
-{
-    return (jbi_i128)((jbi_u128)a * (jbi_u128)(jbi_i128)m);
-}
-
-/* a > 0. */
-static inline int jbi_w_pos(jbi_i128 a)
-{
-    return a > 0;
-}
-
-/* The bits of a > 0. */
-static inline int jbi_w_bitlen(jbi_i128 a)
-{
-    uint64_t hi = (uint64_t)((jbi_u128)a >> 64), lo = (uint64_t)a;
-
-    return hi ? 128 - __builtin_clzll(hi) : 64 - __builtin_clzll(lo);
-}
-
-/* a >> s for a >= 0 and s in 0..127. */
-static inline jbi_i128 jbi_w_shr(jbi_i128 a, int s)
-{
-    return (jbi_i128)((jbi_u128)a >> s);
-}
-
-/* The low 64 bits of a. */
-static inline uint64_t jbi_w_lo(jbi_i128 a)
-{
-    return (uint64_t)(jbi_u128)a;
-}
 
 typedef struct jbi_persp {
     jbi_i128 a[JBI_PERSP_ATTRS + 1];  /* A_k at the anchor; k = 0 is W */
@@ -344,7 +293,7 @@ static inline void jbi_persp_at(const jbi_persp *pp, const jbi_i128 *row, int x,
                 continue;
             }
             nn = s >= 0 ? jbi_w_lo(jbi_w_shr(n, s)) : jbi_w_lo(n) << -s;
-            q = (nn << 22) / mn;
+            q = jbi_w_udiv64(nn << 22, mn);
         }
         v = (int64_t)(q << (frac - 22)) + bias;
         out[k] = v < lo ? lo : v > hi ? hi : v;

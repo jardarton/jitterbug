@@ -251,13 +251,18 @@ static inline jbi_w128 jbi_w_words(jbi_i128 a)
     return jbi_w2_make((uint64_t)(jbi_u128)a, (uint64_t)((jbi_u128)a >> 64));
 }
 
-/* The value of words w (modulo 2^128, without converting an unsigned value
-   that does not fit to a signed type). */
+/* The int128 congruent to u modulo 2^128 (a cast of an unsigned value that
+   does not fit is implementation-defined in C; compilers turn this into
+   no instruction at all). */
+static inline jbi_i128 jbi_w_from_u128(jbi_u128 u)
+{
+    return u >> 127 ? -(jbi_i128)(~u) - 1 : (jbi_i128)u;
+}
+
+/* The value of words w. */
 static inline jbi_i128 jbi_w_value(jbi_w128 w)
 {
-    jbi_u128 u = (jbi_u128)w.hi << 64 | w.lo;
-
-    return w.hi >> 63 ? -(jbi_i128)(~u) - 1 : (jbi_i128)u;
+    return jbi_w_from_u128((jbi_u128)w.hi << 64 | w.lo);
 }
 
 #ifdef JBI_WIDE_WORDS
@@ -269,13 +274,13 @@ static inline jbi_i128 jbi_w_value(jbi_w128 w)
 static inline jbi_i128 jbi_w_add(jbi_i128 a, jbi_i128 b)
 {
     return JBI_W_(jbi_w_value(jbi_w2_add(jbi_w_words(a), jbi_w_words(b))),
-                  (jbi_i128)((jbi_u128)a + (jbi_u128)b));
+                  jbi_w_from_u128((jbi_u128)a + (jbi_u128)b));
 }
 
 static inline jbi_i128 jbi_w_mul32(jbi_i128 a, int32_t m)
 {
     return JBI_W_(jbi_w_value(jbi_w2_mul32(jbi_w_words(a), m)),
-                  (jbi_i128)((jbi_u128)a * (jbi_u128)(jbi_i128)m));
+                  jbi_w_from_u128((jbi_u128)a * (jbi_u128)(jbi_i128)m));
 }
 
 static inline jbi_i128 jbi_w_mul64(int64_t a, int64_t b)
@@ -286,7 +291,7 @@ static inline jbi_i128 jbi_w_mul64(int64_t a, int64_t b)
 /* a >> s for a >= 0, s in 0..127. */
 static inline jbi_i128 jbi_w_shr(jbi_i128 a, int s)
 {
-    return JBI_W_(jbi_w_value(jbi_w2_shr(jbi_w_words(a), s)), (jbi_i128)((jbi_u128)a >> s));
+    return JBI_W_(jbi_w_value(jbi_w2_shr(jbi_w_words(a), s)), jbi_w_from_u128((jbi_u128)a >> s));
 }
 
 /* floor(a / 2^s), s in 0..127. A negative a is ~b for b = -a - 1 >= 0,

@@ -26,6 +26,13 @@
  *     threads such pixels were not drawn, and a 1x tile they fell in was
  *     not refreshed from the scaled picture. The bounds now come from the
  *     precise positions too.
+ * (g) A perspective-correct triangle samples its perspective texture
+ *     coordinates (prim.h, u.tri.pattr), which differ from the affine ones
+ *     for a clipped polygon's pieces, but the tile bookkeeping bounded its
+ *     texels by the affine ones only. With several threads it could then
+ *     sample texels a queued primitive had not yet written, and above 1x
+ *     without exact_1x it could sample a 4- or 8-bit texel from a 1x tile
+ *     not yet refreshed from the scaled picture. The bounds now cover both.
  *
  * The third, worker threads that were never joined, is context_lifecycle.c.
  */
@@ -350,6 +357,182 @@ static void precise_bounds(void)
     precise_case("a triangle", 8, -288, 0, tri_left, 4);
 }
 
+/* (g) A raw textured triangle in words (xy and uv per vertex, tpage, clut)
+   with sub-pixel data giving it depths and the perspective texture
+   coordinates pu, pv, drawn on ctx with perspective-correct texturing. */
+static void persp_triangle(jb_context *ctx, const int (*xyuv)[4], const int (*puv)[2],
+                           uint32_t tpage, uint32_t clut)
+{
+    static const int z[3] = {100, 200, 150};
+    jbi_subpixel sp;
+    uint32_t w[7];
+    int i;
+
+    memset(&sp, 0, sizeof sp);
+    w[0] = 0x25808080u;
+    for (i = 0; i < 3; ++i) {
+        w[1 + 2 * i] = xy(xyuv[i][0], xyuv[i][1]);
+        w[2 + 2 * i] = (uint32_t)xyuv[i][2] | (uint32_t)xyuv[i][3] << 8;
+        sp.v[i].z = z[i];
+        sp.pattr[i][0] = (uint8_t)puv[i][0];
+        sp.pattr[i][1] = (uint8_t)puv[i][1];
+        sp.pattr[i][2] = sp.pattr[i][3] = sp.pattr[i][4] = 0x80;
+    }
+    w[2] |= clut << 16;
+    w[4] |= tpage << 16;
+    sp.has_pattr = 1;
+    check("perspective triangle: words consumed", jbi_gp0_subpixel(ctx, w, 7, &sp), 7);
+}
+
+/*
+ * (g), queued writes: a fill writes a 15-bit page's rows 304-319 (texel
+ * rows 48-63 of the page at (0, 256)), then a perspective triangle in rows
+ * 0-15 samples them through its perspective coordinates only (its affine
+ * ones stay in the page's first tile). The fill must be drawn before the
+ * triangle is queued: queued together, workers drawing their bands at once
+ * could sample the texels before the fill's band writes them. So the 1x
+ * VRAM as it is right after the triangle's submission (nothing else
+ * flushes the queue) must already hold the fill, and every texel the
+ * triangle draws must be the fill's colour.
+ */
+static void persp_queued_writes(int scale, int threads)
+{
+    static const int xyuv[3][4] = {{300, 0, 0, 0}, {1000, 8, 15, 0}, {300, 15, 0, 15}};
+    static const int puv[3][2] = {{64, 48}, {127, 48}, {64, 63}};
+    jbi_config cfg;
+    jb_context *ctx;
+    jbi_soft *soft;
+    const uint16_t *v;
+    char msg[160];
+    int x, y, drawn = 0, wrong = 0, unfilled = 0, width;
+
+    jbi_config_default(&cfg);
+    cfg.threads = threads;
+    cfg.scale = scale;
+    cfg.exact_1x = 1;
+    cfg.texture_perspective = 1;
+    ctx = jbi_context_create(&cfg);
+    jbi_reset_state(ctx);
+    {
+        static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10,
+                                       0xe5000000u};
+        jbi_gp0(ctx, env, 3);
+    }
+    jbi_fill(ctx, 0, 256, 256, 256, 0xffffffu);
+    jbi_flush(ctx);
+    jbi_fill(ctx, 64, 304, 64, 16, 0x00ff00u);
+    persp_triangle(ctx, xyuv, puv, 0x10u | 2u << 7, 0);
+    soft = jbi_soft_from(jbi_context_backend(ctx));
+    v = jbi_soft_vram_raw(soft);
+    for (y = 304; y < 320; ++y)
+        for (x = 64; x < 128; ++x)
+            unfilled += v[y * JBI_VRAM_W + x] != 0x03e0;
+    snprintf(msg, sizeof msg, "perspective triangle after a queued fill at %dx, %d threads: "
+             "texels the fill had not written when the triangle was queued", scale, threads);
+    check(msg, unfilled, 0);
+    if (scale == 1) {
+        v = jbi_soft_vram(soft);
+        width = JBI_VRAM_W;
+    } else {
+        int height;
+        v = jbi_soft_hires_vram(soft, &width, &height);
+    }
+    for (y = 0; y < 16 * scale; ++y)
+        for (x = 300 * scale; x <= 1000 * scale; ++x) {
+            uint16_t c = v[(size_t)y * width + x];
+
+            drawn += c != 0;
+            wrong += c != 0 && c != 0x03e0;
+        }
+    snprintf(msg, sizeof msg, "perspective triangle after a queued fill at %dx, %d threads: "
+             "pixels drawn", scale, threads);
+    check(msg, drawn > 1000 * scale * scale, 1);
+    snprintf(msg, sizeof msg, "perspective triangle after a queued fill at %dx, %d threads: "
+             "pixels not the fill's colour", scale, threads);
+    check(msg, wrong, 0);
+    jbi_context_destroy(ctx);
+}
+
+/*
+ * (g), stale 1x tiles: above 1x without exact_1x, a rectangle is drawn
+ * only into the scaled picture over the texels a 4-bit perspective
+ * triangle samples through its perspective coordinates, leaving their 1x
+ * tile stale. The scaled pass reads 4-bit texels at 1x, so the tile must
+ * be refreshed first: the scaled picture must be the one exact_1x (which
+ * draws the rectangle at 1x too) gives, and no pixel may come from the
+ * texels under the rectangle (index 3).
+ */
+static uint64_t persp_stale(int exact_1x, int threads, int *old)
+{
+    static const int xyuv[3][4] = {{600, 100, 0, 0}, {700, 110, 15, 0}, {610, 150, 0, 15}};
+    static const int puv[3][2] = {{128, 64}, {191, 64}, {128, 95}};
+    static uint16_t page[64 * 256];
+    static const uint32_t rect[] = {0x60404040u, 32 | 320u << 16, 16 | 32u << 16};
+    uint16_t clut[16];
+    jbi_config cfg;
+    jb_context *ctx;
+    jbi_soft *soft;
+    const uint16_t *v;
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t i, count;
+    int width, height, x, y;
+
+    for (i = 0; i < sizeof page / sizeof page[0]; ++i)
+        page[i] = 0x3333;
+    for (i = 0; i < 16; ++i)
+        clut[i] = (uint16_t)(0x0421u * (i + 1));
+    jbi_config_default(&cfg);
+    cfg.threads = threads;
+    cfg.scale = 2;
+    cfg.exact_1x = exact_1x;
+    cfg.texture_perspective = 1;
+    ctx = jbi_context_create(&cfg);
+    jbi_reset_state(ctx);
+    {
+        static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10,
+                                       0xe5000000u};
+        jbi_gp0(ctx, env, 3);
+    }
+    jbi_load(ctx, 0, 256, 64, 256, page);
+    jbi_load(ctx, 0, 480, 16, 1, clut);
+    check("stale tile: rectangle words consumed", jbi_gp0(ctx, rect, 3), 3);
+    persp_triangle(ctx, xyuv, puv, 0x10u, 480u << 6);
+    soft = jbi_soft_from(jbi_context_backend(ctx));
+    jbi_flush(ctx);
+    v = jbi_soft_hires_vram(soft, &width, &height);
+    *old = 0;
+    for (y = 200; y <= 300; ++y)
+        for (x = 1200; x <= 1400; ++x)
+            *old += v[(size_t)y * width + x] == clut[3];
+    count = (size_t)width * height;
+    for (i = 0; i < count; ++i) {
+        h ^= v[i];
+        h *= 0x100000001b3ull;
+    }
+    jbi_context_destroy(ctx);
+    return h;
+}
+
+static void persp_bounds(void)
+{
+    char msg[160];
+    int scale, threads, old;
+    uint64_t want = persp_stale(1, 1, &old);
+
+    for (scale = 1; scale <= 2; ++scale)
+        for (threads = 2; threads <= 8; threads += 3)
+            persp_queued_writes(scale, threads);
+    check("stale tile, exact_1x: pixels from the texels under the rectangle", old, 0);
+    for (threads = 1; threads <= 8; threads += 3) {
+        snprintf(msg, sizeof msg, "stale tile at 2x, %d threads: differs from exact_1x",
+                 threads);
+        check(msg, persp_stale(0, threads, &old) != want, 0);
+        snprintf(msg, sizeof msg, "stale tile at 2x, %d threads: pixels from the texels under "
+                 "the rectangle", threads);
+        check(msg, old, 0);
+    }
+}
+
 int main(void)
 {
     jb_context *ctx = jbi_context_create(NULL);
@@ -362,6 +545,7 @@ int main(void)
     self_sampling();
     write_after_read();
     precise_bounds();
+    persp_bounds();
     jbi_context_destroy(ctx);
     printf("seed_fixes: %d checks, %d failures\n", checks, failures);
     return failures != 0;

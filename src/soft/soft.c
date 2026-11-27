@@ -305,8 +305,9 @@ static void prim_bounds(const jbi_prim *p, int *x, int *y, int *w, int *h)
 
 /*
  * The 1x tiles a primitive reads: its texels (conservatively, the texture
- * coordinates' bounding box, or the whole page with a texture window) and,
- * with clut, its CLUT entries.
+ * coordinates' bounding box, affine and perspective-correct, widened to
+ * the page's whole width or height on an axis with a texture window or
+ * coordinates outside 0-255) and, with clut, its CLUT entries.
  */
 static void read_tiles(const jbi_prim *p, uint32_t *out, int clut)
 {
@@ -324,6 +325,19 @@ static void read_tiles(const jbi_prim *p, uint32_t *out, int clut)
         v0 = v[2].v < v0 ? v[2].v : v0;
         v1 = v[0].v > v[1].v ? v[0].v : v[1].v;
         v1 = v[2].v > v1 ? v[2].v : v1;
+        /* A perspective-correct pass (the scaled one, or the 1x one at
+           1x) samples the perspective attributes, which differ from the
+           affine ones for a clipped polygon's pieces (prim.h); the affine
+           pass, and a perspective set-up that fails, sample v[]. */
+        if (p->flags & JBI_F_PERSP) {
+            for (int i = 0; i < 3; ++i) {
+                int pu = p->u.tri.pattr[i][0], pv = p->u.tri.pattr[i][1];
+                u0 = pu < u0 ? pu : u0;
+                u1 = pu > u1 ? pu : u1;
+                v0 = pv < v0 ? pv : v0;
+                v1 = pv > v1 ? pv : v1;
+            }
+        }
     } else {
         int w = p->u.rect.w, h = p->u.rect.h;
         u0 = p->flip_x ? p->u.rect.u - w + 1 : p->u.rect.u;

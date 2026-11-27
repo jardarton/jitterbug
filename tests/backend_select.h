@@ -13,7 +13,11 @@
  *                     changing its first destination pixel afterwards: a
  *                     backend known to be wrong, which shows a test (or the
  *                     parity runner) catches a backend's error and really
- *                     runs on the backend it was given.
+ *                     runs on the backend it was given;
+ *   soft-drop-last-fill  the software backend losing the last fill of a
+ *                     batch when the batch is finished by a flush
+ *                     (backend_select.c): a backend that forgets queued
+ *                     work, which only finishing the queue shows.
  * Any other name, or a backend that cannot be created (with why:
  * unsupported or out of memory), also fails with exit status 2.
  *

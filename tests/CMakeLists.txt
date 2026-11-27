@@ -1667,6 +1667,11 @@ endif()
 # (soft-broken-copy, backend_select.h), which it must catch and localise
 # to the first copy (exit status 1):
 #   parity_broken_copy, parity_broken_copy_seed
+# and against one that loses the last fill of a batch (soft-drop-last-fill)
+# on a queue, which it must catch at the end of the input, where both
+# finish their queued work (exit status 1; built with threads only, and
+# refusing to run if the contexts do not queue):
+#   parity_dropped_fill
 # and, without the Vulkan backend in the build, it and a test asked for
 # vk refuse to run rather than run on soft (exit status 2):
 #   parity_vk_missing, backend_vk_missing
@@ -1695,15 +1700,21 @@ set_tests_properties(parity_fuzz_phase2 PROPERTIES LABELS "backend;parity;phase2
 set_tests_properties(parity_seed parity_seed_scale3 parity_jbc parity_jbc_2x parity_fuzz_all
   parity_fuzz_all_3x PROPERTIES LABELS "backend;parity;phase6")
 jb_expect_status(parity_broken_copy 1
-  "LOCALISED fuzz seed 1[^\n]*first differ after op [0-9]+ of seed 1: copy"
+  "LOCALISED fuzz seed 1[^\n]*first mismatch is in the planes, at op [0-9]+ of seed 1: copy"
   COMMAND test_parity --backend soft-broken-copy fuzz 1 3 200 phase2)
 jb_expect_status(parity_broken_copy_seed 1
-  "LOCALISED [^\n]*first differ after op [0-9]+ of 08-transfers_and_order \\(COPY\\)"
+  "LOCALISED [^\n]*first mismatch is in the planes, at op [0-9]+ of 08-transfers_and_order \\(COPY\\)"
   COMMAND test_parity --backend soft-broken-copy seed ${_jb_seed_traces})
 jb_expect_status(backend_broken_copy 1 "FAIL 08-transfers_and_order op [0-9]+ \\(CAPTURE\\)"
   COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/08-transfers_and_order.jbt)
 set_tests_properties(backend_broken_copy PROPERTIES ENVIRONMENT JB_TEST_BACKEND=soft-broken-copy
   WORKING_DIRECTORY ${_jb_seed_out})
+if(JB_THREADS)
+  jb_expect_status(parity_dropped_fill 1
+    "DIFF fuzz seed 1[^\n]*the end of the input, with everything queued drawn: the 1x plane"
+    COMMAND test_parity --backend soft-drop-last-fill --threads 4 --require-threads 4
+      fuzz 1 1 1 fill)
+endif()
 if(NOT TARGET jitterbug_vk)
   jb_expect_status(parity_vk_missing 2 "backend vk: this build has no Vulkan backend"
     COMMAND test_parity --backend vk fuzz 1 1 1 phase2)
@@ -1732,6 +1743,7 @@ endif()
 #   parity_vk_undrawn          a stream with triangles fails on Vulkan
 #                              (exit status 1): an undrawn primitive is a
 #                              difference, never a pass by luck
+#   parity_vk_undrawn_reference   the same with Vulkan as the reference
 # The rest come with the phases that draw what they need (docs/plan.md):
 # phase 3 (untextured triangles) and phase 4 (textures, rectangles, lines,
 # the CLUT cache, perspective) the 1x seed scenes (seed_00 to seed_08,
@@ -1745,7 +1757,14 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set(_jb_vk_variants parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
     parity_jbc_phase2_vk seed_09-display_24bit_vk)
   add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 40 300 phase2)
-  add_test(NAME parity_fuzz_phase2_4t_vk COMMAND test_parity --threads 4 fuzz 1 40 300 phase2)
+  # Queued only where there are threads (--require-threads refuses a run
+  # that would draw at once).
+  if(JB_THREADS)
+    add_test(NAME parity_fuzz_phase2_4t_vk
+      COMMAND test_parity --threads 4 --require-threads 4 fuzz 1 40 300 phase2)
+  else()
+    list(REMOVE_ITEM _jb_vk_variants parity_fuzz_phase2_4t_vk)
+  endif()
   add_test(NAME parity_seed_phase2_vk
     COMMAND test_parity --alone seed ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt)
   add_test(NAME parity_jbc_phase2_vk
@@ -1753,24 +1772,31 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   add_test(NAME seed_09-display_24bit_vk
     COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt
     WORKING_DIRECTORY ${_jb_seed_out})
-  set_tests_properties(parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
-    parity_jbc_phase2_vk PROPERTIES LABELS "backend;parity;phase2;vk")
+  set(_jb_vk_parity ${_jb_vk_variants})
+  list(REMOVE_ITEM _jb_vk_parity seed_09-display_24bit_vk)
+  set_tests_properties(${_jb_vk_parity} PROPERTIES LABELS "backend;parity;phase2;vk")
   set_tests_properties(seed_09-display_24bit_vk PROPERTIES LABELS "backend;vk")
   jb_expect_status(parity_vk_undrawn 1 "did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error"
     COMMAND test_parity fuzz 1 1 100 tri)
-  set_tests_properties(parity_vk_undrawn PROPERTIES LABELS "parity;vk")
+  # And with Vulkan as the reference: undrawn primitives fail on either side.
+  jb_expect_status(parity_vk_undrawn_reference 1
+    "vk \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
+    NOT "Vulkan validation error"
+    COMMAND test_parity --reference vk --backend soft fuzz 1 1 100 tri)
+  set_tests_properties(parity_vk_undrawn parity_vk_undrawn_reference PROPERTIES
+    LABELS "parity;vk")
   set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)
   if(_jb_vk_validation)
     list(APPEND _jb_vk_run_env JB_VULKAN_VALIDATION=1)
   endif()
-  set_tests_properties(${_jb_vk_variants} parity_vk_undrawn PROPERTIES
-    ENVIRONMENT "${_jb_vk_run_env}")
+  set_tests_properties(${_jb_vk_variants} parity_vk_undrawn parity_vk_undrawn_reference
+    PROPERTIES ENVIRONMENT "${_jb_vk_run_env}")
   set_tests_properties(${_jb_vk_variants} PROPERTIES
     FAIL_REGULAR_EXPRESSION "Vulkan validation error")
   if(_jb_vk_env_mod)
-    set_tests_properties(${_jb_vk_variants} parity_vk_undrawn PROPERTIES
-      ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
+    set_tests_properties(${_jb_vk_variants} parity_vk_undrawn parity_vk_undrawn_reference
+      PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
   endif()
 endif()
 # ---- end of the tests on Vulkan -----------------------------------------------

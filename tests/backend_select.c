@@ -1,6 +1,6 @@
 /*
  * The backend a test runs on (backend_select.h), and the deliberately
- * broken software backend that proves a test notices a wrong one.
+ * broken software backends that prove a test notices a wrong one.
  */
 #include "backend_select.h"
 
@@ -15,26 +15,53 @@
 #endif
 
 /* ------------------------------------------------------------------------ */
-/* soft-broken-copy: the software backend behind a forwarding backend whose
-   copy, once done, changes the low red bit of its first destination pixel
-   (in both planes, as a 1 x 1 load would). Every other operation is the
-   software backend's. */
+/*
+ * Software backends known to be wrong: the software backend behind a
+ * forwarding backend that changes one thing.
+ *   soft-broken-copy     a copy, once done, changes the low red bit of its
+ *                        first destination pixel (in both planes, as a
+ *                        1 x 1 load would);
+ *   soft-drop-last-fill  a fill is held back and passed on when the next
+ *                        operation that may draw or read pixels arrives,
+ *                        except an explicit flush, which drops it: the last
+ *                        fill of a batch is lost, as by a backend that
+ *                        forgets queued work. Raw reads (read_raw) see
+ *                        released work only, which a held fill is not, so
+ *                        with a queue (threads above 1, where the software
+ *                        backend's fills wait too) only finishing the queue
+ *                        shows it.
+ * Every other operation is the software backend's.
+ */
+
+enum { BROKEN_COPY, BROKEN_DROP_FILL };
 
 typedef struct {
     jbi_backend base; /* first: the interface */
     jbi_backend_test test;
     jbi_backend *soft;
     jbi_allocator alloc;
+    int mode;
+    int held; /* soft-drop-last-fill: a fill not passed on yet */
+    int fx, fy, fw, fh;
+    uint16_t fcolor;
 } Broken;
-
-static jbi_backend *inner(jbi_backend *b)
-{
-    return ((Broken *)b)->soft;
-}
 
 static jbi_backend *inner_c(const jbi_backend *b)
 {
     return ((const Broken *)b)->soft;
+}
+
+/* The software backend, with a held fill passed on first: what every
+   operation but a flush, a raw read and the queries calls. */
+static jbi_backend *inner(jbi_backend *b)
+{
+    Broken *k = (Broken *)b;
+
+    if (k->held) {
+        k->held = 0;
+        k->soft->fill(k->soft, k->fx, k->fy, k->fw, k->fh, k->fcolor);
+    }
+    return k->soft;
 }
 
 static void broken_destroy(jbi_backend *b)
@@ -83,7 +110,16 @@ static void broken_submit(jbi_backend *b, const jbi_prim *p)
 
 static void broken_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color)
 {
-    inner(b)->fill(inner(b), x, y, w, h, color);
+    Broken *k = (Broken *)b;
+    jbi_backend *s = inner(b);
+
+    if (k->mode != BROKEN_DROP_FILL) {
+        s->fill(s, x, y, w, h, color);
+        return;
+    }
+    k->held = 1;
+    k->fx = x, k->fy = y, k->fw = w, k->fh = h;
+    k->fcolor = color;
 }
 
 static void broken_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
@@ -110,6 +146,8 @@ static void broken_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, i
     uint16_t pixel;
 
     s->copy(s, sx, sy, dx, dy, w, h, mask);
+    if (((Broken *)b)->mode != BROKEN_COPY)
+        return;
     s->store(s, dx, dy, 1, 1, &pixel);
     pixel ^= 1;
     s->load(s, dx, dy, 1, 1, &pixel, none);
@@ -117,7 +155,10 @@ static void broken_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, i
 
 static void broken_flush(jbi_backend *b)
 {
-    inner(b)->flush(inner(b));
+    Broken *k = (Broken *)b;
+
+    k->held = 0; /* soft-drop-last-fill's fault */
+    k->soft->flush(k->soft);
 }
 
 static int broken_checkpoint_begin(jbi_backend *b)
@@ -145,7 +186,9 @@ static int broken_plane_size(const jbi_backend *b, int plane, int *width, int *h
 static void broken_read_raw(jbi_backend *b, int plane, int x, int y, int w, int h,
                             uint16_t *dst)
 {
-    inner(b)->test->read_raw(inner(b), plane, x, y, w, h, dst);
+    jbi_backend *s = ((Broken *)b)->soft;
+
+    s->test->read_raw(s, plane, x, y, w, h, dst);
 }
 
 static void broken_write_raw(jbi_backend *b, int plane, int x, int y, int w, int h,
@@ -179,12 +222,11 @@ static void broken_persp_spans(const jbi_backend *b, int *span, int *span_1x)
     inner_c(b)->test->persp_spans(inner_c(b), span, span_1x);
 }
 
-static jbi_backend *broken_factory(const jbi_config *cfg, void *user, int *scale,
-                                   jbi_create_status *status)
+static jbi_backend *broken_make(const jbi_config *cfg, int mode, int *scale,
+                                jbi_create_status *status)
 {
     Broken *k = jbi_calloc(&cfg->alloc, 1, sizeof *k);
 
-    (void)user;
     *status = JBI_CREATE_NO_MEMORY;
     if (k == NULL)
         return NULL;
@@ -194,6 +236,7 @@ static jbi_backend *broken_factory(const jbi_config *cfg, void *user, int *scale
         return NULL;
     }
     k->alloc = cfg->alloc;
+    k->mode = mode;
     k->base.destroy = broken_destroy;
     k->base.configure = broken_configure;
     k->base.threads = broken_threads;
@@ -224,6 +267,20 @@ static jbi_backend *broken_factory(const jbi_config *cfg, void *user, int *scale
     return &k->base;
 }
 
+static jbi_backend *broken_copy_factory(const jbi_config *cfg, void *user, int *scale,
+                                        jbi_create_status *status)
+{
+    (void)user;
+    return broken_make(cfg, BROKEN_COPY, scale, status);
+}
+
+static jbi_backend *drop_fill_factory(const jbi_config *cfg, void *user, int *scale,
+                                      jbi_create_status *status)
+{
+    (void)user;
+    return broken_make(cfg, BROKEN_DROP_FILL, scale, status);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Choosing the backend */
 
@@ -244,7 +301,11 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
         return 0;
     }
     if (strcmp(name, "soft-broken-copy") == 0) {
-        *factory = broken_factory;
+        *factory = broken_copy_factory;
+        return 0;
+    }
+    if (strcmp(name, "soft-drop-last-fill") == 0) {
+        *factory = drop_fill_factory;
         return 0;
     }
     if (strcmp(name, "vk") == 0) {
@@ -256,7 +317,8 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
         return -1;
 #endif
     }
-    *why = "unknown backend; the backends are soft, vk and soft-broken-copy";
+    *why = "unknown backend; the backends are soft, vk, soft-broken-copy and "
+           "soft-drop-last-fill";
     return -1;
 }
 

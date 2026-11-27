@@ -47,6 +47,10 @@
  *   --passes P         jbc: passes of the main loop played, the first
  *                      included (default 3: the fixtures' pass 1 and
  *                      their window of 2)
+ *   --require-threads N   refuse to run (exit status 2) unless both
+ *                      contexts run on N rasterising threads (jbi_threads):
+ *                      a run meant to test queued work must not quietly
+ *                      draw at once, as a build without threads would
  *   --per-op           compare after every operation (localising mode)
  *   --no-localise      report a difference without localising it
  *
@@ -90,7 +94,8 @@ static struct {
     void *user[2];
     int per_op, localise, alone;
     int scale, threads, exact_1x, passes;
-} opt = {{"soft", NULL}, {NULL, NULL}, {NULL, NULL}, 0, 1, 0, 0, 0, 1, 3};
+    int require_threads; /* --require-threads: 0, or the threads both must run on */
+} opt = {{"soft", NULL}, {NULL, NULL}, {NULL, NULL}, 0, 1, 0, 0, 0, 1, 3, 0};
 
 static void die(const char *fmt, ...)
 {
@@ -184,39 +189,53 @@ typedef struct {
     unsigned op;       /* the current operation's index in the input */
     char what[256];    /* the current operation */
     int differs;
-    int unsupported;   /* the difference: the candidate left primitives undrawn */
+    int unsupported;   /* the difference: a backend left primitives undrawn */
+    const char *kind;  /* what the first difference is in (planes, a returned value, ...) */
     char diff[640];    /* the first difference */
     unsigned long observations;
 } Pair;
 
 static Pair pair;
 
-static void differ(Pair *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void differ(Pair *p, const char *kind, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
 
-/* Whether the candidate has left primitives undrawn that it does not
+/* Whether either backend has left primitives undrawn that it does not
    support yet (backend_select.h): a difference of its own, reported as
-   such (and not localised), whether or not any pixel shows it. */
+   such (and not localised), whether or not any pixel shows it. The
+   reference is checked too, since --reference may name any backend. */
 static int undrawn(Pair *p)
 {
-    long n = p->ctx[1] != NULL ? jbt_unsupported_draws(p->ctx[1]) : 0;
+    int k;
 
-    if (n == 0 || p->differs)
+    if (p->differs)
         return p->unsupported;
-    p->differs = p->unsupported = 1;
-    snprintf(p->diff, sizeof p->diff,
-             "%s did not draw %ld primitive%s it does not support yet, so this input cannot "
-             "be compared on it",
-             opt.name[1], n, n == 1 ? "" : "s");
-    return 1;
+    for (k = 0; k < 2; ++k) {
+        long n = p->ctx[k] != NULL ? jbt_unsupported_draws(p->ctx[k]) : 0;
+
+        if (n == 0)
+            continue;
+        p->differs = p->unsupported = 1;
+        p->kind = "undrawn primitives";
+        snprintf(p->diff, sizeof p->diff,
+                 "%s (the %s) did not draw %ld primitive%s it does not support yet, so this "
+                 "input cannot be compared on it",
+                 opt.name[k], k == 0 ? "reference" : "candidate", n, n == 1 ? "" : "s");
+        return 1;
+    }
+    return 0;
 }
 
-static void differ(Pair *p, const char *fmt, ...)
+/* The first difference of the input: kind says what differs ("the
+   planes", "a returned value", ...), for the localiser's report. */
+static void differ(Pair *p, const char *kind, const char *fmt, ...)
 {
     va_list ap;
 
     if (p->differs || undrawn(p))
         return;
     p->differs = 1;
+    p->kind = kind;
     va_start(ap, fmt);
     vsnprintf(p->diff, sizeof p->diff, fmt, ap);
     va_end(ap);
@@ -225,7 +244,7 @@ static void differ(Pair *p, const char *fmt, ...)
 static void compare_int(Pair *p, const char *what, long long a, long long b)
 {
     if (a != b)
-        differ(p, "%s: %s %lld, %s %lld", what, opt.name[0], a, opt.name[1], b);
+        differ(p, "a returned value", "%s: %s %lld, %s %lld", what, opt.name[0], a, opt.name[1], b);
 }
 
 /* n 16-bit pixels returned by both, rows w apart. */
@@ -238,7 +257,7 @@ static void compare_pixels(Pair *p, const char *what, const uint16_t *a, const u
         if (a[i] != b[i] && count++ == 0)
             first = i;
     if (count != 0)
-        differ(p, "%s: %zu of %zu pixels differ; first at (%d, %d) of the rectangle: %s 0x%04x, "
+        differ(p, "the returned pixels", "%s: %zu of %zu pixels differ; first at (%d, %d) of the rectangle: %s 0x%04x, "
                   "%s 0x%04x",
                what, count, n, (int)(first % (size_t)w), (int)(first / (size_t)w), opt.name[0],
                a[first], opt.name[1], b[first]);
@@ -253,7 +272,7 @@ static void compare_bytes(Pair *p, const char *what, const unsigned char *a,
         if (a[i] != b[i] && count++ == 0)
             first = i;
     if (count != 0)
-        differ(p, "%s: %zu of %zu bytes differ; first at byte %zu of row %zu: %s 0x%02x, "
+        differ(p, "the returned bytes", "%s: %zu of %zu bytes differ; first at byte %zu of row %zu: %s 0x%02x, "
                   "%s 0x%02x",
                what, count, n, first % stride, first / stride, opt.name[0], a[first],
                opt.name[1], b[first]);
@@ -279,7 +298,7 @@ static void compare_planes(Pair *p, const char *where)
         for (k = 0; k < 2; ++k)
             has[k] = jbt_plane_size(p->ctx[k], plane, &w[k], &h[k]);
         if (has[0] != has[1] || w[0] != w[1] || h[0] != h[1]) {
-            differ(p, "%s: the %s plane is %d x %d on %s, %d x %d on %s", where,
+            differ(p, "the planes", "%s: the %s plane is %d x %d on %s, %d x %d on %s", where,
                    plane_name[plane], w[0], h[0], opt.name[0], w[1], h[1], opt.name[1]);
             return;
         }
@@ -311,7 +330,7 @@ static void compare_planes(Pair *p, const char *where)
                 }
         }
         if (count != 0)
-            differ(p, "%s: the %s plane (%d x %d): %lu pixel%s differ%s in (%d, %d)-(%d, %d); "
+            differ(p, "the planes", "%s: the %s plane (%d x %d): %lu pixel%s differ%s in (%d, %d)-(%d, %d); "
                       "first at (%d, %d): %s 0x%04x, %s 0x%04x",
                    where, plane_name[plane], w[0], h[0], count, count == 1 ? "" : "s",
                    count == 1 ? "s" : "", x0, y0, x1, y1, fx, fy,
@@ -328,6 +347,25 @@ static void after_op(Pair *p)
     jbi_flush(p->ctx[0]);
     jbi_flush(p->ctx[1]);
     compare_planes(p, "with everything queued drawn");
+}
+
+/*
+ * The end of an input: the planes as the released work left them, then
+ * again with everything still queued drawn on both. The second look is the
+ * one that tests the final batch: without it a backend that loses queued
+ * work (a fill never drawn) agrees with the reference to the end, which
+ * holds it queued too.
+ */
+static void compare_end(Pair *p, const char *where)
+{
+    char what[160];
+
+    snprintf(what, sizeof what, "%s, raw", where);
+    compare_planes(p, what);
+    jbi_flush(p->ctx[0]);
+    jbi_flush(p->ctx[1]);
+    snprintf(what, sizeof what, "%s, with everything queued drawn", where);
+    compare_planes(p, what);
 }
 
 static void set_what(Pair *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -375,6 +413,23 @@ static jb_context *create_internal(Pair *p, int k, const jbi_config *base)
                                              : "out of memory");
     (void)jbt_ops(ctx);
     return ctx;
+}
+
+/* --require-threads: the contexts as configured run on the threads asked
+   for, so the run tests what it is meant to (queued work, with soft's
+   queue mode above one thread). */
+static void check_threads(Pair *p)
+{
+    int k;
+
+    if (opt.require_threads == 0)
+        return;
+    for (k = 0; k < 2; ++k)
+        if (jbi_threads(p->ctx[k]) != opt.require_threads)
+            die("%s runs on %d thread%s, not the %d --require-threads asks for: this run "
+                "would not test queued work",
+                opt.name[k], jbi_threads(p->ctx[k]), jbi_threads(p->ctx[k]) == 1 ? "" : "s",
+                opt.require_threads);
 }
 
 static void destroy_pair(Pair *p)
@@ -440,6 +495,9 @@ static void seed_store(Pair *p, trace_reader *r)
     n = trace_u32(r);
     free(trace_u16s(r, n)); /* the recording's pixels are seed_replay's to check */
     add_what(p, " (%d, %d) %d x %d", v[0], v[1], v[2], v[3]);
+    /* Raw first: the store finishes queued work and may fill in stale
+       tiles, which could hide a difference in either. */
+    compare_planes(p, "the planes before the store");
     for (k = 0; k < 2; ++k) {
         got[k] = xmalloc((size_t)n * sizeof *got[k]);
         jbi_store(p->ctx[k], v[0], v[1], v[2], v[3], got[k]);
@@ -456,6 +514,9 @@ static void compare_scanout(Pair *p, int x, int y, int w, int h, int rgb24, int 
     unsigned char *f[2];
     int fw[2], fh[2], fs[2], ff[2], k;
 
+    /* Raw first, as before a store: a scanout finishes queued work and
+       fills in the stale tiles it reads. */
+    compare_planes(p, "the planes before the scanout");
     for (k = 0; k < 2; ++k) {
         f[k] = xmalloc(jbi_scanout_bytes(p->ctx[k]));
         ff[k] = jbi_scanout(p->ctx[k], x, y, w, h, rgb24, enabled, f[k], &fw[k], &fh[k], &fs[k]);
@@ -531,6 +592,7 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
         for (k = 0; k < 2; ++k)
             ret[k] = jbi_gp0(p->ctx[k], words, (int)n);
         compare_int(p, "jbi_gp0's words consumed", ret[0], ret[1]);
+        compare_planes(p, "the planes after jbi_gp0");
         free(words);
         break;
     }
@@ -592,6 +654,9 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
             v[i] = trace_i32(r);
         add_what(p, " (%d, %d, %d)", map_scale(v[0]), v[1],
                  opt.threads > 0 ? opt.threads : v[2]);
+        /* Raw first: a configuration finishes queued work and fills in
+           every stale tile. */
+        compare_planes(p, "the planes before jbi_configure");
         for (k = 0; k < 2; ++k) {
             ret[k] = jbi_configure(p->ctx[k], map_scale(v[0]), v[1],
                                    opt.threads > 0 ? opt.threads : v[2]);
@@ -599,6 +664,7 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
         }
         compare_int(p, "jbi_configure's scale", ret[0], ret[1]);
         compare_int(p, "jbi_threads", threads[0], threads[1]);
+        compare_planes(p, "the planes after jbi_configure");
         break;
     }
     case TRACE_OP_SET_EXACT_1X:
@@ -612,6 +678,7 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
             jbi_set_texture_mapping(p->ctx[k], v[0]);
         break;
     case TRACE_OP_VRAM_GET:
+        compare_planes(p, "the planes before VRAM_GET");
         for (k = 0; k < 2; ++k)
             jbt_ops(p->ctx[k])->resolve(jbi_context_backend(p->ctx[k]));
         compare_planes(p, "the planes after VRAM_GET");
@@ -639,6 +706,7 @@ static void seed_op(Pair *p, trace_reader *r, unsigned code)
     case TRACE_OP_PRECISE_STATS:
         (void)trace_i32(r);
         (void)trace_i32(r);
+        compare_planes(p, "the planes at PRECISE_STATS");
         compare_int(p, "precise lookups", p->fake[0].lookups, p->fake[1].lookups);
         compare_int(p, "precise hits", p->fake[0].hits, p->fake[1].hits);
         for (k = 0; k < 2; ++k)
@@ -684,11 +752,17 @@ static void seed_run(Pair *p, char **paths, int n)
         trace_open(&r, paths[i], name, sizeof name, &pre);
         if (opt.alone)
             seed_prelude(p, &r, &pre);
+        check_threads(p);
         for (p->op = 0; !p->differs; ++p->op) {
             code = trace_next_op(&r);
             set_what(p, "op %u of %s (%s)", p->op, name, trace_op_name(code));
             if (code == TRACE_OP_END) {
-                compare_planes(p, "the scene's end");
+                /* A scene's end inside a sequence goes on into the next
+                   scene: raw only, so as not to flush its batch. */
+                if (opt.alone || i == n - 1)
+                    compare_end(p, "the end of the input");
+                else
+                    compare_planes(p, "the scene's end");
                 break;
             }
             seed_op(p, &r, code);
@@ -707,12 +781,16 @@ static void jbc_vram(Pair *p, const char *where)
     int k, ret[2];
     char what[96];
 
+    /* Raw first: jb_vram_read finishes queued work and fills in stale
+       tiles. */
+    snprintf(what, sizeof what, "the planes at %s, before jb_vram_read", where);
+    compare_planes(p, what);
     for (k = 0; k < 2; ++k)
         ret[k] = jb_vram_read(p->ctx[k], 0, 0, JBC_VRAM_W, JBC_VRAM_H, got[k]);
     compare_int(p, "jb_vram_read's result", ret[0], ret[1]);
     snprintf(what, sizeof what, "jb_vram_read at %s", where);
     compare_pixels(p, what, got[0], got[1], JBC_VRAM_PIXELS, JBC_VRAM_W);
-    snprintf(what, sizeof what, "the planes at %s", where);
+    snprintf(what, sizeof what, "the planes at %s, after jb_vram_read", where);
     compare_planes(p, what);
 }
 
@@ -771,6 +849,7 @@ static void jbc_run(Pair *p, const char *path)
             die("%s: jb_create: %s", opt.name[k], jb_result_string(r));
         (void)jbt_ops(p->ctx[k]);
     }
+    check_threads(p);
     for (i = l.first, p->op = 0; !p->differs; ++p->op) {
         uint32_t op = l.w[i];
         unsigned code = JBC_OP_CODE(op), j;
@@ -800,6 +879,7 @@ static void jbc_run(Pair *p, const char *path)
             }
             break;
         case JBC_READ:
+            compare_planes(p, "the planes before the reads");
             for (j = 0; j < w[1]; ++j) {
                 uint32_t got[2];
 
@@ -812,12 +892,15 @@ static void jbc_run(Pair *p, const char *path)
             break;
         case JBC_WAIT:
         case JBC_DRAWSYNC:
+            compare_planes(p, "the planes at a wait");
             compare_int(p, "GPUSTAT at a wait", jb_gpustat(p->ctx[0]), jb_gpustat(p->ctx[1]));
             break;
         case JBC_LOOP:
             jbc_vram(p, "LOOP (pass 1)");
             body = i + 1 + cnt;
             pass = 1;
+            if (opt.passes <= 1)
+                goto done;
             break;
         case JBC_END:
             if (body != 0)
@@ -837,6 +920,7 @@ static void jbc_run(Pair *p, const char *path)
         i += 1 + cnt;
     }
 done:
+    compare_end(p, "the end of the input");
     if (!p->differs)
         jbc_frame(p);
     destroy_pair(p);
@@ -928,9 +1012,18 @@ static uint32_t xy(int x, int y)
 }
 
 /* A vertex near (cx, cy). */
+/*
+ * The generator draws every random value into a variable of its own, in
+ * a written order: the order in which a compiler evaluates function
+ * arguments or the operands of | is unspecified, and a seed must give the
+ * same stream with every compiler.
+ */
 static uint32_t vertex(int cx, int cy, int spread)
 {
-    return xy(cx + below(2 * spread + 1) - spread, cy + below(2 * spread + 1) - spread);
+    int x = cx + below(2 * spread + 1) - spread;
+    int y = cy + below(2 * spread + 1) - spread;
+
+    return xy(x, y);
 }
 
 static uint32_t colour(void)
@@ -951,13 +1044,20 @@ static void gp0_both(Pair *p, const uint32_t *w, int n)
    depth (4, 8 or 15 bits). */
 static uint32_t tpage(void)
 {
-    return (uint32_t)below(16) | (uint32_t)below(2) << 4 | (uint32_t)below(4) << 5 |
-           (uint32_t)below(3) << 7;
+    uint32_t x = (uint32_t)below(16);
+    uint32_t y = (uint32_t)below(2);
+    uint32_t semi = (uint32_t)below(4);
+    uint32_t depth = (uint32_t)below(3);
+
+    return x | y << 4 | semi << 5 | depth << 7;
 }
 
 static uint32_t clut(void)
 {
-    return (uint32_t)below(64) | (uint32_t)coord(512) << 6;
+    uint32_t x = (uint32_t)below(64);
+    uint32_t y = (uint32_t)coord(512);
+
+    return x | y << 6;
 }
 
 static uint32_t uv(void)
@@ -980,8 +1080,11 @@ static int fuzz_tri(uint32_t *w, int textured)
         if (i > 0 && gouraud)
             w[n++] = colour();
         w[n++] = vertex(cx, cy, spread);
-        if (textured)
-            w[n++] = uv() | (i == 0 ? clut() << 16 : i == 1 ? tpage() << 16 : 0);
+        if (textured) {
+            uint32_t t = uv();
+
+            w[n++] = t | (i == 0 ? clut() << 16 : i == 1 ? tpage() << 16 : 0);
+        }
     }
     return n;
 }
@@ -1005,17 +1108,26 @@ static int fuzz_line(uint32_t *w)
 
 static int fuzz_rect(uint32_t *w, int textured)
 {
-    int size = below(4), n = 0;
+    int size = below(4), n = 0, x, y;
     uint32_t cmd = 0x60u | (uint32_t)size << 3 | (uint32_t)below(2) << 1;
 
     if (textured)
         cmd |= 0x04u | (uint32_t)below(2);
+
     w[n++] = cmd << 24 | colour();
-    w[n++] = xy(below(1200) - 88, below(640) - 64);
-    if (textured)
-        w[n++] = uv() | clut() << 16;
-    if (size == 0)
-        w[n++] = xy(extent(256), extent(256));
+    x = below(1200) - 88;
+    y = below(640) - 64;
+    w[n++] = xy(x, y);
+    if (textured) {
+        uint32_t t = uv();
+
+        w[n++] = t | clut() << 16;
+    }
+    if (size == 0) {
+        x = extent(256);
+        y = extent(256);
+        w[n++] = xy(x, y);
+    }
     return n;
 }
 
@@ -1042,6 +1154,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         p->ctx[k] = create_internal(p, k, &cfg);
         jbi_reset_state(p->ctx[k]);
     }
+    check_threads(p);
     gp0_both(p, env, 3);
     for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i)
         total += (features & kinds[i].feature) ? kinds[i].weight : 0;
@@ -1094,6 +1207,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             ww = extent(JBI_VRAM_W), hh = extent(64);
             set_what(p, "op %u of seed %u: %s (%d, %d) %d x %d", p->op, seed,
                      one ? "store_1x" : "store", x, y, ww, hh);
+            compare_planes(p, "the planes before the store");
             for (k = 0; k < 2; ++k) {
                 got[k] = xmalloc((size_t)ww * hh * sizeof *got[k]);
                 (one ? jbi_store_1x : jbi_store)(p->ctx[k], x, y, ww, hh, got[k]);
@@ -1145,16 +1259,20 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             n = 0;
             switch (below(8)) {
             case 0: /* draw mode: page, semi-transparency, dithering */
-                w[n++] = 0xe1000000u | tpage() | (uint32_t)below(2) << 9 | 1u << 10;
+                x = (int)tpage();
+                y = below(2); /* dithering */
+                w[n++] = 0xe1000000u | (uint32_t)x | (uint32_t)y << 9 | 1u << 10;
                 break;
             case 1: /* drawing area and offset */
                 if (kind == F_TRI || below(4) == 0) {
                     x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
                     w[n++] = 0xe3000000u | (uint32_t)x | (uint32_t)y << 10;
-                    w[n++] = 0xe4000000u | (uint32_t)(x + below(JBI_VRAM_W - x)) |
-                             (uint32_t)(y + below(JBI_VRAM_H - y)) << 10;
-                    w[n++] = 0xe5000000u | ((uint32_t)(below(256) - 128) & 0x7ffu) |
-                             ((uint32_t)(below(256) - 128) & 0x7ffu) << 11;
+                    x2 = x + below(JBI_VRAM_W - x);
+                    y2 = y + below(JBI_VRAM_H - y);
+                    w[n++] = 0xe4000000u | (uint32_t)x2 | (uint32_t)y2 << 10;
+                    x2 = below(256) - 128;
+                    y2 = below(256) - 128;
+                    w[n++] = 0xe5000000u | ((uint32_t)x2 & 0x7ffu) | ((uint32_t)y2 & 0x7ffu) << 11;
                 }
                 break;
             case 2: /* texture window */
@@ -1193,7 +1311,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     }
     if (!p->differs) {
         set_what(p, "the end of seed %u", seed);
-        compare_planes(p, "the end");
+        compare_end(p, "the end of the input");
     }
     destroy_pair(p);
 }
@@ -1229,6 +1347,7 @@ static int play(const Input *in, int per_op, int localising)
     memset(p->diff, 0, sizeof p->diff);
     p->differs = 0;
     p->unsupported = 0;
+    p->kind = "";
     p->per_op = per_op;
     if (in->kind == 0)
         seed_run(p, in->paths, in->npaths);
@@ -1252,9 +1371,12 @@ static int run(const Input *in)
     printf("DIFF %s: %s %s: %s\n", name, opt.per_op ? "after" : "at", pair.what, pair.diff);
     if (opt.per_op || !opt.localise || pair.unsupported)
         return 1;
+    /* The first mismatch of any kind under per-operation flushing: the
+       planes after an operation, or a value, pixels or bytes it returned. */
     if (play(in, 1, 1))
-        printf("LOCALISED %s: the planes first differ after %s: %s\n", name, pair.what,
-               pair.diff);
+        printf("LOCALISED %s: op by op, with all queued work finished after each, the first "
+               "mismatch is in %s, at %s: %s\n",
+               name, pair.kind, pair.what, pair.diff);
     else
         printf("LOCALISED %s: played op by op, finishing all queued work after each, the "
                "backends agree throughout: the difference depends on batching (a missing "
@@ -1271,7 +1393,7 @@ static void usage(void)
             "       parity [OPTIONS] fuzz FIRST LAST OPS FEATURES\n"
             "options: --backend NAME, --reference NAME, --scale S, --threads N, "
             "--exact-1x 0|1,\n"
-            "         --passes P, --alone, --per-op, --no-localise\n");
+            "         --passes P, --alone, --require-threads N, --per-op, --no-localise\n");
     exit(2);
 }
 
@@ -1292,6 +1414,8 @@ int main(int argc, char **argv)
             opt.threads = atoi(argv[++i]);
         else if (strcmp(argv[i], "--exact-1x") == 0 && i + 1 < argc)
             opt.exact_1x = atoi(argv[++i]) != 0;
+        else if (strcmp(argv[i], "--require-threads") == 0 && i + 1 < argc)
+            opt.require_threads = atoi(argv[++i]);
         else if (strcmp(argv[i], "--passes") == 0 && i + 1 < argc)
             opt.passes = atoi(argv[++i]);
         else if (strcmp(argv[i], "--alone") == 0)
@@ -1304,7 +1428,7 @@ int main(int argc, char **argv)
             usage();
     }
     if (i >= argc || opt.scale < 0 || opt.scale > JBI_MAX_SCALE || opt.threads < 0 ||
-        opt.threads > 64 || opt.passes < 1)
+        opt.threads > 64 || opt.passes < 1 || opt.require_threads < 0)
         usage();
     for (k = 0; k < 2; ++k)
         if (jbt_backend_lookup(opt.name[k], &opt.factory[k], &opt.user[k], &why) != 0)

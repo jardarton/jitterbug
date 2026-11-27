@@ -171,11 +171,20 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL on_message(VkDebugUtilsMessageSeverityFlag
     jbi_vk_device *d = user;
     int error = (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0;
 
-    (void)types;
+    const char *text = data != NULL && data->pMessage != NULL ? data->pMessage : "";
+
     if (error)
         ++d->validation_errors;
-    jbi_vk_log(d, "jitterbug: Vulkan validation %s: %s", error ? "error" : "warning",
-               data != NULL && data->pMessage != NULL ? data->pMessage : "");
+    if (d->log != NULL) {
+        jbi_vk_log(d, "jitterbug: Vulkan validation %s: %s", error ? "error" : "warning", text);
+    } else if (error || (types & ~VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT)) {
+        /* Validation was asked for (only then is there a messenger) by a
+           caller with no log, such as a test choosing the backend through
+           JB_VULKAN_VALIDATION: its findings must still be seen. The
+           loader's general notes are left out. */
+        fprintf(stderr, "jitterbug: Vulkan validation %s: %s\n", error ? "error" : "warning",
+                text);
+    }
     return VK_FALSE;
 }
 

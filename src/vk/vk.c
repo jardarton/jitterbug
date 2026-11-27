@@ -87,10 +87,17 @@
  *     with the slot each was given (jbi_rec_draw.clut), which the shader
  *     reads from the pool.
  *
- * The queue policy runs in the GPU's mode: a queue of JBI_VK_QUEUE_MAX (as
- * the software backend's), split (self-sampling primitives are ALONE),
- * no scaled plane in this version. The sink records what each event asks
- * for and returns; it keeps the queue's fills as jbi_fill_rec records
+ * The queue policy runs in the software backend's mode for the same
+ * configuration (set_mode): with one thread at 1x no queue, each
+ * primitive a DRAW, otherwise a queue of JBI_VK_QUEUE_MAX split between
+ * threads (self-sampling primitives ALONE); no scaled plane in this
+ * version. Soft's mode, not a GPU's own, because the two must release the
+ * same work at the same moments for their raw planes to agree
+ * (src/core/backend.h, "Released work"), which the parity runner and the
+ * seed traces compare. (When textured primitives are drawn, a DRAW that
+ * samples its own tiles must be drawn serially here, as an ALONE is, since
+ * a dispatch's invocations run together.) The sink records what each event
+ * asks for and returns; it keeps the queue's fills as jbi_fill_rec records
  * (src/raster/setup.h), which a FLUSH draws, binned into tiles on the CPU
  * (transfer.c), in one dispatch for most queues.
  */
@@ -179,7 +186,8 @@ static void vk_event(void *user, const jbi_policy_event *e)
     case JBI_POLICY_ALONE:
     case JBI_POLICY_DRAW:
         /* ALONE comes only for textured primitives, not drawn yet; DRAW
-           never, with a queue. Either is a queue of one. */
+           for every primitive with one thread (no queue). Either is a
+           queue of one. */
         enqueue(s, e->prim);
         draw_queue(s);
         break;
@@ -212,6 +220,14 @@ static int threads_for(int threads)
     return jbi_pool_can_grow() ? jbi_threads_wanted(threads) : 1;
 }
 
+/* The policy's mode, as the software backend sets it for the same threads
+   at 1x (src/soft/soft.c, set_mode): no queue with one thread. Only with
+   nothing queued (after a flush or a configure). */
+static void set_mode(jbi_vk *s)
+{
+    jbi_policy_set_mode(&s->policy, s->threads > 1 ? JBI_VK_QUEUE_MAX : 0, s->threads > 1, 0);
+}
+
 static void vk_submit(jbi_backend *b, const jbi_prim *p)
 {
     jbi_vk *s = (jbi_vk *)b;
@@ -241,7 +257,7 @@ static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan backend draws at 1x only; drawing at 1x");
     s->threads = threads_for(threads);
     s->dither = dither;
-    jbi_policy_set_mode(&s->policy, JBI_VK_QUEUE_MAX, 1, 0);
+    set_mode(s);
     return 1;
 }
 
@@ -256,6 +272,7 @@ static int vk_set_threads(jbi_backend *b, int threads)
 
     jbi_policy_flush(&s->policy);
     s->threads = threads_for(threads);
+    set_mode(s);
     return s->threads;
 }
 
@@ -301,6 +318,76 @@ static void vk_destroy(jbi_backend *b)
     jbi_policy_flush(&s->policy);
     jbi_vk_finish(s);
     release(s);
+}
+
+/* ------------------------------------------------------------------------ */
+/* The test-only operations (backend.h), with the software backend's
+   semantics at 1x: the raw planes as the released work left them, which
+   here means what has been recorded, run; nothing queued is drawn. */
+
+static int test_plane_size(const jbi_backend *b, int plane, int *width, int *height)
+{
+    int n = plane == JBI_PLANE_1X; /* no scaled plane in this version */
+
+    (void)b;
+    *width = JBI_VRAM_W * n;
+    *height = JBI_VRAM_H * n;
+    return n;
+}
+
+static void test_read_raw(jbi_backend *b, int plane, int x, int y, int w, int h, uint16_t *dst)
+{
+    (void)plane; /* the 1x plane, the only one */
+    jbi_vk_read_raw((jbi_vk *)b, x, y, w, h, dst);
+}
+
+static void test_write_raw(jbi_backend *b, int plane, int x, int y, int w, int h,
+                           const uint16_t *src)
+{
+    (void)plane;
+    jbi_vk_write_raw((jbi_vk *)b, x, y, w, h, src);
+}
+
+/* VRAM_GET, LOWRES_RESOLVE, LOWRES_MARK: the policy calls backend.h names,
+   whose events the sink carries out (at 1x nothing is ever stale, so only
+   resolve's flush draws anything). */
+static void test_resolve(jbi_backend *b)
+{
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_policy_flush(&s->policy);
+    jbi_policy_resolve(&s->policy, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
+}
+
+static void test_lowres_resolve(jbi_backend *b, int x, int y, int w, int h)
+{
+    jbi_policy_resolve(&((jbi_vk *)b)->policy, x, y, w, h);
+}
+
+static void test_lowres_mark(jbi_backend *b, int x, int y, int w, int h)
+{
+    jbi_policy_mark_stale(&((jbi_vk *)b)->policy, x, y, w, h);
+}
+
+/* HIRES_REPLICATE: nothing without a scaled plane, as at 1x in soft. */
+static void test_replicate(jbi_backend *b)
+{
+    (void)b;
+}
+
+static void test_persp_spans(const jbi_backend *b, int *span, int *span_1x)
+{
+    const jbi_vk *s = (const jbi_vk *)b;
+
+    *span = s->persp_span;
+    *span_1x = s->persp_span_1x;
+}
+
+/* A span from the configuration, or its default (as the software backend
+   takes them). */
+static int span_or(int span, int fallback)
+{
+    return span >= 1 && span <= JBI_PERSP_SPAN_MAX ? span : fallback;
 }
 
 /* VRAM and the pool zero, as the software backend's start. */
@@ -372,6 +459,17 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->base.checkpoint_begin = NULL; /* a later version */
     s->base.checkpoint_rollback = NULL;
     s->base.scanout = jbi_vk_op_scanout;
+    s->test.plane_size = test_plane_size;
+    s->test.read_raw = test_read_raw;
+    s->test.write_raw = test_write_raw;
+    s->test.resolve = test_resolve;
+    s->test.lowres_resolve = test_lowres_resolve;
+    s->test.lowres_mark = test_lowres_mark;
+    s->test.replicate = test_replicate;
+    s->test.persp_spans = test_persp_spans;
+    s->base.test = &s->test;
+    s->persp_span = span_or(cfg->persp_span, JBI_PERSP_SPAN);
+    s->persp_span_1x = span_or(cfg->persp_span_1x, JBI_PERSP_SPAN_1X);
     /* Cannot fail: the pool is large enough (vk_state.h). */
     (void)jbi_policy_init(&s->policy, JBI_VK_POOL, cfg->exact_1x, vk_event, s);
     s->threads = 1;
@@ -380,6 +478,21 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     *scale = vk_configure(&s->base, cfg->scale, cfg->dither, cfg->threads);
     *result = JBI_VK_OK;
     return &s->base;
+}
+
+/* The factory (config.h): jbi_vk_create with its reasons as the context's.
+   No fallback to another backend. */
+jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
+                            jbi_create_status *status)
+{
+    const jbi_vk_options *opt = user;
+    int result;
+    jbi_backend *b = jbi_vk_create(cfg, opt, scale, &result);
+
+    *status = b != NULL                    ? JBI_CREATE_OK
+              : result == JBI_VK_NO_MEMORY ? JBI_CREATE_NO_MEMORY
+                                           : JBI_CREATE_UNSUPPORTED;
+    return b;
 }
 
 /* ------------------------------------------------------------------------ */

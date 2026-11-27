@@ -110,14 +110,11 @@ void jbi_vk_fill_queue(jbi_vk *s)
  * and GP0's row-by-row loads (src/core/gp0.c, load_words) become one
  * dispatch (vk.c, "Loads"). Nothing waits for the device.
  */
-void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
-                    jbi_mask mask)
+static void stage_load(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src, jbi_mask mask)
 {
-    jbi_vk *s = (jbi_vk *)b;
     jbi_vk_load *l = &s->load;
     uint32_t pitch = (uint32_t)(w + (w & 1)), off, *d;
 
-    jbi_policy_load(&s->policy);
     if (s->failed)
         return;
     off = jbi_vk_reserve(s, (size_t)pitch * h * 2);
@@ -149,6 +146,27 @@ void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *
     l->src = off / 2;
     l->pitch = pitch;
     l->mask = mask;
+}
+
+void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
+                    jbi_mask mask)
+{
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_policy_load(&s->policy);
+    stage_load(s, x, y, w, h, src, mask);
+}
+
+/* POKE (backend.h, write_raw): a load with no mask, recorded after the
+   released work and before anything queued, which the policy does not
+   hear of, so nothing queued is drawn first. */
+void jbi_vk_write_raw(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src)
+{
+    jbi_mask none;
+
+    none.check = 0;
+    none.set = 0;
+    stage_load(s, x, y, w, h, src, none);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -206,6 +224,22 @@ static const uint32_t *read_rows(jbi_vk *s, int y, int h)
 static uint16_t pixel(const uint32_t *row, int x)
 {
     return (uint16_t)(row[x >> 1] >> ((x & 1) * 16));
+}
+
+/* CAPTURE (backend.h, read_raw): the rectangle (inside VRAM) as the
+   released work left it: what has been recorded runs, the queue stays
+   queued. */
+void jbi_vk_read_raw(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
+{
+    const uint32_t *rows = read_rows(s, y, h);
+
+    if (rows == NULL) {
+        memset(dst, 0, (size_t)w * h * sizeof *dst);
+        return;
+    }
+    for (int j = 0; j < h; ++j, rows += JBI_VK_WORDS_W)
+        for (int i = 0; i < w; ++i)
+            *dst++ = pixel(rows, x + i);
 }
 
 void jbi_vk_op_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)

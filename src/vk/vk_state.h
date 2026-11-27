@@ -103,6 +103,8 @@ struct jbi_vk {
     int queued;          /* everything queued, fills or not */
 
     int threads, dither;
+    int persp_span, persp_span_1x; /* jbi_config's, after their defaults */
+    jbi_backend_test test;         /* the test-only operations (vk.c) */
     long unsupported;
     int failed;
     uint64_t dispatches, copies, submits;
@@ -150,6 +152,8 @@ void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *
 void jbi_vk_op_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst);
 void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
                     jbi_mask mask);
+void jbi_vk_read_raw(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst);
+void jbi_vk_write_raw(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src);
 int jbi_vk_op_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
                       void *pixels, int *width, int *height, int *stride);
 

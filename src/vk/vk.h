@@ -5,8 +5,9 @@
  * backend shares (src/raster). The core never depends on it: whoever
  * links jitterbug_vk creates the backend and hands it to a context.
  *
- * This version works at 1x only and draws fills; transfers, scanout and
- * the configuration calls are complete. Triangles, rectangles and lines
+ * This version works at 1x only and draws fills; transfers, scanout, the
+ * configuration calls and the test-only operations (backend.h) are
+ * complete. Triangles, rectangles and lines
  * go through the queue policy, so its state stays what the software
  * backend's would be, but are not drawn: jbi_vk_unsupported_draws says
  * that happened.
@@ -59,7 +60,8 @@ typedef struct jbi_vk_options {
        validation layer, synchronisation validation included where the
        layer has it, and report every message it gives through the
        configuration's log, errors beginning "jitterbug: Vulkan validation
-       error: ". Fails with JBI_VK_UNSUPPORTED without the layer. */
+       error: " (to stderr when there is no log). Fails with
+       JBI_VK_UNSUPPORTED without the layer. */
     int validation;
 } jbi_vk_options;
 
@@ -71,6 +73,16 @@ typedef struct jbi_vk_options {
  */
 jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int *scale,
                            int *result);
+
+/*
+ * jbi_vk_create as a backend factory (config.h, jbi_backend_factory), for
+ * jbi_config.backend: user is a jbi_vk_options (NULL for the defaults),
+ * JBI_VK_UNSUPPORTED becomes JBI_CREATE_UNSUPPORTED and JBI_VK_NO_MEMORY
+ * JBI_CREATE_NO_MEMORY. It never falls back to another backend; host
+ * memory comes from cfg->alloc.
+ */
+jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
+                            jbi_create_status *status);
 
 /* ------------------------------------------------------------------------ */
 /* Tests only. */

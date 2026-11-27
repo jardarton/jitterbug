@@ -1713,6 +1713,68 @@ if(NOT TARGET jitterbug_vk)
 endif()
 # ---- end of Parity between backends ------------------------------------------
 
+# ---- The tests that run on any backend, on Vulkan ----------------------------
+# The "backend" and "parity" tests again with JB_TEST_BACKEND=vk, on
+# lavapipe with the validation layer (JB_VULKAN_VALIDATION, which reports
+# to stderr in these tests: any "Vulkan validation error" fails them) and
+# the environment of the other Vulkan tests (_jb_vk_env). Only what the
+# Vulkan backend draws so far is registered, labelled "vk" besides its
+# soft twin's labels:
+#   parity_fuzz_phase2_vk      parity_fuzz_phase2 on Vulkan (draws at once,
+#                              as soft on one thread)
+#   parity_fuzz_phase2_4t_vk   the same on four threads (queued: fills wait
+#                              for the policy's flushes)
+#   parity_seed_phase2_vk      the one seed scene of transfers and scanout
+#                              alone (09-display_24bit)
+#   parity_jbc_phase2_vk       the one conformance list of transfers alone
+#                              (mask-bit), through the public API
+#   seed_09-display_24bit_vk   seed_09-display_24bit replayed on Vulkan
+#   parity_vk_undrawn          a stream with triangles fails on Vulkan
+#                              (exit status 1): an undrawn primitive is a
+#                              difference, never a pass by luck
+# The rest come with the phases that draw what they need (docs/plan.md):
+# phase 3 (untextured triangles) and phase 4 (textures, rectangles, lines,
+# the CLUT cache, perspective) the 1x seed scenes (seed_00 to seed_08,
+# seed_10, seed_20 to seed_23, seed_27) and parity_jbc; phase 5 checkpoint;
+# phase 6 (the scaled pass) the scaled scenes, gpu_smoke, seed_rtt,
+# seed_fixes, seed_multi, seed_sequence, seed_scale*, parity_seed,
+# parity_seed_scale3, parity_jbc_2x and parity_fuzz_all*. Until then
+#   JB_TEST_BACKEND=vk ctest -L backend
+# (with the lavapipe environment) shows how far each one gets.
+if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
+  set(_jb_vk_variants parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
+    parity_jbc_phase2_vk seed_09-display_24bit_vk)
+  add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 40 300 phase2)
+  add_test(NAME parity_fuzz_phase2_4t_vk COMMAND test_parity --threads 4 fuzz 1 40 300 phase2)
+  add_test(NAME parity_seed_phase2_vk
+    COMMAND test_parity --alone seed ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt)
+  add_test(NAME parity_jbc_phase2_vk
+    COMMAND test_parity --passes 8 jbc ${PROJECT_SOURCE_DIR}/tests/conformance/mask-bit.jbc)
+  add_test(NAME seed_09-display_24bit_vk
+    COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt
+    WORKING_DIRECTORY ${_jb_seed_out})
+  set_tests_properties(parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
+    parity_jbc_phase2_vk PROPERTIES LABELS "backend;parity;phase2;vk")
+  set_tests_properties(seed_09-display_24bit_vk PROPERTIES LABELS "backend;vk")
+  jb_expect_status(parity_vk_undrawn 1 "did not draw [0-9]+ primitives? it does not support yet"
+    NOT "Vulkan validation error"
+    COMMAND test_parity fuzz 1 1 100 tri)
+  set_tests_properties(parity_vk_undrawn PROPERTIES LABELS "parity;vk")
+  set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)
+  if(_jb_vk_validation)
+    list(APPEND _jb_vk_run_env JB_VULKAN_VALIDATION=1)
+  endif()
+  set_tests_properties(${_jb_vk_variants} parity_vk_undrawn PROPERTIES
+    ENVIRONMENT "${_jb_vk_run_env}")
+  set_tests_properties(${_jb_vk_variants} PROPERTIES
+    FAIL_REGULAR_EXPRESSION "Vulkan validation error")
+  if(_jb_vk_env_mod)
+    set_tests_properties(${_jb_vk_variants} parity_vk_undrawn PROPERTIES
+      ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
+  endif()
+endif()
+# ---- end of the tests on Vulkan -----------------------------------------------
+
 # ---- Tests that run on any backend -------------------------------------------
 # Labelled "backend" (backend_select.h says how a run picks the backend).
 set_tests_properties(${_jb_backend_tests} PROPERTIES LABELS backend)

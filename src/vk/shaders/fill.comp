@@ -1,0 +1,52 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Fills (GP0(02h)), queued jbi_fill_rec records in queue order
+// (src/raster/setup.h, "Fills"): rows (y + j) & 511 for j < h, columns
+// (x + i) & 1023 for i < w, every pixel the colour, with no mask check,
+// set or blend and no clip.
+//
+// The CPU bins the records into the 32x32-pixel tiles they cover
+// (src/vk/transfer.c). One workgroup per tile with records, each
+// invocation owning 4 of the tile's 512 words and applying the tile's
+// records, in order, to them.
+
+#include "vram.glsl"
+#include "bindings.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(push_constant) uniform Push {
+    uint recs;  // word of the first record in staging (8 words each)
+    uint tiles; // word of the tile headers: tile (column | row << 5), first, count
+    uint index; // word of the record numbers the headers' ranges are in
+} pc;
+
+void main()
+{
+    uint head = pc.tiles + gl_WorkGroupID.x * 3u;
+    uint t = staging[head], first = staging[head + 1u], count = staging[head + 2u];
+    uint tx = (t & 31u) * 16u, ty = (t >> 5) * 32u;
+
+    for (uint q = 0u; q < 4u; ++q) {
+        uint k = gl_LocalInvocationID.x + q * 128u;
+        uint wy = ty + (k >> 4), wx = tx + (k & 15u);
+        uint at = wy * WORDS_W + wx;
+        uint word = vram[at], out_word = word;
+
+        for (uint n = 0u; n < count; ++n) {
+            uint base = pc.recs + staging[pc.index + first + n] * 8u;
+            // kind, x, y, w, h, color, n, pad (jbi_fill_rec)
+            uint x = staging[base + 1u], y = staging[base + 2u];
+            uint w = staging[base + 3u], h = staging[base + 4u];
+            uint color = staging[base + 5u] & 0xffffu;
+
+            if (((wy - y) & (VRAM_H - 1u)) >= h)
+                continue;
+            for (uint hw = 0u; hw < 2u; ++hw)
+                if (((wx * 2u + hw - x) & (VRAM_W - 1u)) < w)
+                    out_word = with_half(out_word, hw, color);
+        }
+        if (out_word != word)
+            vram[at] = out_word;
+    }
+}

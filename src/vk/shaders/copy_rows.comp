@@ -1,0 +1,57 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// VRAM to VRAM when the source's and the destination's words meet: row by
+// row in order, each row read completely before it is written, exactly as
+// src/soft/transfer.c copies (a later row reads what earlier rows wrote).
+// One workgroup does the whole copy: its invocations read a row into
+// shared memory, wait for each other, write the row's destination words
+// (one owner each, as in copy.comp), and make those writes visible to the
+// whole workgroup before the next row is read.
+
+#include "vram.glsl"
+#include "bindings.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(push_constant) uniform Push {
+    uint sx, sy, dx, dy, w, h;
+    uint check, set;
+    uint words;
+} pc;
+
+shared uint line[VRAM_W];
+
+void main()
+{
+    uint lid = gl_LocalInvocationID.x;
+
+    for (uint j = 0u; j < pc.h; ++j) {
+        uint srow = ((pc.sy + j) & (VRAM_H - 1u)) * WORDS_W;
+        uint drow = ((pc.dy + j) & (VRAM_H - 1u)) * WORDS_W;
+
+        for (uint i = lid; i < pc.w; i += 128u) {
+            uint sxx = (pc.sx + i) & (VRAM_W - 1u);
+            line[i] = half_of(vram[srow + (sxx >> 1)], sxx & 1u);
+        }
+        barrier();
+        for (uint k = lid; k < pc.words; k += 128u) {
+            uint wx = ((pc.dx >> 1) + k) & (WORDS_W - 1u);
+            uint word = vram[drow + wx], out_word = word;
+
+            for (uint hw = 0u; hw < 2u; ++hw) {
+                uint i = (wx * 2u + hw - pc.dx) & (VRAM_W - 1u);
+                if (i >= pc.w)
+                    continue;
+                if (pc.check != 0u && (half_of(out_word, hw) & 0x8000u) != 0u)
+                    continue;
+                out_word = with_half(out_word, hw, line[i] | pc.set);
+            }
+            if (out_word != word)
+                vram[drow + wx] = out_word;
+        }
+        // This row's writes reach every invocation's next reads, and the
+        // line is not refilled before everyone has used it.
+        memoryBarrierBuffer();
+        barrier();
+    }
+}

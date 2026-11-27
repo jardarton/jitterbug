@@ -1,0 +1,156 @@
+/*
+ * The Vulkan backend's state, shared by its files: vk.c (the backend
+ * operations, the queue policy's events), batch.c (command buffers,
+ * staging, barriers, submission), transfer.c (fill, load, store, copy,
+ * scanout) and shaders.c (the embedded SPIR-V). vk.c's opening comment is
+ * the design: memory, batches and synchronisation.
+ */
+#ifndef JBI_VK_VK_STATE_H
+#define JBI_VK_VK_STATE_H
+
+#include <stdint.h>
+
+#include "core/backend.h"
+#include "core/config.h"
+#include "raster/policy.h"
+#include "raster/setup.h"
+#include "vk/loader.h"
+#include "vk/vk.h"
+
+enum {
+    /* Batches (vk.c, "Batches"): command buffers in flight at once, each
+       with its own staging. */
+    JBI_VK_BATCHES = 3,
+    /* A batch's staging: a whole-VRAM load (1 MiB) fits, as do a full
+       queue's fill records (8192 x 32 bytes) and many row loads. */
+    JBI_VK_STAGING = 2 << 20,
+    /* Commands a batch records before it is submitted, which bounds the
+       command buffer and how long the device waits for work. */
+    JBI_VK_BATCH_COMMANDS = 2048,
+    /* Primitives the queue policy lets wait (as the software backend's
+       queue, so that both see the same flushes). */
+    JBI_VK_QUEUE_MAX = 8192,
+    /* The palette pool, in 16-bit entries (as the software backend's),
+       and after it two areas of 256: where PALETTE_MOVE goes through, and
+       the checkpoint's saved palette. */
+    JBI_VK_POOL = 65536,
+    JBI_VK_POOL_SCRATCH = JBI_VK_POOL,
+    JBI_VK_POOL_SAVED = JBI_VK_POOL + 256,
+    JBI_VK_POOL_ENTRIES = JBI_VK_POOL + 512,
+    /* The 1x VRAM in 32-bit words, and the readback buffer, which holds
+       all of it. */
+    JBI_VK_WORDS_W = JBI_VRAM_W / 2,
+    JBI_VK_VRAM_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2,
+    /* Push constants every pipeline may have. */
+    JBI_VK_PUSH_BYTES = 64,
+};
+
+_Static_assert((int)JBI_VK_POOL >= (int)JBI_POLICY_POOL_MIN, "the policy's smallest pool");
+
+/* The pipelines (shaders.c). */
+enum {
+    JBI_VK_PIPE_FILL,
+    JBI_VK_PIPE_LOAD,
+    JBI_VK_PIPE_COPY,
+    JBI_VK_PIPE_COPY_ROWS,
+    JBI_VK_PIPES,
+};
+
+typedef struct jbi_vk_batch {
+    VkCommandPool pool;
+    VkCommandBuffer cmd;
+    VkDescriptorSet set;  /* binds this batch's staging */
+    jbi_vk_buffer staging;
+    size_t used;          /* staging bytes handed out */
+    uint64_t value;       /* the timeline value its last submission signals; 0 none */
+    int recording;
+    int commands;
+} jbi_vk_batch;
+
+/* A load recorded but not yet in the command buffer, which the next row
+   of the same transfer may extend (vk.c, "Loads"). */
+typedef struct jbi_vk_load {
+    int active;
+    uint32_t x, y, w, h;
+    uint32_t src, pitch; /* staged pixels */
+    jbi_mask mask;
+} jbi_vk_load;
+
+struct jbi_vk {
+    jbi_backend base; /* first: the interface */
+    jbi_allocator alloc;
+    jbi_vk_device dev;
+
+    jbi_vk_buffer vram;     /* device-local, JBI_VK_VRAM_BYTES */
+    jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries */
+    jbi_vk_buffer readback; /* host-visible, JBI_VK_VRAM_BYTES */
+
+    VkDescriptorSetLayout set_layout;
+    VkPipelineLayout layout;
+    VkDescriptorPool descriptors;
+    VkPipeline pipes[JBI_VK_PIPES];
+
+    VkSemaphore timeline;
+    uint64_t submitted; /* the value the last submission signals */
+    jbi_vk_batch batches[JBI_VK_BATCHES];
+    int open;           /* the batch commands go to */
+    int barrier_due;    /* a command since the last barrier may write */
+    jbi_vk_load load;
+
+    jbi_policy policy;
+    jbi_fill_rec *fills; /* the queue's fills, JBI_VK_QUEUE_MAX */
+    int nfills;
+    int queued;          /* everything queued, fills or not */
+
+    int threads, dither;
+    long unsupported;
+    int failed;
+    uint64_t dispatches, copies, submits;
+};
+
+/* batch.c */
+
+/* Creates the batches' command pools, staging and descriptor sets and the
+   timeline semaphore (JBI_VK_OK or why not); destroy after a wait. */
+int jbi_vk_batches_create(jbi_vk *s);
+void jbi_vk_batches_destroy(jbi_vk *s);
+/*
+ * Room for `bytes` of staging (aligned to 4) and for one more command in
+ * the open batch, submitting it first when it has not; returns the byte
+ * offset in the open batch's staging (0 for bytes 0), whose memory is at
+ * jbi_vk_staged. Called before the command that uses it is recorded, which
+ * then goes into the same batch. bytes is at most JBI_VK_STAGING.
+ */
+uint32_t jbi_vk_reserve(jbi_vk *s, size_t bytes);
+void *jbi_vk_staged(jbi_vk *s, uint32_t offset);
+/* The open batch's command buffer, ready for one more command after the
+   pending load and the barrier it needs; NULL once the device failed. */
+VkCommandBuffer jbi_vk_cmd(jbi_vk *s);
+/* A dispatch of pipeline pipe with push constants, groups x by y. */
+void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, uint32_t gx,
+                     uint32_t gy);
+/* Records the pending load (vk.c, "Loads"), if there is one. */
+void jbi_vk_emit_load(jbi_vk *s);
+/* Submits the open batch, if it has commands; no wait. */
+void jbi_vk_submit(jbi_vk *s);
+/* Submits and waits for everything submitted. */
+void jbi_vk_finish(jbi_vk *s);
+/* Logs a failed call and stops the backend using the device. */
+void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r);
+
+/* shaders.c: the pipelines, created on the backend's layout. */
+int jbi_vk_pipelines_create(jbi_vk *s);
+void jbi_vk_pipelines_destroy(jbi_vk *s);
+
+/* transfer.c: the backend operations. */
+void jbi_vk_fill_queue(jbi_vk *s);
+void jbi_vk_op_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color);
+void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
+                    jbi_mask mask);
+void jbi_vk_op_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst);
+void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
+                    jbi_mask mask);
+int jbi_vk_op_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
+                      void *pixels, int *width, int *height, int *stride);
+
+#endif

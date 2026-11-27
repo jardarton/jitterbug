@@ -1,0 +1,619 @@
+/*
+ * The Vulkan backend (vk.h): creation, the backend operations, and the
+ * queue policy's events (src/raster/policy.h) carried out on the device.
+ *
+ * Memory
+ * ------
+ * Three buffers of the backend's own and one per batch:
+ *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
+ *     pixels a word (src/vk/shaders/vram.glsl), device-local. Every shader
+ *     gives each word one owner invocation, which reads, changes and writes
+ *     it, so transfers at odd x or of odd widths keep the other half.
+ *   - the palette pool: the queue policy's slots (JBI_VK_POOL 16-bit
+ *     entries) and two areas of 256 entries beyond them, device-local.
+ *     SNAPSHOT copies a CLUT out of VRAM into its slot, PALETTE_MOVE goes
+ *     through the first area (a copy may not overlap itself), and
+ *     PALETTE_SAVE and PALETTE_RESTORE use the second. Nothing reads the
+ *     pool before textured primitives are drawn (a later version); the
+ *     copies are made now so that the events' order is already the one
+ *     those primitives will need.
+ *   - the readback buffer, all of VRAM, host-visible (cached where there
+ *     is such memory): store and scanout copy the rows they need into it
+ *     and wait.
+ *   - each batch's staging (below), host-visible (coherent where there is
+ *     such memory): what the CPU hands the device, loads' pixels and fills'
+ *     records and tile lists.
+ * Memory that is not host-coherent is flushed after the CPU writes staging
+ * (when its batch is submitted) and invalidated before the CPU reads the
+ * readback buffer, from nonCoherentAtomSize-aligned offsets (loader.c).
+ * The driver's own host allocations use its allocator, not the
+ * configuration's (as thread stacks do in the software backend); every
+ * allocation of the backend itself goes through the configuration's.
+ *
+ * Batches
+ * -------
+ * Commands are recorded into the open batch, one of JBI_VK_BATCHES, each
+ * with a command buffer, a descriptor set and JBI_VK_STAGING bytes of
+ * staging. A batch is submitted when something needs its results (store,
+ * scanout, destroy), on flush (so that queued work starts), or when its
+ * staging or command budget is used up; then the next batch opens, after
+ * waiting for the device to finish that batch's previous submission. So
+ * staging lives exactly as long as the batch that reads it, the CPU runs
+ * at most JBI_VK_BATCHES batches ahead of the device, and a load returns
+ * without waiting for the device: its pixels are copied into staging
+ * before it returns.
+ *
+ * Loads. GP0 hands a load to the backend a row at a time from a buffer on
+ * its stack (src/core/gp0.c, load_words). Each row goes to staging at
+ * once, and a load is kept pending, not recorded, until another command
+ * comes: a row that continues the pending load (the next VRAM row of the
+ * same x, width and mask, with its pixels right after the pending ones in
+ * the same staging) extends it. A 512-row upload becomes one dispatch.
+ *
+ * Synchronisation
+ * ---------------
+ *   - Completion: one timeline semaphore per backend. Every submission
+ *     signals the next value; a batch remembers its value, and waiting for
+ *     it (vkWaitSemaphores) is how the CPU knows the device is done with
+ *     the batch's command buffer, staging and descriptor set, and with the
+ *     readback buffer's copy. No fences.
+ *   - Between commands: every command reads or writes VRAM or the pool,
+ *     in the order the backend's operations and the policy's events came.
+ *     Before each command but the first a batch records, a global memory
+ *     barrier makes every compute-shader and transfer write available and
+ *     visible to the next command's compute-shader and transfer reads and
+ *     writes (which also orders writes after earlier reads). The first
+ *     command of a batch gets the same barrier when anything was submitted
+ *     before: a barrier's first scope reaches every command submitted
+ *     earlier on the queue, so it orders batches too. Dispatches within a
+ *     command never conflict, because each word has one owner. The coarse
+ *     barrier is right for transfers, which mostly run alone; drawing
+ *     dispatches (later) will be ordered the same way, at the hazards the
+ *     policy flushes at.
+ *   - Host access: the CPU's writes to staging reach the device through
+ *     the queue submission (which makes earlier host writes available and
+ *     visible to it); the readback copy is followed by a transfer-to-host
+ *     barrier, and the CPU reads after waiting for the batch's value.
+ *   - Within the serial copy (copy_rows.comp), one workgroup orders its
+ *     rows with memoryBarrierBuffer and barrier on coherent VRAM.
+ *   - The policy's palette-slot lifetime rule (policy.h, "The sink"): a
+ *     slot is written (SNAPSHOT, PALETTE_MOVE, PALETTE_RESTORE) by a copy
+ *     recorded in event order, so after every dispatch recorded earlier
+ *     that reads it, with the barrier between them ordering the write after
+ *     those reads; a PALETTE_SAVE reads its slots before anything later
+ *     writes them for the same reason. Pool entries stay valid until their
+ *     readers finish without the CPU keeping anything: the device sees the
+ *     events in order. A drawing batch will upload its primitives' records
+ *     with the slot each was given (jbi_rec_draw.clut), which the shader
+ *     reads from the pool.
+ *
+ * The queue policy runs in the GPU's mode: a queue of JBI_VK_QUEUE_MAX (as
+ * the software backend's), split (self-sampling primitives are ALONE),
+ * no scaled plane in this version. The sink records what each event asks
+ * for and returns; it keeps the queue's fills as jbi_fill_rec records
+ * (src/raster/setup.h), which a FLUSH draws, binned into tiles on the CPU
+ * (transfer.c), in one dispatch for most queues.
+ */
+#include <string.h>
+
+#include "soft/workers.h"
+#include "vk/vk_state.h"
+
+/* ------------------------------------------------------------------------ */
+/* The queue policy's events */
+
+/* One more queued primitive; only fills are kept (the others are not
+   drawn in this version). */
+static void enqueue(jbi_vk *s, const jbi_prim *p)
+{
+    if (p->kind == JBI_PRIM_FILL) {
+        jbi_pass pass;
+
+        memset(&pass, 0, sizeof pass);
+        pass.scale = 1;
+        jbi_rec_fill(&s->fills[s->nfills++], p, &pass);
+    }
+    ++s->queued;
+}
+
+static void draw_queue(jbi_vk *s)
+{
+    jbi_vk_fill_queue(s);
+    s->nfills = 0;
+    s->queued = 0;
+}
+
+/* A copy of the given regions between the backend's buffers. */
+static void copy_buffer(jbi_vk *s, VkBuffer from, VkBuffer to, uint32_t n,
+                        const VkBufferCopy *regions)
+{
+    VkCommandBuffer c;
+
+    (void)jbi_vk_reserve(s, 0);
+    c = jbi_vk_cmd(s);
+    if (c == VK_NULL_HANDLE)
+        return;
+    s->dev.vk.CmdCopyBuffer(c, from, to, n, regions);
+    ++s->copies;
+}
+
+/* n pool entries from entry `from` to entry `to`, not overlapping. */
+static void pool_copy(jbi_vk *s, int from, int to, int n)
+{
+    VkBufferCopy r;
+
+    r.srcOffset = (VkDeviceSize)from * 2;
+    r.dstOffset = (VkDeviceSize)to * 2;
+    r.size = (VkDeviceSize)n * 2;
+    copy_buffer(s, s->pool.buf, s->pool.buf, 1, &r);
+}
+
+/* The CLUT's n entries out of VRAM into slot..slot + n - 1, wrapping at
+   x = 1024 after `first` (a vkCmdCopyBuffer region may start at any
+   byte). */
+static void snapshot(jbi_vk *s, const jbi_policy_event *e)
+{
+    VkBufferCopy r[2];
+    VkDeviceSize row = (VkDeviceSize)e->y * JBI_VRAM_W * 2;
+
+    r[0].srcOffset = row + (VkDeviceSize)e->x * 2;
+    r[0].dstOffset = (VkDeviceSize)e->slot * 2;
+    r[0].size = (VkDeviceSize)e->first * 2;
+    r[1].srcOffset = row;
+    r[1].dstOffset = (VkDeviceSize)(e->slot + e->first) * 2;
+    r[1].size = (VkDeviceSize)(e->n - e->first) * 2;
+    copy_buffer(s, s->vram.buf, s->pool.buf, e->n > e->first ? 2 : 1, r);
+}
+
+static void vk_event(void *user, const jbi_policy_event *e)
+{
+    jbi_vk *s = user;
+
+    switch (e->kind) {
+    case JBI_POLICY_QUEUE:
+        enqueue(s, e->prim);
+        break;
+    case JBI_POLICY_FLUSH:
+        draw_queue(s);
+        break;
+    case JBI_POLICY_ALONE:
+    case JBI_POLICY_DRAW:
+        /* ALONE comes only for textured primitives, not drawn yet; DRAW
+           never, with a queue. Either is a queue of one. */
+        enqueue(s, e->prim);
+        draw_queue(s);
+        break;
+    case JBI_POLICY_SNAPSHOT:
+        snapshot(s, e);
+        break;
+    case JBI_POLICY_PALETTE_MOVE:
+        pool_copy(s, e->from, JBI_VK_POOL_SCRATCH, e->n);
+        pool_copy(s, JBI_VK_POOL_SCRATCH, e->slot, e->n);
+        break;
+    case JBI_POLICY_PALETTE_SAVE:
+        pool_copy(s, e->slot, JBI_VK_POOL_SAVED, e->n);
+        break;
+    case JBI_POLICY_PALETTE_RESTORE:
+        pool_copy(s, JBI_VK_POOL_SAVED, e->slot, e->n);
+        break;
+    default: /* RESOLVE, STALE: no scaled plane, so nothing is stale */
+        break;
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* The backend operations */
+
+/* The rasterising threads the software backend would report for the
+   request: the Vulkan backend has none of its own, but reports the same
+   count so that a context answers alike on either (soft/workers.h). */
+static int threads_for(int threads)
+{
+    return jbi_pool_can_grow() ? jbi_threads_wanted(threads) : 1;
+}
+
+static void vk_submit(jbi_backend *b, const jbi_prim *p)
+{
+    jbi_vk *s = (jbi_vk *)b;
+
+    /* Not drawn in this version, but the policy sees it: its CLUT cache,
+       snapshots, hazards and flushes stay what the software backend's
+       would be. */
+    if (p->kind != JBI_PRIM_FILL)
+        ++s->unsupported;
+    jbi_policy_submit(&s->policy, p);
+}
+
+static void vk_flush(jbi_backend *b)
+{
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_policy_flush(&s->policy);
+    jbi_vk_submit(s);
+}
+
+static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
+{
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_policy_configure(&s->policy);
+    if (scale > 1)
+        jbi_vk_log(&s->dev, "jitterbug: the Vulkan backend draws at 1x only; drawing at 1x");
+    s->threads = threads_for(threads);
+    s->dither = dither;
+    jbi_policy_set_mode(&s->policy, JBI_VK_QUEUE_MAX, 1, 0);
+    return 1;
+}
+
+static int vk_threads(const jbi_backend *b)
+{
+    return ((const jbi_vk *)b)->threads;
+}
+
+static int vk_set_threads(jbi_backend *b, int threads)
+{
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_policy_flush(&s->policy);
+    s->threads = threads_for(threads);
+    return s->threads;
+}
+
+static void vk_set_exact_1x(jbi_backend *b, int exact)
+{
+    jbi_policy_set_exact_1x(&((jbi_vk *)b)->policy, exact);
+}
+
+static void vk_set_clut_cache(jbi_backend *b, int on)
+{
+    jbi_policy_set_clut_cache(&((jbi_vk *)b)->policy, on);
+}
+
+static void vk_clear_cache(jbi_backend *b)
+{
+    jbi_policy_clear_cache(&((jbi_vk *)b)->policy);
+}
+
+/* Everything the device holds, in the reverse order of creation; each
+   step is harmless on what was never created. */
+static void release(jbi_vk *s)
+{
+    jbi_allocator alloc = s->alloc;
+
+    if (s->dev.device != VK_NULL_HANDLE) {
+        /* Even after a failure the device is idle before anything goes. */
+        (void)s->dev.vk.DeviceWaitIdle(s->dev.device);
+        jbi_vk_pipelines_destroy(s);
+        jbi_vk_batches_destroy(s);
+        jbi_vk_buffer_destroy(&s->dev, &s->readback);
+        jbi_vk_buffer_destroy(&s->dev, &s->pool);
+        jbi_vk_buffer_destroy(&s->dev, &s->vram);
+    }
+    jbi_vk_device_close(&s->dev);
+    jbi_free(&alloc, s->fills);
+    jbi_free(&alloc, s);
+}
+
+static void vk_destroy(jbi_backend *b)
+{
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_policy_flush(&s->policy);
+    jbi_vk_finish(s);
+    release(s);
+}
+
+/* VRAM and the pool zero, as the software backend's start. */
+static void clear_all(jbi_vk *s)
+{
+    VkCommandBuffer c;
+
+    (void)jbi_vk_reserve(s, 0);
+    c = jbi_vk_cmd(s);
+    if (c == VK_NULL_HANDLE)
+        return;
+    s->dev.vk.CmdFillBuffer(c, s->vram.buf, 0, VK_WHOLE_SIZE, 0);
+    s->dev.vk.CmdFillBuffer(c, s->pool.buf, 0, VK_WHOLE_SIZE, 0);
+    s->copies += 2;
+}
+
+jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int *scale,
+                           int *result)
+{
+    const VkBufferUsageFlags plane = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    jbi_vk *s = jbi_calloc(&cfg->alloc, 1, sizeof *s);
+    int r = JBI_VK_NO_MEMORY, dummy;
+
+    if (result == NULL)
+        result = &dummy;
+    *result = JBI_VK_NO_MEMORY;
+    if (s == NULL)
+        return NULL;
+    s->alloc = cfg->alloc;
+    s->fills = jbi_calloc(&s->alloc, JBI_VK_QUEUE_MAX, sizeof *s->fills);
+    if (s->fills != NULL)
+        r = jbi_vk_device_open(&s->dev, opt, &s->alloc, cfg->log, cfg->log_user);
+    if (r == JBI_VK_OK)
+        r = jbi_vk_buffer_create(&s->dev, &s->vram, JBI_VK_VRAM_BYTES, plane, 0,
+                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (r == JBI_VK_OK)
+        r = jbi_vk_buffer_create(&s->dev, &s->pool, (VkDeviceSize)JBI_VK_POOL_ENTRIES * 2, plane,
+                                 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (r == JBI_VK_OK)
+        r = jbi_vk_buffer_create(&s->dev, &s->readback, JBI_VK_VRAM_BYTES,
+                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (r == JBI_VK_OK)
+        r = jbi_vk_batches_create(s);
+    if (r == JBI_VK_OK)
+        r = jbi_vk_pipelines_create(s);
+    if (r != JBI_VK_OK) {
+        release(s);
+        *result = r;
+        return NULL;
+    }
+    s->base.destroy = vk_destroy;
+    s->base.configure = vk_configure;
+    s->base.threads = vk_threads;
+    s->base.set_threads = vk_set_threads;
+    s->base.set_exact_1x = vk_set_exact_1x;
+    s->base.set_clut_cache = vk_set_clut_cache;
+    s->base.clear_cache = vk_clear_cache;
+    s->base.submit = vk_submit;
+    s->base.fill = jbi_vk_op_fill;
+    s->base.load = jbi_vk_op_load;
+    s->base.store = jbi_vk_op_store;
+    s->base.store_1x = jbi_vk_op_store; /* at 1x, store */
+    s->base.copy = jbi_vk_op_copy;
+    s->base.flush = vk_flush;
+    s->base.checkpoint_begin = NULL; /* a later version */
+    s->base.checkpoint_rollback = NULL;
+    s->base.scanout = jbi_vk_op_scanout;
+    /* Cannot fail: the pool is large enough (vk_state.h). */
+    (void)jbi_policy_init(&s->policy, JBI_VK_POOL, cfg->exact_1x, vk_event, s);
+    s->threads = 1;
+    s->dither = -1;
+    clear_all(s);
+    *scale = vk_configure(&s->base, cfg->scale, cfg->dither, cfg->threads);
+    *result = JBI_VK_OK;
+    return &s->base;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Tests (vk.h) */
+
+jbi_vk *jbi_vk_from(jbi_backend *b)
+{
+    return b != NULL && b->destroy == vk_destroy ? (jbi_vk *)b : NULL;
+}
+
+long jbi_vk_unsupported_draws(const jbi_vk *v)
+{
+    return v->unsupported;
+}
+
+int jbi_vk_failed(const jbi_vk *v)
+{
+    return v->failed;
+}
+
+const char *jbi_vk_device_name(const jbi_vk *v)
+{
+    return v->dev.props.deviceName;
+}
+
+void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
+{
+    uint64_t done = 0;
+
+    st->submits = v->submits;
+    st->dispatches = v->dispatches;
+    st->copies = v->copies;
+    if (!v->failed &&
+        v->dev.vk.GetSemaphoreCounterValue(v->dev.device, v->timeline, &done) != VK_SUCCESS)
+        done = 0;
+    st->completed = done;
+}
+
+/* The objects of one jbi_vk_run_compute. */
+typedef struct {
+    VkDescriptorSetLayout set_layout;
+    VkPipelineLayout layout;
+    VkShaderModule module;
+    VkPipeline pipe;
+    VkDescriptorPool descriptors;
+    VkDescriptorSet set;
+    VkCommandPool pool;
+    VkCommandBuffer cmd;
+    jbi_vk_buffer buf;
+} compute_run;
+
+static VkResult compute_setup(jbi_vk *s, compute_run *c, const uint32_t *spirv, size_t bytes,
+                              size_t size)
+{
+    const jbi_vk_fns *vk = &s->dev.vk;
+    VkDevice dev = s->dev.device;
+    VkDescriptorSetLayoutBinding binding;
+    VkDescriptorSetLayoutCreateInfo sl;
+    VkPushConstantRange push;
+    VkPipelineLayoutCreateInfo pl;
+    VkShaderModuleCreateInfo sm;
+    VkComputePipelineCreateInfo cp;
+    VkDescriptorPoolSize ps;
+    VkDescriptorPoolCreateInfo dp;
+    VkDescriptorSetAllocateInfo ds;
+    VkDescriptorBufferInfo bi;
+    VkWriteDescriptorSet w;
+    VkCommandPoolCreateInfo cpool;
+    VkCommandBufferAllocateInfo cb;
+    VkResult r;
+
+    if (jbi_vk_buffer_create(&s->dev, &c->buf, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != JBI_VK_OK)
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    memset(&binding, 0, sizeof binding);
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    memset(&sl, 0, sizeof sl);
+    sl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    sl.bindingCount = 1;
+    sl.pBindings = &binding;
+    if ((r = vk->CreateDescriptorSetLayout(dev, &sl, NULL, &c->set_layout)) != VK_SUCCESS)
+        return c->set_layout = VK_NULL_HANDLE, r;
+    memset(&push, 0, sizeof push);
+    push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    push.size = 128;
+    memset(&pl, 0, sizeof pl);
+    pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &c->set_layout;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &push;
+    if ((r = vk->CreatePipelineLayout(dev, &pl, NULL, &c->layout)) != VK_SUCCESS)
+        return c->layout = VK_NULL_HANDLE, r;
+    memset(&sm, 0, sizeof sm);
+    sm.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    sm.codeSize = bytes;
+    sm.pCode = spirv;
+    if ((r = vk->CreateShaderModule(dev, &sm, NULL, &c->module)) != VK_SUCCESS)
+        return c->module = VK_NULL_HANDLE, r;
+    memset(&cp, 0, sizeof cp);
+    cp.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    cp.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cp.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cp.stage.module = c->module;
+    cp.stage.pName = "main";
+    cp.layout = c->layout;
+    if ((r = vk->CreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cp, NULL, &c->pipe)) !=
+        VK_SUCCESS)
+        return c->pipe = VK_NULL_HANDLE, r;
+    ps.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    ps.descriptorCount = 1;
+    memset(&dp, 0, sizeof dp);
+    dp.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dp.maxSets = 1;
+    dp.poolSizeCount = 1;
+    dp.pPoolSizes = &ps;
+    if ((r = vk->CreateDescriptorPool(dev, &dp, NULL, &c->descriptors)) != VK_SUCCESS)
+        return c->descriptors = VK_NULL_HANDLE, r;
+    memset(&ds, 0, sizeof ds);
+    ds.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ds.descriptorPool = c->descriptors;
+    ds.descriptorSetCount = 1;
+    ds.pSetLayouts = &c->set_layout;
+    if ((r = vk->AllocateDescriptorSets(dev, &ds, &c->set)) != VK_SUCCESS)
+        return r;
+    bi.buffer = c->buf.buf;
+    bi.offset = 0;
+    bi.range = VK_WHOLE_SIZE;
+    memset(&w, 0, sizeof w);
+    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w.dstSet = c->set;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w.pBufferInfo = &bi;
+    vk->UpdateDescriptorSets(dev, 1, &w, 0, NULL);
+    memset(&cpool, 0, sizeof cpool);
+    cpool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpool.queueFamilyIndex = s->dev.family;
+    if ((r = vk->CreateCommandPool(dev, &cpool, NULL, &c->pool)) != VK_SUCCESS)
+        return c->pool = VK_NULL_HANDLE, r;
+    memset(&cb, 0, sizeof cb);
+    cb.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cb.commandPool = c->pool;
+    cb.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cb.commandBufferCount = 1;
+    return vk->AllocateCommandBuffers(dev, &cb, &c->cmd);
+}
+
+int jbi_vk_run_compute(jbi_vk *s, const uint32_t *spirv, size_t bytes, void *data, size_t size,
+                       const void *push, uint32_t push_size, uint32_t groups)
+{
+    const jbi_vk_fns *vk = &s->dev.vk;
+    VkDevice dev = s->dev.device;
+    compute_run c;
+    VkCommandBufferBeginInfo begin;
+    VkMemoryBarrier host;
+    VkTimelineSemaphoreSubmitInfo tl;
+    VkSubmitInfo submit;
+    VkSemaphoreWaitInfo wait;
+    uint64_t value;
+    VkResult r;
+
+    jbi_vk_finish(s);
+    if (s->failed || push_size > 128)
+        return 0;
+    memset(&c, 0, sizeof c);
+    r = compute_setup(s, &c, spirv, bytes, size);
+    if (r == VK_SUCCESS) {
+        memcpy(c.buf.map, data, size);
+        r = jbi_vk_buffer_flush(&s->dev, &c.buf, 0, size);
+    }
+    if (r == VK_SUCCESS) {
+        memset(&begin, 0, sizeof begin);
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        r = vk->BeginCommandBuffer(c.cmd, &begin);
+    }
+    if (r == VK_SUCCESS) {
+        vk->CmdBindPipeline(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.pipe);
+        vk->CmdBindDescriptorSets(c.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.layout, 0, 1, &c.set,
+                                  0, NULL);
+        if (push_size > 0)
+            vk->CmdPushConstants(c.cmd, c.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
+        vk->CmdDispatch(c.cmd, groups, 1, 1);
+        memset(&host, 0, sizeof host);
+        host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        host.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vk->CmdPipelineBarrier(c.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+        r = vk->EndCommandBuffer(c.cmd);
+    }
+    if (r == VK_SUCCESS) {
+        value = s->submitted + 1;
+        memset(&tl, 0, sizeof tl);
+        tl.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+        tl.signalSemaphoreValueCount = 1;
+        tl.pSignalSemaphoreValues = &value;
+        memset(&submit, 0, sizeof submit);
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.pNext = &tl;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &c.cmd;
+        submit.signalSemaphoreCount = 1;
+        submit.pSignalSemaphores = &s->timeline;
+        r = vk->QueueSubmit(s->dev.queue, 1, &submit, VK_NULL_HANDLE);
+        if (r == VK_SUCCESS) {
+            s->submitted = value;
+            ++s->submits;
+            ++s->dispatches;
+            memset(&wait, 0, sizeof wait);
+            wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+            wait.semaphoreCount = 1;
+            wait.pSemaphores = &s->timeline;
+            wait.pValues = &value;
+            r = vk->WaitSemaphores(dev, &wait, UINT64_MAX);
+        }
+    }
+    if (r == VK_SUCCESS)
+        r = jbi_vk_buffer_invalidate(&s->dev, &c.buf, 0, size);
+    if (r == VK_SUCCESS)
+        memcpy(data, c.buf.map, size);
+    else
+        jbi_vk_log(&s->dev, "jitterbug: the test compute shader failed (%d)", (int)r);
+    (void)vk->DeviceWaitIdle(dev);
+    vk->DestroyCommandPool(dev, c.pool, NULL);
+    vk->DestroyDescriptorPool(dev, c.descriptors, NULL);
+    vk->DestroyPipeline(dev, c.pipe, NULL);
+    vk->DestroyShaderModule(dev, c.module, NULL);
+    vk->DestroyPipelineLayout(dev, c.layout, NULL);
+    vk->DestroyDescriptorSetLayout(dev, c.set_layout, NULL);
+    jbi_vk_buffer_destroy(&s->dev, &c.buf);
+    return r == VK_SUCCESS;
+}

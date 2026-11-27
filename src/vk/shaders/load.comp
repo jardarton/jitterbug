@@ -1,0 +1,46 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// CPU to VRAM (backend.h, load; src/soft/transfer.c): w x h staged pixels
+// to (x, y), wrapping at the VRAM edges, honouring the mask settings per
+// pixel: with check, a pixel whose bit 15 is set is kept; every pixel
+// written gets set or'ed in.
+//
+// Invocation (k, j) owns word k of the row's words, from the one holding
+// pixel x, on VRAM row (y + j) & 511. A row's words are at most 512 (all
+// of a VRAM row), so even a 1024-pixel row at odd x, whose first and last
+// pixels share a word, gives that word one owner, which writes both.
+
+#include "vram.glsl"
+#include "bindings.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(push_constant) uniform Push {
+    uint x, y, w, h;
+    uint src;    // staged pixel of row 0, pixel 0
+    uint pitch;  // staged pixels from one row to the next
+    uint check;  // nonzero: keep pixels with bit 15 set
+    uint set;    // 0 or 0x8000
+    uint words;  // words a row touches, at most 512
+} pc;
+
+void main()
+{
+    uint k = gl_GlobalInvocationID.x, j = gl_GlobalInvocationID.y;
+    if (k >= pc.words || j >= pc.h)
+        return;
+    uint wx = ((pc.x >> 1) + k) & (WORDS_W - 1u);
+    uint at = ((pc.y + j) & (VRAM_H - 1u)) * WORDS_W + wx;
+    uint word = vram[at], out_word = word;
+
+    for (uint hw = 0u; hw < 2u; ++hw) {
+        uint i = (wx * 2u + hw - pc.x) & (VRAM_W - 1u);
+        if (i >= pc.w)
+            continue;
+        if (pc.check != 0u && (half_of(out_word, hw) & 0x8000u) != 0u)
+            continue;
+        out_word = with_half(out_word, hw, staged_pixel(pc.src + j * pc.pitch + i) | pc.set);
+    }
+    if (out_word != word)
+        vram[at] = out_word;
+}

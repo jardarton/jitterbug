@@ -1,0 +1,386 @@
+/*
+ * The Vulkan backend's batches (vk.c, "Batches" and "Synchronisation"):
+ * command buffers, their staging and descriptor sets, the barriers
+ * between commands, submission and waiting on the timeline semaphore.
+ */
+#include <string.h>
+
+#include "vk/vk_state.h"
+
+void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r)
+{
+    if (!s->failed)
+        jbi_vk_log(&s->dev, "jitterbug: %s failed (Vulkan result %d); the Vulkan backend stops",
+                   what, (int)r);
+    s->failed = 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Creation */
+
+static VkResult set_layout(jbi_vk *s)
+{
+    VkDescriptorSetLayoutBinding bindings[3];
+    VkDescriptorSetLayoutCreateInfo info;
+    VkPushConstantRange push;
+    VkPipelineLayoutCreateInfo layout;
+    VkResult r;
+
+    memset(bindings, 0, sizeof bindings);
+    for (uint32_t i = 0; i < 3; ++i) {
+        bindings[i].binding = i; /* VRAM, the palette pool, the staging */
+        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    memset(&info, 0, sizeof info);
+    info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    info.bindingCount = 3;
+    info.pBindings = bindings;
+    r = s->dev.vk.CreateDescriptorSetLayout(s->dev.device, &info, NULL, &s->set_layout);
+    if (r != VK_SUCCESS) {
+        s->set_layout = VK_NULL_HANDLE;
+        return r;
+    }
+    memset(&push, 0, sizeof push);
+    push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    push.size = JBI_VK_PUSH_BYTES;
+    memset(&layout, 0, sizeof layout);
+    layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layout.setLayoutCount = 1;
+    layout.pSetLayouts = &s->set_layout;
+    layout.pushConstantRangeCount = 1;
+    layout.pPushConstantRanges = &push;
+    r = s->dev.vk.CreatePipelineLayout(s->dev.device, &layout, NULL, &s->layout);
+    if (r != VK_SUCCESS)
+        s->layout = VK_NULL_HANDLE;
+    return r;
+}
+
+static VkResult descriptors(jbi_vk *s)
+{
+    VkDescriptorPoolSize size;
+    VkDescriptorPoolCreateInfo info;
+    VkResult r;
+
+    size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    size.descriptorCount = 3 * JBI_VK_BATCHES;
+    memset(&info, 0, sizeof info);
+    info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    info.maxSets = JBI_VK_BATCHES;
+    info.poolSizeCount = 1;
+    info.pPoolSizes = &size;
+    r = s->dev.vk.CreateDescriptorPool(s->dev.device, &info, NULL, &s->descriptors);
+    if (r != VK_SUCCESS)
+        s->descriptors = VK_NULL_HANDLE;
+    return r;
+}
+
+static VkResult batch_create(jbi_vk *s, jbi_vk_batch *b)
+{
+    VkCommandPoolCreateInfo pool;
+    VkCommandBufferAllocateInfo cmd;
+    VkDescriptorSetAllocateInfo set;
+    VkDescriptorBufferInfo bufs[3];
+    VkWriteDescriptorSet write;
+    VkResult r;
+    int res;
+
+    memset(&pool, 0, sizeof pool);
+    pool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pool.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    pool.queueFamilyIndex = s->dev.family;
+    r = s->dev.vk.CreateCommandPool(s->dev.device, &pool, NULL, &b->pool);
+    if (r != VK_SUCCESS) {
+        b->pool = VK_NULL_HANDLE;
+        return r;
+    }
+    memset(&cmd, 0, sizeof cmd);
+    cmd.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cmd.commandPool = b->pool;
+    cmd.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cmd.commandBufferCount = 1;
+    r = s->dev.vk.AllocateCommandBuffers(s->dev.device, &cmd, &b->cmd);
+    if (r != VK_SUCCESS)
+        return r;
+    /* Written by the host, read by shaders; coherent where there is such
+       memory, else flushed before each submission. */
+    res = jbi_vk_buffer_create(&s->dev, &b->staging, JBI_VK_STAGING,
+                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (res != JBI_VK_OK)
+        return res == JBI_VK_NO_MEMORY ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                                       : VK_ERROR_INITIALIZATION_FAILED;
+    memset(&set, 0, sizeof set);
+    set.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    set.descriptorPool = s->descriptors;
+    set.descriptorSetCount = 1;
+    set.pSetLayouts = &s->set_layout;
+    r = s->dev.vk.AllocateDescriptorSets(s->dev.device, &set, &b->set);
+    if (r != VK_SUCCESS)
+        return r;
+    bufs[0].buffer = s->vram.buf;
+    bufs[1].buffer = s->pool.buf;
+    bufs[2].buffer = b->staging.buf;
+    for (int i = 0; i < 3; ++i) {
+        bufs[i].offset = 0;
+        bufs[i].range = VK_WHOLE_SIZE;
+    }
+    memset(&write, 0, sizeof write);
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = b->set;
+    write.dstBinding = 0;
+    write.descriptorCount = 3;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo = bufs;
+    s->dev.vk.UpdateDescriptorSets(s->dev.device, 1, &write, 0, NULL);
+    return VK_SUCCESS;
+}
+
+int jbi_vk_batches_create(jbi_vk *s)
+{
+    VkSemaphoreTypeCreateInfo type;
+    VkSemaphoreCreateInfo sem;
+    VkResult r;
+
+    memset(&type, 0, sizeof type);
+    type.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    type.initialValue = 0;
+    memset(&sem, 0, sizeof sem);
+    sem.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    sem.pNext = &type;
+    r = s->dev.vk.CreateSemaphore(s->dev.device, &sem, NULL, &s->timeline);
+    if (r != VK_SUCCESS) {
+        s->timeline = VK_NULL_HANDLE;
+        return jbi_vk_result(r);
+    }
+    r = set_layout(s);
+    if (r == VK_SUCCESS)
+        r = descriptors(s);
+    for (int i = 0; i < JBI_VK_BATCHES && r == VK_SUCCESS; ++i)
+        r = batch_create(s, &s->batches[i]);
+    if (r != VK_SUCCESS) {
+        jbi_vk_log(&s->dev, "jitterbug: no Vulkan command buffers or staging (%d)", (int)r);
+        return jbi_vk_result(r);
+    }
+    return JBI_VK_OK;
+}
+
+void jbi_vk_batches_destroy(jbi_vk *s)
+{
+    const jbi_vk_fns *vk = &s->dev.vk;
+    VkDevice dev = s->dev.device;
+
+    for (int i = 0; i < JBI_VK_BATCHES; ++i) {
+        jbi_vk_batch *b = &s->batches[i];
+
+        jbi_vk_buffer_destroy(&s->dev, &b->staging);
+        vk->DestroyCommandPool(dev, b->pool, NULL); /* frees its command buffer */
+        b->pool = VK_NULL_HANDLE;
+    }
+    vk->DestroyDescriptorPool(dev, s->descriptors, NULL); /* frees the sets */
+    vk->DestroyPipelineLayout(dev, s->layout, NULL);
+    vk->DestroyDescriptorSetLayout(dev, s->set_layout, NULL);
+    vk->DestroySemaphore(dev, s->timeline, NULL);
+    s->descriptors = VK_NULL_HANDLE;
+    s->layout = VK_NULL_HANDLE;
+    s->set_layout = VK_NULL_HANDLE;
+    s->timeline = VK_NULL_HANDLE;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Recording */
+
+uint32_t jbi_vk_reserve(jbi_vk *s, size_t bytes)
+{
+    jbi_vk_batch *b = &s->batches[s->open];
+    size_t at = (b->used + 3) & ~(size_t)3;
+
+    if (at + bytes > JBI_VK_STAGING || b->commands >= JBI_VK_BATCH_COMMANDS) {
+        jbi_vk_submit(s);
+        b = &s->batches[s->open];
+        at = 0;
+    }
+    b->used = at + bytes;
+    return (uint32_t)at;
+}
+
+void *jbi_vk_staged(jbi_vk *s, uint32_t offset)
+{
+    return (uint8_t *)s->batches[s->open].staging.map + offset;
+}
+
+/* Everything any command may have written, available and visible to every
+   later command's reads and writes: the one barrier the backend records
+   (vk.c, "Synchronisation"). */
+static void barrier(jbi_vk *s, VkCommandBuffer c)
+{
+    VkMemoryBarrier m;
+    VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_TRANSFER_BIT;
+
+    memset(&m, 0, sizeof m);
+    m.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    m.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    m.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+                      VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    s->dev.vk.CmdPipelineBarrier(c, stages, stages, 0, 1, &m, 0, NULL, 0, NULL);
+}
+
+VkCommandBuffer jbi_vk_cmd(jbi_vk *s)
+{
+    jbi_vk_batch *b = &s->batches[s->open];
+
+    if (s->failed)
+        return VK_NULL_HANDLE;
+    if (!b->recording) {
+        VkCommandBufferBeginInfo begin;
+        VkResult r;
+
+        memset(&begin, 0, sizeof begin);
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        r = s->dev.vk.BeginCommandBuffer(b->cmd, &begin);
+        if (r != VK_SUCCESS) {
+            jbi_vk_fail(s, "vkBeginCommandBuffer", r);
+            return VK_NULL_HANDLE;
+        }
+        s->dev.vk.CmdBindDescriptorSets(b->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s->layout, 0, 1,
+                                        &b->set, 0, NULL);
+        b->recording = 1;
+        /* Earlier batches' writes: a barrier's first scope reaches back
+           through every command submitted before it on the queue. */
+        s->barrier_due = s->submitted > 0;
+    }
+    if (s->load.active)
+        jbi_vk_emit_load(s); /* itself a command, recorded first */
+    if (s->barrier_due)
+        barrier(s, b->cmd);
+    s->barrier_due = 1; /* every command writes VRAM or the pool */
+    ++b->commands;
+    return b->cmd;
+}
+
+void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, uint32_t gx,
+                     uint32_t gy)
+{
+    VkCommandBuffer c = jbi_vk_cmd(s);
+
+    if (c == VK_NULL_HANDLE || gx == 0 || gy == 0)
+        return;
+    s->dev.vk.CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipes[pipe]);
+    s->dev.vk.CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
+    s->dev.vk.CmdDispatch(c, gx, gy, 1);
+    ++s->dispatches;
+}
+
+/* The words a row of w pixels from x touches, at most a VRAM row's. */
+static uint32_t row_words(uint32_t x, uint32_t w)
+{
+    uint32_t n = ((x + w - 1) >> 1) - (x >> 1) + 1;
+
+    return n > JBI_VK_WORDS_W ? JBI_VK_WORDS_W : n;
+}
+
+void jbi_vk_emit_load(jbi_vk *s)
+{
+    jbi_vk_load l = s->load;
+    uint32_t push[9];
+
+    if (!l.active)
+        return;
+    s->load.active = 0;
+    push[0] = l.x;
+    push[1] = l.y;
+    push[2] = l.w;
+    push[3] = l.h;
+    push[4] = l.src;
+    push[5] = l.pitch;
+    push[6] = l.mask.check != 0;
+    push[7] = l.mask.set;
+    push[8] = row_words(l.x, l.w);
+    jbi_vk_dispatch(s, JBI_VK_PIPE_LOAD, push, sizeof push, (push[8] + 127) / 128, l.h);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Submission */
+
+static void wait_for(jbi_vk *s, uint64_t value)
+{
+    VkSemaphoreWaitInfo info;
+    VkResult r;
+
+    if (s->failed || value == 0)
+        return;
+    memset(&info, 0, sizeof info);
+    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+    info.semaphoreCount = 1;
+    info.pSemaphores = &s->timeline;
+    info.pValues = &value;
+    r = s->dev.vk.WaitSemaphores(s->dev.device, &info, UINT64_MAX);
+    if (r != VK_SUCCESS)
+        jbi_vk_fail(s, "vkWaitSemaphores", r);
+}
+
+void jbi_vk_submit(jbi_vk *s)
+{
+    jbi_vk_batch *b = &s->batches[s->open];
+    VkTimelineSemaphoreSubmitInfo timeline;
+    VkSubmitInfo info;
+    uint64_t value = s->submitted + 1;
+    VkResult r;
+
+    if (s->failed)
+        return;
+    jbi_vk_emit_load(s); /* which begins the batch if nothing else did */
+    if (s->failed || !b->recording)
+        return;
+    b->recording = 0;
+    r = s->dev.vk.EndCommandBuffer(b->cmd);
+    if (r == VK_SUCCESS)
+        r = jbi_vk_buffer_flush(&s->dev, &b->staging, 0, b->used);
+    if (r != VK_SUCCESS) {
+        jbi_vk_fail(s, "vkEndCommandBuffer", r);
+        return;
+    }
+    memset(&timeline, 0, sizeof timeline);
+    timeline.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+    timeline.signalSemaphoreValueCount = 1;
+    timeline.pSignalSemaphoreValues = &value;
+    memset(&info, 0, sizeof info);
+    info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    info.pNext = &timeline;
+    info.commandBufferCount = 1;
+    info.pCommandBuffers = &b->cmd;
+    info.signalSemaphoreCount = 1;
+    info.pSignalSemaphores = &s->timeline;
+    r = s->dev.vk.QueueSubmit(s->dev.queue, 1, &info, VK_NULL_HANDLE);
+    if (r != VK_SUCCESS) {
+        jbi_vk_fail(s, "vkQueueSubmit", r);
+        return;
+    }
+    s->submitted = value;
+    b->value = value;
+    ++s->submits;
+
+    /* The next batch, once the device is done with what it last held:
+       its command buffer and staging are reused from here. */
+    s->open = (s->open + 1) % JBI_VK_BATCHES;
+    b = &s->batches[s->open];
+    wait_for(s, b->value);
+    if (s->failed)
+        return;
+    r = s->dev.vk.ResetCommandPool(s->dev.device, b->pool, 0);
+    if (r != VK_SUCCESS)
+        jbi_vk_fail(s, "vkResetCommandPool", r);
+    b->used = 0;
+    b->commands = 0;
+}
+
+void jbi_vk_finish(jbi_vk *s)
+{
+    jbi_vk_submit(s);
+    wait_for(s, s->submitted);
+}

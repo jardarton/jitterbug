@@ -1,0 +1,659 @@
+/*
+ * vk_backend: the Vulkan backend (src/vk/vk.h) created directly and driven
+ * beside a software backend through the same backend operations, with
+ * every result compared byte for byte: fills (wrapping in x and y, many
+ * queued, more than a queue holds), loads (odd x and widths, wrapping,
+ * rectangles sharing 32-bit words without sharing pixels, every mask
+ * check and set combination, a long row-by-row load from a buffer the
+ * caller reuses at once), copies (overlapping in every direction, at the
+ * edges, words shared without pixels, disjoint ones, every mask
+ * combination), stores, and 15- and 24-bit scanout (the default area,
+ * display off, wrapping, the limits), then a long random mix. Also: the
+ * thread counts it reports equal soft's; scale > 1 falls back to 1x with
+ * VRAM kept; triangles, rectangles and lines are counted as not drawn and
+ * leave VRAM alone; the device really ran the work (submissions, dispatches
+ * and the timeline's value); creation fails cleanly and says why (no
+ * loader, no such device, every allocation failing in turn).
+ *
+ *   test_vk_backend [--validation] [--expect-device NAME]
+ *
+ * --validation runs with Khronos' validation layer (synchronisation
+ * validation included) and fails on any error it reports;
+ * --expect-device fails unless the device's name contains NAME (ctest:
+ * lavapipe's "llvmpipe"). Exit status 0 when everything matches.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/backend.h"
+#include "core/config.h"
+#include "core/prim.h"
+#include "soft/soft.h"
+#include "vk/vk.h"
+
+static jbi_backend *soft, *vk;
+static jbi_vk_options opt;
+static long failures, checks, validation_errors;
+static int quiet_log;
+
+static void on_log(void *user, const char *message)
+{
+    (void)user;
+    if (strstr(message, "Vulkan validation error") != NULL)
+        ++validation_errors;
+    if (!quiet_log)
+        printf("log: %s\n", message);
+}
+
+static void fail(const char *what)
+{
+    if (++failures <= 40)
+        printf("FAIL %s\n", what);
+}
+
+/* ------------------------------------------------------------------------ */
+
+static uint64_t rng = 0x6a09e667f3bcc909u;
+
+static uint32_t next(void)
+{
+    uint64_t z = (rng += 0x9e3779b97f4a7c15u);
+
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu;
+    return (uint32_t)((z ^ (z >> 31)) >> 16);
+}
+
+static int below(int n)
+{
+    return (int)(next() % (uint32_t)n);
+}
+
+static jbi_mask mask_of(int check, int set)
+{
+    jbi_mask m;
+
+    m.check = check;
+    m.set = set ? 0x8000 : 0;
+    return m;
+}
+
+static jbi_mask random_mask(void)
+{
+    return mask_of(below(2), below(2));
+}
+
+/* ------------------------------------------------------------------------ */
+/* The operations on both */
+
+static void both_fill(int x, int y, int w, int h, uint16_t color)
+{
+    /* As jbi_fill hands a fill to a backend (src/core/gp0.c). */
+    x &= 0x3f0;
+    y &= 0x1ff;
+    w = ((w & 0x3ff) + 15) & ~15;
+    h &= 0x1ff;
+    if (w == 0 || h == 0)
+        return;
+    soft->fill(soft, x, y, w, h, color);
+    vk->fill(vk, x, y, w, h, color);
+}
+
+static void both_load(int x, int y, int w, int h, const uint16_t *src, jbi_mask m)
+{
+    soft->load(soft, x & 1023, y & 511, w, h, src, m);
+    vk->load(vk, x & 1023, y & 511, w, h, src, m);
+}
+
+static void both_copy(int sx, int sy, int dx, int dy, int w, int h, jbi_mask m)
+{
+    soft->copy(soft, sx & 1023, sy & 511, dx & 1023, dy & 511, w, h, m);
+    vk->copy(vk, sx & 1023, sy & 511, dx & 1023, dy & 511, w, h, m);
+}
+
+static uint16_t *buf_a, *buf_b, *pixels;
+
+static void compare_store(int x, int y, int w, int h, const char *what)
+{
+    char msg[200];
+    size_t n = (size_t)w * h;
+
+    x &= 1023;
+    y &= 511;
+    soft->store(soft, x, y, w, h, buf_a);
+    vk->store(vk, x, y, w, h, buf_b);
+    ++checks;
+    if (memcmp(buf_a, buf_b, n * 2) != 0) {
+        size_t i = 0;
+
+        while (buf_a[i] == buf_b[i])
+            ++i;
+        snprintf(msg, sizeof msg,
+                 "%s: store %dx%d at (%d, %d) differs at pixel (%d, %d): soft %04x, vulkan %04x",
+                 what, w, h, x, y, (x + (int)(i % (size_t)w)) & 1023,
+                 (y + (int)(i / (size_t)w)) & 511, buf_a[i], buf_b[i]);
+        fail(msg);
+    }
+}
+
+static void compare_vram(const char *what)
+{
+    compare_store(0, 0, JBI_VRAM_W, JBI_VRAM_H, what);
+}
+
+static uint8_t *frame_a, *frame_b;
+
+static void compare_scanout(int x, int y, int w, int h, int rgb24, int enabled, const char *what)
+{
+    char msg[200];
+    int wa, ha, sa, wb, hb, sb, fa, fb;
+
+    memset(frame_a, 0x5a, JBI_VRAM_W * JBI_VRAM_H * 2);
+    memset(frame_b, 0xa5, JBI_VRAM_W * JBI_VRAM_H * 2);
+    fa = soft->scanout(soft, x, y, w, h, rgb24, enabled, frame_a, &wa, &ha, &sa);
+    fb = vk->scanout(vk, x, y, w, h, rgb24, enabled, frame_b, &wb, &hb, &sb);
+    ++checks;
+    if (fa != fb || wa != wb || ha != hb || sa != sb) {
+        snprintf(msg, sizeof msg,
+                 "%s: scanout (%d, %d) %dx%d rgb24 %d enabled %d: soft %d %dx%d stride %d, "
+                 "vulkan %d %dx%d stride %d",
+                 what, x, y, w, h, rgb24, enabled, fa, wa, ha, sa, fb, wb, hb, sb);
+        fail(msg);
+        return;
+    }
+    if (memcmp(frame_a, frame_b, (size_t)sa * ha) != 0) {
+        snprintf(msg, sizeof msg, "%s: scanout (%d, %d) %dx%d rgb24 %d enabled %d: bytes differ",
+                 what, x, y, w, h, rgb24, enabled);
+        fail(msg);
+    }
+}
+
+/* Random pixels, mask bits included, over all of VRAM. */
+static void scramble(void)
+{
+    for (int i = 0; i < JBI_VRAM_W * JBI_VRAM_H; ++i)
+        pixels[i] = (uint16_t)next();
+    both_load(0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(0, 0));
+}
+
+static void random_pixels(int n)
+{
+    for (int i = 0; i < n; ++i)
+        pixels[i] = (uint16_t)next();
+}
+
+/* ------------------------------------------------------------------------ */
+/* The cases */
+
+static void test_fills(void)
+{
+    scramble();
+    /* Wrapping at the right and bottom edges, both, the whole VRAM, and
+       one pixel row. */
+    both_fill(1008, 100, 48, 20, 0x001f);
+    both_fill(64, 500, 32, 40, 0x03e0);
+    both_fill(1000, 490, 64, 64, 0x7c00);
+    both_fill(0, 0, 1024, 511, 0x1234);
+    both_fill(992, 511, 1023, 1, 0x7fff);
+    compare_vram("fills at the edges");
+    /* Many overlapping fills in one queue, then more than a queue holds
+       (8192): later ones must win. */
+    for (int i = 0; i < 300; ++i)
+        both_fill(below(1024), below(512), 1 + below(200), 1 + below(100), (uint16_t)next());
+    compare_vram("300 queued fills");
+    for (int i = 0; i < 9000; ++i)
+        both_fill(below(1024), below(512), 1 + below(40), 1 + below(20), (uint16_t)next());
+    compare_vram("9000 fills");
+    /* Whole-VRAM fills, which bin into every tile. */
+    for (int i = 0; i < 200; ++i)
+        both_fill(below(1024), below(512), 1024, 511, (uint16_t)next());
+    compare_vram("200 whole fills");
+    /* The fill ignores the mask bit: the colour's own bit 15 is written. */
+    both_fill(16, 16, 32, 32, 0x8001);
+    compare_store(0, 0, 64, 64, "fill with bit 15");
+}
+
+static void test_loads(void)
+{
+    static const int xs[] = {0, 1, 2, 3, 511, 512, 1000, 1021, 1022, 1023};
+    static const int ws[] = {1, 2, 3, 4, 5, 31, 32, 33, 1023, 1024};
+
+    scramble();
+    for (int check = 0; check < 2; ++check)
+        for (int set = 0; set < 2; ++set)
+            for (size_t a = 0; a < sizeof xs / sizeof xs[0]; ++a)
+                for (size_t b = 0; b < sizeof ws / sizeof ws[0]; ++b) {
+                    int y = below(512), h = 1 + below(4);
+
+                    if (b % 3 == 0)
+                        y = 509; /* wraps at the bottom */
+                    random_pixels(ws[b] * h);
+                    both_load(xs[a], y, ws[b], h, pixels, mask_of(check, set));
+                }
+    compare_vram("loads at odd x and widths, every mask");
+    /* Neighbours in one word: pixel 2k + 1, then 2k, then a run ending
+       inside the next word, each its own load. */
+    for (int k = 0; k < 64; ++k) {
+        jbi_mask m = random_mask();
+        int x = 2 * below(512), y = below(512);
+
+        random_pixels(8);
+        both_load(x + 1, y, 1, 1, pixels, m);
+        both_load(x, y, 1, 1, pixels + 1, m);
+        both_load(x + 2, y, 3, 1, pixels + 2, m);
+        both_load(x + 5, y, 2, 1, pixels + 5, m);
+    }
+    compare_vram("loads sharing words");
+    /* The whole VRAM at odd x, wrapping everywhere. */
+    random_pixels(JBI_VRAM_W * JBI_VRAM_H);
+    both_load(777, 333, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(1, 1));
+    compare_vram("a whole-VRAM load at (777, 333) with check and set");
+}
+
+/* As GP0 loads (src/core/gp0.c, load_words): one row at a time from a
+   buffer on the caller's stack, overwritten as soon as each call returns. */
+static void test_row_loads(void)
+{
+    uint16_t row[JBI_VRAM_W];
+    jbi_mask m = mask_of(0, 0);
+    jbi_vk_stats before, after;
+    char msg[160];
+
+    scramble();
+    jbi_vk_stats_get(jbi_vk_from(vk), &before);
+    for (int pass = 0; pass < 3; ++pass) {
+        int x = pass == 0 ? 3 : pass == 1 ? 1000 : 0;
+        int w = pass == 0 ? 1021 : pass == 1 ? 77 : 1024;
+        int y = pass == 0 ? 100 : pass == 1 ? 500 : 0;
+
+        if (pass == 2)
+            m = mask_of(1, 0);
+        for (int j = 0; j < JBI_VRAM_H; ++j) {
+            for (int i = 0; i < w; ++i)
+                row[i] = (uint16_t)next();
+            both_load(x, y + j, w, 1, row, m);
+            memset(row, 0xee, sizeof row);
+        }
+    }
+    compare_vram("512 rows loaded one at a time, three times");
+    /* The rows of a transfer are drawn together, and nothing waited for
+       the device per row: a dispatch or two per pass (more where a
+       batch's staging filled up), and a submission per full staging and
+       the store. */
+    jbi_vk_stats_get(jbi_vk_from(vk), &after);
+    if (after.dispatches - before.dispatches > 8 || after.submits - before.submits > 4) {
+        snprintf(msg, sizeof msg, "1536 row loads took %llu dispatches and %llu submissions",
+                 (unsigned long long)(after.dispatches - before.dispatches),
+                 (unsigned long long)(after.submits - before.submits));
+        fail(msg);
+    }
+    printf("row loads: 1536 rows in %llu dispatches, %llu submissions\n",
+           (unsigned long long)(after.dispatches - before.dispatches),
+           (unsigned long long)(after.submits - before.submits));
+}
+
+static void test_copies(void)
+{
+    static const int shifts[] = {-33, -2, -1, 0, 1, 2, 33};
+    static const int sizes[][2] = {{1, 1}, {5, 3}, {16, 16}, {31, 7}, {64, 40}};
+    const int n = (int)(sizeof shifts / sizeof shifts[0]);
+    char what[96];
+
+    scramble();
+    /* Overlapping in every direction, odd and even, at random places and
+       wrapping at the edges, every mask combination. */
+    for (size_t z = 0; z < sizeof sizes / sizeof sizes[0]; ++z)
+        for (int a = 0; a < n; ++a)
+            for (int b = 0; b < n; ++b) {
+                int w = sizes[z][0], h = sizes[z][1];
+                int sx = (a + b) % 3 == 0 ? 1024 - w / 2 : below(1024);
+                int sy = (a + b) % 4 == 0 ? 512 - h / 2 : below(512);
+
+                both_copy(sx, sy, sx + shifts[a], sy + shifts[b], w, h, random_mask());
+            }
+    compare_vram("overlapping copies");
+    for (int check = 0; check < 2; ++check)
+        for (int set = 0; set < 2; ++set) {
+            /* Every direction, with each mask combination. */
+            for (int a = 0; a < n; ++a)
+                for (int b = 0; b < n; ++b)
+                    both_copy(300, 200, 300 + shifts[a], 200 + shifts[b], 50, 30,
+                              mask_of(check, set));
+            /* Sharing words, not pixels: 10..14 to 15..19. */
+            both_copy(10, 40, 15, 40, 5, 9, mask_of(check, set));
+            both_copy(15, 50, 10, 50, 5, 9, mask_of(check, set));
+            /* Disjoint, as one dispatch. */
+            both_copy(0, 0, 513, 257, 300, 200, mask_of(check, set));
+            /* Whole rows and the whole VRAM onto itself, shifted. */
+            both_copy(1, 3, 0, 0, 1024, 20, mask_of(check, set));
+            both_copy(0, 0, 1, 1, 1024, 512, mask_of(check, set));
+            snprintf(what, sizeof what, "copies with check %d, set %d", check, set);
+            compare_vram(what);
+        }
+    /* Onto itself exactly. */
+    both_copy(123, 45, 123, 45, 200, 100, mask_of(0, 1));
+    compare_vram("a copy onto itself");
+}
+
+static void test_scanout(void)
+{
+    scramble();
+    for (int rgb24 = 0; rgb24 < 2; ++rgb24) {
+        compare_scanout(0, 0, 320, 240, rgb24, 1, "320x240");
+        compare_scanout(1000, 500, 100, 30, rgb24, 1, "wrapping");
+        compare_scanout(1023, 511, 640, 480, rgb24, 1, "wrapping from the last pixel");
+        compare_scanout(5, 7, 682, 512, rgb24, 1, "682x512");
+        compare_scanout(3, 0, 2000, 600, rgb24, 1, "beyond the limits");
+        compare_scanout(-7, -3, 256, 240, rgb24, 1, "negative position");
+        compare_scanout(0, 0, 0, 0, rgb24, 1, "the default area");
+        compare_scanout(100, 100, -1, 50, rgb24, 1, "the default area (w < 0)");
+        compare_scanout(100, 100, 50, 0, rgb24, 1, "the default area (h 0)");
+        compare_scanout(64, 64, 320, 240, rgb24, 0, "display off");
+        compare_scanout(0, 0, 0, 0, rgb24, 0, "display off, default area");
+    }
+    for (int i = 0; i < 40; ++i)
+        compare_scanout(below(1024), below(512), 1 + below(1100), 1 + below(600), below(2), 1,
+                        "random");
+}
+
+static void test_mix(void)
+{
+    scramble();
+    for (int i = 0; i < 600; ++i) {
+        int op = below(10), w = 1 + below(below(2) ? 1024 : 40), h = 1 + below(below(2) ? 512 : 30);
+
+        switch (op) {
+        case 0:
+        case 1:
+        case 2:
+            both_fill(below(1024), below(512), w, h, (uint16_t)next());
+            break;
+        case 3:
+        case 4:
+            if (w * h > 64 * 1024)
+                h = 64 * 1024 / w;
+            random_pixels(w * h);
+            both_load(below(1024), below(512), w, h, pixels, random_mask());
+            break;
+        case 5:
+        case 6:
+        case 7: {
+            int sx = below(1024), sy = below(512);
+
+            both_copy(sx, sy, below(2) ? sx + below(9) - 4 : below(1024),
+                      below(2) ? sy + below(9) - 4 : below(512), w, h, random_mask());
+            break;
+        }
+        case 8:
+            compare_store(below(1024), below(512), w, h, "random mix");
+            break;
+        default:
+            compare_scanout(below(1024), below(512), w, h, below(2), below(8) != 0, "random mix");
+            break;
+        }
+    }
+    compare_vram("after the random mix");
+}
+
+/* What soft and Vulkan report for thread requests, and scale > 1. */
+static void test_config(void)
+{
+    static const int requests[] = {-5, 0, 1, 2, 3, 16, 63, 64, 65, 1000};
+    char msg[120];
+
+    for (size_t i = 0; i < sizeof requests / sizeof requests[0]; ++i) {
+        int t = requests[i], a = soft->set_threads(soft, t), b = vk->set_threads(vk, t);
+
+        if (a != b || soft->threads(soft) != vk->threads(vk)) {
+            snprintf(msg, sizeof msg, "set_threads(%d): soft %d, vulkan %d", t, a, b);
+            fail(msg);
+        }
+        a = soft->configure(soft, 1, -1, t);
+        b = vk->configure(vk, 1, -1, t);
+        if (a != b || soft->threads(soft) != vk->threads(vk)) {
+            snprintf(msg, sizeof msg, "configure(1, -1, %d): soft %d (%d threads), vulkan %d (%d)",
+                     t, a, soft->threads(soft), b, vk->threads(vk));
+            fail(msg);
+        }
+        ++checks;
+    }
+    soft->set_threads(soft, 1);
+    scramble();
+    quiet_log = 1;
+    if (vk->configure(vk, 3, -1, 1) != 1)
+        fail("configure at 3x does not fall back to 1x");
+    quiet_log = 0;
+    compare_vram("VRAM kept by configure");
+    vk->set_exact_1x(vk, 1);
+    vk->set_exact_1x(vk, 0);
+    vk->set_clut_cache(vk, 0);
+    vk->set_clut_cache(vk, 1);
+    vk->clear_cache(vk);
+    soft->set_clut_cache(soft, 0);
+    soft->set_clut_cache(soft, 1);
+    compare_vram("VRAM kept by the cache switches");
+    vk->flush(vk);
+    soft->flush(soft);
+    ++checks;
+}
+
+/* Triangles, rectangles and lines: counted, not drawn, and the policy's
+   CLUT snapshots and palette moves run on the device in order. */
+static void test_unsupported(void)
+{
+    jbi_vk *v = jbi_vk_from(vk);
+    long before = jbi_vk_unsupported_draws(v);
+    jbi_prim p;
+
+    scramble();
+    memset(&p, 0, sizeof p);
+    p.kind = JBI_PRIM_TRI;
+    p.clip_x1 = 1023;
+    p.clip_y1 = 511;
+    p.u.tri.v[1].x = 100;
+    p.u.tri.v[2].y = 100;
+    p.u.tri.qx[1] = 100 << 8;
+    p.u.tri.qy[2] = 100 << 8;
+    p.row0 = 0;
+    p.row1 = 100;
+    vk->submit(vk, &p);
+    /* 4-bit, two CLUTs: snapshots into slots 0 and 16, then a move. */
+    p.flags = JBI_F_TEXTURED;
+    p.depth = 4;
+    p.tex.and_x = p.tex.and_y = 0xff;
+    p.tex.tpx = 512;
+    p.tex.clut_x = 1020; /* wraps at x = 1024 */
+    p.tex.clut_y = 300;
+    vk->submit(vk, &p);
+    p.tex.clut_x = 0;
+    p.tex.clut_y = 301;
+    vk->submit(vk, &p);
+    p.kind = JBI_PRIM_RECT;
+    p.u.rect.w = p.u.rect.h = 10;
+    p.u.rect.x = p.u.rect.y = 20;
+    p.row0 = 20;
+    p.row1 = 29;
+    vk->submit(vk, &p);
+    vk->fill(vk, 0, 400, 16, 16, 0x7fff);
+    soft->fill(soft, 0, 400, 16, 16, 0x7fff);
+    vk->flush(vk);
+    compare_vram("primitives not drawn");
+    if (jbi_vk_unsupported_draws(v) != before + 4)
+        fail("unsupported draws not counted");
+    ++checks;
+}
+
+/* The work ran on the device: submissions made and finished, dispatches
+   and copies recorded, and a store's pixels can only have come back from
+   it. */
+static void test_ran(const char *expect)
+{
+    jbi_vk *v = jbi_vk_from(vk);
+    jbi_vk_stats st;
+    uint16_t px[2] = {0x1357, 0x2468}, got[2];
+
+    vk->load(vk, 511, 255, 2, 1, px, mask_of(0, 0));
+    vk->store(vk, 511, 255, 2, 1, got);
+    jbi_vk_stats_get(v, &st);
+    printf("device: %s; %llu submissions (%llu finished), %llu dispatches, %llu copies\n",
+           jbi_vk_device_name(v), (unsigned long long)st.submits,
+           (unsigned long long)st.completed, (unsigned long long)st.dispatches,
+           (unsigned long long)st.copies);
+    if (got[0] != px[0] || got[1] != px[1])
+        fail("a load and a store on the device");
+    if (st.submits == 0 || st.dispatches == 0 || st.copies == 0 || st.completed != st.submits)
+        fail("the work did not run on the device");
+    if (jbi_vk_failed(v))
+        fail("the device failed");
+    if (expect != NULL && strstr(jbi_vk_device_name(v), expect) == NULL)
+        fail("not the expected device");
+    ++checks;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Creation */
+
+typedef struct {
+    int left; /* allocations that succeed before one fails; -1 none fails */
+    int made;
+} budget;
+
+static void *budget_alloc(void *user, size_t size)
+{
+    budget *b = user;
+
+    if (b->left == 0)
+        return NULL;
+    if (b->left > 0)
+        --b->left;
+    ++b->made;
+    return malloc(size);
+}
+
+static void budget_free(void *user, void *ptr)
+{
+    (void)user;
+    free(ptr);
+}
+
+static void test_creation(void)
+{
+    jbi_config cfg;
+    jbi_vk_options o = opt;
+    jbi_backend *b;
+    budget bud;
+    int scale, result, k;
+    char msg[120];
+
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    quiet_log = 1;
+    o.loader = "libjitterbug-no-such-vulkan.so";
+    b = jbi_vk_create(&cfg, &o, &scale, &result);
+    if (b != NULL || result != JBI_VK_UNSUPPORTED)
+        fail("no loader: not JBI_VK_UNSUPPORTED");
+    o = opt;
+    o.device = "no such device, surely";
+    b = jbi_vk_create(&cfg, &o, &scale, &result);
+    if (b != NULL || result != JBI_VK_UNSUPPORTED)
+        fail("no such device: not JBI_VK_UNSUPPORTED");
+    o.device = "99";
+    b = jbi_vk_create(&cfg, &o, &scale, &result);
+    if (b != NULL || result != JBI_VK_UNSUPPORTED)
+        fail("device 99: not JBI_VK_UNSUPPORTED");
+    o.device = "0";
+    b = jbi_vk_create(&cfg, &o, &scale, NULL);
+    if (b == NULL)
+        fail("device 0 not created");
+    else
+        b->destroy(b);
+    /* Every allocation of the backend's own failing in turn. */
+    cfg.alloc.alloc = budget_alloc;
+    cfg.alloc.free = budget_free;
+    cfg.alloc.user = &bud;
+    for (k = 0; k < 100; ++k) {
+        bud.left = k;
+        bud.made = 0;
+        b = jbi_vk_create(&cfg, &opt, &scale, &result);
+        if (b != NULL)
+            break;
+        if (result != JBI_VK_NO_MEMORY) {
+            snprintf(msg, sizeof msg, "allocation %d failing: result %d, not JBI_VK_NO_MEMORY",
+                     k, result);
+            fail(msg);
+        }
+    }
+    if (b == NULL) {
+        fail("no backend with 100 allocations");
+    } else {
+        printf("creation: %d allocations of its own\n", bud.made);
+        b->destroy(b);
+    }
+    quiet_log = 0;
+    checks += 5;
+}
+
+int main(int argc, char **argv)
+{
+    const char *expect = NULL;
+    jbi_config cfg;
+    int scale, result;
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--validation") == 0) {
+            opt.validation = 1;
+        } else if (strcmp(argv[i], "--expect-device") == 0 && i + 1 < argc) {
+            expect = argv[++i];
+        } else {
+            fprintf(stderr, "usage: test_vk_backend [--validation] [--expect-device NAME]\n");
+            return 2;
+        }
+    }
+    buf_a = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *buf_a);
+    buf_b = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *buf_b);
+    pixels = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *pixels);
+    frame_a = calloc(JBI_VRAM_W * JBI_VRAM_H, 2);
+    frame_b = calloc(JBI_VRAM_W * JBI_VRAM_H, 2);
+    if (buf_a == NULL || buf_b == NULL || pixels == NULL || frame_a == NULL || frame_b == NULL)
+        return 1;
+
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    soft = jbi_soft_create(&cfg, &scale);
+    vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+    if (soft == NULL || vk == NULL || scale != 1) {
+        printf("FAIL: no backends (Vulkan: %s)\n",
+               vk != NULL ? "scale" : result == JBI_VK_NO_MEMORY ? "out of memory" : "unsupported");
+        return 1;
+    }
+    compare_vram("fresh VRAM");
+    test_fills();
+    test_loads();
+    test_row_loads();
+    test_copies();
+    test_scanout();
+    test_mix();
+    test_config();
+    test_unsupported();
+    test_ran(expect);
+    vk->destroy(vk);
+    soft->destroy(soft);
+    test_creation();
+
+    free(buf_a);
+    free(buf_b);
+    free(pixels);
+    free(frame_a);
+    free(frame_b);
+    if (validation_errors > 0) {
+        printf("FAIL: %ld validation errors\n", validation_errors);
+        return 1;
+    }
+    if (failures > 0) {
+        printf("FAIL: %ld of %ld checks\n", failures, checks);
+        return 1;
+    }
+    printf("ok: %ld checks\n", checks);
+    return 0;
+}

@@ -148,6 +148,23 @@ elseif(JB_HAVE_VULKAN)
   message(STATUS "JB_LAVAPIPE_ICD not set: skipping the Vulkan tests")
 endif()
 
+# vk_backend: the Vulkan backend (src/vk) against the software one, byte
+# for byte, through the backend operations: fills, loads, copies, stores
+# and scanout, and its creation and configuration (vk_backend.c). It must
+# run on lavapipe ("llvmpipe"), with no validation error.
+if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
+  add_executable(test_vk_backend vk_backend.c)
+  target_link_libraries(test_vk_backend PRIVATE jitterbug_vk jb_internal jb_build_flags)
+  set_target_properties(test_vk_backend PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  add_test(NAME vk_backend
+    COMMAND test_vk_backend ${_jb_vk_validation} --expect-device llvmpipe)
+  set_tests_properties(vk_backend PROPERTIES ENVIRONMENT "${_jb_vk_env}")
+  if(_jb_vk_env_mod)
+    set_tests_properties(vk_backend PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
+  endif()
+endif()
+
 # The backend a test runs on (backend_select.h): JB_TEST_BACKEND=soft (the
 # default), vk (with the Vulkan backend built in: JB_TEST_VK) or
 # soft-broken-copy (a software backend known to be wrong). The tests built

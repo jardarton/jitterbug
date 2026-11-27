@@ -1,0 +1,83 @@
+/*
+ * The Vulkan backend's compute pipelines, from SPIR-V compiled at build
+ * time by glslang (the .comp files in src/vk/shaders; CMakeLists.txt) and
+ * embedded here as read-only data: nothing is loaded from files at run
+ * time.
+ */
+#include <string.h>
+
+#include "vk/vk_state.h"
+
+static const uint32_t spv_fill[] = {
+#include "fill.spv.inc"
+};
+static const uint32_t spv_load[] = {
+#include "load.spv.inc"
+};
+static const uint32_t spv_copy[] = {
+#include "copy.spv.inc"
+};
+static const uint32_t spv_copy_rows[] = {
+#include "copy_rows.spv.inc"
+};
+
+static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, VkPipeline *out)
+{
+    VkShaderModuleCreateInfo module;
+    VkComputePipelineCreateInfo info;
+    VkShaderModule m;
+    VkResult r;
+
+    memset(&module, 0, sizeof module);
+    module.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    module.codeSize = bytes;
+    module.pCode = code;
+    r = s->dev.vk.CreateShaderModule(s->dev.device, &module, NULL, &m);
+    if (r != VK_SUCCESS)
+        return r;
+    memset(&info, 0, sizeof info);
+    info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    info.stage.module = m;
+    info.stage.pName = "main";
+    info.layout = s->layout;
+    r = s->dev.vk.CreateComputePipelines(s->dev.device, VK_NULL_HANDLE, 1, &info, NULL, out);
+    if (r != VK_SUCCESS)
+        *out = VK_NULL_HANDLE;
+    s->dev.vk.DestroyShaderModule(s->dev.device, m, NULL);
+    return r;
+}
+
+int jbi_vk_pipelines_create(jbi_vk *s)
+{
+    /* On the stack: a static table of pointers would be relocated data,
+       which the library keeps none of (tests/exports.cmake). */
+    const struct {
+        const uint32_t *code;
+        size_t bytes;
+    } shaders[JBI_VK_PIPES] = {
+        [JBI_VK_PIPE_FILL] = {spv_fill, sizeof spv_fill},
+        [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
+        [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
+        [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},
+    };
+
+    for (int i = 0; i < JBI_VK_PIPES; ++i) {
+        VkResult r = pipeline(s, shaders[i].code, shaders[i].bytes, &s->pipes[i]);
+
+        if (r != VK_SUCCESS) {
+            jbi_vk_log(&s->dev, "jitterbug: a Vulkan compute pipeline failed (%d)", (int)r);
+            return jbi_vk_result(r);
+        }
+    }
+    return JBI_VK_OK;
+}
+
+void jbi_vk_pipelines_destroy(jbi_vk *s)
+{
+    for (int i = 0; i < JBI_VK_PIPES; ++i) {
+        s->dev.vk.DestroyPipeline(s->dev.device, s->pipes[i], NULL);
+        s->pipes[i] = VK_NULL_HANDLE;
+    }
+}

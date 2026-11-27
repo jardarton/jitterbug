@@ -19,6 +19,10 @@
  * keeps its process-wide state; this player keeps all of a scene's state
  * in one struct, so two can run side by side. Built so ThreadSanitizer can
  * run it (no shared mutable state between the players).
+ *
+ * The contexts are on the backend JB_TEST_BACKEND names (backend_select.h),
+ * and the trace ops below the backend interface (POKE, CAPTURE, VRAM_GET,
+ * HIRES_REPLICATE, LOWRES_*) go through its test-only operations.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
@@ -27,8 +31,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "backend_select.h"
 #include "core/context.h"
-#include "soft/soft.h"
 
 /* ------------------------------------------------------------------------ */
 /* A fake precise table per player (FORMAT.md, "Fake precise-vertex
@@ -109,7 +113,8 @@ typedef struct {
     unsigned op;
     int done;
     jb_context *ctx;
-    jbi_soft *soft;
+    const jbi_backend_test *t; /* its backend's test-only operations */
+    jbi_backend *b;
     Fake fake;
     jbi_precise_source source;
     unsigned compared, failures, captures;
@@ -190,19 +195,6 @@ static uint64_t fnv(uint64_t h, const unsigned char *b, size_t n)
     return h;
 }
 
-/* A VRAM hash (FORMAT.md, "Hash"): each pixel low byte first. */
-static uint64_t hash_pixels(const uint16_t *v, size_t n)
-{
-    uint64_t h = 0xcbf29ce484222325ull;
-    size_t i;
-
-    for (i = 0; i < n; ++i) {
-        h = (h ^ (v[i] & 0xffu)) * 0x100000001b3ull;
-        h = (h ^ (unsigned)(v[i] >> 8)) * 0x100000001b3ull;
-    }
-    return h;
-}
-
 static void player_open(Player *p, const char *dir, const char *scene)
 {
     char path[4096];
@@ -240,12 +232,9 @@ static void player_open(Player *p, const char *dir, const char *scene)
     p->source.user = &p->fake;
     jbi_config_default(&cfg);
     cfg.precise = &p->source;
-    p->ctx = jbi_context_create(&cfg);
-    if (p->ctx == NULL) {
-        fprintf(stderr, "seed_multi: no context\n");
-        exit(2);
-    }
-    p->soft = jbi_soft_from(jbi_context_backend(p->ctx));
+    p->ctx = jbt_create(&cfg);
+    p->t = jbt_ops(p->ctx);
+    p->b = jbi_context_backend(p->ctx);
 
     /* The header, then the prelude applied as for a scene alone
        (FORMAT.md, "Running a scene alone"). */
@@ -279,20 +268,19 @@ static void player_open(Player *p, const char *dir, const char *scene)
 static void op_capture(Player *p)
 {
     unsigned kind = u32(p), standalone = u32(p), scale = u32(p), sw = u32(p), sh = u32(p);
-    uint64_t h1 = u64(p), hs = u64(p), got_1x, got_s = 0;
-    const uint16_t *scaled = jbi_soft_scaled_raw(p->soft);
-    int n = jbi_scale(p->ctx);
+    uint64_t h1 = u64(p), hs = u64(p), got_1x, got_s;
+    int n = jbi_scale(p->ctx), sw_got, sh_got;
+    int scaled = p->t->plane_size(p->b, JBI_PLANE_SCALED, &sw_got, &sh_got);
 
     (void)kind;
     if (!standalone)
         return;
     ++p->captures;
-    got_1x = hash_pixels(jbi_soft_vram_raw(p->soft), (size_t)JBI_VRAM_W * JBI_VRAM_H);
-    if (scaled != NULL)
-        got_s = hash_pixels(scaled, (size_t)JBI_VRAM_W * JBI_VRAM_H * n * n);
+    got_1x = jbt_plane_hash(p->ctx, JBI_PLANE_1X);
+    got_s = jbt_plane_hash(p->ctx, JBI_PLANE_SCALED);
     check(p, "capture scale: %lld, want %lld", n, scale);
-    check(p, "capture scaled width: %lld, want %lld", scaled ? JBI_VRAM_W * n : 0, sw);
-    check(p, "capture scaled height: %lld, want %lld", scaled ? JBI_VRAM_H * n : 0, sh);
+    check(p, "capture scaled width: %lld, want %lld", scaled ? sw_got : 0, sw);
+    check(p, "capture scaled height: %lld, want %lld", scaled ? sh_got : 0, sh);
     check(p, "capture 1x hash: %llx, want %llx", (long long)got_1x, (long long)h1);
     check(p, "capture scaled hash: %llx, want %llx", (long long)got_s, (long long)hs);
 }
@@ -323,18 +311,25 @@ static void op_present(Player *p)
 static void op_poke(Player *p)
 {
     uint32_t plane = u32(p), w = u32(p), h = u32(p), runs = u32(p), i, k;
-    uint16_t *dst = plane == 0 ? jbi_soft_vram_raw(p->soft) : jbi_soft_scaled_raw(p->soft);
+    uint16_t *dst;
     size_t at = 0, size = (size_t)w * h;
+    int pw, ph;
 
-    if (dst == NULL || (plane == 0 && (w != JBI_VRAM_W || h != JBI_VRAM_H))) {
+    if (plane > 1 || !p->t->plane_size(p->b, (int)plane, &pw, &ph) || (uint32_t)pw != w ||
+        (uint32_t)ph != h) {
         fail(p, "POKE of plane %lld that does not fit (%lld)", plane, 0);
         return;
     }
+    dst = calloc(size, sizeof *dst);
+    if (dst == NULL)
+        exit(2);
     for (i = 0; i < runs; ++i) {
         uint32_t c = u32(p), value = u32(p);
         for (k = 0; k < c && at < size; ++k)
             dst[at++] = (uint16_t)value;
     }
+    p->t->write_raw(p->b, (int)plane, 0, 0, pw, ph, dst);
+    free(dst);
 }
 
 /* Applies the next op. Returns 0 at the end of the scene. */
@@ -401,15 +396,15 @@ static int player_step(Player *p)
         break;
     case OP_FLUSH: jbi_flush(p->ctx); break;
     case OP_RESET_STATE: jbi_reset_state(p->ctx); break;
-    case OP_HIRES_REPLICATE: jbi_soft_replicate(p->soft); break;
+    case OP_HIRES_REPLICATE: p->t->replicate(p->b); break;
     case OP_LOWRES_MARK:
     case OP_LOWRES_RESOLVE:
         for (i = 0; i < 4; ++i)
             v[i] = i32(p);
         if (code == OP_LOWRES_MARK)
-            jbi_soft_lowres_mark(p->soft, v[0], v[1], v[2], v[3]);
+            p->t->lowres_mark(p->b, v[0], v[1], v[2], v[3]);
         else
-            jbi_soft_lowres_resolve(p->soft, v[0], v[1], v[2], v[3]);
+            p->t->lowres_resolve(p->b, v[0], v[1], v[2], v[3]);
         break;
     case OP_SYNC:
     case OP_TRACE_CALL:
@@ -424,7 +419,7 @@ static int player_step(Player *p)
         break;
     case OP_SET_EXACT_1X: jbi_set_exact_1x(p->ctx, i32(p)); break;
     case OP_SET_TEXTURE_MAPPING: jbi_set_texture_mapping(p->ctx, i32(p)); break;
-    case OP_VRAM_GET: (void)jbi_soft_vram(p->soft); break;
+    case OP_VRAM_GET: p->t->resolve(p->b); break;
     case OP_PRECISE_ENABLE: p->fake.enabled = i32(p) != 0; break;
     case OP_PRECISE_BEGIN_FRAME: p->fake.count = 0; break;
     case OP_PRECISE_RECORD: {

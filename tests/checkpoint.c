@@ -1,12 +1,14 @@
 /*
  * Roll back immediate and queued drawing, transfers, and 1x resolves.
  * Check that configuration changes are rejected during a checkpoint.
+ * On the backend JB_TEST_BACKEND names (backend_select.h); the raw 1x VRAM
+ * is read through its test-only operations.
  */
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "backend_select.h"
 #include "core/context.h"
-#include "soft/soft.h"
 
 enum { RED = 0x001f, GREEN = 0x03e0, BLUE = 0x7c00 };
 
@@ -26,6 +28,16 @@ static uint16_t pixel(jb_context *ctx, int x, int y)
     return value;
 }
 
+/* A 1x pixel as the released work left it (backend.h, read_raw): queued
+   primitives not drawn, stale tiles not filled in. */
+static uint16_t raw_1x(jb_context *ctx, int x, int y)
+{
+    uint16_t value;
+
+    jbt_ops(ctx)->read_raw(jbi_context_backend(ctx), JBI_PLANE_1X, x, y, 1, 1, &value);
+    return value;
+}
+
 static void run(int scale)
 {
     const uint32_t original[] = {0xe3000000u, 0xe407ffffu, 0xe5000001u,
@@ -34,14 +46,11 @@ static void run(int scale)
     const uint16_t upload[] = {GREEN, BLUE};
     jbi_config cfg;
     jb_context *ctx;
-    const uint16_t *raw;
     uint16_t resolved;
 
     jbi_config_default(&cfg);
     cfg.scale = scale;
-    ctx = jbi_context_create(&cfg);
-    check(scale, "context creation", ctx != NULL, 1);
-    raw = jbi_soft_vram_raw(jbi_soft_from(jbi_context_backend(ctx)));
+    ctx = jbt_create(&cfg);
     jbi_fill(ctx, 32, 32, 16, 1, 0xffu);
     jbi_gp0(ctx, original, sizeof original / sizeof original[0]);
     check(scale, "begin", jbi_checkpoint_begin(ctx), JBI_CHECKPOINT_OK);
@@ -56,7 +65,7 @@ static void run(int scale)
 
     jbi_gp0(ctx, temporary, sizeof temporary / sizeof temporary[0]);
     check(scale, "temporary draw", pixel(ctx, 36, 32), GREEN);
-    check(scale, "1x rasterization guard", raw[32 * JBI_VRAM_W + 36],
+    check(scale, "1x rasterization guard", raw_1x(ctx, 36, 32),
           scale > 1 ? RED : GREEN);
     jbi_store_1x(ctx, 97, 96, 1, 1, &resolved);
     check(scale, "earlier draw pending when checkpoint began", resolved, BLUE);
@@ -73,7 +82,7 @@ static void run(int scale)
     check(scale, "fill restored", pixel(ctx, 64, 64), 0);
     check(scale, "wrapped upload restored", pixel(ctx, 0, 511), 0);
     check(scale, "copy restored", pixel(ctx, 121, 120), 0);
-    check(scale, "raw 1x before resolve", raw[96 * JBI_VRAM_W + 97], scale > 1 ? 0 : BLUE);
+    check(scale, "raw 1x before resolve", raw_1x(ctx, 97, 96), scale > 1 ? 0 : BLUE);
     jbi_store_1x(ctx, 97, 96, 1, 1, &resolved);
     check(scale, "stale tile restored", resolved, BLUE);
 

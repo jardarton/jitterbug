@@ -10,14 +10,19 @@
  * tests/seed/CHANGES.md (line ties, and the interpolation of colours and
  * texture coordinates). A deliberate fix updates them in the same commit,
  * with its evidence.
+ *
+ * It runs on the backend JB_TEST_BACKEND names (backend_select.h), reading
+ * VRAM through the backend's test-only operations.
  */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
+#include <stdlib.h>
+
+#include "backend_select.h"
 #include "core/context.h"
 #include "precise_stub.h"
-#include "soft/soft.h"
 
 static uint32_t xy(int x, int y)
 {
@@ -142,14 +147,12 @@ int main(int argc, char **argv)
     jbi_precise_source source = precise_stub_source();
     jbi_config cfg;
     jb_context *ctx;
-    jbi_soft *soft;
+    uint16_t *buf = NULL;
+    size_t cap = 0;
 
     jbi_config_default(&cfg);
     cfg.precise = &source;
-    ctx = jbi_context_create(&cfg);
-    if (ctx == NULL)
-        return 2;
-    soft = jbi_soft_from(jbi_context_backend(ctx));
+    ctx = jbt_create(&cfg);
 
     for (k = 0; k < sizeof expected / sizeof expected[0]; ++k) {
         for (threads = 1; threads <= 4; threads += 3) {
@@ -165,11 +168,12 @@ int main(int argc, char **argv)
             if (jbi_gp0(ctx, words, count) != count) {
                 printf("FAIL: jbi_gp0 did not take every word\n");
                 jbi_context_destroy(ctx);
+                free(buf);
                 return 1;
             }
-            scaled = jbi_soft_hires_vram(soft, &w, &h);
+            scaled = jbt_drawn(ctx, &buf, &cap, &w, &h);
             hs = fnv(scaled, (size_t)w * (size_t)h * 2);
-            h1 = fnv(jbi_soft_vram(soft), (size_t)JBI_VRAM_W * JBI_VRAM_H * 2);
+            h1 = fnv(jbt_vram(ctx, &buf, &cap), (size_t)JBI_VRAM_W * JBI_VRAM_H * 2);
             if (print) {
                 printf("    {%d, UINT64_C(0x%016llx), UINT64_C(0x%016llx)},  /* %u threads */\n",
                        scale, (unsigned long long)h1, (unsigned long long)hs, threads);
@@ -184,6 +188,7 @@ int main(int argc, char **argv)
         }
     }
     jbi_context_destroy(ctx);
+    free(buf);
     if (!print && !failures)
         printf("ok\n");
     return failures;

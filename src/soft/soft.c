@@ -645,6 +645,74 @@ static void soft_destroy(jbi_backend *b)
     jbi_free(&alloc, s);
 }
 
+/* ------------------------------------------------------------------------ */
+/* The test-only operations (backend.h): each is what the seed's trace op
+   did to this backend, so they are thin over the functions soft.h gives
+   tests and tools. */
+
+static uint16_t *plane_pixels(jbi_soft *s, int plane, int *width)
+{
+    *width = plane == JBI_PLANE_1X ? JBI_VRAM_W : JBI_VRAM_W * s->scale;
+    return plane == JBI_PLANE_1X ? s->vram : s->hvram;
+}
+
+static int test_plane_size(const jbi_backend *b, int plane, int *width, int *height)
+{
+    const jbi_soft *s = (const jbi_soft *)b;
+    int n = plane == JBI_PLANE_1X ? 1 : s->hvram != NULL ? s->scale : 0;
+
+    *width = JBI_VRAM_W * n;
+    *height = JBI_VRAM_H * n;
+    return n != 0;
+}
+
+static void test_read_raw(jbi_backend *b, int plane, int x, int y, int w, int h, uint16_t *dst)
+{
+    int width;
+    const uint16_t *src = plane_pixels((jbi_soft *)b, plane, &width);
+
+    assert(src != NULL);
+    for (int r = 0; r < h; ++r)
+        memcpy(dst + (size_t)r * w, src + (size_t)(y + r) * width + x, (size_t)w * sizeof *dst);
+}
+
+static void test_write_raw(jbi_backend *b, int plane, int x, int y, int w, int h,
+                           const uint16_t *src)
+{
+    jbi_soft *s = (jbi_soft *)b;
+    int width;
+    uint16_t *dst = plane_pixels(s, plane, &width);
+
+    assert(dst != NULL && !s->checkpoint.active);
+    for (int r = 0; r < h; ++r)
+        memcpy(dst + (size_t)(y + r) * width + x, src + (size_t)r * w, (size_t)w * sizeof *dst);
+}
+
+static void test_resolve(jbi_backend *b)
+{
+    (void)jbi_soft_vram((jbi_soft *)b);
+}
+
+static void test_lowres_resolve(jbi_backend *b, int x, int y, int w, int h)
+{
+    jbi_soft_lowres_resolve((jbi_soft *)b, x, y, w, h);
+}
+
+static void test_lowres_mark(jbi_backend *b, int x, int y, int w, int h)
+{
+    jbi_soft_lowres_mark((jbi_soft *)b, x, y, w, h);
+}
+
+static void test_replicate(jbi_backend *b)
+{
+    jbi_soft_replicate((jbi_soft *)b);
+}
+
+static void test_persp_spans(const jbi_backend *b, int *span, int *span_1x)
+{
+    jbi_soft_persp_spans((const jbi_soft *)b, span, span_1x);
+}
+
 static int span_or(int span, int fallback)
 {
     return span >= 1 && span <= JBI_PERSP_SPAN_MAX ? span : fallback;
@@ -682,6 +750,15 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->base.checkpoint_begin = soft_checkpoint_begin;
     s->base.checkpoint_rollback = soft_checkpoint_rollback;
     s->base.scanout = jbi_soft_scanout;
+    s->test.plane_size = test_plane_size;
+    s->test.read_raw = test_read_raw;
+    s->test.write_raw = test_write_raw;
+    s->test.resolve = test_resolve;
+    s->test.lowres_resolve = test_lowres_resolve;
+    s->test.lowres_mark = test_lowres_mark;
+    s->test.replicate = test_replicate;
+    s->test.persp_spans = test_persp_spans;
+    s->base.test = &s->test;
     s->log = cfg->log;
     s->log_user = cfg->log_user;
     /* Cannot fail: the pool is large enough (soft_state.h). */

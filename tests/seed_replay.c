@@ -1,7 +1,8 @@
 /*
  * seed_replay: replays the seed's GPU test scenes recorded in tests/seed
  * (format: tests/seed/FORMAT.md) against a jitterbug context
- * (src/core/context.h) with the software backend, and checks every result
+ * (src/core/context.h) on the backend JB_TEST_BACKEND names (the software
+ * one by default; backend_select.h), and checks every result
  * the recording holds: VRAM hashes at each CAPTURE (1x and scaled), STORE
  * data, PRESENT frames (built by FORMAT.md's algorithm and by jbi_scanout,
  * which must agree), the fake precise table's counters, GP0 and CONFIGURE
@@ -13,10 +14,14 @@
  *   CONFIGURE, SET_EXACT_1X, SET_TEXTURE_MAPPING   jbi_configure (and
  *       jbi_threads), jbi_set_exact_1x, jbi_set_texture_mapping
  *   PRESENT   jbi_scanout_bytes, jbi_scanout
- *   VRAM_GET, HIRES_REPLICATE, LOWRES_MARK, LOWRES_RESOLVE   the software
- *       backend's jbi_soft_vram, jbi_soft_replicate, jbi_soft_lowres_mark,
- *       jbi_soft_lowres_resolve (src/soft/soft.h); CAPTURE and POKE use its
- *       raw VRAM pointers
+ *   VRAM_GET, HIRES_REPLICATE, LOWRES_MARK, LOWRES_RESOLVE   the
+ *       backend's test-only operations (src/core/backend.h,
+ *       jbi_backend_test) resolve, replicate, lowres_mark, lowres_resolve,
+ *       which are what the software backend's jbi_soft_vram,
+ *       jbi_soft_replicate, jbi_soft_lowres_mark and
+ *       jbi_soft_lowres_resolve did; CAPTURE and POKE read and write its
+ *       raw planes (read_raw, write_raw), and the prelude's perspective
+ *       spans come from persp_spans
  *   PRECISE_*   the fake table below, the context's precise source
  *   SYNC, TRACE_CALL, TRACE_TIME   nothing: the seed's draw-only passes
  *       (which gpu_sync undid) and its timing trace are gone, and these
@@ -82,15 +87,14 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "backend_select.h"
 #include "core/context.h"
-#include "soft/soft.h"
 #include "stb_image.h"
 #include "stb_image_write.h"
 #include "trace.h"
 
-/* The context under test, and its software backend. */
+/* The context under test. */
 static jb_context *ctx;
-static jbi_soft *soft;
 
 /* ------------------------------------------------------------------------ */
 /* The fake precise-vertex table (FORMAT.md, "Fake precise-vertex table") */
@@ -184,23 +188,42 @@ static void context_create(void)
 
     jbi_config_default(&cfg);
     cfg.precise = &fake_source;
-    ctx = jbi_context_create(&cfg);
-    if (ctx == NULL) {
-        fprintf(stderr, "seed_replay: cannot create a context\n");
-        exit(2);
+    ctx = jbt_create(&cfg);
+}
+
+/*
+ * The planes the traces name, raw (backend.h, read_raw), as the ops so far
+ * left them. Each is read from the backend once after an op that may have
+ * changed it (planes_changed), however often it is looked at.
+ */
+static struct {
+    uint16_t *buf[2], *at[2]; /* at: buf, or NULL with no such plane */
+    size_t cap[2];
+    int valid[2];
+} snap;
+
+static void planes_changed(void)
+{
+    snap.valid[0] = snap.valid[1] = 0;
+}
+
+static const uint16_t *plane(int k)
+{
+    if (!snap.valid[k]) {
+        snap.at[k] = jbt_plane_read(ctx, k, &snap.buf[k], &snap.cap[k], NULL, NULL);
+        snap.valid[k] = 1;
     }
-    soft = jbi_soft_from(jbi_context_backend(ctx));
+    return snap.at[k];
 }
 
-/* The software backend's state the traces name. */
-static uint16_t *vram_1x(void)
+static const uint16_t *vram_1x(void)
 {
-    return jbi_soft_vram_raw(soft);
+    return plane(JBI_PLANE_1X);
 }
 
-static uint16_t *vram_scaled(void)
+static const uint16_t *vram_scaled(void)
 {
-    return jbi_soft_scaled_raw(soft);
+    return plane(JBI_PLANE_SCALED);
 }
 
 static int cur_scale(void)
@@ -986,7 +1009,7 @@ static void op_present(Scene *s)
 static void op_poke(Scene *s)
 {
     uint32_t plane = trace_u32(&s->r), w = trace_u32(&s->r), h = trace_u32(&s->r), runs = trace_u32(&s->r), i, k;
-    uint16_t *dst = plane == 0 ? vram_1x() : vram_scaled();
+    uint16_t *dst;
     size_t at = 0, size = (size_t)w * h;
 
     if (plane > 1 || (plane == 0 && (w != JBI_VRAM_W || h != JBI_VRAM_H)) ||
@@ -995,6 +1018,11 @@ static void op_poke(Scene *s)
         fail(s, "POKE of plane %u, %u x %u, does not fit the VRAM", plane, w, h);
         return;
     }
+    /* The runs cover the whole plane, so it is built here and written in
+       one go. */
+    dst = malloc(size * sizeof *dst);
+    if (dst == NULL)
+        trace_die(&s->r, "out of memory");
     for (i = 0; i < runs; ++i) {
         uint32_t count = trace_u32(&s->r), value = trace_u32(&s->r);
         if (count > size - at)
@@ -1004,6 +1032,9 @@ static void op_poke(Scene *s)
     }
     if (at != size)
         trace_die(&s->r, "POKE runs do not cover the plane");
+    jbt_ops(ctx)->write_raw(jbi_context_backend(ctx), (int)plane, 0, 0, (int)w, (int)h, dst);
+    free(dst);
+    planes_changed();
 }
 
 static int configure(Scene *s, int scale, int dither, int threads)
@@ -1017,8 +1048,11 @@ static int configure(Scene *s, int scale, int dither, int threads)
 static void op_apply(Scene *s)
 {
     trace_reader *r = &s->r;
+    const jbi_backend_test *t = jbt_ops(ctx);
+    jbi_backend *b = jbi_context_backend(ctx);
     int v[6], i;
 
+    planes_changed();
     switch (s->code) {
     case TRACE_OP_GP0: {
         uint32_t n = trace_u32(r), k;
@@ -1059,13 +1093,13 @@ static void op_apply(Scene *s)
     case TRACE_OP_FLUSH: jbi_flush(ctx); break;
     case TRACE_OP_SYNC: break; /* gpu_sync undid draw-only passes, which are gone */
     case TRACE_OP_RESET_STATE: jbi_reset_state(ctx); break;
-    case TRACE_OP_HIRES_REPLICATE: jbi_soft_replicate(soft); break;
+    case TRACE_OP_HIRES_REPLICATE: t->replicate(b); break;
     case TRACE_OP_LOWRES_MARK:
     case TRACE_OP_LOWRES_RESOLVE:
         for (i = 0; i < 4; ++i)
             v[i] = trace_i32(r);
-        (s->code == TRACE_OP_LOWRES_MARK ? jbi_soft_lowres_mark : jbi_soft_lowres_resolve)(
-            soft, v[0], v[1], v[2], v[3]);
+        (s->code == TRACE_OP_LOWRES_MARK ? t->lowres_mark : t->lowres_resolve)(b, v[0], v[1],
+                                                                               v[2], v[3]);
         break;
     case TRACE_OP_TRACE_CALL: break; /* the timing trace is gone */
     case TRACE_OP_TRACE_TIME: (void)trace_i32(r); break;
@@ -1082,7 +1116,7 @@ static void op_apply(Scene *s)
         jbi_set_exact_1x(ctx, v[0]);
         break;
     case TRACE_OP_SET_TEXTURE_MAPPING: jbi_set_texture_mapping(ctx, trace_i32(r)); break;
-    case TRACE_OP_VRAM_GET: (void)jbi_soft_vram(soft); break;
+    case TRACE_OP_VRAM_GET: t->resolve(b); break;
     case TRACE_OP_PRECISE_ENABLE: fake_enable(trace_i32(r)); break;
     case TRACE_OP_PRECISE_BEGIN_FRAME: fake_begin_frame(); break;
     case TRACE_OP_PRECISE_RECORD: {
@@ -1135,6 +1169,7 @@ static void prelude(Scene *s, const trace_prelude *p)
         fake.enabled = 1;
         fake.count = 0;
     }
+    planes_changed();
     for (i = 0; i < count; ++i) {
         uint32_t key;
         jbi_precise_vertex pv;
@@ -1158,7 +1193,7 @@ static void prelude(Scene *s, const trace_prelude *p)
     check_int(s, &total.prelude, "configured dither", recorded_cfg.dither, dither);
     check_int(s, &total.prelude, "configured threads", recorded_cfg.threads, threads);
     check_int(s, &total.prelude, "exact 1x", recorded_cfg.exact_1x, exact);
-    jbi_soft_persp_spans(soft, &got_span, &got_span_1x);
+    jbt_ops(ctx)->persp_spans(jbi_context_backend(ctx), &got_span, &got_span_1x);
     check_int(s, &total.prelude, "texture perspective", jbi_texture_mapping(ctx), texmap);
     check_int(s, &total.prelude, "persp span", got_span, span);
     check_int(s, &total.prelude, "persp span 1x", got_span_1x, span_1x);
@@ -1394,6 +1429,7 @@ int main(int argc, char **argv)
     context_create();
     if (sequence && threads > 0)
         jbi_configure(ctx, 1, -1, threads);
+    planes_changed();
     for (; i < argc; ++i)
         failures += run_scene(argv[i], sequence, threads) != 0;
     if (sc.n > 0 && !sc.record) {
@@ -1440,6 +1476,8 @@ int main(int argc, char **argv)
                         : "goldens skipped (end not standalone)",
                total.skipped_goldens);
     jbi_context_destroy(ctx);
+    free(snap.buf[0]);
+    free(snap.buf[1]);
     if (bl.compare != NULL && (bl.missing > 0 || bl.compared == 0)) {
         fprintf(stderr, "seed_replay: --compare %s: %s\n", bl.compare,
                 bl.missing > 0 ? "references missing" : "nothing compared");

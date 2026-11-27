@@ -109,6 +109,26 @@ elseif(JB_HAVE_VULKAN)
   message(STATUS "JB_LAVAPIPE_ICD not set: skipping the vk_smoke test")
 endif()
 
+# The backend a test runs on (backend_select.h): JB_TEST_BACKEND=soft (the
+# default), vk (with the Vulkan backend built in: JB_TEST_VK) or
+# soft-broken-copy (a software backend known to be wrong). The tests built
+# with it run on any backend, through the context's factory and the
+# backends' test-only operations (src/core/backend.h), and carry the label
+# "backend":
+#   JB_TEST_BACKEND=vk ctest -L backend
+# runs every one of them on Vulkan, and fails (exit status 2) where that
+# backend is not there rather than run on soft.
+add_library(jb_test_backend STATIC backend_select.c)
+set_target_properties(jb_test_backend PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(jb_test_backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(jb_test_backend PUBLIC jb_internal PRIVATE jb_build_flags)
+if(TARGET jitterbug_vk)
+  target_compile_definitions(jb_test_backend PRIVATE JB_TEST_VK)
+  target_link_libraries(jb_test_backend PUBLIC jitterbug_vk)
+endif()
+set(_jb_backend_tests)
+
 # The seed's own tests, copied with it (tests/gte), and a smoke test of the
 # GPU. They link the internals (jb_internal) directly.
 function(jb_seed_test name)
@@ -134,7 +154,12 @@ endif()
 jb_seed_test(gpu_smoke gpu_smoke.c)
 jb_seed_test(gpu_smoke_stub gpu_smoke.c precise_stub.c)
 target_compile_definitions(test_gpu_smoke_stub PRIVATE JB_SMOKE_STUB)
+target_link_libraries(test_gpu_smoke PRIVATE jb_test_backend)
+target_link_libraries(test_gpu_smoke_stub PRIVATE jb_test_backend)
+list(APPEND _jb_backend_tests gpu_smoke gpu_smoke_stub)
 
+# checkpoint: drawing, transfers and 1x resolves rolled back; configuration
+# refused while a checkpoint is active.
 # backend_factory: the backend comes from the configuration's factory, the
 # software one by default; one that cannot be made fails the context with
 # its reason (unsupported or out of memory), never falling back, and
@@ -150,6 +175,8 @@ target_link_libraries(test_backend_factory PRIVATE jb_internal jb_build_flags)
 add_test(NAME backend_factory COMMAND test_backend_factory)
 
 jb_seed_test(checkpoint checkpoint.c)
+target_link_libraries(test_checkpoint PRIVATE jb_test_backend)
+list(APPEND _jb_backend_tests checkpoint)
 
 # queue_policy: the queue policy (src/raster/policy.h) on its own, crafted
 # streams in and the events out, compared as text with what its rules say:
@@ -159,6 +186,8 @@ jb_seed_test(queue_policy queue_policy.c)
 # seed_rtt: a drawn 15-bit texture sampled above 1x, which the recorded
 # scenes never do (the scaled rasteriser's sub-texel sampling).
 jb_seed_test(seed_rtt seed_rtt.c precise_stub.c)
+target_link_libraries(test_seed_rtt PRIVATE jb_test_backend)
+list(APPEND _jb_backend_tests seed_rtt)
 
 # seed_persp: the perspective helpers in src/raster/persp.h, which a call
 # trace can't reach (the arithmetic half of the seed test's perspective
@@ -178,6 +207,8 @@ endif()
 
 # seed_fixes: the seed's small defects, fixed without changing a pixel.
 jb_seed_test(seed_fixes seed_fixes.c)
+target_link_libraries(test_seed_fixes PRIVATE jb_test_backend)
+list(APPEND _jb_backend_tests seed_fixes)
 
 # context_lifecycle: many contexts created, drawn with and destroyed, alone
 # and several at once; their worker threads are joined (counted), and under
@@ -195,8 +226,10 @@ if(JB_THREADS)
   add_executable(test_seed_multi seed_multi.c)
   set_target_properties(test_seed_multi PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-  target_link_libraries(test_seed_multi PRIVATE jb_internal jb_build_flags Threads::Threads)
+  target_link_libraries(test_seed_multi PRIVATE jb_internal jb_test_backend jb_build_flags
+    Threads::Threads)
   add_test(NAME seed_multi COMMAND test_seed_multi ${PROJECT_SOURCE_DIR}/tests/seed)
+  list(APPEND _jb_backend_tests seed_multi)
 endif()
 
 # PNG reading and writing for the golden images (third_party/stb), built
@@ -231,7 +264,8 @@ target_link_libraries(jb_trace PUBLIC jb_stb PRIVATE jb_build_flags)
 add_executable(test_seed_replay seed_replay.c)
 set_target_properties(test_seed_replay PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-target_link_libraries(test_seed_replay PRIVATE jb_internal jb_trace jb_stb jb_build_flags)
+target_link_libraries(test_seed_replay PRIVATE jb_internal jb_test_backend jb_trace jb_stb
+  jb_build_flags)
 # It refuses to --bless or --record-scale into the source tree's tests/seed
 # (tools/seed-record/rebless.sh works on a copy and installs it).
 target_compile_definitions(test_seed_replay PRIVATE
@@ -263,15 +297,18 @@ foreach(_trace ${_jb_seed_traces})
   get_filename_component(_scene ${_trace} NAME_WE)
   add_test(NAME seed_${_scene} COMMAND test_seed_replay ${_jb_one_thread} ${_trace}
     WORKING_DIRECTORY ${_jb_seed_out})
+  list(APPEND _jb_backend_tests seed_${_scene})
 endforeach()
 if(JB_THREADS)
   add_test(NAME seed_sequence COMMAND test_seed_replay --sequence ${_jb_seed_traces}
     WORKING_DIRECTORY ${_jb_seed_out})
+  list(APPEND _jb_backend_tests seed_sequence)
 endif()
 foreach(_threads ${_jb_forced_threads})
   add_test(NAME seed_sequence_${_threads}t
     COMMAND test_seed_replay --threads ${_threads} --sequence ${_jb_seed_traces}
     WORKING_DIRECTORY ${_jb_seed_out})
+  list(APPEND _jb_backend_tests seed_sequence_${_threads}t)
 endforeach()
 
 # The re-blessing tools refuse to report a comparison they did not make
@@ -340,11 +377,13 @@ foreach(_scale 3 4 8)
       COMMAND test_seed_replay --threads 1 --scale ${_scale} ${_jb_seed_scaled}
         --sequence ${_jb_seed_traces}
       WORKING_DIRECTORY ${_jb_seed_out})
+    list(APPEND _jb_backend_tests seed_scale${_scale}_1t)
     continue()
   endif()
   add_test(NAME seed_scale${_scale}
     COMMAND test_seed_replay --scale ${_scale} ${_jb_seed_scaled} --sequence ${_jb_seed_traces}
     WORKING_DIRECTORY ${_jb_seed_out})
+  list(APPEND _jb_backend_tests seed_scale${_scale})
   if(_scale EQUAL 8)
     continue()
   endif()
@@ -353,6 +392,7 @@ foreach(_scale 3 4 8)
       COMMAND test_seed_replay --threads ${_threads} --scale ${_scale} ${_jb_seed_scaled}
         --sequence ${_jb_seed_traces}
       WORKING_DIRECTORY ${_jb_seed_out})
+    list(APPEND _jb_backend_tests seed_scale${_scale}_${_threads}t)
   endforeach()
 endforeach()
 
@@ -1524,3 +1564,7 @@ if(NOT MSVC)
   jb_seed_test(raster_wide raster_wide.c)
 endif()
 # ---- end of Set-up records and wide helpers --------------------------------
+
+# ---- Tests that run on any backend -------------------------------------------
+# Labelled "backend" (backend_select.h says how a run picks the backend).
+set_tests_properties(${_jb_backend_tests} PROPERTIES LABELS backend)

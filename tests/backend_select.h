@@ -1,0 +1,80 @@
+/*
+ * The backend a test runs on, and the test-only operations it reaches it
+ * through (src/core/backend.h, jbi_backend_test), for the tests that run
+ * on any backend: seed_replay, seed_multi, seed_rtt, seed_fixes, gpu_smoke,
+ * checkpoint, and the parity runner (parity.c).
+ *
+ * The backend is named by the environment variable JB_TEST_BACKEND:
+ *   soft              the software backend (also when unset or empty);
+ *   vk                the Vulkan backend (src/vk), when the build has it
+ *                     (JB_TEST_VK); otherwise the test fails, exit status
+ *                     2, rather than run on soft;
+ *   soft-broken-copy  the software backend with every VRAM-to-VRAM copy
+ *                     changing its first destination pixel afterwards: a
+ *                     backend known to be wrong, which shows a test (or the
+ *                     parity runner) catches a backend's error and really
+ *                     runs on the backend it was given.
+ * Any other name, or a backend that cannot be created (with why:
+ * unsupported or out of memory), also fails with exit status 2.
+ *
+ * `JB_TEST_BACKEND=vk ctest -L backend` runs every test labelled
+ * "backend" (tests/CMakeLists.txt) on the Vulkan backend.
+ */
+#ifndef JB_TEST_BACKEND_SELECT_H
+#define JB_TEST_BACKEND_SELECT_H
+
+#include <stdint.h>
+
+#include "core/backend.h"
+#include "core/config.h"
+#include "core/context.h"
+
+/* JB_TEST_BACKEND, or "soft". */
+const char *jbt_backend_name(void);
+
+/* The factory and user data for a backend name (above): 0, or -1 when no
+   such backend is built into this test (*why says so). The software
+   backend is factory NULL. */
+int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **user,
+                       const char **why);
+
+/* cfg's backend set to the one JB_TEST_BACKEND names; exits with status 2
+   when there is none. */
+void jbt_config(jbi_config *cfg);
+
+/* jbi_context_create on JB_TEST_BACKEND's backend (cfg NULL: the
+   defaults). Never NULL: when the context cannot be created the test
+   exits with status 2, saying why. */
+jb_context *jbt_create(const jbi_config *cfg);
+
+/* The context's test-only operations; exits with status 2 for a backend
+   without them. */
+const jbi_backend_test *jbt_ops(jb_context *ctx);
+
+/* Whether a plane (JBI_PLANE_1X, JBI_PLANE_SCALED) exists, and its size. */
+int jbt_plane_size(jb_context *ctx, int plane, int *width, int *height);
+
+/*
+ * The whole raw plane (backend.h, read_raw: no flush, no resolve) into
+ * *buf, which is grown to fit (*cap pixels; both may start 0 and NULL).
+ * Returns *buf, or NULL when the plane does not exist. Exits with status 2
+ * without memory.
+ */
+uint16_t *jbt_plane_read(jb_context *ctx, int plane, uint16_t **buf, size_t *cap, int *width,
+                         int *height);
+
+/* FNV-1a over a whole raw plane, each pixel low byte first
+   (tests/seed/FORMAT.md, "Hash"), read in bands; 0 when it does not
+   exist. */
+uint64_t jbt_plane_hash(jb_context *ctx, int plane);
+
+/* What tests read from the software backend directly before, through the
+   test-only operations, into *buf as jbt_plane_read does:
+     jbt_vram: everything finished and every stale tile filled in, then
+       the 1x plane (jbi_soft_vram);
+     jbt_drawn: everything finished, then the scaled plane, or the 1x one
+       at 1x (jbi_soft_hires_vram). */
+uint16_t *jbt_vram(jb_context *ctx, uint16_t **buf, size_t *cap);
+uint16_t *jbt_drawn(jb_context *ctx, uint16_t **buf, size_t *cap, int *width, int *height);
+
+#endif

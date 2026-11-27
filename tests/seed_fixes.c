@@ -36,14 +36,21 @@
  *     not yet refreshed from the scaled picture. The bounds now cover both.
  *
  * The third, worker threads that were never joined, is context_lifecycle.c.
+ *
+ * Every case runs on the backend JB_TEST_BACKEND names (backend_select.h),
+ * reading VRAM through the backend's test-only operations. (d) to (g) are
+ * the software backend's hazards between worker bands and stale tiles, but
+ * what they check, the same pixels at every thread count and from every
+ * order of queued work, holds for any backend on the shared queue policy.
  */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "backend_select.h"
 #include "core/context.h"
 #include "raster/policy.h"
-#include "soft/soft.h"
 
 static int failures, checks;
 
@@ -109,7 +116,7 @@ static void polyline_second_vertex(void)
         0x4800ff00u, xy(2, 2), 0x50105010u /* (16, 16) */, xy(30, 4), 0x55555555u,
         0x6000ff00u, xy(100, 100), xy(4, 4), /* a rectangle after it is drawn */
     };
-    jb_context *ctx = jbi_context_create(NULL);
+    jb_context *ctx = jbt_create(NULL);
     uint16_t px[3];
 
     jbi_reset_state(ctx);
@@ -137,7 +144,7 @@ static uint64_t vram_after(const uint32_t *w, int n, int threads, int scale)
     cfg.threads = threads;
     cfg.scale = scale;
     cfg.exact_1x = 1;
-    ctx = jbi_context_create(&cfg);
+    ctx = jbt_create(&cfg);
     jbi_reset_state(ctx);
     jbi_gp0(ctx, w, n);
     jbi_store_1x(ctx, 0, 0, 0, 0, v);
@@ -256,7 +263,8 @@ static uint64_t shifted(int scale, int threads, int dx, int dy, const uint32_t *
     jbi_precise_source src = {shift_enabled, shift_lookup, shift_lookup_poly, NULL};
     jbi_config cfg;
     jb_context *ctx;
-    jbi_soft *soft;
+    uint16_t *b1 = NULL, *b2 = NULL;
+    size_t c1 = 0, c2 = 0;
     const uint16_t *v, *hv;
     uint64_t h = 0xcbf29ce484222325ull;
     size_t i, count;
@@ -270,13 +278,12 @@ static uint64_t shifted(int scale, int threads, int dx, int dy, const uint32_t *
     cfg.scale = scale;
     cfg.exact_1x = 0;
     cfg.precise = &src;
-    ctx = jbi_context_create(&cfg);
+    ctx = jbt_create(&cfg);
     jbi_reset_state(ctx);
     jbi_gp0(ctx, area, 2);
     jbi_gp0(ctx, words, n);
-    soft = jbi_soft_from(jbi_context_backend(ctx));
-    v = jbi_soft_vram(soft); /* flushes, and refreshes stale 1x tiles */
-    hv = jbi_soft_scaled_raw(soft);
+    v = jbt_vram(ctx, &b1, &c1); /* flushes, and refreshes stale 1x tiles */
+    hv = jbt_plane_read(ctx, JBI_PLANE_SCALED, &b2, &c2, NULL, NULL);
     *wrong = 0;
     for (y = 0; y < 256; ++y)
         for (x = 0; x < 320; ++x) {
@@ -296,6 +303,8 @@ static uint64_t shifted(int scale, int threads, int dx, int dy, const uint32_t *
         h *= 0x100000001b3ull;
     }
     jbi_context_destroy(ctx);
+    free(b1);
+    free(b2);
     return h;
 }
 
@@ -403,7 +412,8 @@ static void persp_queued_writes(int scale, int threads)
     static const int puv[3][2] = {{64, 48}, {127, 48}, {64, 63}};
     jbi_config cfg;
     jb_context *ctx;
-    jbi_soft *soft;
+    uint16_t *buf = NULL;
+    size_t cap = 0;
     const uint16_t *v;
     char msg[160];
     int x, y, drawn = 0, wrong = 0, unfilled = 0, width;
@@ -413,7 +423,7 @@ static void persp_queued_writes(int scale, int threads)
     cfg.scale = scale;
     cfg.exact_1x = 1;
     cfg.texture_perspective = 1;
-    ctx = jbi_context_create(&cfg);
+    ctx = jbt_create(&cfg);
     jbi_reset_state(ctx);
     {
         static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10,
@@ -424,8 +434,7 @@ static void persp_queued_writes(int scale, int threads)
     jbi_flush(ctx);
     jbi_fill(ctx, 64, 304, 64, 16, 0x00ff00u);
     persp_triangle(ctx, xyuv, puv, 0x10u | 2u << 7, 0);
-    soft = jbi_soft_from(jbi_context_backend(ctx));
-    v = jbi_soft_vram_raw(soft);
+    v = jbt_plane_read(ctx, JBI_PLANE_1X, &buf, &cap, NULL, NULL);
     for (y = 304; y < 320; ++y)
         for (x = 64; x < 128; ++x)
             unfilled += v[y * JBI_VRAM_W + x] != 0x03e0;
@@ -433,11 +442,11 @@ static void persp_queued_writes(int scale, int threads)
              "texels the fill had not written when the triangle was queued", scale, threads);
     check(msg, unfilled, 0);
     if (scale == 1) {
-        v = jbi_soft_vram(soft);
+        v = jbt_vram(ctx, &buf, &cap);
         width = JBI_VRAM_W;
     } else {
         int height;
-        v = jbi_soft_hires_vram(soft, &width, &height);
+        v = jbt_drawn(ctx, &buf, &cap, &width, &height);
     }
     for (y = 0; y < 16 * scale; ++y)
         for (x = 300 * scale; x <= 1000 * scale; ++x) {
@@ -453,6 +462,7 @@ static void persp_queued_writes(int scale, int threads)
              "pixels not the fill's colour", scale, threads);
     check(msg, wrong, 0);
     jbi_context_destroy(ctx);
+    free(buf);
 }
 
 /*
@@ -473,7 +483,8 @@ static uint64_t persp_stale(int exact_1x, int threads, int *old)
     uint16_t clut[16];
     jbi_config cfg;
     jb_context *ctx;
-    jbi_soft *soft;
+    uint16_t *buf = NULL;
+    size_t cap = 0;
     const uint16_t *v;
     uint64_t h = 0xcbf29ce484222325ull;
     size_t i, count;
@@ -488,7 +499,7 @@ static uint64_t persp_stale(int exact_1x, int threads, int *old)
     cfg.scale = 2;
     cfg.exact_1x = exact_1x;
     cfg.texture_perspective = 1;
-    ctx = jbi_context_create(&cfg);
+    ctx = jbt_create(&cfg);
     jbi_reset_state(ctx);
     {
         static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10,
@@ -499,9 +510,8 @@ static uint64_t persp_stale(int exact_1x, int threads, int *old)
     jbi_load(ctx, 0, 480, 16, 1, clut);
     check("stale tile: rectangle words consumed", jbi_gp0(ctx, rect, 3), 3);
     persp_triangle(ctx, xyuv, puv, 0x10u, 480u << 6);
-    soft = jbi_soft_from(jbi_context_backend(ctx));
     jbi_flush(ctx);
-    v = jbi_soft_hires_vram(soft, &width, &height);
+    v = jbt_drawn(ctx, &buf, &cap, &width, &height);
     *old = 0;
     for (y = 200; y <= 300; ++y)
         for (x = 1200; x <= 1400; ++x)
@@ -512,6 +522,7 @@ static uint64_t persp_stale(int exact_1x, int threads, int *old)
         h *= 0x100000001b3ull;
     }
     jbi_context_destroy(ctx);
+    free(buf);
     return h;
 }
 
@@ -537,10 +548,8 @@ static void persp_bounds(void)
 
 int main(void)
 {
-    jb_context *ctx = jbi_context_create(NULL);
+    jb_context *ctx = jbt_create(NULL);
 
-    if (ctx == NULL)
-        return 2;
     truncated_vram_to_cpu(ctx);
     fill_record();
     polyline_second_vertex();

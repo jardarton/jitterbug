@@ -35,6 +35,7 @@ typedef struct jbi_mask {
 enum { JBI_SCANOUT_BGR555 = 0, JBI_SCANOUT_RGB24 = 1 };
 
 typedef struct jbi_backend jbi_backend;
+typedef struct jbi_backend_test jbi_backend_test;
 
 struct jbi_backend {
     /* Finishes everything, stops the backend's threads and frees it. */
@@ -121,6 +122,92 @@ struct jbi_backend {
      */
     int (*scanout)(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
                    void *pixels, int *width, int *height, int *stride);
+
+    /* The test-only operations below, or NULL for a backend without them.
+       The core never calls them. */
+    const jbi_backend_test *test;
+};
+
+/*
+ * Test-only operations: what the seed traces did to the seed's software
+ * GPU directly, below the interface above (tests/seed/FORMAT.md: CAPTURE,
+ * POKE, VRAM_GET, LOWRES_RESOLVE, LOWRES_MARK, HIRES_REPLICATE), and the
+ * queries the trace players make. They exist so that the tests replaying
+ * those traces (tests/backend_select.h) run on any backend, and so each has
+ * exactly the software backend's semantics, which the traces were recorded
+ * against: the same trace must give the same results everywhere. Like the
+ * operations above they live in the backend instance (no relocated table),
+ * and are called on the context's thread.
+ *
+ * The planes are the 1x VRAM, 1024 x 512, and above 1x the scaled one,
+ * 1024N x 512N, both of 16-bit pixels in the VRAM format, row-major.
+ *
+ * Released work: what the queue policy (src/raster/policy.h) has sent to
+ * be drawn (DRAW, FLUSH and ALONE events, with the SNAPSHOT, RESOLVE and
+ * palette events between them) and every transfer (fill aside, which is
+ * queued like a primitive), but not the primitives it holds queued (QUEUE
+ * events since the last FLUSH). The software backend carries out each event
+ * as it comes, so its planes always hold exactly the released work and
+ * nothing else; a backend that records work and runs it later finishes
+ * what it has recorded, and only that, before a raw read or write. With
+ * the same queue mode (jbi_policy_set_mode) two backends then agree on
+ * every raw read. A backend on the queue policy implements resolve,
+ * lowres_resolve and lowres_mark with the policy calls named, acting on
+ * the events they emit, as the software backend does.
+ */
+enum { JBI_PLANE_1X = 0, JBI_PLANE_SCALED = 1 };
+
+struct jbi_backend_test {
+    /* The plane's size in pixels; 1 if it exists, else 0 with 0 x 0 (the
+       scaled plane at 1x). Nothing is drawn. */
+    int (*plane_size)(const jbi_backend *b, int plane, int *width, int *height);
+    /*
+     * CAPTURE: the w x h pixels at (x, y) of an existing plane into dst,
+     * row-major (w apart), as the released work left them: queued
+     * primitives are not drawn and stale 1x tiles are not filled in. The
+     * rectangle lies inside the plane (no wrapping), w and h at least 1.
+     */
+    void (*read_raw)(jbi_backend *b, int plane, int x, int y, int w, int h, uint16_t *dst);
+    /*
+     * POKE: the same rectangle of an existing plane overwritten from src,
+     * after the released work and before anything queued (which is drawn
+     * over it later). No mask applies, the other plane is not touched and
+     * no tile becomes or stops being stale. Not while a checkpoint is
+     * active (its saved tiles would miss the write).
+     */
+    void (*write_raw)(jbi_backend *b, int plane, int x, int y, int w, int h, const uint16_t *src);
+    /*
+     * VRAM_GET (the software backend's jbi_soft_vram): everything queued
+     * drawn (jbi_policy_flush), then every stale 1x tile filled in from
+     * the scaled plane (jbi_policy_resolve over all of VRAM: the software
+     * backend averages each N x N block, jbi_soft_hires_average), so the
+     * 1x plane is what a program reading it would see.
+     */
+    void (*resolve)(jbi_backend *b);
+    /*
+     * LOWRES_RESOLVE: the stale 1x tiles a rectangle of 1x pixels touches
+     * (wrapping at the VRAM edges) filled in, as resolve does; the queue is
+     * drawn first only when one of them is stale (jbi_policy_resolve).
+     */
+    void (*lowres_resolve)(jbi_backend *b, int x, int y, int w, int h);
+    /*
+     * LOWRES_MARK: the 1x tiles of the rectangle (wrapping) marked stale,
+     * as a primitive drawn only into the scaled plane marks them; nothing
+     * unless the 1x plane skips primitives (above 1x with exact_1x off,
+     * jbi_policy_mark_stale). Nothing is drawn and no pixel changes.
+     */
+    void (*lowres_mark)(jbi_backend *b, int x, int y, int w, int h);
+    /*
+     * HIRES_REPLICATE (jbi_soft_replicate): every pixel of the scaled plane
+     * set from the 1x plane as the released work left it, each 1x pixel an
+     * N x N block; nothing at 1x. Nothing queued is drawn first (it is
+     * drawn later, over the result), and stale marks are kept. Not while a
+     * checkpoint is active.
+     */
+    void (*replicate)(jbi_backend *b);
+    /* The perspective spans in effect: jbi_config.persp_span and
+       persp_span_1x after their defaults (config.h). */
+    void (*persp_spans)(const jbi_backend *b, int *span, int *span_1x);
 };
 
 #endif

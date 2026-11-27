@@ -78,6 +78,9 @@ struct jbi_soft {
     uint16_t line[JBI_VRAM_W * JBI_MAX_SCALE];
 
     jbi_soft_checkpoint checkpoint;
+
+    /* The test-only operations (backend.h), which base.test points at. */
+    jbi_backend_test test;
 };
 
 /* soft.c */

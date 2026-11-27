@@ -9,14 +9,17 @@
  * It is built twice: with the precise-vertex table (src/geom/precise.c) as
  * the context's precise source, and with tests/precise_stub.c's
  * (JB_SMOKE_STUB), to show the GPU draws with either.
+ *
+ * It runs on the backend JB_TEST_BACKEND names (backend_select.h), reading
+ * VRAM through the backend's test-only operations.
  */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "backend_select.h"
 #include "core/context.h"
-#include "soft/soft.h"
 #ifdef JB_SMOKE_STUB
 #include "precise_stub.h"
 #else
@@ -159,7 +162,8 @@ int main(void)
     static uint16_t ref1x[JBI_VRAM_H * JBI_VRAM_W];
     uint16_t *ref2x = NULL;
     int nwords = scene(words), k;
-    jbi_soft *soft;
+    uint16_t *buf = NULL;
+    size_t cap = 0;
 #ifdef JB_SMOKE_STUB
     jbi_precise_source source = precise_stub_source();
 #else
@@ -175,11 +179,8 @@ int main(void)
 
         jbi_config_default(&cfg);
         cfg.precise = &source;
-        ctx = jbi_context_create(&cfg);
+        ctx = jbt_create(&cfg);
     }
-    if (ctx == NULL)
-        return 2;
-    soft = jbi_soft_from(jbi_context_backend(ctx));
 
     for (k = 0; k < 4; ++k) {
         char tag[32];
@@ -195,7 +196,7 @@ int main(void)
         jbi_flush(ctx);
 
         /* Above 1x, the scaled copy: each 1x pixel an N x N block. */
-        v = jbi_soft_hires_vram(soft, &w, &h);
+        v = jbt_drawn(ctx, &buf, &cap, &w, &h);
         check("scaled width", (unsigned)w, (unsigned)(JBI_VRAM_W * scale[k]));
         if (scale[k] == 2) {
             check("2x triangle", v[(2 * 110 + 1) * w + 2 * 110 + 1], rgb15(0, 255, 0));
@@ -213,7 +214,7 @@ int main(void)
         }
 
         /* The 1x VRAM. */
-        v = jbi_soft_vram(soft);
+        v = jbt_vram(ctx, &buf, &cap);
         check_1x(tag, v);
         if (k == 0)
             memcpy(ref1x, v, sizeof ref1x);
@@ -241,6 +242,7 @@ int main(void)
         }
     }
     free(ref2x);
+    free(buf);
     jbi_context_destroy(ctx);
 #ifndef JB_SMOKE_STUB
     jbi_precise_destroy(table);

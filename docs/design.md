@@ -22,14 +22,22 @@ your program ── include/jitterbug.h (jb_*) ───────────
                        │ VRAM placer          │                         │
                        └──────────┬───────────┘                         │
                           jbi_backend (src/core/backend.h)              │
-                       ┌──────────┴───────────┐                         │
-                       │ software backend     │   (future: GPU backend) │
-                       │ (src/soft)           │                         │
-                       │ 1x exact + 2x–8x,    │                         │
-                       │ queue, tile hazards, │                         │
-                       │ worker bands, scanout│                         │
-                       └──────────┬───────────┘                         │
-                                  └──── RGBA8 frame (jb_frame) ─────────┘
+                        ┌─────────┴──────────────────────────┐          │
+                        ▼                                    ▼          │
+             ┌──────────────────────┐             ┌───────────────────┐ │
+             │ software backend     │             │ (future: GPU      │ │
+             │ (src/soft)           │             │  backend)         │ │
+             │ 1x exact + 2x–8x,    │             └─────────┬─────────┘ │
+             │ worker bands, scanout│                       │           │
+             └──┬────────────────┬──┘                       │           │
+                │                └────────────┬─────────────┘           │
+                │                             ▼                         │
+                │               ┌───────────────────────────┐           │
+                │               │ shared raster (src/raster)│           │
+                │               │ set-up records, wide ints,│           │
+                │               │ perspective, queue policy │           │
+                │               └───────────────────────────┘           │
+                └────────────────────── RGBA8 frame (jb_frame) ─────────┘
 ```
 
 The public header (`include/jitterbug.h`) is strict C99 and compiles as C++. The implementation (`src/`) is C11 (for `<stdatomic.h>` in the worker pool) compiled with hidden symbol visibility so a shared library exports only `JB_API` functions. All state lives inside `jb_context`; there are no globals and no writable static data.
@@ -40,7 +48,7 @@ Directory: `src/core/`.
 
 - **State and decode (`context.c`, `gp0.c`, `prim.h`):** holds the GPU's drawing state (`GP0(E1h)`–`GP0(E6h)`: texture page, texture window, draw area, draw offset, mask settings, dithering), the display state (`GP1(00h)`–`GP1(1Fh)`), the GP0 command stream state machine (so words can be split arbitrarily across `jb_gp0` calls), and decodes drawing commands into internal `jbi_prim` records.
 - **VRAM layout and placement (`layout.c`, `placer.c`):** tracks the 1024x512 16-bit VRAM budget. It computes the display buffer rectangles for single- or double-buffered frames (including optional 16:9 widescreen reservation) and places friendly textures and palettes using deterministic first-fit search: texels top-down within 64/128/256-pixel texture pages, palettes column-by-column from row 511 upwards on 16-pixel x boundaries, falling back to pairwise search when texels and palette contend for the same space.
-- **Backend interface (`backend.h`):** the core never touches pixel memory directly. All rendering and VRAM operations cross `jbi_backend`: `submit`, `fill`, `load`, `store`, `store_1x`, `copy`, `flush`, `scanout`, plus configuration (`configure`, `set_threads`, `set_exact_1x`, `set_clut_cache`, `clear_cache`). An optional checkpoint lets the backend roll back VRAM and rendering caches after a temporary pass. The core restores its GP0 drawing registers. The interface is shaped so a future GPU backend whose VRAM lives on the graphics card can implement the same boundary without leaking pixel pointers into the core.
+- **Backend interface (`backend.h`):** the core never touches pixel memory directly. All rendering and VRAM operations cross `jbi_backend`: `submit`, `fill`, `load`, `store`, `store_1x`, `copy`, `flush`, `scanout`, plus configuration (`configure`, `set_threads`, `set_exact_1x`, `set_clut_cache`, `clear_cache`). An optional checkpoint lets the backend roll back VRAM and rendering caches after a temporary pass. The core restores its GP0 drawing registers. The interface is shaped so a future GPU backend whose VRAM lives on the graphics card can implement the same boundary without leaking pixel pointers into the core; the per-primitive set-up, wide-integer helpers, perspective maths and queue policy shared by every backend live in `src/raster/`.
 
 ## Display and frame output
 
@@ -50,6 +58,17 @@ Files: `src/api/display.c`, `src/api/frame.c`, `src/soft/scanout.c`.
 - **Double buffering in VRAM:** `jb_begin_frame` and `jb_end_frame` alternate between two display-sized buffers inside VRAM (stacked vertically when `2 * height <= 512`, side by side when `2 * width <= 1024`, or single-buffered otherwise, as 640x480 console games did). The texture placer automatically stays out of these buffers.
 - **Frame output:** `jb_frame` flushes pending work, scans out the display rectangle at the active scale, and converts 15-bit BGR555 (widening each 5-bit channel by `c << 3 | c >> 2`) or 24-bit RGB into tightly packed RGBA8 (`A = 255`). The widening loop converts in disjoint halves from the back so the compiler can vectorise it in place. The library never creates a window or talks to a display server.
 
+## Shared raster code
+
+Directory: `src/raster/`.
+
+What every backend shares so a future GPU backend executes the same rules as `src/soft/`:
+
+- **Per-primitive set-up records (`setup.c`, `setup.h`):** builds flat, pointer-free, fixed-width records with an `std430`-compatible layout (verified by static assertions on every field offset and size) for the 1x and scaled passes of triangles, rectangles, lines and fills. `setup.h` specifies each kind's per-pixel rules in closed form so a shader can compute any pixel from its record alone.
+- **Perspective-correct interpolation (`persp.h`):** exact integer perspective texturing and shading. Triangle records carry the compact barycentric form (`jbi_persp_rec`, 64-bit set-up); the software backend expands each record into 128-bit planes once per triangle and steps them along each row.
+- **Wide-integer helpers (`wide.h`):** the 64- and 128-bit operations of per-pixel and per-row work, implemented both on `__int128` (which `src/soft` runs by default) and on two 64-bit words that a shader can mirror (`-DJBI_WIDE_WORDS` runs the two-word implementation in `src/soft`).
+- **Queue policy (`policy.c`, `policy.h`):** a backend-neutral state machine holding no pixels or VRAM pointers. A backend reports each primitive, fill, transfer, checkpoint and configuration change in command order and acts on the ordered events it emits (`FLUSH`, `PALETTE_MOVE`, `SNAPSHOT`, `RESOLVE`, `STALE`, `QUEUE`, `ALONE`, `DRAW`, `PALETTE_SAVE`, `PALETTE_RESTORE`). It decides CLUT cache state, palette-pool slot allocation (minimum 512 entries), 32x32-pixel tile hazards (including both affine and perspective read bounds), stale 1x tiles and self-sampling detection once for every backend.
+
 ## Software backend and threading
 
 Directory: `src/soft/`.
@@ -57,13 +76,13 @@ Directory: `src/soft/`.
 The software backend is both the 0.2 renderer and the reference implementation:
 
 - **Dual VRAM above 1x (`soft.c`, `raster.c`, `raster_hires.c`, `transfer.c`):** every context owns a 1 MB 1024x512 16-bit VRAM at 1x. Above 1x (2x–8x), a second scaled VRAM (`1 MB * scale * scale`) sits beside it. Public contexts (`jb_create`) always enable exact 1x read-back, so primitives draw into both VRAMs (lazy reconstruction of stale 1x tiles from scaled VRAM exists only as an internal backend mode, `jbi_set_exact_1x`). 4- and 8-bit textures and palettes are always read from 1x VRAM, while 15-bit textures drawn in VRAM can be sampled at sub-texel detail from scaled VRAM.
-- **Exact integer rasterisation:** the 1x rasteriser (`raster.c`) uses integer arithmetic only. Above 1x, `raster_hires.c` applies the same 12-bit gradient and half-unit rules sampled at scaled pixel centres, using 64-bit arithmetic for ordinary triangles and 128-bit (`__int128`) intermediates for very thin precise triangles. Since 0.2.0, `perspective_correct` (`raster.h`) also uses exact integer arithmetic (128-bit planes per triangle and one 64-bit division per attribute at each exact evaluation point), so the software rasteriser uses no floating point at all.
+- **Exact integer rasterisation (`raster.c`, `raster_hires.c`, `raster.h`):** the 1x (`raster.c`) and scaled (`raster_hires.c`) span loops draw from the shared set-up records (`src/raster/setup.h`), using integer arithmetic only. Above 1x, `raster_hires.c` applies the same 12-bit gradient and half-unit rules sampled at scaled pixel centres, using 64-bit arithmetic for ordinary triangles and 128-bit intermediates via `src/raster/wide.h` (plus `__int128` clamp-run helpers) for very thin precise triangles. For `perspective_correct`, both passes expand the record's barycentric perspective data (`src/raster/persp.h`) into 128-bit planes and step them along each row, with one 64-bit division per attribute at each exact evaluation point, so the software rasteriser uses no floating point at all.
 - **Deterministic multi-threading (`soft.c`, `workers.c`):**
-  - With 1 thread at 1x, primitives rasterise immediately as submitted.
-  - With multiple threads (or above 1x), primitives collect in a queue (up to 8192 entries) until a sync point: an explicit flush, a VRAM transfer, a full queue, or a tile hazard.
-  - Hazards are tracked in 32x32-pixel tiles of 1x VRAM. The queue flushes before any primitive that reads texels or a CLUT a queued primitive may have written, or writes into tiles a queued primitive reads. For perspective-correct triangles, read bounds cover both affine and perspective texture coordinates (which differ on the pieces of a clipped polygon). A primitive that samples its own destination tiles cannot be split safely across concurrent bands and is rasterised alone on the calling thread, row by row.
+  - The queue follows the shared queue policy (`src/raster/policy.h`), acting on its events while `soft.c` owns the VRAMs, primitive queue and worker pool.
+  - With 1 thread at 1x, primitives rasterise immediately as submitted (`DRAW`).
+  - With multiple threads (or above 1x), primitives collect in a queue (up to 8192 entries) until the policy flushes: an explicit flush, a VRAM transfer, a full queue or palette pool, or a 32x32-pixel tile hazard. A primitive that samples its own destination tiles cannot be split safely across concurrent bands and is rasterised alone on the calling thread (`ALONE`), row by row.
   - On flush, worker `i` of `K` rasterises every queued primitive in queue order for interleaved 16-row bands `i, i + K, ...`. Because every pixel belongs to exactly one worker and receives primitives in submission order, the pixels never depend on thread count.
-- **The CLUT cache (`soft.c`):** because worker threads rasterise later than commands arrive, a CLUT load copies the active palette (16 entries for 4-bit, 256 for 8-bit) out of 1x VRAM into the backend's palette pool when the primitive is submitted. Subsequent primitives reusing the cached palette point to that copy and create no tile hazard on the CLUT's VRAM address.
+- **The CLUT cache (`soft.c`, `src/raster/policy.c`):** because worker threads rasterise later than commands arrive, the queue policy tracks the cached palette and assigns slots in the backend's palette pool; on its `SNAPSHOT` event, `soft.c` copies the active palette (16 entries for 4-bit, 256 for 8-bit) out of 1x VRAM into the pool. Subsequent primitives reusing the cached palette read that pool slot and create no tile hazard on the CLUT's VRAM address.
 - **Thread shim (`workers.c`):** all platform threading is isolated to `workers.c` (POSIX pthreads plus C11 atomics, spinning briefly before sleeping on a condition variable between bursts). Built with `-DJB_THREADS=OFF` (always so for Emscripten), `workers.c` compiles with `JBI_NO_THREADS`: no thread headers, no thread library, every job runs on the calling thread.
 
 ## Geometry and the polygon splitter

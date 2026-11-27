@@ -7,7 +7,7 @@ Hardware rules cited below come from the public documentation [psx-spx](https://
 ## What "exact" means
 
 - **At 1x (the target, and what is evidenced):** the design target at 1x (with non-console options off) is that a given GP0/GP1 command stream produces the same 16-bit VRAM (including the mask bit) and the same GTE registers and `FLAG` as a real PlayStation. What the test suite actually verifies against real console hardware today is narrower: the 13 named [ps1-tests](https://github.com/JaCzekanski/ps1-tests) GPU programs — 11 VRAM dumps compared pixel for pixel on the 15 colour bits those PNG dumps carry (excluding 64 uninitialised-colour pixels in `lines`), plus 2 console logs (`mask-bit`, 5 checks covering the mask bit; `gp0-e1`, 10 checks) — and the 1150 distinct GTE cases in `gte/test-all`. jitterbug's own hardware probe (which checks all 16 VRAM bits, mask bit included) has not yet been run on a physical console ([docs/probe.md](probe.md)).
-- **Above 1x (2x–8x):** no PlayStation hardware renders above 1x, so scaled output cannot be called exact. It is *faithful*: the same coverage, gradient and colour rules applied at finer resolution (`src/soft/raster_hires.c`), while the 1x VRAM kept beside it remains checked against the console dumps on the same terms as at 1x.
+- **Above 1x (2x–8x):** no PlayStation hardware renders above 1x, so scaled output cannot be called exact. It is *faithful*: the same coverage, gradient and colour rules applied at finer resolution (`src/raster/setup.c`, `src/soft/raster_hires.c`), while the 1x VRAM kept beside it remains checked against the console dumps on the same terms as at 1x.
 - **The CLUT cache is in scope.** The GPU retains the last palette loaded and only reloads from VRAM when a primitive names a different CLUT, needs more entries, or follows a cache clear (`GP0(01h)`, `GP1(01h)`, `GP1(00h)`). It is visible in VRAM, affects palette animation, and is tested by ps1-tests' `clut-cache` dump.
 - **Out of scope:** GPU timing and memory bandwidth (including `GPUSTAT` busy/ready bits), the texture cache (which affects speed rather than pixels), display interlacing, and differences between GPU silicon revisions. jitterbug follows the behaviour recorded in ps1-tests' dumps (two of whose results — `gp0-e1` and `texture-flip` — correspond to a v2 GPU as psx-spx describes it; see [third_party/ps1-tests/README.md](../third_party/ps1-tests/README.md)).
 
@@ -75,9 +75,9 @@ With x-flip enabled (`GP0(E1h)` bit 12) and `u0 = 0`, the console dump samples t
 
 Of the 1,012 initial mismatches in `lines`, 948 were renderer differences (now 0) and 64 are the uninitialised-colour exclusion above:
 
-- **Flat lines are dithered (624 pixels):** psx-spx notes that when dithering is enabled, both monochrome and shaded lines are dithered, and the dump confirms this. `src/soft/raster.c` and `src/soft/raster_hires.c` dither all lines.
+- **Flat lines are dithered (624 pixels):** psx-spx notes that when dithering is enabled, both monochrome and shaded lines are dithered, and the dump confirms this. `src/raster/setup.c` enables dithering on all lines, and `src/soft/raster.c` and `src/soft/raster_hires.c` apply it.
 - **Line stepping ties (68 pixels):** at major step `i` of `n`, the minor coordinate is `start + i * d / n` rounded to the nearest integer. At exact halves, the dump has 34 pixels in x-major lines going right and down (all taking the larger `y`) and 25 pixels in y-major lines going down and right (all taking the smaller `x`). jitterbug rounds `y` halves up and `x` halves down in every direction, so a line draws the same pixels from either endpoint.
-- **Gouraud line colours (256 pixels):** with `s = trunc((c1 - c0) * 4096 / n)` (truncated toward zero), the colour at step `i` is the integer part of `c0 + 1/2 + i * s / 4096` (`raster_line`). This matches all 10,631 compared line pixels.
+- **Gouraud line colours (256 pixels):** with `s = trunc((c1 - c0) * 4096 / n)` (truncated toward zero), the colour at step `i` is the integer part of `c0 + 1/2 + i * s / 4096` (`jbi_rec_line` in `src/raster/setup.c`, stepped in `draw_line` in `src/soft/raster.c`). This matches all 10,631 compared line pixels.
 
 ### `clut-cache`: hardware CLUT caching
 
@@ -88,7 +88,7 @@ All 921 mismatches across five rows are resolved. Matching psx-spx and the dump 
 - An 8-bit primitive following a 4-bit primitive with the same CLUT reloads all entries (row 136).
 - Toggling 8-bit and back to 4-bit via `GP0(E1h)` without drawing leaves the cache intact (row 200).
 
-jitterbug models a 4-bit load as 16 entries and an 8-bit load as 256 entries, reloading whenever a primitive names a different CLUT, needs more entries than cached, or follows `GP0(01h)`, `GP1(01h)` or `GP1(00h)`. On submission, the active palette is copied out of 1x VRAM into the backend's palette pool so deferred worker threads draw with the palette in force at command time (`src/soft/soft.c`).
+jitterbug models a 4-bit load as 16 entries and an 8-bit load as 256 entries, reloading whenever a primitive names a different CLUT, needs more entries than cached, or follows `GP0(01h)`, `GP1(01h)` or `GP1(00h)`. On submission, the active palette is copied out of 1x VRAM into the backend's palette pool so deferred worker threads draw with the palette in force at command time (`src/raster/policy.c`, `src/soft/soft.c`).
 
 ### `triangle` and `uv-interpolation`: polygon attribute interpolation
 
@@ -103,7 +103,7 @@ All 26,162 mismatches in `triangle` and 23,616 in `uv-interpolation` are resolve
 | `uv-interpolation` (Gouraud quads) | 65,280 | 0 | 103 | 40 | 251 | 118 | 303 | 7,756 |
 | `uv-interpolation` (textured quads, `u`) | 32,640 | 0 | 335 | 148 | 0 | 25 | 690 | 15,860 |
 
-The scaled pass (`src/soft/raster_hires.c`) applies the same 12-bit gradients and half-unit bias sampled at each scaled pixel's centre relative to its 1x pixel, clamping out-of-edge samples to the vertices' attribute range (`hires_slivers` and `hires_lines` verify this against exact 128-bit and rational evaluations).
+The scaled pass (`src/raster/setup.c`, `src/soft/raster_hires.c`) applies the same 12-bit gradients and half-unit bias sampled at each scaled pixel's centre relative to its 1x pixel, clamping out-of-edge samples to the vertices' attribute range (`hires_slivers` and `hires_lines` verify this against exact 128-bit and rational evaluations).
 
 ## Assumptions beyond the evidence
 

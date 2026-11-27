@@ -25,7 +25,7 @@
 #include "raster/policy.h"
 
 static int failures;
-static char got[8192];
+static char got[16384]; /* room for several full grids of tiles */
 static size_t got_len;
 
 static void add(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -44,19 +44,36 @@ static void add(const char *fmt, ...)
         got_len += (size_t)n < sizeof got - got_len ? (size_t)n : sizeof got - got_len - 1;
 }
 
-/* Tiles as {column,row ...}, row by row. */
-static void add_tiles(const char *what, const jbi_tiles *t)
+/* Tiles as {column,row ...}, row by row, into buf (TILES_TEXT bytes: the
+   whole grid, at most " 31,15" a tile, fits). */
+enum { TILES_TEXT = 2 + JBI_TILE_ROWS * JBI_TILE_COLS * 6 + 1 };
+
+static void tiles_text(char *buf, const jbi_tiles *t)
 {
-    char buf[1024];
     size_t len = 0;
 
     buf[len++] = '{';
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        for (int c = 0; c < JBI_TILE_COLS; ++c)
-            if ((t->row[r] >> c) & 1)
-                len += (size_t)snprintf(buf + len, sizeof buf - len, "%s%d,%d",
-                                        buf[len - 1] == '{' ? "" : " ", c, r);
-    snprintf(buf + len, sizeof buf - len, "}");
+        for (int c = 0; c < JBI_TILE_COLS; ++c) {
+            int n;
+
+            if (!((t->row[r] >> c) & 1))
+                continue;
+            n = snprintf(buf + len, TILES_TEXT - len, "%s%d,%d", len > 1 ? " " : "", c, r);
+            if (n < 0 || (size_t)n >= TILES_TEXT - len) {
+                buf[len] = '\0';
+                return;
+            }
+            len += (size_t)n;
+        }
+    snprintf(buf + len, TILES_TEXT - len, "}");
+}
+
+static void add_tiles(const char *what, const jbi_tiles *t)
+{
+    char buf[TILES_TEXT];
+
+    tiles_text(buf, t);
     add("%s%s", what, buf);
 }
 
@@ -573,6 +590,24 @@ static void test_stale(void)
     expect("stale: kept across a change of queue and split",
            "stale{0,0} queue flush1f resolve{0,0}");
     jbi_policy_set_mode(&pol, QUEUE, 1, 1);
+
+    /* The whole grid at once. */
+    {
+        jbi_tiles all;
+        char want[2 * TILES_TEXT + 32], text[TILES_TEXT];
+
+        memset(&all, 0xff, sizeof all);
+        tiles_text(text, &all);
+        snprintf(want, sizeof want, "stale%s resolve%s", text, text);
+        jbi_policy_mark_stale(&pol, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
+        jbi_policy_store_1x(&pol, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
+        expect("stale: every tile", want);
+        if (strncmp(text, "{0,0 1,0 ", 9) != 0 ||
+            strcmp(text + strlen(text) - 13, " 30,15 31,15}") != 0) {
+            ++failures;
+            printf("FAIL stale: the whole grid as text is cut short\n");
+        }
+    }
 
     /* At 1x there is no stale tile. */
     init(&pol, QUEUE, 1, 0, 0, POOL);

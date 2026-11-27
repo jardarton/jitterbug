@@ -9,7 +9,10 @@
  *     memory; out of memory when it gives none), with nothing left
  *     allocated;
  *   - jb_create's internal form (src/api/api.h, jbi_api_create) maps them
- *     to JB_ERROR_UNSUPPORTED and JB_ERROR_OUT_OF_MEMORY, and logs why.
+ *     to JB_ERROR_UNSUPPORTED and JB_ERROR_OUT_OF_MEMORY, and logs why: a
+ *     scale the backend reports unsupported stays unsupported, and only a
+ *     fallback to a lower scale (the software backend without memory) is
+ *     out of memory.
  * It is built from the library's sources, as api_records is, to reach
  * jbi_api_create.
  */
@@ -66,6 +69,31 @@ static jbi_backend *probe_factory(const jbi_config *cfg, void *user, int *scale,
         return NULL;
     }
     return jbi_soft_factory(cfg, NULL, scale, status);
+}
+
+/* A backend that draws only at 1x: unsupported above it, as a backend
+   without a scaled pass says. */
+static jbi_backend *only_1x_factory(const jbi_config *cfg, void *user, int *scale,
+                                    jbi_create_status *status)
+{
+    (void)user;
+    if (cfg->scale > 1) {
+        *status = JBI_CREATE_UNSUPPORTED;
+        return NULL;
+    }
+    return jbi_soft_factory(cfg, NULL, scale, status);
+}
+
+/* A backend that falls back to 1x for any scale, as the software one does
+   without memory for the scaled VRAM. */
+static jbi_backend *fallback_factory(const jbi_config *cfg, void *user, int *scale,
+                                     jbi_create_status *status)
+{
+    jbi_config one = *cfg;
+
+    (void)user;
+    one.scale = 1;
+    return jbi_soft_factory(&one, NULL, scale, status);
 }
 
 /* A factory that fails and says nothing. */
@@ -178,6 +206,28 @@ static void api(void)
     check("api no memory: no context", jb == NULL, 1);
     check("api no memory: JB_ERROR_OUT_OF_MEMORY", r, JB_ERROR_OUT_OF_MEMORY);
     check("api no memory: logged", strstr(logged, "no memory") != NULL, 1);
+
+    /* A scale the backend does not draw: unsupported, not out of memory;
+       at 1x the same backend works. */
+    c.scale = 2;
+    logged[0] = '\0';
+    jb = jbi_api_create(&c, only_1x_factory, NULL, &r);
+    check("api unsupported scale: no context", jb == NULL, 1);
+    check("api unsupported scale: JB_ERROR_UNSUPPORTED", r, JB_ERROR_UNSUPPORTED);
+    check("api unsupported scale: logged with the scale", strstr(logged, "at 2x") != NULL, 1);
+    c.scale = 1;
+    jb = jbi_api_create(&c, only_1x_factory, NULL, &r);
+    check("api only 1x at 1x: context", jb != NULL, 1);
+    jb_destroy(jb);
+
+    /* A fallback to a lower scale is out of memory, as with soft. */
+    c.scale = 3;
+    logged[0] = '\0';
+    jb = jbi_api_create(&c, fallback_factory, NULL, &r);
+    check("api fallback: no context", jb == NULL, 1);
+    check("api fallback: JB_ERROR_OUT_OF_MEMORY", r, JB_ERROR_OUT_OF_MEMORY);
+    check("api fallback: logged", strstr(logged, "no memory for the 3x") != NULL, 1);
+    c.scale = 0;
 
     /* jb_create is the software backend, as before. */
     jb = jb_create(NULL, &r);

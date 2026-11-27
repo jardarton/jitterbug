@@ -32,9 +32,11 @@ struct jbi_config;
  * persp_span_1x, log, alloc), with both VRAMs zero, *scale the scale in
  * effect. A backend without memory for the scale asked may fall back to a
  * lower one and say so in *scale, as the software backend does (jb_create
- * refuses that). On failure it returns NULL with the reason in *status,
- * having freed whatever it made; the context does not try another backend.
- * user is jbi_config.backend_user.
+ * refuses that, as out of memory). A configuration the backend cannot draw
+ * at all, such as a scale it does not implement, is not a fallback: it
+ * fails with JBI_CREATE_UNSUPPORTED. On failure it returns NULL with the
+ * reason in *status, having freed whatever it made; the context does not
+ * try another backend. user is jbi_config.backend_user.
  */
 typedef struct jbi_backend *(*jbi_backend_factory)(const struct jbi_config *cfg, void *user,
                                                    int *scale, jbi_create_status *status);

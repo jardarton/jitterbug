@@ -157,14 +157,18 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     ic.backend = factory;
     ic.backend_user = user;
     jb = jbi_context_create_status(&ic, &status);
+    /* The factory's reason, as it gave it: unsupported is never taken for
+       a lack of memory (core/config.h, jbi_backend_factory). */
     if (jb == NULL && status == JBI_CREATE_UNSUPPORTED)
         return create_failed(&c, result, JB_ERROR_UNSUPPORTED,
-                             "jb_create: the backend cannot run on this system");
+                             "jb_create: the backend cannot run on this system at %dx", scale);
     if (jb == NULL)
         return create_failed(&c, result, JB_ERROR_OUT_OF_MEMORY,
                              "jb_create: no memory for the context and its VRAM");
     if (jbi_scale(jb) != scale) {
-        /* The backend fell back to 1x rather than fail. */
+        /* The backend fell back to a lower scale rather than fail, which
+           is how the software backend runs out of memory for the scaled
+           VRAM. */
         jbi_context_destroy(jb);
         return create_failed(&c, result, JB_ERROR_OUT_OF_MEMORY,
                              "jb_create: no memory for the %dx scaled VRAM", scale);

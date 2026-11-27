@@ -153,8 +153,21 @@ int jbi_vk_faulted(jbi_vk_device *d, const char *name);
    again (and the reason logged). Host arrays come from alloc. */
 int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_allocator *alloc,
                        jbi_log_fn log, void *log_user);
-/* Closes what jbi_vk_device_open opened; harmless on a zeroed device. */
+/* Closes what jbi_vk_device_open opened; harmless on a zeroed device.
+   Only when nothing submitted to the device may still be running (none
+   was, or jbi_vk_device_idle said so). */
 void jbi_vk_device_close(jbi_vk_device *d);
+/* Whether the device is idle: vkDeviceWaitIdle succeeded, at the third try
+   at most. */
+int jbi_vk_device_idle(jbi_vk_device *d);
+/*
+ * Lets go of a device that could not be shown idle without destroying it
+ * (vk.c, "Teardown"): the debug messenger is destroyed, which is valid at
+ * any time and stops the layer calling back into d; the device, the
+ * objects made on it, the instance and the loader stay, leaked, and that
+ * is logged.
+ */
+void jbi_vk_device_abandon(jbi_vk_device *d);
 
 /* JBI_VK_NO_MEMORY for the results that mean memory ran out, else
    JBI_VK_UNSUPPORTED. */

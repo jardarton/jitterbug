@@ -34,7 +34,7 @@
 
 static jbi_backend *soft, *vk;
 static jbi_vk_options opt;
-static long failures, checks, validation_errors;
+static long failures, checks, validation_errors, abandoned;
 static int quiet_log;
 
 static void on_log(void *user, const char *message)
@@ -42,6 +42,8 @@ static void on_log(void *user, const char *message)
     (void)user;
     if (strstr(message, "Vulkan validation error") != NULL)
         ++validation_errors;
+    if (strstr(message, "could not be shown idle") != NULL)
+        ++abandoned;
     if (!quiet_log)
         printf("log: %s\n", message);
 }
@@ -581,24 +583,32 @@ static void test_palettes(void)
 }
 
 /* A backend that fails the given Vulkan call; NULL with *result. */
-static jbi_backend *create_faulty(const char *call, int skip, int vk_result, int *result)
+/* A backend that fails the given Vulkan calls; NULL with *result. */
+static jbi_backend *create_faults(const jbi_vk_fault *f, int n, int *result)
 {
     jbi_config cfg;
     jbi_vk_options o = opt;
-    jbi_vk_fault f;
     int scale;
 
     jbi_config_default(&cfg);
     cfg.log = on_log;
-    f.call = call;
-    f.skip = skip;
-    f.result = vk_result;
-    o.faults = &f;
-    o.nfaults = 1;
+    o.faults = f;
+    o.nfaults = n;
     return jbi_vk_create(&cfg, &o, &scale, result);
 }
 
-enum { VK_OOM = -1, VK_INIT_FAILED = -3 }; /* VK_ERROR_OUT_OF_HOST_MEMORY, _INITIALIZATION_FAILED */
+static jbi_backend *create_faulty(const char *call, int skip, int vk_result, int *result)
+{
+    jbi_vk_fault f;
+
+    f.call = call;
+    f.skip = skip;
+    f.result = vk_result;
+    return create_faults(&f, 1, result);
+}
+
+/* VK_ERROR_OUT_OF_HOST_MEMORY, _INITIALIZATION_FAILED, _DEVICE_LOST */
+enum { VK_OOM = -1, VK_INIT_FAILED = -3, VK_LOST = -4 };
 
 /*
  * Every Vulkan call creation makes, failed in turn (each instance of it,
@@ -717,6 +727,57 @@ static void test_wait_fault(void)
     b->destroy(b);
     quiet_log = 0;
     checks += 5;
+}
+
+/*
+ * Teardown when the device cannot be shown idle (src/vk/vk.c,
+ * "Teardown"): the timeline wait and every vkDeviceWaitIdle fail, so
+ * work may still be running, and nothing it may use is destroyed: the
+ * device is abandoned, with a message, and the process carries on. At run
+ * time (a batch's reuse waits and fails, then destroy) and in a creation
+ * that fails after submitting its first work. Validation must stay quiet
+ * (nothing in use is destroyed) and the sanitizer must find nothing of
+ * the backend's own left.
+ */
+static void test_teardown_faults(void)
+{
+    jbi_vk_fault f[2];
+    jbi_backend *b;
+    long before = abandoned;
+    int result, i;
+
+    f[0].call = "vkWaitSemaphores";
+    f[0].skip = 1; /* creation's wait succeeds */
+    f[0].result = VK_OOM;
+    f[1].call = "vkDeviceWaitIdle";
+    f[1].skip = 0;
+    f[1].result = VK_LOST;
+    quiet_log = 1;
+    b = create_faults(f, 2, &result);
+    if (b == NULL) {
+        fail("teardown fault: not created");
+    } else {
+        random_pixels(JBI_VRAM_W * JBI_VRAM_H);
+        for (i = 0; i < 8 && !jbi_vk_failed(jbi_vk_from(b)); ++i)
+            b->load(b, 0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(0, 0));
+        if (!jbi_vk_failed(jbi_vk_from(b)))
+            fail("teardown fault: the wait did not fail");
+        b->destroy(b);
+        if (abandoned != before + 1)
+            fail("teardown fault: destroy did not abandon a device it could not show idle");
+    }
+    f[0].skip = 0; /* creation's own wait fails */
+    b = create_faults(f, 2, &result);
+    if (b != NULL) {
+        fail("teardown fault at creation: created anyway");
+        b->destroy(b);
+    } else if (result != JBI_VK_NO_MEMORY) {
+        fail("teardown fault at creation: not JBI_VK_NO_MEMORY (the wait's out of memory)");
+    }
+    if (abandoned != before + 2)
+        fail("teardown fault at creation: the device was not abandoned");
+    quiet_log = 0;
+    checks += 3;
 }
 
 /* The work ran on the device: submissions made and finished, dispatches
@@ -892,6 +953,7 @@ int main(int argc, char **argv)
     test_creation();
     test_creation_faults();
     test_wait_fault();
+    test_teardown_faults();
 
     free(buf_a);
     free(buf_b);

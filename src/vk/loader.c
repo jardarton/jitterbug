@@ -620,6 +620,30 @@ int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_al
     return r;
 }
 
+int jbi_vk_device_idle(jbi_vk_device *d)
+{
+    VkResult r = VK_ERROR_UNKNOWN;
+
+    for (int tries = 0; tries < 3 && r != VK_SUCCESS; ++tries)
+        r = JBI_VK_TRY(d, DeviceWaitIdle, d->device);
+    if (r != VK_SUCCESS)
+        jbi_vk_log(d, "jitterbug: vkDeviceWaitIdle failed (Vulkan result %d)", (int)r);
+    return r == VK_SUCCESS;
+}
+
+void jbi_vk_device_abandon(jbi_vk_device *d)
+{
+    jbi_vk_log(d, "jitterbug: the Vulkan device could not be shown idle, so its objects, the "
+                  "device and the instance are left as they are (leaked) rather than "
+                  "destroyed while it may still use them");
+    if (d->messenger != VK_NULL_HANDLE)
+        d->vk.DestroyDebugUtilsMessengerEXT(d->instance, d->messenger, NULL);
+    d->messenger = VK_NULL_HANDLE;
+    d->device = VK_NULL_HANDLE;
+    d->instance = VK_NULL_HANDLE;
+    d->lib = NULL; /* RTLD_NODELETE keeps it mapped regardless */
+}
+
 void jbi_vk_device_close(jbi_vk_device *d)
 {
     if (d->device != VK_NULL_HANDLE)

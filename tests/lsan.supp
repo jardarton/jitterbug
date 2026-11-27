@@ -7,3 +7,13 @@
 # Our own allocations never have the loader in their stack, so they are
 # still reported.
 leak:libvulkan.so
+#
+# And allocations made by lavapipe and by Khronos' validation layer
+# themselves. Device-level calls reach them without passing through the
+# loader (vkGetDeviceProcAddr hands out their entry points), so the
+# loader's frame is not in those stacks. vk_backend abandons a device it
+# cannot show idle (src/vk/vk.c, "Teardown"), which leaks everything the
+# driver and the layer made for it, by design. Our own allocations never
+# have these libraries in their stack either.
+leak:libvulkan_lvp.so
+leak:libVkLayer_khronos_validation.so

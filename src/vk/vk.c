@@ -87,6 +87,19 @@
  *     with the slot each was given (jbi_rec_draw.clut), which the shader
  *     reads from the pool.
  *
+ * Teardown. Destroying a buffer, its memory, a command pool, a descriptor
+ * pool or a pipeline is valid only once the device has finished every
+ * submission that uses it, and destroying the device only once all of its
+ * objects are gone. Teardown (destroy, and a creation that fails after
+ * submitting its first work) establishes that with vkDeviceWaitIdle,
+ * tried three times. If that never succeeds (a lost or broken device, or
+ * a failed timeline wait followed by a failed idle wait), nothing the
+ * device may still use is destroyed: the device's objects, the device and
+ * the instance are left, leaked, with a message, the debug messenger is
+ * destroyed (always valid) so that no callback reaches freed memory, and
+ * only the backend's own host memory is freed. A leak is the one outcome
+ * the specification allows there; the process can still exit.
+ *
  * The queue policy runs in the software backend's mode for the same
  * configuration (set_mode): with one thread at 1x no queue, each
  * primitive a DRAW, otherwise a queue of JBI_VK_QUEUE_MAX split between
@@ -294,21 +307,26 @@ static void vk_clear_cache(jbi_backend *b)
 }
 
 /* Everything the device holds, in the reverse order of creation; each
-   step is harmless on what was never created. */
+   step is harmless on what was never created. Only once the device is
+   idle ("Teardown" above); otherwise it is all abandoned. The backend's
+   own memory goes either way: the driver keeps no pointer into it once
+   the messenger is gone. */
 static void release(jbi_vk *s)
 {
     jbi_allocator alloc = s->alloc;
 
-    if (s->dev.device != VK_NULL_HANDLE) {
-        /* Even after a failure the device is idle before anything goes. */
-        (void)s->dev.vk.DeviceWaitIdle(s->dev.device);
-        jbi_vk_pipelines_destroy(s);
-        jbi_vk_batches_destroy(s);
-        jbi_vk_buffer_destroy(&s->dev, &s->readback);
-        jbi_vk_buffer_destroy(&s->dev, &s->pool);
-        jbi_vk_buffer_destroy(&s->dev, &s->vram);
+    if (s->dev.device != VK_NULL_HANDLE && !jbi_vk_device_idle(&s->dev)) {
+        jbi_vk_device_abandon(&s->dev);
+    } else {
+        if (s->dev.device != VK_NULL_HANDLE) {
+            jbi_vk_pipelines_destroy(s);
+            jbi_vk_batches_destroy(s);
+            jbi_vk_buffer_destroy(&s->dev, &s->readback);
+            jbi_vk_buffer_destroy(&s->dev, &s->pool);
+            jbi_vk_buffer_destroy(&s->dev, &s->vram);
+        }
+        jbi_vk_device_close(&s->dev);
     }
-    jbi_vk_device_close(&s->dev);
     jbi_free(&alloc, s->fills);
     jbi_free(&alloc, s);
 }
@@ -745,7 +763,12 @@ int jbi_vk_run_compute(jbi_vk *s, const uint32_t *spirv, size_t bytes, void *dat
         memcpy(data, c.buf.map, size);
     else
         jbi_vk_log(&s->dev, "jitterbug: the test compute shader failed (%d)", (int)r);
-    (void)vk->DeviceWaitIdle(dev);
+    if (!jbi_vk_device_idle(&s->dev)) {
+        /* Its objects may still be in use: left, and the backend stops
+           (its teardown then abandons the device, "Teardown"). */
+        jbi_vk_fail(s, "vkDeviceWaitIdle", VK_ERROR_UNKNOWN);
+        return 0;
+    }
     vk->DestroyCommandPool(dev, c.pool, NULL);
     vk->DestroyDescriptorPool(dev, c.descriptors, NULL);
     vk->DestroyPipeline(dev, c.pipe, NULL);

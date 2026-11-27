@@ -137,6 +137,11 @@ target_compile_definitions(test_gpu_smoke_stub PRIVATE JB_SMOKE_STUB)
 
 jb_seed_test(checkpoint checkpoint.c)
 
+# queue_policy: the queue policy (src/raster/policy.h) on its own, crafted
+# streams in and the events out, compared as text with what its rules say:
+# the sequences every backend acting on it is held to.
+jb_seed_test(queue_policy queue_policy.c)
+
 # seed_rtt: a drawn 15-bit texture sampled above 1x, which the recorded
 # scenes never do (the scaled rasteriser's sub-texel sampling).
 jb_seed_test(seed_rtt seed_rtt.c precise_stub.c)

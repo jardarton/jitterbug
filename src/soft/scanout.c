@@ -31,7 +31,6 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
     int w = 512, h = 256, rgb24 = 0, row, stride, n = s->scale;
     uint8_t *frame = pixels;
 
-    jbi_soft_flush(s);
     if (w0 > 0 && h0 > 0) {
         w = w0;
         h = h0;
@@ -44,6 +43,10 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
     if (!rgb24 && w > MAX_DISP_W)
         w = MAX_DISP_W;
     stride = (rgb24 ? w * 3 : w * 2) * n;
+    /* Queued drawing finished, and stale 1x tiles filled in where the 1x
+       VRAM is read: for 24-bit display above 1x (soft.c), and at 1x. */
+    jbi_policy_scanout(&s->policy, x0 & (JBI_VRAM_W - 1), y0, rgb24 ? (w * 3 + 1) / 2 : w, h,
+                       rgb24, enabled);
 
     if (!enabled) {
         int i;
@@ -66,8 +69,6 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
     } else {
         int x = x0 & (JBI_VRAM_W - 1), y = y0;
 
-        /* 24-bit display above 1x reads the 1x VRAM (soft.c). */
-        jbi_soft_lowres_resolve(s, x, y, rgb24 ? (w * 3 + 1) / 2 : w, h);
         for (row = 0; row < h; ++row) {
             const uint16_t *src = s->vram + (size_t)((y + row) & (JBI_VRAM_H - 1)) * JBI_VRAM_W;
             uint8_t *dst = frame + (size_t)row * n * stride;

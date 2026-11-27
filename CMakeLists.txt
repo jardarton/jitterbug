@@ -144,8 +144,10 @@ endif()
 # library and the tests that need internals link:
 #   src/core   the context: GP0 drawing state, command decode, the backend
 #              interface (backend.h), allocation (alloc.h)
-#   src/raster the per-primitive set-up records both passes draw from, and
-#              the wide-integer helpers of the per-pixel work
+#   src/raster what every backend shares: the per-primitive set-up records
+#              both passes draw from, the wide-integer helpers of the
+#              per-pixel work, and the queue policy (when to draw the
+#              queue, palette snapshots, stale tiles)
 #   src/soft   the software backend: both VRAMs, the primitive queue and
 #              workers, the rasterisers, scanout
 #   src/geom   the GTE and the precise-vertex table; screen-space clipping
@@ -165,6 +167,7 @@ add_library(jb_internal OBJECT
   src/core/gp0.c
   src/core/layout.c
   src/core/placer.c
+  src/raster/policy.c
   src/raster/setup.c
   src/soft/raster.c
   src/soft/raster_hires.c

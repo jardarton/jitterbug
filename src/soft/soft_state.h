@@ -10,18 +10,23 @@
 #include "core/backend.h"
 #include "core/config.h"
 #include "core/prim.h"
+#include "raster/policy.h"
 #include "soft/raster.h"
 #include "soft/soft.h"
 #include "soft/workers.h"
 
 enum {
     JBI_SOFT_BAND_SHIFT = 4,   /* 16-row bands */
-    JBI_SOFT_TILE_SHIFT = 5,   /* 32x32 tiles for hazards and staleness */
-    JBI_SOFT_TILE_COLS = JBI_VRAM_W >> JBI_SOFT_TILE_SHIFT, /* 32: one bit each */
-    JBI_SOFT_TILE_ROWS = JBI_VRAM_H >> JBI_SOFT_TILE_SHIFT, /* 16 */
+    /* The queue policy's tiles (src/raster/policy.h), which also say what
+       a checkpoint saves. */
+    JBI_SOFT_TILE_SHIFT = JBI_TILE_SHIFT,
+    JBI_SOFT_TILE_COLS = JBI_TILE_COLS,
+    JBI_SOFT_TILE_ROWS = JBI_TILE_ROWS,
     /* Entries of the palette pool (soft.c, "The CLUT cache"): 256 8-bit
        or 4096 4-bit palettes, 128 KB. */
     JBI_SOFT_PALETTE_POOL = 65536,
+    /* Primitives the queue holds before it is drawn. */
+    JBI_SOFT_QUEUE_MAX = 8192,
 };
 
 typedef struct {
@@ -32,10 +37,7 @@ typedef struct {
 typedef struct {
     jbi_saved_vram lo, hi;
     int active, scale;
-    uint32_t stale[JBI_SOFT_TILE_ROWS];
-    int stale_any;
-    int clut_valid, clut_x, clut_y, clut_n;
-    uint16_t palette[256];
+    uint16_t palette[256]; /* the cached palette (the policy keeps the rest) */
 } jbi_soft_checkpoint;
 
 struct jbi_soft {
@@ -47,7 +49,6 @@ struct jbi_soft {
     int scale;        /* N */
     int threads;
     int dither;       /* -1: default for the scale */
-    int exact_1x;
     jbi_target target; /* the 1x pass's */
     jbi_hires hires;   /* the scaled pass's */
     uint8_t *dither_col;
@@ -55,25 +56,18 @@ struct jbi_soft {
     void *log_user;
     jbi_allocator alloc; /* everything below and the backend itself */
 
+    /* What the queue, the CLUT cache and the stale tiles decide (soft.c):
+       when to draw the queue, which palettes to copy where, which tiles
+       to fill in. */
+    jbi_policy policy;
+
     /* The queue, NULL with one thread at 1x. Empty after a flush. */
     jbi_prim *queue;
     int queued;
-    uint32_t dirty[JBI_SOFT_TILE_ROWS];    /* tiles written by queued prims */
-    uint32_t dirty_1x[JBI_SOFT_TILE_ROWS]; /* ... of those, in the 1x VRAM */
-    uint32_t reads[JBI_SOFT_TILE_ROWS];    /* tiles queued prims read */
 
-    /* Stale 1x tiles. */
-    uint32_t stale[JBI_SOFT_TILE_ROWS];
-    int stale_any;
-
-    /* The CLUT cache (soft.c). */
-    int clut_cache;      /* on */
-    int clut_valid;      /* holds a palette */
-    int clut_x, clut_y;  /* the CLUT it was loaded from */
-    int clut_n;          /* entries loaded: 16 or 256 */
-    int clut_at;         /* the palette's first entry in the pool */
-    int pool_used;       /* pool entries that queued primitives may refer to */
-    uint16_t *palettes;  /* the palette pool: JBI_SOFT_PALETTE_POOL entries */
+    /* The palette pool, JBI_SOFT_PALETTE_POOL entries: the policy's slots,
+       into which queued primitives point (jbi_tex_source.clut). */
+    uint16_t *palettes;
 
     /* Rasterising workers beyond the caller, created on demand. */
     jbi_pool *pool;
@@ -89,8 +83,6 @@ void jbi_soft_submit(jbi_soft *s, const jbi_prim *p);
 void jbi_soft_flush(jbi_soft *s);
 /* Before a transfer writes a rectangle in both VRAMs. */
 void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h);
-/* Whether the rectangle has stale 1x tiles. */
-int jbi_soft_lowres_stale(const jbi_soft *s, int x, int y, int w, int h);
 /* Writes a 1x pixel block of the scaled VRAM, honouring the mask bits. */
 void jbi_soft_hires_put(jbi_soft *s, int x, int y, uint16_t pix, int check_mask,
                         uint16_t set_mask);

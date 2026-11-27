@@ -2,6 +2,12 @@
  * The software backend (soft.h): internal resolution and parallel
  * rasterisation, the scaled VRAM, the primitive queue and the worker bands.
  *
+ * The rules below for the queue, stale tiles and the CLUT cache are the
+ * queue policy's (src/raster/policy.h), which every backend shares so that
+ * all draw the same primitives against the same VRAM and palettes; this
+ * file carries out the events it emits (soft_event) and chooses the mode
+ * (set_mode). Pixels, the palette pool and checkpoint copies stay here.
+ *
  * Queue. With one thread and no scaled VRAM, submit draws at once.
  * Otherwise primitives collect in a queue until a sync point: an explicit
  * flush, a transfer, a full queue, a primitive that reads texels or CLUT
@@ -67,7 +73,6 @@
 #include "soft/soft_state.h"
 
 enum {
-    QUEUE_MAX = 8192,
     BAND_SHIFT = JBI_SOFT_BAND_SHIFT,
     TILE_SHIFT = JBI_SOFT_TILE_SHIFT,
     TILE_COLS = JBI_SOFT_TILE_COLS,
@@ -93,57 +98,7 @@ static void log_msg(const jbi_soft *s, const char *fmt, ...)
 }
 
 /* ------------------------------------------------------------------------ */
-/* Tiles */
-
-static uint32_t col_mask(int x0, int x1) /* tile columns x0..x1, inclusive */
-{
-    uint32_t hi = x1 >= TILE_COLS - 1 ? ~0u : (1u << (x1 + 1)) - 1;
-    return hi & ~((1u << x0) - 1);
-}
-
-/* Sets the tiles of the 1x rectangle, which may wrap. */
-static void mark_rect(uint32_t *tiles, int x, int y, int w, int h)
-{
-    int x0, x1, y0, y1, t;
-    uint32_t m;
-
-    if (w <= 0 || h <= 0)
-        return;
-    if (w >= JBI_VRAM_W)
-        x = 0, w = JBI_VRAM_W;
-    if (h >= JBI_VRAM_H)
-        y = 0, h = JBI_VRAM_H;
-    x &= JBI_VRAM_W - 1;
-    y &= JBI_VRAM_H - 1;
-    if (x + w > JBI_VRAM_W) {
-        mark_rect(tiles, 0, y, x + w - JBI_VRAM_W, h);
-        w = JBI_VRAM_W - x;
-    }
-    if (y + h > JBI_VRAM_H) {
-        mark_rect(tiles, x, 0, w, y + h - JBI_VRAM_H);
-        h = JBI_VRAM_H - y;
-    }
-    x0 = x >> TILE_SHIFT;
-    x1 = (x + w - 1) >> TILE_SHIFT;
-    y0 = y >> TILE_SHIFT;
-    y1 = (y + h - 1) >> TILE_SHIFT;
-    m = col_mask(x0, x1);
-    for (t = y0; t <= y1; ++t)
-        tiles[t] |= m;
-}
-
-static int any_rect(const uint32_t *tiles, int x, int y, int w, int h)
-{
-    uint32_t probe[TILE_ROWS] = {0};
-    int t;
-
-    mark_rect(probe, x, y, w, h);
-    for (t = 0; t < TILE_ROWS; ++t) {
-        if (probe[t] & tiles[t])
-            return 1;
-    }
-    return 0;
-}
+/* Checkpoints */
 
 /* Tile buffers share VRAM's layout. Only the marked tiles are copied. */
 static void copy_tiles(uint16_t *dst, const uint16_t *src, int scale, int y, uint32_t cols)
@@ -171,6 +126,21 @@ static void save_tile_row(jbi_saved_vram *saved, const uint16_t *src,
     saved->tiles[row] |= cols;
 }
 
+/* Saves the tiles before something writes them, while a checkpoint is
+   active: tiles in both VRAMs, tiles_1x in the 1x VRAM only. */
+static void save_tiles(jbi_soft *s, const jbi_tiles *tiles, const jbi_tiles *tiles_1x)
+{
+    jbi_soft_checkpoint *cp = &s->checkpoint;
+
+    if (!cp->active)
+        return;
+    for (int row = 0; row < TILE_ROWS; ++row) {
+        save_tile_row(&cp->lo, s->vram, 1, row, tiles_1x->row[row]);
+        if (s->hvram != NULL)
+            save_tile_row(&cp->hi, s->hvram, s->scale, row, tiles->row[row]);
+    }
+}
+
 static int soft_checkpoint_begin(jbi_backend *b)
 {
     jbi_soft *s = (jbi_soft *)b;
@@ -194,15 +164,9 @@ static int soft_checkpoint_begin(jbi_backend *b)
         }
         cp->scale = s->scale;
     }
-    jbi_soft_flush(s);
-    memcpy(cp->stale, s->stale, sizeof cp->stale);
-    cp->stale_any = s->stale_any;
-    cp->clut_valid = s->clut_valid;
-    cp->clut_x = s->clut_x;
-    cp->clut_y = s->clut_y;
-    cp->clut_n = s->clut_n;
-    if (s->clut_valid)
-        memcpy(cp->palette, s->palettes, (size_t)s->clut_n * sizeof(uint16_t));
+    /* The policy keeps the stale tiles and the cache's key; the palette
+       comes here (soft_event, PALETTE_SAVE). */
+    jbi_policy_checkpoint_begin(&s->policy);
     cp->active = 1;
     return 1;
 }
@@ -213,185 +177,30 @@ static void soft_checkpoint_rollback(jbi_backend *b)
     jbi_soft_checkpoint *cp = &s->checkpoint;
 
     assert(cp->active && cp->scale == s->scale);
-    jbi_soft_flush(s);
+    /* Draws what is queued (saving its tiles first) and puts the palette
+       back, then the tiles go back. */
+    jbi_policy_checkpoint_rollback(&s->policy);
     for (int row = 0; row < TILE_ROWS; ++row) {
         copy_tiles(s->vram, cp->lo.pixels, 1, row, cp->lo.tiles[row]);
         if (s->hvram != NULL)
             copy_tiles(s->hvram, cp->hi.pixels, s->scale, row, cp->hi.tiles[row]);
         cp->lo.tiles[row] = cp->hi.tiles[row] = 0;
     }
-    memcpy(s->stale, cp->stale, sizeof s->stale);
-    s->stale_any = cp->stale_any;
-    s->clut_valid = cp->clut_valid;
-    s->clut_x = cp->clut_x;
-    s->clut_y = cp->clut_y;
-    s->clut_n = cp->clut_n;
-    s->clut_at = 0;
-    s->pool_used = cp->clut_valid ? cp->clut_n : 0;
-    if (cp->clut_valid)
-        memcpy(s->palettes, cp->palette, (size_t)cp->clut_n * sizeof(uint16_t));
     cp->active = 0;
 }
 
 void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h)
 {
-    jbi_soft_checkpoint *cp = &s->checkpoint;
-    uint32_t tiles[TILE_ROWS] = {0};
+    jbi_tiles tiles = {{0}};
 
-    if (!cp->active)
+    if (!s->checkpoint.active)
         return;
-    mark_rect(tiles, x, y, w, h);
-    for (int row = 0; row < TILE_ROWS; ++row) {
-        save_tile_row(&cp->lo, s->vram, 1, row, tiles[row]);
-        if (s->hvram != NULL)
-            save_tile_row(&cp->hi, s->hvram, s->scale, row, tiles[row]);
-    }
-}
-
-/* The 1x pixels a primitive may write. */
-static void prim_bounds(const jbi_prim *p, int *x, int *y, int *w, int *h)
-{
-    int x0, x1;
-
-    switch (p->kind) {
-    case JBI_PRIM_FILL:
-        *x = p->u.fill.x;
-        *y = p->u.fill.y;
-        *w = p->u.fill.w;
-        *h = p->u.fill.h;
-        return;
-    case JBI_PRIM_RECT:
-        x0 = p->u.rect.x;
-        x1 = p->u.rect.x + p->u.rect.w - 1;
-        break;
-    case JBI_PRIM_TRI: {
-        const jbi_vertex *v = p->u.tri.v;
-        x0 = v[0].x < v[1].x ? v[0].x : v[1].x;
-        x0 = v[2].x < x0 ? v[2].x : x0;
-        x1 = v[0].x > v[1].x ? v[0].x : v[1].x;
-        x1 = v[2].x > x1 ? v[2].x : x1;
-        --x0;
-        ++x1;
-        /* The columns of the sub-pixel positions (prim.h), as the decoder
-           does for the rows. */
-        for (int i = 0; i < 3; ++i) {
-            int q = jbi_q_pixel(p->u.tri.qx[i]);
-            x0 = q < x0 ? q : x0;
-            x1 = q > x1 ? q : x1;
-        }
-        break;
-    }
-    default: {
-        const jbi_vertex *v = p->u.line.v;
-        x0 = (v[0].x < v[1].x ? v[0].x : v[1].x) - 1;
-        x1 = (v[0].x > v[1].x ? v[0].x : v[1].x) + 1;
-        for (int i = 0; i < 2; ++i) {
-            int q = jbi_q_pixel(p->u.line.qx[i]);
-            x0 = q < x0 ? q : x0;
-            x1 = q + 1 > x1 ? q + 1 : x1;
-        }
-        break;
-    }
-    }
-    if (x0 < p->clip_x0)
-        x0 = p->clip_x0;
-    if (x1 > p->clip_x1)
-        x1 = p->clip_x1;
-    *x = x0;
-    *y = p->row0;
-    *w = x1 - x0 + 1;
-    *h = p->row1 - p->row0 + 1;
-}
-
-/*
- * The 1x tiles a primitive reads: its texels (conservatively, the texture
- * coordinates' bounding box, affine and perspective-correct, widened to
- * the page's whole width or height on an axis with a texture window or
- * coordinates outside 0-255) and, with clut, its CLUT entries.
- */
-static void read_tiles(const jbi_prim *p, uint32_t *out, int clut)
-{
-    int u0, u1, v0, v1, cols;
-
-    if (!(p->flags & JBI_F_TEXTURED))
-        return;
-    if (p->kind == JBI_PRIM_TRI) {
-        const jbi_vertex *v = p->u.tri.v;
-        u0 = v[0].u < v[1].u ? v[0].u : v[1].u;
-        u0 = v[2].u < u0 ? v[2].u : u0;
-        u1 = v[0].u > v[1].u ? v[0].u : v[1].u;
-        u1 = v[2].u > u1 ? v[2].u : u1;
-        v0 = v[0].v < v[1].v ? v[0].v : v[1].v;
-        v0 = v[2].v < v0 ? v[2].v : v0;
-        v1 = v[0].v > v[1].v ? v[0].v : v[1].v;
-        v1 = v[2].v > v1 ? v[2].v : v1;
-        /* A perspective-correct pass (the scaled one, or the 1x one at
-           1x) samples the perspective attributes, which differ from the
-           affine ones for a clipped polygon's pieces (prim.h); the affine
-           pass, and a perspective set-up that fails, sample v[]. */
-        if (p->flags & JBI_F_PERSP) {
-            for (int i = 0; i < 3; ++i) {
-                int pu = p->u.tri.pattr[i][0], pv = p->u.tri.pattr[i][1];
-                u0 = pu < u0 ? pu : u0;
-                u1 = pu > u1 ? pu : u1;
-                v0 = pv < v0 ? pv : v0;
-                v1 = pv > v1 ? pv : v1;
-            }
-        }
-    } else {
-        int w = p->u.rect.w, h = p->u.rect.h;
-        u0 = p->flip_x ? p->u.rect.u - w + 1 : p->u.rect.u;
-        u1 = u0 + w - 1;
-        v0 = p->flip_y ? p->u.rect.v - h + 1 : p->u.rect.v;
-        v1 = v0 + h - 1;
-    }
-    if (u0 < 0 || u1 > 255 || p->tex.and_x != 0xff || p->tex.or_x != 0)
-        u0 = 0, u1 = 255;
-    if (v0 < 0 || v1 > 255 || p->tex.and_y != 0xff || p->tex.or_y != 0)
-        v0 = 0, v1 = 255;
-    if (p->depth == 4) {
-        u0 >>= 2, u1 >>= 2, cols = 16;
-    } else if (p->depth == 8) {
-        u0 >>= 1, u1 >>= 1, cols = 256;
-    } else {
-        cols = 0;
-    }
-    mark_rect(out, p->tex.tpx + u0, p->tex.tpy + v0, u1 - u0 + 1, v1 - v0 + 1);
-    if (cols != 0 && clut)
-        mark_rect(out, p->tex.clut_x, p->tex.clut_y, cols, 1);
-}
-
-static int tiles_meet(const uint32_t *a, const uint32_t *b)
-{
-    int t;
-
-    for (t = 0; t < TILE_ROWS; ++t) {
-        if (a[t] & b[t])
-            return 1;
-    }
-    return 0;
-}
-
-static int reads_tiles(const jbi_prim *p, const uint32_t *tiles, int clut)
-{
-    uint32_t probe[TILE_ROWS] = {0};
-    int t;
-
-    read_tiles(p, probe, clut);
-    for (t = 0; t < TILE_ROWS; ++t) {
-        if (probe[t] & tiles[t])
-            return 1;
-    }
-    return 0;
+    jbi_tiles_mark(&tiles, x, y, w, h);
+    save_tiles(s, &tiles, &tiles);
 }
 
 /* ------------------------------------------------------------------------ */
 /* Stale 1x tiles */
-
-static int skip_1x(const jbi_soft *s)
-{
-    return s->hvram != NULL && !s->exact_1x;
-}
 
 uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y)
 {
@@ -412,18 +221,14 @@ uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y)
     return (uint16_t)(r | g << 5 | b << 10 | (p[0] & 0x8000));
 }
 
-/* Fills the stale tiles among `tiles` from the scaled VRAM. */
-static void resolve_tiles(jbi_soft *s, const uint32_t *tiles)
+/* Fills the tiles, all stale, from the scaled VRAM (the policy's RESOLVE,
+   after the queue is drawn). */
+static void resolve_tiles(jbi_soft *s, const jbi_tiles *tiles)
 {
-    int t, c, x, y, any = 0;
+    int t, c, x, y;
 
-    for (t = 0; t < TILE_ROWS; ++t)
-        any |= (tiles[t] & s->stale[t]) != 0;
-    if (!any)
-        return;
-    jbi_soft_flush(s);
     for (t = 0; t < TILE_ROWS; ++t) {
-        uint32_t todo = tiles[t] & s->stale[t];
+        uint32_t todo = tiles->row[t];
 
         if (s->checkpoint.active)
             save_tile_row(&s->checkpoint.lo, s->vram, 1, t, todo);
@@ -434,59 +239,28 @@ static void resolve_tiles(jbi_soft *s, const uint32_t *tiles)
                 for (x = c << TILE_SHIFT; x < (c + 1) << TILE_SHIFT; ++x)
                     s->vram[(size_t)y * JBI_VRAM_W + x] = jbi_soft_hires_average(s, x, y);
         }
-        s->stale[t] &= ~todo;
     }
-    s->stale_any = 0;
-    for (t = 0; t < TILE_ROWS; ++t)
-        s->stale_any |= s->stale[t] != 0;
 }
 
 void jbi_soft_lowres_resolve(jbi_soft *s, int x, int y, int w, int h)
 {
-    uint32_t tiles[TILE_ROWS] = {0};
-
-    if (!s->stale_any || s->hvram == NULL)
-        return;
-    mark_rect(tiles, x, y, w, h);
-    resolve_tiles(s, tiles);
-}
-
-static void resolve_all(jbi_soft *s)
-{
-    if (s->stale_any && s->hvram != NULL)
-        jbi_soft_lowres_resolve(s, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
-    for (int t = 0; t < TILE_ROWS; ++t)
-        s->stale[t] = 0;
-    s->stale_any = 0;
-}
-
-int jbi_soft_lowres_stale(const jbi_soft *s, int x, int y, int w, int h)
-{
-    return s->stale_any && any_rect(s->stale, x, y, w, h);
+    jbi_policy_resolve(&s->policy, x, y, w, h);
 }
 
 void jbi_soft_lowres_mark(jbi_soft *s, int x, int y, int w, int h)
 {
-    if (!skip_1x(s))
-        return;
-    mark_rect(s->stale, x, y, w, h);
-    s->stale_any = 1;
+    jbi_policy_mark_stale(&s->policy, x, y, w, h);
 }
 
 static void soft_set_exact_1x(jbi_backend *b, int exact)
 {
-    jbi_soft *s = (jbi_soft *)b;
-
-    jbi_soft_flush(s);
-    resolve_all(s);
-    s->exact_1x = exact != 0;
+    jbi_policy_set_exact_1x(&((jbi_soft *)b)->policy, exact);
 }
 
 uint16_t *jbi_soft_vram(jbi_soft *s)
 {
-    jbi_soft_flush(s);
-    if (s->stale_any)
-        jbi_soft_lowres_resolve(s, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
+    jbi_policy_flush(&s->policy);
+    jbi_policy_resolve(&s->policy, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
     return s->vram;
 }
 
@@ -559,169 +333,115 @@ static void run_worker(void *ctx, int index)
     }
 }
 
-/* Runs the queue on `bands` workers (s->threads, or 1 for the caller
-   alone). */
-static void flush_on(jbi_soft *s, int bands)
+/* Draws the queue (the policy's FLUSH or ALONE) on `bands` workers
+   (s->threads, or 1 for the caller alone). */
+static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
 {
     FlushJob job;
-    int t;
 
-    if (s->queued > 0) {
-        if (s->checkpoint.active) {
-            for (t = 0; t < TILE_ROWS; ++t) {
-                save_tile_row(&s->checkpoint.lo, s->vram, 1, t, s->dirty_1x[t]);
-                if (s->hvram != NULL)
-                    save_tile_row(&s->checkpoint.hi, s->hvram, s->scale, t, s->dirty[t]);
-            }
-        }
-        job.s = s;
-        job.count = s->queued;
-        job.skip_1x = skip_1x(s);
-        job.bands = bands;
-        if (bands > 1)
-            jbi_pool_run(s->pool, run_worker, &job);
-        else
-            run_worker(&job, 0);
-        s->queued = 0;
-        for (t = 0; t < TILE_ROWS; ++t)
-            s->dirty[t] = s->dirty_1x[t] = s->reads[t] = 0;
+    assert(s->queued == e->count);
+    save_tiles(s, e->tiles, e->tiles_1x);
+    job.s = s;
+    job.count = s->queued;
+    job.skip_1x = e->fills_only_1x;
+    job.bands = bands;
+    if (bands > 1)
+        jbi_pool_run(s->pool, run_worker, &job);
+    else
+        run_worker(&job, 0);
+    s->queued = 0;
+}
+
+static void enqueue(jbi_soft *s, const jbi_policy_event *e)
+{
+    jbi_prim *q = &s->queue[s->queued++];
+
+    *q = *e->prim;
+    q->tex.clut = e->slot >= 0 ? s->palettes + e->slot : NULL;
+}
+
+/* Drawn at once (no queue: one thread at 1x), every row on this thread. */
+static void draw_now(jbi_soft *s, const jbi_prim *p, int slot)
+{
+    jbi_rows all = {BAND_SHIFT, 1, 0};
+    jbi_prim one;
+
+    if (s->checkpoint.active) {
+        int x, y, w, h;
+
+        jbi_policy_prim_bounds(p, &x, &y, &w, &h);
+        jbi_soft_checkpoint_touch(s, x, y, w, h);
     }
-    /* Nothing queued refers to the palette pool now: only the cached
-       palette stays, moved to its start. */
-    if (s->clut_valid && s->clut_at != 0) {
-        memmove(s->palettes, s->palettes + s->clut_at, (size_t)s->clut_n * sizeof *s->palettes);
-        s->clut_at = 0;
+    if (slot < 0) {
+        jbi_raster_prim(p, &all, &s->target);
+        return;
     }
-    s->pool_used = s->clut_valid ? s->clut_n : 0;
+    one = *p;
+    one.tex.clut = s->palettes + slot;
+    jbi_raster_prim(&one, &all, &s->target);
+}
+
+/* The CLUT's entries as the 1x VRAM holds them now, wrapping at x = 1024. */
+static void snapshot(jbi_soft *s, const jbi_policy_event *e)
+{
+    const uint16_t *row = s->vram + (size_t)e->y * JBI_VRAM_W;
+    uint16_t *dst = s->palettes + e->slot;
+
+    assert(e->slot + e->n <= JBI_SOFT_PALETTE_POOL);
+    memcpy(dst, row + e->x, (size_t)e->first * sizeof *dst);
+    memcpy(dst + e->first, row, (size_t)(e->n - e->first) * sizeof *dst);
+}
+
+/* What the queue policy decided, carried out (src/raster/policy.h). */
+static void soft_event(void *user, const jbi_policy_event *e)
+{
+    jbi_soft *s = user;
+
+    switch (e->kind) {
+    case JBI_POLICY_QUEUE:
+        enqueue(s, e);
+        break;
+    case JBI_POLICY_FLUSH:
+        run_queue(s, e, s->threads);
+        break;
+    case JBI_POLICY_ALONE:
+        /* Reading its own pixels: drawn alone, in row order. */
+        enqueue(s, e);
+        run_queue(s, e, 1);
+        break;
+    case JBI_POLICY_DRAW:
+        draw_now(s, e->prim, e->slot);
+        break;
+    case JBI_POLICY_SNAPSHOT:
+        snapshot(s, e);
+        break;
+    case JBI_POLICY_PALETTE_MOVE:
+        memmove(s->palettes + e->slot, s->palettes + e->from, (size_t)e->n * sizeof *s->palettes);
+        break;
+    case JBI_POLICY_RESOLVE:
+        resolve_tiles(s, e->tiles);
+        break;
+    case JBI_POLICY_PALETTE_SAVE:
+        memcpy(s->checkpoint.palette, s->palettes + e->slot, (size_t)e->n * sizeof *s->palettes);
+        break;
+    case JBI_POLICY_PALETTE_RESTORE:
+        memcpy(s->palettes + e->slot, s->checkpoint.palette, (size_t)e->n * sizeof *s->palettes);
+        break;
+    default: /* JBI_POLICY_STALE: only the policy keeps stale tiles */
+        break;
+    }
 }
 
 void jbi_soft_flush(jbi_soft *s)
 {
-    flush_on(s, s->threads);
-}
-
-/* The CLUT cache: whether primitive p (4- or 8-bit) loads its palette. */
-static int clut_misses(const jbi_soft *s, const jbi_prim *p)
-{
-    return !s->clut_valid || p->tex.clut_x != s->clut_x || p->tex.clut_y != s->clut_y ||
-           (p->depth == 8 ? 256 : 16) > s->clut_n;
-}
-
-/* The palette p draws with, loaded from the 1x VRAM first when load is
-   set: VRAM there must be as the commands before p left it. */
-static const uint16_t *clut_use(jbi_soft *s, const jbi_prim *p, int load)
-{
-    if (load) {
-        const uint16_t *row = s->vram + (size_t)p->tex.clut_y * JBI_VRAM_W;
-        int n = p->depth == 8 ? 256 : 16, i;
-        uint16_t *dst;
-
-        if (s->queue == NULL)
-            s->pool_used = 0; /* drawn at once: nothing else refers to the pool */
-        else if (s->pool_used + n > JBI_SOFT_PALETTE_POOL)
-            jbi_soft_flush(s);
-        s->clut_valid = 0; /* the flush keeps no palette that is replaced */
-        dst = s->palettes + s->pool_used;
-        for (i = 0; i < n; ++i)
-            dst[i] = row[(p->tex.clut_x + i) & (JBI_VRAM_W - 1)];
-        s->clut_at = s->pool_used;
-        s->pool_used += n;
-        s->clut_valid = 1;
-        s->clut_x = p->tex.clut_x;
-        s->clut_y = p->tex.clut_y;
-        s->clut_n = n;
-    }
-    return s->palettes + s->clut_at;
+    jbi_policy_flush(&s->policy);
 }
 
 void jbi_soft_submit(jbi_soft *s, const jbi_prim *p)
 {
-    uint32_t own[TILE_ROWS] = {0}; /* the tiles p may write */
-    int x, y, w, h, alone = 0;
-    /* A 4- or 8-bit primitive reads its CLUT from VRAM as it draws (live,
-       the cache off), or now (load, a cache miss), or not at all. */
-    int paletted = (p->flags & JBI_F_TEXTURED) && (p->depth == 4 || p->depth == 8);
-    int live = paletted && !s->clut_cache;
-    int load = paletted && s->clut_cache && clut_misses(s, p);
-    const uint16_t *palette = NULL;
-    jbi_prim *q;
-
-    if (s->queue == NULL) {
-        jbi_rows all = {BAND_SHIFT, 1, 0};
-        jbi_prim one;
-
-        if (s->checkpoint.active && p->row0 <= p->row1) {
-            prim_bounds(p, &x, &y, &w, &h);
-            jbi_soft_checkpoint_touch(s, x, y, w, h);
-        }
-        if (!paletted || live) {
-            if (p->row0 <= p->row1)
-                jbi_raster_prim(p, &all, &s->target);
-            return;
-        }
-        palette = clut_use(s, p, load);
-        if (p->row0 > p->row1)
-            return;
-        one = *p;
-        one.tex.clut = palette;
-        jbi_raster_prim(&one, &all, &s->target);
-        return;
-    }
-    if (p->row0 > p->row1) {
-        /* Nothing to draw; the cache still sees the primitive. */
-        if (load) {
-            uint32_t tiles[TILE_ROWS] = {0};
-
-            mark_rect(tiles, p->tex.clut_x, p->tex.clut_y, p->depth == 8 ? 256 : 16, 1);
-            if (s->queued > 0 && tiles_meet(tiles, s->dirty))
-                jbi_soft_flush(s);
-            if (skip_1x(s) && s->stale_any)
-                resolve_tiles(s, tiles);
-            clut_use(s, p, 1);
-        }
-        return;
-    }
-    prim_bounds(p, &x, &y, &w, &h);
-    mark_rect(own, x, y, w, h);
-    /* Workers draw bands of the queue at once, so a primitive that reads
-       what a queued one writes, or writes what a queued one reads, waits
-       for the queue to be drawn. A cache load reads the CLUT now. */
-    if (s->queued > 0 && (reads_tiles(p, s->dirty, live || load) || tiles_meet(own, s->reads)))
-        jbi_soft_flush(s);
-    if (s->threads > 1 && (p->flags & JBI_F_TEXTURED) && reads_tiles(p, own, live)) {
-        /* Reading its own pixels: drawn alone, in row order (above). */
-        alone = 1;
-        jbi_soft_flush(s);
-    }
-    if (skip_1x(s)) {
-        /* The scaled pass reads 4- and 8-bit texels and CLUTs at 1x, and a
-           cache load reads the CLUT. */
-        if (s->stale_any && paletted) {
-            uint32_t tiles[TILE_ROWS] = {0};
-            read_tiles(p, tiles, live || load);
-            resolve_tiles(s, tiles);
-        }
-    }
-    if (paletted && !live)
-        palette = clut_use(s, p, load);
-    if (skip_1x(s)) {
-        if (p->kind != JBI_PRIM_FILL)
-            jbi_soft_lowres_mark(s, x, y, w, h);
-        else
-            mark_rect(s->dirty_1x, x, y, w, h);
-    } else {
-        mark_rect(s->dirty_1x, x, y, w, h);
-    }
-    mark_rect(s->dirty, x, y, w, h);
-    read_tiles(p, s->reads, live);
-    q = &s->queue[s->queued++];
-    *q = *p;
-    q->tex.clut = palette;
-    if (alone)
-        flush_on(s, 1);
-    else if (s->queued == QUEUE_MAX)
-        jbi_soft_flush(s);
+    jbi_policy_submit(&s->policy, p);
 }
+
 
 /* ------------------------------------------------------------------------ */
 /* The backend operations */
@@ -738,17 +458,22 @@ static void soft_flush(jbi_backend *b)
 
 static void soft_set_clut_cache(jbi_backend *b, int on)
 {
-    jbi_soft *s = (jbi_soft *)b;
-
-    jbi_soft_flush(s);
-    s->clut_cache = on != 0;
-    s->clut_valid = 0;
+    jbi_policy_set_clut_cache(&((jbi_soft *)b)->policy, on);
 }
 
 /* In command order: queued primitives keep the palettes they have. */
 static void soft_clear_cache(jbi_backend *b)
 {
-    ((jbi_soft *)b)->clut_valid = 0;
+    jbi_policy_clear_cache(&((jbi_soft *)b)->policy);
+}
+
+/* The policy's mode for this configuration (src/raster/policy.h): a queue
+   unless one thread draws at 1x, and self-sampling primitives drawn alone
+   when the queue's rows are shared between threads. */
+static void set_mode(jbi_soft *s)
+{
+    jbi_policy_set_mode(&s->policy, s->queue != NULL ? JBI_SOFT_QUEUE_MAX : 0, s->threads > 1,
+                        s->hvram != NULL);
 }
 
 /* Drops the scaled VRAM and the queue: drawing at 1x on one thread. */
@@ -807,7 +532,7 @@ static int soft_set_threads(jbi_backend *b, int threads)
         /* 1x on one thread until now, drawing each primitive at once. The
            queue comes before the threads, so that without it none start;
            a build that can start none needs no queue either. */
-        s->queue = jbi_calloc(&s->alloc, QUEUE_MAX, sizeof(jbi_prim));
+        s->queue = jbi_calloc(&s->alloc, JBI_SOFT_QUEUE_MAX, sizeof(jbi_prim));
         if (s->queue == NULL) {
             log_msg(s, "jitterbug: no memory for the primitive queue; still drawing on %d "
                        "thread(s)", s->threads);
@@ -820,6 +545,7 @@ static int soft_set_threads(jbi_backend *b, int threads)
         s->queue = NULL;
     }
     s->threads = threads;
+    set_mode(s);
     return threads;
 }
 
@@ -828,8 +554,7 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     jbi_soft *s = (jbi_soft *)b;
     int i, fresh = 1; /* fresh: the scaled VRAM is a new one, to be filled */
 
-    jbi_soft_flush(s);
-    resolve_all(s);
+    jbi_policy_configure(&s->policy);
     if (scale < 1)
         scale = 1;
     if (scale > JBI_MAX_SCALE)
@@ -864,7 +589,7 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
         }
     }
     if (s->queue == NULL && (threads > 1 || s->hvram != NULL)) {
-        s->queue = jbi_calloc(&s->alloc, QUEUE_MAX, sizeof(jbi_prim));
+        s->queue = jbi_calloc(&s->alloc, JBI_SOFT_QUEUE_MAX, sizeof(jbi_prim));
         if (s->queue == NULL) {
             /* Without a queue primitives are drawn at once, which is only
                right at 1x on one thread. */
@@ -896,6 +621,7 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     s->hires.dither = dither > 0;
     s->hires.dither_col = s->dither_col;
     s->hires.vram = s->vram;
+    set_mode(s);
     return scale;
 }
 
@@ -939,7 +665,6 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
         jbi_free(&cfg->alloc, s);
         return NULL;
     }
-    s->clut_cache = 1;
     s->base.destroy = soft_destroy;
     s->base.configure = soft_configure;
     s->base.threads = soft_threads;
@@ -959,7 +684,7 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->base.scanout = jbi_soft_scanout;
     s->log = cfg->log;
     s->log_user = cfg->log_user;
-    s->exact_1x = cfg->exact_1x != 0;
+    jbi_policy_init(&s->policy, JBI_SOFT_PALETTE_POOL, cfg->exact_1x, soft_event, s);
     s->target.persp_span = span_or(cfg->persp_span_1x, JBI_PERSP_SPAN_1X);
     s->hires.persp_span = span_or(cfg->persp_span, JBI_PERSP_SPAN);
     /* Records name a primitive's palette by its place in the pool. */

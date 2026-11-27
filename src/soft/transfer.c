@@ -53,7 +53,7 @@ void jbi_soft_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *s
     jbi_soft *s = (jbi_soft *)b;
     int i, j;
 
-    jbi_soft_flush(s);
+    jbi_policy_load(&s->policy);
     jbi_soft_checkpoint_touch(s, x, y, w, h);
     for (j = 0; j < h; ++j) {
         int yy = (y + j) & (JBI_VRAM_H - 1);
@@ -79,7 +79,7 @@ void jbi_soft_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
     jbi_soft *s = (jbi_soft *)b;
     int i, j;
 
-    jbi_soft_flush(s);
+    jbi_policy_store(&s->policy);
     if (s->hvram != NULL) {
         for (j = 0; j < h; ++j)
             for (i = 0; i < w; ++i)
@@ -101,8 +101,7 @@ void jbi_soft_store_1x(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst
     jbi_soft *s = (jbi_soft *)b;
     int i, j;
 
-    jbi_soft_flush(s);
-    jbi_soft_lowres_resolve(s, x, y, w, h);
+    jbi_policy_store_1x(&s->policy, x, y, w, h);
     for (j = 0; j < h; ++j) {
         const uint16_t *row = s->vram + (size_t)((y + j) & (JBI_VRAM_H - 1)) * JBI_VRAM_W;
         for (i = 0; i < w; ++i)
@@ -121,11 +120,10 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
     uint16_t *line = s->line;
     int i, j;
 
-    jbi_soft_flush(s);
+    /* Queued drawing finished; stale 1x source pixels make the
+       destination's stale too (soft.c). */
+    jbi_policy_copy(&s->policy, sx, sy, dx, dy, w, h);
     jbi_soft_checkpoint_touch(s, dx, dy, w, h);
-    /* Stale 1x source pixels (soft.c): the destination's are stale too. */
-    if (jbi_soft_lowres_stale(s, sx, sy, w, h))
-        jbi_soft_lowres_mark(s, dx, dy, w, h);
     for (j = 0; j < h; ++j) {
         int syy = (sy + j) & (JBI_VRAM_H - 1), dyy = (dy + j) & (JBI_VRAM_H - 1);
         const uint16_t *src = s->vram + (size_t)syy * JBI_VRAM_W;

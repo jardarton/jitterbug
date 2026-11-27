@@ -50,7 +50,9 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_WERROR` | `OFF` | Treat compiler warnings as errors |
 | `JB_THREADS` | `ON` | Enable worker threads for rasterisation (forced `OFF` under Emscripten) |
 | `JB_INSTALL` | `ON` (top-level) | Install the library, public header, CMake package, `jitterbug.pc` and licences |
-| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; currently controls only the lavapipe smoke test |
+| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; builds the internal `jitterbug_vk` library (`src/vk/`, opening `libvulkan` via `dlopen` for Vulkan 1.2 with `shaderInt64` and `timelineSemaphore` on a compute queue; requires Vulkan headers and `glslang` to compile its shaders) and, with `JB_LAVAPIPE_ICD`, its tests on lavapipe |
+| `JB_LAVAPIPE_ICD` | `$ENV{JB_LAVAPIPE_ICD}` | Path to Mesa's lavapipe ICD (`lvp_icd.*.json`) for running the Vulkan tests without a GPU (set in `nix develop`) |
+| `JB_VK_LAYER_PATH` | `$ENV{JB_VK_LAYER_PATH}` | Directory of `VkLayer_khronos_validation.json` for Khronos' validation layer in the Vulkan tests (set in `nix develop`; required when `JB_VULKAN=ON` and `JB_LAVAPIPE_ICD` is set, searched otherwise) |
 | `JB_CONFORMANCE_FETCHED` | empty | Path to `nix build .#conformance-lists`, adding the three fetched-only conformance tests |
 | `JB_LIBFUZZER` | `OFF` | Build and run the file loaders' libFuzzer target (Clang only) |
 | `JB_REQUIRE_PTY` | `OFF` | Fail rather than skip the pseudo-terminal probe tests when no PTY is available |
@@ -97,6 +99,7 @@ include/jitterbug.h     public C99/C++ API (the API reference)
 src/core/               context, GP0 state and command decode, backend interface, VRAM layout and placer
 src/raster/             shared per-primitive set-up records, wide-integer and perspective helpers, queue policy
 src/soft/               software backend: 1x and scaled VRAMs, rasterisers, transfers, worker pool, scanout
+src/vk/                 internal Vulkan compute backend (in progress): loader, device, 1x transfers, fills, scanout
 src/geom/               GTE, deterministic float maths, 3D pipeline, screen-space splitter, scene state
 src/api/                jb_* entry points, 2D/3D friendly layer, bitmap font, .jbt/.jbm loaders
 cmake/                  installed CMake config and pkg-config templates

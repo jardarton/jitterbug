@@ -25,10 +25,10 @@ your program ── include/jitterbug.h (jb_*) ───────────
                         ┌─────────┴──────────────────────────┐          │
                         ▼                                    ▼          │
              ┌──────────────────────┐             ┌───────────────────┐ │
-             │ software backend     │             │ (future: GPU      │ │
-             │ (src/soft)           │             │  backend)         │ │
-             │ 1x exact + 2x–8x,    │             └─────────┬─────────┘ │
-             │ worker bands, scanout│                       │           │
+             │ software backend     │             │ Vulkan backend    │ │
+             │ (src/soft)           │             │ (src/vk, internal,│ │
+             │ 1x exact + 2x–8x,    │             │  in progress)     │ │
+             │ worker bands, scanout│             └─────────┬─────────┘ │
              └──┬────────────────┬──┘                       │           │
                 │                └────────────┬─────────────┘           │
                 │                             ▼                         │
@@ -48,7 +48,8 @@ Directory: `src/core/`.
 
 - **State and decode (`context.c`, `gp0.c`, `prim.h`):** holds the GPU's drawing state (`GP0(E1h)`–`GP0(E6h)`: texture page, texture window, draw area, draw offset, mask settings, dithering), the display state (`GP1(00h)`–`GP1(1Fh)`), the GP0 command stream state machine (so words can be split arbitrarily across `jb_gp0` calls), and decodes drawing commands into internal `jbi_prim` records.
 - **VRAM layout and placement (`layout.c`, `placer.c`):** tracks the 1024x512 16-bit VRAM budget. It computes the display buffer rectangles for single- or double-buffered frames (including optional 16:9 widescreen reservation) and places friendly textures and palettes using deterministic first-fit search: texels top-down within 64/128/256-pixel texture pages, palettes column-by-column from row 511 upwards on 16-pixel x boundaries, falling back to pairwise search when texels and palette contend for the same space.
-- **Backend interface (`backend.h`):** the core never touches pixel memory directly. All rendering and VRAM operations cross `jbi_backend`: `submit`, `fill`, `load`, `store`, `store_1x`, `copy`, `flush`, `scanout`, plus configuration (`configure`, `set_threads`, `set_exact_1x`, `set_clut_cache`, `clear_cache`). An optional checkpoint lets the backend roll back VRAM and rendering caches after a temporary pass. The core restores its GP0 drawing registers. The interface is shaped so a future GPU backend whose VRAM lives on the graphics card can implement the same boundary without leaking pixel pointers into the core; the per-primitive set-up, wide-integer helpers, perspective maths and queue policy shared by every backend live in `src/raster/`.
+- **Backend interface and factory (`backend.h`, `config.h`):** the core never touches pixel memory directly. All rendering and VRAM operations cross `jbi_backend`: `submit`, `fill`, `load`, `store`, `store_1x`, `copy`, `flush`, `scanout`, plus configuration (`configure`, `set_threads`, `set_exact_1x`, `set_clut_cache`, `clear_cache`). An optional checkpoint lets the backend roll back VRAM and rendering caches after a temporary pass, while the core restores its GP0 drawing registers. Context creation selects the backend through `jbi_config.backend` (`jbi_backend_factory`), defaulting to the software backend (`NULL`); this factory is internal for now (public `jb_create` always uses `src/soft/`, while tests pass a factory directly or via `jbi_api_create`), and a failed factory fails context creation with its status (`JBI_CREATE_UNSUPPORTED` or `JBI_CREATE_NO_MEMORY`) without falling back to another backend. The per-primitive set-up, wide-integer helpers, perspective maths and queue policy shared by every backend live in `src/raster/`.
+- **Test-only backend operations (`backend.h`, `jbi_backend_test`):** an optional table attached to a backend instance (never called by the core) exposing the low-level operations the seed traces and parity runner need (`plane_size`, `read_raw`, `write_raw`, `resolve`, `lowres_resolve`, `lowres_mark`, `replicate`, `persp_spans`). Raw reads and writes follow the *released work* rule: a backend that records commands finishes only what the queue policy has already released (and transfers), leaving queued primitives queued, so any two backends running in the same queue mode agree on every raw plane read.
 
 ## Display and frame output
 
@@ -85,6 +86,14 @@ The software backend is both the 0.2 renderer and the reference implementation:
 - **The CLUT cache (`soft.c`, `src/raster/policy.c`):** because worker threads rasterise later than commands arrive, the queue policy tracks the cached palette and assigns slots in the backend's palette pool; on its `SNAPSHOT` event, `soft.c` copies the active palette (16 entries for 4-bit, 256 for 8-bit) out of 1x VRAM into the pool. Subsequent primitives reusing the cached palette read that pool slot and create no tile hazard on the CLUT's VRAM address.
 - **Thread shim (`workers.c`):** all platform threading is isolated to `workers.c` (POSIX pthreads plus C11 atomics, spinning briefly before sleeping on a condition variable between bursts). Built with `-DJB_THREADS=OFF` (always so for Emscripten), `workers.c` compiles with `JBI_NO_THREADS`: no thread headers, no thread library, every job runs on the calling thread.
 
+## Vulkan backend (in progress)
+
+Directory: `src/vk/` (internal static library `jitterbug_vk`, not installed and not yet exposed in the public API).
+
+`jitterbug_vk` implements `jbi_backend` on a Vulkan 1.2 compute queue (`shaderInt64` and `timelineSemaphore`), opening `libvulkan` at run time through its own loader (`loader.c`) with per-backend function tables so it keeps no writable global state and lets `jitterbug` stay independent of Vulkan. Shaders live under `src/vk/shaders/` and are compiled to embedded SPIR-V at build time by `glslang`.
+
+So far, `src/vk/` runs at 1x only and implements device-local VRAM, palette-pool copies, batch submission and timeline-semaphore synchronisation, transfers (`load`, `store`, `copy`), fills, 15- and 24-bit scanout, configuration and the test-only operations. Triangle, rectangle and line drawing, checkpoints and the scaled pass come later; submitted drawing primitives already pass through `src/raster/policy.h` so CLUT and hazard state stays aligned with `src/soft/`, and undrawn primitives are counted so tests fail rather than pass silently.
+
 ## Geometry and the polygon splitter
 
 Directory: `src/geom/`.
@@ -110,7 +119,7 @@ All non-console enhancements are off by default so a fresh context starts with t
 
 These choices were made for 0.1 and still apply in 0.2:
 
-1. **One software backend.** The software renderer is the exact reference and already scales to 8x across CPU cores. Shipping with software alone keeps the library small, pure C, dependency-free, and straightforward to verify; a Vulkan backend for higher resolutions (up to 16x) is planned ([todo.md](../todo.md)).
+1. **One software backend.** The software renderer is the exact reference and already scales to 8x across CPU cores. Shipping with software alone keeps the library small, pure C, dependency-free, and straightforward to verify; a Vulkan compute backend is in progress ([todo.md](../todo.md)).
 2. **WebAssembly as a first-class target.** Hobby and game-jam developers frequently publish on the web, and a browser demo lets anyone inspect the renderer without building anything. Because browser threads require cross-origin isolation headers that static hosts often omit, the Emscripten build is single-threaded by default.
 3. **Claim only what is tested.** Hardware conformance and determinism statements are bounded strictly by what the automated test suite and real-console dumps verify ([conformance.md](conformance.md), [determinism.md](determinism.md)).
 4. **No global state and no steady-state per-frame allocation.** Contexts are self-contained and accept custom allocators. Frame records are allocated on demand on the first `jb_begin_frame` and scanout storage is allocated (and grown if scale or display size increases) on demand in `jb_frame`, so steady-state frame loops never call `malloc`.

@@ -32,10 +32,10 @@ nix flake check -L
 
 | Check | What it builds and verifies |
 |---|---|
-| `clang` | Static library, tools, examples and full CTest suite with Clang, `-DJB_WERROR=ON`, `JB_VULKAN=ON` (lavapipe), all 13 conformance programs, `JB_REQUIRE_PTY=ON` |
+| `clang` | Static library, tools, examples and full CTest suite with Clang, `-DJB_WERROR=ON`, `JB_VULKAN=ON` (lavapipe with validation layers), all 13 conformance programs, `JB_REQUIRE_PTY=ON` |
 | `gcc` | Same with GCC |
 | `sanitize` | Same with Clang + ASan/UBSan/`float-cast-overflow` (`JB_SANITIZE=ON`) and `JB_LIBFUZZER=ON` (`fuzz_files_libfuzzer`, 200,000 runs); also verifies `cmake --install` (whole build and each tool directory) refuses to install before copying any files |
-| `shared` | Shared library build (`BUILD_SHARED_LIBS=ON`), verifying only `JB_API` symbols are exported (`exports`) |
+| `shared` | Shared library build (`BUILD_SHARED_LIBS=ON`), verifying only `JB_API` symbols are exported (`exports`, plus `exports_vk` for `jitterbug_vk`) |
 | `O0` | Debug (`-O0`) Clang build checked against the exact same stored hashes |
 | `wasm` | Single-threaded Emscripten (`wasm32`) build tested under Node, including example web modules |
 | `x86-64-v3` | Clang `-O3 -march=x86-64-v3` run under QEMU Haswell-v4 (x86-64 hosts): verifies AVX/AVX2 instructions are emitted, no fused multiply-adds appear in `libjitterbug.a`, `isa --expect x86-64-v3` passes, and every stored hash matches |
@@ -53,15 +53,17 @@ By default `check-browser.mjs` checks that frames advance; when running either s
 
 Every library test build (`clang`, `gcc`, `sanitize`, `shared`, `O0`, `wasm`, `x86-64-v3`, `arm64`, `arm64-clang`; not `package`) also verifies (`noRebless`) that no CTest entry invokes `rebless.sh`, `--bless` (except `seed_bless_source`, which verifies refusal) or `--record-scale`.
 
-Single-threaded builds (`JB_THREADS=OFF`, including Emscripten) omit multi-thread-only tests (`context_lifecycle`, `seed_multi`, `seed_sequence`, `seed_sequence_8t`, `seed_scale*_8t`, `first_light_4t`, `demo_4t`, `console_scene_4t`, `probe_pty_*`, `probe_line_*`) and force `--threads 1` on seed replay.
+Single-threaded builds (`JB_THREADS=OFF`, including Emscripten) omit multi-thread-only tests (`context_lifecycle`, `seed_multi`, `seed_sequence`, `seed_sequence_8t`, `seed_scale*_8t`, `first_light_4t`, `demo_4t`, `console_scene_4t`, `probe_pty_*`, `probe_line_*`, `parity_dropped_fill`, `parity_fuzz_phase2_4t_vk`) and force `--threads 1` on seed replay.
 
 ## Map of the test suite
 
 | Area | CTest names | What they check |
 |---|---|---|
-| Header, build & platform | `version`, `header_cxx`, `assumptions`, `isa`, `exports`, `vk_smoke` | Strict C99 and C++11 header compliance; integer/float assumptions; CPU ISA checks; shared symbol exports and zero writable globals; Mesa lavapipe Vulkan smoke test |
-| Core & software backend | `gte`, `gte_precise`, `gpu_smoke`, `gpu_smoke_stub`, `seed_rtt`, `seed_persp`, `persp_exact`, `seed_fixes`, `context_lifecycle`, `rules`, `clut_cache`, `hires_slivers`, `hires_lines`, `hires_wide` | Hand-worked GTE and precise-vertex cases; basic GP0 drawing; render-to-texture above 1x; unbiased perspective vertex values and clamping (`seed_persp`); exact integer perspective evaluator against an exact rational reference including both old `double` failures (`persp_exact`); seed defect and tile-hazard regressions including perspective read bounds (`seed_fixes`: queued 15-bit write then read at 1x/2x and stale 4-bit reads at 2x with exact 1x off); thread lifecycle; rules beyond public dumps (`rules.c`); CLUT cache across queues/threads; 128-bit scaled slivers, rational scaled line rounding, and narrow vs wide triangle set-ups |
+| Header, build & platform | `version`, `header_cxx`, `assumptions`, `isa`, `exports`, `exports_vk`, `vk_smoke` | Strict C99 and C++11 header compliance; integer/float assumptions; CPU ISA checks; shared symbol exports and zero writable globals (`exports`, and `exports_vk` confirming `jitterbug_vk` holds no writable data and defines no fault hook `jbi_vk_faulted`); Mesa lavapipe smoke test verifying Vulkan 1.2, a compute queue, `shaderInt64` and `timelineSemaphore` (`vk_smoke`) |
+| Core & software backend | `backend_factory`, `gte`, `gte_precise`, `gpu_smoke`, `gpu_smoke_stub`, `seed_rtt`, `seed_persp`, `persp_exact`, `seed_fixes`, `context_lifecycle`, `rules`, `clut_cache`, `hires_slivers`, `hires_lines`, `hires_wide` | Context backend factory selection, no silent fallback and `JB_ERROR_UNSUPPORTED`/`JB_ERROR_OUT_OF_MEMORY` mapping (`backend_factory`); hand-worked GTE and precise-vertex cases; basic GP0 drawing; render-to-texture above 1x; unbiased perspective vertex values and clamping (`seed_persp`); exact integer perspective evaluator against an exact rational reference including both old `double` failures (`persp_exact`); seed defect and tile-hazard regressions including perspective read bounds (`seed_fixes`: queued 15-bit write then read at 1x/2x and stale 4-bit reads at 2x with exact 1x off); thread lifecycle; rules beyond public dumps (`rules.c`); CLUT cache across queues/threads; 128-bit scaled slivers, rational scaled line rounding, and narrow vs wide triangle set-ups |
 | Shared raster | `raster_wide`, `raster_records`, `queue_policy` | Wide-integer helpers (`src/raster/wide.h`) on `__int128` and two 64-bit words against `tests/wide_vectors.h` and random inputs (`raster_wide`); pixels recomputed from shared set-up records by `src/raster/setup.h`'s closed forms (using two-word arithmetic for scaled and perspective values) against the software span loops, plus independent coverage checks from each primitive and its clip window (`raster_records`); queue-policy event sequences (`src/raster/policy.h`) for crafted streams covering the CLUT cache, pool limits, hazards, stale tiles, self-sampling and checkpoints (`queue_policy`) |
+| Vulkan backend (internal) | `vk_backend`, `vk_wide` | Byte-for-byte parity of `jitterbug_vk` against `src/soft/` on lavapipe (`llvmpipe`) at 1x through backend operations (fills, loads, copies, stores, 15- and 24-bit scanout, thread reporting, scale > 1 fallback, undrawn-primitive counting, device stats, and fault-injected failure and teardown paths via `jitterbug_vk_faults`); device compute test of `src/vk/shaders/wide.glsl` against `src/raster/wide.h` on `tests/wide_vectors.h` and random inputs (`vk_wide`) |
+| Backend parity | `parity_seed`, `parity_seed_scale3`, `parity_jbc`, `parity_jbc_2x`, `parity_fuzz_phase2`, `parity_fuzz_all`, `parity_fuzz_all_3x`, `parity_broken_copy*`, `parity_dropped_fill`, `parity_merged_loads`, `backend_broken_copy`, `parity_vk_missing`, `backend_vk_missing`, `parity_fuzz_phase2_vk`, `parity_fuzz_phase2_4t_vk`, `parity_seed_phase2_vk`, `parity_jbc_phase2_vk`, `seed_09-display_24bit_vk`, `parity_vk_undrawn`, `parity_vk_undrawn_reference` | Byte-for-byte comparison between reference (`soft`) and candidate backends across seed traces, conformance lists and seeded fuzz streams; self-tests against deliberately broken software backends (`soft-broken-copy`, `soft-drop-last-fill`, `soft-merged-loads`); refusal when `vk` is requested without `jitterbug_vk`; Vulkan phase-2 parity and seed runs on lavapipe; and failure checks when either side leaves unsupported primitives undrawn |
 | Public API & geometry | `api_stream`, `api_errors`, `api_read`, `api_frame`, `api_robust`, `api_prim`, `api_vram`, `api_gte`, `api_options`, `api_gte_helpers`, `api_threads`, `api_draw_mode`, `placer`, `api_texture`, `font`, `api_draw2d`, `api_friendly`, `api_records`, `api_draw3d`, `geom_float`, `geom_pipeline`, `split_fuzz`, `friendly_scene`, `sprite_scene`, `draw3d_scene`, `*_duplicate`, `console_scene`, `console_scene_4t` | Every public API surface, error/allocator failure handling, VRAM placer against brute-force model, deterministic float maths, screen-space polygon splitter invariants, stored-hash 2D/3D friendly scenes and the console-level scene |
 | Seed golden traces | `seed_00-*`..`seed_27-*`, `seed_sequence`, `seed_sequence_1t`, `seed_sequence_8t`, `seed_scale3*`, `seed_scale4*`, `seed_scale8*`, `seed_multi`, `api_golden`, `api_golden_scale3`, `seed_compare_*`, `seed_bless_source`, `seed_measure`, `seed_audit_compare` | 28 recorded scenes at 1x, 2x, 3x, 4x and 8x across thread counts and through the public API, plus re-blessing and audit self-tests |
 | Conformance & GTE | `conformance_<name>`, `conformance_<name>_2x`, `conformance_<name>_3x`, `conformance_selftest`, `conformance_refuse_*`, `gte_test_all`, `gte_test_all_partial`, `gte_test_all_no_case` | 10 checked-in (13 with `JB_CONFORMANCE_FETCHED`) `ps1-tests` GPU programs against console dumps/logs at 1x and in the 1x VRAM of 2x/3x contexts, fixture-binding refusals, and 1150 console GTE cases |
@@ -246,6 +248,73 @@ Because `psxstack` differs from console dumps on several rules (verified by `fuz
 - Rectangle flips, CLUT cache, overlapping copies, exact interpolation: `tests/conformance/`, `tests/rules.c`, `tests/clut_cache.c`.
 - Open questions: `tests/conformance/open/` (awaiting console probe runs).
 - Crash safety on malformed GP0/GP1 streams: `tests/fuzz_robust.c` and `tests/api_robust.c`.
+
+## Backend selection, Vulkan tests and the parity runner
+
+### Selecting a backend (`JB_TEST_BACKEND`)
+
+Tests built against `jb_test_backend` (`tests/backend_select.h`: `seed_replay`, `seed_multi`, `seed_rtt`, `seed_fixes`, `gpu_smoke`, `gpu_smoke_stub`, `checkpoint` and `test_parity`) choose their backend from `JB_TEST_BACKEND`:
+
+- `soft` (also when unset or empty): the software backend.
+- `vk`: the internal Vulkan backend (`src/vk/`), when built (`JB_TEST_VK`). If the build has no Vulkan backend or creation fails, the test exits with status `2` rather than falling back to `soft` (`parity_vk_missing`, `backend_vk_missing`).
+- Deliberately broken software backends for self-testing the harness:
+  - `soft-broken-copy`: flips the low red bit of the first destination pixel after every VRAM-to-VRAM copy (`parity_broken_copy`, `parity_broken_copy_seed`, `backend_broken_copy`).
+  - `soft-drop-last-fill`: drops a held fill when finished by an explicit flush, proving queued work is flushed and checked at the end of a stream (`parity_dropped_fill`, threaded builds only).
+  - `soft-merged-loads`: drops the first row of a load arriving straight after another load with no intervening operation (not even a raw read), proving batching-only faults are caught by the plain run (`parity_merged_loads` on `tests/parity/merged-loads.jbc`).
+
+Any unknown name also exits with status `2`. If a backend leaves primitives undrawn because it does not support them yet (`jbi_vk_unsupported_draws`), both `test_seed_replay` and `test_parity` fail the run rather than passing by luck (`parity_vk_undrawn` and `parity_vk_undrawn_reference` check both sides).
+
+### CTest labels
+
+| Label | Tests |
+|---|---|
+| `backend` | Every test that honours `JB_TEST_BACKEND` (including the `parity_*` and `*_vk` backend runs); e.g. `JB_TEST_BACKEND=vk ctest --test-dir build -L backend` |
+| `parity` | All `test_parity` tests, including the `vk` parity and undrawn-primitive checks |
+| `phase2` | Parity tests restricted to 1x transfers, fills, mask settings and scanout (what `src/vk/` implements so far) |
+| `phase6` | Parity tests requiring full drawing and/or scaled rendering (`parity_seed*`, `parity_jbc*`, `parity_fuzz_all*`) |
+| `vk` | The `JB_TEST_BACKEND=vk` variants (`parity_fuzz_phase2_vk`, `parity_fuzz_phase2_4t_vk`, `parity_seed_phase2_vk`, `parity_jbc_phase2_vk`, `seed_09-display_24bit_vk`, `parity_vk_undrawn`, `parity_vk_undrawn_reference`) |
+
+### Vulkan test environment and validation
+
+Under CTest, `vk_smoke`, `vk_backend`, `vk_wide` and the `vk`-labelled tests run against Mesa's software driver (`JB_LAVAPIPE_ICD`, setting `VK_DRIVER_FILES`, `VK_ICD_FILENAMES`, `VK_LOADER_LAYERS_DISABLE=~implicit~` and `tests/lsan.supp` for driver-internal leaks). When `JB_VK_LAYER_PATH` is set (or `VkLayer_khronos_validation.json` is found; required when `JB_VULKAN=ON` and `JB_LAVAPIPE_ICD` is set), CTest sets `VK_ADD_LAYER_PATH` and enables Khronos' validation layer (`--validation` on `vk_backend` and `vk_wide`, `JB_VULKAN_VALIDATION=1` on the `vk`-labelled tests). Synchronisation validation is always enabled alongside it (via `VK_EXT_layer_settings`, or `VK_EXT_validation_features` revision 4+; a layer lacking both is refused with `JBI_VK_UNSUPPORTED`), and any `Vulkan validation error` fails the test.
+
+Two runtime environment variables configure `src/vk/loader.c` when not overridden in `jbi_vk_options`:
+
+- `JB_VULKAN_DEVICE`: overrides automatic device selection (discrete > integrated > virtual > CPU). A decimal number picks an index in the loader's device list; anything else matches the first device whose name contains the string (case-sensitive). A forced device is the only one tried and fails with `JBI_VK_UNSUPPORTED` if missing or unsuitable.
+- `JB_VULKAN_VALIDATION`: set to `1` to enable `VK_LAYER_KHRONOS_validation` with synchronisation validation (messages go to the context log, or `stderr` if none is set; fails with `JBI_VK_UNSUPPORTED` if the layer is absent).
+
+### The parity runner (`tests/parity.c`)
+
+`test_parity` replays the same stream on a reference backend (`--reference`, default `soft`) and a candidate (`--backend`, default `JB_TEST_BACKEND` or `soft`), requiring byte-for-byte agreement on both raw VRAM planes (`read_raw`) and every returned value (stored pixels, `GPUREAD`/`GPUSTAT` words, scanout bytes, frames and return values).
+
+By default (`--run both`), each input is played twice:
+
+- **`plain`:** compared only at the stream's own observation points (trace captures, stores, scanouts, `GPUREAD`/`GPUSTAT` reads, return values) and at the end, keeping natural batching intact.
+- **`instrumented`:** also compares the raw planes before and after operations that can finish queued work or resolve stale tiles, and at conformance pass boundaries. Frequent points (after seed GP0 commands and at conformance waits) are sampled (the first, every 256th, and for waits the last); pass `--exhaustive` to check every one.
+
+Running both matters because reading raw planes makes a recording backend finish released work, which can split batches and hide batching-only faults (as `parity_merged_loads` demonstrates). When either run differs (and not because of undrawn primitives), `test_parity` replays the input in localising mode (`--per-op`, flushing queued work and comparing planes after every operation) unless `--no-localise` is given, printing a `LOCALISED` line naming the first diverging operation — or stating that the difference depends on batching if the per-operation replay agrees throughout.
+
+Three input modes are supported:
+
+- **`seed TRACE.jbt...`:** replays seed traces in sequence (or individually from their preludes with `--alone`), with optional `--scale S` and `--threads N`.
+- **`jbc LIST.jbc...`:** replays conformance lists through the public API's internal factory entry point (`jbi_api_create`), with `--scale S`, `--threads N` and `--passes P` (default `3`).
+- **`fuzz FIRST LAST OPS FEATURES`:** generates seeded random streams for seeds `FIRST..LAST` of `OPS` operations each, restricted to a comma-separated list of features (`fill`, `load`, `store`, `copy`, `mask`, `scanout`, `tri`, `line`, `rect`, `tex`, `cache`) or phase sets (`phase2`, `phase3`, `phase4`, `all`), with `--scale S`, `--threads N`, `--exact-1x 0|1` and `--require-threads N` (refusing to run unless both contexts actually run on `N` threads).
+
+Running the Vulkan parity tests through CTest or directly:
+
+```sh
+nix develop -c ctest --test-dir build -L vk --output-on-failure
+
+# Directly inside nix develop (which sets JB_LAVAPIPE_ICD and JB_VK_LAYER_PATH):
+nix develop -c sh -c '
+  export VK_DRIVER_FILES="$JB_LAVAPIPE_ICD" VK_ADD_LAYER_PATH="$JB_VK_LAYER_PATH" \
+         JB_VULKAN_VALIDATION=1
+  build/tests/test_parity --backend vk fuzz 1 16 300 phase2
+  build/tests/test_parity --backend vk --threads 4 --require-threads 4 fuzz 17 32 300 phase2
+  build/tests/test_parity --backend vk --passes 8 jbc tests/conformance/mask-bit.jbc
+  build/tests/test_parity --backend vk --exhaustive --alone seed tests/seed/09-display_24bit.jbt
+'
+```
 
 ## File, converter and loader tests
 

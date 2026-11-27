@@ -47,6 +47,10 @@ Twelve sets of stored values live in the repository, and each renderer test buil
 
 `tests/determinism_threads.c` runs every case in `tests/determinism_threads.txt` on fresh contexts at **1, 2, 3, 4, 8 and 16 threads**, plus a run calling `jb_set_threads` mid-draw (`1 -> 16 -> 2 -> 8 -> 3 -> 4`), while cutting GP0 streams three ways (whole, word-by-word, and random chunk sizes). In threaded builds, any context log warning that fewer threads started than requested fails the case, preventing silent single-threaded fallback. Removing any one of the three queue-ordering rules in `src/raster/policy.c` breaks 22–27 cases of this test.
 
+### Cross-backend parity (Vulkan on lavapipe)
+
+The internal Vulkan compute backend (`src/vk/`, currently 1x transfers, fills and scanout) is compared byte for byte against the software backend on Mesa lavapipe with Khronos' validation layers (including synchronisation validation): `vk_backend` checks the backend operations directly, `vk_wide` checks `src/vk/shaders/wide.glsl` against `src/raster/wide.h` on the device, and the parity runner (`test_parity`: `parity_*_vk` and `seed_09-display_24bit_vk`, alongside `parity_*` on `soft` against `soft`) compares raw VRAM planes and returned observations across seed traces, conformance lists and seeded fuzz streams (see [docs/testing.md](testing.md)).
+
 ## Where it is checked
 
 `nix flake check` builds and tests all of the following using the pinned nixpkgs toolchains (gcc 16.2.0, clang 21.1.8, Emscripten 6.0.9 under Node 24.22.2, QEMU 11.1.2):
@@ -100,9 +104,9 @@ In November 2026 (before `browser-first-light` and `browser-demo` were added), t
 
 No registered test is silently skipped in `nix flake check` (`JB_REQUIRE_PTY=ON` turns missing `/dev/ptmx` in `probe_pty_*` and `probe_line_*` into failures rather than skips). Tests not built in particular configurations:
 
-- **Single-threaded (`wasm` or `JB_THREADS=OFF`):** thread requests clamp to 1; multi-thread-only tests (`context_lifecycle`, `seed_multi`, `*_4t`, `*_8t`, `probe_pty_*`, `probe_line_*`) are omitted, and `seed_NN` runs with `--threads 1`.
+- **Single-threaded (`wasm` or `JB_THREADS=OFF`):** thread requests clamp to 1; multi-thread-only tests (`context_lifecycle`, `seed_multi`, `*_4t`, `*_8t`, `probe_pty_*`, `probe_line_*`, `parity_dropped_fill`, `parity_fuzz_phase2_4t_vk`) are omitted, and `seed_NN` runs with `--threads 1`.
 - **`wasm` only:** `exports` is omitted (WebAssembly has no separate read-only data segment for `nm`), `demo_sources` and POSIX-only `probe_cli_*` are omitted, and `first_light_web_module` and `demo_web_module` are added.
-- **`vk_smoke`:** runs only in native checks with Vulkan and Mesa lavapipe (it draws nothing and hashes nothing).
+- **Vulkan tests (`vk_smoke`, `vk_backend`, `vk_wide`, `*_vk`):** run only in native checks with Vulkan and Mesa lavapipe (`clang`, `gcc`, `sanitize`, `shared`, `O0`); `exports_vk` runs wherever `jitterbug_vk` is built natively (`x86-64-v3` included).
 - **`seed_measure`:** runs only on non-emulated native builds (tests `tools/seed-record/measure.sh`, not rendering).
 - **Emulated checks (`x86-64-v3`, `arm64`, `arm64-clang`):** `flake.nix` verifies that every test command invokes `CMAKE_CROSSCOMPILING_EMULATOR` (or the host `cmake`), so binfmt registration is never relied upon.
 

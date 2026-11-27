@@ -12,10 +12,15 @@
  *    scaled values and the perspective quotients are computed on two
  *    64-bit words (wide.h's jbi_w2_*), as a shader would; the perspective
  *    form is the record's, not soft's planes.
- * 2. Bounds. For random triangles, rectangles and lines at every pass,
- *    every pixel soft changes lies within the record's bounds, which lie
- *    within the clip window, and a primitive whose builder says it draws
- *    nothing changes nothing.
+ * 2. Coverage from the primitive. The pixels compared in 1 are those a
+ *    reference finds from the primitive and its clip window alone (as
+ *    0.2.0 did, no record involved), and the record's row rule must give
+ *    the same spans, so a builder that loses or adds pixels, or moves a
+ *    clipped perspective row's segment origin, fails. Flat copies of
+ *    random rectangles and lines likewise write exactly their reference
+ *    footprints. And every pixel soft changes for random triangles,
+ *    rectangles and lines lies within the record's bounds, which lie
+ *    within the clip window.
  * 3. The perspective record evaluated directly (jbi_persp_rec_at, and the
  *    two-word model) equals soft's planes (jbi_persp_at) at random points
  *    up to 2^24 pixels away.
@@ -168,6 +173,65 @@ static void row_span(const jbi_rec_draw *d, int scaled, int tx, int ty, int mx, 
     *xr = r > d->x1 + 1 ? d->x1 + 1 : r;
 }
 
+/*
+ * The reference: the covered columns [xl, xr) of row y in the pass at
+ * scale n (1: the 1x pass) straight from the primitive and its clip
+ * window, as 0.2.0's rasterisers found them, with no record involved.
+ * Returns 0 if the row has none. *open_left is the row's left end before
+ * the clip (for counting clipped rows).
+ */
+static int too_far_v(const jbi_vertex *a, const jbi_vertex *b)
+{
+    int dx = a->x - b->x, dy = a->y - b->y;
+    return dx > 1023 || dx < -1023 || dy > 511 || dy < -511;
+}
+
+static int ref_row(const jbi_prim *p, int n, int y, int *xl, int *xr, int *open_left)
+{
+    const jbi_vertex *v = p->u.tri.v;
+    i64 X[3], Y[3], area, cross, yq = (i64)y * 256;
+    int top = 0, mid = 1, bot = 2, i, l, r;
+
+    if ((p->flags & (n == 1 ? JBI_F_NO_1X : JBI_F_NO_SCALED)) || too_far_v(&v[0], &v[1]) ||
+        too_far_v(&v[1], &v[2]) || too_far_v(&v[2], &v[0]))
+        return 0;
+    for (i = 0; i < 3; ++i) {
+        X[i] = n == 1 ? (i64)v[i].x * 256 : (i64)p->u.tri.qx[i] * n;
+        Y[i] = n == 1 ? (i64)v[i].y * 256 : (i64)p->u.tri.qy[i] * n;
+    }
+    area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
+    if (area == 0)
+        return 0;
+    if (Y[mid] < Y[top]) {
+        i = top; top = mid; mid = i;
+    }
+    if (Y[bot] < Y[top]) {
+        i = top; top = bot; bot = i;
+    }
+    if (Y[bot] < Y[mid]) {
+        i = mid; mid = bot; bot = i;
+    }
+    if (Y[top] == Y[bot] || y < jbi_w_ceildiv64(Y[top], 256) || y >= jbi_w_ceildiv64(Y[bot], 256) ||
+        y < p->clip_y0 * n || y >= (p->clip_y1 + 1) * n)
+        return 0;
+    cross = (X[mid] - X[top]) * (Y[bot] - Y[top]) - (X[bot] - X[top]) * (Y[mid] - Y[top]);
+    l = edgehi(X[top], Y[top], X[bot], Y[bot], y);
+    r = yq < Y[mid] ? edgehi(X[top], Y[top], X[mid], Y[mid], y)
+                    : edgehi(X[mid], Y[mid], X[bot], Y[bot], y);
+    if (cross < 0) {
+        i = l;
+        l = r;
+        r = i;
+    }
+    *open_left = l;
+    *xl = l < p->clip_x0 * n ? p->clip_x0 * n : l;
+    *xr = r > (p->clip_x1 + 1) * n ? (p->clip_x1 + 1) * n : r;
+    return *xl < *xr;
+}
+
+/* Rows of perspective triangles compared whose left end the clip cut. */
+static long long persp_rows_clipped;
+
 /* A perspective pixel: its segment's exact ends and the step between.
    The ends are kept for the next pixel of the segment (memo, reset for
    each triangle), which only saves time. */
@@ -207,23 +271,32 @@ static void used_attrs(const jbi_rec_draw *d, const jbi_persp_rec *pr, int *used
 }
 
 /* Every pixel of the window by the closed form against the hooks'. */
-static void compare_1x(const jbi_tri_rec *r, int drawn, const char *ctx)
+static void compare_1x(const jbi_tri_rec *r, int drawn, const jbi_prim *p, int n,
+                       const char *ctx)
 {
     int used[5], x, y, k;
 
     used_attrs(&r->d, &r->persp, used);
     memo.valid = 0;
     for (y = seen.y0; y < seen.y0 + seen.size; ++y) {
-        int xl = 0, xr = 0;
+        int xl = 0, xr = 0, rl = 0, rr = 0, open = 0;
 
+        /* The record's rule (setup.h) must give the reference's span, and
+           the hooks the same pixels. */
         if (drawn && y >= r->d.y0 && y <= r->d.y1)
-            row_span(&r->d, 0, r->tx, r->ty, r->mx, r->my, r->bx, r->by, r->cross, y, &xl, &xr);
+            row_span(&r->d, 0, r->tx, r->ty, r->mx, r->my, r->bx, r->by, r->cross, y, &rl, &rr);
+        if (!ref_row(p, n, y, &xl, &xr, &open))
+            xl = xr = 0;
+        check((rl < rr ? rl : 0) == xl && (rl < rr ? rr : 0) == xr,
+              "the record's row span equals the primitive's", ctx, xl, y);
+        if ((r->d.mode & JBI_RM_PERSP) && xl < xr && open < xl)
+            ++persp_rows_clipped;
         for (x = seen.x0; x < seen.x0 + seen.size; ++x) {
             int in = x >= xl && x < xr, hit = seen.hit[y - seen.y0][x - seen.x0];
             const i64 *got = seen.v[y - seen.y0][x - seen.x0];
             i64 want[5];
 
-            check(hit == in, "1x coverage", ctx, x, y);
+            check(hit == in, "1x coverage against the primitive", ctx, x, y);
             if (!in || hit != 1)
                 continue;
             if (r->d.mode & JBI_RM_PERSP) {
@@ -252,23 +325,32 @@ static void compare_1x(const jbi_tri_rec *r, int drawn, const char *ctx)
     }
 }
 
-static void compare_hi(const jbi_htri_rec *r, int drawn, const char *ctx)
+static void compare_hi(const jbi_htri_rec *r, int drawn, const jbi_prim *p, int n,
+                       const char *ctx)
 {
-    int used[5], x, y, k, n = r->n;
+    int used[5], x, y, k;
 
     used_attrs(&r->d, &r->persp, used);
     memo.valid = 0;
     for (y = seen.y0; y < seen.y0 + seen.size; ++y) {
-        int xl = 0, xr = 0;
+        int xl = 0, xr = 0, rl = 0, rr = 0, open = 0;
 
+        /* The record's rule (setup.h) must give the reference's span, and
+           the hooks the same pixels. */
         if (drawn && y >= r->d.y0 && y <= r->d.y1)
-            row_span(&r->d, 1, r->tx, r->ty, r->mx, r->my, r->bx, r->by, r->cross, y, &xl, &xr);
+            row_span(&r->d, 1, r->tx, r->ty, r->mx, r->my, r->bx, r->by, r->cross, y, &rl, &rr);
+        if (!ref_row(p, n, y, &xl, &xr, &open))
+            xl = xr = 0;
+        check((rl < rr ? rl : 0) == xl && (rl < rr ? rr : 0) == xr,
+              "the record's row span equals the primitive's", ctx, xl, y);
+        if ((r->d.mode & JBI_RM_PERSP) && xl < xr && open < xl)
+            ++persp_rows_clipped;
         for (x = seen.x0; x < seen.x0 + seen.size; ++x) {
             int in = x >= xl && x < xr, hit = seen.hit[y - seen.y0][x - seen.x0];
             const i64 *got = seen.v[y - seen.y0][x - seen.x0];
             i64 want[5];
 
-            check(hit == in, "scaled coverage", ctx, x, y);
+            check(hit == in, "scaled coverage against the primitive", ctx, x, y);
             if (!in || hit != 1)
                 continue;
             if (r->d.mode & JBI_RM_PERSP) {
@@ -594,7 +676,7 @@ static void closed_forms(const Pass *ps, int count, uint16_t *hvram, uint8_t *co
             int drawn = jbi_rec_tri(&r, &p, &pass);
 
             jbi_raster_prim_hooked(&p, &rows, &t);
-            compare_1x(&r, drawn, ctx);
+            compare_1x(&r, drawn, &p, 1, ctx);
             tris_drawn += drawn;
             tris_skipped += !drawn;
         } else {
@@ -602,7 +684,7 @@ static void closed_forms(const Pass *ps, int count, uint16_t *hvram, uint8_t *co
             int drawn = jbi_rec_htri(&r, &p, &pass);
 
             jbi_raster_prim_hires_hooked(&p, &rows, &h);
-            compare_hi(&r, drawn, ctx);
+            compare_hi(&r, drawn, &p, ps->scale, ctx);
             tris_wide += drawn && (r.d.mode & JBI_RM_WIDE);
             tris_drawn += drawn;
             tris_skipped += !drawn;
@@ -704,6 +786,168 @@ static void bounds(const Pass *ps, int count, uint16_t *hvram, uint8_t *cols)
     free(before);
 }
 
+/*
+ * Footprints from the primitive alone. Rectangles and lines, flat,
+ * untextured, opaque and undithered with no mask check (copies of random
+ * ones), must write exactly the pixels 0.2.0's loops found from the
+ * primitive and its clip window, each its colour, and nothing else: a
+ * builder that loses pixels (its bounds, its steps) shows here, which the
+ * bounds check above, drawing within the record's own bounds, cannot see.
+ */
+static int ref_floor(i64 n, i64 d)
+{
+    i64 q = n / d;
+    return (int)((n % d != 0 && n < 0) ? q - 1 : q);
+}
+
+static int ref_ceil(i64 n, i64 d)
+{
+    return -ref_floor(-n, d);
+}
+
+/* The pixel nearest to a + (b - a) num / den, num held to [0, den]. */
+static int ref_nearest(i64 a, i64 b, i64 num, i64 den, int half_up)
+{
+    i64 c;
+
+    if (den <= 0 || num <= 0)
+        num = 0, den = 1;
+    else if (num > den)
+        num = den;
+    c = a * den + (b - a) * num;
+    return half_up ? ref_floor(c + 128 * den, 256 * den) : ref_ceil(c - 128 * den, 256 * den);
+}
+
+static unsigned char want_px[(WIN + 12) * MAXN][(WIN + 12) * MAXN];
+
+static void mark(int x, int y, int ox, int oy, int side, int cx0, int cy0, int cx1, int cy1)
+{
+    if (x < cx0 || x > cx1 || y < cy0 || y > cy1)
+        return;
+    if (x - ox >= 0 && y - oy >= 0 && x - ox < side && y - oy < side)
+        want_px[y - oy][x - ox] = 1;
+}
+
+static void ref_footprint(const jbi_prim *p, int n, int ox, int oy, int side)
+{
+    int cx0 = p->clip_x0 * n, cy0 = p->clip_y0 * n;
+    int cx1 = (p->clip_x1 + 1) * n - 1, cy1 = (p->clip_y1 + 1) * n - 1;
+    int x, y, i;
+
+    memset(want_px, 0, sizeof want_px);
+    if (p->kind == JBI_PRIM_RECT) {
+        for (y = p->u.rect.y * n; y < (p->u.rect.y + p->u.rect.h) * n; ++y)
+            for (x = p->u.rect.x * n; x < (p->u.rect.x + p->u.rect.w) * n; ++x)
+                mark(x, y, ox, oy, side, cx0, cy0, cx1, cy1);
+        return;
+    }
+    {
+        const jbi_vertex *a = &p->u.line.v[0], *b = &p->u.line.v[1];
+        int dx = b->x - a->x, dy = b->y - a->y;
+        int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy, steps = adx > ady ? adx : ady;
+
+        if (adx > 1023 || ady > 511)
+            return;
+        if (n == 1) {
+            for (i = 0; i <= steps; ++i) {
+                if (adx > ady) {
+                    x = a->x + (dx < 0 ? -i : i);
+                    y = a->y + ref_floor(2 * (i64)i * dy + steps, 2 * (i64)steps);
+                } else if (steps > 0) {
+                    y = a->y + (dy < 0 ? -i : i);
+                    x = a->x + ref_floor(2 * (i64)i * dx + steps - 1, 2 * (i64)steps);
+                } else {
+                    x = a->x;
+                    y = a->y;
+                }
+                mark(x, y, ox, oy, side, cx0, cy0, cx1, cy1);
+            }
+        } else {
+            i64 P0[2] = {(i64)p->u.line.qx[0] * n, (i64)p->u.line.qy[0] * n};
+            i64 P1[2] = {(i64)p->u.line.qx[1] * n, (i64)p->u.line.qy[1] * n};
+            i64 dmaj = P1[0] - P0[0], dmin = P1[1] - P0[1];
+            int major = (dmaj < 0 ? -dmaj : dmaj) > (dmin < 0 ? -dmin : dmin) ? 0 : 1;
+            int ms, me, len, m, k;
+
+            if (P1[major] < P0[major])
+                for (k = 0; k < 2; ++k) {
+                    i64 t = P0[k];
+                    P0[k] = P1[k];
+                    P1[k] = t;
+                }
+            ms = ref_floor(P0[major] + 128, 256);
+            me = ref_floor(P1[major] + 128, 256) + n - 1;
+            len = me - ms - (n - 1);
+            for (m = ms; m <= me; ++m) {
+                int lo = ref_nearest(P0[major ^ 1], P1[major ^ 1], 2 * (i64)(m - ms) - (n - 1),
+                                     2 * (i64)len, major == 0);
+
+                for (k = lo; k < lo + n; ++k) {
+                    if (major == 0)
+                        mark(m, k, ox, oy, side, cx0, cy0, cx1, cy1);
+                    else
+                        mark(k, m, ox, oy, side, cx0, cy0, cx1, cy1);
+                }
+            }
+        }
+    }
+}
+
+static void footprints(const Pass *ps, int count, uint16_t *hvram, uint8_t *cols)
+{
+    enum { MARGIN = 6 };
+    jbi_rows rows = {4, 1, 0};
+    jbi_target t;
+    jbi_hires h;
+    int n = ps->scale, i, side = (WIN + 2 * MARGIN) * n;
+    uint16_t *before = malloc((size_t)side * side * 2);
+    uint16_t *pix = n == 1 ? vram1 : hvram;
+    int width = JBI_VRAM_W * n;
+    char ctx[96];
+
+    if (before == NULL)
+        exit(2);
+    set_targets(ps, &t, &h, hvram, cols);
+    for (i = 0; i < count; ++i) {
+        int wx = range(MARGIN, JBI_VRAM_W - WIN - MARGIN);
+        int wy = range(MARGIN, JBI_VRAM_H - WIN - MARGIN);
+        int ox = (wx - MARGIN) * n, oy = (wy - MARGIN) * n, x, y, cr, cg, cb;
+        uint16_t colour;
+        jbi_prim p;
+
+        if (next() & 1) {
+            random_rect(&p, wx, wy);
+            cr = p.u.rect.r, cg = p.u.rect.g, cb = p.u.rect.b;
+        } else {
+            random_line(&p, wx, wy, ps->precise);
+            cr = p.u.line.v[0].r, cg = p.u.line.v[0].g, cb = p.u.line.v[0].b;
+        }
+        p.flags = 0;
+        p.depth = 0;
+        p.dither = 0;
+        p.check_mask = 0;
+        colour = (uint16_t)((cr >> 3) | (cg >> 3) << 5 | (cb >> 3) << 10 | p.set_mask);
+        snprintf(ctx, sizeof ctx, "%dx precise %d, kind %d, primitive %d", n, ps->precise,
+                 p.kind, i);
+        for (y = 0; y < side; ++y)
+            memcpy(&before[(size_t)y * side], &pix[(size_t)(oy + y) * width + ox],
+                   (size_t)side * 2);
+        if (n == 1)
+            jbi_raster_prim(&p, &rows, &t);
+        else
+            jbi_raster_prim_hires(&p, &rows, &h);
+        ref_footprint(&p, n, ox, oy, side);
+        for (y = 0; y < side; ++y)
+            for (x = 0; x < side; ++x) {
+                uint16_t got = pix[(size_t)(oy + y) * width + ox + x];
+
+                check(want_px[y][x] ? got == colour : got == before[(size_t)y * side + x],
+                      "footprint from the primitive", ctx, ox + x, oy + y);
+            }
+    }
+    free(before);
+}
+
 /* The record's direct evaluation against soft's planes, far and near. */
 static void persp_forms(int count)
 {
@@ -767,11 +1011,13 @@ int main(void)
     for (i = 0; i < sizeof passes / sizeof passes[0]; ++i) {
         closed_forms(&passes[i], passes[i].scale == 8 ? 250 : 800, hvram, cols);
         bounds(&passes[i], 1500, hvram, cols);
+        footprints(&passes[i], 600, hvram, cols);
     }
     persp_forms(3000);
     printf("closed forms: %lld triangles drawn (%lld wide), %lld drawing nothing; pixels "
            "compared: %lld affine 1x, %lld narrow, %lld wide, %lld perspective\n",
            tris_drawn, tris_wide, tris_skipped, px_affine, px_narrow, px_wide, px_persp);
+    printf("perspective rows clipped on the left: %lld\n", persp_rows_clipped);
     printf("raster_records: %lld checks, %lld failures\n", checks, failures);
     free(cols);
     free(hvram);

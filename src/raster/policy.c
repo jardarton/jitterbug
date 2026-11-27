@@ -333,6 +333,9 @@ static int clut_use(jbi_policy *pol, const jbi_prim *p, int load)
             pol->pool_used = 0; /* drawn at once: nothing else refers to the pool */
         else if (pol->pool_used + n > pol->pool_size)
             jbi_policy_flush(pol);
+        /* After a flush at most the cached 256 entries are in use, and the
+           pool holds at least two such palettes (JBI_POLICY_POOL_MIN). */
+        assert(pol->pool_used + n <= pol->pool_size);
         pol->clut_valid = 0; /* the flush keeps no palette that is replaced */
         e.x = p->tex.clut_x;
         e.y = p->tex.clut_y;
@@ -556,14 +559,16 @@ void jbi_policy_checkpoint_rollback(jbi_policy *pol)
     }
 }
 
-void jbi_policy_init(jbi_policy *pol, int pool_size, int exact_1x, jbi_policy_sink sink,
-                     void *user)
+int jbi_policy_init(jbi_policy *pol, int pool_size, int exact_1x, jbi_policy_sink sink,
+                    void *user)
 {
-    assert(pool_size >= 256);
+    if (pool_size < JBI_POLICY_POOL_MIN)
+        return 0;
     memset(pol, 0, sizeof *pol);
     pol->sink = sink;
     pol->user = user;
     pol->pool_size = pool_size;
     pol->exact_1x = exact_1x != 0;
     pol->clut_cache = 1;
+    return 1;
 }

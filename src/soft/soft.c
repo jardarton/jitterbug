@@ -684,7 +684,8 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->base.scanout = jbi_soft_scanout;
     s->log = cfg->log;
     s->log_user = cfg->log_user;
-    jbi_policy_init(&s->policy, JBI_SOFT_PALETTE_POOL, cfg->exact_1x, soft_event, s);
+    /* Cannot fail: the pool is large enough (soft_state.h). */
+    (void)jbi_policy_init(&s->policy, JBI_SOFT_PALETTE_POOL, cfg->exact_1x, soft_event, s);
     s->target.persp_span = span_or(cfg->persp_span_1x, JBI_PERSP_SPAN_1X);
     s->hires.persp_span = span_or(cfg->persp_span, JBI_PERSP_SPAN);
     /* Records name a primitive's palette by its place in the pool. */

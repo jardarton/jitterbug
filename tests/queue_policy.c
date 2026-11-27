@@ -19,6 +19,7 @@
  */
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "raster/policy.h"
@@ -62,6 +63,16 @@ static void add_tiles(const char *what, const jbi_tiles *t)
 /* With show_tiles, FLUSH and ALONE say which tiles they write. */
 static int show_tiles;
 
+/* The pool of the policy under test: every slot range an event names must
+   lie in it, or the log says so. */
+static int pool_now;
+
+static void check_slots(const char *what, int slot, int n)
+{
+    if (slot < 0 || n < 0 || slot + n > pool_now)
+        add("OUT-OF-POOL:%s@%d:%d", what, slot, n);
+}
+
 static void slot_of(const char *what, int slot)
 {
     if (slot < 0)
@@ -73,6 +84,25 @@ static void slot_of(const char *what, int slot)
 static void sink(void *user, const jbi_policy_event *e)
 {
     (void)user;
+    switch (e->kind) {
+    case JBI_POLICY_SNAPSHOT:
+    case JBI_POLICY_PALETTE_SAVE:
+    case JBI_POLICY_PALETTE_RESTORE:
+        check_slots("slot", e->slot, e->n);
+        break;
+    case JBI_POLICY_PALETTE_MOVE:
+        check_slots("from", e->from, e->n);
+        check_slots("to", e->slot, e->n);
+        break;
+    case JBI_POLICY_QUEUE:
+    case JBI_POLICY_ALONE:
+    case JBI_POLICY_DRAW:
+        if (e->slot != -1)
+            check_slots("palette", e->slot, 16);
+        break;
+    default:
+        break;
+    }
     switch (e->kind) {
     case JBI_POLICY_FLUSH:
         add("flush%d%s", e->count, e->fills_only_1x ? "f" : "");
@@ -141,7 +171,11 @@ enum { QUEUE = 8192, POOL = 65536 };
 
 static void init(jbi_policy *pol, int queue, int split, int scaled, int exact_1x, int pool)
 {
-    jbi_policy_init(pol, pool, exact_1x, sink, NULL);
+    if (!jbi_policy_init(pol, pool, exact_1x, sink, NULL)) {
+        printf("FAIL: a pool of %d refused\n", pool);
+        exit(1);
+    }
+    pool_now = pool;
     jbi_policy_set_mode(pol, queue, split, scaled);
     got_len = 0;
     got[0] = '\0';
@@ -566,6 +600,38 @@ static void test_pool(void)
     jbi_policy_submit(&pol, &clipped);
     expect("pool: full with nothing queued",
            "snap0,401:256@256 move256>0:256 snap0,402:256@256");
+
+    /* The smallest pool. A flush keeps the cached palette, so a pool of
+       one 8-bit palette's 256 entries put the next snapshot at 256..511;
+       it is refused. At exactly 512 the snapshot after a flush ends at the
+       pool's end, also when the kept palette is moved from the middle. */
+    if (jbi_policy_init(&pol, 256, 1, sink, NULL) ||
+        jbi_policy_init(&pol, JBI_POLICY_POOL_MIN - 1, 1, sink, NULL)) {
+        ++failures;
+        printf("FAIL pool: a pool under %d entries is accepted\n", JBI_POLICY_POOL_MIN);
+    }
+    init(&pol, QUEUE, 1, 0, 1, JBI_POLICY_POOL_MIN);
+    for (int i = 0; i < 4; ++i)
+        submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 400 + i));
+    expect("pool: 512, 8-bit loads up to its end",
+           "snap0,400:256@0 queue@0 snap0,401:256@256 queue@256 "
+           "flush2 move256>0:256 snap0,402:256@256 queue@256 "
+           "flush1 move256>0:256 snap0,403:256@256 queue@256");
+    init(&pol, QUEUE, 1, 0, 1, JBI_POLICY_POOL_MIN);
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 400));
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 401));
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 402));
+    expect("pool: 512, the kept palette moved from the middle",
+           "snap0,400:16@0 queue@0 snap0,401:256@16 queue@16 "
+           "flush2 move16>0:256 snap0,402:256@256 queue@256");
+    init(&pol, QUEUE, 1, 0, 1, JBI_POLICY_POOL_MIN);
+    clipped.tex.clut_y = 400;
+    for (int i = 0; i < 3; ++i) {
+        jbi_policy_submit(&pol, &clipped);
+        clipped.tex.clut_y++;
+    }
+    expect("pool: 512, full with nothing queued",
+           "snap0,400:256@0 snap0,401:256@256 move256>0:256 snap0,402:256@256");
 }
 
 static void test_wrap(void)

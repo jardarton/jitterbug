@@ -29,6 +29,8 @@ enum {
     JBI_SOFT_QUEUE_MAX = 8192,
 };
 
+_Static_assert((int)JBI_SOFT_PALETTE_POOL >= (int)JBI_POLICY_POOL_MIN, "the policy's smallest pool");
+
 typedef struct {
     uint16_t *pixels;
     uint32_t tiles[JBI_SOFT_TILE_ROWS];

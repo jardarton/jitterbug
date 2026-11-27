@@ -90,6 +90,10 @@ enum {
     JBI_TILE_SHIFT = 5,                         /* 32x32-pixel tiles */
     JBI_TILE_COLS = JBI_VRAM_W >> JBI_TILE_SHIFT, /* 32: one bit each */
     JBI_TILE_ROWS = JBI_VRAM_H >> JBI_TILE_SHIFT, /* 16 */
+    /* The smallest palette pool: a flush keeps the cached palette (up to
+       256 entries) at the pool's start, and the load that flushed must
+       still fit after it. */
+    JBI_POLICY_POOL_MIN = 512,
 };
 
 /* A set of 1x tiles: bit c of row[r] is the tile at column c, row r. */
@@ -168,10 +172,12 @@ typedef struct jbi_policy {
     } saved;
 } jbi_policy;
 
-/* A policy for a pool of pool_size entries (at least 256), with the cache
-   on, nothing queued or stale, and the mode queue 0, split 0, scaled 0. */
-void jbi_policy_init(jbi_policy *pol, int pool_size, int exact_1x, jbi_policy_sink sink,
-                     void *user);
+/* A policy for a pool of pool_size entries, with the cache on, nothing
+   queued or stale, and the mode queue 0, split 0, scaled 0. Returns 0,
+   and makes no policy, for a pool smaller than JBI_POLICY_POOL_MIN, in
+   which a snapshot could land past the pool's end. */
+int jbi_policy_init(jbi_policy *pol, int pool_size, int exact_1x, jbi_policy_sink sink,
+                    void *user);
 
 /* The backend's mode (above), with nothing queued: after jbi_policy_flush
    or jbi_policy_configure. queue is 0 or at least 1, and 0 needs !scaled. */

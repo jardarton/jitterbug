@@ -59,8 +59,4 @@ void jbi_soft_lowres_resolve(jbi_soft *s, int x, int y, int w, int h);
 /* The perspective spans in use (jbi_config). */
 void jbi_soft_persp_spans(const jbi_soft *s, int *span, int *span_1x);
 
-/* The record the backend queues for a fill (backend.h, fill), for a test
-   that every byte of it is determined by the arguments. */
-void jbi_soft_fill_record(jbi_prim *p, int x, int y, int w, int h, uint16_t color);
-
 #endif

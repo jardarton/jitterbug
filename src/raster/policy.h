@@ -208,8 +208,16 @@ int jbi_policy_init(jbi_policy *pol, int pool_size, int exact_1x, jbi_policy_sin
    then). queue is 0 or at least 1, and 0 needs !scaled. */
 void jbi_policy_set_mode(jbi_policy *pol, int queue, int split, int scaled);
 
-/* A decoded primitive or a fill (JBI_PRIM_FILL), in command order. */
+/* A decoded primitive, in command order. */
 void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p);
+/* A fill (backend.h, fill), queued as the record jbi_policy_fill_record
+   makes, which QUEUE, DRAW and ALONE then name. */
+void jbi_policy_fill(jbi_policy *pol, int x, int y, int w, int h, uint16_t color);
+/* A fill's record. Every byte is set, padding included, so a record kept
+   by a backend holds nothing left over from the caller's stack. clip
+   covers the whole VRAM (fills are not clipped) and the rows are those it
+   touches, all of them when it wraps at the bottom edge. */
+void jbi_policy_fill_record(jbi_prim *p, int x, int y, int w, int h, uint16_t color);
 
 /* Everything queued drawn (backend.h, flush; also before set_threads). */
 void jbi_policy_flush(jbi_policy *pol);
@@ -219,8 +227,10 @@ void jbi_policy_load(jbi_policy *pol);
 void jbi_policy_store(jbi_policy *pol);
 void jbi_policy_store_1x(jbi_policy *pol, int x, int y, int w, int h);
 void jbi_policy_copy(jbi_policy *pol, int sx, int sy, int dx, int dy, int w, int h);
-/* The display area, w x h 1x pixels at (x, y) as the backend reads it
-   (in 24-bit mode, the (3w + 1) / 2 pixels of its bytes), wrapping. */
+/* The display area as the backend scans it out (backend.h, scanout),
+   after its default and limits: w x h display pixels at (x, y), wrapping,
+   in 24-bit mode with rgb24. The 1x pixels this reads are w x h, or in
+   24-bit mode the (3w + 1) / 2 pixels holding its bytes. */
 void jbi_policy_scanout(jbi_policy *pol, int x, int y, int w, int h, int rgb24, int enabled);
 
 /* Before the backend changes its configuration (backend.h, configure):

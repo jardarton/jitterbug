@@ -45,8 +45,7 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
     stride = (rgb24 ? w * 3 : w * 2) * n;
     /* Queued drawing finished, and stale 1x tiles filled in where the 1x
        VRAM is read: for 24-bit display above 1x (soft.c), and at 1x. */
-    jbi_policy_scanout(&s->policy, x0 & (JBI_VRAM_W - 1), y0, rgb24 ? (w * 3 + 1) / 2 : w, h,
-                       rgb24, enabled);
+    jbi_policy_scanout(&s->policy, x0, y0, w, h, rgb24, enabled);
 
     if (!enabled) {
         int i;

@@ -447,6 +447,38 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
         jbi_policy_flush(pol);
 }
 
+void jbi_policy_fill_record(jbi_prim *p, int x, int y, int w, int h, uint16_t color)
+{
+    memset(p, 0, sizeof *p);
+    p->kind = JBI_PRIM_FILL;
+    p->flags = 0;
+    p->depth = 0;
+    p->u.fill.color = color;
+    p->u.fill.x = x;
+    p->u.fill.y = y;
+    p->u.fill.w = w;
+    p->u.fill.h = h;
+    p->clip_x0 = 0;
+    p->clip_y0 = 0;
+    p->clip_x1 = JBI_VRAM_W - 1;
+    p->clip_y1 = JBI_VRAM_H - 1;
+    if (y + h > JBI_VRAM_H) {
+        p->row0 = 0;
+        p->row1 = JBI_VRAM_H - 1;
+    } else {
+        p->row0 = (int16_t)y;
+        p->row1 = (int16_t)(y + h - 1);
+    }
+}
+
+void jbi_policy_fill(jbi_policy *pol, int x, int y, int w, int h, uint16_t color)
+{
+    jbi_prim p;
+
+    jbi_policy_fill_record(&p, x, y, w, h, color);
+    jbi_policy_submit(pol, &p);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Transfers, configuration, checkpoints */
 
@@ -475,12 +507,13 @@ void jbi_policy_copy(jbi_policy *pol, int sx, int sy, int dx, int dy, int w, int
 }
 
 /* 15-bit display above 1x reads the scaled VRAM; 24-bit display, and any
-   at 1x, the 1x VRAM. */
+   at 1x, the 1x VRAM: in 24-bit mode three bytes a pixel, from the byte
+   address of (x, y). */
 void jbi_policy_scanout(jbi_policy *pol, int x, int y, int w, int h, int rgb24, int enabled)
 {
     jbi_policy_flush(pol);
     if (enabled && (rgb24 || !pol->scaled))
-        jbi_policy_resolve(pol, x, y, w, h);
+        jbi_policy_resolve(pol, x & (JBI_VRAM_W - 1), y, rgb24 ? (w * 3 + 1) / 2 : w, h);
 }
 
 void jbi_policy_configure(jbi_policy *pol)

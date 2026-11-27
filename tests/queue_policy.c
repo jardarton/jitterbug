@@ -10,6 +10,7 @@
  *              drawn), followed by a load, a copy, a fill, a checkpoint
  *   kept       the cached palette unaffected by later VRAM writes
  *   hazards    RAW and WAR on texels and CLUTs, perspective attributes
+ *   fill       a fill's record wrapping at the VRAM's edges
  *   alone      self-sampling primitives
  *   stale      stale tiles marked and filled in with exact_1x off
  *   pool       a full palette pool, with and without anything queued
@@ -248,16 +249,12 @@ static jbi_prim sprite(int x, int y, int w, int h, int depth, int tpx, int tpy, 
     return p;
 }
 
+/* The record every backend queues for a fill. */
 static jbi_prim fill(int x, int y, int w, int h)
 {
-    jbi_prim p = base(JBI_PRIM_FILL, 0, 0);
+    jbi_prim p;
 
-    p.u.fill.x = x;
-    p.u.fill.y = y;
-    p.u.fill.w = w;
-    p.u.fill.h = h;
-    p.clip_x1 = JBI_VRAM_W - 1;
-    rows(&p, y, y + h - 1);
+    jbi_policy_fill_record(&p, x, y, w, h, 0x1234);
     return p;
 }
 
@@ -488,6 +485,20 @@ static void test_hazards(void)
     expect("RAW: a live CLUT", "flush1 queue");
 }
 
+static void test_fill(void)
+{
+    jbi_policy pol;
+
+    show_tiles = 1;
+    init(&pol, QUEUE, 1, 1, 0, POOL);
+    jbi_policy_fill(&pol, 1008, 496, 32, 32, 0x7fff);
+    submit(&pol, sprite(512, 256, 16, 16, 15, 0, 0, 0, 0));
+    expect("fill: wraps at both edges, drawn at 1x, and a RAW at (0, 0)",
+           "queue flush1f w{0,0 31,0 0,15 31,15} w1{0,0 31,0 0,15 31,15} "
+           "stale{16,8} queue");
+    show_tiles = 0;
+}
+
 static void test_alone(void)
 {
     jbi_policy pol;
@@ -554,6 +565,10 @@ static void test_stale(void)
     expect("stale: a black frame reads nothing", "");
     jbi_policy_scanout(&pol, 512, 288, 16, 48, 1, 1);
     expect("stale: 24-bit scanout reads the 1x VRAM", "resolve{16,10}");
+    jbi_policy_mark_stale(&pol, 512, 352, 64, 16);
+    jbi_policy_scanout(&pol, 512 + JBI_VRAM_W, 352, 32, 16, 1, 1);
+    expect("stale: 24-bit scanout, 32 pixels' bytes in 48 at 1x, x wrapping",
+           "stale{16,11 17,11} resolve{16,11 17,11}");
     submit(&pol, tile(0, 448, 64, 32));
     jbi_policy_copy(&pol, 0, 448, 512, 448, 16, 16);
     expect("stale: a copy carries the mark", "stale{0,14 1,14} queue flush1f stale{16,14}");
@@ -751,6 +766,7 @@ int main(void)
     test_empty();
     test_kept();
     test_hazards();
+    test_fill();
     test_alone();
     test_stale();
     test_pool();

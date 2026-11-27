@@ -5,7 +5,8 @@
  *     decoder report more words consumed than it was given; it is now
  *     dropped like any other truncated trailing command.
  * (b) The software backend queued fills in a record it had only partly
- *     written; every byte of it is now set.
+ *     written; every byte of it is now set (jbi_policy_fill_record, the
+ *     record every backend queues).
  * (c) A polyline whose second vertex word matched the terminator pattern
  *     drew nothing while the decoder still took the words up to a later
  *     terminator; the second vertex is now always a vertex, as the length
@@ -41,6 +42,7 @@
 #include <string.h>
 
 #include "core/context.h"
+#include "raster/policy.h"
 #include "soft/soft.h"
 
 static int failures, checks;
@@ -81,10 +83,10 @@ static void fill_record(void)
 
         memset(&a, 0x00, sizeof a);
         memset(&b, 0xa5, sizeof b);
-        jbi_soft_fill_record(&a, args[k][0], args[k][1], args[k][2], args[k][3],
-                             (uint16_t)args[k][4]);
-        jbi_soft_fill_record(&b, args[k][0], args[k][1], args[k][2], args[k][3],
-                             (uint16_t)args[k][4]);
+        jbi_policy_fill_record(&a, args[k][0], args[k][1], args[k][2], args[k][3],
+                               (uint16_t)args[k][4]);
+        jbi_policy_fill_record(&b, args[k][0], args[k][1], args[k][2], args[k][3],
+                               (uint16_t)args[k][4]);
         snprintf(what, sizeof what, "fill record %u: bytes left from before", k);
         check(what, memcmp(&a, &b, sizeof a) != 0, 0);
         snprintf(what, sizeof what, "fill record %u: kind", k);

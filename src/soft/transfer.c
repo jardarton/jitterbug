@@ -4,46 +4,14 @@
  * edges. Each updates both VRAMs above 1x.
  */
 #include <stddef.h>
-#include <string.h>
 
 #include "soft/soft_state.h"
 
-/*
- * The fill's record. Every byte is set, padding included, so a queued fill
- * holds nothing left over from the caller's stack. clip covers the whole
- * VRAM (fills are not clipped) and rows the wrapped rows it touches.
- */
-void jbi_soft_fill_record(jbi_prim *p, int x, int y, int w, int h, uint16_t color)
-{
-    memset(p, 0, sizeof *p);
-    p->kind = JBI_PRIM_FILL;
-    p->flags = 0;
-    p->depth = 0;
-    p->u.fill.color = color;
-    p->u.fill.x = x;
-    p->u.fill.y = y;
-    p->u.fill.w = w;
-    p->u.fill.h = h;
-    p->clip_x0 = 0;
-    p->clip_y0 = 0;
-    p->clip_x1 = JBI_VRAM_W - 1;
-    p->clip_y1 = JBI_VRAM_H - 1;
-    if (y + h > JBI_VRAM_H) {
-        p->row0 = 0;
-        p->row1 = JBI_VRAM_H - 1;
-    } else {
-        p->row0 = (int16_t)y;
-        p->row1 = (int16_t)(y + h - 1);
-    }
-}
-
-/* Queued like a primitive (an isbg DR_ENV fills inside a primitive list). */
+/* Queued like a primitive (an isbg DR_ENV fills inside a primitive list),
+   as the policy's record (jbi_policy_fill). */
 void jbi_soft_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color)
 {
-    jbi_prim prim;
-
-    jbi_soft_fill_record(&prim, x, y, w, h, color);
-    jbi_soft_submit((jbi_soft *)b, &prim);
+    jbi_policy_fill(&((jbi_soft *)b)->policy, x, y, w, h, color);
 }
 
 /* CPU to VRAM writes honour the mask settings. */

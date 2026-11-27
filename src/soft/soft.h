@@ -3,7 +3,8 @@
  * VRAMs (1x and scaled), the primitive queue, the tile bookkeeping, the
  * worker pool and the scanout; see soft.c.
  *
- * jbi_soft_create is the factory the context uses. Everything after it
+ * jbi_soft_create is the constructor the context uses by default
+ * (jbi_soft_factory). Everything after it
  * reaches into this backend's memory and exists for tests and tools only
  * (the trace replayer hashes and pokes VRAM, and replays calls the seed's
  * test made on these internals); the core never calls it, and a GPU
@@ -26,6 +27,10 @@ typedef struct jbi_soft jbi_soft;
  * without memory. *scale gets the scale in effect.
  */
 jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale);
+/* The same as a factory (config.h, jbi_backend_factory), the context's
+   default: user is unused, and the only failure is JBI_CREATE_NO_MEMORY. */
+jbi_backend *jbi_soft_factory(const jbi_config *cfg, void *user, int *scale,
+                              jbi_create_status *status);
 
 /* ------------------------------------------------------------------------ */
 /* Tests and tools only: the software backend's memory and internals. */

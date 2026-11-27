@@ -12,6 +12,33 @@
    thread that made the call into the context. */
 typedef void (*jbi_log_fn)(void *user, const char *message);
 
+/* Why a backend, and so a context, could not be made. */
+typedef enum jbi_create_status {
+    JBI_CREATE_OK = 0,
+    /* An allocation failed (host memory, or the device's for a GPU
+       backend). */
+    JBI_CREATE_NO_MEMORY,
+    /* The backend cannot run here at all: no loader, no suitable device,
+       a required feature or limit missing. Not a reason to try again. */
+    JBI_CREATE_UNSUPPORTED,
+} jbi_create_status;
+
+struct jbi_backend;
+struct jbi_config;
+
+/*
+ * A backend's constructor (backend.h), as the context calls it: a backend
+ * configured from cfg (scale, dither, threads, exact_1x, persp_span,
+ * persp_span_1x, log, alloc), with both VRAMs zero, *scale the scale in
+ * effect. A backend without memory for the scale asked may fall back to a
+ * lower one and say so in *scale, as the software backend does (jb_create
+ * refuses that). On failure it returns NULL with the reason in *status,
+ * having freed whatever it made; the context does not try another backend.
+ * user is jbi_config.backend_user.
+ */
+typedef struct jbi_backend *(*jbi_backend_factory)(const struct jbi_config *cfg, void *user,
+                                                   int *scale, jbi_create_status *status);
+
 typedef struct jbi_config {
     /*
      * Internal resolution: 1..JBI_MAX_SCALE renders at that multiple of
@@ -55,11 +82,20 @@ typedef struct jbi_config {
     /* Where the context's memory comes from (alloc.h); all zero for the C
        library's. */
     jbi_allocator alloc;
+    /*
+     * The backend the context draws with: NULL for the software one
+     * (src/soft, jbi_soft_factory), else a factory and the user data
+     * passed to it. Internal for now: the tests pick a backend with it
+     * (tests/backend_select.h); the public API always uses the software
+     * one.
+     */
+    jbi_backend_factory backend;
+    void *backend_user;
 } jbi_config;
 
 /* The defaults: scale 1, dither -1, 1 thread, exact_1x 0, affine
    textures, spans 8 and 4, no precise source, no log, the C library's
-   allocator. */
+   allocator, the software backend. */
 void jbi_config_default(jbi_config *cfg);
 
 enum { JBI_PERSP_SPAN = 8, JBI_PERSP_SPAN_1X = 4, JBI_PERSP_SPAN_MAX = 64 };

@@ -96,8 +96,15 @@ static jb_context *create_failed(const jb_config *c, jb_result *result, jb_resul
 
 jb_context *jb_create(const jb_config *config, jb_result *result)
 {
+    return jbi_api_create(config, NULL, NULL, result);
+}
+
+jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory, void *user,
+                           jb_result *result)
+{
     jb_config c;
     jbi_config ic;
+    jbi_create_status status;
     jb_context *jb;
     struct jbi_api *a;
     int scale;
@@ -147,7 +154,12 @@ jb_context *jb_create(const jb_config *config, jb_result *result)
     ic.alloc.alloc = c.alloc;
     ic.alloc.free = c.free;
     ic.alloc.user = c.alloc_user;
-    jb = jbi_context_create(&ic);
+    ic.backend = factory;
+    ic.backend_user = user;
+    jb = jbi_context_create_status(&ic, &status);
+    if (jb == NULL && status == JBI_CREATE_UNSUPPORTED)
+        return create_failed(&c, result, JB_ERROR_UNSUPPORTED,
+                             "jb_create: the backend cannot run on this system");
     if (jb == NULL)
         return create_failed(&c, result, JB_ERROR_OUT_OF_MEMORY,
                              "jb_create: no memory for the context and its VRAM");

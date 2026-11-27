@@ -1,7 +1,8 @@
 /*
  * The context: one emulated GPU. It owns the GP0 drawing state (E1h-E6h),
  * the command decoder (gp0.c) and a backend (backend.h; the software one,
- * src/soft), and keeps no state outside itself.
+ * src/soft, unless the configuration names another), and keeps no state
+ * outside itself.
  *
  * Commands arrive as GP0 words (jbi_gp0) or as calls to the transfer
  * functions; primitives become records (prim.h) that the backend may draw
@@ -96,10 +97,15 @@ struct jb_context {
     struct jbi_api *api;
 };
 
-/* A context with the software backend, VRAM all zero and the drawing state
-   all zero (as a fresh console's, before any reset), or NULL without
-   memory. cfg NULL means the defaults (jbi_config_default). */
+/* A context with the configuration's backend (config.h, backend: the
+   software one by default), VRAM all zero and the drawing state all zero
+   (as a fresh console's, before any reset), or NULL without memory or when
+   the backend cannot be made. cfg NULL means the defaults
+   (jbi_config_default). */
 jb_context *jbi_context_create(const jbi_config *cfg);
+/* The same, with why it failed in *status (JBI_CREATE_OK on success). A
+   backend that cannot be made is never replaced by another one. */
+jb_context *jbi_context_create_status(const jbi_config *cfg, jbi_create_status *status);
 void jbi_context_destroy(jb_context *ctx);
 
 /* The backend, for its own accessors (src/soft/soft.h). */

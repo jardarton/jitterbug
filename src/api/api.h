@@ -150,6 +150,17 @@ jb_result jbi_api_fail(jb_context *jb, jb_result r, const char *fmt, ...)
    valid until the next failure. */
 jb_result jbi_api_take_error(jb_context *jb, const char **detail);
 
+/*
+ * jb_create on a given backend (create.c; core/config.h, backend): factory
+ * NULL is the software one, which is what jb_create uses. A backend that
+ * cannot be made fails the call, never falling back to another:
+ * JB_ERROR_UNSUPPORTED when it cannot run here (JBI_CREATE_UNSUPPORTED),
+ * JB_ERROR_OUT_OF_MEMORY without memory. Internal until the factory is
+ * public; the tests create contexts on other backends with it.
+ */
+jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory, void *user,
+                           jb_result *result);
+
 /* Frees the meshes jb_mesh_load(_mem) made that are still loaded (jbm.c),
    for jb_destroy. */
 void jbi_meshes_destroy(jb_context *jb);

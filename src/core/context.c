@@ -20,22 +20,38 @@ void jbi_config_default(jbi_config *cfg)
 
 jb_context *jbi_context_create(const jbi_config *cfg)
 {
+    jbi_create_status status;
+
+    return jbi_context_create_status(cfg, &status);
+}
+
+jb_context *jbi_context_create_status(const jbi_config *cfg, jbi_create_status *status)
+{
     jbi_config defaults;
+    jbi_backend_factory factory;
     jb_context *ctx;
 
     if (cfg == NULL) {
         jbi_config_default(&defaults);
         cfg = &defaults;
     }
+    *status = JBI_CREATE_NO_MEMORY;
     ctx = jbi_calloc(&cfg->alloc, 1, sizeof *ctx);
     if (ctx == NULL)
         return NULL;
     ctx->alloc = cfg->alloc;
-    ctx->backend = jbi_soft_create(cfg, &ctx->scale);
+    /* No fallback: a backend asked for by name that cannot be made fails
+       the context, and the caller learns why. A factory that fails without
+       a reason is taken to have run out of memory. */
+    factory = cfg->backend != NULL ? cfg->backend : jbi_soft_factory;
+    ctx->backend = factory(cfg, cfg->backend_user, &ctx->scale, status);
     if (ctx->backend == NULL) {
+        if (*status == JBI_CREATE_OK)
+            *status = JBI_CREATE_NO_MEMORY;
         jbi_free(&cfg->alloc, ctx);
         return NULL;
     }
+    *status = JBI_CREATE_OK;
     ctx->texture_perspective = cfg->texture_perspective != 0;
     ctx->clut_cache = 1;
     jbi_set_precise_source(ctx, cfg->precise);

@@ -698,6 +698,16 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     return &s->base;
 }
 
+jbi_backend *jbi_soft_factory(const jbi_config *cfg, void *user, int *scale,
+                              jbi_create_status *status)
+{
+    jbi_backend *b = jbi_soft_create(cfg, scale);
+
+    (void)user;
+    *status = b != NULL ? JBI_CREATE_OK : JBI_CREATE_NO_MEMORY;
+    return b;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Tests and tools (soft.h) */
 

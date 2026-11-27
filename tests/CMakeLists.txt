@@ -135,6 +135,20 @@ jb_seed_test(gpu_smoke gpu_smoke.c)
 jb_seed_test(gpu_smoke_stub gpu_smoke.c precise_stub.c)
 target_compile_definitions(test_gpu_smoke_stub PRIVATE JB_SMOKE_STUB)
 
+# backend_factory: the backend comes from the configuration's factory, the
+# software one by default; one that cannot be made fails the context with
+# its reason (unsupported or out of memory), never falling back, and
+# jb_create's internal form maps that to JB_ERROR_UNSUPPORTED or
+# JB_ERROR_OUT_OF_MEMORY. Built from the library's sources (it calls
+# src/api/api.h's jbi_api_create).
+add_executable(test_backend_factory backend_factory.c ${JB_API_SOURCES})
+set_target_properties(test_backend_factory PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(test_backend_factory PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_backend_factory PRIVATE jb_internal jb_build_flags)
+add_test(NAME backend_factory COMMAND test_backend_factory)
+
 jb_seed_test(checkpoint checkpoint.c)
 
 # queue_policy: the queue policy (src/raster/policy.h) on its own, crafted

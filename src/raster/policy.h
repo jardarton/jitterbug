@@ -9,9 +9,8 @@
  * It is a state machine that holds no pixels and no pointer into VRAM.
  * The backend tells it each operation in command order (a primitive or
  * fill, a transfer, a checkpoint, a configuration change, a cache switch)
- * and it answers with events, in order, through the backend's sink, each
- * of which the backend acts on before the sink returns (and without
- * calling the policy):
+ * and it answers with events, in order, through the backend's sink
+ * (below: "The sink"):
  *
  *   FLUSH           draw every queued primitive, in queue order, then
  *                   forget them. tiles and tiles_1x are the tiles they may
@@ -19,9 +18,14 @@
  *                   fills_only_1x, only fills are drawn into the 1x VRAM
  *                   (stale tiles, below).
  *   PALETTE_MOVE    move n palette entries in the pool from slot `from` to
- *                   slot `slot` (0), after a FLUSH: nothing queued refers
- *                   to the pool any more, and the cached palette is kept
- *                   at its start.
+ *                   slot `slot` (0), as memmove does: the two ranges may
+ *                   overlap. It comes whenever the queue is drained with
+ *                   the cached palette away from the pool's start: after a
+ *                   FLUSH or an ALONE, or with no drawing event at all
+ *                   when nothing was queued (a flush asked for, or a pool
+ *                   filled by primitives that draw nothing). Nothing
+ *                   queued refers to the pool any more, and the cached
+ *                   palette is kept at its start.
  *   SNAPSHOT        copy the n entries of the CLUT at (x, y) out of the 1x
  *                   VRAM, as everything before it has left them, into pool
  *                   slots slot..slot + n - 1. The CLUT wraps at x = 1024:
@@ -34,11 +38,14 @@
  *                   said so that a stream of events shows it.
  *   QUEUE           queue prim, with the palette in pool slot `slot`
  *                   (-1: none, or the CLUT read from VRAM as it draws).
- *   ALONE           prim reads tiles it may write itself, so its rows must
- *                   not be drawn concurrently: the queue is empty; draw it
- *                   now, by itself, every row in order, the 1x pass before
- *                   the scaled one (whose 4- and 8-bit texels come from the
- *                   updated 1x VRAM). count, tiles, tiles_1x and
+ *   ALONE           prim reads tiles it may write itself, so no part of it
+ *                   may be drawn concurrently with another: the queue is
+ *                   empty; draw it by itself, serially, in the order one
+ *                   thread draws it: rows top to bottom and each row's
+ *                   pixels left to right, all of the 1x pass before the
+ *                   scaled pass (whose 4- and 8-bit texels come from the
+ *                   updated 1x VRAM). Only textured triangles and
+ *                   rectangles are ALONE. count, tiles, tiles_1x and
  *                   fills_only_1x as for a FLUSH of the one primitive.
  *                   Nothing stays queued.
  *   DRAW            draw prim now (the backend does not queue: mode, below).
@@ -46,6 +53,20 @@
  *                   `slot`, the cached palette.
  *   PALETTE_RESTORE the checkpoint is rolled back: put the kept n entries
  *                   back at pool slot `slot` (0).
+ *
+ * The sink. The policy calls it once per event, in order, and the sink
+ * must not call the policy. It may carry the event out before returning
+ * (the software backend does) or record work and return (a GPU backend
+ * may), provided that:
+ *   - it copies what it keeps of the event: prim and the tile sets are
+ *     valid only until it returns;
+ *   - the work it records keeps the events' order wherever they touch the
+ *     same memory: a SNAPSHOT or RESOLVE reads VRAM after everything
+ *     earlier that writes it and before anything later; and the palette
+ *     slots a queued primitive reads are read before a later PALETTE_MOVE,
+ *     SNAPSHOT or PALETTE_RESTORE writes them (after a FLUSH or ALONE the
+ *     policy reuses every slot but the cached palette's), and a
+ *     PALETTE_SAVE reads its slots before any later event writes them.
  *
  * The pool. The backend owns a palette pool of pool_size entries;
  * jbi_tex_source.clut of a queued primitive points at its slot there. The
@@ -76,7 +97,10 @@
  *          backend: more than one thread; a GPU backend always), which
  *          makes a self-sampling primitive ALONE.
  *   scaled whether there is a scaled VRAM.
- * and pool_size (jbi_policy_init). How a backend draws a FLUSH, and what
+ * queue and split may change after jbi_policy_flush; scaled only after
+ * jbi_policy_configure, which fills in every stale tile while the old
+ * scaled VRAM is there (stale marks mean nothing in another one). Plus
+ * pool_size (jbi_policy_init). How a backend draws a FLUSH, and what
  * it saves for a checkpoint, are its own.
  */
 #ifndef JBI_RASTER_POLICY_H
@@ -179,8 +203,9 @@ typedef struct jbi_policy {
 int jbi_policy_init(jbi_policy *pol, int pool_size, int exact_1x, jbi_policy_sink sink,
                     void *user);
 
-/* The backend's mode (above), with nothing queued: after jbi_policy_flush
-   or jbi_policy_configure. queue is 0 or at least 1, and 0 needs !scaled. */
+/* The backend's mode (above), with nothing queued: after jbi_policy_flush,
+   or after jbi_policy_configure when scaled changes (nothing may be stale
+   then). queue is 0 or at least 1, and 0 needs !scaled. */
 void jbi_policy_set_mode(jbi_policy *pol, int queue, int split, int scaled);
 
 /* A decoded primitive or a fill (JBI_PRIM_FILL), in command order. */

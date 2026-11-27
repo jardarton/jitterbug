@@ -499,6 +499,13 @@ void jbi_policy_set_mode(jbi_policy *pol, int queue, int split, int scaled)
 {
     assert(pol->queued == 0);
     assert(queue >= 0 && (queue > 0 || !scaled));
+    /* Stale tiles must be filled in from the scaled VRAM they were marked
+       for (jbi_policy_configure) before it goes or another comes. */
+    assert((scaled != 0) == pol->scaled || !pol->stale_any);
+    if ((scaled != 0) != pol->scaled) {
+        memset(&pol->stale, 0, sizeof pol->stale);
+        pol->stale_any = 0;
+    }
     pol->queue_max = queue;
     pol->split = split != 0;
     pol->scaled = scaled != 0;

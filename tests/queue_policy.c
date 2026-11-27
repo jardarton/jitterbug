@@ -557,6 +557,23 @@ static void test_stale(void)
     jbi_policy_configure(&pol);
     expect("stale: configure fills them in", "stale{0,0} queue flush1f resolve{0,0}");
 
+    /* The scaled VRAM goes and comes back: configure first, and nothing
+       marked for the old one is filled in from the new one. */
+    submit(&pol, tile(0, 0, 32, 32));
+    jbi_policy_configure(&pol);
+    jbi_policy_set_mode(&pol, QUEUE, 1, 0);
+    jbi_policy_set_mode(&pol, QUEUE, 1, 1);
+    jbi_policy_store_1x(&pol, 0, 0, 32, 32);
+    expect("stale: configured away and back", "stale{0,0} queue flush1f resolve{0,0}");
+    /* Only the queue and split change: a flush is enough. */
+    submit(&pol, tile(0, 0, 32, 32));
+    jbi_policy_flush(&pol);
+    jbi_policy_set_mode(&pol, 1, 0, 1);
+    jbi_policy_store_1x(&pol, 0, 0, 32, 32);
+    expect("stale: kept across a change of queue and split",
+           "stale{0,0} queue flush1f resolve{0,0}");
+    jbi_policy_set_mode(&pol, QUEUE, 1, 1);
+
     /* At 1x there is no stale tile. */
     init(&pol, QUEUE, 1, 0, 0, POOL);
     submit(&pol, tile(0, 0, 32, 32));

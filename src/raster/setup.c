@@ -26,20 +26,40 @@ typedef int64_t i64;
 /* ------------------------------------------------------------------------ */
 /* The layout: std430 places a struct's members at multiples of their
    alignment (8 for int64, 4 for int32, 8 for a struct holding an int64)
-   and rounds its size to its alignment, as C does here. That C adds no
-   padding of its own is checked by every member's offset following the
-   last one's end. */
+   and rounds its size to its alignment, as C does here. Every member's
+   offset is asserted, each the last one's end, so C adds no padding of
+   its own, and a member moved or swapped (a shader declares them in this
+   order) does not compile. */
 
 #define AT(T, m, off) _Static_assert(offsetof(T, m) == (off), #T "." #m " at " #off)
 #define SIZE(T, n) _Static_assert(sizeof(T) == (n) && (n) % 8 == 0, #T " is " #n " bytes")
 
+AT(jbi_w128, lo, 0);
+AT(jbi_w128, hi, 8);
+SIZE(jbi_w128, 16);
+
 AT(jbi_rec_draw, kind, 0);
+AT(jbi_rec_draw, mode, 4);
 AT(jbi_rec_draw, x0, 8);
+AT(jbi_rec_draw, y0, 12);
+AT(jbi_rec_draw, x1, 16);
+AT(jbi_rec_draw, y1, 20);
 AT(jbi_rec_draw, depth, 24);
+AT(jbi_rec_draw, semi_mode, 28);
+AT(jbi_rec_draw, set_mask, 32);
 AT(jbi_rec_draw, r, 36);
+AT(jbi_rec_draw, g, 40);
+AT(jbi_rec_draw, b, 44);
 AT(jbi_rec_draw, tpx, 48);
+AT(jbi_rec_draw, tpy, 52);
+AT(jbi_rec_draw, clut_x, 56);
+AT(jbi_rec_draw, clut_y, 60);
 AT(jbi_rec_draw, and_x, 64);
+AT(jbi_rec_draw, or_x, 68);
+AT(jbi_rec_draw, and_y, 72);
+AT(jbi_rec_draw, or_y, 76);
 AT(jbi_rec_draw, clut, 80);
+AT(jbi_rec_draw, pad, 84);
 SIZE(jbi_rec_draw, 88);
 
 AT(jbi_persp_rec, zeta, 0);
@@ -47,53 +67,96 @@ AT(jbi_persp_rec, d0, 24);
 AT(jbi_persp_rec, ddx, 48);
 AT(jbi_persp_rec, ddy, 72);
 AT(jbi_persp_rec, xa, 96);
+AT(jbi_persp_rec, ya, 100);
 AT(jbi_persp_rec, count, 104);
+AT(jbi_persp_rec, span, 108);
 AT(jbi_persp_rec, attr, 112);
 AT(jbi_persp_rec, pad, 132);
 SIZE(jbi_persp_rec, 136);
 
-SIZE(jbi_w128, 16);
-
+AT(jbi_tri_rec, d, 0);
 AT(jbi_tri_rec, start, 88);
 AT(jbi_tri_rec, dx, 128);
 AT(jbi_tri_rec, dy, 168);
 AT(jbi_tri_rec, ax, 208);
+AT(jbi_tri_rec, ay, 212);
 AT(jbi_tri_rec, tx, 216);
+AT(jbi_tri_rec, ty, 220);
+AT(jbi_tri_rec, mx, 224);
+AT(jbi_tri_rec, my, 228);
+AT(jbi_tri_rec, bx, 232);
+AT(jbi_tri_rec, by, 236);
 AT(jbi_tri_rec, cross, 240);
+AT(jbi_tri_rec, pad, 244);
 AT(jbi_tri_rec, persp, 248);
 SIZE(jbi_tri_rec, 384);
 
+AT(jbi_htri_rec, d, 0);
 AT(jbi_htri_rec, sx, 88);
 AT(jbi_htri_rec, sy, 168);
 AT(jbi_htri_rec, lo, 248);
 AT(jbi_htri_rec, hi, 288);
 AT(jbi_htri_rec, ax, 328);
+AT(jbi_htri_rec, ay, 332);
 AT(jbi_htri_rec, tx, 336);
+AT(jbi_htri_rec, ty, 340);
+AT(jbi_htri_rec, mx, 344);
+AT(jbi_htri_rec, my, 348);
+AT(jbi_htri_rec, bx, 352);
+AT(jbi_htri_rec, by, 356);
 AT(jbi_htri_rec, cross, 360);
 AT(jbi_htri_rec, n, 364);
 AT(jbi_htri_rec, a0, 368);
+AT(jbi_htri_rec, pad, 388);
 AT(jbi_htri_rec, persp, 392);
 SIZE(jbi_htri_rec, 528);
 
+AT(jbi_rect_rec, d, 0);
 AT(jbi_rect_rec, ox, 88);
+AT(jbi_rect_rec, oy, 92);
+AT(jbi_rect_rec, u, 96);
+AT(jbi_rect_rec, v, 100);
+AT(jbi_rect_rec, du, 104);
+AT(jbi_rect_rec, dv, 108);
 AT(jbi_rect_rec, n, 112);
+AT(jbi_rect_rec, pad, 116);
 SIZE(jbi_rect_rec, 120);
 
+AT(jbi_line_rec, d, 0);
 AT(jbi_line_rec, c, 88);
 AT(jbi_line_rec, cs, 112);
 AT(jbi_line_rec, ax, 136);
+AT(jbi_line_rec, ay, 140);
+AT(jbi_line_rec, dx, 144);
+AT(jbi_line_rec, dy, 148);
+AT(jbi_line_rec, steps, 152);
+AT(jbi_line_rec, x_major, 156);
 AT(jbi_line_rec, sgn, 160);
+AT(jbi_line_rec, pad, 164);
 SIZE(jbi_line_rec, 168);
 
+AT(jbi_hline_rec, d, 0);
 AT(jbi_hline_rec, g12, 88);
 AT(jbi_hline_rec, p0, 112);
 AT(jbi_hline_rec, p1, 120);
 AT(jbi_hline_rec, major, 128);
+AT(jbi_hline_rec, swapped, 132);
+AT(jbi_hline_rec, ms, 136);
+AT(jbi_hline_rec, me, 140);
+AT(jbi_hline_rec, len, 144);
+AT(jbi_hline_rec, n, 148);
 AT(jbi_hline_rec, steps, 152);
 AT(jbi_hline_rec, c0, 156);
 SIZE(jbi_hline_rec, 168);
 
+AT(jbi_fill_rec, kind, 0);
+AT(jbi_fill_rec, x, 4);
+AT(jbi_fill_rec, y, 8);
+AT(jbi_fill_rec, w, 12);
+AT(jbi_fill_rec, h, 16);
 AT(jbi_fill_rec, color, 20);
+AT(jbi_fill_rec, n, 24);
+AT(jbi_fill_rec, pad, 28);
 SIZE(jbi_fill_rec, 32);
 
 #undef AT

@@ -59,8 +59,8 @@ extern "C" {
 
 /* The version. The build reads it from here. No ABI promise before 1.0. */
 #define JB_VERSION_MAJOR 0
-#define JB_VERSION_MINOR 1
-#define JB_VERSION_PATCH 2
+#define JB_VERSION_MINOR 2
+#define JB_VERSION_PATCH 0
 
 #define JB_VERSION_NUMBER(major, minor, patch) (((major) << 16) | ((minor) << 8) | (patch))
 #define JB_VERSION JB_VERSION_NUMBER(JB_VERSION_MAJOR, JB_VERSION_MINOR, JB_VERSION_PATCH)
@@ -188,9 +188,11 @@ typedef struct jb_config {
      * the 1x VRAM stays the console's; at 1x the 1x VRAM is drawn this way
      * and is no longer the console's. 0 (the default) is the console.
      *
-     * These two options are the only drawing that uses floating point
-     * (done the same way on every platform); with both off it is integer
-     * arithmetic only.
+     * These two options are the only console-level drawing that uses
+     * floating point, and only to record the GTE's unrounded projections
+     * (done the same way on every platform); rasterising itself is
+     * integer arithmetic only, and with both options off it is integer
+     * arithmetic throughout.
      *
      * The friendly level (The frame) does not match by position: what it
      * records carries each vertex's sub-pixel position and depth itself,

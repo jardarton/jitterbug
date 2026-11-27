@@ -2,6 +2,8 @@
 
 Frame times of the software renderer by internal scale and thread count, natively on Linux x86-64 and as single-threaded `wasm32` under Node. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from two test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured.
 
+> **Note (0.2.0):** the desktop tables below were measured on 0.1.0 and the laptop tables on a pre-0.1 build; neither has been re-measured for 0.2.0. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged.
+
 ## What is measured
 
 - **Whole frame cost:** elapsed time from the first call of a frame (`jb_gte_begin_frame`) until `jb_frame` returns the RGBA8 pixels — including the caller's GTE traffic, culling, ordering-table sorting and `jb_prim_*` calls. `jb_frame`'s own share (scanout and BGR555-to-RGBA8 conversion after workers finish) is timed separately.
@@ -24,7 +26,7 @@ All three workloads are deterministic, integer-only, 320x240 double-buffered sce
 
 - **`first-light`:** the console-level `first-light` scene (`tests/console_scene/scene.c`) — a light scene with a floor quad, lit cube, sprite, line ring and HUD panel.
 - **`heavy`:** a synthetic flight over procedural terrain (`tools/jb-bench/heavy.c`) using GTE `RTPT`/`RTPS`/`NCLIP`/`AVSZ`/`NCCT`, a 1024-bucket ordering table, 4- and 8-bit Gouraud-textured terrain, semi-transparent palette-animated water, lit blocks, 15-bit backdrop, additive sprites, Gouraud lines and a HUD.
-- **`fill`:** fill-rate worst case — four full-screen tilted Gouraud-textured semi-transparent quads (4-, 8- and 15-bit across all four blend modes), projected via the GTE so float options apply.
+- **`fill`:** fill-rate worst case — four full-screen tilted Gouraud-textured semi-transparent quads (4-, 8- and 15-bit across all four blend modes), projected via the GTE so `precise_vertices` and `perspective_correct` apply.
 
 ## How to measure your own
 

@@ -20,7 +20,7 @@ At 1x with non-console enhancements off, jitterbug reproduces the real-console r
 
 ## What are the runtime switches?
 
-You can toggle seven rendering options on a live context without recreating it: internal resolution (`1x`–`8x`), precise sub-pixel vertices (above 1x), perspective-correct texturing, 4x4 dithering (at 1x), the hardware CLUT cache, 16:9 widescreen (when reserved at context creation) and fixed-point GTE vs deterministic float geometry. All non-console enhancements start off so a fresh context matches the console's look (with the CLUT cache on and dithering off, as after a hardware reset). In 0.1, 15-bit drawing colour, shared 1024x512 VRAM and depth sorting have no switches. See [docs/api.md](docs/api.md).
+You can toggle seven rendering options on a live context without recreating it: internal resolution (`1x`–`8x`), precise sub-pixel vertices (above 1x), perspective-correct texturing, 4x4 dithering (at 1x), the hardware CLUT cache, 16:9 widescreen (when reserved at context creation) and fixed-point GTE vs deterministic float geometry. All non-console enhancements start off so a fresh context matches the console's look (with the CLUT cache on and dithering off, as after a hardware reset). In 0.2, 15-bit drawing colour, shared 1024x512 VRAM and depth sorting have no switches. See [docs/api.md](docs/api.md).
 
 ## Can I use it with SDL, raylib, Godot or a browser canvas?
 
@@ -28,15 +28,15 @@ Yes. `jb_frame` hands back a pointer to tightly packed `R, G, B, A` bytes (`A = 
 
 ## Does it run on a real PlayStation?
 
-No. jitterbug runs on modern CPUs and in WebAssembly; it does not compile to or target PlayStation hardware. A separate backend implementing the low-level calls on real PlayStation hardware via PSn00bSDK is only a post-0.1 idea in [todo.md](todo.md).
+No. jitterbug runs on modern CPUs and in WebAssembly; it does not compile to or target PlayStation hardware. A separate backend implementing the low-level calls on real PlayStation hardware via PSn00bSDK is only a future idea in [todo.md](todo.md).
 
 ## Is there a Vulkan or GPU backend?
 
-Not in 0.1, which ships only the CPU software backend (1x–8x, multi-threaded on native builds). The core already talks to the renderer through an internal backend boundary (`src/core/backend.h`), and a Vulkan backend supporting scales up to 16x is planned after 0.1. See [docs/design.md](docs/design.md) and [todo.md](todo.md).
+Not in 0.2, which ships only the CPU software backend (1x–8x, multi-threaded on native builds). The core already talks to the renderer through an internal backend boundary (`src/core/backend.h`), and a Vulkan backend supporting scales up to 16x is planned. See [docs/design.md](docs/design.md) and [todo.md](todo.md).
 
 ## Which platforms are supported?
 
-In 0.1, jitterbug is built and tested on Linux x86-64, Linux arm64 (cross-compiled on x86-64 and run under QEMU; the pre-browser `aarch64-linux` check suite has also passed natively in an Apple silicon NixOS virtual machine) and WebAssembly (Emscripten, single-threaded). macOS and Windows have not yet been built or tested — the core is plain C11 and builds without a thread library under `JB_THREADS=OFF`, so adding them requires a Win32 thread shim and MSVC fallbacks for GNU extensions (`__int128` and `__attribute__`). See [docs/determinism.md](docs/determinism.md) and [todo.md](todo.md).
+In 0.2, jitterbug is built and tested on Linux x86-64, Linux arm64 (cross-compiled on x86-64 and run under QEMU; the pre-browser `aarch64-linux` check suite has also passed natively in an Apple silicon NixOS virtual machine) and WebAssembly (Emscripten, single-threaded). macOS and Windows have not yet been built or tested — the core is plain C11 and builds without a thread library under `JB_THREADS=OFF`, so adding them requires a Win32 thread shim and MSVC fallbacks for GNU extensions (`__int128` and `__attribute__`). See [docs/determinism.md](docs/determinism.md) and [todo.md](todo.md).
 
 ## What are the dependencies?
 
@@ -56,7 +56,7 @@ You can supply `jb_texture_desc` and `jb_mesh` structs directly from code, or co
 
 ## Is the API or ABI stable?
 
-Not yet. There is no ABI stability promise before 1.0: CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.1)` matches `0.1.x`) and the shared library uses soversion `0.1`. See [docs/getting-started.md](docs/getting-started.md) and [CHANGELOG.md](CHANGELOG.md).
+Not yet. There is no ABI stability promise before 1.0: CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.2)` matches `0.2.x`, refusing `0.1` and `0.3`) and the shared library uses soversion `0.2`. See [docs/getting-started.md](docs/getting-started.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Can I use jitterbug commercially?
 

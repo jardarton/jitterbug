@@ -60,11 +60,11 @@ Single-threaded builds (`JB_THREADS=OFF`, including Emscripten) omit multi-threa
 | Area | CTest names | What they check |
 |---|---|---|
 | Header, build & platform | `version`, `header_cxx`, `assumptions`, `isa`, `exports`, `vk_smoke` | Strict C99 and C++11 header compliance; integer/float assumptions; CPU ISA checks; shared symbol exports and zero writable globals; Mesa lavapipe Vulkan smoke test |
-| Core & software backend | `gte`, `gte_precise`, `gpu_smoke`, `gpu_smoke_stub`, `seed_rtt`, `seed_persp`, `seed_fixes`, `context_lifecycle`, `rules`, `clut_cache`, `hires_slivers`, `hires_lines`, `hires_wide` | Hand-worked GTE and precise-vertex cases; basic GP0 drawing; render-to-texture above 1x; perspective helpers; thread lifecycle; rules beyond public dumps (`rules.c`); CLUT cache across queues/threads; 128-bit scaled slivers, rational scaled line rounding, and narrow vs wide triangle set-ups |
+| Core & software backend | `gte`, `gte_precise`, `gpu_smoke`, `gpu_smoke_stub`, `seed_rtt`, `seed_persp`, `persp_exact`, `seed_fixes`, `context_lifecycle`, `rules`, `clut_cache`, `hires_slivers`, `hires_lines`, `hires_wide` | Hand-worked GTE and precise-vertex cases; basic GP0 drawing; render-to-texture above 1x; unbiased perspective vertex values and clamping (`seed_persp`); exact integer perspective evaluator against an exact rational reference including both old `double` failures (`persp_exact`); seed defect and tile-hazard regressions including perspective read bounds (`seed_fixes`: queued 15-bit write then read at 1x/2x and stale 4-bit reads at 2x with exact 1x off); thread lifecycle; rules beyond public dumps (`rules.c`); CLUT cache across queues/threads; 128-bit scaled slivers, rational scaled line rounding, and narrow vs wide triangle set-ups |
 | Public API & geometry | `api_stream`, `api_errors`, `api_read`, `api_frame`, `api_robust`, `api_prim`, `api_vram`, `api_gte`, `api_options`, `api_gte_helpers`, `api_threads`, `api_draw_mode`, `placer`, `api_texture`, `font`, `api_draw2d`, `api_friendly`, `api_records`, `api_draw3d`, `geom_float`, `geom_pipeline`, `split_fuzz`, `friendly_scene`, `sprite_scene`, `draw3d_scene`, `*_duplicate`, `console_scene`, `console_scene_4t` | Every public API surface, error/allocator failure handling, VRAM placer against brute-force model, deterministic float maths, screen-space polygon splitter invariants, stored-hash 2D/3D friendly scenes and the console-level scene |
 | Seed golden traces | `seed_00-*`..`seed_27-*`, `seed_sequence`, `seed_sequence_1t`, `seed_sequence_8t`, `seed_scale3*`, `seed_scale4*`, `seed_scale8*`, `seed_multi`, `api_golden`, `api_golden_scale3`, `seed_compare_*`, `seed_bless_source`, `seed_measure`, `seed_audit_compare` | 28 recorded scenes at 1x, 2x, 3x, 4x and 8x across thread counts and through the public API, plus re-blessing and audit self-tests |
 | Conformance & GTE | `conformance_<name>`, `conformance_<name>_2x`, `conformance_<name>_3x`, `conformance_selftest`, `conformance_refuse_*`, `gte_test_all`, `gte_test_all_partial`, `gte_test_all_no_case` | 10 checked-in (13 with `JB_CONFORMANCE_FETCHED`) `ps1-tests` GPU programs against console dumps/logs at 1x and in the 1x VRAM of 2x/3x contexts, fixture-binding refusals, and 1150 console GTE cases |
-| Determinism | `determinism_threads` | Random streams, queue floods, seed scenes and `jb-bench` workloads at 1x–3x, float options off/on, 1, 2, 3, 4, 8 and 16 threads and mid-stream thread changes against `tests/determinism_threads.txt` |
+| Determinism | `determinism_threads` | Random streams and `jb-bench` workloads (options off and on), plus queue floods and seed scenes (options off only), at 1x–3x across 1, 2, 3, 4, 8 and 16 threads and mid-stream thread changes against `tests/determinism_threads.txt` |
 | Fuzzing & robustness | `fuzz_robust`, `line_clip`, `fuzz_files`, `fuzz_files_libfuzzer` | Crash/memory-safety fuzzing of GP0/GP1/API and `.jbt`/`.jbm` loaders, plus exact evaluation of clipped lines |
 | Files & converters | `convert_*`, `jb_tex_*`, `jb_mesh_*`, `api_files` | Byte-for-byte pinned `jb-tex` and `jb-mesh` outputs, CLI refusals without leaks, and loader round trips |
 | Examples | `first_light*`, `demo*` | Stored frame hashes across threads and wasm modules, asset/source determinism, demo gap/fade/pier checks and headless CLI checks |
@@ -80,6 +80,8 @@ When a `seed_*` test fails, `test_seed_replay` writes `*.png.out` images into `b
 
 Re-blessing is permitted **only** for a deliberate renderer fix that is intended to change pixels, backed by evidence (a console dump, or psx-spx where none exists). Never re-bless to make a compiler, thread count, optimisation level or refactoring pass.
 
+As a narrow exception, a deliberate change to a non-console option with no hardware reference (such as perspective-correct texturing) may re-bless without console evidence, provided the evidence shows the change is confined and correct: an exact reference checking the new computation, a swap test showing the old implementation behind the new code reproduces every previous stored hash, every changed hash coming from an observation that includes the option's output, every run without the option remaining byte-identical, and an entry in [tests/seed/CHANGES.md](../tests/seed/CHANGES.md) with the measured sizes. Otherwise the console-evidence rule applies.
+
 `test_seed_replay` refuses `--bless` and `--record-scale` directly into the source tree's `tests/seed/` (and `tests/seed/scaled/`). `seed_bless_source` exercises the `--bless` refusal, and `flake.nix` enforces via `noRebless` that no CTest entry in the library test builds re-blesses.
 
 To measure and re-bless a deliberate fix:
@@ -91,8 +93,10 @@ cp build/tests/test_seed_replay build/test_seed_replay_before
 # 2. Apply the fix and rebuild
 nix develop -c cmake --build build
 
-# 3. Measure every changed pixel across the 28-scene sequence (1x/2x and 3x)
-tools/seed-record/measure.sh build/test_seed_replay_before build/tests/test_seed_replay
+# 3. Measure every changed pixel across the 28-scene sequence at all affected scales
+#    (default is the recorded 1x/2x scales and 3x; pass e.g. "1 3 4 8" to include 4x and 8x —
+#    0.2.0's seed changes were at 8x only)
+tools/seed-record/measure.sh build/test_seed_replay_before build/tests/test_seed_replay "1 3 4 8"
 
 # 4. Verify every changed pixel lies within the fix's envelope,
 #    then record the evidence and counts in tests/seed/CHANGES.md.
@@ -103,7 +107,7 @@ tools/seed-record/rebless.sh build
 
 What each script does:
 
-- **`tools/seed-record/measure.sh OLD NEW [SCALES]`** (default `SCALES="1 3"`): runs all 28 scenes in `tools/seed-record/scenes.txt` in sequence with both replayers (`--dump` and `--compare`) and prints a `DIFF` line for every capture whose VRAM differs (pixel count, bounding box, per-channel 5-bit delta range, pixels moving by more than 1 step, and mask-bit changes). Raw dumps stay in the scratch directory (`WORK` environment variable) for inspection. It fails if either replayer exits with anything other than 0 or 1, does not replay all 28 scenes, dumps a different image set, or misses any reference (`seed_compare_*` and `seed_measure` test these safeguards).
+- **`tools/seed-record/measure.sh OLD NEW [SCALES]`** (default `SCALES="1 3"` for the recorded 1x/2x scales and 3x; pass all affected scales, e.g. `"1 3 4 8"`, as 0.2.0's changes were at 8x only): runs all 28 scenes in `tools/seed-record/scenes.txt` in sequence with both replayers (`--dump` and `--compare`) and prints a `DIFF` line for every capture whose VRAM differs (pixel count, bounding box, per-channel 5-bit delta range, pixels moving by more than 1 step, and mask-bit changes). Raw dumps stay in the scratch directory (`WORK` environment variable) for inspection. It fails if either replayer exits with anything other than 0 or 1, does not replay all 28 scenes, dumps a different image set, or misses any reference (`seed_compare_*` and `seed_measure` test these safeguards).
 - **`tools/seed-record/rebless.sh BUILD`**: works on a copy of `tests/seed/` in its scratch directory (`WORK`), runs `test_seed_replay --bless` (rewriting only CAPTURE hashes, prelude start hashes, `STORE` pixels and `PRESENT` frames while preserving ops, preludes and standalone flags), encodes end-state `.raw` dumps to PNG with `tools/seed-record/vram2png.py --check`, regenerates `scaled/{3,4,8}x.txt` and 3x PNGs via `--record-scale`, verifies every scene alone and in sequence at recorded scales, 3x, 4x and 8x, and finally installs the verified directory by staging a checked copy beside `tests/seed/`, renaming the old `tests/seed/` aside and renaming the staged copy into place. If anything fails before the swap, `tests/seed/` is untouched; if the second rename fails, `rebless.sh` attempts to move the old directory back, and if rollback fails too it prints the backup path to restore by hand.
 - **`tools/seed-record/seedcheck.c`**: standalone C99 trace reader written from [tests/seed/FORMAT.md](../tests/seed/FORMAT.md) alone (`cc -std=c99 -o seedcheck tools/seed-record/seedcheck.c`).
 
@@ -271,7 +275,7 @@ If rendered pixels from the test files change, `build/tests/test_api_files tests
   - **Trailing-slash `LIBDIR`:** static build only.
   - **WebAssembly (Emscripten):** `find_package` against the moved install plus a separate source-tree `add_subdirectory` consumer, with no `pkg-config`.
 - **Consumers built and run in `checks.package`:**
-  - `find_package(jitterbug 0.1)` against the moved install: `tests/package/consumer.c` (strict C99) and `consumer_cxx` (C++11) for all paths above.
+  - `find_package(jitterbug 0.2)` against the moved install: `tests/package/consumer.c` (strict C99) and `consumer_cxx` (C++11) for all paths above.
   - `pkg-config` against the moved install (native builds only, not Emscripten): `tests/package/consumer.c` only (strict C99; `--static` for static builds, verifying `-lm`).
   - `add_subdirectory` directly against the source tree (not the moved install): `tests/package/consumer.c` and `consumer_cxx`.
 - **Existing Nix installs (`checks.package-nix`):** invokes `tests/package/check.cmake` with `-DPREFIX=...` on the flake's existing static (`packages.default`) and shared installs in place without moving them, verifying the installed files and running `find_package` and `pkg-config` consumers (without `add_subdirectory`).

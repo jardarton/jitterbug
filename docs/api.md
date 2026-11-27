@@ -17,7 +17,7 @@ Both levels work on the same `jb_context`. For example, [examples/demo](../examp
 
 Header section: `Results`.
 
-- `JB_VERSION_MAJOR`, `JB_VERSION_MINOR`, `JB_VERSION_PATCH`, `JB_VERSION` — compile-time version macros (`0.1.2`).
+- `JB_VERSION_MAJOR`, `JB_VERSION_MINOR`, `JB_VERSION_PATCH`, `JB_VERSION` — compile-time version macros (`0.2.0`).
 - `jb_version()`, `jb_version_string()` — runtime version check.
 - `jb_result` — `JB_OK`, `JB_ERROR_INVALID_ARGUMENT`, `JB_ERROR_OUT_OF_MEMORY`, `JB_ERROR_UNSUPPORTED`. `jb_result_string(r)` gives a short constant string.
 - `jb_error_string(jb)` — detail of the most recent failed call on `jb`.
@@ -38,7 +38,7 @@ Header section: `Contexts`.
 
 Header section: `Contexts` (and `Drawing` for `jb_set_dither`).
 
-The renderer's runtime switches can be changed without recreating the context (15-bit colour, the 1024x512 VRAM model and back-to-front depth sorting have no switches in 0.1):
+The renderer's runtime switches can be changed without recreating the context (15-bit colour, the 1024x512 VRAM model and back-to-front depth sorting have no switches in 0.2):
 
 | Function | Config field | Default | At 1x | Above 1x |
 |---|---|---|---|---|

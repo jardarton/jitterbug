@@ -46,14 +46,14 @@ Every integration method below is tested against an installed build by [tests/pa
 cmake_minimum_required(VERSION 3.24)
 project(my_game LANGUAGES C)
 
-find_package(jitterbug 0.1 REQUIRED)
+find_package(jitterbug 0.2 REQUIRED)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
 set_target_properties(my_game PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.1.x` satisfies `find_package(jitterbug 0.1)` while `0.2` and `1.0` do not), and the shared library uses soversion `0.1`.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.2.x` satisfies `find_package(jitterbug 0.2)` while `0.1`, `0.3` and `1.0` do not), and the shared library uses soversion `0.2`.
 
 ### pkg-config
 
@@ -84,7 +84,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.1.2
+  GIT_TAG v0.2.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -107,7 +107,7 @@ When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTAL
 
 jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux` and `aarch64-linux`:
 
-- `packages.default` builds and installs the static library, header, CMake package, `jitterbug.pc` and tools (`jb-tex`, `jb-mesh`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.1)` or `pkg-config` (verified by the `package-nix` flake check).
+- `packages.default` builds and installs the static library, header, CMake package, `jitterbug.pc` and tools (`jb-tex`, `jb-mesh`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.2)` or `pkg-config` (verified by the `package-nix` flake check).
 - `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, Emscripten and Node.
 - `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball.
 
@@ -121,7 +121,7 @@ emcmake cmake -S . -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-wasm
 ```
 
-Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. When using `find_package(jitterbug 0.1)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. When using `find_package(jitterbug 0.2)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
 
 ## Verifying an install
 

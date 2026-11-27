@@ -1,6 +1,6 @@
 # Design and architecture
 
-jitterbug is a standalone C library that renders 3D and 2D scenes with the PlayStation GPU's arithmetic, memory model and visual rules. This page describes how the codebase is structured, how its subsystems work together, the design choices made for 0.1, and what is intentionally out of scope.
+jitterbug is a standalone C library that renders 3D and 2D scenes with the PlayStation GPU's arithmetic, memory model and visual rules. This page describes how the codebase is structured, how its subsystems work together, the design choices made for 0.1 (which still apply in 0.2), and what is intentionally out of scope.
 
 ## Architecture
 
@@ -54,14 +54,14 @@ Files: `src/api/display.c`, `src/api/frame.c`, `src/soft/scanout.c`.
 
 Directory: `src/soft/`.
 
-The software backend is both the 0.1 renderer and the reference implementation:
+The software backend is both the 0.2 renderer and the reference implementation:
 
 - **Dual VRAM above 1x (`soft.c`, `raster.c`, `raster_hires.c`, `transfer.c`):** every context owns a 1 MB 1024x512 16-bit VRAM at 1x. Above 1x (2x–8x), a second scaled VRAM (`1 MB * scale * scale`) sits beside it. Public contexts (`jb_create`) always enable exact 1x read-back, so primitives draw into both VRAMs (lazy reconstruction of stale 1x tiles from scaled VRAM exists only as an internal backend mode, `jbi_set_exact_1x`). 4- and 8-bit textures and palettes are always read from 1x VRAM, while 15-bit textures drawn in VRAM can be sampled at sub-texel detail from scaled VRAM.
-- **Exact integer path and float options:** with `precise_vertices` and `perspective_correct` off, the 1x rasteriser (`raster.c`) uses integer arithmetic only. Above 1x, `raster_hires.c` applies the same 12-bit gradient and half-unit rules sampled at scaled pixel centres, using 64-bit arithmetic for ordinary triangles and 128-bit (`__int128`) intermediates for very thin precise triangles.
+- **Exact integer rasterisation:** the 1x rasteriser (`raster.c`) uses integer arithmetic only. Above 1x, `raster_hires.c` applies the same 12-bit gradient and half-unit rules sampled at scaled pixel centres, using 64-bit arithmetic for ordinary triangles and 128-bit (`__int128`) intermediates for very thin precise triangles. Since 0.2.0, `perspective_correct` (`raster.h`) also uses exact integer arithmetic (128-bit planes per triangle and one 64-bit division per attribute at each exact evaluation point), so the software rasteriser uses no floating point at all.
 - **Deterministic multi-threading (`soft.c`, `workers.c`):**
   - With 1 thread at 1x, primitives rasterise immediately as submitted.
   - With multiple threads (or above 1x), primitives collect in a queue (up to 8192 entries) until a sync point: an explicit flush, a VRAM transfer, a full queue, or a tile hazard.
-  - Hazards are tracked in 32x32-pixel tiles of 1x VRAM. The queue flushes before any primitive that reads texels or a CLUT a queued primitive may have written, or writes into tiles a queued primitive reads. A primitive that samples its own destination tiles cannot be split safely across concurrent bands and is rasterised alone on the calling thread, row by row.
+  - Hazards are tracked in 32x32-pixel tiles of 1x VRAM. The queue flushes before any primitive that reads texels or a CLUT a queued primitive may have written, or writes into tiles a queued primitive reads. For perspective-correct triangles, read bounds cover both affine and perspective texture coordinates (which differ on the pieces of a clipped polygon). A primitive that samples its own destination tiles cannot be split safely across concurrent bands and is rasterised alone on the calling thread, row by row.
   - On flush, worker `i` of `K` rasterises every queued primitive in queue order for interleaved 16-row bands `i, i + K, ...`. Because every pixel belongs to exactly one worker and receives primitives in submission order, the pixels never depend on thread count.
 - **The CLUT cache (`soft.c`):** because worker threads rasterise later than commands arrive, a CLUT load copies the active palette (16 entries for 4-bit, 256 for 8-bit) out of 1x VRAM into the backend's palette pool when the primitive is submitted. Subsequent primitives reusing the cached palette point to that copy and create no tile hazard on the CLUT's VRAM address.
 - **Thread shim (`workers.c`):** all platform threading is isolated to `workers.c` (POSIX pthreads plus C11 atomics, spinning briefly before sleeping on a condition variable between bursts). Built with `-DJB_THREADS=OFF` (always so for Emscripten), `workers.c` compiles with `JBI_NO_THREADS`: no thread headers, no thread library, every job runs on the calling thread.
@@ -89,7 +89,9 @@ All non-console enhancements are off by default so a fresh context starts with t
 
 ## Design choices for 0.1
 
-1. **One software backend.** The software renderer is the exact reference and already scales to 8x across CPU cores. Shipping 0.1 with software alone keeps the library small, pure C, dependency-free, and straightforward to verify; a Vulkan backend for higher resolutions (up to 16x) is deferred until after 0.1 ([todo.md](../todo.md)).
+These choices were made for 0.1 and still apply in 0.2:
+
+1. **One software backend.** The software renderer is the exact reference and already scales to 8x across CPU cores. Shipping with software alone keeps the library small, pure C, dependency-free, and straightforward to verify; a Vulkan backend for higher resolutions (up to 16x) is planned ([todo.md](../todo.md)).
 2. **WebAssembly as a first-class target.** Hobby and game-jam developers frequently publish on the web, and a browser demo lets anyone inspect the renderer without building anything. Because browser threads require cross-origin isolation headers that static hosts often omit, the Emscripten build is single-threaded by default.
 3. **Claim only what is tested.** Hardware conformance and determinism statements are bounded strictly by what the automated test suite and real-console dumps verify ([conformance.md](conformance.md), [determinism.md](determinism.md)).
 4. **No global state and no steady-state per-frame allocation.** Contexts are self-contained and accept custom allocators. Frame records are allocated on demand on the first `jb_begin_frame` and scanout storage is allocated (and grown if scale or display size increases) on demand in `jb_frame`, so steady-state frame loops never call `malloc`.

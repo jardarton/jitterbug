@@ -9,7 +9,7 @@ jitterbug has a narrow, deliberate goal: render 3D and 2D graphics by the origin
 - **The console's evidenced rules first.** At 1x, hardware behaviour comes from real-console dumps first and [psx-spx](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/) second, never from guesswork or emulator source code ([docs/conformance.md](docs/conformance.md)).
 - **Every enhancement behind a switch, defaulting to the console.** All non-console enhancements (`scale > 1`, `precise_vertices`, `perspective_correct`, `widescreen`, `JB_GEOMETRY_FLOAT`) are off by default, the hardware CLUT cache starts on (`clut_cache_off = 0`), and dithering starts off (`jb_set_dither(jb, 0)`) as after a hardware `GP1(00h)` reset, so a fresh context matches the console ([docs/api.md](docs/api.md)). Enhancements must not alter 1x console behaviour when off.
 - **A small, stable C99 API with no global state.** The public interface is one strict C99 / C++11 header ([include/jitterbug.h](include/jitterbug.h)) with opaque contexts, zero writable global state and no third-party runtime dependencies. jitterbug stays a renderer, not an engine or emulator ([docs/design.md](docs/design.md)).
-- **Same pixels everywhere.** The 1x console path uses integer arithmetic only, and the friendly layer and float options use deterministic IEEE 754 maths (`-ffp-contract=off`), so identical calls produce identical pixels across compilers, architectures and thread counts ([docs/determinism.md](docs/determinism.md)).
+- **Same pixels everywhere.** The software rasteriser (perspective-correct texturing included) and the 1x console path use integer arithmetic only, while the friendly layer and GTE projection recording (`precise_vertices` / `perspective_correct`) use deterministic IEEE 754 maths (`-ffp-contract=off`), so identical calls produce identical pixels across compilers, architectures and thread counts ([docs/determinism.md](docs/determinism.md)).
 - **Original assets only.** Everything authored for this repository is original; no commercial game assets, names or game-specific workarounds belong here.
 
 Contributions that fit these principles — evidence-backed conformance fixes, bug fixes with regression tests, platform support, documentation improvements and items listed in [todo.md](todo.md) — are welcome. Changes that pull in engine features, add runtime dependencies, trade away determinism, break 1x console rules or include non-original assets will be declined.
@@ -112,9 +112,19 @@ CMakeLists.txt          top-level CMake build and install rules
 
 Never re-bless golden images or stored hashes to silence a compiler, optimisation level, thread count or refactoring failure. Re-blessing is permitted only for a deliberate fix that is meant to change pixels, backed by evidence (a console dump, or psx-spx where none exists).
 
+As a narrow exception, a deliberate change to a non-console option that has no hardware reference (such as perspective-correct texturing) may re-bless without console evidence, provided the evidence shows the change is confined and correct:
+
+- an exact reference checking the new computation;
+- a swap test showing the old implementation behind the new code reproduces every previous stored hash;
+- every changed hash coming from an observation that includes the option's output;
+- every run without the option remaining byte-identical; and
+- a [tests/seed/CHANGES.md](tests/seed/CHANGES.md) entry recording the measured sizes.
+
+Keep the console-evidence rule in all other cases.
+
 Before re-blessing the seed goldens in `tests/seed/`:
 
-1. Measure the pixel-level change between the build before the fix and the build after it with `tools/seed-record/measure.sh`, and verify every changed pixel falls within what the fix is allowed to change.
+1. Measure the pixel-level change between the build before the fix and the build after it with `tools/seed-record/measure.sh` across all affected scales (its default is the recorded 1x/2x scales and 3x; pass e.g. `"1 3 4 8"` to cover 4x and 8x as well), and verify every changed pixel falls within what the fix is allowed to change.
 2. Record the evidence and per-scene accounting in [tests/seed/CHANGES.md](tests/seed/CHANGES.md).
 3. Run `tools/seed-record/rebless.sh <build-dir>` to rewrite and verify a copy of the traces, PNGs and scaled references, then install it into `tests/seed/` by moving the old directory aside and renaming the staged copy into place (rolling back if the second rename fails, or reporting the backup path if rollback fails too).
 4. Update any other affected stored hashes (determinism, example scenes, benchmark checks) and commit the code, updated goldens and `CHANGES.md` entry together.

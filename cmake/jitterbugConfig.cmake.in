@@ -1,4 +1,4 @@
-# find_package(jitterbug 0.1 REQUIRED), then
+# find_package(jitterbug 0.2 REQUIRED), then
 # target_link_libraries(app PRIVATE jitterbug::jitterbug).
 @PACKAGE_INIT@
 

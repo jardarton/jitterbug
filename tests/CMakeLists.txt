@@ -146,6 +146,17 @@ jb_seed_test(seed_rtt seed_rtt.c precise_stub.c)
 # clamp checks).
 jb_seed_test(seed_persp seed_persp.c)
 
+# persp_exact: the integer perspective evaluator of src/soft/raster.h
+# against an exact evaluation: a seeded fuzz over the inputs the
+# rasterisers can give it (slivers, extreme depths, representative scales
+# and span lengths) and far outside them, the thin strip outside a triangle where
+# values must saturate before they are shifted, and the two failures of
+# the double evaluator of 0.1. __int128, so not with MSVC.
+if(NOT MSVC)
+  jb_seed_test(persp_exact persp_exact.c)
+  target_link_libraries(test_persp_exact PRIVATE m)
+endif()
+
 # seed_fixes: the seed's small defects, fixed without changing a pixel.
 jb_seed_test(seed_fixes seed_fixes.c)
 

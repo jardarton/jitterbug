@@ -303,8 +303,8 @@ HSPAN_FNS_D(15)
 typedef void (*HSpanFn)(HSpan *s, const jbi_hires *h, int y, int x0, int x1);
 
 /* A small bias for perspective values, so that values on an integer do
-   not truncate below it. */
-#define HPBIAS (1.0 / 65536)
+   not truncate below it: 2^-16. */
+#define HPBIAS ((i64)1 << (HF - 16))
 
 /*
  * Scaled pixels [xl, xr) of row y of a perspective-correct triangle: the
@@ -316,7 +316,7 @@ typedef void (*HSpanFn)(HSpan *s, const jbi_hires *h, int y, int x0, int x1);
 static __attribute__((noinline)) void hpersp_span(HSpan *s, HSpanFn fn, const jbi_hires *h,
                                                   const jbi_persp *pp, int y, int xl, int xr)
 {
-    double row[JBI_PERSP_ATTRS + 1];
+    jbi_i128 row[JBI_PERSP_ATTRS + 1];
     long long a[JBI_PERSP_ATTRS], b[JBI_PERSP_ATTRS];
     int x0, x1, e, k, n = pp->count, len = h->persp_span;
 
@@ -790,17 +790,12 @@ static void hi_triangle(const jbi_prim *p, const jbi_rows *rows, const jbi_hires
     s.fg = v[0].g;
     s.fb = v[0].b;
     if (textured && (flags & JBI_F_PERSP)) {
-        double PX[3], PY[3];
         const uint8_t(*pa)[5] = p->u.tri.pattr;
         int pg = gouraud && !(pa[0][2] == pa[1][2] && pa[0][2] == pa[2][2] &&
                               pa[0][3] == pa[1][3] && pa[0][3] == pa[2][3] &&
                               pa[0][4] == pa[1][4] && pa[0][4] == pa[2][4]);
 
-        for (i = 0; i < 3; ++i) {
-            PX[i] = (double)X[i] / 256;
-            PY[i] = (double)Y[i] / 256;
-        }
-        t.persp = jbi_persp_setup(&t.pp, p, PX, PY, pg);
+        t.persp = jbi_persp_setup(&t.pp, p, X, Y, pg);
         if (t.persp) {
             gouraud = pg;
             s.fr = pa[0][2];

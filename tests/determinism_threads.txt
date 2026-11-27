@@ -29,7 +29,7 @@ random2      2 on  b94ba5f7af3d0df0
 random2      3 off 384192b227421689
 random2      3 on  ee50e7c1ab4ce2bf
 random3      1 off 6291ef206cc13761
-random3      1 on  a4e8c5aebdc54535
+random3      1 on  03436042bdc54535
 random3      2 off 78a48c4df62d79e9
 random3      2 on  9b28a14997ba4d31
 random3      3 off 7d26166e1655689e
@@ -51,7 +51,7 @@ heavy        1 on  259201722f625eab
 heavy        2 off b1dba3280b4c782e
 heavy        2 on  61d26ef5134ac6f1
 heavy        3 off 00c6167d046f9dab
-heavy        3 on  6b9289799eca5b25
+heavy        3 on  a1391c39e69b493e
 fill         1 off 993a41cbe8fa3bc8
 fill         1 on  10f4f00a89d8b9a2
 fill         2 off b2adb0b63a5ecce5

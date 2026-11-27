@@ -2,9 +2,9 @@
  * The perspective-correct texturing helpers of src/soft/raster.h
  * (jbi_persp_setup, jbi_persp_row, jbi_persp_at) on a local triangle: the
  * part of the seed GPU test's perspective clamp checks that a call trace
- * cannot carry (tests/seed holds the drawn part). Exact values at a vertex,
- * and clamping to the texture coordinates' bounding box far outside the
- * triangle.
+ * cannot carry (tests/seed holds the drawn part). Exact values at a vertex
+ * (with no bias), and clamping to the texture coordinates' bounding box far
+ * outside the triangle. tests/persp_exact.c checks the arithmetic itself.
  */
 #include <stdio.h>
 #include <string.h>
@@ -26,7 +26,9 @@ int main(void)
 {
     jbi_prim p;
     jbi_persp pp;
-    double X[3] = {10, 50, 12}, Y[3] = {10, 12, 40}, row[JBI_PERSP_ATTRS + 1];
+    /* Pixels (10, 10), (50, 12), (12, 40), in 1/256 pixel. */
+    int64_t X[3] = {10 * 256, 50 * 256, 12 * 256}, Y[3] = {10 * 256, 12 * 256, 40 * 256};
+    jbi_i128 row[JBI_PERSP_ATTRS + 1];
     long long out[JBI_PERSP_ATTRS];
     int i, ok = 1;
 
@@ -46,15 +48,15 @@ int main(void)
     check("setup", jbi_persp_setup(&pp, &p, X, Y, 0), 1);
 
     jbi_persp_row(&pp, 10, row);
-    jbi_persp_at(&pp, row, 10, 16, 0, out);
-    check("exact u at a vertex", out[0], 10 << 16);
-    check("exact v at a vertex", out[1], 5 << 16);
+    jbi_persp_at(&pp, row, 10, 32, 0, out);
+    check("exact u at a vertex", out[0], 10ll << 32);
+    check("exact v at a vertex", out[1], 5ll << 32);
 
     for (i = -400; i <= 400; i += 7) {
         jbi_persp_row(&pp, i, row);
-        jbi_persp_at(&pp, row, -i * 3, 16, 0, out);
-        ok &= out[0] >= 10 << 16 && out[0] <= 20 << 16 && out[1] >= 5 << 16 &&
-              out[1] <= 15 << 16;
+        jbi_persp_at(&pp, row, -i * 3, 32, 0, out);
+        ok &= out[0] >= 10ll << 32 && out[0] <= 20ll << 32 && out[1] >= 5ll << 32 &&
+              out[1] <= 15ll << 32;
     }
     check("clamped to the bounding box outside the triangle", ok, 1);
 

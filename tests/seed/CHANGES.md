@@ -125,3 +125,28 @@ Three targeted fixes measured individually with `measure.sh` across recorded 1x/
 - **Scaled gradients:** the scaled rasteriser previously clamped each gradient component to `2^30`, which distorted steep slivers produced with precise vertices. Keeping gradients exact in 128-bit arithmetic and splitting spans on range boundaries affects only triangles whose gradient exceeds `2^18` per 1x pixel (impossible for integer-vertex triangles, where the maximum is `255 * 1023`). Instrumented runs logged zero clamped gradients in the seed sequence (all scales), `determinism_threads` (48 cases), `first-light` and `jb-bench`. `tests/hires_slivers.c` tests these slivers directly.
 - **Scaled y-major lines:** the scaled pass previously floored a y-major line's minor coordinate to `1/256` before adding `1/2`, causing coordinates in `(k + 1/2, k + 1/2 + 1/256)` to round down as ties. Rounding the exact rational coordinate affects only y-major scaled bands in that interval (shifting them one scaled column right) and never touches 1x VRAM or x-major lines. Instrumented checks logged 812 changed bands (330 at 2x, 482 at 3x, all y-major, none in the seed sequence); across the 372 dumps of `determinism_threads`' 48 cases, 1x VRAM was identical everywhere and frames differed in 388 scaled pixels (46 in `heavy` 2x on, 71 in `heavy` 3x on, the rest in `random0`–`3`: 372 directly on shifted band edges and 16 where 15-bit textured primitives sampled those scaled columns). `tests/hires_lines.c` tests the exact rational rule across all eight octants and scales.
 - **Dither setter:** `jb_set_dither` modifies only the dither bit without re-issuing `GP0(E1h)`, keeping `GPUSTAT` bit 15 and the rest of the draw mode intact (`tests/api_draw_mode.c`).
+
+## Perspective-correct texturing in integer arithmetic
+
+**Evidence:** perspective-correct texturing is a non-console option (off by default), so no console dump applies; this is a deliberate change to that option. The `double` planes and per-pixel division (`src/soft/raster.h`, 0.1) are replaced by exact integer arithmetic: planes held exactly in 128 bits, anchored at vertex 0's pixel, and one normalised 64-by-64 division per attribute giving 22 fraction bits. A GPU backend can reproduce that bit for bit, and it is right where the `double` code was not: at every exact end point of every triangle the value before the bias is within `2^-21.99` of the exact one and exactly equal to it where that is an integer, while the `double` setup could miss by up to the whole attribute range on slivers with extreme depth ratios, and could use up the whole `2^-16` bias on an integer value. `tests/persp_exact.c` checks the evaluator against an exact `__int128` evaluation over the inputs the rasterisers can give it, and both of those `double` failures. Span rules, the bias and the clamps are unchanged.
+
+**Swap test:** the new code with the old `double` evaluator swapped back in behind the new interface passed the whole suite (330 tests) with every stored hash unchanged, so the evaluator is the only source of change.
+
+Measured with `measure.sh` at the recorded scales, 3x, 4x and 8x (283 VRAM images each): nothing changed at the recorded scales, 3x or 4x, and no 1x pixel changed at any scale.
+
+| Scene | Captures changed | End, 1x | End, scaled | Most |
+|---|---|---|---|---|
+| `27-persp_threads` | 4 at 8x only (ops 7302, 7304, 8764, 8766: the same VRAM) | — | — | 1 at 8x, `(3241, 160)`, green −1 step, bit 15 changed |
+
+**Envelope:** only pixels of perspective-correct triangles may move, through the low bits of their exact end values (22 fraction bits against the `double` code's 52), carried by the unchanged linear steps between them. The one pixel lies in a flat-shaded perspective triangle's segment `[3236, 3244)` of row 160, whose exact `v` runs from 11.146784 to 10.911905; the step there lands at 10.99999994 against 11.00000004 before, so the texel sampled moves from `v = 11` to `v = 10` (its colour and bit 15). The exact perspective value at that pixel is 10.99922, so the new texel is the exact one. The six other perspective triangles covering the pixel sample the same texels and colours as before.
+
+Other stored values moved, each by a run with perspective-correct texturing on:
+
+| File | Moved |
+|---|---|
+| `tests/seed/scaled/8x.txt` | The four `27-persp_threads` captures above |
+| `examples/demo/expected.txt` | `all3` (3x, every switch on): 1 pixel in its 24 frames (22,135,680 pixels) |
+| `tests/draw3d_scene.txt` | `float2both` (2x, precise vertices and perspective on): 1 pixel in its 10 frames (3,072,000 pixels) |
+| `tests/determinism_threads.txt` | `random3` at 1x and `heavy` at 3x, options on |
+
+Every run with perspective-correct texturing off throughout is unchanged, as are the seed traces and golden PNGs, `scaled/3x.txt` and `4x.txt`, the other perspective-on runs (the demo's `persp`, `gte1perspective` and `gte2both` of `draw3d_scene`, the other 19 option-on hashes of `determinism_threads`), `examples/first-light/expected.txt`, `tests/console_scene/expected.txt`, `tests/api_files.c`, `tests/seed_rtt.c`, `tools/jb-bench/bench.c` (`checks[]`) and the conformance tests at 1x, 2x and 3x. `tests/seed_persp.c` now checks its vertex values at 32 fraction bits with no bias (16 bits before), exactly.

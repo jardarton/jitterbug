@@ -267,8 +267,8 @@ static inline void gradient(int a0, int a1, int a2, const jbi_vertex *v0,
 }
 
 /* A small bias for perspective values, so that values on an integer do
-   not truncate below it. */
-#define PBIAS (1.0 / 65536)
+   not truncate below it: 2^-16. */
+#define PBIAS ((i64)1 << (FRAC - 16))
 
 /*
  * Pixels [xl, xr) of row y of a perspective-correct triangle: the exact
@@ -279,7 +279,7 @@ static inline void gradient(int a0, int a1, int a2, const jbi_vertex *v0,
 static __attribute__((noinline)) void persp_span(Span *s, SpanFn fn, const jbi_persp *pp, int len,
                                                  int y, int xl, int xr)
 {
-    double row[JBI_PERSP_ATTRS + 1];
+    jbi_i128 row[JBI_PERSP_ATTRS + 1];
     long long a[JBI_PERSP_ATTRS], b[JBI_PERSP_ATTRS];
     int x0, x1, e, k, n = pp->count;
 
@@ -451,7 +451,8 @@ static void raster_triangle(const jbi_prim *p, const jbi_rows *rows, const jbi_t
     flat[1] = v0->g;
     flat[2] = v0->b;
     if (textured && (flags & JBI_F_PERSP) && target->persp) {
-        double X[3] = {v0->x, v1->x, v2->x}, Y[3] = {v0->y, v1->y, v2->y};
+        int64_t X[3] = {(int64_t)v0->x * 256, (int64_t)v1->x * 256, (int64_t)v2->x * 256};
+        int64_t Y[3] = {(int64_t)v0->y * 256, (int64_t)v1->y * 256, (int64_t)v2->y * 256};
         const uint8_t(*pa)[5] = p->u.tri.pattr;
         int pg = gouraud && !(pa[0][2] == pa[1][2] && pa[0][2] == pa[2][2] &&
                               pa[0][3] == pa[1][3] && pa[0][3] == pa[2][3] &&

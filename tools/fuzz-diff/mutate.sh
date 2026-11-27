@@ -11,13 +11,16 @@
 #   gouraud-tex a Gouraud textured triangle whose colours vary blends B - F
 #               whatever its mode (draw_tri)
 #   uv-varies   a textured triangle whose texture coordinates vary blends
-#               B - F whatever its mode (draw_tri: their gradients are not
-#               zero)
+#               B - F whatever its mode (jbi_rec_tri, from the vertices'
+#               u and v, so perspective triangles too)
 #   avg-up      blend mode 0 rounds up: (B + F + 1) / 2 (jbi_blend)
 #   outside-right
 #               a polygon clipped at the drawing area's right edge also
 #               writes the pixel just right of it on its first row drawn
-#               (tri_rows)
+#               (tri_rows). That row is the record's y0, the triangle's top
+#               row cut to the clip, as before; and a row's right end only
+#               passes the bounds' x1 when x1 is the clip's (the bounds are
+#               the vertices' box in the clip), so the bug is the same.
 #   stray-above a rectangle clipped at the drawing area's top edge also
 #               writes its first column's pixel in the row above the area
 #               (draw_rect)
@@ -53,8 +56,8 @@ gouraud-tex)
     sub src/soft/raster.c "    s.semi_mode = r->d.semi_mode;" \
         "    s.semi_mode = t.textured && t.gouraud ? 2 : r->d.semi_mode;" ;;
 uv-varies)
-    sub src/soft/raster.c "    s.semi_mode = r->d.semi_mode;" \
-        "    s.semi_mode = t.textured && (r->dx[3] || r->dy[3] || r->dx[4] || r->dy[4]) ? 2 : r->d.semi_mode;" ;;
+    sub src/raster/setup.c "    /* The affine values: interpolated colours, and texture coordinates" \
+        "    if (textured && (v[0].u != v[1].u || v[0].u != v[2].u || v[0].v != v[1].v || v[0].v != v[2].v)) r->d.semi_mode = 2; /* The affine values: interpolated colours, and texture coordinates" ;;
 avg-up)
     sub src/soft/raster.h "        r = (br + r) >> 1;" "        r = (br + r + 1) >> 1;"
     sub src/soft/raster.h "        g = (bg + g) >> 1;" "        g = (bg + g + 1) >> 1;"

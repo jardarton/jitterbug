@@ -265,3 +265,17 @@ void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx)
 }
 
 #endif /* JBI_NO_THREADS */
+
+int jbi_threads_wanted(int threads)
+{
+    if (threads <= 0) {
+        /* auto: the CPUs there are, up to 16. Even at 1x, rasterising in
+           parallel halves the frame time. */
+        threads = jbi_cpu_count();
+        if (threads > JBI_THREADS_AUTO)
+            threads = JBI_THREADS_AUTO;
+    }
+    if (threads > JBI_THREADS_MAX)
+        threads = JBI_THREADS_MAX;
+    return threads < 1 ? 1 : threads;
+}

@@ -227,10 +227,27 @@ void jbi_policy_load(jbi_policy *pol);
 void jbi_policy_store(jbi_policy *pol);
 void jbi_policy_store_1x(jbi_policy *pol, int x, int y, int w, int h);
 void jbi_policy_copy(jbi_policy *pol, int sx, int sy, int dx, int dy, int w, int h);
+/*
+ * The display area a scanout reads (backend.h, scanout), the same for
+ * every backend: w0 x h0 as asked, or 512 x 256 15-bit when either is
+ * 0 or less (no display area set), then at most 512 rows and 1024 pixels
+ * a row, 682 in 24-bit mode (2046 of a row's 2048 bytes). *rgb24 is the
+ * mode in effect: 15-bit for the default area whatever was asked.
+ */
+enum {
+    JBI_DISPLAY_DEFAULT_W = 512,
+    JBI_DISPLAY_DEFAULT_H = 256,
+    JBI_DISPLAY_MAX_W = JBI_VRAM_W,
+    JBI_DISPLAY_MAX_H = JBI_VRAM_H,
+    JBI_DISPLAY_MAX_W24 = JBI_VRAM_W * 2 / 3,
+};
+void jbi_display_area(int w0, int h0, int rgb24_mode, int *w, int *h, int *rgb24);
+
 /* The display area as the backend scans it out (backend.h, scanout),
-   after its default and limits: w x h display pixels at (x, y), wrapping,
-   in 24-bit mode with rgb24. The 1x pixels this reads are w x h, or in
-   24-bit mode the (3w + 1) / 2 pixels holding its bytes. */
+   after its default and limits (jbi_display_area): w x h display pixels
+   at (x, y), wrapping, in 24-bit mode with rgb24. The 1x pixels this
+   reads are w x h, or in 24-bit mode the (3w + 1) / 2 pixels holding its
+   bytes. */
 void jbi_policy_scanout(jbi_policy *pol, int x, int y, int w, int h, int rgb24, int enabled);
 
 /* Before the backend changes its configuration (backend.h, configure):

@@ -9,8 +9,6 @@
 
 #include "soft/soft_state.h"
 
-enum { MAX_DISP_W = 1024, MAX_DISP_H = 512 };
-
 /*
  * Copies the display area into pixels, wrapping at the VRAM edges like the
  * display fetch. In 24-bit mode the area's bytes are R, G, B triples read
@@ -28,20 +26,11 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
                      void *pixels, int *width, int *height, int *stride_out)
 {
     jbi_soft *s = (jbi_soft *)b;
-    int w = 512, h = 256, rgb24 = 0, row, stride, n = s->scale;
+    int w, h, rgb24, row, stride, n = s->scale;
     uint8_t *frame = pixels;
 
-    if (w0 > 0 && h0 > 0) {
-        w = w0;
-        h = h0;
-        rgb24 = rgb24_mode != 0;
-    }
-    if (h > MAX_DISP_H)
-        h = MAX_DISP_H;
-    if (rgb24 && w > MAX_DISP_W * 2 / 3)
-        w = MAX_DISP_W * 2 / 3;
-    if (!rgb24 && w > MAX_DISP_W)
-        w = MAX_DISP_W;
+    /* The default area and the limits every backend applies. */
+    jbi_display_area(w0, h0, rgb24_mode, &w, &h, &rgb24);
     stride = (rgb24 ? w * 3 : w * 2) * n;
     /* Queued drawing finished, and stale 1x tiles filled in where the 1x
        VRAM is read: for 24-bit display above 1x (soft.c), and at 1x. */

@@ -506,6 +506,22 @@ void jbi_policy_copy(jbi_policy *pol, int sx, int sy, int dx, int dy, int w, int
         jbi_policy_mark_stale(pol, dx, dy, w, h);
 }
 
+void jbi_display_area(int w0, int h0, int rgb24_mode, int *w, int *h, int *rgb24)
+{
+    *w = JBI_DISPLAY_DEFAULT_W;
+    *h = JBI_DISPLAY_DEFAULT_H;
+    *rgb24 = 0;
+    if (w0 > 0 && h0 > 0) {
+        *w = w0;
+        *h = h0;
+        *rgb24 = rgb24_mode != 0;
+    }
+    if (*h > JBI_DISPLAY_MAX_H)
+        *h = JBI_DISPLAY_MAX_H;
+    if (*w > (*rgb24 ? JBI_DISPLAY_MAX_W24 : JBI_DISPLAY_MAX_W))
+        *w = *rgb24 ? JBI_DISPLAY_MAX_W24 : JBI_DISPLAY_MAX_W;
+}
+
 /* 15-bit display above 1x reads the scaled VRAM; 24-bit display, and any
    at 1x, the 1x VRAM: in 24-bit mode three bytes a pixel, from the byte
    address of (x, y). */

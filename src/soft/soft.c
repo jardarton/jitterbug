@@ -77,8 +77,6 @@ enum {
     TILE_SHIFT = JBI_SOFT_TILE_SHIFT,
     TILE_COLS = JBI_SOFT_TILE_COLS,
     TILE_ROWS = JBI_SOFT_TILE_ROWS,
-    THREADS_MAX = 64,  /* threads a configuration may ask for */
-    THREADS_AUTO = 16, /* at most, for threads 0 */
 };
 
 /* A message through the configured log callback; nothing without one. */
@@ -487,25 +485,10 @@ static void drop_scaled(jbi_soft *s)
     s->queue = NULL;
 }
 
-/* The threads a request for `threads` means (jbi_config), at least 1. */
-static int wanted_threads(int threads)
-{
-    if (threads <= 0) {
-        /* auto: the CPUs there are, up to 16. Even at 1x, rasterising in
-           parallel halves the frame time. */
-        threads = jbi_cpu_count();
-        if (threads > THREADS_AUTO)
-            threads = THREADS_AUTO;
-    }
-    if (threads > THREADS_MAX)
-        threads = THREADS_MAX;
-    return threads < 1 ? 1 : threads;
-}
-
 /* Those threads started: the number there now are for the request. */
 static int start_threads(jbi_soft *s, int threads)
 {
-    threads = wanted_threads(threads);
+    threads = jbi_threads_wanted(threads);
     if (threads > 1) {
         int want = threads;
 
@@ -527,7 +510,7 @@ static int soft_set_threads(jbi_backend *b, int threads)
     jbi_soft *s = (jbi_soft *)b;
 
     jbi_soft_flush(s);
-    threads = wanted_threads(threads); /* once: "automatic" asks the host */
+    threads = jbi_threads_wanted(threads); /* once: "automatic" asks the host */
     if (s->queue == NULL && threads > 1 && jbi_pool_can_grow()) {
         /* 1x on one thread until now, drawing each primitive at once. The
            queue comes before the threads, so that without it none start;

@@ -23,6 +23,17 @@ int jbi_cpu_count(void);
 /* Whether this build can start threads at all (0 with JBI_NO_THREADS). */
 int jbi_pool_can_grow(void);
 
+/*
+ * The rasterising threads a request for `threads` means (jbi_config), at
+ * least 1: 0 or less is one per CPU up to 16, and no request gets more
+ * than 64. The software backend starts that many where the build can
+ * (jbi_pool_can_grow); a backend without a pool reports the same count
+ * for the same request, which the trace replayer and determinism_threads
+ * check.
+ */
+enum { JBI_THREADS_AUTO = 16, JBI_THREADS_MAX = 64 };
+int jbi_threads_wanted(int threads);
+
 /* A pool of one worker, the calling thread, in memory from a (copied);
    NULL without memory. */
 jbi_pool *jbi_pool_create(const jbi_allocator *a);

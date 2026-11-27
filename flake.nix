@@ -147,6 +147,9 @@
       # Mesa's software Vulkan driver, for tests without a GPU.
       lavapipeIcd =
         pkgs: "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
+      # Khronos' validation layer, which the Vulkan tests run with
+      # (tests/CMakeLists.txt), as the directory of its manifest.
+      validationLayers = pkgs: "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
 
       # No test may re-bless the seed scenes (docs/testing.md, "Seed traces
       # and re-blessing"): none runs rebless.sh, and the one that passes
@@ -179,6 +182,8 @@
             pkgs.ninja
             # jitterbug.pc is checked as it is installed.
             pkgs.validatePkgConfig
+            # The Vulkan backend's shaders, compiled to SPIR-V as it builds.
+            pkgs.glslang
           ];
           buildInputs = [
             pkgs.vulkan-headers
@@ -199,6 +204,7 @@
             (lib.cmakeBool "JB_TOOLS" true)
             (lib.cmakeFeature "JB_VULKAN" "ON")
             (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
+            (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
             # The conformance programs not in the repository (tests/conformance).
             (lib.cmakeFeature "JB_CONFORMANCE_FETCHED" "${conformanceLists pkgs}")
             # A probe_pty_* test without a pseudo-terminal fails here
@@ -231,7 +237,11 @@
             runHook postInstall
           '';
           doCheck = true;
-          nativeCheckInputs = [ pkgs.jq ];
+          nativeCheckInputs = [
+            pkgs.jq
+            # The Vulkan tests run with it (JB_VK_LAYER_PATH).
+            pkgs.vulkan-validation-layers
+          ];
           # lavapipe wants somewhere to keep its shader cache.
           preCheck = ''
             export HOME=$TMPDIR
@@ -969,7 +979,9 @@
             # and their tests.
             pkgs.emscripten
             pkgs.nodejs
-            # The Vulkan backend (todo.md, "Planned after 0.1").
+            # The Vulkan backend (src/vk): headers, the loader its tests
+            # open, glslang for its shaders, the validation layer its tests
+            # run with, and tools to look at devices and SPIR-V.
             pkgs.vulkan-headers
             pkgs.vulkan-loader
             pkgs.spirv-cross
@@ -979,8 +991,10 @@
           ]
           # The hardware probe's MIPS build (tools/probe/probe/psx/build.sh).
           ++ probeToolchain pkgs;
-          # CMake reads this and runs the Vulkan tests on lavapipe.
+          # CMake reads these and runs the Vulkan tests on lavapipe, with
+          # the validation layer.
           JB_LAVAPIPE_ICD = lavapipeIcd pkgs;
+          JB_VK_LAYER_PATH = validationLayers pkgs;
         };
       });
     };

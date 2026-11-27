@@ -25,6 +25,8 @@ option(JB_INSTALL "Install the library, its header, CMake package and pkg-config
   ${PROJECT_IS_TOP_LEVEL})
 set(JB_LAVAPIPE_ICD "$ENV{JB_LAVAPIPE_ICD}" CACHE FILEPATH
   "Mesa's software Vulkan driver (lvp_icd.*.json), for Vulkan tests without a GPU")
+set(JB_VK_LAYER_PATH "$ENV{JB_VK_LAYER_PATH}" CACHE PATH
+  "Khronos' validation layer (the directory of VkLayer_khronos_validation.json), for the Vulkan tests")
 
 # The web build is single-threaded: threads in a browser need cross-origin
 # isolation headers (docs/design.md, "Design choices for 0.1").

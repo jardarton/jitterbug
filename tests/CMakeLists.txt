@@ -94,6 +94,45 @@ else()
   message(FATAL_ERROR "JB_ISA_EXPECT: only x86-64-v3 is known, not ${JB_ISA_EXPECT}")
 endif()
 
+# The Vulkan tests run on Mesa's software driver (JB_LAVAPIPE_ICD), with no
+# GPU and no display, and with nothing but it and, where given, Khronos'
+# validation layer (JB_VK_LAYER_PATH): the loader reads only these, and
+# implicit layers stay off. The Vulkan backend will open the loader itself,
+# so its directory is put on the library path.
+# tests/lsan.supp: the driver's own leaks are not ours to fix.
+if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
+  set(_jb_vk_env
+    "VK_DRIVER_FILES=${JB_LAVAPIPE_ICD}"
+    "VK_ICD_FILENAMES=${JB_LAVAPIPE_ICD}"
+    "VK_LOADER_LAYERS_DISABLE=~implicit~"
+    "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp:print_suppressions=0")
+  set(_jb_vk_env_mod "")
+  if(Vulkan_LIBRARY)
+    get_filename_component(_jb_vk_loader_dir "${Vulkan_LIBRARY}" DIRECTORY)
+    list(APPEND _jb_vk_env_mod "LD_LIBRARY_PATH=path_list_prepend:${_jb_vk_loader_dir}")
+  endif()
+  # Validation: required where the build asked for Vulkan (JB_VULKAN=ON, as
+  # the flake's checks do), else used where it is found.
+  set(_jb_vk_validation "")
+  set(_jb_vk_layers "${JB_VK_LAYER_PATH}")
+  if(NOT _jb_vk_layers)
+    find_path(JB_VK_LAYER_FOUND VkLayer_khronos_validation.json
+      PATH_SUFFIXES share/vulkan/explicit_layer.d)
+    if(JB_VK_LAYER_FOUND)
+      set(_jb_vk_layers "${JB_VK_LAYER_FOUND}")
+    endif()
+  endif()
+  if(_jb_vk_layers AND EXISTS "${_jb_vk_layers}/VkLayer_khronos_validation.json")
+    list(APPEND _jb_vk_env "VK_ADD_LAYER_PATH=${_jb_vk_layers}")
+    set(_jb_vk_validation --validation)
+  elseif(JB_VULKAN STREQUAL "ON")
+    message(FATAL_ERROR "JB_VULKAN=ON with JB_LAVAPIPE_ICD, but no validation layer: set "
+      "JB_VK_LAYER_PATH to the directory of VkLayer_khronos_validation.json")
+  else()
+    message(STATUS "No Vulkan validation layer (JB_VK_LAYER_PATH): the Vulkan tests run without it")
+  endif()
+endif()
+
 # vk_smoke: a Vulkan instance and device on Mesa's software driver, with no
 # display. It shows this machine can run the cross-backend tests.
 if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
@@ -102,11 +141,9 @@ if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
   set_target_properties(test_vk_smoke PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   add_test(NAME vk_smoke COMMAND test_vk_smoke)
-  # tests/lsan.supp: the driver's own leaks are not ours to fix.
-  set_tests_properties(vk_smoke PROPERTIES ENVIRONMENT
-    "VK_DRIVER_FILES=${JB_LAVAPIPE_ICD};VK_ICD_FILENAMES=${JB_LAVAPIPE_ICD};VK_LOADER_LAYERS_DISABLE=~implicit~;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp:print_suppressions=0")
+  set_tests_properties(vk_smoke PROPERTIES ENVIRONMENT "${_jb_vk_env}")
 elseif(JB_HAVE_VULKAN)
-  message(STATUS "JB_LAVAPIPE_ICD not set: skipping the vk_smoke test")
+  message(STATUS "JB_LAVAPIPE_ICD not set: skipping the Vulkan tests")
 endif()
 
 # The backend a test runs on (backend_select.h): JB_TEST_BACKEND=soft (the

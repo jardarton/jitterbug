@@ -1,0 +1,115 @@
+/*
+ * The Vulkan backend (backend.h), jitterbug_vk: VRAM on the device, drawn
+ * by compute shaders that follow the software backend's rules
+ * (src/soft) to the bit, from the records and the queue policy every
+ * backend shares (src/raster). The core never depends on it: whoever
+ * links jitterbug_vk creates the backend and hands it to a context.
+ *
+ * This version works at 1x only and draws fills; transfers, scanout and
+ * the configuration calls are complete. Triangles, rectangles and lines
+ * go through the queue policy, so its state stays what the software
+ * backend's would be, but are not drawn: jbi_vk_unsupported_draws says
+ * that happened.
+ *
+ * libvulkan is opened when a backend is created (src/vk/loader.c), not
+ * linked: a program linking jitterbug_vk runs, and can fall back to the
+ * software backend, where Vulkan is missing.
+ *
+ * Choosing the device. Among the devices with what the backend needs
+ * (Vulkan 1.2, shaderInt64, timelineSemaphore, a compute queue), a
+ * discrete GPU is preferred, then an integrated one, a virtual one, a CPU
+ * one, in that order, and the loader's order among equals. The choice can
+ * be forced by jbi_vk_options.device or, when that is NULL, the
+ * environment variable JB_VULKAN_DEVICE: a decimal number is an index in
+ * the loader's list of devices, anything else a part of the device's name
+ * (case-sensitive; the first device whose name contains it). A forced
+ * device is the only one tried: if it is missing or lacks what is needed,
+ * creation fails with JBI_VK_UNSUPPORTED.
+ */
+#ifndef JBI_VK_VK_H
+#define JBI_VK_VK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/backend.h"
+#include "core/config.h"
+
+/* Why jbi_vk_create returned NULL. */
+enum {
+    JBI_VK_OK = 0,
+    /* No loader, no device with what the backend needs, a forced device
+       that is not there or lacks it, a validation layer asked for and
+       missing, or the driver refusing to start. */
+    JBI_VK_UNSUPPORTED,
+    /* Host memory (the configuration's allocator, or the driver's) or
+       device memory ran out. */
+    JBI_VK_NO_MEMORY,
+};
+
+typedef struct jbi_vk_options {
+    /* The device to use (above, "Choosing the device"); NULL reads
+       JB_VULKAN_DEVICE, and without it the best device is chosen. */
+    const char *device;
+    /* The Vulkan loader to open, a file name or path; NULL for the
+       platform's (libvulkan.so.1 and libvulkan.so, libvulkan.1.dylib,
+       vulkan-1.dll). */
+    const char *loader;
+    /* Nonzero, or JB_VULKAN_VALIDATION set to 1: run with Khronos'
+       validation layer, synchronisation validation included where the
+       layer has it, and report every message it gives through the
+       configuration's log, errors beginning "jitterbug: Vulkan validation
+       error: ". Fails with JBI_VK_UNSUPPORTED without the layer. */
+    int validation;
+} jbi_vk_options;
+
+/*
+ * A Vulkan backend configured from cfg (scale, dither, threads, exact_1x,
+ * log, alloc), with VRAM zero; opt NULL for the defaults. *scale gets the
+ * scale in effect (1 in this version). NULL on failure, with *result
+ * saying why (JBI_VK_*); result may be NULL.
+ */
+jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int *scale,
+                           int *result);
+
+/* ------------------------------------------------------------------------ */
+/* Tests only. */
+
+typedef struct jbi_vk jbi_vk;
+
+/* The backend as a Vulkan one, or NULL if it is another kind. */
+jbi_vk *jbi_vk_from(jbi_backend *b);
+
+/* How many triangles, rectangles and lines were submitted, which this
+   version does not draw. */
+long jbi_vk_unsupported_draws(const jbi_vk *v);
+
+/* Whether the device failed after creation (lost, or out of memory in a
+   submission). From then on nothing reaches VRAM, and store and scanout
+   return zeros; the failure is logged. */
+int jbi_vk_failed(const jbi_vk *v);
+
+/* The device in use, as the driver names it. */
+const char *jbi_vk_device_name(const jbi_vk *v);
+
+/* What has run on the device: command buffers submitted, dispatches and
+   copies recorded, and the timeline semaphore's value (the submissions
+   the device has finished). */
+typedef struct jbi_vk_stats {
+    uint64_t submits, dispatches, copies, completed;
+} jbi_vk_stats;
+void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
+
+/*
+ * Runs a compute shader on the backend's device, after everything
+ * recorded so far has finished (queued primitives stay queued): spirv
+ * (bytes long) with one storage buffer at set 0, binding 0, holding a copy
+ * of data (size bytes, a multiple of 4) that is copied back when it is
+ * done, push constants push (push_size bytes, at most 128, 0 for none) and
+ * groups x 1 x 1 workgroups. Returns 1, or 0 if it could not be run
+ * (logged). For shader tests (tests/vk_wide.c).
+ */
+int jbi_vk_run_compute(jbi_vk *v, const uint32_t *spirv, size_t bytes, void *data, size_t size,
+                       const void *push, uint32_t push_size, uint32_t groups);
+
+#endif

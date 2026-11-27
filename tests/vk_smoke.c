@@ -1,9 +1,11 @@
 /*
- * A Vulkan instance and a device with a graphics queue, with no display.
- * ctest points the loader at Mesa's software driver (JB_LAVAPIPE_ICD), so
- * this runs without a GPU. It tests the machine, not jitterbug: the Vulkan
- * backend's tests (todo.md, "Planned after 0.1") need exactly this to work in
- * the sandbox that `nix flake check` builds in.
+ * A Vulkan instance and a device with what the Vulkan backend needs
+ * (src/vk/loader.c): Vulkan 1.2, a compute queue, and shaderInt64 and
+ * timelineSemaphore enabled, with no display. ctest points the loader at
+ * Mesa's software driver (JB_LAVAPIPE_ICD), so this runs without a GPU. It
+ * tests the machine, not jitterbug: the Vulkan backend's tests (vk_backend,
+ * vk_wide) need exactly this to work in the sandbox that `nix flake check`
+ * builds in, and this says plainly when it does not.
  */
 #include <vulkan/vulkan.h>
 
@@ -20,17 +22,23 @@ int main(void)
     VkInstance instance;
     VkPhysicalDevice devices[MAX_DEVICES];
     VkPhysicalDeviceProperties props;
+    VkPhysicalDeviceVulkan12Features f12 = {0};
+    VkPhysicalDeviceFeatures2 features = {0};
     VkQueueFamilyProperties families[MAX_FAMILIES];
     VkDeviceQueueCreateInfo queue_info = {0};
     VkDeviceCreateInfo device_info = {0};
     VkDevice device;
-    uint32_t device_count = MAX_DEVICES, family_count = MAX_FAMILIES, family;
+    uint32_t device_count = MAX_DEVICES, family_count = MAX_FAMILIES, family, version = 0;
     const float priority = 1.0f;
     VkResult r;
 
+    if (vkEnumerateInstanceVersion(&version) != VK_SUCCESS || version < VK_API_VERSION_1_2) {
+        printf("FAIL: the Vulkan loader is older than 1.2\n");
+        return 1;
+    }
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "jitterbug vk_smoke";
-    app.apiVersion = VK_API_VERSION_1_1;
+    app.apiVersion = VK_API_VERSION_1_2;
     instance_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     instance_info.pApplicationInfo = &app;
     r = vkCreateInstance(&instance_info, NULL, &instance);
@@ -46,31 +54,55 @@ int main(void)
         return 1;
     }
     vkGetPhysicalDeviceProperties(devices[0], &props);
-
-    vkGetPhysicalDeviceQueueFamilyProperties(devices[0], &family_count, families);
-    for (family = 0; family < family_count; family++)
-        if (families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)
-            break;
-    if (family == family_count) {
-        printf("FAIL: %s has no graphics queue\n", props.deviceName);
+    if (props.apiVersion < VK_API_VERSION_1_2) {
+        printf("FAIL: %s is older than Vulkan 1.2\n", props.deviceName);
+        return 1;
+    }
+    f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features.pNext = &f12;
+    vkGetPhysicalDeviceFeatures2(devices[0], &features);
+    if (!features.features.shaderInt64 || !f12.timelineSemaphore) {
+        printf("FAIL: %s lacks shaderInt64 or timelineSemaphore\n", props.deviceName);
         return 1;
     }
 
-    queue_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    queue_info.queueFamilyIndex = family;
-    queue_info.queueCount = 1;
-    queue_info.pQueuePriorities = &priority;
-    device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    device_info.queueCreateInfoCount = 1;
-    device_info.pQueueCreateInfos = &queue_info;
-    r = vkCreateDevice(devices[0], &device_info, NULL, &device);
+    vkGetPhysicalDeviceQueueFamilyProperties(devices[0], &family_count, families);
+    for (family = 0; family < family_count; family++)
+        if (families[family].queueFlags & VK_QUEUE_COMPUTE_BIT)
+            break;
+    if (family == family_count) {
+        printf("FAIL: %s has no compute queue\n", props.deviceName);
+        return 1;
+    }
+
+    /* Only the two features the backend enables. */
+    {
+        VkPhysicalDeviceVulkan12Features want = {0};
+
+        want.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        want.timelineSemaphore = VK_TRUE;
+        features.features = (VkPhysicalDeviceFeatures){0};
+        features.features.shaderInt64 = VK_TRUE;
+        features.pNext = &want;
+        queue_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        queue_info.queueFamilyIndex = family;
+        queue_info.queueCount = 1;
+        queue_info.pQueuePriorities = &priority;
+        device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+        device_info.pNext = &features;
+        device_info.queueCreateInfoCount = 1;
+        device_info.pQueueCreateInfos = &queue_info;
+        r = vkCreateDevice(devices[0], &device_info, NULL, &device);
+    }
     if (r != VK_SUCCESS) {
         printf("FAIL: vkCreateDevice returned %d on %s\n", (int)r, props.deviceName);
         return 1;
     }
 
-    printf("ok: %s, Vulkan %u.%u.%u\n", props.deviceName, VK_VERSION_MAJOR(props.apiVersion),
-           VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion));
+    printf("ok: %s, Vulkan %u.%u.%u, compute queue family %u\n", props.deviceName,
+           VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
+           VK_VERSION_PATCH(props.apiVersion), family);
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
     return 0;

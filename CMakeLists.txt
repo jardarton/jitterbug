@@ -269,17 +269,55 @@ target_compile_options(jitterbug PRIVATE
   $<TARGET_PROPERTY:jb_build_flags,INTERFACE_COMPILE_OPTIONS>)
 target_link_options(jitterbug PRIVATE $<TARGET_PROPERTY:jb_build_flags,INTERFACE_LINK_OPTIONS>)
 
-# The Vulkan backend comes after 0.1 (todo.md, "Planned after 0.1"). Until
-# then this only decides whether the lavapipe smoke test can be built.
+# The Vulkan backend, jitterbug_vk (src/vk/vk.h): a library of its own
+# beside jitterbug, which never depends on it. It opens libvulkan at run
+# time (src/vk/loader.h), so it needs the Vulkan headers to build but no
+# loader to link, and glslang to compile its shaders, which it embeds.
+# JB_VULKAN=AUTO builds it when both are found; ON requires them.
 set(JB_HAVE_VULKAN OFF)
 if(NOT JB_VULKAN STREQUAL "OFF")
-  find_package(Vulkan)
-  if(Vulkan_FOUND)
+  find_package(Vulkan QUIET COMPONENTS glslangValidator)
+  if(NOT Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
+    find_program(Vulkan_GLSLANG_VALIDATOR_EXECUTABLE NAMES glslangValidator glslang)
+  endif()
+  set(_jb_vk_missing "")
+  if(NOT Vulkan_INCLUDE_DIR OR NOT EXISTS "${Vulkan_INCLUDE_DIR}/vulkan/vulkan.h")
+    list(APPEND _jb_vk_missing "the Vulkan headers")
+  endif()
+  if(NOT Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
+    list(APPEND _jb_vk_missing "glslang (glslangValidator)")
+  endif()
+  if(EMSCRIPTEN)
+    list(APPEND _jb_vk_missing "a native build (not emscripten)")
+  endif()
+  if(_jb_vk_missing STREQUAL "")
     set(JB_HAVE_VULKAN ON)
   elseif(JB_VULKAN STREQUAL "ON")
-    message(FATAL_ERROR "JB_VULKAN=ON, but Vulkan was not found")
+    message(FATAL_ERROR "JB_VULKAN=ON, but these were not found: ${_jb_vk_missing}")
   else()
-    message(STATUS "Vulkan disabled: not found")
+    message(STATUS "Vulkan backend disabled: no ${_jb_vk_missing}")
+  endif()
+endif()
+
+if(JB_HAVE_VULKAN)
+  # Static and internal until the backend is public (it is not installed
+  # yet). It is built against the core's internals and linked beside them
+  # (jb_internal, which the tests that use it link): the core's symbols are
+  # not part of a shared jitterbug's exports.
+  add_library(jitterbug_vk STATIC
+    src/vk/loader.c)
+  set_target_properties(jitterbug_vk PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+    C_VISIBILITY_PRESET hidden
+    POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(jitterbug_vk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_include_directories(jitterbug_vk SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
+  target_link_libraries(jitterbug_vk PRIVATE jb_build_flags ${CMAKE_DL_LIBS})
+  if(NOT JB_THREADS)
+    target_compile_definitions(jitterbug_vk PRIVATE JBI_NO_THREADS)
   endif()
 endif()
 

@@ -97,8 +97,8 @@ endif()
 # The Vulkan tests run on Mesa's software driver (JB_LAVAPIPE_ICD), with no
 # GPU and no display, and with nothing but it and, where given, Khronos'
 # validation layer (JB_VK_LAYER_PATH): the loader reads only these, and
-# implicit layers stay off. The Vulkan backend will open the loader itself,
-# so its directory is put on the library path.
+# implicit layers stay off. The backend opens the loader itself
+# (src/vk/loader.h), so its directory is put on the library path.
 # tests/lsan.supp: the driver's own leaks are not ours to fix.
 if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
   set(_jb_vk_env
@@ -133,9 +133,11 @@ if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
   endif()
 endif()
 
-# vk_smoke: a Vulkan instance and device on Mesa's software driver, with no
-# display. It shows this machine can run the cross-backend tests.
-if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
+# vk_smoke: the machine can run the Vulkan tests: an instance and a device
+# with what the Vulkan backend needs (Vulkan 1.2, a compute queue,
+# shaderInt64, timelineSemaphore) on lavapipe. It tests the machine, not
+# jitterbug.
+if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD AND TARGET Vulkan::Vulkan)
   add_executable(test_vk_smoke vk_smoke.c)
   target_link_libraries(test_vk_smoke PRIVATE Vulkan::Vulkan jb_build_flags)
   set_target_properties(test_vk_smoke PROPERTIES
@@ -680,6 +682,13 @@ if(NOT EMSCRIPTEN)
   add_test(NAME exports COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug> -DTYPE=${_jb_type}
     -DNM=${CMAKE_NM} -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug.h
     -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+  # jitterbug_vk (a static library, with no API of its own yet) holds no
+  # writable data either: its function tables are each backend's own.
+  if(TARGET jitterbug_vk)
+    add_test(NAME exports_vk COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
+      -DTYPE=STATIC_LIBRARY -DNM=${CMAKE_NM} -DDATA_ONLY=ON
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+  endif()
 endif()
 
 # Conformance against the console: ps1-tests' GPU programs

@@ -1,0 +1,168 @@
+/*
+ * The Vulkan backend's own loader and device (loader.c): libvulkan opened
+ * at run time, the functions the backend calls looked up into tables of
+ * the backend's own, an instance and a device for Vulkan 1.2 with
+ * shaderInt64 and timelineSemaphore, and one compute queue.
+ *
+ * Why not link libvulkan, or use volk: linking would make every program
+ * that links jitterbug_vk fail to start where there is no Vulkan, and
+ * volk keeps its function pointers in writable globals, which the library
+ * has none of (tests/exports.cmake). Here each backend has its tables, so
+ * contexts on different threads (include/jitterbug.h) create and use
+ * theirs independently; dlopen is reference-counted and thread-safe.
+ *
+ * libvulkan is opened RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE: every symbol
+ * resolved up front, none put in the global namespace, and the library
+ * never unmapped, so that LeakSanitizer can still name its frames at exit
+ * (tests/lsan.supp suppresses the driver's own leaks by them).
+ */
+#ifndef JBI_VK_LOADER_H
+#define JBI_VK_LOADER_H
+
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+
+#include "core/alloc.h"
+#include "core/config.h"
+#include "vk/vk.h"
+
+/* Functions from vkGetInstanceProcAddr(NULL, ...). */
+#define JBI_VK_GLOBAL_FNS(X)                                                                   \
+    X(CreateInstance)                                                                          \
+    X(EnumerateInstanceLayerProperties)                                                        \
+    X(EnumerateInstanceExtensionProperties)
+
+/* From the instance. */
+#define JBI_VK_INSTANCE_FNS(X)                                                                 \
+    X(DestroyInstance)                                                                         \
+    X(EnumeratePhysicalDevices)                                                                \
+    X(GetPhysicalDeviceProperties)                                                             \
+    X(GetPhysicalDeviceFeatures2)                                                              \
+    X(GetPhysicalDeviceQueueFamilyProperties)                                                  \
+    X(GetPhysicalDeviceMemoryProperties)                                                       \
+    X(CreateDevice)                                                                            \
+    X(GetDeviceProcAddr)
+
+/* From the device (vkGetDeviceProcAddr). */
+#define JBI_VK_DEVICE_FNS(X)                                                                   \
+    X(DestroyDevice)                                                                           \
+    X(DeviceWaitIdle)                                                                          \
+    X(GetDeviceQueue)                                                                          \
+    X(QueueSubmit)                                                                             \
+    X(CreateBuffer)                                                                            \
+    X(DestroyBuffer)                                                                           \
+    X(GetBufferMemoryRequirements)                                                             \
+    X(AllocateMemory)                                                                          \
+    X(FreeMemory)                                                                              \
+    X(BindBufferMemory)                                                                        \
+    X(MapMemory)                                                                               \
+    X(UnmapMemory)                                                                             \
+    X(FlushMappedMemoryRanges)                                                                 \
+    X(InvalidateMappedMemoryRanges)                                                            \
+    X(CreateShaderModule)                                                                      \
+    X(DestroyShaderModule)                                                                     \
+    X(CreateDescriptorSetLayout)                                                               \
+    X(DestroyDescriptorSetLayout)                                                              \
+    X(CreatePipelineLayout)                                                                    \
+    X(DestroyPipelineLayout)                                                                   \
+    X(CreateComputePipelines)                                                                  \
+    X(DestroyPipeline)                                                                         \
+    X(CreateDescriptorPool)                                                                    \
+    X(DestroyDescriptorPool)                                                                   \
+    X(AllocateDescriptorSets)                                                                  \
+    X(UpdateDescriptorSets)                                                                    \
+    X(CreateCommandPool)                                                                       \
+    X(DestroyCommandPool)                                                                      \
+    X(ResetCommandPool)                                                                        \
+    X(AllocateCommandBuffers)                                                                  \
+    X(BeginCommandBuffer)                                                                      \
+    X(EndCommandBuffer)                                                                        \
+    X(CmdBindPipeline)                                                                         \
+    X(CmdBindDescriptorSets)                                                                   \
+    X(CmdPushConstants)                                                                        \
+    X(CmdDispatch)                                                                             \
+    X(CmdPipelineBarrier)                                                                      \
+    X(CmdCopyBuffer)                                                                           \
+    X(CmdFillBuffer)                                                                           \
+    X(CreateSemaphore)                                                                         \
+    X(DestroySemaphore)                                                                        \
+    X(WaitSemaphores)                                                                          \
+    X(GetSemaphoreCounterValue)
+
+/* One backend's tables: vk.Name is vkName. */
+typedef struct jbi_vk_fns {
+    PFN_vkGetInstanceProcAddr GetInstanceProcAddr;
+#define JBI_VK_FN_(name) PFN_vk##name name;
+    JBI_VK_GLOBAL_FNS(JBI_VK_FN_)
+    JBI_VK_INSTANCE_FNS(JBI_VK_FN_)
+    JBI_VK_DEVICE_FNS(JBI_VK_FN_)
+#undef JBI_VK_FN_
+    /* With validation (VK_EXT_debug_utils). */
+    PFN_vkCreateDebugUtilsMessengerEXT CreateDebugUtilsMessengerEXT;
+    PFN_vkDestroyDebugUtilsMessengerEXT DestroyDebugUtilsMessengerEXT;
+} jbi_vk_fns;
+
+/* The device a backend runs on. Its address is the validation callback's
+   user data, so it must not move while open. */
+typedef struct jbi_vk_device {
+    void *lib; /* the loader (dlopen) */
+    jbi_vk_fns vk;
+    VkInstance instance;
+    VkDebugUtilsMessengerEXT messenger;
+    VkPhysicalDevice phys;
+    VkPhysicalDeviceProperties props;
+    VkPhysicalDeviceMemoryProperties mem;
+    VkDevice device;
+    VkQueue queue;
+    uint32_t family;
+    jbi_log_fn log;
+    void *log_user;
+    long validation_errors;
+} jbi_vk_device;
+
+/* Opens the loader, the instance and the device; JBI_VK_OK, or
+   JBI_VK_UNSUPPORTED or JBI_VK_NO_MEMORY with everything opened closed
+   again (and the reason logged). Host arrays come from alloc. */
+int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_allocator *alloc,
+                       jbi_log_fn log, void *log_user);
+/* Closes what jbi_vk_device_open opened; harmless on a zeroed device. */
+void jbi_vk_device_close(jbi_vk_device *d);
+
+/* JBI_VK_NO_MEMORY for the results that mean memory ran out, else
+   JBI_VK_UNSUPPORTED. */
+int jbi_vk_result(VkResult r);
+
+/* A message through the log, if there is one. */
+void jbi_vk_log(const jbi_vk_device *d, const char *fmt, ...)
+#if defined(__GNUC__)
+    __attribute__((format(printf, 2, 3)))
+#endif
+    ;
+
+/* A buffer with memory of its own, mapped for good when host-visible. */
+typedef struct jbi_vk_buffer {
+    VkBuffer buf;
+    VkDeviceMemory mem;
+    VkDeviceSize size;
+    void *map;    /* NULL unless host-visible */
+    int coherent; /* host-coherent: no flush or invalidate */
+} jbi_vk_buffer;
+
+/*
+ * A buffer of size bytes for usage, in memory with every flag of
+ * required and, where some memory type has them, those of preferred.
+ * Returns JBI_VK_OK or why not (with nothing left allocated).
+ */
+int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
+                         VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
+                         VkMemoryPropertyFlags preferred);
+void jbi_vk_buffer_destroy(jbi_vk_device *d, jbi_vk_buffer *b);
+/* Makes host writes to [offset, offset + size) visible to the device
+   (vkFlushMappedMemoryRanges where the memory is not coherent), or device
+   writes visible to the host (invalidate). */
+VkResult jbi_vk_buffer_flush(jbi_vk_device *d, const jbi_vk_buffer *b, VkDeviceSize offset,
+                             VkDeviceSize size);
+VkResult jbi_vk_buffer_invalidate(jbi_vk_device *d, const jbi_vk_buffer *b, VkDeviceSize offset,
+                                  VkDeviceSize size);
+
+#endif

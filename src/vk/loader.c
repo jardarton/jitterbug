@@ -140,10 +140,12 @@ static const char validation_layer[] = "VK_LAYER_KHRONOS_validation";
 
 /*
  * Whether the loader lists the layer `name` (layer NULL), or the layer
- * `layer` provides the instance extension `name`, in *found: JBI_VK_OK, or why
- * the question could not be answered. A query that runs out of memory
- * (the driver's or the configuration's allocator) is JBI_VK_NO_MEMORY,
- * not a missing layer; any other failed query is JBI_VK_UNSUPPORTED.
+ * `layer` provides the instance extension `name`, in *found: 0 if not,
+ * else the extension's specVersion (at least 1), or 1 for a layer.
+ * Returns JBI_VK_OK, or why the question could not be answered. A query
+ * that runs out of memory (the driver's or the configuration's
+ * allocator) is JBI_VK_NO_MEMORY, not a missing layer; any other failed
+ * query is JBI_VK_UNSUPPORTED.
  */
 static int query(jbi_vk_device *d, const jbi_allocator *alloc, const char *layer,
                  const char *name, int *found)
@@ -174,7 +176,8 @@ static int query(jbi_vk_device *d, const jbi_allocator *alloc, const char *layer
             return JBI_VK_NO_MEMORY;
         r = JBI_VK_TRY(d, EnumerateInstanceExtensionProperties, layer, &n, e);
         for (i = 0; r >= 0 && i < n && !*found; ++i)
-            *found = strcmp(e[i].extensionName, name) == 0;
+            if (strcmp(e[i].extensionName, name) == 0)
+                *found = e[i].specVersion > 0 ? (int)e[i].specVersion : 1;
     }
     jbi_free(alloc, props);
     /* VK_INCOMPLETE: the list grew in between; what was read stands. */
@@ -289,12 +292,16 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
         }
         /* Synchronisation validation checks the barriers (vk.c), which
            plain validation does not: through VK_EXT_layer_settings, or on
-           older layers VK_EXT_validation_features. Validation without it
-           is refused rather than run short. */
-        if (!settings_ext && !features_ext) {
+           older layers VK_EXT_validation_features from its revision 4,
+           which added VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_
+           VALIDATION_EXT (an older one would take the struct and not
+           validate). Validation without it is refused rather than run
+           short. */
+        if (!settings_ext && features_ext < 4) {
             jbi_vk_log(d, "jitterbug: Vulkan validation asked for, but %s cannot enable "
                           "synchronisation validation (neither VK_EXT_layer_settings nor "
-                          "VK_EXT_validation_features)", validation_layer);
+                          "VK_EXT_validation_features revision 4; it has %d)",
+                       validation_layer, features_ext);
             return JBI_VK_UNSUPPORTED;
         }
         layers[nlayers++] = validation_layer;

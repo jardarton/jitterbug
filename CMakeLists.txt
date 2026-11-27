@@ -329,26 +329,40 @@ if(JB_HAVE_VULKAN)
   # yet). It is built against the core's internals and linked beside them
   # (jb_internal, which the tests that use it link): the core's symbols are
   # not part of a shared jitterbug's exports.
-  add_library(jitterbug_vk STATIC
-    src/vk/batch.c
-    src/vk/loader.c
-    src/vk/shaders.c
-    src/vk/transfer.c
-    src/vk/vk.c
-    ${_jb_vk_spv})
-  set_target_properties(jitterbug_vk PROPERTIES
-    C_STANDARD 11
-    C_STANDARD_REQUIRED ON
-    C_EXTENSIONS OFF
-    C_VISIBILITY_PRESET hidden
-    POSITION_INDEPENDENT_CODE ON)
-  target_include_directories(jitterbug_vk PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_include_directories(jitterbug_vk PRIVATE "${_jb_vk_spv_dir}")
-  target_include_directories(jitterbug_vk SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
-  target_link_libraries(jitterbug_vk PRIVATE jb_build_flags ${CMAKE_DL_LIBS})
-  if(NOT JB_THREADS)
-    target_compile_definitions(jitterbug_vk PRIVATE JBI_NO_THREADS)
+  #
+  # jitterbug_vk_faults, with the tests, is the same library with the
+  # fault hook (JBI_VK_FAULT_HOOK, src/vk/loader.h) that makes chosen
+  # Vulkan calls fail, for the tests of the failure paths (vk_backend).
+  # jitterbug_vk itself has no hook in its calls and refuses faults.
+  set(_jb_vk_targets jitterbug_vk)
+  if(JB_TESTS)
+    list(APPEND _jb_vk_targets jitterbug_vk_faults)
+  endif()
+  foreach(_t ${_jb_vk_targets})
+    add_library(${_t} STATIC
+      src/vk/batch.c
+      src/vk/loader.c
+      src/vk/shaders.c
+      src/vk/transfer.c
+      src/vk/vk.c
+      ${_jb_vk_spv})
+    set_target_properties(${_t} PROPERTIES
+      C_STANDARD 11
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+      C_VISIBILITY_PRESET hidden
+      POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(${_t} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(${_t} PRIVATE "${_jb_vk_spv_dir}")
+    target_include_directories(${_t} SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
+    target_link_libraries(${_t} PRIVATE jb_build_flags ${CMAKE_DL_LIBS})
+    if(NOT JB_THREADS)
+      target_compile_definitions(${_t} PRIVATE JBI_NO_THREADS)
+    endif()
+  endforeach()
+  if(TARGET jitterbug_vk_faults)
+    target_compile_definitions(jitterbug_vk_faults PRIVATE JBI_VK_FAULT_HOOK)
   endif()
 endif()
 

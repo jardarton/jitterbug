@@ -49,7 +49,10 @@ enum {
 };
 
 /*
- * A Vulkan call made to fail, for tests of the failure paths: every call
+ * A Vulkan call made to fail, for tests of the failure paths, in the
+ * build with the fault hook only (jitterbug_vk_faults, which the tests of
+ * failures link; jitterbug_vk refuses faults with JBI_VK_UNSUPPORTED and
+ * has no hook in its calls): every call
  * of the function named (as in the API, "vkWaitSemaphores") after the
  * first `skip` returns `result` (a VkResult, such as -1,
  * VK_ERROR_OUT_OF_HOST_MEMORY, or -3, VK_ERROR_INITIALIZATION_FAILED)

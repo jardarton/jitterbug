@@ -160,7 +160,9 @@ endif()
 # on the shared boundary vectors and random inputs.
 if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
   add_executable(test_vk_backend vk_backend.c)
-  target_link_libraries(test_vk_backend PRIVATE jitterbug_vk jb_internal jb_build_flags)
+  # The build with the fault hook (CMakeLists.txt): vk_backend fails
+  # chosen Vulkan calls.
+  target_link_libraries(test_vk_backend PRIVATE jitterbug_vk_faults jb_internal jb_build_flags)
   set_target_properties(test_vk_backend PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   add_test(NAME vk_backend
@@ -718,10 +720,12 @@ if(NOT EMSCRIPTEN)
     -DNM=${CMAKE_NM} -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug.h
     -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   # jitterbug_vk (a static library, with no API of its own yet) holds no
-  # writable data either: its function tables are each backend's own.
+  # writable data either: its function tables are each backend's own. And
+  # it has no fault hook (jbi_vk_faulted), which only jitterbug_vk_faults,
+  # the tests' build, has.
   if(TARGET jitterbug_vk)
     add_test(NAME exports_vk COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
-      -DTYPE=STATIC_LIBRARY -DNM=${CMAKE_NM} -DDATA_ONLY=ON
+      -DTYPE=STATIC_LIBRARY -DNM=${CMAKE_NM} -DDATA_ONLY=ON -DABSENT=jbi_vk_faulted
       -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   endif()
 endif()

@@ -118,22 +118,35 @@ typedef struct jbi_vk_device {
     jbi_log_fn log;
     void *log_user;
     long validation_errors;
+#ifdef JBI_VK_FAULT_HOOK
     /* Calls made to fail (vk.h, jbi_vk_fault), each with its count. */
     jbi_vk_fault faults[JBI_VK_FAULTS];
     int fault_calls[JBI_VK_FAULTS];
     int nfaults;
     VkResult injected; /* what jbi_vk_faulted last made a call return */
+#endif
 } jbi_vk_device;
 
 /*
- * Whether this call of vk<name> is one made to fail (vk.h,
- * jbi_vk_fault), with d->injected its result; counts the call. Every call
- * whose failure the backend handles goes through JBI_VK_TRY, which makes
- * it only when it is not failed.
+ * Every call whose failure the backend handles goes through JBI_VK_TRY.
+ * In the build the tests make failures with (JBI_VK_FAULT_HOOK, set only
+ * for jitterbug_vk_faults: CMakeLists.txt) it first asks jbi_vk_faulted
+ * whether this call of vk<name> is one made to fail (vk.h,
+ * jbi_vk_fault), counting the call, and returns d->injected instead of
+ * making it if so. In every other build, jitterbug_vk included, it is the
+ * call and nothing else: no hook in the dispatch.
  */
+#ifdef JBI_VK_FAULT_HOOK
 int jbi_vk_faulted(jbi_vk_device *d, const char *name);
 #define JBI_VK_TRY(d, name, ...)                                                               \
     (jbi_vk_faulted((d), #name) ? (d)->injected : (d)->vk.name(__VA_ARGS__))
+#define JBI_VK_FAULTED(d, name) jbi_vk_faulted((d), name)
+#define JBI_VK_INJECTED(d) ((d)->injected)
+#else
+#define JBI_VK_TRY(d, name, ...) ((d)->vk.name(__VA_ARGS__))
+#define JBI_VK_FAULTED(d, name) 0
+#define JBI_VK_INJECTED(d) VK_SUCCESS
+#endif
 
 /* Opens the loader, the instance and the device; JBI_VK_OK, or
    JBI_VK_UNSUPPORTED or JBI_VK_NO_MEMORY with everything opened closed

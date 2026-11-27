@@ -31,6 +31,7 @@ void jbi_vk_log(const jbi_vk_device *d, const char *fmt, ...)
     d->log(d->log_user, msg);
 }
 
+#ifdef JBI_VK_FAULT_HOOK
 int jbi_vk_faulted(jbi_vk_device *d, const char *name)
 {
     for (int i = 0; i < d->nfaults; ++i) {
@@ -45,6 +46,7 @@ int jbi_vk_faulted(jbi_vk_device *d, const char *name)
     }
     return 0;
 }
+#endif
 
 int jbi_vk_result(VkResult r)
 {
@@ -235,7 +237,8 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     version_fn = (PFN_vkEnumerateInstanceVersion)d->vk.GetInstanceProcAddr(
         NULL, "vkEnumerateInstanceVersion");
     if (version_fn != NULL) {
-        r = jbi_vk_faulted(d, "EnumerateInstanceVersion") ? d->injected : version_fn(&version);
+        r = JBI_VK_FAULTED(d, "EnumerateInstanceVersion") ? JBI_VK_INJECTED(d)
+                                                           : version_fn(&version);
         if (r != VK_SUCCESS)
             return jbi_vk_result(r); /* out of memory is the one it may give */
     }
@@ -580,9 +583,18 @@ int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_al
     memset(d, 0, sizeof *d);
     d->log = log;
     d->log_user = log_user;
-    if (opt != NULL && opt->faults != NULL)
+    if (opt != NULL && opt->faults != NULL && opt->nfaults > 0) {
+#ifdef JBI_VK_FAULT_HOOK
         for (int i = 0; i < opt->nfaults && i < JBI_VK_FAULTS; ++i)
             d->faults[d->nfaults++] = opt->faults[i];
+#else
+        /* Faults asked of a build without the hook: refused, not ignored,
+           so that a test cannot pass by not failing anything. */
+        jbi_vk_log(d, "jitterbug: Vulkan faults asked for, but this build has no fault hook "
+                      "(jitterbug_vk_faults has it)");
+        return JBI_VK_UNSUPPORTED;
+#endif
+    }
     if (want == NULL)
         want = getenv("JB_VULKAN_DEVICE");
     if (want != NULL && *want == '\0')

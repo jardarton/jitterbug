@@ -3,6 +3,7 @@
 #   -DHEADER=<include/jitterbug.h>
 #   or, for a static library with no API of its own (jitterbug_vk):
 #   -DLIB=<library file> -DTYPE=STATIC_LIBRARY -DNM=<nm> -DDATA_ONLY=ON
+#     [-DABSENT=<symbol>;...]   symbols it must not define
 #
 # The functions the header declares with JB_API are the API. A shared
 # library must export exactly those (its dynamic symbol table defines
@@ -26,6 +27,11 @@ if(DATA_ONLY)
   if(_data)
     message(FATAL_ERROR "${LIB} holds writable data: ${_data}")
   endif()
+  foreach(_sym ${ABSENT})
+    if(_out MATCHES "[0-9a-fA-F]+ [A-Za-z] ${_sym}\n")
+      message(FATAL_ERROR "${LIB} defines ${_sym}, which it must not")
+    endif()
+  endforeach()
   message(STATUS "exports: ${LIB} holds no writable data")
   return()
 endif()

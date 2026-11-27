@@ -1,0 +1,1334 @@
+/*
+ * parity: the same command streams on two backends, compared where the
+ * streams themselves look. A reference backend (the software one) and a
+ * candidate (the backend under test, given as a factory: backend_select.h)
+ * each get a context, every operation goes to both, and wherever a stream
+ * observes the GPU the two must agree exactly: both VRAM planes, raw
+ * (backend.h, read_raw), and whatever the observation returns (stored
+ * pixels, GPUREAD and GPUSTAT words, scanout bytes, frames, return values).
+ *
+ * The contexts run under normal batching: nothing is flushed for the
+ * comparison's sake, so a backend that misses a hazard's flush, or takes a
+ * palette snapshot at the wrong moment, shows it. Comparing after every
+ * operation would flush every batch and hide exactly those, so that is
+ * only the localising mode (--per-op): after each operation both contexts
+ * finish their queued work and their planes are compared, which names the
+ * first operation after which they differ. Unless --no-localise is given,
+ * an input that differs is played again that way to localise it; when the
+ * per-operation run shows no difference, the difference depends on
+ * batching and the report says so.
+ *
+ *   parity [OPTIONS] seed TRACE.jbt...
+ *       the seed traces (tests/seed/FORMAT.md) in sequence on one pair of
+ *       contexts (with --alone, each from its prelude on fresh ones),
+ *       compared at every CAPTURE, STORE, PRESENT, VRAM_GET, CONFIGURE,
+ *       GP0 return, PRECISE_STATS and at each scene's end;
+ *   parity [OPTIONS] jbc LIST.jbc...
+ *       conformance lists (tests/conformance/FORMAT.md) through the public
+ *       API (jb_create's internal form with a factory, src/api/api.h),
+ *       compared at every READ, WAIT and DRAWSYNC, at LOOP and at the end
+ *       of every pass of the main loop (jb_vram_read and the planes), and
+ *       at the end (the planes, and jb_frame of all of VRAM);
+ *   parity [OPTIONS] fuzz FIRST LAST OPS FEATURES
+ *       seeded random streams for seeds FIRST..LAST of OPS operations
+ *       each, made only of the features listed (below), compared at every
+ *       store and scanout and at the end.
+ *
+ * Options:
+ *   --backend NAME     the candidate (backend_select.h; default
+ *                      JB_TEST_BACKEND, else soft)
+ *   --reference NAME   the reference (default soft)
+ *   --scale S          seed: every scale above 1x the traces set becomes
+ *                      S (FORMAT.md, "Other scales"); jbc and fuzz: the
+ *                      contexts' scale (default 1)
+ *   --threads N        seed: N threads forced at every configuration;
+ *                      jbc and fuzz: the contexts' threads (default 1)
+ *   --exact-1x 0|1     fuzz: jbi_config.exact_1x (default 1)
+ *   --passes P         jbc: passes of the main loop played, the first
+ *                      included (default 3: the fixtures' pass 1 and
+ *                      their window of 2)
+ *   --per-op           compare after every operation (localising mode)
+ *   --no-localise      report a difference without localising it
+ *
+ * Fuzz features, comma-separated, as each phase of the Vulkan backend
+ * (docs/plan.md) adds them: fill, load, store, copy, mask (GP0(E6h) mask
+ * settings for loads, copies and drawing), scanout (15- and 24-bit,
+ * display off, the default area); tri (untextured flat and Gouraud
+ * triangles and quads, semi-transparency, dithering, drawing area and
+ * offset); line (lines and polylines); rect (untextured rectangles);
+ * tex (textured triangles and rectangles: 4-, 8- and 15-bit, CLUTs,
+ * texture pages and windows, raw and modulated); cache (the CLUT cache
+ * switched and cleared). And sets: phase2 (fill, load, store, copy, mask,
+ * scanout), phase3 (phase2 and tri), phase4 and all (everything).
+ *
+ * Exit status: 0 when every input agrees, 1 when one differs (each
+ * difference printed as a DIFF line, and its localisation as a LOCALISED
+ * line), 2 for a usage error, an unreadable input or a backend that cannot
+ * be created.
+ */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <jitterbug.h>
+
+#include "api/api.h"
+#include "backend_select.h"
+#include "core/context.h"
+#include "jbc.h"
+#include "trace.h"
+
+static struct {
+    const char *name[2]; /* reference, candidate */
+    jbi_backend_factory factory[2];
+    void *user[2];
+    int per_op, localise, alone;
+    int scale, threads, exact_1x, passes;
+} opt = {{"soft", NULL}, {NULL, NULL}, {NULL, NULL}, 0, 1, 0, 0, 0, 1, 3};
+
+static void die(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    fprintf(stderr, "parity: ");
+    vfprintf(stderr, fmt, ap);
+    fprintf(stderr, "\n");
+    va_end(ap);
+    exit(2);
+}
+
+static void *xmalloc(size_t n)
+{
+    void *p = malloc(n != 0 ? n : 1);
+
+    if (p == NULL)
+        die("out of memory");
+    return p;
+}
+
+/* ------------------------------------------------------------------------ */
+/* A fake precise table per context (FORMAT.md, "Fake precise-vertex
+   table"), for the seed traces */
+
+enum { PRECISE_MAX = 2048 };
+
+typedef struct {
+    int enabled, count;
+    uint32_t key[PRECISE_MAX];
+    jbi_precise_vertex v[PRECISE_MAX];
+    unsigned lookups, hits;
+} Fake;
+
+static void fake_record(Fake *f, uint32_t sxy, const jbi_precise_vertex *v)
+{
+    int i;
+
+    if (!f->enabled)
+        return;
+    for (i = 0; i < f->count && f->key[i] != sxy; ++i)
+        ;
+    if (i < f->count) {
+        f->v[i] = *v;
+    } else if (f->count < PRECISE_MAX) {
+        f->key[f->count] = sxy;
+        f->v[f->count++] = *v;
+    }
+}
+
+static int fake_enabled(void *user)
+{
+    return ((Fake *)user)->enabled;
+}
+
+static int fake_lookup(void *user, uint32_t sxy, jbi_precise_vertex *v)
+{
+    Fake *f = user;
+    int i;
+
+    ++f->lookups;
+    for (i = 0; i < f->count; ++i)
+        if (f->key[i] == sxy) {
+            ++f->hits;
+            *v = f->v[i];
+            return 1;
+        }
+    return 0;
+}
+
+static unsigned fake_lookup_poly(void *user, const uint32_t *sxy, int n, jbi_precise_vertex *v)
+{
+    unsigned mask = 0;
+    int i;
+
+    for (i = 0; i < n; ++i)
+        if (fake_lookup(user, sxy[i], &v[i]))
+            mask |= 1u << i;
+    return mask;
+}
+
+/* ------------------------------------------------------------------------ */
+/* The pair of contexts, and the comparisons */
+
+typedef struct {
+    jb_context *ctx[2];
+    Fake fake[2];
+    jbi_precise_source source[2];
+    int per_op;
+    unsigned op;       /* the current operation's index in the input */
+    char what[256];    /* the current operation */
+    int differs;
+    char diff[640];    /* the first difference */
+    unsigned long observations;
+} Pair;
+
+static Pair pair;
+
+static void differ(Pair *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
+static void differ(Pair *p, const char *fmt, ...)
+{
+    va_list ap;
+
+    if (p->differs)
+        return;
+    p->differs = 1;
+    va_start(ap, fmt);
+    vsnprintf(p->diff, sizeof p->diff, fmt, ap);
+    va_end(ap);
+}
+
+static void compare_int(Pair *p, const char *what, long long a, long long b)
+{
+    if (a != b)
+        differ(p, "%s: %s %lld, %s %lld", what, opt.name[0], a, opt.name[1], b);
+}
+
+/* n 16-bit pixels returned by both, rows w apart. */
+static void compare_pixels(Pair *p, const char *what, const uint16_t *a, const uint16_t *b,
+                           size_t n, int w)
+{
+    size_t i, count = 0, first = 0;
+
+    for (i = 0; i < n; ++i)
+        if (a[i] != b[i] && count++ == 0)
+            first = i;
+    if (count != 0)
+        differ(p, "%s: %zu of %zu pixels differ; first at (%d, %d) of the rectangle: %s 0x%04x, "
+                  "%s 0x%04x",
+               what, count, n, (int)(first % (size_t)w), (int)(first / (size_t)w), opt.name[0],
+               a[first], opt.name[1], b[first]);
+}
+
+static void compare_bytes(Pair *p, const char *what, const unsigned char *a,
+                          const unsigned char *b, size_t n, size_t stride)
+{
+    size_t i, count = 0, first = 0;
+
+    for (i = 0; i < n; ++i)
+        if (a[i] != b[i] && count++ == 0)
+            first = i;
+    if (count != 0)
+        differ(p, "%s: %zu of %zu bytes differ; first at byte %zu of row %zu: %s 0x%02x, "
+                  "%s 0x%02x",
+               what, count, n, first % stride, first / stride, opt.name[0], a[first],
+               opt.name[1], b[first]);
+}
+
+/* Both planes of both contexts, raw, in bands of rows. */
+enum { BAND = 32, WIDTH_MAX = JBI_VRAM_W * JBI_MAX_SCALE };
+static uint16_t band[2][(size_t)WIDTH_MAX * BAND];
+
+static void compare_planes(Pair *p, const char *where)
+{
+    static const char *const plane_name[2] = {"1x", "scaled"};
+    int plane;
+
+    ++p->observations;
+    for (plane = 0; plane < 2 && !p->differs; ++plane) {
+        int w[2], h[2], has[2], k, y;
+        unsigned long count = 0;
+        int x0 = 0, y0 = 0, x1 = -1, y1 = -1, fx = 0, fy = 0;
+        uint16_t fa = 0, fb = 0;
+
+        for (k = 0; k < 2; ++k)
+            has[k] = jbt_plane_size(p->ctx[k], plane, &w[k], &h[k]);
+        if (has[0] != has[1] || w[0] != w[1] || h[0] != h[1]) {
+            differ(p, "%s: the %s plane is %d x %d on %s, %d x %d on %s", where,
+                   plane_name[plane], w[0], h[0], opt.name[0], w[1], h[1], opt.name[1]);
+            return;
+        }
+        if (!has[0])
+            continue;
+        for (y = 0; y < h[0]; y += BAND) {
+            int rows = h[0] - y < BAND ? h[0] - y : BAND, x, r;
+
+            for (k = 0; k < 2; ++k)
+                jbt_ops(p->ctx[k])->read_raw(jbi_context_backend(p->ctx[k]), plane, 0, y, w[0],
+                                            rows, band[k]);
+            if (memcmp(band[0], band[1], (size_t)w[0] * rows * sizeof band[0][0]) == 0)
+                continue;
+            for (r = 0; r < rows; ++r)
+                for (x = 0; x < w[0]; ++x) {
+                    size_t i = (size_t)r * w[0] + x;
+
+                    if (band[0][i] == band[1][i])
+                        continue;
+                    if (count++ == 0) {
+                        fx = x0 = x1 = x;
+                        fy = y0 = y + r;
+                        fa = band[0][i];
+                        fb = band[1][i];
+                    }
+                    x0 = x < x0 ? x : x0;
+                    x1 = x > x1 ? x : x1;
+                    y1 = y + r;
+                }
+        }
+        if (count != 0)
+            differ(p, "%s: the %s plane (%d x %d): %lu pixel%s differ%s in (%d, %d)-(%d, %d); "
+                      "first at (%d, %d): %s 0x%04x, %s 0x%04x",
+                   where, plane_name[plane], w[0], h[0], count, count == 1 ? "" : "s",
+                   count == 1 ? "s" : "", x0, y0, x1, y1, fx, fy,
+                   opt.name[0], fa, opt.name[1], fb);
+    }
+}
+
+/* After an operation: in the localising mode, everything finished on both
+   and the planes compared. */
+static void after_op(Pair *p)
+{
+    if (!p->per_op || p->differs)
+        return;
+    jbi_flush(p->ctx[0]);
+    jbi_flush(p->ctx[1]);
+    compare_planes(p, "with everything queued drawn");
+}
+
+static void set_what(Pair *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
+static void set_what(Pair *p, const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(p->what, sizeof p->what, fmt, ap);
+    va_end(ap);
+}
+
+/* More of the current operation's description. */
+static void add_what(Pair *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
+static void add_what(Pair *p, const char *fmt, ...)
+{
+    size_t at = strlen(p->what);
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(p->what + at, sizeof p->what - at, fmt, ap);
+    va_end(ap);
+}
+
+static jb_context *create_internal(Pair *p, int k, const jbi_config *base)
+{
+    jbi_config cfg = *base;
+    jbi_create_status status;
+    jb_context *ctx;
+
+    cfg.backend = opt.factory[k];
+    cfg.backend_user = opt.user[k];
+    memset(&p->fake[k], 0, sizeof p->fake[k]);
+    p->source[k].enabled = fake_enabled;
+    p->source[k].lookup = fake_lookup;
+    p->source[k].lookup_poly = fake_lookup_poly;
+    p->source[k].user = &p->fake[k];
+    cfg.precise = &p->source[k];
+    ctx = jbi_context_create_status(&cfg, &status);
+    if (ctx == NULL)
+        die("%s: no context: %s", opt.name[k],
+            status == JBI_CREATE_UNSUPPORTED ? "the backend cannot run on this system"
+                                             : "out of memory");
+    (void)jbt_ops(ctx);
+    return ctx;
+}
+
+static void destroy_pair(Pair *p)
+{
+    int k;
+
+    for (k = 0; k < 2; ++k) {
+        if (p->ctx[k] != NULL && p->ctx[k]->api != NULL)
+            jb_destroy(p->ctx[k]);
+        else
+            jbi_context_destroy(p->ctx[k]);
+        p->ctx[k] = NULL;
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* The seed traces */
+
+static int map_scale(int scale)
+{
+    return opt.scale > 1 && scale > 1 ? opt.scale : scale;
+}
+
+/* The prelude of a scene alone (FORMAT.md, "Running a scene alone"). */
+static void seed_prelude(Pair *p, const trace_reader *r, const trace_prelude *pre)
+{
+    int k;
+    uint32_t i;
+
+    for (k = 0; k < 2; ++k) {
+        jb_context *c = p->ctx[k];
+        Fake *f = &p->fake[k];
+
+        jbi_configure(c, map_scale(pre->scale), pre->dither,
+                      opt.threads > 0 ? opt.threads : pre->threads);
+        jbi_reset_state(c);
+        jbi_set_exact_1x(c, pre->exact_1x);
+        jbi_set_texture_mapping(c, pre->texture_mapping);
+        f->enabled = 1;
+        f->count = 0;
+        for (i = 0; i < pre->precise_count; ++i) {
+            uint32_t key;
+            jbi_precise_vertex v;
+
+            trace_precise_entry(r, pre, i, &key, &v.x, &v.y, &v.z);
+            fake_record(f, key, &v);
+        }
+        f->enabled = pre->precise_enabled != 0;
+        f->lookups = pre->precise_lookups;
+        f->hits = pre->precise_hits;
+    }
+}
+
+static void seed_store(Pair *p, trace_reader *r)
+{
+    int v[4], k, i;
+    uint32_t n;
+    uint16_t *got[2];
+
+    for (i = 0; i < 4; ++i)
+        v[i] = trace_i32(r);
+    n = trace_u32(r);
+    free(trace_u16s(r, n)); /* the recording's pixels are seed_replay's to check */
+    add_what(p, " (%d, %d) %d x %d", v[0], v[1], v[2], v[3]);
+    for (k = 0; k < 2; ++k) {
+        got[k] = xmalloc((size_t)n * sizeof *got[k]);
+        jbi_store(p->ctx[k], v[0], v[1], v[2], v[3], got[k]);
+    }
+    compare_pixels(p, "the pixels stored", got[0], got[1], n, ((v[2] - 1) & 0x3ff) + 1);
+    compare_planes(p, "the planes after the store");
+    free(got[0]);
+    free(got[1]);
+}
+
+/* A scanout on both, compared: the frame's size, format and bytes. */
+static void compare_scanout(Pair *p, int x, int y, int w, int h, int rgb24, int enabled)
+{
+    unsigned char *f[2];
+    int fw[2], fh[2], fs[2], ff[2], k;
+
+    for (k = 0; k < 2; ++k) {
+        f[k] = xmalloc(jbi_scanout_bytes(p->ctx[k]));
+        ff[k] = jbi_scanout(p->ctx[k], x, y, w, h, rgb24, enabled, f[k], &fw[k], &fh[k], &fs[k]);
+    }
+    compare_int(p, "scanout format", ff[0], ff[1]);
+    compare_int(p, "scanout width", fw[0], fw[1]);
+    compare_int(p, "scanout height", fh[0], fh[1]);
+    compare_int(p, "scanout stride", fs[0], fs[1]);
+    if (!p->differs)
+        compare_bytes(p, "the scanout's bytes", f[0], f[1], (size_t)fs[0] * fh[0],
+                      (size_t)fs[0]);
+    compare_planes(p, "the planes after the scanout");
+    free(f[0]);
+    free(f[1]);
+}
+
+static void seed_present(Pair *p, trace_reader *r)
+{
+    int a[8], i;
+
+    for (i = 0; i < 8; ++i)
+        a[i] = trace_i32(r);
+    for (i = 0; i < 4; ++i)
+        (void)trace_i32(r);
+    (void)trace_u64(r);
+    compare_scanout(p, a[2], a[3], a[1] ? a[4] : 0, a[1] ? a[5] : 0, a[6], a[0] && a[1]);
+}
+
+static void seed_poke(Pair *p, trace_reader *r)
+{
+    uint32_t plane = trace_u32(r), w = trace_u32(r), h = trace_u32(r), runs = trace_u32(r), i, c;
+    size_t at = 0, size = (size_t)w * h;
+    uint16_t *pix;
+    int k, pw, ph;
+
+    for (k = 0; k < 2; ++k)
+        if (plane > 1 || !jbt_plane_size(p->ctx[k], (int)plane, &pw, &ph) ||
+            (uint32_t)pw != w || (uint32_t)ph != h)
+            trace_die(r, "POKE of a plane that does not fit");
+    pix = xmalloc(size * sizeof *pix);
+    for (i = 0; i < runs; ++i) {
+        uint32_t count = trace_u32(r), value = trace_u32(r);
+
+        if (count > size - at)
+            trace_die(r, "POKE runs overflow the plane");
+        for (c = 0; c < count; ++c)
+            pix[at++] = (uint16_t)value;
+    }
+    if (at != size)
+        trace_die(r, "POKE runs do not cover the plane");
+    for (k = 0; k < 2; ++k)
+        jbt_ops(p->ctx[k])->write_raw(jbi_context_backend(p->ctx[k]), (int)plane, 0, 0, (int)w,
+                                      (int)h, pix);
+    free(pix);
+}
+
+static void seed_op(Pair *p, trace_reader *r, unsigned code)
+{
+    int v[6], k, i;
+
+    switch (code) {
+    case TRACE_OP_GP0: {
+        uint32_t n = trace_u32(r), j;
+        uint32_t *words;
+        int ret[2];
+
+        (void)trace_i32(r);
+        words = xmalloc((size_t)n * 4);
+        for (j = 0; j < n; ++j)
+            words[j] = trace_u32(r);
+        if (n > 0)
+            add_what(p, ", %u words from 0x%08x", (unsigned)n, words[0]);
+        for (k = 0; k < 2; ++k)
+            ret[k] = jbi_gp0(p->ctx[k], words, (int)n);
+        compare_int(p, "jbi_gp0's words consumed", ret[0], ret[1]);
+        free(words);
+        break;
+    }
+    case TRACE_OP_FILL:
+        for (i = 0; i < 5; ++i)
+            v[i] = trace_i32(r);
+        add_what(p, " (%d, %d) %d x %d", v[0], v[1], v[2], v[3]);
+        for (k = 0; k < 2; ++k)
+            jbi_fill(p->ctx[k], v[0], v[1], v[2], v[3], (uint32_t)v[4]);
+        break;
+    case TRACE_OP_LOAD: {
+        uint16_t *pix;
+
+        for (i = 0; i < 4; ++i)
+            v[i] = trace_i32(r);
+        pix = trace_u16s(r, trace_u32(r));
+        add_what(p, " (%d, %d) %d x %d", v[0], v[1], v[2], v[3]);
+        for (k = 0; k < 2; ++k)
+            jbi_load(p->ctx[k], v[0], v[1], v[2], v[3], pix);
+        free(pix);
+        break;
+    }
+    case TRACE_OP_STORE: seed_store(p, r); break;
+    case TRACE_OP_COPY:
+        for (i = 0; i < 6; ++i)
+            v[i] = trace_i32(r);
+        add_what(p, " (%d, %d) to (%d, %d), %d x %d", v[0], v[1], v[2], v[3], v[4],
+                 v[5]);
+        for (k = 0; k < 2; ++k)
+            jbi_copy(p->ctx[k], v[0], v[1], v[2], v[3], v[4], v[5]);
+        break;
+    case TRACE_OP_FLUSH:
+        for (k = 0; k < 2; ++k)
+            jbi_flush(p->ctx[k]);
+        break;
+    case TRACE_OP_RESET_STATE:
+        for (k = 0; k < 2; ++k)
+            jbi_reset_state(p->ctx[k]);
+        break;
+    case TRACE_OP_HIRES_REPLICATE:
+        for (k = 0; k < 2; ++k)
+            jbt_ops(p->ctx[k])->replicate(jbi_context_backend(p->ctx[k]));
+        break;
+    case TRACE_OP_LOWRES_MARK:
+    case TRACE_OP_LOWRES_RESOLVE:
+        for (i = 0; i < 4; ++i)
+            v[i] = trace_i32(r);
+        for (k = 0; k < 2; ++k) {
+            const jbi_backend_test *t = jbt_ops(p->ctx[k]);
+
+            (code == TRACE_OP_LOWRES_MARK ? t->lowres_mark : t->lowres_resolve)(
+                jbi_context_backend(p->ctx[k]), v[0], v[1], v[2], v[3]);
+        }
+        break;
+    case TRACE_OP_CONFIGURE: {
+        int ret[2], threads[2];
+
+        for (i = 0; i < 5; ++i)
+            v[i] = trace_i32(r);
+        add_what(p, " (%d, %d, %d)", map_scale(v[0]), v[1],
+                 opt.threads > 0 ? opt.threads : v[2]);
+        for (k = 0; k < 2; ++k) {
+            ret[k] = jbi_configure(p->ctx[k], map_scale(v[0]), v[1],
+                                   opt.threads > 0 ? opt.threads : v[2]);
+            threads[k] = jbi_threads(p->ctx[k]);
+        }
+        compare_int(p, "jbi_configure's scale", ret[0], ret[1]);
+        compare_int(p, "jbi_threads", threads[0], threads[1]);
+        break;
+    }
+    case TRACE_OP_SET_EXACT_1X:
+        v[0] = trace_i32(r);
+        for (k = 0; k < 2; ++k)
+            jbi_set_exact_1x(p->ctx[k], v[0]);
+        break;
+    case TRACE_OP_SET_TEXTURE_MAPPING:
+        v[0] = trace_i32(r);
+        for (k = 0; k < 2; ++k)
+            jbi_set_texture_mapping(p->ctx[k], v[0]);
+        break;
+    case TRACE_OP_VRAM_GET:
+        for (k = 0; k < 2; ++k)
+            jbt_ops(p->ctx[k])->resolve(jbi_context_backend(p->ctx[k]));
+        compare_planes(p, "the planes after VRAM_GET");
+        break;
+    case TRACE_OP_PRECISE_ENABLE:
+        v[0] = trace_i32(r);
+        for (k = 0; k < 2; ++k)
+            p->fake[k].enabled = v[0] != 0;
+        break;
+    case TRACE_OP_PRECISE_BEGIN_FRAME:
+        for (k = 0; k < 2; ++k)
+            p->fake[k].count = 0;
+        break;
+    case TRACE_OP_PRECISE_RECORD: {
+        uint32_t sxy = trace_u32(r);
+        jbi_precise_vertex pv;
+
+        pv.x = trace_i32(r);
+        pv.y = trace_i32(r);
+        pv.z = trace_i32(r);
+        for (k = 0; k < 2; ++k)
+            fake_record(&p->fake[k], sxy, &pv);
+        break;
+    }
+    case TRACE_OP_PRECISE_STATS:
+        (void)trace_i32(r);
+        (void)trace_i32(r);
+        compare_int(p, "precise lookups", p->fake[0].lookups, p->fake[1].lookups);
+        compare_int(p, "precise hits", p->fake[0].hits, p->fake[1].hits);
+        for (k = 0; k < 2; ++k)
+            p->fake[k].lookups = p->fake[k].hits = 0;
+        break;
+    case TRACE_OP_PRESENT: seed_present(p, r); break;
+    case TRACE_OP_CAPTURE:
+        for (i = 0; i < 5; ++i)
+            (void)trace_u32(r);
+        (void)trace_u64(r);
+        (void)trace_u64(r);
+        compare_planes(p, "the capture");
+        break;
+    case TRACE_OP_POKE: seed_poke(p, r); break;
+    case TRACE_OP_SYNC:
+    case TRACE_OP_TRACE_CALL: break;
+    case TRACE_OP_TRACE_TIME: (void)trace_i32(r); break;
+    default: trace_die(r, "unknown op");
+    }
+    trace_op_done(r);
+}
+
+static void seed_run(Pair *p, char **paths, int n)
+{
+    jbi_config cfg;
+    int i, k;
+
+    jbi_config_default(&cfg);
+    for (i = 0; i < n && !p->differs; ++i) {
+        trace_reader r;
+        trace_prelude pre;
+        char name[96];
+        unsigned code;
+
+        if (i == 0 || opt.alone) {
+            destroy_pair(p);
+            for (k = 0; k < 2; ++k)
+                p->ctx[k] = create_internal(p, k, &cfg);
+            if (!opt.alone && opt.threads > 0)
+                for (k = 0; k < 2; ++k)
+                    jbi_configure(p->ctx[k], 1, -1, opt.threads);
+        }
+        trace_open(&r, paths[i], name, sizeof name, &pre);
+        if (opt.alone)
+            seed_prelude(p, &r, &pre);
+        for (p->op = 0; !p->differs; ++p->op) {
+            code = trace_next_op(&r);
+            set_what(p, "op %u of %s (%s)", p->op, name, trace_op_name(code));
+            if (code == TRACE_OP_END) {
+                compare_planes(p, "the scene's end");
+                break;
+            }
+            seed_op(p, &r, code);
+            after_op(p);
+        }
+        trace_close(&r);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Conformance lists, through the public API */
+
+static void jbc_vram(Pair *p, const char *where)
+{
+    static uint16_t got[2][JBC_VRAM_PIXELS];
+    int k, ret[2];
+    char what[96];
+
+    for (k = 0; k < 2; ++k)
+        ret[k] = jb_vram_read(p->ctx[k], 0, 0, JBC_VRAM_W, JBC_VRAM_H, got[k]);
+    compare_int(p, "jb_vram_read's result", ret[0], ret[1]);
+    snprintf(what, sizeof what, "jb_vram_read at %s", where);
+    compare_pixels(p, what, got[0], got[1], JBC_VRAM_PIXELS, JBC_VRAM_W);
+    snprintf(what, sizeof what, "the planes at %s", where);
+    compare_planes(p, what);
+}
+
+/* The end: all of VRAM as the display shows it (jbc.c's picture). */
+static void jbc_frame(Pair *p)
+{
+    const uint8_t *f[2];
+    int w[2], h[2], k;
+    unsigned char *copy;
+
+    for (k = 0; k < 2; ++k) {
+        jb_gp1(p->ctx[k], 0x00000000u);
+        jb_gp1(p->ctx[k], 0x05000000u);
+        jb_gp1(p->ctx[k], 0x03000000u);
+    }
+    f[0] = jb_frame(p->ctx[0], &w[0], &h[0]);
+    if (f[0] == NULL)
+        die("jb_frame: no frame on %s", opt.name[0]);
+    /* jb_frame's pointer lasts until the next call on that context. */
+    copy = xmalloc((size_t)w[0] * h[0] * 4);
+    memcpy(copy, f[0], (size_t)w[0] * h[0] * 4);
+    f[1] = jb_frame(p->ctx[1], &w[1], &h[1]);
+    if (f[1] == NULL)
+        die("jb_frame: no frame on %s", opt.name[1]);
+    compare_int(p, "jb_frame's width", w[0], w[1]);
+    compare_int(p, "jb_frame's height", h[0], h[1]);
+    if (!p->differs)
+        compare_bytes(p, "jb_frame's bytes", copy, f[1], (size_t)w[0] * h[0] * 4,
+                      (size_t)w[0] * 4);
+    compare_planes(p, "the planes after jb_frame");
+    free(copy);
+}
+
+static void jbc_run(Pair *p, const char *path)
+{
+    jbc_list l;
+    jb_config cfg;
+    char err[512];
+    size_t i, body = 0;
+    unsigned pass = 0;
+    int k;
+
+    if (jbc_load(path, &l, err, sizeof err) != 0)
+        die("%s: %s", path, err);
+    memset(&cfg, 0, sizeof cfg);
+    cfg.scale = opt.scale;
+    cfg.threads = opt.threads > 0 ? opt.threads : 1;
+    cfg.width = JBC_VRAM_W;
+    cfg.height = JBC_VRAM_H;
+    destroy_pair(p);
+    for (k = 0; k < 2; ++k) {
+        jb_result r = JB_OK;
+
+        p->ctx[k] = jbi_api_create(&cfg, opt.factory[k], opt.user[k], &r);
+        if (p->ctx[k] == NULL)
+            die("%s: jb_create: %s", opt.name[k], jb_result_string(r));
+        (void)jbt_ops(p->ctx[k]);
+    }
+    for (i = l.first, p->op = 0; !p->differs; ++p->op) {
+        uint32_t op = l.w[i];
+        unsigned code = JBC_OP_CODE(op), j;
+        size_t cnt = JBC_OP_COUNT(op);
+        const uint32_t *w = l.w + i + 1;
+        char where[64];
+
+        set_what(p, "op %u of %s (word %zu, code %u)", p->op, l.name, i, code);
+        switch (code) {
+        case JBC_GP0:
+        case JBC_GP0_DMA: {
+            jb_result ret[2];
+
+            add_what(p, ", %zu GP0 words from 0x%08x", cnt, w[0]);
+            for (k = 0; k < 2; ++k)
+                ret[k] = jb_gp0(p->ctx[k], w, cnt);
+            compare_int(p, "jb_gp0's result", ret[0], ret[1]);
+            break;
+        }
+        case JBC_GP1:
+            for (j = 0; j < cnt; ++j) {
+                jb_result ret[2];
+
+                for (k = 0; k < 2; ++k)
+                    ret[k] = jb_gp1(p->ctx[k], w[j]);
+                compare_int(p, "jb_gp1's result", ret[0], ret[1]);
+            }
+            break;
+        case JBC_READ:
+            for (j = 0; j < w[1]; ++j) {
+                uint32_t got[2];
+
+                for (k = 0; k < 2; ++k)
+                    got[k] = w[0] == JBC_PORT_GPUSTAT ? jb_gpustat(p->ctx[k])
+                                                      : jb_gpuread(p->ctx[k]);
+                compare_int(p, w[0] == JBC_PORT_GPUSTAT ? "GPUSTAT read" : "GPUREAD read",
+                            got[0], got[1]);
+            }
+            break;
+        case JBC_WAIT:
+        case JBC_DRAWSYNC:
+            compare_int(p, "GPUSTAT at a wait", jb_gpustat(p->ctx[0]), jb_gpustat(p->ctx[1]));
+            break;
+        case JBC_LOOP:
+            jbc_vram(p, "LOOP (pass 1)");
+            body = i + 1 + cnt;
+            pass = 1;
+            break;
+        case JBC_END:
+            if (body != 0)
+                snprintf(where, sizeof where, "the end of pass %u", pass + 1);
+            else
+                snprintf(where, sizeof where, "END");
+            jbc_vram(p, where);
+            if (body == 0 || ++pass >= (unsigned)opt.passes)
+                goto done;
+            after_op(p);
+            i = body;
+            continue;
+        default: /* VSYNC, EXPECT (its read is compared), CALL */
+            break;
+        }
+        after_op(p);
+        i += 1 + cnt;
+    }
+done:
+    if (!p->differs)
+        jbc_frame(p);
+    destroy_pair(p);
+    jbc_free(&l);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Seeded, feature-restricted streams */
+
+enum {
+    F_FILL = 1 << 0, F_LOAD = 1 << 1, F_STORE = 1 << 2, F_COPY = 1 << 3, F_MASK = 1 << 4,
+    F_SCANOUT = 1 << 5, F_TRI = 1 << 6, F_LINE = 1 << 7, F_RECT = 1 << 8, F_TEX = 1 << 9,
+    F_CACHE = 1 << 10,
+    F_PHASE2 = F_FILL | F_LOAD | F_STORE | F_COPY | F_MASK | F_SCANOUT,
+    F_PHASE3 = F_PHASE2 | F_TRI,
+    F_ALL = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
+};
+
+static const struct {
+    const char *name;
+    unsigned bits;
+} feature_names[] = {
+    {"fill", F_FILL}, {"load", F_LOAD}, {"store", F_STORE}, {"copy", F_COPY},
+    {"mask", F_MASK}, {"scanout", F_SCANOUT}, {"tri", F_TRI}, {"line", F_LINE},
+    {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"phase2", F_PHASE2},
+    {"phase3", F_PHASE3}, {"phase4", F_ALL}, {"all", F_ALL},
+};
+
+static unsigned parse_features(const char *list)
+{
+    unsigned bits = 0;
+    const char *s = list;
+
+    while (*s != '\0') {
+        size_t n = strcspn(s, ","), k;
+
+        for (k = 0; k < sizeof feature_names / sizeof feature_names[0]; ++k)
+            if (strlen(feature_names[k].name) == n && strncmp(s, feature_names[k].name, n) == 0)
+                break;
+        if (k == sizeof feature_names / sizeof feature_names[0])
+            die("unknown fuzz feature \"%.*s\" in %s", (int)n, s, list);
+        bits |= feature_names[k].bits;
+        s += n + (s[n] == ',');
+    }
+    if (bits == 0)
+        die("no fuzz features in \"%s\"", list);
+    return bits;
+}
+
+static uint32_t rng_state;
+
+static uint32_t rnd(void)
+{
+    /* xorshift32 */
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 17;
+    rng_state ^= rng_state << 5;
+    return rng_state;
+}
+
+static int below(int n)
+{
+    return (int)(rnd() % (uint32_t)n);
+}
+
+/* A coordinate in 0..max-1, often at an edge (where transfers wrap). */
+static int coord(int max)
+{
+    switch (below(6)) {
+    case 0: return below(8);
+    case 1: return max - 1 - below(8);
+    default: return below(max);
+    }
+}
+
+/* A transfer's size: mostly small, sometimes up to max, odd ones too. */
+static int extent(int max)
+{
+    switch (below(10)) {
+    case 0: return 1 + below(max);
+    case 1: return 1 + below(2);
+    default: return 1 + below(48);
+    }
+}
+
+static uint32_t xy(int x, int y)
+{
+    return ((uint32_t)x & 0xffffu) | ((uint32_t)y & 0xffffu) << 16;
+}
+
+/* A vertex near (cx, cy). */
+static uint32_t vertex(int cx, int cy, int spread)
+{
+    return xy(cx + below(2 * spread + 1) - spread, cy + below(2 * spread + 1) - spread);
+}
+
+static uint32_t colour(void)
+{
+    return rnd() & 0xffffffu;
+}
+
+static void gp0_both(Pair *p, const uint32_t *w, int n)
+{
+    int ret[2], k;
+
+    for (k = 0; k < 2; ++k)
+        ret[k] = jbi_gp0(p->ctx[k], w, n);
+    compare_int(p, "jbi_gp0's words consumed", ret[0], ret[1]);
+}
+
+/* A texture page word (GP0(E1h) bits 0-8): base, semi-transparency mode,
+   depth (4, 8 or 15 bits). */
+static uint32_t tpage(void)
+{
+    return (uint32_t)below(16) | (uint32_t)below(2) << 4 | (uint32_t)below(4) << 5 |
+           (uint32_t)below(3) << 7;
+}
+
+static uint32_t clut(void)
+{
+    return (uint32_t)below(64) | (uint32_t)coord(512) << 6;
+}
+
+static uint32_t uv(void)
+{
+    return rnd() & 0xffffu;
+}
+
+/* Drawing commands: words into w, their count returned. */
+static int fuzz_tri(uint32_t *w, int textured)
+{
+    int gouraud = below(2), quad = below(2), n = 0, verts = quad ? 4 : 3, i;
+    int spread = below(8) == 0 ? 400 : 48, cx = below(1200) - 88, cy = below(640) - 64;
+    uint32_t cmd = 0x20u | (uint32_t)gouraud << 4 | (uint32_t)quad << 3 |
+                   (uint32_t)below(2) << 1;
+
+    if (textured)
+        cmd |= 0x04u | (uint32_t)below(2);
+    w[n++] = cmd << 24 | colour();
+    for (i = 0; i < verts; ++i) {
+        if (i > 0 && gouraud)
+            w[n++] = colour();
+        w[n++] = vertex(cx, cy, spread);
+        if (textured)
+            w[n++] = uv() | (i == 0 ? clut() << 16 : i == 1 ? tpage() << 16 : 0);
+    }
+    return n;
+}
+
+static int fuzz_line(uint32_t *w)
+{
+    int gouraud = below(2), poly = below(2), n = 0, verts = poly ? 2 + below(4) : 2, i;
+    int cx = below(1200) - 88, cy = below(640) - 64;
+    uint32_t cmd = 0x40u | (uint32_t)gouraud << 4 | (uint32_t)poly << 3 | (uint32_t)below(2) << 1;
+
+    w[n++] = cmd << 24 | colour();
+    for (i = 0; i < verts; ++i) {
+        if (i > 0 && gouraud)
+            w[n++] = colour();
+        w[n++] = vertex(cx, cy, 64);
+    }
+    if (poly)
+        w[n++] = 0x55555555u;
+    return n;
+}
+
+static int fuzz_rect(uint32_t *w, int textured)
+{
+    int size = below(4), n = 0;
+    uint32_t cmd = 0x60u | (uint32_t)size << 3 | (uint32_t)below(2) << 1;
+
+    if (textured)
+        cmd |= 0x04u | (uint32_t)below(2);
+    w[n++] = cmd << 24 | colour();
+    w[n++] = xy(below(1200) - 88, below(640) - 64);
+    if (textured)
+        w[n++] = uv() | clut() << 16;
+    if (size == 0)
+        w[n++] = xy(extent(256), extent(256));
+    return n;
+}
+
+static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
+{
+    static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10, 0xe5000000u};
+    static uint16_t pixels[JBI_VRAM_W * JBI_VRAM_H];
+    static const struct {
+        unsigned feature;
+        int weight;
+    } kinds[] = {
+        {F_FILL, 3}, {F_LOAD, 3}, {F_STORE, 2}, {F_COPY, 3}, {F_MASK, 1}, {F_SCANOUT, 1},
+        {F_TRI, 6},  {F_LINE, 3}, {F_RECT, 3},  {F_TEX, 6},  {F_CACHE, 1},
+    };
+    jbi_config cfg;
+    int k, total = 0, i;
+
+    jbi_config_default(&cfg);
+    cfg.scale = opt.scale;
+    cfg.threads = opt.threads > 0 ? opt.threads : 1;
+    cfg.exact_1x = opt.exact_1x;
+    destroy_pair(p);
+    for (k = 0; k < 2; ++k) {
+        p->ctx[k] = create_internal(p, k, &cfg);
+        jbi_reset_state(p->ctx[k]);
+    }
+    gp0_both(p, env, 3);
+    for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i)
+        total += (features & kinds[i].feature) ? kinds[i].weight : 0;
+    rng_state = seed * 2654435761u + 0x9e3779b9u;
+    if (rng_state == 0)
+        rng_state = 1;
+
+    for (p->op = 0; (int)p->op < ops && !p->differs; ++p->op) {
+        int pick = below(total), kind = 0;
+        uint32_t w[64];
+        int n, x, y, ww, hh, x2, y2;
+
+        for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i) {
+            if (!(features & kinds[i].feature))
+                continue;
+            if (pick < kinds[i].weight) {
+                kind = (int)kinds[i].feature;
+                break;
+            }
+            pick -= kinds[i].weight;
+        }
+        switch (kind) {
+        case F_FILL:
+            x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
+            ww = below(4) == 0 ? below(JBI_VRAM_W + 1) : extent(64);
+            hh = below(4) == 0 ? below(JBI_VRAM_H + 1) : extent(64);
+            n = (int)colour();
+            set_what(p, "op %u of seed %u: fill (%d, %d) %d x %d", p->op, seed, x, y, ww, hh);
+            for (k = 0; k < 2; ++k)
+                jbi_fill(p->ctx[k], x, y, ww, hh, (uint32_t)n);
+            break;
+        case F_LOAD: {
+            size_t count;
+
+            x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
+            ww = extent(JBI_VRAM_W), hh = extent(below(8) == 0 ? JBI_VRAM_H : 32);
+            count = (size_t)ww * hh;
+            for (size_t j = 0; j < count; ++j)
+                pixels[j] = (uint16_t)rnd();
+            set_what(p, "op %u of seed %u: load (%d, %d) %d x %d", p->op, seed, x, y, ww, hh);
+            for (k = 0; k < 2; ++k)
+                jbi_load(p->ctx[k], x, y, ww, hh, pixels);
+            break;
+        }
+        case F_STORE: {
+            uint16_t *got[2];
+            int one = below(3) == 0;
+
+            x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
+            ww = extent(JBI_VRAM_W), hh = extent(64);
+            set_what(p, "op %u of seed %u: %s (%d, %d) %d x %d", p->op, seed,
+                     one ? "store_1x" : "store", x, y, ww, hh);
+            for (k = 0; k < 2; ++k) {
+                got[k] = xmalloc((size_t)ww * hh * sizeof *got[k]);
+                (one ? jbi_store_1x : jbi_store)(p->ctx[k], x, y, ww, hh, got[k]);
+            }
+            compare_pixels(p, "the pixels stored", got[0], got[1], (size_t)ww * hh, ww);
+            compare_planes(p, "the planes after the store");
+            free(got[0]);
+            free(got[1]);
+            break;
+        }
+        case F_COPY:
+            x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
+            ww = extent(256), hh = extent(128);
+            if (below(2)) { /* overlapping, in any direction */
+                x2 = (x + below(33) - 16) & (JBI_VRAM_W - 1);
+                y2 = (y + below(33) - 16) & (JBI_VRAM_H - 1);
+            } else {
+                x2 = coord(JBI_VRAM_W), y2 = coord(JBI_VRAM_H);
+            }
+            set_what(p, "op %u of seed %u: copy (%d, %d) to (%d, %d), %d x %d", p->op, seed, x,
+                     y, x2, y2, ww, hh);
+            for (k = 0; k < 2; ++k)
+                jbi_copy(p->ctx[k], x, y, x2, y2, ww, hh);
+            break;
+        case F_MASK:
+            w[0] = 0xe6000000u | (uint32_t)below(4);
+            set_what(p, "op %u of seed %u: GP0(E6h) 0x%08x", p->op, seed, w[0]);
+            gp0_both(p, w, 1);
+            break;
+        case F_SCANOUT: {
+            static const int widths[] = {0, 256, 320, 368, 512, 640, 1024};
+            static const int heights[] = {0, 240, 256, 480, 512};
+            int rgb = below(3) == 0, on = below(8) != 0;
+
+            x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
+            ww = below(2) ? widths[below(7)] : 1 + below(JBI_VRAM_W);
+            hh = below(2) ? heights[below(5)] : 1 + below(JBI_VRAM_H);
+            if (rgb && ww > 682)
+                ww = 682;
+            set_what(p, "op %u of seed %u: scanout (%d, %d) %d x %d%s%s", p->op, seed, x, y, ww,
+                     hh, rgb ? ", 24-bit" : "", on ? "" : ", display off");
+            compare_scanout(p, x, y, ww, hh, rgb, on);
+            break;
+        }
+        case F_TRI:
+        case F_LINE:
+        case F_RECT:
+        case F_TEX:
+            n = 0;
+            switch (below(8)) {
+            case 0: /* draw mode: page, semi-transparency, dithering */
+                w[n++] = 0xe1000000u | tpage() | (uint32_t)below(2) << 9 | 1u << 10;
+                break;
+            case 1: /* drawing area and offset */
+                if (kind == F_TRI || below(4) == 0) {
+                    x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
+                    w[n++] = 0xe3000000u | (uint32_t)x | (uint32_t)y << 10;
+                    w[n++] = 0xe4000000u | (uint32_t)(x + below(JBI_VRAM_W - x)) |
+                             (uint32_t)(y + below(JBI_VRAM_H - y)) << 10;
+                    w[n++] = 0xe5000000u | ((uint32_t)(below(256) - 128) & 0x7ffu) |
+                             ((uint32_t)(below(256) - 128) & 0x7ffu) << 11;
+                }
+                break;
+            case 2: /* texture window */
+                if (kind == F_TEX)
+                    w[n++] = 0xe2000000u | (rnd() & 0xfffffu);
+                break;
+            default: break;
+            }
+            if (kind == F_TRI)
+                n += fuzz_tri(w + n, 0);
+            else if (kind == F_LINE)
+                n += fuzz_line(w + n);
+            else if (kind == F_RECT)
+                n += fuzz_rect(w + n, 0);
+            else
+                n += below(2) ? fuzz_tri(w + n, 1) : fuzz_rect(w + n, 1);
+            set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ...", p->op, seed, n,
+                     w[0], n > 1 ? w[1] : 0u);
+            gp0_both(p, w, n);
+            break;
+        case F_CACHE:
+            if (below(2)) {
+                x = below(2);
+                set_what(p, "op %u of seed %u: CLUT cache %s", p->op, seed, x ? "on" : "off");
+                for (k = 0; k < 2; ++k)
+                    jbi_set_clut_cache(p->ctx[k], x);
+            } else {
+                set_what(p, "op %u of seed %u: CLUT cache cleared", p->op, seed);
+                for (k = 0; k < 2; ++k)
+                    jbi_clear_cache(p->ctx[k]);
+            }
+            break;
+        default: break;
+        }
+        after_op(p);
+    }
+    if (!p->differs) {
+        set_what(p, "the end of seed %u", seed);
+        compare_planes(p, "the end");
+    }
+    destroy_pair(p);
+}
+
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+    int kind; /* 0 seed, 1 jbc, 2 fuzz */
+    char **paths;
+    int npaths;
+    uint32_t seed;
+    int ops;
+    unsigned features;
+} Input;
+
+static void describe(const Input *in, char *buf, size_t size)
+{
+    if (in->kind == 0 && !opt.alone)
+        snprintf(buf, size, "the seed traces in sequence (%d)", in->npaths);
+    else if (in->kind == 0 || in->kind == 1)
+        snprintf(buf, size, "%s", in->paths[0]);
+    else
+        snprintf(buf, size, "fuzz seed %u (%d ops)", in->seed, in->ops);
+}
+
+/* Plays the input once; 1 if the backends differ (pair.diff, pair.what).
+   A localising run's observations are not counted. */
+static int play(const Input *in, int per_op, int localising)
+{
+    Pair *p = &pair;
+    unsigned long observations = p->observations;
+
+    memset(p->diff, 0, sizeof p->diff);
+    p->differs = 0;
+    p->per_op = per_op;
+    if (in->kind == 0)
+        seed_run(p, in->paths, in->npaths);
+    else if (in->kind == 1)
+        jbc_run(p, in->paths[0]);
+    else
+        fuzz_run(p, in->seed, in->ops, in->features);
+    destroy_pair(p);
+    if (localising)
+        p->observations = observations;
+    return p->differs;
+}
+
+static int run(const Input *in)
+{
+    char name[512];
+
+    describe(in, name, sizeof name);
+    if (!play(in, opt.per_op, 0))
+        return 0;
+    printf("DIFF %s: %s %s: %s\n", name, opt.per_op ? "after" : "at", pair.what, pair.diff);
+    if (opt.per_op || !opt.localise)
+        return 1;
+    if (play(in, 1, 1))
+        printf("LOCALISED %s: the planes first differ after %s: %s\n", name, pair.what,
+               pair.diff);
+    else
+        printf("LOCALISED %s: played op by op, finishing all queued work after each, the "
+               "backends agree throughout: the difference depends on batching (a missing "
+               "flush, or a snapshot taken at the wrong moment)\n",
+               name);
+    return 1;
+}
+
+static void usage(void)
+{
+    fprintf(stderr,
+            "usage: parity [OPTIONS] seed TRACE.jbt...\n"
+            "       parity [OPTIONS] jbc LIST.jbc...\n"
+            "       parity [OPTIONS] fuzz FIRST LAST OPS FEATURES\n"
+            "options: --backend NAME, --reference NAME, --scale S, --threads N, "
+            "--exact-1x 0|1,\n"
+            "         --passes P, --alone, --per-op, --no-localise\n");
+    exit(2);
+}
+
+int main(int argc, char **argv)
+{
+    int i = 1, k, differ_count = 0, inputs = 0;
+    const char *mode, *why;
+
+    opt.name[1] = jbt_backend_name();
+    for (; i < argc && strncmp(argv[i], "--", 2) == 0; ++i) {
+        if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc)
+            opt.name[1] = argv[++i];
+        else if (strcmp(argv[i], "--reference") == 0 && i + 1 < argc)
+            opt.name[0] = argv[++i];
+        else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc)
+            opt.scale = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc)
+            opt.threads = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--exact-1x") == 0 && i + 1 < argc)
+            opt.exact_1x = atoi(argv[++i]) != 0;
+        else if (strcmp(argv[i], "--passes") == 0 && i + 1 < argc)
+            opt.passes = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--alone") == 0)
+            opt.alone = 1;
+        else if (strcmp(argv[i], "--per-op") == 0)
+            opt.per_op = 1;
+        else if (strcmp(argv[i], "--no-localise") == 0)
+            opt.localise = 0;
+        else
+            usage();
+    }
+    if (i >= argc || opt.scale < 0 || opt.scale > JBI_MAX_SCALE || opt.threads < 0 ||
+        opt.threads > 64 || opt.passes < 1)
+        usage();
+    for (k = 0; k < 2; ++k)
+        if (jbt_backend_lookup(opt.name[k], &opt.factory[k], &opt.user[k], &why) != 0)
+            die("backend %s: %s", opt.name[k], why);
+    mode = argv[i++];
+    if (strcmp(mode, "seed") == 0 || strcmp(mode, "jbc") == 0) {
+        Input in;
+
+        if (i >= argc)
+            usage();
+        memset(&in, 0, sizeof in);
+        in.kind = mode[0] == 's' ? 0 : 1;
+        if (in.kind == 0 && !opt.alone) {
+            in.paths = argv + i;
+            in.npaths = argc - i;
+            ++inputs;
+            differ_count += run(&in);
+        } else {
+            for (; i < argc; ++i) {
+                in.paths = argv + i;
+                in.npaths = 1;
+                ++inputs;
+                differ_count += run(&in);
+            }
+        }
+    } else if (strcmp(mode, "fuzz") == 0) {
+        Input in;
+        long first, last;
+
+        if (argc - i != 4)
+            usage();
+        memset(&in, 0, sizeof in);
+        in.kind = 2;
+        first = atol(argv[i]);
+        last = atol(argv[i + 1]);
+        in.ops = atoi(argv[i + 2]);
+        in.features = parse_features(argv[i + 3]);
+        if (first < 0 || last < first || in.ops < 1)
+            usage();
+        for (; first <= last; ++first) {
+            in.seed = (uint32_t)first;
+            ++inputs;
+            differ_count += run(&in);
+        }
+    } else {
+        usage();
+    }
+    printf("parity: %s against %s: %d input%s, %lu observations, %d differ%s\n", opt.name[1],
+           opt.name[0], inputs, inputs == 1 ? "" : "s", pair.observations, differ_count,
+           differ_count == 1 ? "s" : "");
+    return differ_count != 0;
+}

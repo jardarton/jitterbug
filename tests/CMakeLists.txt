@@ -1565,6 +1565,77 @@ if(NOT MSVC)
 endif()
 # ---- end of Set-up records and wide helpers --------------------------------
 
+# ---- Parity between backends (parity.c) --------------------------------------
+# The same command streams on the software backend and on the candidate
+# (JB_TEST_BACKEND, soft by default), compared at the streams' own
+# observation points: both VRAM planes, stored pixels, GPUREAD and GPUSTAT
+# words, scanout bytes and frames (parity.c lists them). On soft against
+# soft every one must agree:
+#   parity_seed, parity_seed_scale3   the seed traces in sequence, at the
+#                       recorded scales and with every scale above 1x 3
+#   parity_jbc, parity_jbc_2x   the conformance lists (the fetched ones
+#                       too with JB_CONFORMANCE_FETCHED) through the public
+#                       API, at 1x and at 2x on four threads, through pass 8
+#                       of their main loops (rectangles settles at pass 6)
+#   parity_fuzz_phase2  seeded streams of fills, loads, stores, copies,
+#                       mask settings and scanouts at 1x (the Vulkan
+#                       backend's phase 2)
+#   parity_fuzz_all, parity_fuzz_all_3x   every feature, at 1x and at 3x
+#                       on three threads with exact_1x off (stale tiles)
+# and they carry the labels "backend" and "parity" (with the phase whose
+# features they need, phase2 or phase6), so that
+#   JB_TEST_BACKEND=vk ctest -L phase2
+# is the parity a phase of the Vulkan backend is gated on. The runner
+# itself is checked against a backend known to be wrong
+# (soft-broken-copy, backend_select.h), which it must catch and localise
+# to the first copy (exit status 1):
+#   parity_broken_copy, parity_broken_copy_seed
+# and, without the Vulkan backend in the build, it and a test asked for
+# vk refuse to run rather than run on soft (exit status 2):
+#   parity_vk_missing, backend_vk_missing
+# And backend_broken_copy: a seed scene with copies, replayed on
+# soft-broken-copy by JB_TEST_BACKEND, fails (the variable does choose the
+# backend).
+# Built from the library's sources, as api_records is: it creates public
+# contexts on a backend with src/api/api.h's jbi_api_create.
+add_executable(test_parity parity.c conformance/jbc.c ${JB_API_SOURCES})
+set_target_properties(test_parity PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(test_parity PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/conformance)
+target_link_libraries(test_parity PRIVATE jb_internal jb_test_backend jb_trace jb_stb
+  jb_build_flags)
+add_test(NAME parity_seed COMMAND test_parity seed ${_jb_seed_traces})
+add_test(NAME parity_seed_scale3 COMMAND test_parity --scale 3 seed ${_jb_seed_traces})
+add_test(NAME parity_jbc COMMAND test_parity --passes 8 jbc ${JB_CONFORMANCE_LISTS})
+add_test(NAME parity_jbc_2x
+  COMMAND test_parity --passes 8 --scale 2 --threads 4 jbc ${JB_CONFORMANCE_LISTS})
+add_test(NAME parity_fuzz_phase2 COMMAND test_parity fuzz 1 40 300 phase2)
+add_test(NAME parity_fuzz_all COMMAND test_parity fuzz 1 40 300 all)
+add_test(NAME parity_fuzz_all_3x
+  COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
+set_tests_properties(parity_fuzz_phase2 PROPERTIES LABELS "backend;parity;phase2")
+set_tests_properties(parity_seed parity_seed_scale3 parity_jbc parity_jbc_2x parity_fuzz_all
+  parity_fuzz_all_3x PROPERTIES LABELS "backend;parity;phase6")
+jb_expect_status(parity_broken_copy 1
+  "LOCALISED fuzz seed 1[^\n]*first differ after op [0-9]+ of seed 1: copy"
+  COMMAND test_parity --backend soft-broken-copy fuzz 1 3 200 phase2)
+jb_expect_status(parity_broken_copy_seed 1
+  "LOCALISED [^\n]*first differ after op [0-9]+ of 08-transfers_and_order \\(COPY\\)"
+  COMMAND test_parity --backend soft-broken-copy seed ${_jb_seed_traces})
+jb_expect_status(backend_broken_copy 1 "FAIL 08-transfers_and_order op [0-9]+ \\(CAPTURE\\)"
+  COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/08-transfers_and_order.jbt)
+set_tests_properties(backend_broken_copy PROPERTIES ENVIRONMENT JB_TEST_BACKEND=soft-broken-copy
+  WORKING_DIRECTORY ${_jb_seed_out})
+if(NOT TARGET jitterbug_vk)
+  jb_expect_status(parity_vk_missing 2 "backend vk: this build has no Vulkan backend"
+    COMMAND test_parity --backend vk fuzz 1 1 1 phase2)
+  jb_expect_status(backend_vk_missing 2 "JB_TEST_BACKEND=vk: this build has no Vulkan backend"
+    COMMAND test_gpu_smoke)
+  set_tests_properties(backend_vk_missing PROPERTIES ENVIRONMENT JB_TEST_BACKEND=vk)
+endif()
+# ---- end of Parity between backends ------------------------------------------
+
 # ---- Tests that run on any backend -------------------------------------------
 # Labelled "backend" (backend_select.h says how a run picks the backend).
 set_tests_properties(${_jb_backend_tests} PROPERTIES LABELS backend)

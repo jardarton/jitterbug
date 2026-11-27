@@ -298,8 +298,7 @@ const jbi_backend_test *jbt_ops(jb_context *ctx)
     const jbi_backend_test *t = jbi_context_backend(ctx)->test;
 
     if (t == NULL) {
-        fprintf(stderr, "JB_TEST_BACKEND=%s: the backend has no test-only operations\n",
-                jbt_backend_name());
+        fprintf(stderr, "the context's backend has no test-only operations (backend.h)\n");
         exit(2);
     }
     return t;

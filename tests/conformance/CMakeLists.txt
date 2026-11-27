@@ -187,6 +187,9 @@ foreach(_p ${_jbc_programs})
         ${_args} ${_list})
   endforeach()
 endforeach()
+# Every list built here, the fetched ones included when they are there,
+# for the parity runner (tests/CMakeLists.txt, "Parity between backends").
+set(JB_CONFORMANCE_LISTS ${_jbc_lists} PARENT_SCOPE)
 # For the hardware probe's tests (tests/CMakeLists.txt, "Hardware probe"),
 # which play the same lists: every program, those whose lists this build
 # has and those it has not (the fetched ones without JB_CONFORMANCE_FETCHED),

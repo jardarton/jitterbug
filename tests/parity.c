@@ -61,6 +61,10 @@
  * switched and cleared). And sets: phase2 (fill, load, store, copy, mask,
  * scanout), phase3 (phase2 and tri), phase4 and all (everything).
  *
+ * A candidate that leaves primitives undrawn because it does not support
+ * them yet (backend_select.h, jbt_unsupported_draws) differs on that
+ * input, whatever its pixels show, and is not localised.
+ *
  * Exit status: 0 when every input agrees, 1 when one differs (each
  * difference printed as a DIFF line, and its localisation as a LOCALISED
  * line), 2 for a usage error, an unreadable input or a backend that cannot
@@ -180,6 +184,7 @@ typedef struct {
     unsigned op;       /* the current operation's index in the input */
     char what[256];    /* the current operation */
     int differs;
+    int unsupported;   /* the difference: the candidate left primitives undrawn */
     char diff[640];    /* the first difference */
     unsigned long observations;
 } Pair;
@@ -188,11 +193,28 @@ static Pair pair;
 
 static void differ(Pair *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
+/* Whether the candidate has left primitives undrawn that it does not
+   support yet (backend_select.h): a difference of its own, reported as
+   such (and not localised), whether or not any pixel shows it. */
+static int undrawn(Pair *p)
+{
+    long n = p->ctx[1] != NULL ? jbt_unsupported_draws(p->ctx[1]) : 0;
+
+    if (n == 0 || p->differs)
+        return p->unsupported;
+    p->differs = p->unsupported = 1;
+    snprintf(p->diff, sizeof p->diff,
+             "%s did not draw %ld primitive%s it does not support yet, so this input cannot "
+             "be compared on it",
+             opt.name[1], n, n == 1 ? "" : "s");
+    return 1;
+}
+
 static void differ(Pair *p, const char *fmt, ...)
 {
     va_list ap;
 
-    if (p->differs)
+    if (p->differs || undrawn(p))
         return;
     p->differs = 1;
     va_start(ap, fmt);
@@ -247,6 +269,7 @@ static void compare_planes(Pair *p, const char *where)
     int plane;
 
     ++p->observations;
+    (void)undrawn(p);
     for (plane = 0; plane < 2 && !p->differs; ++plane) {
         int w[2], h[2], has[2], k, y;
         unsigned long count = 0;
@@ -358,6 +381,7 @@ static void destroy_pair(Pair *p)
 {
     int k;
 
+    (void)undrawn(p);
     for (k = 0; k < 2; ++k) {
         if (p->ctx[k] != NULL && p->ctx[k]->api != NULL)
             jb_destroy(p->ctx[k]);
@@ -1204,6 +1228,7 @@ static int play(const Input *in, int per_op, int localising)
 
     memset(p->diff, 0, sizeof p->diff);
     p->differs = 0;
+    p->unsupported = 0;
     p->per_op = per_op;
     if (in->kind == 0)
         seed_run(p, in->paths, in->npaths);
@@ -1225,7 +1250,7 @@ static int run(const Input *in)
     if (!play(in, opt.per_op, 0))
         return 0;
     printf("DIFF %s: %s %s: %s\n", name, opt.per_op ? "after" : "at", pair.what, pair.diff);
-    if (opt.per_op || !opt.localise)
+    if (opt.per_op || !opt.localise || pair.unsupported)
         return 1;
     if (play(in, 1, 1))
         printf("LOCALISED %s: the planes first differ after %s: %s\n", name, pair.what,

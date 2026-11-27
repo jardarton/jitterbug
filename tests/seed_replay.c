@@ -877,6 +877,11 @@ static unsigned char *present_frame(const int *a, int *width, int *height, int *
     if (f == NULL || !on || !env)
         return f;
     x = dx & 1023;
+    /* A backend that fell back to a lower scale (the Vulkan backend before
+       its scaled pass) has no scaled plane of this size: the frame stays
+       black, so the present fails rather than read past what is there. */
+    if (n > 1 && !rgb && (vram_scaled() == NULL || cur_scale() != n))
+        return f;
     if (n > 1 && !rgb) {
         for (r = 0; r < h * n; ++r) {
             const uint16_t *src =

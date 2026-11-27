@@ -11,9 +11,7 @@
 #include "soft/soft.h"
 
 #ifdef JB_TEST_VK
-/* jitterbug_vk's constructor (src/vk), as a factory (core/config.h). */
-jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
-                            jbi_create_status *status);
+#include "vk/vk.h" /* jbi_vk_factory */
 #endif
 
 /* ------------------------------------------------------------------------ */
@@ -377,4 +375,17 @@ uint16_t *jbt_drawn(jb_context *ctx, uint16_t **buf, size_t *cap, int *width, in
     if (jbt_plane_size(ctx, JBI_PLANE_SCALED, width, height))
         return jbt_plane_read(ctx, JBI_PLANE_SCALED, buf, cap, width, height);
     return jbt_plane_read(ctx, JBI_PLANE_1X, buf, cap, width, height);
+}
+
+long jbt_unsupported_draws(jb_context *ctx)
+{
+#ifdef JB_TEST_VK
+    jbi_vk *v = jbi_vk_from(jbi_context_backend(ctx));
+
+    if (v != NULL)
+        return jbi_vk_unsupported_draws(v);
+#else
+    (void)ctx;
+#endif
+    return 0;
 }

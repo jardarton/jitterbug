@@ -68,6 +68,12 @@ uint16_t *jbt_plane_read(jb_context *ctx, int plane, uint16_t **buf, size_t *cap
    exist. */
 uint64_t jbt_plane_hash(jb_context *ctx, int plane);
 
+/* The primitives the context's backend was given and did not draw
+   because it does not support them yet (the Vulkan backend before its
+   later phases: jbi_vk_unsupported_draws); 0 for the others. A test
+   comparing such a backend's pixels must fail, not pass by luck. */
+long jbt_unsupported_draws(jb_context *ctx);
+
 /* What tests read from the software backend directly before, through the
    test-only operations, into *buf as jbt_plane_read does:
      jbt_vram: everything finished and every stale tile filled in, then

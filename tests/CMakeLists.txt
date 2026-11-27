@@ -112,7 +112,11 @@ if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
     list(APPEND _jb_vk_env_mod "LD_LIBRARY_PATH=path_list_prepend:${_jb_vk_loader_dir}")
   endif()
   # Validation: required where the build asked for Vulkan (JB_VULKAN=ON, as
-  # the flake's checks do), else used where it is found.
+  # the flake's checks do), else used where it is found. Always with
+  # synchronisation validation: a layer that can enable it through neither
+  # VK_EXT_layer_settings nor VK_EXT_validation_features is refused when
+  # the backend is created (src/vk/loader.c), so the tests fail rather
+  # than run without it.
   set(_jb_vk_validation "")
   set(_jb_vk_layers "${JB_VK_LAYER_PATH}")
   if(NOT _jb_vk_layers)

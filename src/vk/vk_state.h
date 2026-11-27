@@ -107,7 +107,8 @@ struct jbi_vk {
     jbi_backend_test test;         /* the test-only operations (vk.c) */
     long unsupported;
     int failed;
-    uint64_t dispatches, copies, submits;
+    uint64_t dispatches, copies, submits, staged;
+    VkResult fail_result; /* the first failure's (jbi_vk_fail) */
 };
 
 /* batch.c */
@@ -118,12 +119,16 @@ int jbi_vk_batches_create(jbi_vk *s);
 void jbi_vk_batches_destroy(jbi_vk *s);
 /*
  * Room for `bytes` of staging (aligned to 4) and for one more command in
- * the open batch, submitting it first when it has not; returns the byte
- * offset in the open batch's staging (0 for bytes 0), whose memory is at
- * jbi_vk_staged. Called before the command that uses it is recorded, which
- * then goes into the same batch. bytes is at most JBI_VK_STAGING.
+ * the open batch, submitting it first when it has not. Returns 1 with the
+ * byte offset in the open batch's staging in *offset (0 for bytes 0),
+ * whose memory is at jbi_vk_staged; or 0 once the device has failed,
+ * including when that submission or the wait for the next batch's
+ * previous one failed: then the device may still be using that staging,
+ * and nothing may be written to it or recorded. Called before the command
+ * that uses it is recorded, which then goes into the same batch. bytes is
+ * at most JBI_VK_STAGING.
  */
-uint32_t jbi_vk_reserve(jbi_vk *s, size_t bytes);
+int jbi_vk_reserve(jbi_vk *s, size_t bytes, uint32_t *offset);
 void *jbi_vk_staged(jbi_vk *s, uint32_t offset);
 /* The open batch's command buffer, ready for one more command after the
    pending load and the barrier it needs; NULL once the device failed. */

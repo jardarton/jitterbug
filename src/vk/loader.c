@@ -31,6 +31,21 @@ void jbi_vk_log(const jbi_vk_device *d, const char *fmt, ...)
     d->log(d->log_user, msg);
 }
 
+int jbi_vk_faulted(jbi_vk_device *d, const char *name)
+{
+    for (int i = 0; i < d->nfaults; ++i) {
+        const char *call = d->faults[i].call;
+
+        if (call == NULL || strncmp(call, "vk", 2) != 0 || strcmp(call + 2, name) != 0)
+            continue;
+        if (d->fault_calls[i]++ < d->faults[i].skip)
+            return 0;
+        d->injected = (VkResult)d->faults[i].result;
+        return 1;
+    }
+    return 0;
+}
+
 int jbi_vk_result(VkResult r)
 {
     switch (r) {
@@ -121,45 +136,47 @@ static int open_loader(jbi_vk_device *d, const char *name)
 
 static const char validation_layer[] = "VK_LAYER_KHRONOS_validation";
 
-static int has_layer(jbi_vk_device *d, const jbi_allocator *alloc, const char *name, int *oom)
+/*
+ * Whether the loader lists the layer `name` (layer NULL), or the layer
+ * `layer` provides the instance extension `name`, in *found: JBI_VK_OK, or why
+ * the question could not be answered. A query that runs out of memory
+ * (the driver's or the configuration's allocator) is JBI_VK_NO_MEMORY,
+ * not a missing layer; any other failed query is JBI_VK_UNSUPPORTED.
+ */
+static int query(jbi_vk_device *d, const jbi_allocator *alloc, const char *layer,
+                 const char *name, int *found)
 {
     uint32_t n = 0, i;
-    VkLayerProperties *props;
-    int found = 0;
+    void *props;
+    VkResult r;
 
-    if (d->vk.EnumerateInstanceLayerProperties(&n, NULL) != VK_SUCCESS || n == 0)
-        return 0;
-    props = jbi_calloc(alloc, n, sizeof *props);
-    if (props == NULL) {
-        *oom = 1;
-        return 0;
+    *found = 0;
+    r = layer == NULL ? JBI_VK_TRY(d, EnumerateInstanceLayerProperties, &n, NULL)
+                      : JBI_VK_TRY(d, EnumerateInstanceExtensionProperties, layer, &n, NULL);
+    if (r != VK_SUCCESS)
+        return jbi_vk_result(r);
+    if (n == 0)
+        return JBI_VK_OK;
+    if (layer == NULL) {
+        VkLayerProperties *l = jbi_calloc(alloc, n, sizeof *l);
+
+        if ((props = l) == NULL)
+            return JBI_VK_NO_MEMORY;
+        r = JBI_VK_TRY(d, EnumerateInstanceLayerProperties, &n, l);
+        for (i = 0; r >= 0 && i < n && !*found; ++i)
+            *found = strcmp(l[i].layerName, name) == 0;
+    } else {
+        VkExtensionProperties *e = jbi_calloc(alloc, n, sizeof *e);
+
+        if ((props = e) == NULL)
+            return JBI_VK_NO_MEMORY;
+        r = JBI_VK_TRY(d, EnumerateInstanceExtensionProperties, layer, &n, e);
+        for (i = 0; r >= 0 && i < n && !*found; ++i)
+            *found = strcmp(e[i].extensionName, name) == 0;
     }
-    if (d->vk.EnumerateInstanceLayerProperties(&n, props) >= 0)
-        for (i = 0; i < n && !found; ++i)
-            found = strcmp(props[i].layerName, name) == 0;
     jbi_free(alloc, props);
-    return found;
-}
-
-static int has_extension(jbi_vk_device *d, const jbi_allocator *alloc, const char *layer,
-                         const char *name, int *oom)
-{
-    uint32_t n = 0, i;
-    VkExtensionProperties *props;
-    int found = 0;
-
-    if (d->vk.EnumerateInstanceExtensionProperties(layer, &n, NULL) != VK_SUCCESS || n == 0)
-        return 0;
-    props = jbi_calloc(alloc, n, sizeof *props);
-    if (props == NULL) {
-        *oom = 1;
-        return 0;
-    }
-    if (d->vk.EnumerateInstanceExtensionProperties(layer, &n, props) >= 0)
-        for (i = 0; i < n && !found; ++i)
-            found = strcmp(props[i].extensionName, name) == 0;
-    jbi_free(alloc, props);
-    return found;
+    /* VK_INCOMPLETE: the list grew in between; what was read stands. */
+    return r >= 0 ? JBI_VK_OK : jbi_vk_result(r);
 }
 
 /* The validation layer's messages: every one logged, errors counted. */
@@ -197,8 +214,10 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     VkDebugUtilsMessengerCreateInfoEXT messenger;
     const char *layers[1], *extensions[2];
     uint32_t nlayers = 0, nextensions = 0;
-    int oom = 0;
     VkResult r;
+    const VkValidationFeatureEnableEXT sync =
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+    VkValidationFeaturesEXT features;
 #ifdef VK_EXT_layer_settings
     VkBool32 on = VK_TRUE;
     VkLayerSettingEXT setting;
@@ -215,8 +234,12 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     /* Vulkan 1.0 loaders have no vkEnumerateInstanceVersion. */
     version_fn = (PFN_vkEnumerateInstanceVersion)d->vk.GetInstanceProcAddr(
         NULL, "vkEnumerateInstanceVersion");
-    if (version_fn == NULL || version_fn(&version) != VK_SUCCESS ||
-        version < VK_API_VERSION_1_2) {
+    if (version_fn != NULL) {
+        r = jbi_vk_faulted(d, "EnumerateInstanceVersion") ? d->injected : version_fn(&version);
+        if (r != VK_SUCCESS)
+            return jbi_vk_result(r); /* out of memory is the one it may give */
+    }
+    if (version < VK_API_VERSION_1_2) {
         jbi_vk_log(d, "jitterbug: the Vulkan loader is older than 1.2");
         return JBI_VK_UNSUPPORTED;
     }
@@ -241,12 +264,34 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     messenger.pUserData = d;
 
     if (validation) {
-        if (!has_layer(d, alloc, validation_layer, &oom) ||
-            !has_extension(d, alloc, validation_layer, VK_EXT_DEBUG_UTILS_EXTENSION_NAME, &oom)) {
-            if (oom)
-                return JBI_VK_NO_MEMORY;
+        int layer = 0, debug = 0, settings_ext = 0, features_ext = 0, q;
+
+        q = query(d, alloc, NULL, validation_layer, &layer);
+        if (q == JBI_VK_OK && layer)
+            q = query(d, alloc, validation_layer, VK_EXT_DEBUG_UTILS_EXTENSION_NAME, &debug);
+#ifdef VK_EXT_layer_settings
+        if (q == JBI_VK_OK && debug)
+            q = query(d, alloc, validation_layer, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME,
+                      &settings_ext);
+#endif
+        if (q == JBI_VK_OK && debug && !settings_ext)
+            q = query(d, alloc, validation_layer, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME,
+                      &features_ext);
+        if (q != JBI_VK_OK)
+            return q;
+        if (!layer || !debug) {
             jbi_vk_log(d, "jitterbug: Vulkan validation asked for, but %s is not there "
                           "(VK_ADD_LAYER_PATH)", validation_layer);
+            return JBI_VK_UNSUPPORTED;
+        }
+        /* Synchronisation validation checks the barriers (vk.c), which
+           plain validation does not: through VK_EXT_layer_settings, or on
+           older layers VK_EXT_validation_features. Validation without it
+           is refused rather than run short. */
+        if (!settings_ext && !features_ext) {
+            jbi_vk_log(d, "jitterbug: Vulkan validation asked for, but %s cannot enable "
+                          "synchronisation validation (neither VK_EXT_layer_settings nor "
+                          "VK_EXT_validation_features)", validation_layer);
             return JBI_VK_UNSUPPORTED;
         }
         layers[nlayers++] = validation_layer;
@@ -254,10 +299,7 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
         /* The messenger also hears vkCreateInstance and vkDestroyInstance. */
         info.pNext = &messenger;
 #ifdef VK_EXT_layer_settings
-        /* Synchronisation validation checks the barriers (vk.c), which
-           plain validation does not. */
-        if (has_extension(d, alloc, validation_layer, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME,
-                          &oom)) {
+        if (settings_ext) {
             extensions[nextensions++] = VK_EXT_LAYER_SETTINGS_EXTENSION_NAME;
             memset(&setting, 0, sizeof setting);
             setting.pLayerName = validation_layer;
@@ -270,16 +312,22 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
             settings.settingCount = 1;
             settings.pSettings = &setting;
             messenger.pNext = &settings;
-        } else if (oom) {
-            return JBI_VK_NO_MEMORY;
         }
 #endif
+        if (!settings_ext) {
+            extensions[nextensions++] = VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
+            memset(&features, 0, sizeof features);
+            features.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+            features.enabledValidationFeatureCount = 1;
+            features.pEnabledValidationFeatures = &sync;
+            messenger.pNext = &features;
+        }
     }
     info.enabledLayerCount = nlayers;
     info.ppEnabledLayerNames = nlayers > 0 ? layers : NULL;
     info.enabledExtensionCount = nextensions;
     info.ppEnabledExtensionNames = nextensions > 0 ? extensions : NULL;
-    r = d->vk.CreateInstance(&info, NULL, &d->instance);
+    r = JBI_VK_TRY(d, CreateInstance, &info, NULL, &d->instance);
     if (r != VK_SUCCESS) {
         d->instance = VK_NULL_HANDLE;
         jbi_vk_log(d, "jitterbug: vkCreateInstance failed (%d)", (int)r);
@@ -302,7 +350,8 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
             d->vk.DestroyDebugUtilsMessengerEXT == NULL)
             return JBI_VK_UNSUPPORTED;
         messenger.pNext = NULL;
-        r = d->vk.CreateDebugUtilsMessengerEXT(d->instance, &messenger, NULL, &d->messenger);
+        r = JBI_VK_TRY(d, CreateDebugUtilsMessengerEXT, d->instance, &messenger, NULL,
+                       &d->messenger);
         if (r != VK_SUCCESS) {
             d->messenger = VK_NULL_HANDLE;
             return jbi_vk_result(r);
@@ -415,7 +464,7 @@ static int choose_device(jbi_vk_device *d, const jbi_allocator *alloc, const cha
     int best = -1, best_rank = 0, oom = 0;
     VkResult r;
 
-    r = d->vk.EnumeratePhysicalDevices(d->instance, &n, NULL);
+    r = JBI_VK_TRY(d, EnumeratePhysicalDevices, d->instance, &n, NULL);
     if (r != VK_SUCCESS)
         return jbi_vk_result(r);
     if (n == 0) {
@@ -425,7 +474,7 @@ static int choose_device(jbi_vk_device *d, const jbi_allocator *alloc, const cha
     devs = jbi_calloc(alloc, n, sizeof *devs);
     if (devs == NULL)
         return JBI_VK_NO_MEMORY;
-    r = d->vk.EnumeratePhysicalDevices(d->instance, &n, devs);
+    r = JBI_VK_TRY(d, EnumeratePhysicalDevices, d->instance, &n, devs);
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
         jbi_free(alloc, devs);
         return jbi_vk_result(r);
@@ -502,7 +551,7 @@ static int create_device(jbi_vk_device *d)
     info.pNext = &f;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue;
-    r = d->vk.CreateDevice(d->phys, &info, NULL, &d->device);
+    r = JBI_VK_TRY(d, CreateDevice, d->phys, &info, NULL, &d->device);
     if (r != VK_SUCCESS) {
         d->device = VK_NULL_HANDLE;
         jbi_vk_log(d, "jitterbug: vkCreateDevice failed on %s (%d)", d->props.deviceName, (int)r);
@@ -531,6 +580,9 @@ int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_al
     memset(d, 0, sizeof *d);
     d->log = log;
     d->log_user = log_user;
+    if (opt != NULL && opt->faults != NULL)
+        for (int i = 0; i < opt->nfaults && i < JBI_VK_FAULTS; ++i)
+            d->faults[d->nfaults++] = opt->faults[i];
     if (want == NULL)
         want = getenv("JB_VULKAN_DEVICE");
     if (want != NULL && *want == '\0')
@@ -599,7 +651,7 @@ int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
     info.size = size;
     info.usage = usage;
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    r = d->vk.CreateBuffer(d->device, &info, NULL, &b->buf);
+    r = JBI_VK_TRY(d, CreateBuffer, d->device, &info, NULL, &b->buf);
     if (r != VK_SUCCESS) {
         b->buf = VK_NULL_HANDLE;
         return jbi_vk_result(r);
@@ -618,13 +670,13 @@ int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
     mem.memoryTypeIndex = (uint32_t)type;
     /* A failed call leaves its output undefined, so each handle is kept
        only once its call succeeded. */
-    r = d->vk.AllocateMemory(d->device, &mem, NULL, &b->mem);
+    r = JBI_VK_TRY(d, AllocateMemory, d->device, &mem, NULL, &b->mem);
     if (r != VK_SUCCESS)
         b->mem = VK_NULL_HANDLE;
     if (r == VK_SUCCESS)
-        r = d->vk.BindBufferMemory(d->device, b->buf, b->mem, 0);
+        r = JBI_VK_TRY(d, BindBufferMemory, d->device, b->buf, b->mem, 0);
     if (r == VK_SUCCESS && (required & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
-        r = d->vk.MapMemory(d->device, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map);
+        r = JBI_VK_TRY(d, MapMemory, d->device, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map);
         if (r != VK_SUCCESS)
             b->map = NULL;
     }
@@ -674,7 +726,7 @@ VkResult jbi_vk_buffer_flush(jbi_vk_device *d, const jbi_vk_buffer *b, VkDeviceS
     if (b->coherent || size == 0)
         return VK_SUCCESS;
     m = mapped_range(d, b, offset);
-    return d->vk.FlushMappedMemoryRanges(d->device, 1, &m);
+    return JBI_VK_TRY(d, FlushMappedMemoryRanges, d->device, 1, &m);
 }
 
 VkResult jbi_vk_buffer_invalidate(jbi_vk_device *d, const jbi_vk_buffer *b, VkDeviceSize offset,
@@ -685,5 +737,5 @@ VkResult jbi_vk_buffer_invalidate(jbi_vk_device *d, const jbi_vk_buffer *b, VkDe
     if (b->coherent || size == 0)
         return VK_SUCCESS;
     m = mapped_range(d, b, offset);
-    return d->vk.InvalidateMappedMemoryRanges(d->device, 1, &m);
+    return JBI_VK_TRY(d, InvalidateMappedMemoryRanges, d->device, 1, &m);
 }

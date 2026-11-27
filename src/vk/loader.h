@@ -118,7 +118,22 @@ typedef struct jbi_vk_device {
     jbi_log_fn log;
     void *log_user;
     long validation_errors;
+    /* Calls made to fail (vk.h, jbi_vk_fault), each with its count. */
+    jbi_vk_fault faults[JBI_VK_FAULTS];
+    int fault_calls[JBI_VK_FAULTS];
+    int nfaults;
+    VkResult injected; /* what jbi_vk_faulted last made a call return */
 } jbi_vk_device;
+
+/*
+ * Whether this call of vk<name> is one made to fail (vk.h,
+ * jbi_vk_fault), with d->injected its result; counts the call. Every call
+ * whose failure the backend handles goes through JBI_VK_TRY, which makes
+ * it only when it is not failed.
+ */
+int jbi_vk_faulted(jbi_vk_device *d, const char *name);
+#define JBI_VK_TRY(d, name, ...)                                                               \
+    (jbi_vk_faulted((d), #name) ? (d)->injected : (d)->vk.name(__VA_ARGS__))
 
 /* Opens the loader, the instance and the device; JBI_VK_OK, or
    JBI_VK_UNSUPPORTED or JBI_VK_NO_MEMORY with everything opened closed

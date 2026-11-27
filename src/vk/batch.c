@@ -9,9 +9,11 @@
 
 void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r)
 {
-    if (!s->failed)
+    if (!s->failed) {
         jbi_vk_log(&s->dev, "jitterbug: %s failed (Vulkan result %d); the Vulkan backend stops",
                    what, (int)r);
+        s->fail_result = r;
+    }
     s->failed = 1;
 }
 
@@ -37,7 +39,8 @@ static VkResult set_layout(jbi_vk *s)
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     info.bindingCount = 3;
     info.pBindings = bindings;
-    r = s->dev.vk.CreateDescriptorSetLayout(s->dev.device, &info, NULL, &s->set_layout);
+    r = JBI_VK_TRY(&s->dev, CreateDescriptorSetLayout, s->dev.device, &info, NULL,
+                   &s->set_layout);
     if (r != VK_SUCCESS) {
         s->set_layout = VK_NULL_HANDLE;
         return r;
@@ -51,7 +54,7 @@ static VkResult set_layout(jbi_vk *s)
     layout.pSetLayouts = &s->set_layout;
     layout.pushConstantRangeCount = 1;
     layout.pPushConstantRanges = &push;
-    r = s->dev.vk.CreatePipelineLayout(s->dev.device, &layout, NULL, &s->layout);
+    r = JBI_VK_TRY(&s->dev, CreatePipelineLayout, s->dev.device, &layout, NULL, &s->layout);
     if (r != VK_SUCCESS)
         s->layout = VK_NULL_HANDLE;
     return r;
@@ -70,7 +73,7 @@ static VkResult descriptors(jbi_vk *s)
     info.maxSets = JBI_VK_BATCHES;
     info.poolSizeCount = 1;
     info.pPoolSizes = &size;
-    r = s->dev.vk.CreateDescriptorPool(s->dev.device, &info, NULL, &s->descriptors);
+    r = JBI_VK_TRY(&s->dev, CreateDescriptorPool, s->dev.device, &info, NULL, &s->descriptors);
     if (r != VK_SUCCESS)
         s->descriptors = VK_NULL_HANDLE;
     return r;
@@ -90,7 +93,7 @@ static VkResult batch_create(jbi_vk *s, jbi_vk_batch *b)
     pool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     pool.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     pool.queueFamilyIndex = s->dev.family;
-    r = s->dev.vk.CreateCommandPool(s->dev.device, &pool, NULL, &b->pool);
+    r = JBI_VK_TRY(&s->dev, CreateCommandPool, s->dev.device, &pool, NULL, &b->pool);
     if (r != VK_SUCCESS) {
         b->pool = VK_NULL_HANDLE;
         return r;
@@ -100,7 +103,7 @@ static VkResult batch_create(jbi_vk *s, jbi_vk_batch *b)
     cmd.commandPool = b->pool;
     cmd.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cmd.commandBufferCount = 1;
-    r = s->dev.vk.AllocateCommandBuffers(s->dev.device, &cmd, &b->cmd);
+    r = JBI_VK_TRY(&s->dev, AllocateCommandBuffers, s->dev.device, &cmd, &b->cmd);
     if (r != VK_SUCCESS)
         return r;
     /* Written by the host, read by shaders; coherent where there is such
@@ -117,7 +120,7 @@ static VkResult batch_create(jbi_vk *s, jbi_vk_batch *b)
     set.descriptorPool = s->descriptors;
     set.descriptorSetCount = 1;
     set.pSetLayouts = &s->set_layout;
-    r = s->dev.vk.AllocateDescriptorSets(s->dev.device, &set, &b->set);
+    r = JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set, &b->set);
     if (r != VK_SUCCESS)
         return r;
     bufs[0].buffer = s->vram.buf;
@@ -151,7 +154,7 @@ int jbi_vk_batches_create(jbi_vk *s)
     memset(&sem, 0, sizeof sem);
     sem.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
     sem.pNext = &type;
-    r = s->dev.vk.CreateSemaphore(s->dev.device, &sem, NULL, &s->timeline);
+    r = JBI_VK_TRY(&s->dev, CreateSemaphore, s->dev.device, &sem, NULL, &s->timeline);
     if (r != VK_SUCCESS) {
         s->timeline = VK_NULL_HANDLE;
         return jbi_vk_result(r);
@@ -193,18 +196,28 @@ void jbi_vk_batches_destroy(jbi_vk *s)
 /* ------------------------------------------------------------------------ */
 /* Recording */
 
-uint32_t jbi_vk_reserve(jbi_vk *s, size_t bytes)
+int jbi_vk_reserve(jbi_vk *s, size_t bytes, uint32_t *offset)
 {
     jbi_vk_batch *b = &s->batches[s->open];
     size_t at = (b->used + 3) & ~(size_t)3;
 
+    *offset = 0;
+    if (s->failed)
+        return 0;
     if (at + bytes > JBI_VK_STAGING || b->commands >= JBI_VK_BATCH_COMMANDS) {
+        /* Submitting opens the next batch only after waiting for what the
+           device last did with it; if that (or the submission) failed,
+           its staging may still be in use: no offset in it is handed out. */
         jbi_vk_submit(s);
+        if (s->failed)
+            return 0;
         b = &s->batches[s->open];
         at = 0;
     }
     b->used = at + bytes;
-    return (uint32_t)at;
+    s->staged += bytes;
+    *offset = (uint32_t)at;
+    return 1;
 }
 
 void *jbi_vk_staged(jbi_vk *s, uint32_t offset)
@@ -242,7 +255,7 @@ VkCommandBuffer jbi_vk_cmd(jbi_vk *s)
         memset(&begin, 0, sizeof begin);
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        r = s->dev.vk.BeginCommandBuffer(b->cmd, &begin);
+        r = JBI_VK_TRY(&s->dev, BeginCommandBuffer, b->cmd, &begin);
         if (r != VK_SUCCESS) {
             jbi_vk_fail(s, "vkBeginCommandBuffer", r);
             return VK_NULL_HANDLE;
@@ -319,7 +332,7 @@ static void wait_for(jbi_vk *s, uint64_t value)
     info.semaphoreCount = 1;
     info.pSemaphores = &s->timeline;
     info.pValues = &value;
-    r = s->dev.vk.WaitSemaphores(s->dev.device, &info, UINT64_MAX);
+    r = JBI_VK_TRY(&s->dev, WaitSemaphores, s->dev.device, &info, UINT64_MAX);
     if (r != VK_SUCCESS)
         jbi_vk_fail(s, "vkWaitSemaphores", r);
 }
@@ -338,7 +351,7 @@ void jbi_vk_submit(jbi_vk *s)
     if (s->failed || !b->recording)
         return;
     b->recording = 0;
-    r = s->dev.vk.EndCommandBuffer(b->cmd);
+    r = JBI_VK_TRY(&s->dev, EndCommandBuffer, b->cmd);
     if (r == VK_SUCCESS)
         r = jbi_vk_buffer_flush(&s->dev, &b->staging, 0, b->used);
     if (r != VK_SUCCESS) {
@@ -356,7 +369,7 @@ void jbi_vk_submit(jbi_vk *s)
     info.pCommandBuffers = &b->cmd;
     info.signalSemaphoreCount = 1;
     info.pSignalSemaphores = &s->timeline;
-    r = s->dev.vk.QueueSubmit(s->dev.queue, 1, &info, VK_NULL_HANDLE);
+    r = JBI_VK_TRY(&s->dev, QueueSubmit, s->dev.queue, 1, &info, VK_NULL_HANDLE);
     if (r != VK_SUCCESS) {
         jbi_vk_fail(s, "vkQueueSubmit", r);
         return;
@@ -372,7 +385,7 @@ void jbi_vk_submit(jbi_vk *s)
     wait_for(s, b->value);
     if (s->failed)
         return;
-    r = s->dev.vk.ResetCommandPool(s->dev.device, b->pool, 0);
+    r = JBI_VK_TRY(&s->dev, ResetCommandPool, s->dev.device, b->pool, 0);
     if (r != VK_SUCCESS)
         jbi_vk_fail(s, "vkResetCommandPool", r);
     b->used = 0;

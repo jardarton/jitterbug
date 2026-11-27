@@ -70,8 +70,11 @@ void jbi_vk_fill_queue(jbi_vk *s)
         }
         for (int i = 0; i < TILES; ++i)
             ntiles += count[i] != 0;
-        off = jbi_vk_reserve(s, (size_t)(end - first) * sizeof *s->fills +
-                                    (ntiles * 3 + bins) * sizeof(uint32_t));
+        if (!jbi_vk_reserve(s,
+                            (size_t)(end - first) * sizeof *s->fills +
+                                (ntiles * 3 + bins) * sizeof(uint32_t),
+                            &off))
+            return;
         recs = jbi_vk_staged(s, off);
         memcpy(recs, s->fills + first, (size_t)(end - first) * sizeof *s->fills);
         head = recs + (end - first) * 8;
@@ -117,7 +120,8 @@ static void stage_load(jbi_vk *s, int x, int y, int w, int h, const uint16_t *sr
 
     if (s->failed)
         return;
-    off = jbi_vk_reserve(s, (size_t)pitch * h * 2);
+    if (!jbi_vk_reserve(s, (size_t)pitch * h * 2, &off))
+        return;
     d = jbi_vk_staged(s, off);
     for (int j = 0; j < h; ++j, src += w, d += pitch / 2) {
         int i;
@@ -183,11 +187,10 @@ static const uint32_t *read_rows(jbi_vk *s, int y, int h)
     VkBufferCopy regions[2];
     VkMemoryBarrier host;
     VkCommandBuffer c;
-    uint32_t n = 1, first = (uint32_t)(h < JBI_VRAM_H - y ? h : JBI_VRAM_H - y);
+    uint32_t n = 1, first = (uint32_t)(h < JBI_VRAM_H - y ? h : JBI_VRAM_H - y), off;
 
-    if (s->failed)
+    if (!jbi_vk_reserve(s, 0, &off))
         return NULL;
-    (void)jbi_vk_reserve(s, 0);
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)
         return NULL;
@@ -218,6 +221,42 @@ static const uint32_t *read_rows(jbi_vk *s, int y, int h)
             jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
     }
     return s->failed ? NULL : s->readback.map;
+}
+
+static uint16_t pixel(const uint32_t *row, int x);
+
+/* Tests (vk.h): n palette-pool entries from entry `at`, after the
+   recorded work; the queue stays queued. */
+int jbi_vk_read_pool(jbi_vk *s, int at, int n, uint16_t *dst)
+{
+    VkBufferCopy region;
+    VkMemoryBarrier host;
+    VkCommandBuffer c;
+    uint32_t off;
+
+    if (at < 0 || n < 1 || at + n > JBI_VK_POOL_ENTRIES || !jbi_vk_reserve(s, 0, &off))
+        return 0;
+    c = jbi_vk_cmd(s);
+    if (c == VK_NULL_HANDLE)
+        return 0;
+    region.srcOffset = (VkDeviceSize)at * 2;
+    region.dstOffset = 0;
+    region.size = (VkDeviceSize)n * 2;
+    s->dev.vk.CmdCopyBuffer(c, s->pool.buf, s->readback.buf, 1, &region);
+    memset(&host, 0, sizeof host);
+    host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                                 1, &host, 0, NULL, 0, NULL);
+    jbi_vk_finish(s);
+    if (s->failed || jbi_vk_buffer_invalidate(&s->dev, &s->readback, 0, region.size) != VK_SUCCESS)
+        return 0;
+    /* Entry at + i was copied to byte 2i: the half i & 1 of word i / 2, as
+       the device wrote it. */
+    for (int i = 0; i < n; ++i)
+        dst[i] = pixel(s->readback.map, i);
+    return 1;
 }
 
 /* Pixel x of a row of words. */
@@ -287,7 +326,7 @@ static uint32_t words_of(int x, int w)
 void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h, jbi_mask mask)
 {
     jbi_vk *s = (jbi_vk *)b;
-    uint32_t push[9], sw = words_of(sx, w), dw = words_of(dx, w);
+    uint32_t push[9], sw = words_of(sx, w), dw = words_of(dx, w), off;
     int meet;
 
     jbi_policy_copy(&s->policy, sx, sy, dx, dy, w, h);
@@ -304,7 +343,8 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
     push[6] = mask.check != 0;
     push[7] = mask.set;
     push[8] = dw;
-    (void)jbi_vk_reserve(s, 0);
+    if (!jbi_vk_reserve(s, 0, &off))
+        return;
     if (meet)
         jbi_vk_dispatch(s, JBI_VK_PIPE_COPY_ROWS, push, sizeof push, 1, 1);
     else

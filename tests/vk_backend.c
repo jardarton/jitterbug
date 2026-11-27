@@ -438,8 +438,7 @@ static void test_config(void)
     ++checks;
 }
 
-/* Triangles, rectangles and lines: counted, not drawn, and the policy's
-   CLUT snapshots and palette moves run on the device in order. */
+/* Triangles, rectangles and lines: counted, not drawn, VRAM untouched. */
 static void test_unsupported(void)
 {
     jbi_vk *v = jbi_vk_from(vk);
@@ -458,7 +457,6 @@ static void test_unsupported(void)
     p.row0 = 0;
     p.row1 = 100;
     vk->submit(vk, &p);
-    /* 4-bit, two CLUTs: snapshots into slots 0 and 16, then a move. */
     p.flags = JBI_F_TEXTURED;
     p.depth = 4;
     p.tex.and_x = p.tex.and_y = 0xff;
@@ -482,6 +480,243 @@ static void test_unsupported(void)
     if (jbi_vk_unsupported_draws(v) != before + 4)
         fail("unsupported draws not counted");
     ++checks;
+}
+
+/* A 4-bit textured triangle naming the CLUT at (x, y), which the policy
+   snapshots into the palette pool (it is not drawn in this version). */
+static void submit_clut(int x, int y)
+{
+    jbi_prim p;
+
+    memset(&p, 0, sizeof p);
+    p.kind = JBI_PRIM_TRI;
+    p.flags = JBI_F_TEXTURED;
+    p.depth = 4;
+    p.clip_x1 = 1023;
+    p.clip_y1 = 511;
+    p.u.tri.v[1].x = 30;
+    p.u.tri.v[2].y = 30;
+    p.u.tri.qx[1] = 30 << 8;
+    p.u.tri.qy[2] = 30 << 8;
+    p.row1 = 30;
+    p.tex.and_x = p.tex.and_y = 0xff;
+    p.tex.tpx = 512;
+    p.tex.clut_x = x;
+    p.tex.clut_y = y;
+    vk->submit(vk, &p);
+}
+
+static void check_pool(int at, const uint16_t *want, const char *what)
+{
+    uint16_t got[16];
+    char msg[160];
+
+    ++checks;
+    if (!jbi_vk_read_pool(jbi_vk_from(vk), at, 16, got)) {
+        fail("the palette pool could not be read");
+        return;
+    }
+    for (int i = 0; i < 16; ++i)
+        if (got[i] != want[i]) {
+            snprintf(msg, sizeof msg, "%s: pool entry %d is %04x, want %04x", what, at + i,
+                     got[i], want[i]);
+            fail(msg);
+            return;
+        }
+}
+
+/*
+ * The policy's palette events on the device, in queued mode (four
+ * threads; with one there is no queue and every load snapshots into slot
+ * 0): CLUT A, wrapping at x = 1024, snapshotted into slot 0 by one copy;
+ * after a flush the cached A stays at 0 and CLUT B goes to slot 16; the
+ * next flush moves B to 0 through the scratch area after the pool (two
+ * copies).
+ */
+static void test_palettes(void)
+{
+    jbi_vk *v = jbi_vk_from(vk);
+    uint16_t a[16], b[16];
+    jbi_vk_stats st0, st1;
+    char msg[120];
+
+    if (vk->set_threads(vk, 4) < 2) {
+        printf("palettes: skipped, this build runs one thread (no queue)\n");
+        return;
+    }
+    for (int i = 0; i < 16; ++i) {
+        a[i] = (uint16_t)(0x1100 + i);
+        b[i] = (uint16_t)(0x2200 + i);
+    }
+    vk->load(vk, 1020, 300, 16, 1, a, mask_of(0, 0)); /* 1020..1023, then 0..11 */
+    vk->load(vk, 0, 301, 16, 1, b, mask_of(0, 0));
+    /* No cached palette from earlier tests: the pool starts empty. */
+    vk->clear_cache(vk);
+    vk->flush(vk);
+    jbi_vk_stats_get(v, &st0);
+    submit_clut(1020, 300);
+    vk->flush(vk);
+    jbi_vk_stats_get(v, &st1);
+    if (st1.copies - st0.copies != 1) {
+        snprintf(msg, sizeof msg, "CLUT A: %llu copies, want 1 snapshot",
+                 (unsigned long long)(st1.copies - st0.copies));
+        fail(msg);
+    }
+    check_pool(0, a, "CLUT A snapshotted into slot 0 (wrapping)");
+    submit_clut(0, 301);
+    check_pool(16, b, "CLUT B snapshotted into slot 16");
+    check_pool(0, a, "the cached CLUT A kept at slot 0 beside B");
+    jbi_vk_stats_get(v, &st0);
+    vk->flush(vk);
+    jbi_vk_stats_get(v, &st1);
+    if (st1.copies - st0.copies != 2) {
+        snprintf(msg, sizeof msg, "the flush: %llu copies, want the move's 2",
+                 (unsigned long long)(st1.copies - st0.copies));
+        fail(msg);
+    }
+    check_pool(0, b, "CLUT B moved to slot 0");
+    check_pool(65536, b, "the move's scratch area after the pool's 65536 entries");
+    check_pool(16, b, "slot 16, the move's source");
+    vk->set_threads(vk, 1);
+}
+
+/* A backend that fails the given Vulkan call; NULL with *result. */
+static jbi_backend *create_faulty(const char *call, int skip, int vk_result, int *result)
+{
+    jbi_config cfg;
+    jbi_vk_options o = opt;
+    jbi_vk_fault f;
+    int scale;
+
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    f.call = call;
+    f.skip = skip;
+    f.result = vk_result;
+    o.faults = &f;
+    o.nfaults = 1;
+    return jbi_vk_create(&cfg, &o, &scale, result);
+}
+
+enum { VK_OOM = -1, VK_INIT_FAILED = -3 }; /* VK_ERROR_OUT_OF_HOST_MEMORY, _INITIALIZATION_FAILED */
+
+/*
+ * Every Vulkan call creation makes, failed in turn (each instance of it,
+ * for out of memory): creation fails cleanly with the right reason,
+ * JBI_VK_NO_MEMORY for out of memory and JBI_VK_UNSUPPORTED for the
+ * rest, whether the call is the loader's, the device's or the first
+ * batch's (begin, end, submit, wait, reset). Leaks show in the sanitizer
+ * build.
+ */
+static void test_creation_faults(void)
+{
+    const char *const calls[] = {
+        "vkEnumerateInstanceVersion", "vkEnumerateInstanceLayerProperties",
+        "vkEnumerateInstanceExtensionProperties", "vkCreateInstance",
+        "vkCreateDebugUtilsMessengerEXT", "vkEnumeratePhysicalDevices", "vkCreateDevice",
+        "vkCreateBuffer", "vkAllocateMemory", "vkBindBufferMemory", "vkMapMemory",
+        "vkCreateSemaphore", "vkCreateDescriptorSetLayout", "vkCreatePipelineLayout",
+        "vkCreateDescriptorPool", "vkCreateCommandPool", "vkAllocateCommandBuffers",
+        "vkAllocateDescriptorSets", "vkCreateShaderModule", "vkCreateComputePipelines",
+        "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkQueueSubmit", "vkWaitSemaphores",
+        "vkResetCommandPool",
+    };
+    char msg[200];
+    int tried = 0;
+
+    quiet_log = 1;
+    for (size_t c = 0; c < sizeof calls / sizeof calls[0]; ++c) {
+        /* The layer's queries and messenger are made only with validation. */
+        int validation_only = strstr(calls[c], "Layer") != NULL ||
+                              strstr(calls[c], "Extension") != NULL ||
+                              strstr(calls[c], "Debug") != NULL;
+
+        if (validation_only && !opt.validation)
+            continue;
+        for (int k = 0; k < 2; ++k) {
+            int code = k == 0 ? VK_OOM : VK_INIT_FAILED, want = k == 0 ? JBI_VK_NO_MEMORY
+                                                                       : JBI_VK_UNSUPPORTED;
+
+            for (int skip = 0; skip < 12; ++skip) {
+                int result = -1;
+                jbi_backend *b = create_faulty(calls[c], skip, code, &result);
+
+                ++tried;
+                if (b != NULL) {
+                    /* Past the last such call: every one was failed. */
+                    if (skip == 0) {
+                        snprintf(msg, sizeof msg, "%s failing: created anyway", calls[c]);
+                        fail(msg);
+                    }
+                    b->destroy(b);
+                    break;
+                }
+                if (result != want) {
+                    snprintf(msg, sizeof msg, "%s failing (%d, after %d): result %d, want %d",
+                             calls[c], code, skip, result, want);
+                    fail(msg);
+                }
+                if (k == 1)
+                    break; /* the first instance is enough for the other result */
+            }
+        }
+    }
+    quiet_log = 0;
+    printf("creation faults: %d creations, each with one call failed\n", tried);
+    ++checks;
+}
+
+/*
+ * A wait that fails when a batch is reused (vkWaitSemaphores, out of host
+ * memory): the device may still be reading that batch's staging, so the
+ * backend must stop without writing it. It fails, the load that needed
+ * the room stages nothing, and from then on nothing is staged or
+ * submitted; stores and scanouts return zeros; destroy is clean.
+ */
+static void test_wait_fault(void)
+{
+    jbi_backend *b;
+    jbi_vk *v;
+    jbi_vk_stats st0, st1;
+    uint16_t px[16];
+    int result, i, frame_w, frame_h, stride;
+
+    /* Creation's wait (the first) succeeds; batches 1 and 2 open without a
+       wait (never submitted); batch 0's reuse waits, and fails. */
+    b = create_faulty("vkWaitSemaphores", 1, VK_OOM, &result);
+    if (b == NULL) {
+        fail("wait fault: not created");
+        return;
+    }
+    v = jbi_vk_from(b);
+    quiet_log = 1;
+    random_pixels(JBI_VRAM_W * JBI_VRAM_H);
+    for (i = 0; i < 8 && !jbi_vk_failed(v); ++i) {
+        jbi_vk_stats_get(v, &st0);
+        b->load(b, 0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(0, 0)); /* 1 MiB each */
+    }
+    jbi_vk_stats_get(v, &st1);
+    if (!jbi_vk_failed(v))
+        fail("wait fault: the backend did not fail");
+    else if (st1.staged != st0.staged)
+        fail("wait fault: the load that met the failed wait staged its pixels anyway");
+    b->load(b, 3, 4, 5, 6, pixels, mask_of(0, 0));
+    b->fill(b, 0, 0, 64, 64, 0x1234);
+    b->copy(b, 0, 0, 7, 9, 100, 100, mask_of(0, 0));
+    b->flush(b);
+    b->store(b, 0, 0, 16, 1, px);
+    for (i = 0; i < 16; ++i)
+        if (px[i] != 0)
+            break;
+    if (i < 16)
+        fail("wait fault: a store after the failure returned pixels");
+    (void)b->scanout(b, 0, 0, 320, 240, 0, 1, frame_a, &frame_w, &frame_h, &stride);
+    jbi_vk_stats_get(v, &st0);
+    if (st0.staged != st1.staged || st0.submits != st1.submits)
+        fail("wait fault: staged or submitted after the failure");
+    b->destroy(b);
+    quiet_log = 0;
+    checks += 5;
 }
 
 /* The work ran on the device: submissions made and finished, dispatches
@@ -562,6 +797,20 @@ static void test_creation(void)
     b = jbi_vk_create(&cfg, &o, &scale, &result);
     if (b != NULL || result != JBI_VK_UNSUPPORTED)
         fail("device 99: not JBI_VK_UNSUPPORTED");
+    /* No scaled pass yet: a scale above 1 is refused, through the
+       factory too. */
+    {
+        jbi_create_status status;
+
+        cfg.scale = 2;
+        b = jbi_vk_create(&cfg, &opt, &scale, &result);
+        if (b != NULL || result != JBI_VK_UNSUPPORTED)
+            fail("scale 2: not JBI_VK_UNSUPPORTED");
+        b = jbi_vk_factory(&cfg, &opt, &scale, &status);
+        if (b != NULL || status != JBI_CREATE_UNSUPPORTED)
+            fail("the factory at scale 2: not JBI_CREATE_UNSUPPORTED");
+        cfg.scale = 1;
+    }
     o.device = "0";
     b = jbi_vk_create(&cfg, &o, &scale, NULL);
     if (b == NULL)
@@ -636,10 +885,13 @@ int main(int argc, char **argv)
     test_mix();
     test_config();
     test_unsupported();
+    test_palettes();
     test_ran(expect);
     vk->destroy(vk);
     soft->destroy(soft);
     test_creation();
+    test_creation_faults();
+    test_wait_fault();
 
     free(buf_a);
     free(buf_b);

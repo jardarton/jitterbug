@@ -48,6 +48,25 @@ enum {
     JBI_VK_NO_MEMORY,
 };
 
+/*
+ * A Vulkan call made to fail, for tests of the failure paths: every call
+ * of the function named (as in the API, "vkWaitSemaphores") after the
+ * first `skip` returns `result` (a VkResult, such as -1,
+ * VK_ERROR_OUT_OF_HOST_MEMORY, or -3, VK_ERROR_INITIALIZATION_FAILED)
+ * without being made. The calls that can be failed are those whose
+ * failure the backend handles: creation's (the loader's queries,
+ * instance, device, memory, buffers, pipelines, command pools and
+ * buffers, descriptors, the semaphore) and the batches' (begin, end,
+ * submit, wait, reset, flush and invalidate).
+ */
+typedef struct jbi_vk_fault {
+    const char *call;
+    int skip;
+    int result;
+} jbi_vk_fault;
+
+enum { JBI_VK_FAULTS = 4 };
+
 typedef struct jbi_vk_options {
     /* The device to use (above, "Choosing the device"); NULL reads
        JB_VULKAN_DEVICE, and without it the best device is chosen. */
@@ -63,13 +82,17 @@ typedef struct jbi_vk_options {
        error: " (to stderr when there is no log). Fails with
        JBI_VK_UNSUPPORTED without the layer. */
     int validation;
+    /* Tests only: calls made to fail (above), up to JBI_VK_FAULTS. */
+    const jbi_vk_fault *faults;
+    int nfaults;
 } jbi_vk_options;
 
 /*
  * A Vulkan backend configured from cfg (scale, dither, threads, exact_1x,
- * log, alloc), with VRAM zero; opt NULL for the defaults. *scale gets the
- * scale in effect (1 in this version). NULL on failure, with *result
- * saying why (JBI_VK_*); result may be NULL.
+ * log, alloc), with VRAM zero; opt NULL for the defaults. cfg->scale
+ * above 1 is JBI_VK_UNSUPPORTED in this version; *scale gets the scale
+ * in effect (1). NULL on failure, with *result saying why (JBI_VK_*);
+ * result may be NULL.
  */
 jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int *scale,
                            int *result);
@@ -78,8 +101,10 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
  * jbi_vk_create as a backend factory (config.h, jbi_backend_factory), for
  * jbi_config.backend: user is a jbi_vk_options (NULL for the defaults),
  * JBI_VK_UNSUPPORTED becomes JBI_CREATE_UNSUPPORTED and JBI_VK_NO_MEMORY
- * JBI_CREATE_NO_MEMORY. It never falls back to another backend; host
- * memory comes from cfg->alloc.
+ * JBI_CREATE_NO_MEMORY. A scale above 1 in cfg is JBI_CREATE_UNSUPPORTED
+ * in this version (no scaled pass), and so is any Vulkan failure that is
+ * not out of memory, the initial clear's included. It never falls back to
+ * another backend; host memory comes from cfg->alloc.
  */
 jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
                             jbi_create_status *status);
@@ -104,11 +129,17 @@ int jbi_vk_failed(const jbi_vk *v);
 /* The device in use, as the driver names it. */
 const char *jbi_vk_device_name(const jbi_vk *v);
 
+/* n entries of the palette pool from entry `at` (the queue policy's
+   slots: SNAPSHOT, PALETTE_MOVE), after the work recorded so far; the
+   queue stays queued. Returns 1, or 0 for a range outside the pool or a
+   failed device. */
+int jbi_vk_read_pool(jbi_vk *v, int at, int n, uint16_t *dst);
+
 /* What has run on the device: command buffers submitted, dispatches and
-   copies recorded, and the timeline semaphore's value (the submissions
-   the device has finished). */
+   copies recorded, staging bytes handed out, and the timeline semaphore's
+   value (the submissions the device has finished). */
 typedef struct jbi_vk_stats {
-    uint64_t submits, dispatches, copies, completed;
+    uint64_t submits, dispatches, copies, staged, completed;
 } jbi_vk_stats;
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
 

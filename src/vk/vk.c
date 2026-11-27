@@ -135,8 +135,10 @@ static void copy_buffer(jbi_vk *s, VkBuffer from, VkBuffer to, uint32_t n,
                         const VkBufferCopy *regions)
 {
     VkCommandBuffer c;
+    uint32_t off;
 
-    (void)jbi_vk_reserve(s, 0);
+    if (!jbi_vk_reserve(s, 0, &off))
+        return;
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)
         return;
@@ -394,8 +396,10 @@ static int span_or(int span, int fallback)
 static void clear_all(jbi_vk *s)
 {
     VkCommandBuffer c;
+    uint32_t off;
 
-    (void)jbi_vk_reserve(s, 0);
+    if (!jbi_vk_reserve(s, 0, &off))
+        return;
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)
         return;
@@ -416,6 +420,16 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     if (result == NULL)
         result = &dummy;
     *result = JBI_VK_NO_MEMORY;
+    if (cfg->scale > 1) {
+        /* No scaled pass in this version: a context asked for one is
+           refused, not given 1x (configure later does fall back, as
+           backend.h lets it). */
+        if (cfg->log != NULL)
+            cfg->log(cfg->log_user, "jitterbug: the Vulkan backend draws at 1x only");
+        jbi_free(&cfg->alloc, s);
+        *result = JBI_VK_UNSUPPORTED;
+        return NULL;
+    }
     if (s == NULL)
         return NULL;
     s->alloc = cfg->alloc;
@@ -474,8 +488,18 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     (void)jbi_policy_init(&s->policy, JBI_VK_POOL, cfg->exact_1x, vk_event, s);
     s->threads = 1;
     s->dither = -1;
-    clear_all(s);
     *scale = vk_configure(&s->base, cfg->scale, cfg->dither, cfg->threads);
+    /* The first work, run to the end here, so that a device that cannot
+       begin, submit or finish it fails creation, with the reason, rather
+       than hand back a backend already stopped. */
+    clear_all(s);
+    jbi_vk_finish(s);
+    if (s->failed) {
+        r = jbi_vk_result(s->fail_result);
+        release(s);
+        *result = r;
+        return NULL;
+    }
     *result = JBI_VK_OK;
     return &s->base;
 }
@@ -523,6 +547,7 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     uint64_t done = 0;
 
     st->submits = v->submits;
+    st->staged = v->staged;
     st->dispatches = v->dispatches;
     st->copies = v->copies;
     if (!v->failed &&

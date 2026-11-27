@@ -32,7 +32,7 @@ static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, VkPipeli
     module.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     module.codeSize = bytes;
     module.pCode = code;
-    r = s->dev.vk.CreateShaderModule(s->dev.device, &module, NULL, &m);
+    r = JBI_VK_TRY(&s->dev, CreateShaderModule, s->dev.device, &module, NULL, &m);
     if (r != VK_SUCCESS)
         return r;
     memset(&info, 0, sizeof info);
@@ -42,7 +42,8 @@ static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, VkPipeli
     info.stage.module = m;
     info.stage.pName = "main";
     info.layout = s->layout;
-    r = s->dev.vk.CreateComputePipelines(s->dev.device, VK_NULL_HANDLE, 1, &info, NULL, out);
+    r = JBI_VK_TRY(&s->dev, CreateComputePipelines, s->dev.device, VK_NULL_HANDLE, 1, &info, NULL,
+                   out);
     if (r != VK_SUCCESS)
         *out = VK_NULL_HANDLE;
     s->dev.vk.DestroyShaderModule(s->dev.device, m, NULL);

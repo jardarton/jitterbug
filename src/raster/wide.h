@@ -171,6 +171,13 @@ static inline jbi_w128 jbi_w2_make(uint64_t lo, uint64_t hi)
     return r;
 }
 
+/* A record's jbi_w128 from the four 32-bit words a shader reads it as,
+   low first (std430 and a little-endian CPU store it so). */
+static inline jbi_w128 jbi_w2_join(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3)
+{
+    return jbi_w2_make((uint64_t)w1 << 32 | w0, (uint64_t)w3 << 32 | w2);
+}
+
 /* v sign-extended. */
 static inline jbi_w128 jbi_w2_from64(int64_t v)
 {

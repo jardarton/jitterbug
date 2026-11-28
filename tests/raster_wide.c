@@ -115,6 +115,10 @@ static void vectors(void)
 
         check(ref_add(a, b) == e, "add vector against __int128", (long long)i);
         check(jbi_w_add(a, b) == e, "jbi_w_add vector", (long long)i);
+        check(eqw(jbi_w2_join((uint32_t)r[0], (uint32_t)(r[0] >> 32), (uint32_t)r[1],
+                              (uint32_t)(r[1] >> 32)),
+                  a),
+              "jbi_w2_join vector", (long long)i);
         check(eqw(jbi_w2_add(jbi_w_words(a), jbi_w_words(b)), e), "jbi_w2_add vector",
               (long long)i);
     }
@@ -298,6 +302,10 @@ static void random_inputs(long long n)
         i128 ra = a < 0 ? -(a + 1) : a; /* >= 0 */
 
         check(jbi_w_value(wa) == a, "words round trip", t);
+        check(eqw(jbi_w2_join((uint32_t)wa.lo, (uint32_t)(wa.lo >> 32), (uint32_t)wa.hi,
+                              (uint32_t)(wa.hi >> 32)),
+                  a),
+              "jbi_w2_join", t);
         check(jbi_w_add(a, b) == ref_add(a, b), "jbi_w_add", t);
         check(eqw(jbi_w2_add(wa, wb), ref_add(a, b)), "jbi_w2_add", t);
         check(jbi_w_mul32(a, m) == ref_mul32(a, m), "jbi_w_mul32", t);

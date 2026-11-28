@@ -125,6 +125,12 @@ jbi_w128 jbi_w2_make(uint64_t lo, uint64_t hi)
     return r;
 }
 
+// A record's jbi_w128 from the four 32-bit words it is read as, low first.
+jbi_w128 jbi_w2_join(uint w0, uint w1, uint w2, uint w3)
+{
+    return jbi_w2_make(uint64_t(w1) << 32 | uint64_t(w0), uint64_t(w3) << 32 | uint64_t(w2));
+}
+
 // v sign-extended.
 jbi_w128 jbi_w2_from64(int64_t v)
 {

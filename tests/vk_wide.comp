@@ -87,6 +87,11 @@ void main()
     case 14u: // sar64: floor(a (w0) / 2^s) (w1, 0..63)
         c[b + 4u] = uint64_t(jbi_w_sar64(int64_t(w0), int(w1)));
         break;
+    case 15u: // join: a (w0, w1) from its four 32-bit words
+        r = jbi_w2_join(uint(w0), uint(w0 >> 32), uint(w1), uint(w1 >> 32));
+        c[b + 4u] = r.lo;
+        c[b + 5u] = r.hi;
+        break;
     default: // from64 of w0, and from_u64 of w1
         r = jbi_w2_from64(int64_t(w0));
         c[b + 4u] = r.lo;

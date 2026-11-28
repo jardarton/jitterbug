@@ -48,12 +48,13 @@ enum {
     OP_SHL,
     OP_FROM,
     OP_SAR64,
+    OP_JOIN,
     OPS,
 };
 
 static const char *const op_names[OPS] = {"add",   "mul32", "mul64", "shift", "bits", "lt",
                                           "clamp", "clz64", "wrap64", "div64", "tdiv64", "words64",
-                                          "shl64", "from64", "sar64"};
+                                          "shl64", "from64", "sar64", "join"};
 
 enum { RANDOM = 20000, MAX_CASES = 32768 };
 
@@ -220,6 +221,10 @@ static int build(int op)
         for (i = 0; i < COUNT(jbt_wide_sar64); ++i)
             add_case(jbt_wide_sar64[i][0], jbt_wide_sar64[i][1], 0, 0);
         break;
+    case OP_JOIN: /* the add vectors' first inputs */
+        for (i = 0; i < COUNT(jbt_wide_add); ++i)
+            add_case(jbt_wide_add[i][0], jbt_wide_add[i][1], 0, 0);
+        break;
     case OP_WORDS64: /* both columns of the wrapping vectors' inputs */
         for (i = 0; i < COUNT(jbt_wide_wrap64); ++i) {
             add_case(jbt_wide_wrap64[i][0], 0, 0, 0);
@@ -237,6 +242,7 @@ static int build(int op)
         switch (op) {
         case OP_ADD:
         case OP_LT:
+        case OP_JOIN:
             add_case(a.lo, a.hi, b.lo, b.hi);
             break;
         case OP_MUL32:
@@ -405,6 +411,13 @@ static void verify(int op, int rows)
             if (row)
                 check(w[4] == jbt_wide_shl64[i][2], op, i, "vector");
             break;
+        case OP_JOIN: {
+            jbi_w128 e = jbi_w2_join((uint32_t)w[0], (uint32_t)(w[0] >> 32), (uint32_t)w[1],
+                                     (uint32_t)(w[1] >> 32));
+
+            check(eqw(e, w[4], w[5]) && e.lo == w[0] && e.hi == w[1], op, i, "C helpers");
+            break;
+        }
         case OP_SAR64:
             check(s64(w[4]) == jbi_w_sar64(s64(w[0]), (int)w[1]), op, i, "C helpers");
             if (row)

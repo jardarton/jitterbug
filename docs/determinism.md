@@ -49,7 +49,7 @@ Twelve sets of stored values live in the repository, and each renderer test buil
 
 ### Cross-backend parity (Vulkan on lavapipe)
 
-The internal Vulkan compute backend (`src/vk/`, currently 1x transfers, fills, untextured triangles and scanout) is compared byte for byte against the software backend on Mesa lavapipe with Khronos' validation layers (including synchronisation validation and shader storage accesses): `vk_backend` checks the backend operations directly, `vk_wide` checks `src/vk/shaders/wide.glsl` against `src/raster/wide.h` on the device, and the parity runner (`test_parity`: `parity_*_vk` and the `seed_*_vk` replays, alongside `parity_*` on `soft` against `soft`) compares raw VRAM planes and returned observations across seed traces, conformance lists and seeded fuzz streams (see [docs/testing.md](testing.md)).
+The internal Vulkan compute backend (`src/vk/`, currently complete at 1x: transfers, scanout and all 1x drawing — fills, triangles, lines and rectangles, untextured, textured and perspective-correct) is compared byte for byte against the software backend on Mesa lavapipe with Khronos' validation layers (including synchronisation validation and shader storage accesses): `vk_backend` checks the backend operations directly, `vk_wide` checks `src/vk/shaders/wide.glsl` against `src/raster/wide.h` on the device, and the parity runner (`test_parity`: `parity_*_vk` and the `seed_*_vk` replays, alongside `parity_*` on `soft` against `soft`) compares raw VRAM planes and returned observations across every 1x seed scene, every 1x conformance list and seeded fuzz streams (see [docs/testing.md](testing.md)).
 
 ## Where it is checked
 

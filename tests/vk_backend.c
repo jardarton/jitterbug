@@ -9,8 +9,8 @@
  * edges, words shared without pixels, disjoint ones, every mask
  * combination), stores, and 15- and 24-bit scanout (the default area,
  * display off, wrapping, the limits), then a long random mix. Also: the
- * thread counts it reports equal soft's; scale > 1 falls back to 1x with
- * VRAM kept; untextured triangles are drawn as soft draws them (crowded
+ * thread counts it reports equal soft's; configure to 3x and back keeps
+ * VRAM; untextured triangles are drawn as soft draws them (crowded
  * in one tile, more than a dispatch or the queue holds, over every tile,
  * clipped), the tiles they are binned into hold every pixel they cover;
  * lines and untextured rectangles are drawn as soft draws them (mixed
@@ -36,7 +36,19 @@
  * transfers, repeated cycles, batches in flight and the pool rolled over
  * inside one, and a begin without memory or on a failed device fails
  * cleanly, and a rollback on one says it did not restore; nothing at 1x is
- * counted as not drawn; the device really ran the work (submissions, dispatches
+ * counted as not drawn; at 2x, 3x, 4x, 5x and 8x, on one thread and four,
+ * both raw planes equal soft's after loads (odd x and widths, every mask
+ * over blocks whose mask bits differ pixel by pixel, neighbours sharing
+ * words, which at odd scales share scaled words too, rows one at a time),
+ * copies (overlapping every way, masked, wrapping), fills, POKEs, stores
+ * (averaged) and store_1x, 15- and 24-bit scanout, stale tiles (exact_1x
+ * off: resolved before a 4-bit primitive's CLUT snapshot, by store_1x, a
+ * 24-bit scanout, LOWRES_RESOLVE, VRAM_GET, set_exact_1x and configure,
+ * carried by a copy), HIRES_REPLICATE, checkpoints (both planes and the
+ * marks put back, then at another scale), and configure from scale to
+ * scale; without memory for the scaled plane at 8x creation falls back to
+ * 1x, configure keeps the old scale and picture, and a checkpoint is not
+ * begun; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
  *
@@ -176,15 +188,21 @@ static void compare_vram(const char *what)
     compare_store(0, 0, JBI_VRAM_W, JBI_VRAM_H, what);
 }
 
+/* Frames up to 8x's (backend.h: at most w N x 3 by h N bytes). */
 static uint8_t *frame_a, *frame_b;
+enum { FRAME_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2 * JBI_MAX_SCALE * JBI_MAX_SCALE };
 
 static void compare_scanout(int x, int y, int w, int h, int rgb24, int enabled, const char *what)
 {
     char msg[200];
-    int wa, ha, sa, wb, hb, sb, fa, fb;
+    int wa, ha, sa, wb, hb, sb, fa, fb, n = 1;
+    size_t bytes;
 
-    memset(frame_a, 0x5a, JBI_VRAM_W * JBI_VRAM_H * 2);
-    memset(frame_b, 0xa5, JBI_VRAM_W * JBI_VRAM_H * 2);
+    if (soft->test->plane_size(soft, JBI_PLANE_SCALED, &wa, &ha))
+        n = wa / JBI_VRAM_W;
+    bytes = (size_t)JBI_VRAM_W * JBI_VRAM_H * 2 * n * n;
+    memset(frame_a, 0x5a, bytes);
+    memset(frame_b, 0xa5, bytes);
     fa = soft->scanout(soft, x, y, w, h, rgb24, enabled, frame_a, &wa, &ha, &sa);
     fb = vk->scanout(vk, x, y, w, h, rgb24, enabled, frame_b, &wb, &hb, &sb);
     ++checks;
@@ -2391,6 +2409,376 @@ static void test_checkpoints(void)
 
 /* A backend that fails the given Vulkan call; NULL with *result. */
 /* A backend that fails the given Vulkan calls; NULL with *result. */
+/* ------------------------------------------------------------------------ */
+/* The scaled plane (2x to 8x) */
+
+/* Both raw planes of both backends, compared pixel for pixel (nothing
+   flushed or resolved), in bands of rows. */
+static void compare_planes(const char *what)
+{
+    char msg[240];
+
+    for (int plane = 0; plane < 2; ++plane) {
+        int wa, ha, wb, hb, ea = soft->test->plane_size(soft, plane, &wa, &ha);
+        int eb = vk->test->plane_size(vk, plane, &wb, &hb), band;
+
+        ++checks;
+        if (ea != eb || wa != wb || ha != hb) {
+            snprintf(msg, sizeof msg, "%s: plane %d is %dx%d (%d) on soft, %dx%d (%d) on vulkan",
+                     what, plane, wa, ha, ea, wb, hb, eb);
+            fail(msg);
+            return;
+        }
+        if (!ea)
+            continue;
+        band = JBI_VRAM_W * JBI_VRAM_H / wa;
+        for (int y = 0; y < ha; y += band) {
+            int rows = ha - y < band ? ha - y : band;
+
+            soft->test->read_raw(soft, plane, 0, y, wa, rows, buf_a);
+            vk->test->read_raw(vk, plane, 0, y, wa, rows, buf_b);
+            if (memcmp(buf_a, buf_b, (size_t)wa * rows * 2) != 0) {
+                size_t i = 0;
+
+                while (buf_a[i] == buf_b[i])
+                    ++i;
+                snprintf(msg, sizeof msg,
+                         "%s: the %s plane differs at (%d, %d): soft %04x, vulkan %04x", what,
+                         plane == 0 ? "1x" : "scaled", (int)(i % (size_t)wa),
+                         y + (int)(i / (size_t)wa), buf_a[i], buf_b[i]);
+                fail(msg);
+                break;
+            }
+        }
+    }
+}
+
+/* Both backends configured alike; the scale each reports must be n. */
+static void both_configure(int n, int threads, const char *what)
+{
+    int a = soft->configure(soft, n, -1, threads), b = vk->configure(vk, n, -1, threads);
+    char msg[160];
+
+    ++checks;
+    if (a != n || b != n) {
+        snprintf(msg, sizeof msg, "%s: configure at %dx: soft %d, vulkan %d", what, n, a, b);
+        fail(msg);
+    }
+}
+
+/* Random pixels, mask bits among them, POKEd into a rectangle of a plane
+   on both (backend.h, write_raw: no mask, the other plane untouched). */
+static void both_poke(int plane, int x, int y, int w, int h)
+{
+    random_pixels(w * h);
+    soft->test->write_raw(soft, plane, x, y, w, h, pixels);
+    vk->test->write_raw(vk, plane, x, y, w, h, pixels);
+}
+
+/* The whole scaled plane POKEd with random pixels, in bands, so that no
+   block is one 1x pixel any more and mask bits differ inside blocks. */
+static void scramble_scaled(int n)
+{
+    int band = JBI_VRAM_W * JBI_VRAM_H / (JBI_VRAM_W * n);
+
+    for (int y = 0; y < JBI_VRAM_H * n; y += band)
+        both_poke(JBI_PLANE_SCALED, 0, y, JBI_VRAM_W * n,
+                  JBI_VRAM_H * n - y < band ? JBI_VRAM_H * n - y : band);
+}
+
+static void compare_store_1x(int x, int y, int w, int h, const char *what)
+{
+    char msg[200];
+
+    x &= 1023;
+    y &= 511;
+    soft->store_1x(soft, x, y, w, h, buf_a);
+    vk->store_1x(vk, x, y, w, h, buf_b);
+    ++checks;
+    if (memcmp(buf_a, buf_b, (size_t)w * h * 2) != 0) {
+        snprintf(msg, sizeof msg, "%s: store_1x %dx%d at (%d, %d) differs", what, w, h, x, y);
+        fail(msg);
+    }
+}
+
+/* Every transfer at scale n against soft's, both planes compared. */
+static void scaled_transfers(int n, int threads)
+{
+    static const int xs[] = {0, 1, 2, 3, 5, 511, 1021, 1022, 1023};
+    static const int ws[] = {1, 2, 3, 4, 5, 7, 33, 1023, 1024};
+    static const int shifts[] = {-17, -2, -1, 0, 1, 2, 17};
+    char what[160];
+
+    both_configure(n, threads, "transfers");
+    scramble();
+    scramble_scaled(n);
+    compare_planes("both planes scrambled");
+    /* Loads at odd x and widths, wrapping, every mask, over blocks whose
+       mask bits differ pixel by pixel: checked per scaled pixel in the
+       scaled plane, per 1x pixel in the 1x one. */
+    for (int check = 0; check < 2; ++check)
+        for (int set = 0; set < 2; ++set)
+            for (size_t a = 0; a < sizeof xs / sizeof xs[0]; ++a)
+                for (size_t b = 0; b < sizeof ws / sizeof ws[0]; ++b) {
+                    int y = b % 3 == 0 ? 510 : below(512), h = 1 + below(3);
+
+                    random_pixels(ws[b] * h);
+                    both_load(xs[a], y, ws[b], h, pixels, mask_of(check, set));
+                }
+    snprintf(what, sizeof what, "%dx: loads at odd x and widths, every mask", n);
+    compare_planes(what);
+    /* Neighbours in one 1x word, each its own load: at an odd scale their
+       blocks share scaled words too. */
+    for (int k = 0; k < 48; ++k) {
+        jbi_mask m = random_mask();
+        int x = 2 * below(512), y = below(512);
+
+        random_pixels(8);
+        both_load(x + 1, y, 1, 1, pixels, m);
+        both_load(x, y, 1, 1, pixels + 1, m);
+        both_load(x + 2, y, 3, 1, pixels + 2, m);
+        both_load(x + 5, y, 2, 1, pixels + 5, m);
+    }
+    snprintf(what, sizeof what, "%dx: loads sharing words", n);
+    compare_planes(what);
+    /* Rows one at a time, as GP0 loads, merged into one dispatch a plane. */
+    for (int j = 0; j < 40; ++j) {
+        random_pixels(301);
+        both_load(723, 490 + j, 301, 1, pixels, mask_of(j & 1, 0));
+    }
+    /* Copies overlapping in every direction, at odd places and sizes,
+       wrapping, every mask; disjoint ones; whole rows onto themselves. */
+    for (int a = 0; a < 7; ++a)
+        for (int b = 0; b < 7; ++b) {
+            int w = 1 + below(40), h = 1 + below(20);
+            int sx = (a + b) % 3 == 0 ? 1024 - w / 2 : below(1024);
+            int sy = (a + b) % 4 == 0 ? 512 - h / 2 : below(512);
+
+            both_copy(sx, sy, sx + shifts[a], sy + shifts[b], w, h, random_mask());
+        }
+    both_copy(10, 40, 15, 40, 5, 9, mask_of(1, 0));
+    both_copy(15, 50, 10, 50, 5, 9, mask_of(0, 1));
+    both_copy(0, 0, 513, 257, 300, 200, mask_of(1, 1));
+    both_copy(1, 3, 0, 0, 1024, 20, mask_of(0, 0));
+    both_copy(0, 0, 1, 1, 1024, 512, mask_of(1, 0));
+    snprintf(what, sizeof what, "%dx: row loads and copies", n);
+    compare_planes(what);
+    /* Stores average each block (rounding, the top-left mask bit). */
+    compare_store(0, 0, JBI_VRAM_W, JBI_VRAM_H, "a whole store averaged");
+    compare_store(1000, 500, 77, 30, "a store wrapping");
+    compare_store(3, 7, 1, 1, "a one-pixel store");
+    compare_store_1x(0, 0, JBI_VRAM_W, JBI_VRAM_H, "store_1x");
+    /* Fills in both planes: wrapping, many queued, bit 15. */
+    both_fill(1008, 100, 48, 20, 0x001f);
+    both_fill(1000, 490, 64, 64, 0x7c00);
+    both_fill(16, 16, 32, 32, 0x8001);
+    for (int i = 0; i < 300; ++i)
+        both_fill(below(1024), below(512), 1 + below(100), 1 + below(60), (uint16_t)next());
+    snprintf(what, sizeof what, "%dx: fills", n);
+    compare_planes(what);
+    vk->flush(vk);
+    soft->flush(soft);
+    compare_planes(what);
+    /* Scanout: 15-bit from the scaled plane, 24-bit from 1x, repeated. */
+    for (int rgb24 = 0; rgb24 < 2; ++rgb24) {
+        compare_scanout(0, 0, 320, 240, rgb24, 1, "320x240 at scale");
+        compare_scanout(1000, 500, 100, 30, rgb24, 1, "wrapping at scale");
+        compare_scanout(1023, 511, 640, 480, rgb24, 1, "from the last pixel at scale");
+        compare_scanout(3, 0, 2000, 600, rgb24, 1, "beyond the limits at scale");
+        compare_scanout(0, 0, 0, 0, rgb24, 1, "the default area at scale");
+        compare_scanout(64, 64, 320, 240, rgb24, 0, "display off at scale");
+    }
+}
+
+/*
+ * Stale tiles (exact_1x off) at scale n: the scaled plane scrambled so a
+ * resolve's averages differ from the 1x pixels, then
+ *   - a tile marked stale is resolved before a 4-bit primitive's CLUT
+ *     snapshot (drawn in the 1x pass only, JBI_F_NO_SCALED, so nothing is
+ *     counted undrawn; the 1x plane skips it): the pool holds the averages;
+ *   - store_1x and a 24-bit scanout resolve what they read;
+ *   - a copy from a stale tile marks its destination, and store_1x there
+ *     gives the copied blocks' averages;
+ *   - LOWRES_RESOLVE, VRAM_GET, set_exact_1x and configure resolve the
+ *     rest, and HIRES_REPLICATE makes the plane from the 1x one again.
+ */
+static void scaled_stale(int n, int threads)
+{
+    uint16_t want[16];
+    jbi_prim p;
+    char what[160];
+
+    soft->set_exact_1x(soft, 0);
+    vk->set_exact_1x(vk, 0);
+    both_configure(n, threads, "stale tiles");
+    scramble();
+    scramble_scaled(n);
+    /* A CLUT in a stale tile, read by a 4-bit primitive: resolved first. */
+    for (int i = 0; i < 16; ++i)
+        pixels[i] = (uint16_t)(0x0421 * (i + 1));
+    both_load(512 + 40, 300, 16, 1, pixels, mask_of(0, 0));
+    both_poke(JBI_PLANE_SCALED, (512 + 40) * n, 300 * n, 16 * n, n);
+    soft->test->lowres_mark(soft, 512 + 40, 300, 16, 1);
+    vk->test->lowres_mark(vk, 512 + 40, 300, 16, 1);
+    vk->flush(vk);
+    soft->flush(soft);
+    vk->clear_cache(vk);
+    soft->clear_cache(soft);
+    memset(&p, 0, sizeof p);
+    p.kind = JBI_PRIM_TRI;
+    p.flags = JBI_F_TEXTURED | JBI_F_NO_SCALED;
+    p.depth = 4;
+    p.clip_x1 = 1023;
+    p.clip_y1 = 511;
+    p.u.tri.v[1].x = 30;
+    p.u.tri.v[2].y = 30;
+    p.u.tri.qx[1] = 30 << 8;
+    p.u.tri.qy[2] = 30 << 8;
+    p.row1 = 30;
+    p.tex.and_x = p.tex.and_y = 0xff;
+    p.tex.tpx = 768;
+    p.tex.clut_x = 512 + 40;
+    p.tex.clut_y = 300;
+    both_submit(&p);
+    soft->test->read_raw(soft, JBI_PLANE_1X, 512 + 40, 300, 16, 1, want);
+    snprintf(what, sizeof what, "%dx: the CLUT resolved before its snapshot", n);
+    check_pool(0, want, 16, what);
+    ++checks;
+    if (memcmp(want, pixels, sizeof want) == 0)
+        fail("the resolved CLUT is the 1x one: the test resolves nothing");
+    compare_planes(what);
+    /* store_1x and a 24-bit scanout over stale tiles. */
+    soft->test->lowres_mark(soft, 0, 0, 1024, 512);
+    vk->test->lowres_mark(vk, 0, 0, 1024, 512);
+    both_poke(JBI_PLANE_1X, 0, 0, 1024, 512);
+    compare_store_1x(100, 100, 200, 50, "store_1x over stale tiles");
+    compare_planes("after store_1x's resolve");
+    compare_scanout(600, 300, 200, 100, 1, 1, "24-bit over stale tiles");
+    compare_scanout(0, 0, 320, 240, 0, 1, "15-bit over stale tiles (no resolve)");
+    compare_planes("after the scanouts");
+    /* A copy from stale tiles carries the mark. */
+    both_copy(200, 200, 700, 400, 50, 40, mask_of(0, 0));
+    compare_planes("after a copy from stale tiles");
+    compare_store_1x(700, 400, 50, 40, "store_1x of a copy from stale tiles");
+    compare_planes("after the copy's destination is resolved");
+    soft->test->lowres_resolve(soft, 900, 10, 100, 100);
+    vk->test->lowres_resolve(vk, 900, 10, 100, 100);
+    compare_planes("after LOWRES_RESOLVE");
+    soft->test->resolve(soft);
+    vk->test->resolve(vk);
+    compare_planes("after VRAM_GET");
+    soft->test->lowres_mark(soft, 0, 0, 1024, 512);
+    vk->test->lowres_mark(vk, 0, 0, 1024, 512);
+    both_poke(JBI_PLANE_1X, 0, 0, 1024, 512);
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    compare_planes("after set_exact_1x");
+    soft->set_exact_1x(soft, 0);
+    vk->set_exact_1x(vk, 0);
+    soft->test->lowres_mark(soft, 300, 0, 400, 512);
+    vk->test->lowres_mark(vk, 300, 0, 400, 512);
+    scramble_scaled(n);
+    both_configure(n, threads, "configure over stale tiles");
+    compare_planes("configure over stale tiles, the same scale");
+    scramble_scaled(n);
+    soft->test->replicate(soft);
+    vk->test->replicate(vk);
+    compare_planes("after HIRES_REPLICATE");
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+}
+
+/* Checkpoints at scale n: both planes put back, then a scale change and
+   another. */
+static void scaled_checkpoints(int n, int threads)
+{
+    char what[160];
+
+    soft->set_exact_1x(soft, 0);
+    vk->set_exact_1x(vk, 0);
+    both_configure(n, threads, "checkpoints");
+    scramble();
+    scramble_scaled(n);
+    for (int k = 0; k < 2; ++k)
+        soft->test->lowres_mark(soft, 64 * k, 64, 100, 100), vk->test->lowres_mark(vk, 64 * k, 64, 100, 100);
+    compare_planes("before begin");
+    if (!both_begin("at scale"))
+        return;
+    soft->test->read_raw(soft, JBI_PLANE_1X, 0, 0, JBI_VRAM_W, JBI_VRAM_H, at_begin);
+    for (int i = 0; i < 40; ++i) {
+        int x = below(1024), y = below(512);
+
+        both_fill(x, y, 1 + below(200), 1 + below(100), (uint16_t)next());
+        random_pixels(300);
+        both_load(below(1024), below(512), 30, 10, pixels, random_mask());
+        both_copy(x, y, below(1024), below(512), 1 + below(64), 1 + below(32), random_mask());
+    }
+    compare_store_1x(0, 0, 1024, 512, "store_1x inside the checkpoint (resolving)");
+    compare_store(0, 0, 1024, 512, "store inside the checkpoint");
+    both_rollback();
+    snprintf(what, sizeof what, "%dx: rolled back", n);
+    compare_planes(what);
+    vk->test->read_raw(vk, JBI_PLANE_1X, 0, 0, JBI_VRAM_W, JBI_VRAM_H, buf_b);
+    ++checks;
+    if (memcmp(at_begin, buf_b, sizeof at_begin) != 0)
+        fail("the 1x plane after a rollback at scale is not begin's");
+    /* The stale marks came back with it: store_1x resolves them alike. */
+    compare_store_1x(0, 0, 1024, 512, "store_1x after a rollback at scale");
+    compare_planes("after store_1x after the rollback");
+    /* Another scale, and a checkpoint there (a new saved scaled plane). */
+    both_configure(n == 2 ? 3 : 2, threads, "checkpoints at another scale");
+    scramble_scaled(n == 2 ? 3 : 2);
+    if (both_begin("at another scale")) {
+        both_fill(0, 0, 1024, 511, 0x1234);
+        both_rollback();
+        compare_planes("rolled back at another scale");
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+}
+
+/*
+ * The scaled plane against soft's at 2x, 3x, 4x, 5x and 8x (odd scales
+ * share words between blocks), on one thread and four (queued: at scale
+ * both queue anyway, and four split it): every transfer, fills, scanout,
+ * stale tiles and checkpoints; then configure from scale to scale, VRAM
+ * kept and the plane made again from 1x each time.
+ */
+static void test_scaled(void)
+{
+    static const int scales[] = {2, 3, 4, 5, 8};
+    jbi_vk *v = jbi_vk_from(vk);
+    long undrawn = jbi_vk_unsupported_draws(v);
+
+    for (size_t i = 0; i < sizeof scales / sizeof scales[0]; ++i) {
+        int n = scales[i], threads = i % 2 ? 4 : 1;
+
+        printf("scaled: %dx on %d thread%s\n", n, threads, threads == 1 ? "" : "s");
+        scaled_transfers(n, threads);
+        scaled_stale(n, threads);
+        scaled_checkpoints(n, threads);
+    }
+    /* From scale to scale: each configure keeps the 1x plane and makes the
+       scaled one from it; down to 1x and up again. */
+    scramble();
+    both_configure(2, 1, "to 2x");
+    scramble_scaled(2);
+    compare_planes("at 2x");
+    both_configure(7, 1, "to 7x");
+    compare_planes("2x to 7x");
+    both_configure(1, 1, "to 1x");
+    compare_planes("7x to 1x");
+    both_configure(8, 4, "to 8x");
+    compare_planes("1x to 8x");
+    both_configure(3, 1, "to 3x");
+    compare_planes("8x to 3x");
+    both_configure(1, 1, "back to 1x");
+    compare_vram("back at 1x");
+    ++checks;
+    if (jbi_vk_unsupported_draws(v) != undrawn)
+        fail("a fill or a 1x-only primitive at scale counted as not drawn");
+}
+
 static jbi_backend *create_faults(const jbi_vk_fault *f, int n, int *result)
 {
     jbi_config cfg;
@@ -2619,6 +3007,144 @@ static void test_checkpoint_fault(void)
     if (px[0] != 0x1234 || px[2] != 0x4321 || jbi_vk_failed(jbi_vk_from(b)))
         fail("checkpoint fault: the backend stopped drawing");
     b->destroy(b);
+}
+
+/* A backend at scale n with vkAllocateMemory failing after the first
+   skip allocations; *scale its scale (0 when there is none). */
+static jbi_backend *create_alloc_fault(int n, int skip, int *scale, int *result)
+{
+    jbi_config cfg;
+    jbi_vk_options o = opt;
+    jbi_vk_fault f;
+
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    cfg.scale = n;
+    f.call = "vkAllocateMemory";
+    f.skip = skip;
+    f.result = VK_OOM;
+    o.faults = &f;
+    o.nfaults = 1;
+    *scale = 0;
+    return jbi_vk_create(&cfg, &o, scale, result);
+}
+
+/* A backend's VRAM as stored, rows 0 and 1 from x 0, against want. */
+static int holds(jbi_backend *b, const uint16_t *want)
+{
+    uint16_t got[4];
+
+    b->store(b, 0, 0, 2, 2, got);
+    return memcmp(got, want, sizeof got) == 0;
+}
+
+/*
+ * Device memory running out for the scaled plane, at 8x:
+ *   - at creation, every allocation failing in turn: either creation fails
+ *     (JBI_VK_NO_MEMORY) or, when the scaled plane's is the one, the
+ *     backend runs at 1x (as soft falls back, which jb_create reports as
+ *     out of memory), drawing;
+ *   - configure from 1x and from 2x to 8x without memory keeps the old
+ *     scale and its picture (both planes);
+ *   - a checkpoint at 8x without memory for either saved plane is not
+ *     begun, and the backend draws on.
+ */
+static void test_scaled_faults(void)
+{
+    static const uint16_t want[4] = {0x1234, 0x1234, 0x4321, 0x4321};
+    jbi_backend *b;
+    int result, scale, skip, fell_back = 0, made = -1;
+    char msg[160];
+
+    quiet_log = 1;
+    for (skip = 0; skip < 32 && made < 0; ++skip) {
+        b = create_alloc_fault(8, skip, &scale, &result);
+        if (b == NULL) {
+            if (result != JBI_VK_NO_MEMORY) {
+                snprintf(msg, sizeof msg, "8x, allocation %d failing: result %d", skip, result);
+                fail(msg);
+            }
+            continue;
+        }
+        if (scale == 1) {
+            /* The scaled plane's allocation failed: 1x, drawing. */
+            int w, h;
+
+            ++fell_back;
+            if (b->test->plane_size(b, JBI_PLANE_SCALED, &w, &h))
+                fail("8x without memory: a scaled plane");
+            b->fill(b, 0, 0, 16, 1, 0x1234);
+            b->fill(b, 0, 1, 16, 1, 0x4321);
+            if (!holds(b, want) || jbi_vk_failed(jbi_vk_from(b)))
+                fail("8x without memory: the 1x backend does not draw");
+        } else if (scale == 8) {
+            made = skip; /* every allocation creation makes succeeded */
+        } else {
+            snprintf(msg, sizeof msg, "8x, allocation %d failing: scale %d", skip, scale);
+            fail(msg);
+        }
+        b->destroy(b);
+    }
+    checks += 2;
+    if (fell_back != 1 || made < 0) {
+        snprintf(msg, sizeof msg, "8x creation faults: %d fell back to 1x, made with %d", fell_back,
+                 made);
+        fail(msg);
+        quiet_log = 0;
+        return;
+    }
+    /* made allocations at creation at 8x, the scaled plane last: at 1x
+       creation takes made - 1, at 2x made. */
+    for (int from = 1; from <= 2; ++from) {
+        int w, h;
+
+        b = create_alloc_fault(from, made - 2 + from, &scale, &result);
+        ++checks;
+        if (b == NULL || scale != from) {
+            fail("a backend for configure without memory");
+            if (b != NULL)
+                b->destroy(b);
+            continue;
+        }
+        b->fill(b, 0, 0, 16, 1, 0x1234);
+        b->fill(b, 0, 1, 16, 1, 0x4321);
+        if (b->configure(b, 8, -1, 1) != from)
+            fail("configure to 8x without memory: not the old scale");
+        if (!holds(b, want))
+            fail("configure to 8x without memory: VRAM not kept");
+        if (from == 2) {
+            uint16_t px[4];
+
+            if (!b->test->plane_size(b, JBI_PLANE_SCALED, &w, &h) || w != 2048 || h != 1024)
+                fail("configure to 8x without memory: not the 2x plane");
+            b->test->read_raw(b, JBI_PLANE_SCALED, 0, 0, 2, 2, px);
+            if (px[0] != 0x1234 || px[1] != 0x1234 || px[2] != 0x1234 || px[3] != 0x1234)
+                fail("configure to 8x without memory: the 2x picture not kept");
+        }
+        if (jbi_vk_failed(jbi_vk_from(b)))
+            fail("configure to 8x without memory: the device failed");
+        b->destroy(b);
+    }
+    /* Checkpoints at 8x: the 1x saved plane's memory, then the scaled
+       one's, failing. */
+    for (int k = 0; k < 2; ++k) {
+        b = create_alloc_fault(8, made + k, &scale, &result);
+        ++checks;
+        if (b == NULL || scale != 8) {
+            fail("an 8x backend for a checkpoint without memory");
+            if (b != NULL)
+                b->destroy(b);
+            continue;
+        }
+        if (b->checkpoint_begin(b) != 0)
+            fail("a checkpoint at 8x without memory for a saved plane: begun");
+        b->fill(b, 0, 0, 16, 1, 0x1234);
+        b->fill(b, 0, 1, 16, 1, 0x4321);
+        if (!holds(b, want) || jbi_vk_failed(jbi_vk_from(b)))
+            fail("a checkpoint at 8x without memory: the backend stopped drawing");
+        b->destroy(b);
+    }
+    quiet_log = 0;
 }
 
 /* A context's factory for a Vulkan backend with the faults below. */
@@ -2859,8 +3385,8 @@ int main(int argc, char **argv)
     buf_a = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *buf_a);
     buf_b = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *buf_b);
     pixels = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *pixels);
-    frame_a = calloc(JBI_VRAM_W * JBI_VRAM_H, 2);
-    frame_b = calloc(JBI_VRAM_W * JBI_VRAM_H, 2);
+    frame_a = calloc(FRAME_BYTES, 1);
+    frame_b = calloc(FRAME_BYTES, 1);
     if (buf_a == NULL || buf_b == NULL || pixels == NULL || frame_a == NULL || frame_b == NULL)
         return 1;
 
@@ -2898,6 +3424,7 @@ int main(int argc, char **argv)
     test_persp_extremes();
     test_textured_rects();
     test_checkpoints();
+    test_scaled();
     test_ran(expect);
     vk->destroy(vk);
     soft->destroy(soft);
@@ -2906,6 +3433,7 @@ int main(int argc, char **argv)
     test_wait_fault();
     test_teardown_faults();
     test_checkpoint_fault();
+    test_scaled_faults();
     test_checkpoint_device_fault();
 
     free(buf_a);

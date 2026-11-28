@@ -19,11 +19,19 @@
  * dithered and rectangles never), and a line's tiles are exactly those it
  * draws in; the change from drawing at once to a queue keeps released
  * draws, POKEs and queued ones in order, dithering switched off for the
- * backend stays off for what was drawn then, and textured rectangles are
- * counted as not drawn and leave VRAM alone; the device
- * really ran the work (submissions, dispatches and the timeline's value);
- * creation fails cleanly and says why (no loader, no such device, every
- * allocation failing in turn).
+ * backend stays off for what was drawn then; textured triangles' CLUT
+ * snapshots come in command order (kept across loads over their CLUT,
+ * loaded by primitives that draw nothing, after a triangle over the CLUT,
+ * grown from 16 to 256 entries, wrapping at x = 1024, read live with the
+ * cache off), triangles that sample their own pixels are drawn as one
+ * thread draws them, released draws with hazards between them are not
+ * drawn together, palettes outlive their slots' reuse across batches in
+ * flight (and a full pool), and perspective-correct triangles at their
+ * extremes (depths, shapes, clipping, spans 1 to 64) are drawn as soft
+ * draws them; textured rectangles are counted as not drawn and leave
+ * VRAM alone; the device really ran the work (submissions, dispatches
+ * and the timeline's value); creation fails cleanly and says why (no
+ * loader, no such device, every allocation failing in turn).
  *
  *   test_vk_backend [--validation] [--expect-device NAME]
  *
@@ -1409,6 +1417,425 @@ static void test_palettes(void)
     soft->set_threads(soft, 1);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Textured triangles: what the fuzz reaches rarely */
+
+/* A textured triangle as the decoder hands it over: vertices v (x, y
+   pairs) with texture coordinates uv (u, v pairs), colour 128 (modulated
+   texels as they are), the texture page (tpx, tpy) of depth bits, the
+   CLUT at (cx, cy), no window, the whole VRAM as the clip; flags besides
+   JBI_F_TEXTURED. */
+static void tex_prim(jbi_prim *p, const int *v, const int *uv, int depth, int tpx, int tpy,
+                     int cx, int cy, int flags)
+{
+    int y0 = v[1], y1 = v[1];
+
+    memset(p, 0, sizeof *p);
+    p->kind = JBI_PRIM_TRI;
+    p->flags = (uint8_t)(JBI_F_TEXTURED | flags);
+    p->depth = (uint8_t)depth;
+    p->clip_x1 = 1023;
+    p->clip_y1 = 511;
+    p->tex.tpx = tpx;
+    p->tex.tpy = tpy;
+    p->tex.clut_x = cx;
+    p->tex.clut_y = cy;
+    p->tex.and_x = p->tex.and_y = 0xff;
+    for (int i = 0; i < 3; ++i) {
+        jbi_vertex *q = &p->u.tri.v[i];
+
+        q->x = v[2 * i];
+        q->y = v[2 * i + 1];
+        q->r = q->g = q->b = 128;
+        q->u = uv[2 * i];
+        q->v = uv[2 * i + 1];
+        p->u.tri.qx[i] = q->x * 256;
+        p->u.tri.qy[i] = q->y * 256;
+        p->u.tri.pattr[i][0] = (uint8_t)q->u;
+        p->u.tri.pattr[i][1] = (uint8_t)q->v;
+        p->u.tri.pattr[i][2] = p->u.tri.pattr[i][3] = p->u.tri.pattr[i][4] = 128;
+        y0 = q->y < y0 ? q->y : y0;
+        y1 = q->y > y1 ? q->y : y1;
+    }
+    p->row0 = (int16_t)(y0 < 0 ? 0 : y0);
+    p->row1 = (int16_t)(y1 > 511 ? 511 : y1);
+}
+
+/* A 4- or 8-bit triangle filling the box (x, y) .. (x + 64, y + 48), the
+   texture page at (0, 0), with the CLUT at (cx, cy). */
+static void clut_tri(int depth, int x, int y, int cx, int cy)
+{
+    int v[6] = {x, y, x + 64, y, x, y + 48};
+    int uv[6] = {0, 0, 255, 0, 0, 255};
+    jbi_prim p;
+
+    tex_prim(&p, v, uv, depth, 0, 0, cx, cy, 0);
+    both_submit(&p);
+}
+
+/* n distinct palette entries (never 0, the transparent texel) from seed. */
+static void palette(uint16_t *pal, int n, int seed)
+{
+    for (int i = 0; i < n; ++i)
+        pal[i] = (uint16_t)(((seed * 977 + i * 131) & 0x7ffe) | 1);
+}
+
+/*
+ * The CLUT cache's snapshots in command order, on one thread (every
+ * triangle a DRAW, released and drawn later on Vulkan) and on four
+ * (queued), each case drawn into its own box and compared at the end:
+ *   - a palette kept across a load over its CLUT (a cache hit after the
+ *     load draws the old colours), and the new one after clear_cache;
+ *   - one loaded by a primitive that draws nothing (no rows), before a
+ *     load over its CLUT, then used by one that draws;
+ *   - a CLUT drawn over by a triangle just before (released on one
+ *     thread, queued on four) is snapshotted with that triangle's pixels;
+ *   - 16 entries grown to 256 after a load changed them all, the new 256
+ *     then used by a 4-bit one;
+ *   - a CLUT at x = 1008 (wrapping at 1024) loaded by a row the moment
+ *     before, still pending on Vulkan;
+ *   - with the cache off, the CLUT read as each triangle draws.
+ */
+static void test_clut_order(void)
+{
+    uint16_t pal[256], tex[128 * 256];
+    int v[6] = {0, 0, 0, 0, 0, 0};
+    jbi_prim p;
+
+    for (int threads = 1; threads <= 4; threads += 3) {
+        char what[120];
+
+        if (vk->set_threads(vk, threads) != threads ||
+            soft->set_threads(soft, threads) != threads) {
+            printf("CLUT order: %d threads skipped, this build runs one\n", threads);
+            continue;
+        }
+        scramble();
+        for (int i = 0; i < 128 * 256; ++i)
+            tex[i] = (uint16_t)next();
+        both_load(0, 0, 128, 256, tex, mask_of(0, 0)); /* 8-bit indices, page (0, 0) */
+        both_fill(0, 256, 1024, 256, 0x0000);
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+
+        /* kept across a load, then cleared */
+        palette(pal, 256, 1);
+        both_load(512, 300, 256, 1, pal, mask_of(0, 0));
+        clut_tri(8, 600, 0, 512, 300);
+        palette(pal, 256, 2);
+        both_load(512, 300, 256, 1, pal, mask_of(0, 0));
+        clut_tri(8, 680, 0, 512, 300); /* a hit: the first palette */
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        clut_tri(8, 760, 0, 512, 300); /* the second */
+
+        /* loaded by a primitive that draws nothing */
+        palette(pal, 256, 3);
+        both_load(512, 301, 256, 1, pal, mask_of(0, 0));
+        tex_prim(&p, v, v, 8, 0, 0, 512, 301, 0);
+        p.row0 = 1;
+        p.row1 = 0;
+        both_submit(&p);
+        palette(pal, 256, 4);
+        both_load(512, 301, 256, 1, pal, mask_of(0, 0));
+        clut_tri(8, 840, 0, 512, 301); /* the third */
+
+        /* drawn over just before */
+        palette(pal, 256, 5);
+        both_load(512, 302, 256, 1, pal, mask_of(0, 0));
+        both_flat_tri(500, 280, 120, 248, 8, 128, 0, 0);
+        clut_tri(8, 600, 60, 512, 302);
+
+        /* grown from 16 to 256 after a load */
+        palette(pal, 256, 6);
+        both_load(512, 303, 256, 1, pal, mask_of(0, 0));
+        clut_tri(4, 680, 60, 512, 303);
+        palette(pal, 256, 7);
+        both_load(512, 303, 256, 1, pal, mask_of(0, 0));
+        clut_tri(8, 760, 60, 512, 303);
+        clut_tri(4, 840, 60, 512, 303);
+
+        /* wrapping, loaded the moment before */
+        palette(pal, 256, 8);
+        both_load(1008, 304, 16, 1, pal, mask_of(0, 0));
+        both_load(0, 304, 240, 1, pal + 16, mask_of(0, 0));
+        clut_tri(8, 600, 120, 1008, 304);
+        palette(pal, 256, 9);
+        both_load(1008, 304, 256, 1, pal, mask_of(0, 0)); /* wraps itself */
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        clut_tri(8, 680, 120, 1008, 304);
+
+        /* the cache off: read live, after a load over it */
+        vk->set_clut_cache(vk, 0);
+        soft->set_clut_cache(soft, 0);
+        clut_tri(8, 760, 120, 1008, 304);
+        palette(pal, 256, 10);
+        both_load(1008, 304, 256, 1, pal, mask_of(0, 0));
+        clut_tri(8, 840, 120, 1008, 304);
+        both_flat_tri(1000, 290, 60, 8, 248, 8, 0, 0); /* over the CLUT, then read */
+        clut_tri(4, 600, 180, 1008, 304);
+        vk->set_clut_cache(vk, 1);
+        soft->set_clut_cache(soft, 1);
+
+        vk->flush(vk);
+        soft->flush(soft);
+        snprintf(what, sizeof what, "CLUT snapshots in command order, %d thread%s", threads,
+                 threads == 1 ? "" : "s");
+        compare_vram(what);
+    }
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
+/*
+ * Triangles that sample pixels they draw themselves, which only rows top
+ * to bottom and pixels left to right draw as soft does (on one thread a
+ * DRAW, on four the policy's ALONE; both serial on Vulkan): a 15-bit one
+ * whose every pixel copies its left neighbour, drawn just before, over
+ * several tiles; one that copies the row above; a 4-bit one with the
+ * cache off whose CLUT and indices it overwrites as it goes; and one
+ * after a released (or queued) triangle over the same pixels. The
+ * smeared rows differ from a parallel draw's in nearly every pixel.
+ */
+static void test_self_sampling(void)
+{
+    for (int threads = 1; threads <= 4; threads += 3) {
+        int left[6] = {65, 0, 320, 0, 65, 255}, left_uv[6] = {0, 0, 255, 0, 0, 255};
+        int up[6] = {400, 1, 639, 1, 400, 256}, up_uv[6] = {16, 0, 255, 0, 16, 255};
+        int pal[6] = {700, 300, 900, 300, 700, 500}, pal_uv[6] = {0, 0, 200, 0, 0, 200};
+        char what[120];
+        jbi_prim p;
+        uint64_t before;
+
+        if (vk->set_threads(vk, threads) != threads ||
+            soft->set_threads(soft, threads) != threads) {
+            printf("self-sampling: %d threads skipped, this build runs one\n", threads);
+            continue;
+        }
+        scramble();
+        before = dispatches();
+        /* (x, y) reads (x - 1, y): u = x - 65 from the page at x = 64 */
+        tex_prim(&p, left, left_uv, 15, 64, 0, 0, 0, JBI_F_RAW);
+        both_submit(&p);
+        /* (x, y) reads (x, y - 1): the page at (384, 0), u = x - 384 and
+           v = y - 1 */
+        tex_prim(&p, up, up_uv, 15, 384, 0, 0, 0, 0);
+        both_submit(&p);
+        /* 4-bit, the cache off, its CLUT at (720, 320) under it */
+        vk->set_clut_cache(vk, 0);
+        soft->set_clut_cache(soft, 0);
+        tex_prim(&p, pal, pal_uv, 4, 704, 256, 720, 320, JBI_F_SEMI);
+        p.semi_mode = 1;
+        both_submit(&p);
+        vk->set_clut_cache(vk, 1);
+        soft->set_clut_cache(soft, 1);
+        /* after another triangle over the same pixels */
+        both_flat_tri(66, 300, 150, 200, 40, 40, JBI_F_GOURAUD, 1);
+        left[1] = left[3] = 300;
+        left[5] = 450;
+        tex_prim(&p, left, left_uv, 15, 64, 256, 0, 0, 0);
+        both_submit(&p);
+        vk->flush(vk);
+        soft->flush(soft);
+        snprintf(what, sizeof what, "self-sampling triangles, %d thread%s", threads,
+                 threads == 1 ? "" : "s");
+        compare_vram(what);
+        if (dispatches() - before < 4) {
+            snprintf(what, sizeof what, "self-sampling triangles in %llu dispatches, not alone",
+                     (unsigned long long)(dispatches() - before));
+            fail(what);
+        }
+    }
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
+/*
+ * Released draws (one thread) that soft draws one at a time and Vulkan
+ * would put in one dispatch: a textured triangle reading what the one
+ * before it wrote (read after write), and one whose texels the next one
+ * overwrites (write after read), many of each in a row. The writer's
+ * tiles come after the reader's in a dispatch's tile order, so drawing
+ * them together would read the old texels in the first case and the new
+ * ones in the second.
+ */
+static void test_draw_hazards(void)
+{
+    if (vk->set_threads(vk, 1) != 1 || soft->set_threads(soft, 1) != 1)
+        return;
+    scramble();
+    for (int i = 0; i < 24; ++i) {
+        int dx = 8 * (i % 6), dy = 8 * (i / 6);
+        int a[6] = {900 + dx, 400 + dy, 1000 + dx, 400 + dy, 900 + dx, 500 + dy};
+        int b[6] = {dx, dy, 100 + dx, dy, dx, 100 + dy}, uv[6] = {0, 144, 255, 144, 0, 255};
+        int c[6] = {200 + dx, 400 + dy, 300 + dx, 400 + dy, 200 + dx, 500 + dy};
+        int d[6] = {100 + dx, 10 + dy, 230 + dx, 10 + dy, 100 + dx, 120 + dy};
+        int cuv[6] = {0, 0, 255, 0, 0, 255};
+        jbi_prim p;
+
+        /* read after write: a writes (900.., 400..), b samples it */
+        both_flat_tri(a[0], a[1], 100, 8 * i, 255 - 8 * i, 64, JBI_F_GOURAUD, 1);
+        tex_prim(&p, b, uv, 15, 896, 256, 0, 0, JBI_F_RAW);
+        both_submit(&p);
+        /* write after read: c samples (0.., 0..), d then draws there */
+        tex_prim(&p, c, cuv, 15, 64, 0, 0, 0, JBI_F_RAW);
+        both_submit(&p);
+        both_flat_tri(d[0], d[1], 130, 255 - 8 * i, 8 * i, 200, 0, 0);
+    }
+    vk->flush(vk);
+    soft->flush(soft);
+    compare_vram("released draws with hazards between them");
+}
+
+/*
+ * Palettes outliving their slots' reuse while batches are in flight: on
+ * one thread every load snapshots into slot 0, so each of 300 triangles,
+ * each with a CLUT of its own, is drawn before the next one's snapshot
+ * overwrites its palette, with loads elsewhere filling the batches'
+ * staging between them so that submissions (three in flight) come and
+ * go; on four threads they queue with their palettes in slots up to the
+ * pool's 65536 entries, which then flushes and starts again.
+ */
+static void test_pool_lifetime(void)
+{
+    uint16_t pal[256];
+
+    for (int threads = 1; threads <= 4; threads += 3) {
+        jbi_vk_stats st0, st1;
+        char what[120];
+
+        if (vk->set_threads(vk, threads) != threads ||
+            soft->set_threads(soft, threads) != threads) {
+            printf("pool lifetime: %d threads skipped, this build runs one\n", threads);
+            continue;
+        }
+        scramble();
+        for (int y = 0; y < 300; ++y) {
+            palette(pal, 256, 100 + y);
+            both_load(512, y, 256, 1, pal, mask_of(0, 0));
+        }
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        jbi_vk_stats_get(jbi_vk_from(vk), &st0);
+        for (int i = 0; i < 300; ++i) {
+            int x = 600 + 8 * (i % 48), y = 300 + 2 * (i / 48);
+
+            clut_tri(8, x, y, 512, i);
+            if (i % 3 == 2) {
+                random_pixels(1024 * 100);
+                both_load(0, 400 + (i % 12), 1024, 100, pixels, mask_of(0, 0));
+            }
+        }
+        vk->flush(vk);
+        soft->flush(soft);
+        jbi_vk_stats_get(jbi_vk_from(vk), &st1);
+        snprintf(what, sizeof what, "300 palettes, loads between, %d thread%s", threads,
+                 threads == 1 ? "" : "s");
+        compare_vram(what);
+        if (st1.submits - st0.submits < 6) {
+            snprintf(what, sizeof what, "300 palettes in %llu submissions: no batches in flight",
+                     (unsigned long long)(st1.submits - st0.submits));
+            fail(what);
+        }
+    }
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
+/*
+ * Perspective-correct triangles at their extremes, for spans of 1, 3, 4
+ * (the default) and 64 pixels, each on a pair of backends of its own:
+ * depths 1 against 2^31 - 1, a far and a near pair, equal depths; over
+ * all of VRAM, slivers, a clip window cutting rows on the left (where
+ * segments start at the clip) and the right; perspective attributes
+ * other than the vertices' (a clipped polygon's), Gouraud colours (five
+ * attributes), 4-, 8- and 15-bit texels; on one thread and on four.
+ */
+static void test_persp_extremes(void)
+{
+    static const int spans[] = {1, 3, 4, 64};
+    static const int zs[][3] = {
+        {1, 0x7fffffff, 1}, {0x7fffffff, 0x7fffffff, 1}, {65535, 1, 300}, {100, 100, 100},
+        {1, 2, 0x7fffffff}, {40000, 40001, 39999},
+    };
+    static const int shapes[][6] = {
+        {0, 0, 1023, 0, 0, 511},     {1023, 511, 0, 511, 1023, 0}, {0, 0, 1000, 3, 500, 5},
+        {10, 500, 1010, 7, 1013, 9}, {-300, -50, 700, 200, 100, 450}, {300, 40, 310, 400, 290, 41},
+    };
+    jbi_backend *main_soft = soft, *main_vk = vk;
+
+    for (int s = 0; s < 4; ++s) {
+        jbi_config cfg;
+        int scale, result;
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.persp_span_1x = spans[s];
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        if (soft == NULL || vk == NULL) {
+            fail("perspective: no backends");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            break;
+        }
+        for (int threads = 1; threads <= 4; threads += 3) {
+            char what[120];
+
+            if (vk->set_threads(vk, threads) != threads ||
+                soft->set_threads(soft, threads) != threads)
+                continue;
+            scramble();
+            for (int i = 0; i < 36; ++i) {
+                const int *v = shapes[i % 6];
+                int uv[6], depth = i % 3 == 0 ? 15 : i % 3 == 1 ? 4 : 8;
+                jbi_prim p;
+
+                for (int k = 0; k < 6; ++k)
+                    uv[k] = below(256);
+                tex_prim(&p, v, uv, depth, 64 * below(16), 256 * below(2), 16 * below(64),
+                         below(512), (i & 4) ? JBI_F_GOURAUD : 0);
+                p.flags |= JBI_F_PERSP;
+                p.dither = (uint8_t)below(2);
+                for (int k = 0; k < 3; ++k) {
+                    p.u.tri.z[k] = zs[i / 6][k];
+                    p.u.tri.v[k].r = below(256);
+                    p.u.tri.v[k].g = below(256);
+                    p.u.tri.v[k].b = below(256);
+                    for (int a = 0; a < 5; ++a)
+                        p.u.tri.pattr[k][a] = (uint8_t)(i & 8 ? below(256)
+                                                        : a == 0 ? p.u.tri.v[k].u
+                                                        : a == 1 ? p.u.tri.v[k].v
+                                                        : a == 2 ? p.u.tri.v[k].r
+                                                        : a == 3 ? p.u.tri.v[k].g
+                                                                 : p.u.tri.v[k].b);
+                }
+                if (i & 16) { /* a clip window cutting rows on both sides */
+                    p.clip_x0 = (int16_t)(333 + below(9));
+                    p.clip_x1 = (int16_t)(700 + below(9));
+                    p.clip_y0 = 30;
+                    p.clip_y1 = 480;
+                    p.row0 = (int16_t)(p.row0 < 30 ? 30 : p.row0);
+                    p.row1 = (int16_t)(p.row1 > 480 ? 480 : p.row1);
+                }
+                both_submit(&p);
+            }
+            vk->flush(vk);
+            soft->flush(soft);
+            snprintf(what, sizeof what, "perspective extremes, span %d, %d thread%s", spans[s],
+                     threads, threads == 1 ? "" : "s");
+            compare_vram(what);
+        }
+        vk->destroy(vk);
+        soft->destroy(soft);
+    }
+    soft = main_soft;
+    vk = main_vk;
+}
+
 /* A backend that fails the given Vulkan call; NULL with *result. */
 /* A backend that fails the given Vulkan calls; NULL with *result. */
 static jbi_backend *create_faults(const jbi_vk_fault *f, int n, int *result)
@@ -1782,6 +2209,11 @@ int main(int argc, char **argv)
     test_queue_capacity();
     test_line_dither();
     test_palettes();
+    test_clut_order();
+    test_self_sampling();
+    test_draw_hazards();
+    test_pool_lifetime();
+    test_persp_extremes();
     test_ran(expect);
     vk->destroy(vk);
     soft->destroy(soft);

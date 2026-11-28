@@ -1669,6 +1669,8 @@ endif()
 #                       (phase 3)
 #   parity_fuzz_lines_rects   phase 3's with lines and untextured
 #                       rectangles among them (part of phase 4)
+#   parity_fuzz_tex     the same with textured triangles (no rectangles)
+#                       and the CLUT cache switched (phase 4)
 #   parity_fuzz_all, parity_fuzz_all_3x   every feature, at 1x and at 3x
 #                       on three threads with exact_1x off (stale tiles)
 # and they carry the labels "backend" and "parity" (with the phase whose
@@ -1714,12 +1716,14 @@ add_test(NAME parity_jbc_2x
 add_test(NAME parity_fuzz_phase2 COMMAND test_parity fuzz 1 40 300 phase2)
 add_test(NAME parity_fuzz_phase3 COMMAND test_parity fuzz 1 40 300 phase3)
 add_test(NAME parity_fuzz_lines_rects COMMAND test_parity fuzz 1 40 300 phase3,line,rect)
+add_test(NAME parity_fuzz_tex COMMAND test_parity fuzz 1 40 300 phase3,tex,cache)
 add_test(NAME parity_fuzz_all COMMAND test_parity fuzz 1 40 300 all)
 add_test(NAME parity_fuzz_all_3x
   COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
 set_tests_properties(parity_fuzz_phase2 PROPERTIES LABELS "backend;parity;phase2")
 set_tests_properties(parity_fuzz_phase3 PROPERTIES LABELS "backend;parity;phase3")
 set_tests_properties(parity_fuzz_lines_rects PROPERTIES LABELS "backend;parity;phase4")
+set_tests_properties(parity_fuzz_tex PROPERTIES LABELS "backend;parity;phase4")
 set_tests_properties(parity_seed parity_seed_scale3 parity_jbc parity_jbc_2x parity_fuzz_all
   parity_fuzz_all_3x PROPERTIES LABELS "backend;parity;phase6")
 jb_expect_status(parity_broken_copy 1
@@ -1797,7 +1801,23 @@ endif()
 #                              lines, transparency)
 #   seed_06-mask_clip_offset_vk, seed_07-lines_vk,
 #   seed_08-transfers_and_order_vk   those scenes replayed on Vulkan
-#   parity_vk_undrawn          a stream of textured primitives (which
+#   parity_fuzz_tex_vk         parity_fuzz_tex's first 16 seeds on Vulkan
+#                              (textured triangles drawn at once: released
+#                              runs split at their hazards, self-sampling
+#                              ones serial)
+#   parity_fuzz_tex_4t_vk      the next 16 on four threads (queued, the
+#                              policy's ALONE serial)
+#   parity_seed_tex_vk, parity_seed_tex_4t_vk   the seed scenes of
+#                              textured (perspective-correct) triangles
+#                              without rectangles or lines
+#                              (21-persp_floor_1x, 23-persp_clamp_1x),
+#                              each from its prelude, on one thread and on
+#                              four
+#   parity_jbc_tex_vk          the conformance lists of textured triangles
+#                              alone (gp0-e1, uv-interpolation)
+#   seed_21-persp_floor_1x_vk, seed_23-persp_clamp_1x_vk   those scenes
+#                              replayed on Vulkan
+#   parity_vk_undrawn          a stream of textured rectangles (which
 #                              Vulkan does not draw yet) fails on Vulkan
 #                              (exit status 1): an undrawn primitive is a
 #                              difference, never a pass by luck
@@ -1805,13 +1825,11 @@ endif()
 # The phase-3 and phase-4 seed scenes and lists are those of the 1x ones
 # in which Vulkan leaves nothing undrawn (parity reports any). The rest
 # come with the phases that draw what they need (docs/plan.md): the rest
-# of phase 4 (textures, textured rectangles, the CLUT cache,
-# perspective) the other 1x seed scenes (03-textures, 04-texture_window
-# and 05-semi_transparency draw textured triangles or a textured
-# rectangle; 10-scene both; 21 to 23 perspective ones; 20-hires_threads
-# and 27-persp_threads change scale too) and parity_jbc's other lists
-# (clut-cache, gp0-e1, texture-flip, uv-interpolation, and the fetched
-# rectangles, texture-overflow and vram-to-vram-overlap, all textured);
+# of phase 4 (textured rectangles) the other 1x seed scenes (03-textures,
+# 04-texture_window, 05-semi_transparency, 10-scene and
+# 22-persp_fallback_1x; 20-hires_threads and 27-persp_threads start at
+# 2x, phase 6) and parity_jbc's other lists (clut-cache, texture-flip,
+# and the fetched rectangles, texture-overflow and vram-to-vram-overlap);
 # phase 5 checkpoint; phase 6 (the scaled
 # pass) the scaled scenes, gpu_smoke, seed_rtt,
 # seed_fixes, seed_multi, seed_sequence, seed_scale*, parity_seed,
@@ -1831,6 +1849,10 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 16 300 phase2)
   add_test(NAME parity_fuzz_phase3_vk COMMAND test_parity fuzz 1 16 300 phase3)
   add_test(NAME parity_fuzz_lines_rects_vk COMMAND test_parity fuzz 1 16 300 phase3,line,rect)
+  set(_jb_vk_phase4 parity_fuzz_tex_vk parity_fuzz_tex_4t_vk parity_seed_tex_vk
+    parity_seed_tex_4t_vk parity_jbc_tex_vk)
+  set(_jb_vk_seeds_tex 21-persp_floor_1x 23-persp_clamp_1x)
+  add_test(NAME parity_fuzz_tex_vk COMMAND test_parity fuzz 1 16 300 phase3,tex,cache)
   # Queued only where there are threads (--require-threads refuses a run
   # that would draw at once).
   if(JB_THREADS)
@@ -1840,11 +1862,14 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
       COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3)
     add_test(NAME parity_fuzz_lines_rects_4t_vk
       COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3,line,rect)
+    add_test(NAME parity_fuzz_tex_4t_vk
+      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3,tex,cache)
   else()
     list(REMOVE_ITEM _jb_vk_phase2 parity_fuzz_phase2_4t_vk)
     list(REMOVE_ITEM _jb_vk_phase3 parity_fuzz_phase3_4t_vk parity_seed_phase3_4t_vk)
     list(REMOVE_ITEM _jb_vk_phase4_lines parity_fuzz_lines_rects_4t_vk
       parity_seed_lines_rects_4t_vk)
+    list(REMOVE_ITEM _jb_vk_phase4 parity_fuzz_tex_4t_vk parity_seed_tex_4t_vk)
   endif()
   set(_jb_vk_seed_paths "")
   foreach(_scene ${_jb_vk_seeds})
@@ -1881,6 +1906,23 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     COMMAND test_parity --passes 8 jbc ${PROJECT_SOURCE_DIR}/tests/conformance/clipping.jbc
       ${PROJECT_SOURCE_DIR}/tests/conformance/lines.jbc
       ${PROJECT_SOURCE_DIR}/tests/conformance/transparency.jbc)
+  set(_jb_vk_seed_paths_tex "")
+  set(_jb_vk_seed_tests_tex "")
+  foreach(_scene ${_jb_vk_seeds_tex})
+    list(APPEND _jb_vk_seed_paths_tex ${PROJECT_SOURCE_DIR}/tests/seed/${_scene}.jbt)
+    add_test(NAME seed_${_scene}_vk
+      COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/${_scene}.jbt
+      WORKING_DIRECTORY ${_jb_seed_out})
+    list(APPEND _jb_vk_seed_tests_tex seed_${_scene}_vk)
+  endforeach()
+  add_test(NAME parity_seed_tex_vk COMMAND test_parity --alone seed ${_jb_vk_seed_paths_tex})
+  if(JB_THREADS)
+    add_test(NAME parity_seed_tex_4t_vk
+      COMMAND test_parity --alone --threads 4 --require-threads 4 seed ${_jb_vk_seed_paths_tex})
+  endif()
+  add_test(NAME parity_jbc_tex_vk
+    COMMAND test_parity --passes 8 jbc ${PROJECT_SOURCE_DIR}/tests/conformance/gp0-e1.jbc
+      ${PROJECT_SOURCE_DIR}/tests/conformance/uv-interpolation.jbc)
   add_test(NAME parity_seed_phase2_vk
     COMMAND test_parity --alone seed ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt)
   add_test(NAME parity_jbc_phase2_vk
@@ -1890,21 +1932,24 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     WORKING_DIRECTORY ${_jb_seed_out})
   set_tests_properties(${_jb_vk_phase2} PROPERTIES LABELS "backend;parity;phase2;vk")
   set_tests_properties(${_jb_vk_phase3} PROPERTIES LABELS "backend;parity;phase3;vk")
+  set_tests_properties(${_jb_vk_phase4} PROPERTIES LABELS "backend;parity;phase4;vk")
+  set_tests_properties(${_jb_vk_seed_tests_tex} PROPERTIES LABELS "backend;phase4;vk")
   set_tests_properties(seed_09-display_24bit_vk PROPERTIES LABELS "backend;vk")
   list(REMOVE_ITEM _jb_vk_seed_tests seed_09-display_24bit_vk)
   set_tests_properties(${_jb_vk_seed_tests} PROPERTIES LABELS "backend;phase3;vk")
   set_tests_properties(${_jb_vk_phase4_lines} PROPERTIES LABELS "backend;parity;phase4;vk")
   set_tests_properties(${_jb_vk_seed_tests_lines} PROPERTIES LABELS "backend;phase4;vk")
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
-    ${_jb_vk_seed_tests} ${_jb_vk_phase4_lines} ${_jb_vk_seed_tests_lines})
+    ${_jb_vk_seed_tests} ${_jb_vk_phase4_lines} ${_jb_vk_seed_tests_lines} ${_jb_vk_phase4}
+    ${_jb_vk_seed_tests_tex})
   jb_expect_status(parity_vk_undrawn 1 "did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error"
-    COMMAND test_parity fuzz 1 1 100 tex)
+    COMMAND test_parity fuzz 1 1 100 rect,tex)
   # And with Vulkan as the reference: undrawn primitives fail on either side.
   jb_expect_status(parity_vk_undrawn_reference 1
     "vk \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error"
-    COMMAND test_parity --reference vk --backend soft fuzz 1 1 100 tex)
+    COMMAND test_parity --reference vk --backend soft fuzz 1 1 100 rect,tex)
   set_tests_properties(parity_vk_undrawn parity_vk_undrawn_reference PROPERTIES
     LABELS "parity;vk")
   set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)

@@ -111,7 +111,8 @@ static int edge_x(int ax, int ay, int bx, int by, int y)
 static void row_span(const jbi_tri_rec *t, int y, int *l, int *r)
 {
     int a = edge_x(t->tx, t->ty, t->bx, t->by, y);
-    int b = y < t->my ? edge_x(t->tx, t->ty, t->mx, t->my, y) : edge_x(t->mx, t->my, t->bx, t->by, y);
+    int b = y < t->my ? edge_x(t->tx, t->ty, t->mx, t->my, y)
+                      : edge_x(t->mx, t->my, t->bx, t->by, y);
 
     *l = t->cross < 0 ? b : a;
     *r = t->cross < 0 ? a : b;
@@ -127,9 +128,10 @@ static void row_span(const jbi_tri_rec *t, int y, int *l, int *r)
  * last; those are among ya, yb, my - 1 and my. So the least left end and
  * the greatest right end over the four (those in ya..yb) bound every
  * span: no pixel the triangle covers lies outside the tiles marked, which
- * are those of [least left, greatest right) within the bounds.
+ * are those of [least left, greatest right) within the bounds
+ * (vk_backend checks it against every row of many triangles).
  */
-static void tri_tiles(const jbi_tri_rec *t, jbi_tiles *out)
+void jbi_vk_tri_tiles(const jbi_tri_rec *t, jbi_tiles *out)
 {
     for (int row = t->d.y0 >> JBI_TILE_SHIFT; row <= t->d.y1 >> JBI_TILE_SHIFT; ++row) {
         int ya = row << JBI_TILE_SHIFT, yb = ya + (1 << JBI_TILE_SHIFT) - 1;
@@ -162,11 +164,14 @@ static void tri_tiles(const jbi_tri_rec *t, jbi_tiles *out)
 
 void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p)
 {
-    uint32_t *at = s->recs + s->rec_at[s->nrecs];
-    jbi_tiles *t = &s->rec_tiles[s->nrecs];
-    uint32_t words;
+    uint32_t *at, words;
+    jbi_tiles *t;
     jbi_pass ps;
 
+    if (s->nrecs == JBI_VK_QUEUE_MAX)
+        jbi_vk_draw_queue(s); /* never: the policy's queue flushes at that count */
+    at = s->recs + s->rec_at[s->nrecs];
+    t = &s->rec_tiles[s->nrecs];
     /* The software backend's 1x pass with no scaled one (src/soft/soft.c,
        soft_configure): dithered unless dithering is off, perspective
        where there is any (not for what this version draws). */
@@ -190,7 +195,7 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p)
         if (!jbi_rec_tri(&r, p, &ps))
             return; /* draws nothing (setup.h) */
         memcpy(at, &r, sizeof r);
-        tri_tiles(&r, t);
+        jbi_vk_tri_tiles(&r, t);
         words = TRI_WORDS;
     } else {
         return;
@@ -231,9 +236,9 @@ void jbi_vk_draw_queue(jbi_vk *s)
         /* As many records as fit, with room for every tile's header. */
         while (end < s->nrecs) {
             uint32_t n = tile_count(&s->rec_tiles[end]);
+            size_t words = (size_t)(s->rec_at[end + 1] - base) + TILES * HEAD_WORDS + bins + n;
 
-            if (end > first && ((size_t)(s->rec_at[end + 1] - base) + TILES * HEAD_WORDS + bins + n) *
-                                       4 > JBI_VK_CHUNK)
+            if (end > first && words * 4 > JBI_VK_CHUNK)
                 break;
             bins += n;
             for (int r = 0; r < JBI_TILE_ROWS; ++r)

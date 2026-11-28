@@ -146,6 +146,13 @@ typedef struct jbi_vk_stats {
 } jbi_vk_stats;
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
 
+/* The 1x tiles (src/raster/policy.h) the queue bins a triangle's record
+   into (src/vk/draw.c), added to *out: every pixel the record
+   covers must be in one of them. For tests (tests/vk_backend.c). */
+struct jbi_tri_rec;
+struct jbi_tiles;
+void jbi_vk_tri_tiles(const struct jbi_tri_rec *r, struct jbi_tiles *out);
+
 /*
  * Runs a compute shader on the backend's device, after everything
  * recorded so far has finished (queued primitives stay queued): spirv

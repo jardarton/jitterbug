@@ -12,7 +12,8 @@
  * thread counts it reports equal soft's; scale > 1 falls back to 1x with
  * VRAM kept; untextured triangles are drawn as soft draws them (crowded
  * in one tile, more than a dispatch or the queue holds, over every tile,
- * clipped), and textured triangles, rectangles and lines are counted as
+ * clipped), the tiles they are binned into hold every pixel they cover,
+ * and textured triangles, rectangles and lines are counted as
  * not drawn and leave VRAM alone; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
@@ -31,6 +32,8 @@
 #include "core/backend.h"
 #include "core/config.h"
 #include "core/prim.h"
+#include "raster/policy.h"
+#include "raster/setup.h"
 #include "soft/soft.h"
 #include "vk/vk.h"
 
@@ -564,6 +567,86 @@ static void random_tris(int n, int x, int y, int w, int h)
     }
 }
 
+/* The first column at or right of the edge a-b on row y (setup.h's
+   rule, written out again here). */
+static int edge_col(int ax, int ay, int bx, int by, int y)
+{
+    long long n = (long long)ax * (by - ay) + (long long)(y - ay) * (bx - ax), d = by - ay;
+    long long q = n / d;
+
+    return (int)(q * d < n ? q + 1 : q); /* ceil, d > 0 */
+}
+
+/*
+ * The tiles the queue bins a triangle into hold every pixel it covers:
+ * for many random triangles (small, large, huge, thin, clipped by random
+ * windows, beyond VRAM's edges), each row's span by setup.h's rule, in
+ * the record's bounds, lies in tiles jbi_vk_tri_tiles marked. CPU only.
+ */
+static void test_bins(void)
+{
+    static const int spreads[] = {4, 40, 300, 1100};
+    long tris = 0, rows = 0, missed = 0;
+    char msg[200];
+
+    for (int i = 0; i < 200000; ++i) {
+        int sp = spreads[below(4)], cx = below(1400) - 200, cy = below(800) - 150, v[6];
+        int x0 = below(1024), y0 = below(512), x1, y1;
+        jbi_tri_rec r;
+        jbi_tiles t;
+        jbi_pass ps;
+        jbi_prim p;
+
+        for (int k = 0; k < 3; ++k) {
+            v[2 * k] = cx + below(2 * sp + 1) - sp;
+            v[2 * k + 1] = cy + below(sp + 1) - sp / 2;
+        }
+        if (below(2)) {
+            x0 = y0 = 0;
+            x1 = 1023;
+            y1 = 511;
+        } else {
+            x1 = x0 + below(1024 - x0);
+            y1 = y0 + below(512 - y0);
+        }
+        tri_prim(&p, v, x0, y0, x1, y1);
+        memset(&ps, 0, sizeof ps);
+        ps.scale = 1;
+        ps.dither = 1;
+        if (!jbi_rec_tri(&r, &p, &ps))
+            continue;
+        ++tris;
+        memset(&t, 0, sizeof t);
+        jbi_vk_tri_tiles(&r, &t);
+        for (int y = r.d.y0; y <= r.d.y1; ++y) {
+            int xl = edge_col(r.tx, r.ty, r.bx, r.by, y);
+            int xr = y < r.my ? edge_col(r.tx, r.ty, r.mx, r.my, y)
+                              : edge_col(r.mx, r.my, r.bx, r.by, y);
+
+            if (r.cross < 0) {
+                int tmp = xl;
+                xl = xr;
+                xr = tmp;
+            }
+            xl = xl < r.d.x0 ? r.d.x0 : xl;
+            xr = xr > r.d.x1 + 1 ? r.d.x1 + 1 : xr;
+            ++rows;
+            for (int c = xl >> 5; xl < xr && c <= (xr - 1) >> 5; ++c)
+                if (!(t.row[y >> 5] & 1u << c) && ++missed <= 5) {
+                    snprintf(msg, sizeof msg,
+                             "triangle (%d, %d) (%d, %d) (%d, %d): row %d covers tile column %d, "
+                             "not binned",
+                             v[0], v[1], v[2], v[3], v[4], v[5], y, c);
+                    fail(msg);
+                }
+        }
+    }
+    printf("bins: %ld triangles, %ld rows, every covered tile binned\n", tris, rows);
+    checks += 1;
+    if (missed > 0 || tris < 10000)
+        fail("triangles' bins");
+}
+
 /* Dispatches the Vulkan backend has made. */
 static uint64_t dispatches(void)
 {
@@ -600,7 +683,8 @@ static void test_triangles(void)
     for (int threads = 1; threads <= 4; threads += 3) {
         uint64_t before;
 
-        if (vk->set_threads(vk, threads) != threads || soft->set_threads(soft, threads) != threads) {
+        if (vk->set_threads(vk, threads) != threads ||
+            soft->set_threads(soft, threads) != threads) {
             printf("triangles: %d threads skipped, this build runs one\n", threads);
             continue;
         }
@@ -1113,6 +1197,7 @@ int main(int argc, char **argv)
     test_mix();
     test_config();
     test_unsupported();
+    test_bins();
     test_triangles();
     test_palettes();
     test_ran(expect);

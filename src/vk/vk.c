@@ -125,9 +125,9 @@
  * configuration (dithering) cannot change it, and is kept on the CPU in
  * event order with the 32x32-pixel tiles it may write: a fill's rectangle,
  * wrapping; for a triangle, the reach of its spans on each tile row within
- * its bounds (draw.c, tri_tiles), outside which it covers no pixel. A
- * primitive whose record draws nothing (setup.h) is not kept. QUEUE adds a
- * record and FLUSH draws them all. DRAW adds one and releases it: released
+ * its bounds (draw.c, jbi_vk_tri_tiles), outside which it covers no
+ * pixel. A primitive whose record draws nothing (setup.h) is not kept.
+ * QUEUE adds a record and FLUSH draws them all. DRAW adds one and releases it: released
  * records are drawn before anything else is recorded (jbi_vk_reserve and
  * jbi_vk_submit draw them first, and so does a QUEUE after a change of
  * mode), so consecutive DRAWs share dispatches while every later command,

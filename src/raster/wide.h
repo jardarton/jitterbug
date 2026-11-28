@@ -13,7 +13,8 @@
  * backend steps them in int64 directly, with the same results where they
  * fit, which they do: setup.h), and the 64-bit steps of a perspective
  * quotient (persp.h) with jbi_w_subw64 and jbi_w_shl64 besides, which
- * soft writes as plain C. Set-up that only the CPU runs (the steps of
+ * soft writes as plain C, and the integer parts and sub-texels of the
+ * scaled pass's 40-bit values with jbi_w_sar64 (soft shifts them). Set-up that only the CPU runs (the steps of
  * a scaled triangle, hstep, and the clamp runs a span is cut into,
  * hrun_wide) uses __int128 directly and is not here.
  *
@@ -104,6 +105,15 @@ static inline int32_t jbi_w_hi32(int64_t a)
 static inline uint64_t jbi_w_shl64(uint64_t a, int s)
 {
     return a << s;
+}
+
+/* floor(a / 2^s), s in 0..63: the integer part of a value with s
+   fractional bits (a scaled record's 40, setup.h). A negative a is ~b for
+   b = ~a >= 0, and floor(~b / 2^s) = ~(b >> s), so no negative value is
+   shifted (an arithmetic shift of int64 in GLSL). */
+static inline int64_t jbi_w_sar64(int64_t a, int s)
+{
+    return a >= 0 ? a >> s : ~(~a >> s);
 }
 
 /* The most significant set bit of a 32-bit x > 0 (GLSL findMSB). */

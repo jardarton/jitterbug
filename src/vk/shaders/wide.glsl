@@ -45,6 +45,12 @@ uint64_t jbi_w_shl64(uint64_t a, int s)
     return a << s;
 }
 
+// floor(a / 2^s), s in 0..63: GLSL's >> of a signed value sign-extends.
+int64_t jbi_w_sar64(int64_t a, int s)
+{
+    return a >> s;
+}
+
 // A value with 32 fractional bits (a 1x record's): from the two words a
 // shader reads it as, low first; from a 32-bit integer; and its integer
 // part floor(a / 2^32) (an arithmetic shift of int64 in GLSL).

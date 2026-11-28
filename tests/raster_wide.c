@@ -209,6 +209,15 @@ static void vectors(void)
         check(r[0] << r[1] == r[2], "shl64 vector against uint64", (long long)i);
         check(jbi_w_shl64(r[0], (int)r[1]) == r[2], "jbi_w_shl64 vector", (long long)i);
     }
+    for (i = 0; i < COUNT(jbt_wide_sar64); ++i) {
+        const u64 *r = jbt_wide_sar64[i];
+
+        check(r[1] == 63 ? s64(r[2]) == (s64(r[0]) < 0 ? -1 : 0)
+                         : s64(r[2]) == ref_floor(s64(r[0]), (i64)1 << r[1]),
+              "sar64 vector against C", (long long)i);
+        check(jbi_w_sar64(s64(r[0]), (int)r[1]) == s64(r[2]), "jbi_w_sar64 vector",
+              (long long)i);
+    }
     for (i = 0; i < COUNT(jbt_wide_div64); ++i) {
         const u64 *r = jbt_wide_div64[i];
         i64 n = s64(r[0]), d = s64(r[1]);
@@ -319,6 +328,9 @@ static void random_inputs(long long n)
         check(jbi_w_mulw64(x, y) == s64((u64)x * (u64)y), "jbi_w_mulw64", t);
         check(jbi_w_subw64(x, y) == s64((u64)x - (u64)y), "jbi_w_subw64", t);
         check(jbi_w_shl64((u64)x, s & 63) == (u64)x << (s & 63), "jbi_w_shl64", t);
+        check(jbi_w_sar64(x, s & 63) == ((s & 63) == 63 ? (x < 0 ? -1 : 0)
+                                                         : ref_floor(x, (i64)1 << (s & 63))),
+              "jbi_w_sar64", t);
         check(words64((u64)x), "join64, from32, hi32", t);
         d = (i64)(word() >> 1);
         if (d == 0)

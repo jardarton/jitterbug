@@ -86,9 +86,15 @@
  * fuzz_line); rect (untextured rectangles of every size, up to 1023 by
  * 511 and empty, at the extremes, the area's edges and crowded,
  * fuzz_rect), both with the drawing areas and offsets triangles have;
- * tex (textured triangles and rectangles: 4-, 8- and 15-bit, CLUTs,
- * texture pages and windows, raw and modulated); cache (the CLUT cache
- * switched and cleared); config (jbi_configure mid-stream: dithering
+ * tex (textured triangles and rectangles, only the one of the two when
+ * the stream names only tri or rect: 4-, 8- and 15-bit, the stream's own
+ * few CLUTs at the hot spot and where 8-bit ones wrap at x = 1024, with
+ * transfers landing on them, the hot spot's texture page, which crowded
+ * triangles sample, windows, raw and modulated, loads with transparent
+ * and semi-transparent texels; perspective-correct triangles, the depths
+ * given with jbi_gp0_subpixel, some with attributes of their own or drawn
+ * in one pass only, texture mapping switched, a perspective span from the
+ * seed); cache (the CLUT cache switched and cleared); config (jbi_configure mid-stream: dithering
  * default, off or on, and now and then one thread against four, so that
  * drawing at once and queueing follow each other). And sets: phase2
  * (fill, load, store, copy, mask, scanout), phase3 (phase2, tri and
@@ -1132,6 +1138,24 @@ static void gp0_both(Pair *p, const uint32_t *w, int n)
     compare_int(p, "jbi_gp0's words consumed", ret[0], ret[1]);
 }
 
+/* Where a stream's crowded triangles go (fuzz_run sets it from the seed,
+   drawing nothing from the generator): many of them in one tile. */
+static int hot_x, hot_y;
+
+/*
+ * A stream with textures (tex) draws most of its 4- and 8-bit primitives
+ * with a few CLUTs of its own, so that the CLUT cache hits, misses,
+ * reloads after a write over a CLUT and grows from 16 to 256 entries:
+ * one at the hot spot, under the crowded triangles; two at x = 1008 and
+ * 992, which 8-bit palettes wrap at x = 1024; one anywhere. Its fills,
+ * loads and copies land on them now and then, and its texture pages are
+ * now and then the hot spot's, so that crowded textured triangles sample
+ * pixels they draw. Set from the seed (fuzz_run); in a stream without
+ * textures nothing here draws from the generator.
+ */
+static int stream_tex;
+static int stream_clut[4][2]; /* CLUT words' x (in 16 pixels) and y */
+
 /* A texture page word (GP0(E1h) bits 0-8): base, semi-transparency mode,
    depth (4, 8 or 15 bits). */
 static uint32_t tpage(void)
@@ -1141,6 +1165,10 @@ static uint32_t tpage(void)
     uint32_t semi = (uint32_t)below(4);
     uint32_t depth = (uint32_t)below(3);
 
+    if (stream_tex && below(4) == 0) { /* the hot spot's page */
+        x = (uint32_t)hot_x >> 6;
+        y = (uint32_t)hot_y >> 8;
+    }
     return x | y << 4 | semi << 5 | depth << 7;
 }
 
@@ -1149,17 +1177,45 @@ static uint32_t clut(void)
     uint32_t x = (uint32_t)below(64);
     uint32_t y = (uint32_t)coord(512);
 
+    if (stream_tex && below(4) != 0) {
+        int k = below(4);
+
+        x = (uint32_t)stream_clut[k][0];
+        y = (uint32_t)stream_clut[k][1];
+    }
     return x | y << 6;
+}
+
+/* Where a texturing stream's transfer goes, now and then: on one of its
+   CLUTs, from up to 8 pixels left of it. */
+static void on_clut(int *x, int *y)
+{
+    if (stream_tex && below(4) == 0) {
+        int k = below(4), dx = below(9);
+
+        *x = (stream_clut[k][0] * 16 + dx - 8) & (JBI_VRAM_W - 1);
+        *y = stream_clut[k][1];
+    }
+}
+
+/* A loaded pixel: in a texturing stream also many transparent (0) ones
+   and ones with bit 15 set (semi-transparent texels). */
+static uint16_t load_pixel(void)
+{
+    uint16_t v = (uint16_t)rnd();
+
+    if (stream_tex) {
+        int k = below(4);
+
+        v = k == 0 ? 0 : k == 1 ? (uint16_t)(v | 0x8000u) : v;
+    }
+    return v;
 }
 
 static uint32_t uv(void)
 {
     return rnd() & 0xffffu;
 }
-
-/* Where a stream's crowded triangles go (fuzz_run sets it from the seed,
-   drawing nothing from the generator): many of them in one tile. */
-static int hot_x, hot_y;
 
 /*
  * Drawing commands: words into w, their count returned.
@@ -1437,8 +1493,71 @@ static int fuzz_rect(uint32_t *w, int textured, int crowd)
     return n;
 }
 
+/*
+ * Sub-pixel data for a texturing stream's textured polygon of verts
+ * vertices, half the time (else 0): depths, with which the polygon is
+ * drawn perspective-correct where texture mapping is perspective (on
+ * from the stream's start, switched now and then), close together,
+ * GTE-like 16-bit ones, the extremes of int (1 and 2^31 - 1 together), or
+ * with one vertex at 0 or below (affine); half of the time perspective
+ * attributes of their own, as a clipped polygon's pieces have (the read
+ * bounds cover both); rarely drawn in one pass only (at 1x the scaled
+ * pass alone: nothing drawn, its CLUT still loaded). No positions.
+ */
+static int fuzz_subpixel(jbi_subpixel *sp, int verts)
+{
+    int kind, base, which, i, k;
+
+    memset(sp, 0, sizeof *sp);
+    if (below(2))
+        return 0;
+    kind = below(4);
+    base = 1 + below(65535);
+    which = below(verts);
+    for (i = 0; i < verts; ++i) {
+        int z;
+
+        switch (kind) {
+        case 0: z = base + below(64); break;
+        case 1: z = 1 + below(65535); break;
+        case 2: {
+            int top = below(2), d = below(4);
+
+            z = top ? 0x7fffffff - d : 1 + d;
+            break;
+        }
+        default: {
+            int z0 = -below(2), z1 = 1 + below(1 << 20);
+
+            z = i == which ? z0 : z1;
+            break;
+        }
+        }
+        sp->v[i].z = z;
+    }
+    sp->has_pattr = below(2);
+    if (sp->has_pattr)
+        for (i = 0; i < verts; ++i)
+            for (k = 0; k < 5; ++k)
+                sp->pattr[i][k] = (uint8_t)below(256);
+    k = below(32);
+    sp->skip = k == 0 ? JBI_F_NO_1X : k == 1 ? JBI_F_NO_SCALED : 0;
+    return 1;
+}
+
+static void subpixel_both(Pair *p, const uint32_t *w, int n, const jbi_subpixel *sp)
+{
+    int ret[2], k;
+
+    for (k = 0; k < 2; ++k)
+        ret[k] = jbi_gp0_subpixel(p->ctx[k], w, n, sp);
+    compare_int(p, "jbi_gp0_subpixel's words consumed", ret[0], ret[1]);
+}
+
 static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
 {
+    /* A texturing stream's perspective spans (jbi_config; 0 the default). */
+    static const int spans[] = {0, 1, 2, 3, 5, 8, 17, 64};
     static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10, 0xe5000000u};
     static uint16_t pixels[JBI_VRAM_W * JBI_VRAM_H];
     static const struct {
@@ -1456,6 +1575,12 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     cfg.scale = opt.scale;
     cfg.threads = opt.threads > 0 ? opt.threads : 1;
     cfg.exact_1x = opt.exact_1x;
+    stream_tex = (features & F_TEX) != 0;
+    if (stream_tex) {
+        cfg.texture_perspective = 1;
+        cfg.persp_span_1x = spans[seed % 8];
+        cfg.persp_span = spans[seed / 8 % 8];
+    }
     destroy_pair(p);
     for (k = 0; k < 2; ++k) {
         p->ctx[k] = create_internal(p, k, &cfg);
@@ -1473,6 +1598,14 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         rng_state = 1;
     hot_x = (int)((seed * 7919u) & (JBI_VRAM_W - 1));
     hot_y = (int)((seed * 104729u >> 3) & (JBI_VRAM_H - 1));
+    stream_clut[0][0] = hot_x >> 4;
+    stream_clut[0][1] = hot_y;
+    stream_clut[1][0] = 63;
+    stream_clut[1][1] = (int)((seed * 31u + 7u) & (JBI_VRAM_H - 1));
+    stream_clut[2][0] = 62;
+    stream_clut[2][1] = (int)((seed * 211u + 300u) & (JBI_VRAM_H - 1));
+    stream_clut[3][0] = (int)((seed * 13u) & 63u);
+    stream_clut[3][1] = (int)((seed * 17u + 100u) & (JBI_VRAM_H - 1));
 
     for (p->op = 0; (int)p->op < ops && !p->differs; ++p->op) {
         int pick = below(total), kind = 0;
@@ -1491,6 +1624,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         switch (kind) {
         case F_FILL:
             x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
+            on_clut(&x, &y);
             ww = below(4) == 0 ? below(JBI_VRAM_W + 1) : extent(64);
             hh = below(4) == 0 ? below(JBI_VRAM_H + 1) : extent(64);
             n = (int)colour();
@@ -1502,10 +1636,11 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             size_t count;
 
             x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
+            on_clut(&x, &y);
             ww = extent(JBI_VRAM_W), hh = extent(below(8) == 0 ? JBI_VRAM_H : 32);
             count = (size_t)ww * hh;
             for (size_t j = 0; j < count; ++j)
-                pixels[j] = (uint16_t)rnd();
+                pixels[j] = load_pixel();
             set_what(p, "op %u of seed %u: load (%d, %d) %d x %d", p->op, seed, x, y, ww, hh);
             for (k = 0; k < 2; ++k)
                 jbi_load(p->ctx[k], x, y, ww, hh, pixels);
@@ -1538,6 +1673,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 y2 = (y + below(33) - 16) & (JBI_VRAM_H - 1);
             } else {
                 x2 = coord(JBI_VRAM_W), y2 = coord(JBI_VRAM_H);
+                on_clut(&x2, &y2);
             }
             set_what(p, "op %u of seed %u: copy (%d, %d) to (%d, %d), %d x %d", p->op, seed, x,
                      y, x2, y2, ww, hh);
@@ -1567,7 +1703,18 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         case F_TRI:
         case F_LINE:
         case F_RECT:
-        case F_TEX:
+        case F_TEX: {
+            jbi_subpixel sp;
+            int prim_at, persp = 0;
+
+            if (kind == F_TEX && below(16) == 0) {
+                x = below(2);
+                set_what(p, "op %u of seed %u: texture mapping %s", p->op, seed,
+                         x ? "perspective" : "affine");
+                for (k = 0; k < 2; ++k)
+                    jbi_set_texture_mapping(p->ctx[k], x);
+                break;
+            }
             n = 0;
             switch (below(8)) {
             case 0: /* draw mode: page, semi-transparency, dithering */
@@ -1635,13 +1782,35 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 n += fuzz_line(w + n, 0);
             } else if (kind == F_RECT) {
                 n += fuzz_rect(w + n, 0, 0);
-            } else {
-                n += below(2) ? fuzz_tri(w + n, 1, 0) : fuzz_rect(w + n, 1, 0);
             }
-            set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ...", p->op, seed, n,
-                     w[0], n > 1 ? w[1] : 0u);
-            gp0_both(p, w, n);
+            prim_at = n;
+            if (kind == F_TEX) {
+                /* the shapes the stream draws: both if it names neither */
+                int tri = !(features & F_RECT) && (features & F_TRI) ? 1
+                          : (features & F_RECT) && !(features & F_TRI) ? 0
+                                                                       : below(2);
+
+                if (tri) {
+                    n += fuzz_tri(w + n, 1, 0);
+                    persp = fuzz_subpixel(&sp, (w[prim_at] >> 24 & 0x08u) ? 4 : 3);
+                } else {
+                    n += fuzz_rect(w + n, 1, 0);
+                }
+            }
+            if (persp) {
+                set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ..., with depths %d "
+                            "%d %d%s", p->op, seed, n, w[0], n > 1 ? w[1] : 0u, sp.v[0].z,
+                         sp.v[1].z, sp.v[2].z, sp.has_pattr ? " and attributes" : "");
+                if (prim_at > 0)
+                    gp0_both(p, w, prim_at);
+                subpixel_both(p, w + prim_at, n - prim_at, &sp);
+            } else {
+                set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ...", p->op, seed, n,
+                         w[0], n > 1 ? w[1] : 0u);
+                gp0_both(p, w, n);
+            }
             break;
+        }
         case F_CONFIG: {
             /* Mid-stream: dithering default, off or on, and mostly the
                stream's threads, else one or four (drawing at once against

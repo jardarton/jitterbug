@@ -2182,8 +2182,9 @@ static void random_work(int n)
  *     slot 0 holds the 16 entries saved, a 4-bit triangle draws with them
  *     (a hit) and an 8-bit one loads 256 from the restored VRAM. Then a
  *     checkpoint begun with no cached palette: none after rollback;
- *   - loads (a long row-by-row load, pending on Vulkan at rollback),
- *     overlapping copies, fills and stores in between, rolled back;
+ *   - a long row-by-row load pending on Vulkan at begin, with nothing
+ *     else held and no palette cached; loads (one pending at rollback), overlapping copies,
+ *     fills and stores in between, rolled back;
  *   - 40 begin/rollback cycles, with and without work inside and between;
  *   - batches in flight: whole-VRAM loads just before begin (the saved
  *     plane must have them) and more than three batches' worth between
@@ -2279,7 +2280,16 @@ static void test_checkpoints(void)
         snprintf(what, sizeof what, "no cached palette after rollback, %s", mode);
         compare_raw(-1, -1, -1, what);
 
-        /* loads, copies, fills and stores */
+        /* loads, copies, fills and stores; a load still pending at begin
+           (nothing else held, and no palette to save: the copy itself
+           must record it first) */
+        random_pixels(333 * 64);
+        vk->flush(vk);
+        soft->flush(soft);
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        for (int y = 0; y < 64; ++y)
+            both_load(40, 140 + y, 333, 1, pixels + 333 * y, mask_of(0, 0));
         if (!both_begin("transfers"))
             return;
         keep_at_begin();

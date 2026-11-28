@@ -83,8 +83,11 @@
  * too, and offsets); line (lines and polylines); rect (untextured rectangles);
  * tex (textured triangles and rectangles: 4-, 8- and 15-bit, CLUTs,
  * texture pages and windows, raw and modulated); cache (the CLUT cache
- * switched and cleared). And sets: phase2 (fill, load, store, copy, mask,
- * scanout), phase3 (phase2 and tri), phase4 and all (everything).
+ * switched and cleared); config (jbi_configure mid-stream: dithering
+ * default, off or on, and now and then one thread against four, so that
+ * drawing at once and queueing follow each other). And sets: phase2
+ * (fill, load, store, copy, mask, scanout), phase3 (phase2, tri and
+ * config), phase4 and all (everything).
  *
  * A candidate that leaves primitives undrawn because it does not support
  * them yet (backend_select.h, jbt_unsupported_draws) differs on that
@@ -1007,9 +1010,9 @@ done:
 enum {
     F_FILL = 1 << 0, F_LOAD = 1 << 1, F_STORE = 1 << 2, F_COPY = 1 << 3, F_MASK = 1 << 4,
     F_SCANOUT = 1 << 5, F_TRI = 1 << 6, F_LINE = 1 << 7, F_RECT = 1 << 8, F_TEX = 1 << 9,
-    F_CACHE = 1 << 10,
+    F_CACHE = 1 << 10, F_CONFIG = 1 << 11,
     F_PHASE2 = F_FILL | F_LOAD | F_STORE | F_COPY | F_MASK | F_SCANOUT,
-    F_PHASE3 = F_PHASE2 | F_TRI,
+    F_PHASE3 = F_PHASE2 | F_TRI | F_CONFIG,
     F_ALL = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
 };
 
@@ -1019,7 +1022,8 @@ static const struct {
 } feature_names[] = {
     {"fill", F_FILL}, {"load", F_LOAD}, {"store", F_STORE}, {"copy", F_COPY},
     {"mask", F_MASK}, {"scanout", F_SCANOUT}, {"tri", F_TRI}, {"line", F_LINE},
-    {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"phase2", F_PHASE2},
+    {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"config", F_CONFIG},
+    {"phase2", F_PHASE2},
     {"phase3", F_PHASE3}, {"phase4", F_ALL}, {"all", F_ALL},
 };
 
@@ -1284,6 +1288,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     } kinds[] = {
         {F_FILL, 3}, {F_LOAD, 3}, {F_STORE, 2}, {F_COPY, 3}, {F_MASK, 1}, {F_SCANOUT, 1},
         {F_TRI, 6},  {F_LINE, 3}, {F_RECT, 3},  {F_TEX, 6},  {F_CACHE, 1},
+        {F_CONFIG, 1},
     };
     jbi_config cfg;
     int k, total = 0, i;
@@ -1462,6 +1467,26 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                      w[0], n > 1 ? w[1] : 0u);
             gp0_both(p, w, n);
             break;
+        case F_CONFIG: {
+            /* Mid-stream: dithering default, off or on, and mostly the
+               stream's threads, else one or four (drawing at once against
+               a queue). The scale stays. */
+            int dither = below(3) - 1, other = below(3) == 0, ret[2], thr[2];
+            int start = opt.threads > 0 ? opt.threads : 1;
+            int threads = other ? (start == 1 ? 4 : 1) : start;
+
+            set_what(p, "op %u of seed %u: configure (%d, %d, %d)", p->op, seed, opt.scale,
+                     dither, threads);
+            observe(p, "the planes before jbi_configure");
+            for (k = 0; k < 2; ++k) {
+                ret[k] = jbi_configure(p->ctx[k], opt.scale, dither, threads);
+                thr[k] = jbi_threads(p->ctx[k]);
+            }
+            compare_int(p, "jbi_configure's scale", ret[0], ret[1]);
+            compare_int(p, "jbi_threads", thr[0], thr[1]);
+            observe(p, "the planes after jbi_configure");
+            break;
+        }
         case F_CACHE:
             if (below(2)) {
                 x = below(2);

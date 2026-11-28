@@ -1339,17 +1339,18 @@ static void submit_clut(int x, int y)
     both_submit(&p);
 }
 
-static void check_pool(int at, const uint16_t *want, const char *what)
+/* n pool entries from `at` (at most 256), against want. */
+static void check_pool(int at, const uint16_t *want, int n, const char *what)
 {
-    uint16_t got[16];
+    uint16_t got[256];
     char msg[160];
 
     ++checks;
-    if (!jbi_vk_read_pool(jbi_vk_from(vk), at, 16, got)) {
+    if (!jbi_vk_read_pool(jbi_vk_from(vk), at, n, got)) {
         fail("the palette pool could not be read");
         return;
     }
-    for (int i = 0; i < 16; ++i)
+    for (int i = 0; i < n; ++i)
         if (got[i] != want[i]) {
             snprintf(msg, sizeof msg, "%s: pool entry %d is %04x, want %04x", what, at + i,
                      got[i], want[i]);
@@ -1398,10 +1399,10 @@ static void test_palettes(void)
                  (unsigned long long)(st1.copies - st0.copies));
         fail(msg);
     }
-    check_pool(0, a, "CLUT A snapshotted into slot 0 (wrapping)");
+    check_pool(0, a, 16, "CLUT A snapshotted into slot 0 (wrapping)");
     submit_clut(0, 301);
-    check_pool(16, b, "CLUT B snapshotted into slot 16");
-    check_pool(0, a, "the cached CLUT A kept at slot 0 beside B");
+    check_pool(16, b, 16, "CLUT B snapshotted into slot 16");
+    check_pool(0, a, 16, "the cached CLUT A kept at slot 0 beside B");
     jbi_vk_stats_get(v, &st0);
     vk->flush(vk);
     jbi_vk_stats_get(v, &st1);
@@ -1410,9 +1411,9 @@ static void test_palettes(void)
                  (unsigned long long)(st1.copies - st0.copies));
         fail(msg);
     }
-    check_pool(0, b, "CLUT B moved to slot 0");
-    check_pool(65536, b, "the move's scratch area after the pool's 65536 entries");
-    check_pool(16, b, "slot 16, the move's source");
+    check_pool(0, b, 16, "CLUT B moved to slot 0");
+    check_pool(65536, b, 16, "the move's scratch area after the pool's 65536 entries");
+    check_pool(16, b, 16, "slot 16, the move's source");
     soft->flush(soft);
     compare_vram("the triangles drawn with CLUTs A and B");
     vk->set_threads(vk, 1);
@@ -1732,9 +1733,9 @@ static void test_draw_hazards(void)
  * And on four threads with no transfer between them: 300 one-pixel
  * rectangles, each with an 8-bit CLUT of its own, all queued, so that
  * their palettes fill the pool's 65536 entries to its last slot (65280,
- * read back while still queued), and the 257th flushes, moves the cached
- * palette to slot 0 and starts again; drawn with the right palettes
- * after that.
+ * read back, all 256 entries, while still queued, and a texel drawn
+ * with its entry 255), and the 257th flushes, moves the cached palette
+ * to slot 0 and starts again; drawn with the right palettes after that.
  */
 static void test_pool_lifetime(void)
 {
@@ -1783,6 +1784,7 @@ static void test_pool_lifetime(void)
         jbi_prim p;
 
         scramble();
+        both_load(127, 200, 1, 1, (const uint16_t[]){0xffff}, mask_of(0, 0)); /* index 255 */
         for (int y = 0; y < 300; ++y) {
             palette(pal, 256, 700 + y);
             both_load(512, y, 256, 1, pal, mask_of(0, 0));
@@ -1799,8 +1801,13 @@ static void test_pool_lifetime(void)
             tex_rect(&p, 600 + 4 * (i % 100), 400 + 4 * (i / 100), 1, 1, i & 255, i >> 2, 8, 0,
                      0, 512, i, 0, 0, 0);
             both_submit(&p);
-            if (i == 255)
-                check_pool(65280, last, "the 256th palette in the pool's last slot, queued");
+            if (i == 255) {
+                /* all of it, and a texel drawn with its last entry (the
+                   same CLUT: a cache hit, slot 65280 again) */
+                check_pool(65280, last, 256, "the 256th palette in the pool's last slot, queued");
+                tex_rect(&p, 990, 420, 1, 1, 255, 200, 8, 0, 0, 512, i, 0, 0, 0);
+                both_submit(&p);
+            }
         }
         vk->flush(vk);
         soft->flush(soft);

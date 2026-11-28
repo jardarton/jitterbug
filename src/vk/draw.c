@@ -1,10 +1,10 @@
 /*
  * The Vulkan backend's queue of primitives and how it is drawn (vk.c,
  * "Drawing"): the records of the primitives this version draws (fills,
- * untextured triangles, lines and untextured rectangles at 1x,
- * src/raster/setup.h), the 32x32-pixel tiles each may write, and the
- * dispatches of draw.comp that draw them, binned into those tiles on the
- * CPU.
+ * triangles, untextured and textured, lines and untextured rectangles at
+ * 1x, src/raster/setup.h), the 32x32-pixel tiles each may write and those
+ * it reads, and the dispatches of draw.comp that draw them, binned into
+ * those tiles on the CPU, or one record alone, drawn serially.
  */
 #include <stddef.h>
 #include <string.h>
@@ -36,11 +36,22 @@ WORD(jbi_tri_rec, d.x0, 2);
 WORD(jbi_tri_rec, d.y0, 3);
 WORD(jbi_tri_rec, d.x1, 4);
 WORD(jbi_tri_rec, d.y1, 5);
+WORD(jbi_tri_rec, d.depth, 6);
 WORD(jbi_tri_rec, d.semi_mode, 7);
 WORD(jbi_tri_rec, d.set_mask, 8);
 WORD(jbi_tri_rec, d.r, 9);
 WORD(jbi_tri_rec, d.g, 10);
 WORD(jbi_tri_rec, d.b, 11);
+/* texture.glsl's REC_* */
+WORD(jbi_tri_rec, d.tpx, 12);
+WORD(jbi_tri_rec, d.tpy, 13);
+WORD(jbi_tri_rec, d.clut_x, 14);
+WORD(jbi_tri_rec, d.clut_y, 15);
+WORD(jbi_tri_rec, d.and_x, 16);
+WORD(jbi_tri_rec, d.or_x, 17);
+WORD(jbi_tri_rec, d.and_y, 18);
+WORD(jbi_tri_rec, d.or_y, 19);
+WORD(jbi_tri_rec, d.clut, 20);
 WORD(jbi_tri_rec, start, 22);
 WORD(jbi_tri_rec, dx, 32);
 WORD(jbi_tri_rec, dy, 42);
@@ -66,9 +77,10 @@ WORD(jbi_line_rec, sgn, 40);
 _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,
                "draw.comp: the kinds");
-_Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_SEMI == 4 && JBI_RM_DITHER == 8 &&
+_Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_RAW == 2 && JBI_RM_SEMI == 4 && JBI_RM_DITHER == 8 &&
                    JBI_RM_CHECK_MASK == 16,
                "draw.comp: the mode bits");
+_Static_assert(JBI_REC_NO_CLUT < 0, "texture.glsl: no palette is a negative slot");
 _Static_assert(sizeof(jbi_tri_rec) % 4 == 0 && sizeof(jbi_fill_rec) % 4 == 0 &&
                    sizeof(jbi_line_rec) % 4 == 0 && sizeof(jbi_rect_rec) % 4 == 0,
                "whole words");
@@ -105,11 +117,11 @@ void jbi_vk_queue_free(jbi_vk *s)
 
 int jbi_vk_draws(const jbi_prim *p)
 {
-    /* A line is never textured (setup.h); a rectangle may be, which is
-       not drawn yet. */
+    /* A line is never textured (setup.h); a textured rectangle, and a
+       perspective-correct triangle, are not drawn yet. */
     return p->kind == JBI_PRIM_FILL || p->kind == JBI_PRIM_LINE ||
-           ((p->kind == JBI_PRIM_TRI || p->kind == JBI_PRIM_RECT) &&
-            !(p->flags & JBI_F_TEXTURED));
+           (p->kind == JBI_PRIM_RECT && !(p->flags & JBI_F_TEXTURED)) ||
+           (p->kind == JBI_PRIM_TRI && !((p->flags & JBI_F_TEXTURED) && (p->flags & JBI_F_PERSP)));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -273,16 +285,35 @@ static uint32_t add_rect(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jb
     return RECT_WORDS;
 }
 
-void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p)
+static int tiles_meet(const jbi_tiles *a, const jbi_tiles *b)
 {
-    uint32_t *at, words;
-    jbi_tiles *t;
-    jbi_pass ps;
+    for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        if (a->row[r] & b->row[r])
+            return 1;
+    return 0;
+}
 
-    if (s->nrecs == JBI_VK_QUEUE_MAX)
-        jbi_vk_draw_queue(s); /* never: the policy's queue flushes at that count */
-    at = s->recs + s->rec_at[s->nrecs];
-    t = &s->rec_tiles[s->nrecs];
+static void tiles_add(jbi_tiles *to, const jbi_tiles *t)
+{
+    for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        to->row[r] |= t->row[r];
+}
+
+/*
+ * p's record into rec (TRI_WORDS words at most), with the tiles it may
+ * write (*writes) and those it reads (*reads: its texels, and a CLUT it
+ * reads from VRAM, as the policy counts them). slot is the pool slot of
+ * its palette, the policy's (QUEUE, ALONE, DRAW), or -1 for none: the
+ * record names it (jbi_rec_draw.clut) where the software backend's names
+ * its place in its own pool. Returns the record's words, 0 if this
+ * version does not draw p or it draws nothing (setup.h).
+ */
+static uint32_t record(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
+                       jbi_tiles *writes, jbi_tiles *reads)
+{
+    jbi_pass ps;
+    jbi_prim q;
+
     /* The software backend's 1x pass with no scaled one (src/soft/soft.c,
        soft_configure): dithered unless dithering is off, perspective
        where there is any (not for what this version draws). */
@@ -291,34 +322,101 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p)
     ps.dither = s->dither != 0;
     ps.persp = 1;
     ps.persp_span = s->persp_span_1x;
-    ps.palettes = NULL; /* nothing drawn here has a palette */
-    memset(t, 0, sizeof *t);
+    ps.palettes = NULL; /* the palette is the slot, set below */
+    memset(writes, 0, sizeof *writes);
+    memset(reads, 0, sizeof *reads);
     if (p->kind == JBI_PRIM_FILL) {
         jbi_fill_rec f;
 
         jbi_rec_fill(&f, p, &ps);
-        memcpy(at, &f, sizeof f);
-        jbi_tiles_mark(t, f.x, f.y, f.w, f.h);
-        words = FILL_WORDS;
-    } else if (p->kind == JBI_PRIM_LINE || p->kind == JBI_PRIM_RECT) {
+        memcpy(rec, &f, sizeof f);
+        jbi_tiles_mark(writes, f.x, f.y, f.w, f.h);
+        return FILL_WORDS;
+    }
+    if (p->kind == JBI_PRIM_LINE || p->kind == JBI_PRIM_RECT) {
+        /* untextured: they read nothing */
         if (!jbi_vk_draws(p))
-            return;
-        words = p->kind == JBI_PRIM_LINE ? add_line(at, t, p, &ps) : add_rect(at, t, p, &ps);
-        if (words == 0)
-            return; /* draws nothing (setup.h) */
-    } else if (jbi_vk_draws(p)) {
+            return 0;
+        return p->kind == JBI_PRIM_LINE ? add_line(rec, writes, p, &ps)
+                                        : add_rect(rec, writes, p, &ps);
+    }
+    if (jbi_vk_draws(p)) {
         jbi_tri_rec r;
 
-        if (!jbi_rec_tri(&r, p, &ps))
-            return; /* draws nothing (setup.h) */
-        memcpy(at, &r, sizeof r);
-        jbi_vk_tri_tiles(&r, t);
-        words = TRI_WORDS;
-    } else {
+        q = *p;
+        q.tex.clut = NULL; /* no pointer into a pool on the CPU */
+        if (!jbi_rec_tri(&r, &q, &ps))
+            return 0;
+        if (r.d.depth != 0)
+            r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
+        memcpy(rec, &r, sizeof r);
+        jbi_vk_tri_tiles(&r, writes);
+        /* A 4- or 8-bit one without a slot reads its CLUT from VRAM. */
+        jbi_policy_read_tiles(p, reads, slot < 0 && (r.d.depth == 4 || r.d.depth == 8));
+        return TRI_WORDS;
+    }
+    return 0;
+}
+
+/* One record drawn by itself, serially (draw.comp, pc.serial), after
+   everything recorded before it. */
+static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words)
+{
+    uint32_t push[4], off;
+
+    if (!jbi_vk_reserve(s, (size_t)words * 4, &off))
+        return;
+    memcpy(jbi_vk_staged(s, off), rec, (size_t)words * 4);
+    push[0] = off / 4;
+    push[1] = 0;
+    push[2] = 0;
+    push[3] = 1;
+    jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, 1, 1);
+}
+
+/*
+ * The queue's records are drawn together, each tile's invocations reading
+ * texels and CLUTs while other tiles' write theirs, so no record may read
+ * a tile another of the queue writes, or write one another reads; the
+ * policy's hazards see to that for its queue (QUEUE), and these for the
+ * released draws (DRAW), which the software backend draws one by one: a
+ * record that would meet the queue so has the queue drawn first, and one
+ * that reads tiles it writes itself is drawn alone, serially, as the
+ * policy's ALONE.
+ */
+void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot)
+{
+    uint32_t rec[TRI_WORDS], words;
+    jbi_tiles writes, reads;
+
+    words = record(s, p, slot, rec, &writes, &reads);
+    if (words == 0)
+        return;
+    if (s->nrecs == JBI_VK_QUEUE_MAX || tiles_meet(&reads, &s->queue_writes) ||
+        tiles_meet(&writes, &s->queue_reads))
+        jbi_vk_draw_queue(s); /* never a full queue: the policy's flushes at that count */
+    if (tiles_meet(&reads, &writes)) {
+        jbi_vk_draw_queue(s);
+        draw_serial(s, rec, words);
         return;
     }
+    memcpy(s->recs + s->rec_at[s->nrecs], rec, (size_t)words * 4);
+    s->rec_tiles[s->nrecs] = writes;
+    tiles_add(&s->queue_writes, &writes);
+    tiles_add(&s->queue_reads, &reads);
     s->rec_at[s->nrecs + 1] = s->rec_at[s->nrecs] + words;
     ++s->nrecs;
+}
+
+void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
+{
+    uint32_t rec[TRI_WORDS], words;
+    jbi_tiles writes, reads;
+
+    jbi_vk_draw_queue(s); /* released draws before a change of mode */
+    words = record(s, p, slot, rec, &writes, &reads);
+    if (words != 0)
+        draw_serial(s, rec, words);
 }
 
 /* The tiles of a set, and how many. */
@@ -345,7 +443,7 @@ void jbi_vk_draw_queue(jbi_vk *s)
 
     s->released = 0;
     while (first < s->nrecs && !s->failed) {
-        uint32_t count[TILES] = {0}, at[TILES], bins = 0, ntiles = 0, pos = 0, push[3], off;
+        uint32_t count[TILES] = {0}, at[TILES], bins = 0, ntiles = 0, pos = 0, push[4], off;
         uint32_t base = s->rec_at[first], *recs, *head, *index;
         size_t bytes;
         int end = first;
@@ -392,9 +490,12 @@ void jbi_vk_draw_queue(jbi_vk *s)
         push[0] = off / 4;
         push[1] = push[0] + (s->rec_at[end] - base);
         push[2] = push[1] + ntiles * HEAD_WORDS;
+        push[3] = 0; /* tiled */
         jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, ntiles, 1);
         first = end;
     }
     /* Drawn, or (the device failed) never to be. */
     s->nrecs = 0;
+    memset(&s->queue_writes, 0, sizeof s->queue_writes);
+    memset(&s->queue_reads, 0, sizeof s->queue_reads);
 }

@@ -19,8 +19,8 @@
  * dithered and rectangles never), and a line's tiles are exactly those it
  * draws in; the change from drawing at once to a queue keeps released
  * draws, POKEs and queued ones in order, dithering switched off for the
- * backend stays off for what was drawn then, and textured triangles and
- * rectangles are counted as not drawn and leave VRAM alone; the device
+ * backend stays off for what was drawn then, and textured rectangles are
+ * counted as not drawn and leave VRAM alone; the device
  * really ran the work (submissions, dispatches and the timeline's value);
  * creation fails cleanly and says why (no loader, no such device, every
  * allocation failing in turn).
@@ -452,9 +452,8 @@ static void test_config(void)
     ++checks;
 }
 
-/* An untextured triangle and a line are drawn (as soft draws them);
-   textured triangles and rectangles are counted, not drawn, VRAM
-   untouched. */
+/* Untextured and textured triangles and a line are drawn (as soft draws
+   them); a textured rectangle is counted, not drawn, VRAM untouched. */
 static void both_submit(const jbi_prim *p);
 
 static void test_unsupported(void)
@@ -483,10 +482,11 @@ static void test_unsupported(void)
     p.tex.tpx = 512;
     p.tex.clut_x = 1020; /* wraps at x = 1024 */
     p.tex.clut_y = 300;
-    vk->submit(vk, &p);
+    both_submit(&p);
     p.tex.clut_x = 0;
     p.tex.clut_y = 301;
-    vk->submit(vk, &p);
+    both_submit(&p);
+    p.flags = JBI_F_TEXTURED;
     p.kind = JBI_PRIM_RECT;
     p.u.rect.w = p.u.rect.h = 10;
     p.u.rect.x = p.u.rect.y = 20;
@@ -509,8 +509,9 @@ static void test_unsupported(void)
     vk->fill(vk, 0, 400, 16, 16, 0x7fff);
     soft->fill(soft, 0, 400, 16, 16, 0x7fff);
     vk->flush(vk);
+    soft->flush(soft);
     compare_vram("primitives not drawn");
-    if (jbi_vk_unsupported_draws(v) != before + 3)
+    if (jbi_vk_unsupported_draws(v) != before + 1)
         fail("unsupported draws not counted");
     ++checks;
 }
@@ -1305,7 +1306,7 @@ static void test_line_dither(void)
 }
 
 /* A 4-bit textured triangle naming the CLUT at (x, y), which the policy
-   snapshots into the palette pool (it is not drawn in this version). */
+   snapshots into the palette pool, on both backends. */
 static void submit_clut(int x, int y)
 {
     jbi_prim p;
@@ -1325,7 +1326,7 @@ static void submit_clut(int x, int y)
     p.tex.tpx = 512;
     p.tex.clut_x = x;
     p.tex.clut_y = y;
-    vk->submit(vk, &p);
+    both_submit(&p);
 }
 
 static void check_pool(int at, const uint16_t *want, const char *what)
@@ -1366,15 +1367,18 @@ static void test_palettes(void)
         printf("palettes: skipped, this build runs one thread (no queue)\n");
         return;
     }
+    soft->set_threads(soft, 4);
     for (int i = 0; i < 16; ++i) {
         a[i] = (uint16_t)(0x1100 + i);
         b[i] = (uint16_t)(0x2200 + i);
     }
-    vk->load(vk, 1020, 300, 16, 1, a, mask_of(0, 0)); /* 1020..1023, then 0..11 */
-    vk->load(vk, 0, 301, 16, 1, b, mask_of(0, 0));
+    both_load(1020, 300, 16, 1, a, mask_of(0, 0)); /* 1020..1023, then 0..11 */
+    both_load(0, 301, 16, 1, b, mask_of(0, 0));
     /* No cached palette from earlier tests: the pool starts empty. */
     vk->clear_cache(vk);
+    soft->clear_cache(soft);
     vk->flush(vk);
+    soft->flush(soft);
     jbi_vk_stats_get(v, &st0);
     submit_clut(1020, 300);
     vk->flush(vk);
@@ -1399,7 +1403,10 @@ static void test_palettes(void)
     check_pool(0, b, "CLUT B moved to slot 0");
     check_pool(65536, b, "the move's scratch area after the pool's 65536 entries");
     check_pool(16, b, "slot 16, the move's source");
+    soft->flush(soft);
+    compare_vram("the triangles drawn with CLUTs A and B");
     vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
 }
 
 /* A backend that fails the given Vulkan call; NULL with *result. */

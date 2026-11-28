@@ -1,45 +1,65 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // The queue's records (src/vk/draw.c), in queue order: fills
-// (jbi_fill_rec), untextured triangles (jbi_tri_rec), and lines and
-// untextured rectangles (rect_line.glsl) at 1x, each pixel
-// by the closed forms of src/raster/setup.h ("How a pixel is computed
-// from a record"), which src/soft/raster.c steps along its rows.
+// (jbi_fill_rec), triangles (jbi_tri_rec), untextured and textured, and
+// lines and untextured rectangles (rect_line.glsl) at 1x, each pixel by
+// the closed forms of src/raster/setup.h ("How a pixel is computed from a
+// record"), which src/soft/raster.c steps along its rows.
 //
-// The CPU bins the records into the 32x32-pixel tiles they may write. One
-// workgroup per tile with records; invocation i owns the four words (eight
-// pixels) from column 8 (i & 3) of row i >> 2 of the tile, keeps them
-// while it applies the tile's records to them in order, and writes back
-// those that changed: one owner a word, so the records' order is the
-// order of every pixel's writes, its semi-transparency and its mask
-// check, with no atomics.
+// Tiled (pc.serial 0). The CPU bins the records into the 32x32-pixel
+// tiles they may write. One workgroup per tile with records; invocation i
+// owns the four words (eight pixels) from column 8 (i & 3) of row i >> 2
+// of the tile, keeps them while it applies the tile's records to them in
+// order, and writes back those that changed: one owner a word, so the
+// records' order is the order of every pixel's writes, its
+// semi-transparency and its mask check, with no atomics. Texels and CLUTs
+// come from tiles no record of the dispatch writes (the queue policy's
+// hazards, and draw.c's for released draws), so no invocation reads a word
+// another writes.
 //
-// Wide values (a triangle's colours, 32 fractional bits) only through
-// wide.glsl.
+// Serial (pc.serial 1). One record that samples pixels it writes itself
+// (the policy's ALONE, or a released draw that does: draw.c): invocation
+// 0 alone draws it as one thread of the software backend does, rows top
+// to bottom and each row's pixels left to right, every pixel written to
+// VRAM before the next one is drawn, so that a texel read sees every
+// pixel drawn before it.
+//
+// Wide values (a triangle's colours and texture coordinates, 32
+// fractional bits) only through wide.glsl.
 
 #include "wide.glsl"
 #include "vram.glsl"
 #include "bindings.glsl"
+#include "texture.glsl"
 
 layout(local_size_x = 128) in;
 
 layout(push_constant) uniform Push {
-    uint recs;  // word of the first record in staging
-    uint tiles; // word of the tile headers: tile (column | row << 5), first, count
-    uint index; // word of the entries: each a record's word offset from recs
+    uint recs;   // word of the first record in staging
+    uint tiles;  // word of the tile headers: tile (column | row << 5), first, count
+    uint index;  // word of the entries: each a record's word offset from recs
+    uint serial; // 1: the one record at recs, drawn serially
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
+#define KIND_TRI 0u
 #define KIND_RECT 1u
 #define KIND_LINE 2u
 #define KIND_FILL 3u
 #define RM_GOURAUD 1u
+#define RM_RAW 2u
 #define RM_SEMI 4u
 #define RM_DITHER 8u
 #define RM_CHECK_MASK 16u
 
 // jbi_dither_matrix (src/soft/raster.c), row-major.
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
+
+// The eight pixels being drawn, from px_at, the word of the first; serial:
+// each pixel changed goes to VRAM at once (above).
+uint px[8];
+uint px_at;
+bool px_serial;
 
 int rec_int(uint base, uint w)
 {
@@ -97,112 +117,206 @@ uint blend(uint back, int r, int g, int b, int mode)
     return uint(r) | uint(g) << 5 | uint(b) << 10;
 }
 
+// Pixel i of px becomes p; serial, its word goes to VRAM at once.
+void put(uint i, uint p)
+{
+    px[i] = p;
+    if (px_serial)
+        vram[px_at + (i >> 1u)] = px[i & ~1u] | px[i | 1u] << 16;
+}
+
 #include "rect_line.glsl"
+
+// A triangle's span on row y, [xl, xr) in its bounds; false if empty.
+bool tri_span(uint base, int y, out int xl, out int xr)
+{
+    xl = 0;
+    xr = 0;
+    if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
+        return false;
+    int tx = rec_int(base, 54u), ty = rec_int(base, 55u);
+    int mx = rec_int(base, 56u), my = rec_int(base, 57u);
+    int bx = rec_int(base, 58u), by = rec_int(base, 59u);
+    xl = edge_x(tx, ty, bx, by, y);
+    xr = y < my ? edge_x(tx, ty, mx, my, y) : edge_x(mx, my, bx, by, y);
+    if (rec_int(base, 60u) < 0) { // cross: mid left of the long edge
+        int s = xl;
+        xl = xr;
+        xr = s;
+    }
+    xl = max(xl, rec_int(base, 2u));
+    xr = min(xr, rec_int(base, 4u) + 1);
+    return xl < xr;
+}
+
+// The triangle at word base on row y, over px (pixels x0..x0 + 7).
+void apply_tri(uint base, int y, int x0)
+{
+    int xl, xr;
+
+    if (!tri_span(base, y, xl, xr))
+        return;
+    int lo = max(xl, x0), hi = min(xr, x0 + 8);
+    if (lo >= hi)
+        return;
+
+    uint mode = staging[base + 1u], set_mask = staging[base + 8u];
+    bool textured = staging[base + REC_DEPTH] != 0u;
+    bool gouraud = (mode & RM_GOURAUD) != 0u;
+    int semi_mode = rec_int(base, 7u);
+    int64_t v[5], step[5];
+
+    // Attribute k (r, g, b where Gouraud, u, v where textured) at (lo, y),
+    // start + dx (lo - ax) + dy (y - ay), then dx a pixel (exact, as
+    // soft's stepping: both modulo 2^64).
+    for (uint k = 0u; k < 5u; ++k) {
+        bool used = k < 3u ? gouraud : textured;
+
+        v[k] = jbi_w_from32(0);
+        step[k] = jbi_w_from32(0);
+        if (used) {
+            step[k] = rec_wide(base, 32u + 2u * k);
+            v[k] = jbi_w_addw64(
+                jbi_w_addw64(rec_wide(base, 22u + 2u * k),
+                             jbi_w_mulw64(step[k], jbi_w_from32(lo - rec_int(base, 52u)))),
+                jbi_w_mulw64(rec_wide(base, 42u + 2u * k),
+                             jbi_w_from32(y - rec_int(base, 53u))));
+        }
+    }
+    for (int x = lo; x < hi; ++x) {
+        uint i = uint(x - x0), dst = px[i];
+
+        if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
+            int ch[3];
+            uint texel = 0u, stp = 0u;
+            bool keep = false;
+            int d = dither_matrix[(y & 3) * 4 + (x & 3)];
+
+            for (uint k = 0u; k < 3u; ++k)
+                ch[k] = gouraud ? jbi_w_hi32(v[k]) : rec_int(base, 9u + k); // flat r, g, b
+            if (textured) {
+                texel = tex_fetch(base, uint(jbi_w_hi32(v[3])), uint(jbi_w_hi32(v[4])));
+                keep = texel == 0u; // transparent
+                stp = texel & 0x8000u;
+                for (uint k = 0u; k < 3u; ++k) {
+                    int t = int((texel >> (5u * k)) & 31u);
+
+                    if ((mode & RM_RAW) != 0u)
+                        ch[k] = t;
+                    else if ((mode & RM_DITHER) != 0u)
+                        ch[k] = clamp(((t * ch[k]) >> 4) + d, 0, 255) >> 3;
+                    else
+                        ch[k] = min((t * ch[k]) >> 7, 31);
+                }
+            } else {
+                for (uint k = 0u; k < 3u; ++k)
+                    ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
+            }
+            if (!keep) {
+                uint out_px = (mode & RM_SEMI) != 0u && (!textured || stp != 0u)
+                                  ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+                                  : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
+                put(i, (out_px | stp | set_mask) & 0xffffu);
+            }
+        }
+        for (uint k = 0u; k < 5u; ++k)
+            v[k] = jbi_w_addw64(v[k], step[k]);
+    }
+}
+
+// A fill on row y, over px: wrapping, no mask, no clip.
+void apply_fill(uint base, int y, int x0)
+{
+    // kind, x, y, w, h, color, n, pad
+    uint fx = staging[base + 1u], fy = staging[base + 2u];
+    uint fw = staging[base + 3u], fh = staging[base + 4u];
+    uint color = staging[base + 5u] & 0xffffu;
+
+    if (((uint(y) - fy) & (VRAM_H - 1u)) >= fh)
+        return;
+    for (uint i = 0u; i < 8u; ++i)
+        if (((uint(x0) + i - fx) & (VRAM_W - 1u)) < fw)
+            put(i, color);
+}
+
+// The record at word base on row y, over px.
+void apply(uint base, int y, int x0)
+{
+    uint kind = staging[base];
+
+    if (kind == KIND_FILL)
+        apply_fill(base, y, x0);
+    else if (kind == KIND_RECT)
+        draw_rect(base, y, x0);
+    else if (kind == KIND_LINE)
+        draw_line(base, y, x0);
+    else
+        apply_tri(base, y, x0);
+}
+
+// The columns a serially drawn record may cover on row y, [xl, xr).
+bool row_extent(uint base, int y, out int xl, out int xr)
+{
+    if (staging[base] == KIND_TRI)
+        return tri_span(base, y, xl, xr);
+    xl = rec_int(base, 2u);
+    xr = rec_int(base, 4u) + 1;
+    return y >= rec_int(base, 3u) && y <= rec_int(base, 5u);
+}
+
+// The record at pc.recs, alone (pc.serial): rows top to bottom, each row
+// eight pixels at a time from left to right, every pixel written at once.
+void draw_serial()
+{
+    uint base = pc.recs;
+
+    px_serial = true;
+    for (int y = rec_int(base, 3u); y <= rec_int(base, 5u); ++y) {
+        int xl, xr;
+
+        if (!row_extent(base, y, xl, xr))
+            continue;
+        for (int x0 = xl & ~7; x0 < xr; x0 += 8) {
+            px_at = uint(y) * WORDS_W + uint(x0 >> 1);
+            for (uint i = 0u; i < 4u; ++i) {
+                uint word = vram[px_at + i];
+
+                px[2u * i] = half_of(word, 0u);
+                px[2u * i + 1u] = half_of(word, 1u);
+            }
+            apply(base, y, x0);
+        }
+    }
+}
 
 void main()
 {
     uint lid = gl_LocalInvocationID.x;
+
+    if (pc.serial != 0u) {
+        if (lid == 0u && gl_WorkGroupID.x == 0u)
+            draw_serial();
+        return;
+    }
+
     uint head = pc.tiles + gl_WorkGroupID.x * 3u;
     uint t = staging[head], first = staging[head + 1u], count = staging[head + 2u];
     int y = int((t >> 5) * 32u + (lid >> 2));
     int x0 = int((t & 31u) * 32u + (lid & 3u) * 8u); // the first of its eight pixels
-    uint at = uint(y) * WORDS_W + uint(x0 >> 1);
-    uint words[4], px[8];
+    uint words[4];
 
+    px_at = uint(y) * WORDS_W + uint(x0 >> 1);
+    px_serial = false;
     for (uint i = 0u; i < 4u; ++i) {
-        words[i] = vram[at + i];
+        words[i] = vram[px_at + i];
         px[2u * i] = half_of(words[i], 0u);
         px[2u * i + 1u] = half_of(words[i], 1u);
     }
-    for (uint n = 0u; n < count; ++n) {
-        uint base = pc.recs + staging[pc.index + first + n];
-
-        if (staging[base] == KIND_FILL) {
-            // kind, x, y, w, h, color, n, pad: wrapping, no mask, no clip
-            uint fx = staging[base + 1u], fy = staging[base + 2u];
-            uint fw = staging[base + 3u], fh = staging[base + 4u];
-            uint color = staging[base + 5u] & 0xffffu;
-
-            if (((uint(y) - fy) & (VRAM_H - 1u)) >= fh)
-                continue;
-            for (uint i = 0u; i < 8u; ++i)
-                if (((uint(x0) + i - fx) & (VRAM_W - 1u)) < fw)
-                    px[i] = color;
-            continue;
-        }
-        if (staging[base] == KIND_RECT || staging[base] == KIND_LINE) {
-            if (staging[base] == KIND_RECT)
-                draw_rect(base, y, x0, px);
-            else
-                draw_line(base, y, x0, px);
-            continue;
-        }
-
-        // An untextured triangle: its span on row y, in its bounds.
-        if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
-            continue;
-        int tx = rec_int(base, 54u), ty = rec_int(base, 55u);
-        int mx = rec_int(base, 56u), my = rec_int(base, 57u);
-        int bx = rec_int(base, 58u), by = rec_int(base, 59u);
-        int xl = edge_x(tx, ty, bx, by, y);
-        int xr = y < my ? edge_x(tx, ty, mx, my, y) : edge_x(mx, my, bx, by, y);
-        if (rec_int(base, 60u) < 0) { // cross: mid left of the long edge
-            int s = xl;
-            xl = xr;
-            xr = s;
-        }
-        xl = max(max(xl, rec_int(base, 2u)), x0);
-        xr = min(min(xr, rec_int(base, 4u) + 1), x0 + 8);
-        if (xl >= xr)
-            continue;
-
-        uint mode = staging[base + 1u], set_mask = staging[base + 8u];
-        int semi_mode = rec_int(base, 7u);
-        bool gouraud = (mode & RM_GOURAUD) != 0u;
-        int c[3];
-        int64_t v[3], step[3];
-
-        // Gouraud: the value at (xl, y), start + dx (xl - ax) + dy (y - ay),
-        // then dx a pixel (exact, as soft's stepping: both modulo 2^64).
-        for (uint k = 0u; k < 3u; ++k) {
-            c[k] = rec_int(base, 9u + k); // flat r, g, b
-            v[k] = jbi_w_from32(0);
-            step[k] = jbi_w_from32(0);
-            if (gouraud) {
-                step[k] = rec_wide(base, 32u + 2u * k);
-                v[k] = jbi_w_addw64(
-                    jbi_w_addw64(rec_wide(base, 22u + 2u * k),
-                                 jbi_w_mulw64(step[k], jbi_w_from32(xl - rec_int(base, 52u)))),
-                    jbi_w_mulw64(rec_wide(base, 42u + 2u * k),
-                                 jbi_w_from32(y - rec_int(base, 53u))));
-            }
-        }
-        for (int x = xl; x < xr; ++x) {
-            uint i = uint(x - x0), dst = px[i];
-
-            if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
-                int ch[3];
-
-                for (uint k = 0u; k < 3u; ++k) {
-                    int cc = gouraud ? jbi_w_hi32(v[k]) : c[k];
-
-                    if ((mode & RM_DITHER) != 0u)
-                        cc = clamp(cc + dither_matrix[(y & 3) * 4 + (x & 3)], 0, 255);
-                    ch[k] = cc >> 3;
-                }
-                uint out_px = (mode & RM_SEMI) != 0u
-                                  ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
-                                  : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
-                px[i] = (out_px | set_mask) & 0xffffu;
-            }
-            if (gouraud)
-                for (uint k = 0u; k < 3u; ++k)
-                    v[k] = jbi_w_addw64(v[k], step[k]);
-        }
-    }
+    for (uint n = 0u; n < count; ++n)
+        apply(pc.recs + staging[pc.index + first + n], y, x0);
     for (uint i = 0u; i < 4u; ++i) {
         uint w = px[2u * i] | px[2u * i + 1u] << 16;
         if (w != words[i])
-            vram[at + i] = w;
+            vram[px_at + i] = w;
     }
 }

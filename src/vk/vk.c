@@ -13,10 +13,9 @@
  *     entries) and two areas of 256 entries beyond them, device-local.
  *     SNAPSHOT copies a CLUT out of VRAM into its slot, PALETTE_MOVE goes
  *     through the first area (a copy may not overlap itself), and
- *     PALETTE_SAVE and PALETTE_RESTORE use the second. Nothing reads the
- *     pool before textured primitives are drawn (a later version); the
- *     copies are made now so that the events' order is already the one
- *     those primitives will need.
+ *     PALETTE_SAVE and PALETTE_RESTORE use the second. Only those copies
+ *     write it; draw.comp reads a 4- or 8-bit primitive's palette from
+ *     the slot its record names (texture.glsl).
  *   - the readback buffer, all of VRAM, host-visible (cached where there
  *     is such memory): store and scanout copy the rows they need into it
  *     and wait.
@@ -81,11 +80,16 @@
  *     recorded in event order, so after every dispatch recorded earlier
  *     that reads it, with the barrier between them ordering the write after
  *     those reads; a PALETTE_SAVE reads its slots before anything later
- *     writes them for the same reason. Pool entries stay valid until their
- *     readers finish without the CPU keeping anything: the device sees the
- *     events in order. A drawing batch will upload its primitives' records
- *     with the slot each was given (jbi_rec_draw.clut), which the shader
- *     reads from the pool.
+ *     writes them for the same reason. A primitive's record names the slot
+ *     the policy gave it (jbi_rec_draw.clut), and its dispatch is recorded
+ *     before any event that may write that slot again: a queued one's at
+ *     the FLUSH that ends its queue, before the PALETTE_MOVE or SNAPSHOT
+ *     after it; a released one (DRAW, whose palettes all go to slot 0)
+ *     before anything else is recorded, the next SNAPSHOT's copy
+ *     included. So pool entries stay valid until their readers finish
+ *     without the CPU keeping or waiting for anything, across the batches
+ *     in flight too: one buffer, written only by commands on one queue,
+ *     each after the barrier.
  *
  * Teardown. Destroying a buffer, its memory, a command pool, a descriptor
  * pool or a pipeline is valid only once the device has finished every
@@ -102,10 +106,11 @@
  *
  * Drawing
  * -------
- * This version draws fills, untextured triangles, lines and untextured
- * rectangles, at 1x; vk_submit counts textured triangles and rectangles
- * as not drawn (jbi_vk_unsupported_draws) and draws nothing of them, but
- * the policy sees every one.
+ * This version draws fills, triangles (untextured and textured, affine),
+ * lines and untextured rectangles, at 1x; vk_submit counts
+ * perspective-correct triangles and textured rectangles as not drawn
+ * (jbi_vk_unsupported_draws) and draws nothing of them, but the policy
+ * sees every one.
  *
  * The queue policy runs in the software backend's mode for the same
  * configuration (set_mode): with one thread at 1x no queue, each
@@ -114,11 +119,9 @@
  * version. Soft's mode, not a GPU's own, because the two must release the
  * same work at the same moments for their raw planes to agree
  * (src/core/backend.h, "Released work"), which the parity runner and the
- * seed traces compare. (When textured primitives are drawn, a DRAW that
- * samples its own tiles must be drawn serially here, as an ALONE is, since
- * a dispatch's invocations run together. Untextured ones, lines among
- * them, read nothing but the pixels they write, never self-sample and are
- * never ALONE.)
+ * seed traces compare. Untextured primitives, lines among them, read
+ * nothing but the pixels they write, never self-sample and are never
+ * ALONE; textured ones are below ("Textures").
  *
  * The queue (draw.c). Each primitive drawn becomes its record
  * (src/raster/setup.h: jbi_fill_rec, jbi_tri_rec, jbi_line_rec,
@@ -164,6 +167,22 @@
  * when it has no room), flushed with the batch where memory is not
  * coherent, and reused only after the wait for that batch's timeline
  * value (Batches).
+ *
+ * Textures (draw.comp, texture.glsl). A textured record's invocations
+ * read texels and, with the cache off, CLUT entries from VRAM words other
+ * workgroups of the dispatch own, and palettes from the pool. That is
+ * right only if no record of the dispatch writes what another reads: the
+ * policy's hazards see to it within its queue (a primitive that reads
+ * what a queued one writes, or writes what one reads, flushes it first),
+ * and draw.c applies the same rule to a run of released DRAWs, which the
+ * software backend draws one at a time and this one together: a record
+ * that would meet the run's tiles so has the run drawn first, by the
+ * policy's own read tiles (jbi_policy_read_tiles) and the record's bins.
+ * A primitive that reads tiles it writes itself must be drawn as one
+ * thread draws it, so the policy's ALONE, and a released DRAW that does,
+ * are drawn by one invocation, serially (draw.comp, pc.serial): rows top
+ * to bottom, pixels left to right, each written to VRAM before the next
+ * is drawn, on any number of threads, after everything recorded before.
  */
 #include <string.h>
 
@@ -226,21 +245,21 @@ static void vk_event(void *user, const jbi_policy_event *e)
         /* Draws released before a change of mode come first. */
         if (s->released)
             jbi_vk_draw_queue(s);
-        jbi_vk_queue_add(s, e->prim);
+        jbi_vk_queue_add(s, e->prim, e->slot);
         break;
     case JBI_POLICY_FLUSH:
         jbi_vk_draw_queue(s);
         break;
     case JBI_POLICY_ALONE:
-        /* Only textured primitives are ALONE, which this version does not
-           draw; the queue is empty. A queue of one. */
-        jbi_vk_queue_add(s, e->prim);
-        jbi_vk_draw_queue(s);
+        /* Sampling its own pixels: drawn serially, after anything
+           released (the policy's queue is empty). */
+        jbi_vk_draw_alone(s, e->prim, e->slot);
         break;
     case JBI_POLICY_DRAW:
         /* Released at once, drawn before anything else is recorded
-           (batch.c), with the DRAWs after it in one dispatch. */
-        jbi_vk_queue_add(s, e->prim);
+           (batch.c), with the DRAWs after it in one dispatch where their
+           tiles allow (draw.c). */
+        jbi_vk_queue_add(s, e->prim, e->slot);
         s->released = s->nrecs > 0;
         if (s->nrecs == JBI_VK_QUEUE_MAX)
             jbi_vk_draw_queue(s);

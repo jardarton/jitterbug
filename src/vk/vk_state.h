@@ -1,8 +1,9 @@
 /*
  * The Vulkan backend's state, shared by its files: vk.c (the backend
  * operations, the queue policy's events), batch.c (command buffers,
- * staging, barriers, submission), draw.c (the queue of records and its
- * binning into tiles), transfer.c (fill, load, store, copy, scanout) and
+ * staging, barriers, submission), draw.c (the queue of records, its
+ * binning into tiles and its hazards), transfer.c (fill, load, store,
+ * copy, scanout) and
  * shaders.c (the embedded SPIR-V). vk.c's opening comment is the design:
  * memory, batches, drawing and synchronisation.
  */
@@ -105,13 +106,15 @@ struct jbi_vk {
     jbi_policy policy;
     /* The primitives to draw (vk.c, "Drawing"), in order: their records
        packed in recs (JBI_VK_QUEUE_MAX of the largest, jbi_tri_rec),
-       record k at word rec_at[k] (rec_at[nrecs] the end), and the tiles
-       each may write. released: they are released work (DRAW events),
-       drawn before anything else is recorded; else they are the policy's
+       record k at word rec_at[k] (rec_at[nrecs] the end), the tiles each
+       may write, and the tiles all of them write and read (vk.c,
+       "Textures"). released: they are released work (DRAW events), drawn
+       before anything else is recorded; else they are the policy's
        queue, drawn at its FLUSH. */
     uint32_t *recs;
     uint32_t *rec_at;    /* JBI_VK_QUEUE_MAX + 1 */
     jbi_tiles *rec_tiles; /* JBI_VK_QUEUE_MAX */
+    jbi_tiles queue_writes, queue_reads; /* the records' tiles together (draw.c) */
     int nrecs;
     int released;
 
@@ -167,9 +170,12 @@ void jbi_vk_pipelines_destroy(jbi_vk *s);
    jbi_vk_queue_free. */
 int jbi_vk_queue_alloc(jbi_vk *s);
 void jbi_vk_queue_free(jbi_vk *s);
-/* p's record added to the queue if this version draws p and it draws
-   anything (the queue has room: the caller sees to it). */
-void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p);
+/* p's record, with its palette in pool slot `slot` (-1: none), added to
+   the queue if this version draws p and it draws anything; drawn first
+   or alone where it meets the queue's tiles or its own (draw.c). */
+void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot);
+/* The queue drawn, then p alone, serially (the policy's ALONE). */
+void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot);
 /* Whether this version draws p (else it is counted as not drawn). */
 int jbi_vk_draws(const jbi_prim *p);
 /* Draws every record in the queue, in order, and empties it. */

@@ -1,9 +1,9 @@
 // Rectangles (jbi_rect_rec) and lines (jbi_line_rec) at 1x, for draw.comp,
-// which includes this after its record readers, floor_div, blend and the
-// dither matrix. Each function applies one record to the eight pixels px
-// an invocation owns, from column x0 of row y, by setup.h's closed forms
-// ("Rectangles", "Lines at 1x"), which src/soft/raster.c's draw_rect and
-// draw_line step along.
+// which includes this after its record readers, floor_div, blend, the
+// dither matrix and its pixel buffer px with put(). Each function applies
+// one record to the eight pixels px holds, from column x0 of row y, by
+// setup.h's closed forms ("Rectangles", "Lines at 1x"), which
+// src/soft/raster.c's draw_rect and draw_line step along.
 
 // A drawn pixel over dst: the 5-bit channels, blended by semi_mode with
 // semi, and set_mask (with a texel's bit 15, stp) or'ed in.
@@ -19,7 +19,7 @@ uint rl_write(uint dst, int r, int g, int b, bool semi, int semi_mode, uint stp,
 // jbi_vk_draws); a textured one's texel, at (u + du (x - ox),
 // v + dv (y - oy)) through the window, would come where `texel` is
 // marked, with its transparency and bit 15 (stp, semi only where set).
-void draw_rect(uint base, int y, int x0, inout uint px[8])
+void draw_rect(uint base, int y, int x0)
 {
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return;
@@ -35,7 +35,7 @@ void draw_rect(uint base, int y, int x0, inout uint px[8])
         if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
             continue;
         // texel: none untextured
-        px[i] = rl_write(dst, r, g, b, (mode & RM_SEMI) != 0u, semi_mode, 0u, set_mask);
+        put(i, rl_write(dst, r, g, b, (mode & RM_SEMI) != 0u, semi_mode, 0u, set_mask));
     }
 }
 
@@ -73,7 +73,7 @@ uint line_pixel(uint base, int i, int x, int y, uint dst)
 // pixel's step is fixed by its major coordinate; drawn if its minor
 // coordinate is the step's and it is in the bounds. Along x, each of the
 // eight columns has its own step; along y, row y has one.
-void draw_line(uint base, int y, int x0, inout uint px[8])
+void draw_line(uint base, int y, int x0)
 {
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return;
@@ -87,7 +87,7 @@ void draw_line(uint base, int y, int x0, inout uint px[8])
             int i = sgn * (x - ax);
 
             if (i >= 0 && i <= steps && ay + rl_line_minor(i * dy, steps, true) == y)
-                px[x - x0] = line_pixel(base, i, x, y, px[x - x0]);
+                put(uint(x - x0), line_pixel(base, i, x, y, px[x - x0]));
         }
         return;
     }
@@ -96,5 +96,5 @@ void draw_line(uint base, int y, int x0, inout uint px[8])
     int x = steps > 0 ? ax + rl_line_minor(i * dx, steps, false) : ax;
 
     if (i >= 0 && i <= steps && (steps > 0 || y == ay) && x >= xl && x < xr)
-        px[x - x0] = line_pixel(base, i, x, y, px[x - x0]);
+        put(uint(x - x0), line_pixel(base, i, x, y, px[x - x0]));
 }

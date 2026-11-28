@@ -49,7 +49,7 @@ Twelve sets of stored values live in the repository, and each renderer test buil
 
 ### Cross-backend parity (Vulkan on lavapipe)
 
-The internal Vulkan compute backend (`src/vk/`, currently 1x transfers, fills and scanout) is compared byte for byte against the software backend on Mesa lavapipe with Khronos' validation layers (including synchronisation validation): `vk_backend` checks the backend operations directly, `vk_wide` checks `src/vk/shaders/wide.glsl` against `src/raster/wide.h` on the device, and the parity runner (`test_parity`: `parity_*_vk` and `seed_09-display_24bit_vk`, alongside `parity_*` on `soft` against `soft`) compares raw VRAM planes and returned observations across seed traces, conformance lists and seeded fuzz streams (see [docs/testing.md](testing.md)).
+The internal Vulkan compute backend (`src/vk/`, currently 1x transfers, fills, untextured triangles and scanout) is compared byte for byte against the software backend on Mesa lavapipe with Khronos' validation layers (including synchronisation validation and shader storage accesses): `vk_backend` checks the backend operations directly, `vk_wide` checks `src/vk/shaders/wide.glsl` against `src/raster/wide.h` on the device, and the parity runner (`test_parity`: `parity_*_vk` and the `seed_*_vk` replays, alongside `parity_*` on `soft` against `soft`) compares raw VRAM planes and returned observations across seed traces, conformance lists and seeded fuzz streams (see [docs/testing.md](testing.md)).
 
 ## Where it is checked
 
@@ -104,7 +104,7 @@ In November 2026 (before `browser-first-light` and `browser-demo` were added), t
 
 No registered test is silently skipped in `nix flake check` (`JB_REQUIRE_PTY=ON` turns missing `/dev/ptmx` in `probe_pty_*` and `probe_line_*` into failures rather than skips). Tests not built in particular configurations:
 
-- **Single-threaded (`wasm` or `JB_THREADS=OFF`):** thread requests clamp to 1; multi-thread-only tests (`context_lifecycle`, `seed_multi`, `*_4t`, `*_8t`, `probe_pty_*`, `probe_line_*`, `parity_dropped_fill`, `parity_fuzz_phase2_4t_vk`) are omitted, and `seed_NN` runs with `--threads 1`.
+- **Single-threaded (`wasm` or `JB_THREADS=OFF`):** thread requests clamp to 1; multi-thread-only tests (`context_lifecycle`, `seed_multi`, `*_4t`, `*_8t`, `probe_pty_*`, `probe_line_*`, `parity_dropped_fill`, `parity_*_4t_vk`) are omitted, and `seed_NN` runs with `--threads 1`.
 - **`wasm` only:** `exports` is omitted (WebAssembly has no separate read-only data segment for `nm`), `demo_sources` and POSIX-only `probe_cli_*` are omitted, and `first_light_web_module` and `demo_web_module` are added.
 - **Vulkan tests (`vk_smoke`, `vk_backend`, `vk_wide`, `*_vk`):** run only in native checks with Vulkan and Mesa lavapipe (`clang`, `gcc`, `sanitize`, `shared`, `O0`); `exports_vk` runs wherever `jitterbug_vk` is built natively (`x86-64-v3` included).
 - **`seed_measure`:** runs only on non-emulated native builds (tests `tools/seed-record/measure.sh`, not rendering).

@@ -80,7 +80,12 @@
  * triangles and quads, equal-colour Gouraud too, small, large, huge,
  * crowded and at the coordinates' extremes (fuzz_tri), with
  * semi-transparency, dithering, drawing areas, one-pixel and empty ones
- * too, and offsets); line (lines and polylines); rect (untextured rectangles);
+ * too, and offsets); line (flat and Gouraud lines and polylines, short,
+ * long, horizontal, vertical, diagonal, one pixel, steep and shallow, at
+ * the coordinates' extremes, at the drawing area's edges and crowded,
+ * fuzz_line); rect (untextured rectangles of every size, up to 1023 by
+ * 511 and empty, at the extremes, the area's edges and crowded,
+ * fuzz_rect), both with the drawing areas and offsets triangles have;
  * tex (textured triangles and rectangles: 4-, 8- and 15-bit, CLUTs,
  * texture pages and windows, raw and modulated); cache (the CLUT cache
  * switched and cleared); config (jbi_configure mid-stream: dithering
@@ -1236,43 +1241,197 @@ static int fuzz_tri(uint32_t *w, int textured, int crowd)
     return n;
 }
 
-static int fuzz_line(uint32_t *w)
-{
-    int gouraud = below(2), poly = below(2), n = 0, verts = poly ? 2 + below(4) : 2, i;
-    int cx = below(1200) - 88, cy = below(640) - 64;
-    uint32_t cmd = 0x40u | (uint32_t)gouraud << 4 | (uint32_t)poly << 3 | (uint32_t)below(2) << 1;
+/* The drawing area and offset the stream last set (fuzz_run follows its
+   GP0(E3h), E4h and E5h words), so that lines and rectangles can be put
+   at the area's edges: its left, top, right and bottom (inclusive), and
+   the offset. */
+static int area_x0, area_y0, area_x1, area_y1, off_x, off_y;
 
+/* A coordinate near the drawing area's edge along x (axis 0) or y,
+   before the offset: on it, just inside or just outside. */
+static int at_edge(int axis)
+{
+    int lo = axis == 0 ? area_x0 : area_y0, hi = axis == 0 ? area_x1 : area_y1;
+    int off = axis == 0 ? off_x : off_y, side = below(2), d = below(7) - 3;
+
+    return (side ? hi : lo) + d - off;
+}
+
+/*
+ * A line's or polyline's vertices come in shapes, as the triangles' do,
+ * chosen to reach what matters to a tiled backend: short ones anywhere;
+ * long ones (up to about 1100 by 600, across many tiles, often over the
+ * console's 1023 by 511 limits and not drawn); horizontal, vertical,
+ * diagonal (|dx| = |dy|, drawn along y), one pixel long, or one off a
+ * diagonal; steep or shallow (one axis a few pixels, the other long, with
+ * exact halves to round); at the 11-bit coordinates' extremes; on, just
+ * inside or just outside the drawing area's edges; and crowded around the
+ * stream's hot spot (crowd: one of those, short and many to a tile).
+ */
+static int fuzz_line(uint32_t *w, int crowd)
+{
+    int gouraud = below(2), poly = below(2), n = 0, i, shape = below(16);
+    int verts = poly ? 2 + below(crowd ? 3 : 7) : 2, x = 0, y = 0;
+    uint32_t cmd = 0x40u | (uint32_t)gouraud << 4 | (uint32_t)poly << 3 | (uint32_t)below(2) << 1;
+    int cx = below(1200) - 88, cy = below(640) - 64;
+
+    if (crowd)
+        shape = 7;
     w[n++] = cmd << 24 | colour();
     for (i = 0; i < verts; ++i) {
+        int dx = 0, dy = 0, kind = 0;
+
         if (i > 0 && gouraud)
             w[n++] = colour();
-        w[n++] = vertex(cx, cy, 64);
+        switch (shape) {
+        case 0:
+        case 1: /* long, anywhere */
+            x = below(1200) - 88;
+            y = below(640) - 64;
+            break;
+        case 2:
+        case 3: /* horizontal, vertical, diagonal, a pixel, near a diagonal */
+            kind = below(5);
+            dx = below(2 * 300 + 1) - 300;
+            dy = below(2 * 300 + 1) - 300;
+            if (i == 0) {
+                x = cx;
+                y = cy;
+            } else if (kind == 0) {
+                x += dx;
+            } else if (kind == 1) {
+                y += dy;
+            } else if (kind == 2) {
+                x += dx;
+                y += below(2) ? dx : -dx;
+            } else if (kind == 3) {
+                x += below(3) - 1;
+                y += below(3) - 1;
+            } else {
+                int sign = below(2), off = below(3) - 1;
+
+                x += dx;
+                y += (sign ? dx : -dx) + off;
+            }
+            break;
+        case 4: /* steep or shallow, long */
+            kind = below(2);
+            dx = below(2 * 900 + 1) - 900;
+            dy = below(9) - 4;
+            if (i == 0) {
+                x = cx;
+                y = cy;
+            } else {
+                x += kind ? dx : dy;
+                y += kind ? dy : dx / 2;
+            }
+            break;
+        case 5: { /* at the coordinates' extremes */
+            int ex = below(2), ey = below(2), ox = below(600), oy = below(600);
+
+            x = ex ? 1023 - ox : -1024 + ox;
+            y = ey ? 1023 - oy : -1024 + oy;
+            break;
+        }
+        case 6: /* at the drawing area's edges */
+            kind = below(3);
+            dx = at_edge(0);
+            dy = at_edge(1);
+            x = kind == 1 ? cx - off_x + below(129) - 64 : dx;
+            y = kind == 0 ? cy - off_y + below(129) - 64 : dy;
+            break;
+        case 7: { /* crowded */
+            int ddx = below(9), ddy = below(9);
+
+            x = hot_x + ddx - 4;
+            y = hot_y + ddy - 4;
+            if (below(2)) {
+                dx = below(49);
+                dy = below(49);
+                x += dx - 24;
+                y += dy - 24;
+            }
+            break;
+        }
+        default: { /* short */
+            uint32_t v = vertex(cx, cy, 64);
+
+            x = (int16_t)(v & 0xffffu);
+            y = (int16_t)(v >> 16);
+            break;
+        }
+        }
+        w[n++] = xy(x, y);
     }
     if (poly)
         w[n++] = 0x55555555u;
     return n;
 }
 
-static int fuzz_rect(uint32_t *w, int textured)
+/*
+ * A rectangle: variable, 1x1, 8x8 or 16x16. An untextured one (rect) is
+ * variable mostly small, sometimes up to the 1023 by 511 the command
+ * holds, empty at times; anywhere, at the 11-bit coordinates' extremes,
+ * at the drawing area's edges (on, just inside or just outside) or
+ * crowded around the stream's hot spot (crowd). A textured one (tex) is
+ * anywhere and variable up to 256 by 256, as tex streams have always had
+ * it.
+ */
+static int fuzz_rect(uint32_t *w, int textured, int crowd)
 {
-    int size = below(4), n = 0, x, y;
+    int size = below(4), n = 0, x, y, place = textured ? 8 : crowd ? 3 : below(8);
     uint32_t cmd = 0x60u | (uint32_t)size << 3 | (uint32_t)below(2) << 1;
 
     if (textured)
         cmd |= 0x04u | (uint32_t)below(2);
 
     w[n++] = cmd << 24 | colour();
-    x = below(1200) - 88;
-    y = below(640) - 64;
+    switch (place) {
+    case 0: { /* at the coordinates' extremes */
+        int ex = below(2), ey = below(2), ox = below(64), oy = below(64);
+
+        x = ex ? 1023 - ox : -1024 + ox;
+        y = ey ? 1023 - oy : -1024 + oy;
+        break;
+    }
+    case 1: /* at the drawing area's edges */
+    case 2:
+        x = at_edge(0);
+        x -= below(17);
+        y = at_edge(1);
+        y -= below(17);
+        break;
+    case 3: { /* crowded */
+        int dx = below(41), dy = below(41);
+
+        x = hot_x + dx - 20;
+        y = hot_y + dy - 20;
+        break;
+    }
+    default:
+        x = below(1200) - 88;
+        y = below(640) - 64;
+        break;
+    }
     w[n++] = xy(x, y);
     if (textured) {
         uint32_t t = uv();
 
         w[n++] = t | clut() << 16;
     }
-    if (size == 0) {
+    if (size == 0 && textured) {
         x = extent(256);
         y = extent(256);
+        w[n++] = xy(x, y);
+    } else if (size == 0) {
+        int big = !crowd && below(8) == 0, empty = below(16) == 0;
+
+        x = big ? below(1024) : crowd ? 1 + below(24) : extent(256);
+        y = big ? below(512) : crowd ? 1 + below(24) : extent(256);
+        if (empty && below(2))
+            x = 0;
+        else if (empty)
+            y = 0;
         w[n++] = xy(x, y);
     }
     return n;
@@ -1304,6 +1463,9 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     }
     check_threads(p);
     gp0_both(p, env, 3);
+    area_x0 = area_y0 = off_x = off_y = 0;
+    area_x1 = 1023;
+    area_y1 = 511;
     for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i)
         total += (features & kinds[i].feature) ? kinds[i].weight : 0;
     rng_state = seed * 2654435761u + 0x9e3779b9u;
@@ -1414,7 +1576,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 w[n++] = 0xe1000000u | (uint32_t)x | (uint32_t)y << 9 | 1u << 10;
                 break;
             case 1: /* drawing area (one pixel or empty at times) and offset */
-                if (kind == F_TRI || below(4) == 0) {
+                if (kind == F_TRI || kind == F_LINE || kind == F_RECT || below(4) == 0) {
                     int area = below(8), wide_offset = below(8) == 0;
 
                     x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
@@ -1436,6 +1598,13 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                     x2 = wide_offset ? below(2048) - 1024 : below(256) - 128;
                     y2 = wide_offset ? below(2048) - 1024 : below(256) - 128;
                     w[n++] = 0xe5000000u | ((uint32_t)x2 & 0x7ffu) | ((uint32_t)y2 & 0x7ffu) << 11;
+                    /* as GP0 decodes them (src/core/gp0.c) */
+                    area_x0 = (int)(w[n - 3] & 0x3ffu);
+                    area_y0 = (int)((w[n - 3] >> 10) & 0x1ffu);
+                    area_x1 = (int)(w[n - 2] & 0x3ffu);
+                    area_y1 = (int)((w[n - 2] >> 10) & 0x1ffu);
+                    off_x = x2;
+                    off_y = y2;
                 }
                 break;
             case 3: /* mask settings among the primitives */
@@ -1456,13 +1625,19 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                     n += fuzz_tri(w + n, 0, 1);
             } else if (kind == F_TRI) {
                 n += fuzz_tri(w + n, 0, 0);
+            } else if ((kind == F_LINE || kind == F_RECT) && below(8) == 0) {
+                /* a burst in the crowd, as for triangles */
+                int burst = 2 + below(23);
+
+                for (i = 0; i < burst; ++i)
+                    n += kind == F_LINE ? fuzz_line(w + n, 1) : fuzz_rect(w + n, 0, 1);
+            } else if (kind == F_LINE) {
+                n += fuzz_line(w + n, 0);
+            } else if (kind == F_RECT) {
+                n += fuzz_rect(w + n, 0, 0);
+            } else {
+                n += below(2) ? fuzz_tri(w + n, 1, 0) : fuzz_rect(w + n, 1, 0);
             }
-            else if (kind == F_LINE)
-                n += fuzz_line(w + n);
-            else if (kind == F_RECT)
-                n += fuzz_rect(w + n, 0);
-            else
-                n += below(2) ? fuzz_tri(w + n, 1, 0) : fuzz_rect(w + n, 1);
             set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ...", p->op, seed, n,
                      w[0], n > 1 ? w[1] : 0u);
             gp0_both(p, w, n);

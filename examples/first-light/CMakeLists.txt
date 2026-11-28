@@ -63,24 +63,22 @@ if(JB_TESTS)
       ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:first-light-headless>)
 endif()
 
-# first_light_<run>_vk: the 1x runs with jb_create forced onto Vulkan
-# (tests/vk_force.c, jb_vk_force), on lavapipe with validation, where the
-# tests build has it.
+# first_light_vk, first_light_4t_vk: first_light and first_light_4t with
+# jb_create forced onto Vulkan (tests/vk_force.c, jb_vk_force: the runs at
+# 1x on Vulkan, the others, made at their scale, on soft until the scaled
+# pass), on lavapipe with validation, where the tests build has it.
 if(JB_TESTS AND TARGET jb_vk_force)
   add_executable(first-light-headless-vk main_headless.c)
   target_link_libraries(first-light-headless-vk PRIVATE first_light_scene first_light_png
     jb_vk_force)
   jb_example_c99(first-light-headless-vk)
-  set(_fl_vk)
-  foreach(_run base short persp nodither wide float nocache)
-    add_test(NAME first_light_${_run}_vk
-      COMMAND first-light-headless-vk --threads 1 --expect ${_fl_expected} ${_run})
-    list(APPEND _fl_vk first_light_${_run}_vk)
-  endforeach()
+  add_test(NAME first_light_vk
+    COMMAND first-light-headless-vk --threads 1 --expect ${_fl_expected})
+  set(_fl_vk first_light_vk)
   if(JB_THREADS)
-    add_test(NAME first_light_base_4t_vk
-      COMMAND first-light-headless-vk --threads 4 --expect ${_fl_expected} base)
-    list(APPEND _fl_vk first_light_base_4t_vk)
+    add_test(NAME first_light_4t_vk
+      COMMAND first-light-headless-vk --threads 4 --expect ${_fl_expected})
+    list(APPEND _fl_vk first_light_4t_vk)
   endif()
   jb_vk_force_tests(${_fl_vk})
 endif()

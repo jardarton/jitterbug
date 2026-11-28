@@ -1863,7 +1863,9 @@ endif()
 #   seed_multi_vk              seed_multi's pairs of 1x scenes, two
 #                              Vulkan contexts interleaved and at once
 #   friendly_scene_vk, sprite_scene_vk, draw3d_scene_vk, api_golden_vk,
-#   console_scene_<run>_vk, first_light_<run>_vk, demo_<run>_vk
+#   console_scene_vk, console_scene_4t_vk, first_light_vk,
+#   first_light_4t_vk, demo_<run>_vk, demo_<run>_4t_vk, demo_gaps_1x*_vk,
+#   demo_fade_1x_vk
 #                              the public API's stored-hash scenes and the
 #                              examples with jb_create forced onto Vulkan
 #                              (vk_force.c): every 1x run on Vulkan, on one
@@ -2018,9 +2020,10 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   # soft until the scaled pass, counted): the scenes' 1x runs draw on
   # Vulkan through the whole public API, on one thread and four, and
   # every hash must still match. Not in a shared build, whose library
-  # does not export jbi_api_create. console_scene's runs are chosen by
-  # name, as it sets its scale after jb_create; the examples' are in
-  # their own directories (examples/*/CMakeLists.txt, jb_vk_force).
+  # does not export jbi_api_create. Each runner makes its context at the
+  # run's scale, so every run of a file is played, those at 1x on Vulkan;
+  # the examples' are in their own directories (examples/*/CMakeLists.txt,
+  # jb_vk_force).
   if(NOT BUILD_SHARED_LIBS)
     add_library(jb_vk_force STATIC vk_force.c)
     set_target_properties(jb_vk_force PROPERTIES
@@ -2048,18 +2051,15 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     target_link_libraries(test_console_scene_vk PRIVATE console_scene jb_vk_force jb_build_flags)
     set_target_properties(test_console_scene_vk PROPERTIES
       C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    list(APPEND _jb_vk_api api_golden_vk)
-    foreach(_run base short persp nodither)
-      add_test(NAME console_scene_${_run}_vk
-        COMMAND test_console_scene_vk --threads 1
-          --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt ${_run})
-      list(APPEND _jb_vk_api console_scene_${_run}_vk)
-    endforeach()
+    add_test(NAME console_scene_vk
+      COMMAND test_console_scene_vk --threads 1
+        --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
+    list(APPEND _jb_vk_api api_golden_vk console_scene_vk)
     if(JB_THREADS)
-      add_test(NAME console_scene_base_4t_vk
+      add_test(NAME console_scene_4t_vk
         COMMAND test_console_scene_vk --threads 4
-          --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt base)
-      list(APPEND _jb_vk_api console_scene_base_4t_vk)
+          --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
+      list(APPEND _jb_vk_api console_scene_4t_vk)
     endif()
     list(APPEND _jb_vk_phase5_api ${_jb_vk_api})
   endif()

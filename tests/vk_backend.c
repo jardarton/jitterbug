@@ -12,13 +12,18 @@
  * thread counts it reports equal soft's; scale > 1 falls back to 1x with
  * VRAM kept; untextured triangles are drawn as soft draws them (crowded
  * in one tile, more than a dispatch or the queue holds, over every tile,
- * clipped), the tiles they are binned into hold every pixel they cover,
- * the change from drawing at once to a queue keeps released draws, POKEs
- * and queued ones in order, dithering switched off for the backend stays
- * off for what was drawn then, and textured triangles and rectangles are counted as
- * not drawn and leave VRAM alone; the device really ran the work (submissions, dispatches
- * and the timeline's value); creation fails cleanly and says why (no
- * loader, no such device, every allocation failing in turn).
+ * clipped), the tiles they are binned into hold every pixel they cover;
+ * lines and untextured rectangles are drawn as soft draws them (mixed
+ * with triangles and fills in one tile, more than a dispatch or the queue
+ * holds, over every tile, at and beyond VRAM's edges, clipped, flat lines
+ * dithered and rectangles never), and a line's tiles are exactly those it
+ * draws in; the change from drawing at once to a queue keeps released
+ * draws, POKEs and queued ones in order, dithering switched off for the
+ * backend stays off for what was drawn then, and textured triangles and
+ * rectangles are counted as not drawn and leave VRAM alone; the device
+ * really ran the work (submissions, dispatches and the timeline's value);
+ * creation fails cleanly and says why (no loader, no such device, every
+ * allocation failing in turn).
  *
  *   test_vk_backend [--validation] [--expect-device NAME]
  *
@@ -858,6 +863,385 @@ static void test_dither_switch(void)
     vk->configure(vk, 1, -1, 1);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Lines and untextured rectangles: what the fuzz reaches rarely */
+
+/* A line from (x0, y0) to (x1, y1) as the decoder hands it over
+   (src/core/gp0.c, submit_line): the sub-pixel positions the integer
+   ones, its rows (one more each way) in the clip window; drawing state
+   random. */
+static void line_prim(jbi_prim *p, int x0, int y0, int x1, int y1, int clip_x0, int clip_y0,
+                      int clip_x1, int clip_y1)
+{
+    int r0 = (y0 < y1 ? y0 : y1) - 1, r1 = (y0 > y1 ? y0 : y1) + 1;
+
+    memset(p, 0, sizeof *p);
+    p->kind = JBI_PRIM_LINE;
+    p->flags = (uint8_t)((below(2) ? JBI_F_GOURAUD : 0) | (below(2) ? JBI_F_SEMI : 0));
+    p->semi_mode = (uint8_t)below(4);
+    p->dither = (uint8_t)below(2);
+    p->check_mask = (uint8_t)(below(4) == 0);
+    p->set_mask = below(4) == 0 ? 0x8000 : 0;
+    p->clip_x0 = (int16_t)clip_x0;
+    p->clip_y0 = (int16_t)clip_y0;
+    p->clip_x1 = (int16_t)clip_x1;
+    p->clip_y1 = (int16_t)clip_y1;
+    p->u.line.v[0].x = x0;
+    p->u.line.v[0].y = y0;
+    p->u.line.v[1].x = x1;
+    p->u.line.v[1].y = y1;
+    for (int i = 0; i < 2; ++i) {
+        jbi_vertex *q = &p->u.line.v[i];
+
+        q->r = below(256);
+        q->g = below(256);
+        q->b = below(256);
+        p->u.line.qx[i] = q->x * 256;
+        p->u.line.qy[i] = q->y * 256;
+    }
+    p->row0 = (int16_t)(r0 < clip_y0 ? clip_y0 : r0);
+    p->row1 = (int16_t)(r1 > clip_y1 ? clip_y1 : r1);
+}
+
+/* An untextured rectangle at (x, y), w x h, as the decoder hands it over
+   (gp0.c, draw_rect); drawing state random. */
+static void rect_prim(jbi_prim *p, int x, int y, int w, int h, int clip_x0, int clip_y0,
+                      int clip_x1, int clip_y1)
+{
+    int r0 = y, r1 = y + h - 1;
+
+    memset(p, 0, sizeof *p);
+    p->kind = JBI_PRIM_RECT;
+    p->flags = (uint8_t)(below(2) ? JBI_F_SEMI : 0);
+    p->semi_mode = (uint8_t)below(4);
+    p->dither = (uint8_t)below(2); /* never dithered all the same */
+    p->check_mask = (uint8_t)(below(4) == 0);
+    p->set_mask = below(4) == 0 ? 0x8000 : 0;
+    p->flip_x = (uint8_t)below(2);
+    p->flip_y = (uint8_t)below(2);
+    p->clip_x0 = (int16_t)clip_x0;
+    p->clip_y0 = (int16_t)clip_y0;
+    p->clip_x1 = (int16_t)clip_x1;
+    p->clip_y1 = (int16_t)clip_y1;
+    p->u.rect.x = x;
+    p->u.rect.y = y;
+    p->u.rect.w = w;
+    p->u.rect.h = h;
+    p->u.rect.r = below(256);
+    p->u.rect.g = below(256);
+    p->u.rect.b = below(256);
+    p->row0 = (int16_t)(r0 < clip_y0 ? clip_y0 : r0);
+    p->row1 = (int16_t)(r1 > clip_y1 ? clip_y1 : r1);
+}
+
+/* floor((2 num + steps - (half_up ? 0 : 1)) / (2 steps)), steps > 0:
+   setup.h's rounding of a line's minor offset, written out again. */
+static int minor_of(int num, int steps, int half_up)
+{
+    long long n = 2LL * num + steps - (half_up ? 0 : 1), d = 2LL * steps;
+    long long q = n / d;
+
+    return (int)(q * d > n ? q - 1 : q);
+}
+
+/* A random line's end points: short, long, horizontal, vertical,
+   diagonal, one pixel, steep or shallow, or anywhere beyond VRAM. */
+static void random_line_ends(int *v)
+{
+    int shape = below(8), cx = below(1400) - 200, cy = below(800) - 150, d = below(1200) - 600;
+
+    v[0] = cx;
+    v[1] = cy;
+    switch (shape) {
+    case 0: v[2] = cx + d; v[3] = cy; break;           /* horizontal */
+    case 1: v[2] = cx; v[3] = cy + d / 2; break;       /* vertical */
+    case 2: v[2] = cx + d / 2; v[3] = cy + (below(2) ? d / 2 : -d / 2); break; /* diagonal */
+    case 3: v[2] = cx + below(3) - 1; v[3] = cy + below(3) - 1; break; /* a pixel or two */
+    case 4: v[2] = cx + d; v[3] = cy + below(9) - 4; break;  /* shallow */
+    case 5: v[2] = cx + below(9) - 4; v[3] = cy + d / 2; break; /* steep */
+    case 6: v[2] = below(1400) - 200; v[3] = below(800) - 150; break; /* long */
+    default: v[2] = cx + below(81) - 40; v[3] = cy + below(81) - 40; break; /* short */
+    }
+}
+
+/*
+ * The tiles the queue bins a line into are exactly those holding a pixel
+ * it draws: for many random lines (every shape above, clipped by random
+ * windows, beyond VRAM's edges, too long to draw), each step's pixel by
+ * setup.h's rule (written out again here), where it is in the record's
+ * bounds, lies in a tile jbi_vk_line_tiles marked, and every tile marked
+ * holds one. CPU only.
+ */
+static void test_line_bins(void)
+{
+    long lines = 0, pixels_drawn = 0, missed = 0, extra = 0;
+    char msg[200];
+
+    for (int i = 0; i < 200000; ++i) {
+        int v[4], x0 = below(1024), y0 = below(512), x1, y1;
+        jbi_line_rec r;
+        jbi_tiles t, want;
+        jbi_pass ps;
+        jbi_prim p;
+
+        random_line_ends(v);
+        if (below(2)) {
+            x0 = y0 = 0;
+            x1 = 1023;
+            y1 = 511;
+        } else {
+            x1 = x0 + below(1024 - x0);
+            y1 = y0 + below(512 - y0);
+        }
+        line_prim(&p, v[0], v[1], v[2], v[3], x0, y0, x1, y1);
+        memset(&ps, 0, sizeof ps);
+        ps.scale = 1;
+        ps.dither = 1;
+        if (!jbi_rec_line(&r, &p, &ps))
+            continue;
+        ++lines;
+        memset(&t, 0, sizeof t);
+        memset(&want, 0, sizeof want);
+        jbi_vk_line_tiles(&r, &t);
+        for (int k = 0; k <= r.steps; ++k) {
+            int px, py;
+
+            if (r.steps == 0) {
+                px = r.ax;
+                py = r.ay;
+            } else if (r.x_major) {
+                px = r.ax + r.sgn * k;
+                py = r.ay + minor_of(k * r.dy, r.steps, 1);
+            } else {
+                py = r.ay + r.sgn * k;
+                px = r.ax + minor_of(k * r.dx, r.steps, 0);
+            }
+            if (px < r.d.x0 || px > r.d.x1 || py < r.d.y0 || py > r.d.y1)
+                continue;
+            ++pixels_drawn;
+            want.row[py >> 5] |= 1u << (px >> 5);
+            if (!(t.row[py >> 5] & 1u << (px >> 5)) && ++missed <= 5) {
+                snprintf(msg, sizeof msg,
+                         "line (%d, %d) (%d, %d) in (%d, %d)-(%d, %d): pixel (%d, %d) not binned",
+                         v[0], v[1], v[2], v[3], x0, y0, x1, y1, px, py);
+                fail(msg);
+            }
+        }
+        for (int row = 0; row < JBI_TILE_ROWS; ++row)
+            if ((t.row[row] & ~want.row[row]) != 0 && ++extra <= 5) {
+                snprintf(msg, sizeof msg,
+                         "line (%d, %d) (%d, %d) in (%d, %d)-(%d, %d): tile row %d binned "
+                         "%08x, drawn %08x",
+                         v[0], v[1], v[2], v[3], x0, y0, x1, y1, row, t.row[row],
+                         want.row[row]);
+                fail(msg);
+            }
+    }
+    printf("line bins: %ld lines, %ld pixels, exactly the tiles drawn binned\n", lines,
+           pixels_drawn);
+    checks += 1;
+    if (missed > 0 || extra > 0 || lines < 50000)
+        fail("lines' bins");
+}
+
+/* One random primitive of the mix in the w x h rectangle at (x, y):
+   a line, an untextured rectangle, a triangle or (now and then) a fill. */
+static void random_mixed(int x, int y, int w, int h)
+{
+    int kind = below(16), v[6];
+    jbi_prim p;
+
+    for (int k = 0; k < 3; ++k) {
+        v[2 * k] = x + below(w);
+        v[2 * k + 1] = y + below(h);
+    }
+    if (kind < 6) {
+        line_prim(&p, v[0], v[1], v[2], v[3], 0, 0, 1023, 511);
+    } else if (kind < 11) {
+        static const int sizes[] = {1, 8, 16};
+        int fixed = below(4), rw = fixed < 3 ? sizes[fixed] : 1 + below(w);
+        int rh = fixed < 3 ? sizes[fixed] : 1 + below(h);
+
+        rect_prim(&p, v[0], v[1], rw, rh, 0, 0, 1023, 511);
+    } else if (kind < 15) {
+        tri_prim(&p, v, 0, 0, 1023, 511);
+    } else {
+        both_fill(v[0], v[1], 16 + below(32), 1 + below(32), (uint16_t)next());
+        return;
+    }
+    both_submit(&p);
+}
+
+/*
+ * Each for one thread (every primitive a DRAW, released at once) and for
+ * four (queued until the policy flushes), against soft after a flush:
+ *   - 3000 lines, rectangles, triangles and fills mixed in one tile,
+ *     semi-transparent, masked and dithered at random, which only the
+ *     right order of each tile's list draws alike;
+ *   - 9000 long lines and large rectangles over all of VRAM: more records
+ *     than one dispatch's staging holds and, queued, more than the
+ *     policy's queue (8192), which flushes;
+ *   - lines over every tile and along its edges, corner to corner, too
+ *     long to draw (1024 across), beyond VRAM and clipped there, in an
+ *     empty clip window and a one-pixel one; rectangles of all of VRAM
+ *     (1023 by 511, the largest a command gives), at and past its right
+ *     and bottom edges (clipped, never wrapped), beyond its top-left,
+ *     empty ones, and in empty and one-pixel windows.
+ */
+static void test_lines_rects(void)
+{
+    static const int lines[][4] = {
+        {0, 0, 1023, 0},     {0, 511, 1023, 511}, {0, 0, 0, 511},     {1023, 0, 1023, 511},
+        {0, 0, 1023, 511},   {1023, 0, 0, 511},   {0, 0, 511, 511},   {1023, 511, 512, 0},
+        {-1, 0, 1023, 0},    {0, -1, 0, 511},     {-500, -100, 500, 400},
+        {1500, 600, 600, 100}, {-1024, 3, 0, 3},  {2047, 511, 1024, 0}, {5, 5, 5, 5},
+        {1023, 511, 1023, 511}, {0, 0, 0, 0},     {100, 200, 101, 201},
+    };
+    static const int rects[][4] = {
+        {0, 0, 1023, 511},   {1, 1, 1023, 511},  {1000, 500, 100, 100}, {1020, 300, 16, 16},
+        {-10, -10, 26, 26},  {-1024, -1024, 1023, 511}, {512, 256, 0, 10}, {512, 256, 10, 0},
+        {1023, 511, 1, 1},   {0, 0, 1, 1},       {300, 200, 8, 8},
+    };
+
+    for (int threads = 1; threads <= 4; threads += 3) {
+        uint64_t before;
+
+        if (vk->set_threads(vk, threads) != threads ||
+            soft->set_threads(soft, threads) != threads) {
+            printf("lines and rectangles: %d threads skipped, this build runs one\n", threads);
+            continue;
+        }
+        scramble();
+        for (int i = 0; i < 3000; ++i)
+            random_mixed(64, 64, 32, 32);
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram(threads == 1 ? "3000 mixed in one tile, one thread"
+                                  : "3000 mixed in one tile, queued");
+        before = dispatches();
+        for (int i = 0; i < 9000; ++i) {
+            jbi_prim p;
+            int v[4];
+
+            if (below(2)) {
+                v[0] = below(1024);
+                v[1] = below(512);
+                v[2] = below(1024);
+                v[3] = below(512);
+                line_prim(&p, v[0], v[1], v[2], v[3], 0, 0, 1023, 511);
+            } else {
+                v[0] = below(1024);
+                v[1] = below(512);
+                v[2] = 1 + below(300);
+                v[3] = 1 + below(200);
+                rect_prim(&p, v[0], v[1], v[2], v[3], 0, 0, 1023, 511);
+            }
+            both_submit(&p);
+        }
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram(threads == 1 ? "9000 long lines and large rectangles, one thread"
+                                  : "9000 long lines and large rectangles, queued");
+        printf("lines and rectangles: %d thread%s, 9000 over VRAM in %llu dispatches\n",
+               threads, threads == 1 ? "" : "s", (unsigned long long)(dispatches() - before));
+        if (dispatches() - before < 2)
+            fail("9000 lines and rectangles in one dispatch: not split");
+        for (int i = 0; i < (int)(sizeof lines / sizeof lines[0]); ++i) {
+            const int *l = lines[i];
+            jbi_prim p;
+
+            line_prim(&p, l[0], l[1], l[2], l[3], 0, 0, 1023, 511);
+            both_submit(&p);
+            line_prim(&p, l[2], l[3], l[0], l[1], 0, 0, 1023, 511); /* reversed */
+            both_submit(&p);
+            line_prim(&p, l[0], l[1], l[2], l[3], 600, 300, 599, 300); /* empty */
+            both_submit(&p);
+            line_prim(&p, l[0], l[1], l[2], l[3], 0, 0, 0, 0); /* one pixel */
+            both_submit(&p);
+            line_prim(&p, l[0], l[1], l[2], l[3], 33, 31, 990, 480);
+            both_submit(&p);
+        }
+        for (int i = 0; i < (int)(sizeof rects / sizeof rects[0]); ++i) {
+            const int *r = rects[i];
+            jbi_prim p;
+
+            rect_prim(&p, r[0], r[1], r[2], r[3], 0, 0, 1023, 511);
+            both_submit(&p);
+            rect_prim(&p, r[0], r[1], r[2], r[3], 600, 300, 599, 300); /* empty */
+            both_submit(&p);
+            rect_prim(&p, r[0], r[1], r[2], r[3], 1023, 511, 1023, 511); /* one pixel */
+            both_submit(&p);
+            rect_prim(&p, r[0], r[1], r[2], r[3], 33, 31, 990, 480);
+            both_submit(&p);
+        }
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram("lines and rectangles over every tile and clipped");
+        checks += 3;
+    }
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
+/*
+ * A flat line is dithered as a Gouraud one: colour 8, 8, 8 along row 0
+ * with its dither bit is 0x0000 at (16, 0), where the matrix's -4 takes
+ * it below 8, and 0x0421 at (17, 0) (matrix 0). With configure's dither 0
+ * it is 0x0421 at both, and its record, made when it comes, stays so after
+ * dithering is switched back on. A rectangle is never dithered: 0x0421 at
+ * (16, 8) either way.
+ */
+static void test_line_dither(void)
+{
+    for (int threads = 1; threads <= 4; threads += 3) {
+        char what[120];
+        jbi_prim p;
+
+        for (int off = 0; off <= 1; ++off) {
+            soft->configure(soft, 1, off ? 0 : -1, threads);
+            vk->configure(vk, 1, off ? 0 : -1, threads);
+            if (soft->threads(soft) != threads || vk->threads(vk) != threads)
+                break;
+            both_fill(0, 0, 64, 16, 0x0000);
+            for (int gouraud = 0; gouraud <= 1; ++gouraud) {
+                line_prim(&p, 0, 2 * gouraud, 40, 2 * gouraud, 0, 0, 1023, 511);
+                p.flags = (uint8_t)(gouraud ? JBI_F_GOURAUD : 0);
+                p.dither = 1;
+                p.check_mask = 0;
+                p.set_mask = 0;
+                for (int i = 0; i < 2; ++i)
+                    p.u.line.v[i].r = p.u.line.v[i].g = p.u.line.v[i].b = 8;
+                both_submit(&p);
+            }
+            rect_prim(&p, 0, 8, 40, 4, 0, 0, 1023, 511);
+            p.flags = 0;
+            p.dither = 1;
+            p.check_mask = 0;
+            p.set_mask = 0;
+            p.u.rect.r = p.u.rect.g = p.u.rect.b = 8;
+            both_submit(&p);
+            if (off) { /* back on before the queue (four threads) is drawn */
+                soft->configure(soft, 1, -1, threads);
+                vk->configure(vk, 1, -1, threads);
+            }
+            vk->flush(vk);
+            soft->flush(soft);
+            snprintf(what, sizeof what, "%d thread%s, dithering %s: a flat line", threads,
+                     threads == 1 ? "" : "s", off ? "off" : "on");
+            compare_raw(16, 0, off ? 0x0421 : 0x0000, what);
+            compare_raw(17, 0, 0x0421, what);
+            snprintf(what, sizeof what, "%d thread%s, dithering %s: a Gouraud line", threads,
+                     threads == 1 ? "" : "s", off ? "off" : "on");
+            compare_raw(16, 2, off ? 0x0421 : 0x0000, what);
+            snprintf(what, sizeof what, "%d thread%s, dithering %s: a rectangle", threads,
+                     threads == 1 ? "" : "s", off ? "off" : "on");
+            compare_raw(16, 8, 0x0421, what);
+        }
+    }
+    soft->configure(soft, 1, -1, 1);
+    vk->configure(vk, 1, -1, 1);
+}
+
 /* A 4-bit textured triangle naming the CLUT at (x, y), which the policy
    snapshots into the palette pool (it is not drawn in this version). */
 static void submit_clut(int x, int y)
@@ -1324,6 +1708,9 @@ int main(int argc, char **argv)
     test_triangles();
     test_release_to_queue();
     test_dither_switch();
+    test_line_bins();
+    test_lines_rects();
+    test_line_dither();
     test_palettes();
     test_ran(expect);
     vk->destroy(vk);

@@ -132,6 +132,17 @@ void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h);
 /* The 1x pixels a primitive may write (clipped, unwrapped). */
 void jbi_policy_prim_bounds(const jbi_prim *p, int *x, int *y, int *w, int *h);
 
+/*
+ * Adds the 1x tiles a primitive reads, as the hazards below count them:
+ * its texels (conservatively, the texture coordinates' bounding box,
+ * affine and perspective-correct, widened to the page's whole width or
+ * height on an axis with a texture window or coordinates outside 0-255)
+ * and, with clut, its CLUT entries. Nothing for an untextured one. A
+ * backend that draws several primitives at once where the policy has it
+ * draw each at once (DRAW) can keep its own hazards by these.
+ */
+void jbi_policy_read_tiles(const jbi_prim *p, jbi_tiles *out, int clut);
+
 enum {
     JBI_POLICY_FLUSH,
     JBI_POLICY_PALETTE_MOVE,

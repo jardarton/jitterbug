@@ -124,13 +124,7 @@ static int clut_entries(const jbi_prim *p)
     return p->depth == 8 ? 256 : 16;
 }
 
-/*
- * Adds the 1x tiles a primitive reads: its texels (conservatively, the
- * texture coordinates' bounding box, affine and perspective-correct,
- * widened to the page's whole width or height on an axis with a texture
- * window or coordinates outside 0-255) and, with clut, its CLUT entries.
- */
-static void read_tiles(const jbi_prim *p, jbi_tiles *out, int clut)
+void jbi_policy_read_tiles(const jbi_prim *p, jbi_tiles *out, int clut)
 {
     int u0, u1, v0, v1, cols;
 
@@ -186,7 +180,7 @@ static int reads_tiles(const jbi_prim *p, const jbi_tiles *t, int clut)
 {
     jbi_tiles probe = {{0}};
 
-    read_tiles(p, &probe, clut);
+    jbi_policy_read_tiles(p, &probe, clut);
     return tiles_meet(&probe, t);
 }
 
@@ -417,7 +411,7 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
     if (jbi_policy_skips_1x(pol) && pol->stale_any && paletted) {
         jbi_tiles t = {{0}};
 
-        read_tiles(p, &t, live || load);
+        jbi_policy_read_tiles(p, &t, live || load);
         resolve_tiles(pol, &t);
     }
     if (paletted && !live)
@@ -429,7 +423,7 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
             pol->dirty_1x.row[r] |= own.row[r];
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
         pol->dirty.row[r] |= own.row[r];
-    read_tiles(p, &pol->reads, live);
+    jbi_policy_read_tiles(p, &pol->reads, live);
     e = event(alone ? JBI_POLICY_ALONE : JBI_POLICY_QUEUE);
     e.prim = p;
     e.slot = slot;

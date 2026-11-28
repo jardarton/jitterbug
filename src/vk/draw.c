@@ -73,14 +73,26 @@ WORD(jbi_line_rec, dy, 37);
 WORD(jbi_line_rec, steps, 38);
 WORD(jbi_line_rec, x_major, 39);
 WORD(jbi_line_rec, sgn, 40);
+/* draw.comp's TRI_PERSP, and texture.glsl's PERSP_* from there */
+WORD(jbi_tri_rec, persp, 62);
+WORD(jbi_persp_rec, zeta, 0);
+WORD(jbi_persp_rec, d0, 6);
+WORD(jbi_persp_rec, ddx, 12);
+WORD(jbi_persp_rec, ddy, 18);
+WORD(jbi_persp_rec, xa, 24);
+WORD(jbi_persp_rec, ya, 25);
+WORD(jbi_persp_rec, count, 26);
+WORD(jbi_persp_rec, span, 27);
+WORD(jbi_persp_rec, attr, 28);
 #undef WORD
 _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,
                "draw.comp: the kinds");
 _Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_RAW == 2 && JBI_RM_SEMI == 4 && JBI_RM_DITHER == 8 &&
-                   JBI_RM_CHECK_MASK == 16,
+                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32,
                "draw.comp: the mode bits");
 _Static_assert(JBI_REC_NO_CLUT < 0, "texture.glsl: no palette is a negative slot");
+_Static_assert(JBI_PERSP_ATTRS == 5, "texture.glsl: u, v, r, g, b");
 _Static_assert(sizeof(jbi_tri_rec) % 4 == 0 && sizeof(jbi_fill_rec) % 4 == 0 &&
                    sizeof(jbi_line_rec) % 4 == 0 && sizeof(jbi_rect_rec) % 4 == 0,
                "whole words");
@@ -117,11 +129,10 @@ void jbi_vk_queue_free(jbi_vk *s)
 
 int jbi_vk_draws(const jbi_prim *p)
 {
-    /* A line is never textured (setup.h); a textured rectangle, and a
-       perspective-correct triangle, are not drawn yet. */
-    return p->kind == JBI_PRIM_FILL || p->kind == JBI_PRIM_LINE ||
-           (p->kind == JBI_PRIM_RECT && !(p->flags & JBI_F_TEXTURED)) ||
-           (p->kind == JBI_PRIM_TRI && !((p->flags & JBI_F_TEXTURED) && (p->flags & JBI_F_PERSP)));
+    /* A line is never textured (setup.h); a textured rectangle is not
+       drawn yet. */
+    return p->kind == JBI_PRIM_FILL || p->kind == JBI_PRIM_LINE || p->kind == JBI_PRIM_TRI ||
+           (p->kind == JBI_PRIM_RECT && !(p->flags & JBI_F_TEXTURED));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -316,7 +327,7 @@ static uint32_t record(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *r
 
     /* The software backend's 1x pass with no scaled one (src/soft/soft.c,
        soft_configure): dithered unless dithering is off, perspective
-       where there is any (not for what this version draws). */
+       where there is any. */
     memset(&ps, 0, sizeof ps);
     ps.scale = 1;
     ps.dither = s->dither != 0;

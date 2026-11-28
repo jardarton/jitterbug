@@ -1,7 +1,9 @@
 // Texturing for draw.comp: texel fetches through the texture window, from
-// the 1x VRAM and the palette pool, as src/soft/raster.c's tex_fetch does.
-// src/raster/setup.h ("How a pixel is computed from a record") is the
-// specification.
+// the 1x VRAM and the palette pool, as src/soft/raster.c's tex_fetch does,
+// and the perspective-correct values of a 1x triangle (src/raster/persp.h,
+// jbi_persp_rec_at) from its record (jbi_persp_rec), every wide value
+// through wide.glsl. src/raster/setup.h ("How a pixel is computed from a
+// record") is the specification of both.
 //
 // Included after wide.glsl, vram.glsl and bindings.glsl.
 
@@ -21,6 +23,16 @@ layout(set = 0, binding = 1, std430) readonly buffer Pool { uint pool[]; };
 #define REC_AND_Y 18u
 #define REC_OR_Y 19u
 #define REC_CLUT 20u
+// jbi_persp_rec's, from its start (jbi_tri_rec.persp).
+#define PERSP_ZETA 0u
+#define PERSP_D0 6u
+#define PERSP_DDX 12u
+#define PERSP_DDY 18u
+#define PERSP_XA 24u
+#define PERSP_YA 25u
+#define PERSP_COUNT 26u
+#define PERSP_SPAN 27u
+#define PERSP_ATTR 28u
 
 // The 1x pixel (x, y), x in 0..1023, y in 0..511.
 uint vram_pixel(uint x, uint y)
@@ -57,4 +69,82 @@ uint tex_fetch(uint base, uint u, uint v)
     }
     return vram_pixel((staging[base + REC_CLUT_X] + index) & (VRAM_W - 1u),
                       staging[base + REC_CLUT_Y]);
+}
+
+// ---------------------------------------------------------------------------
+// Perspective-correct values at 1x (persp.h, the file's top: steps 1 to 5)
+
+int64_t persp_wide(uint p, uint w)
+{
+    return jbi_w_join64(staging[p + w], staging[p + w + 1u]);
+}
+
+// Vertex i's attribute k of the planes: 0 is 1 (for W), then u, v, r, g, b.
+int persp_attr(uint p, int i, int k)
+{
+    return k == 0 ? 1 : int((staging[p + PERSP_ATTR + uint(k - 1)] >> uint(8 * i)) & 0xffu);
+}
+
+// The low 64 bits of a >> s, or of a << -s for s < 0 (-s < 64).
+uint64_t persp_norm(jbi_w128 a, int s)
+{
+    return s >= 0 ? jbi_w2_shr(a, s).lo : jbi_w_shl64(a.lo, -s);
+}
+
+// The attributes at pixel (x, y) of the perspective record at word p, in
+// 32-bit fixed point with the 1x bias 2^16, each clamped to the vertices'
+// range (jbi_persp_rec_at at frac 32): out[0] u, out[1] v, out[2..4] r,
+// g, b when its count is 5. D_i(p) in int64, w_i = zeta_i D_i(p) by three
+// 64x64-bit products, M and N_k their sums, then the normalised quotient.
+void persp_at(uint p, int x, int y, out int64_t res[5])
+{
+    int count = int(staging[p + PERSP_COUNT]);
+    int64_t dx = jbi_w_from32(x - int(staging[p + PERSP_XA]));
+    int64_t dy = jbi_w_from32(y - int(staging[p + PERSP_YA]));
+    jbi_w128 w[3], m, n;
+    uint64_t mn = 0ul;
+    int s = 0;
+    bool mpos;
+
+    for (uint i = 0u; i < 3u; ++i) {
+        int64_t d = jbi_w_addw64(
+            jbi_w_addw64(persp_wide(p, PERSP_D0 + 2u * i),
+                         jbi_w_mulw64(persp_wide(p, PERSP_DDX + 2u * i), dx)),
+            jbi_w_mulw64(persp_wide(p, PERSP_DDY + 2u * i), dy));
+        w[i] = jbi_w2_mul64(persp_wide(p, PERSP_ZETA + 2u * i), d);
+    }
+    // M = sum w_i (attribute 1 at every vertex).
+    m = jbi_w2_add(jbi_w2_add(w[0], w[1]), w[2]);
+    mpos = jbi_w2_pos(m);
+    if (mpos) {
+        s = jbi_w2_bitlen(m) - 31;
+        mn = persp_norm(m, s);
+    }
+    for (int k = 0; k < 5; ++k) {
+        int a0, a1, a2, lo, hi;
+        uint64_t q = 0ul;
+
+        res[k] = jbi_w_from32(0);
+        if (k >= count)
+            continue;
+        a0 = persp_attr(p, 0, k + 1);
+        a1 = persp_attr(p, 1, k + 1);
+        a2 = persp_attr(p, 2, k + 1);
+        lo = min(min(a0, a1), a2);
+        hi = max(max(a0, a1), a2);
+        n = jbi_w2_add(jbi_w2_add(jbi_w2_mul32(w[0], a0), jbi_w2_mul32(w[1], a1)),
+                       jbi_w2_mul32(w[2], a2));
+        if (mpos && jbi_w2_pos(n)) {
+            // N' >= 2^40 exactly when N_k >= 2^(40 + s), tested before any
+            // shift.
+            if (jbi_w2_bitlen(n) > 40 + s) {
+                res[k] = jbi_w_join64(0u, uint(hi));
+                continue;
+            }
+            q = jbi_w_udiv64(jbi_w_shl64(persp_norm(n, s), 22), mn);
+        }
+        res[k] = jbi_w2_clamp64(
+            jbi_w2_from64(jbi_w_addw64(jbi_w_from_u64(jbi_w_shl64(q, 10)), jbi_w_from32(65536))),
+            jbi_w_join64(0u, uint(lo)), jbi_w_join64(0u, uint(hi)));
+    }
 }

@@ -106,9 +106,9 @@
  *
  * Drawing
  * -------
- * This version draws fills, triangles (untextured and textured, affine),
- * lines and untextured rectangles, at 1x; vk_submit counts
- * perspective-correct triangles and textured rectangles as not drawn
+ * This version draws fills, triangles (untextured and textured,
+ * perspective-correct ones too), lines and untextured rectangles, at 1x;
+ * vk_submit counts textured rectangles as not drawn
  * (jbi_vk_unsupported_draws) and draws nothing of them, but the policy
  * sees every one.
  *
@@ -183,6 +183,9 @@
  * are drawn by one invocation, serially (draw.comp, pc.serial): rows top
  * to bottom, pixels left to right, each written to VRAM before the next
  * is drawn, on any number of threads, after everything recorded before.
+ * Perspective-correct triangles (JBI_RM_PERSP) are evaluated from their
+ * record's jbi_persp_rec at each segment's ends, as soft's persp_span
+ * does at 1x, with the configuration's persp_span_1x.
  */
 #include <string.h>
 
@@ -305,8 +308,8 @@ static void vk_submit(jbi_backend *b, const jbi_prim *p)
 {
     jbi_vk *s = (jbi_vk *)b;
 
-    /* What this version does not draw (textured triangles and
-       rectangles) the policy still sees: its CLUT cache, snapshots, hazards and
+    /* What this version does not draw (textured rectangles) the policy
+       still sees: its CLUT cache, snapshots, hazards and
        flushes stay what the software backend's would be. */
     if (!jbi_vk_draws(p))
         ++s->unsupported;

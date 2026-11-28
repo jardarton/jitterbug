@@ -25,7 +25,7 @@
 // pixel drawn before it.
 //
 // Wide values (a triangle's colours and texture coordinates, 32
-// fractional bits) only through wide.glsl.
+// fractional bits, and its perspective planes) only through wide.glsl.
 
 #include "wide.glsl"
 #include "vram.glsl"
@@ -51,6 +51,9 @@ layout(push_constant) uniform Push {
 #define RM_SEMI 4u
 #define RM_DITHER 8u
 #define RM_CHECK_MASK 16u
+#define RM_PERSP 32u
+// jbi_tri_rec's perspective record (draw.c checks it).
+#define TRI_PERSP 62u
 
 // jbi_dither_matrix (src/soft/raster.c), row-major.
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
@@ -149,6 +152,36 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     return xl < xr;
 }
 
+// A perspective triangle's values at x (persp.h, soft's persp_span): the
+// row's span [xl, xr) is cut every span pixels from xl; x's segment
+// starts at s0, and its other end e is s0 + span, or xr - 1 for the last;
+// with A and B the exact values there, each value is A + (x - s0)
+// trunc((B - A) / (e - s0)), which v[] gets (r, g, b, u, v) with the
+// steps, and *next the first pixel of the next segment.
+void persp_segment(uint base, int y, int xl, int xr, int x, inout int64_t v[5],
+                   inout int64_t step[5], out int next)
+{
+    uint p = base + TRI_PERSP;
+    int span = rec_int(p, PERSP_SPAN);
+    int s0 = xl + ((x - xl) / span) * span;
+    int s1 = min(s0 + span, xr);
+    int e = s1 < xr ? s1 : xr - 1;
+    int64_t a[5], b[5];
+
+    persp_at(p, s0, y, a);
+    if (e > s0)
+        persp_at(p, e, y, b);
+    for (int k = 0; k < 5; ++k) {
+        // persp_at's order is u, v, r, g, b; v[]'s r, g, b, u, v.
+        int j = k < 2 ? k + 3 : k - 2;
+
+        step[j] = e > s0 ? jbi_w_tdiv64(jbi_w_subw64(b[k], a[k]), jbi_w_from32(e - s0))
+                         : jbi_w_from32(0);
+        v[j] = jbi_w_addw64(a[k], jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
+    }
+    next = s1;
+}
+
 // The triangle at word base on row y, over px (pixels x0..x0 + 7).
 void apply_tri(uint base, int y, int x0)
 {
@@ -162,15 +195,15 @@ void apply_tri(uint base, int y, int x0)
 
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     bool textured = staging[base + REC_DEPTH] != 0u;
-    bool gouraud = (mode & RM_GOURAUD) != 0u;
-    int semi_mode = rec_int(base, 7u);
+    bool gouraud = (mode & RM_GOURAUD) != 0u, persp = (mode & RM_PERSP) != 0u;
+    int semi_mode = rec_int(base, 7u), next = lo;
     int64_t v[5], step[5];
 
-    // Attribute k (r, g, b where Gouraud, u, v where textured) at (lo, y),
-    // start + dx (lo - ax) + dy (y - ay), then dx a pixel (exact, as
-    // soft's stepping: both modulo 2^64).
+    // Affine: attribute k (r, g, b where Gouraud, u, v where textured) at
+    // (lo, y), start + dx (lo - ax) + dy (y - ay), then dx a pixel (exact,
+    // as soft's stepping: both modulo 2^64). Perspective: per segment.
     for (uint k = 0u; k < 5u; ++k) {
-        bool used = k < 3u ? gouraud : textured;
+        bool used = !persp && (k < 3u ? gouraud : textured);
 
         v[k] = jbi_w_from32(0);
         step[k] = jbi_w_from32(0);
@@ -184,6 +217,9 @@ void apply_tri(uint base, int y, int x0)
         }
     }
     for (int x = lo; x < hi; ++x) {
+        if (persp && x == next)
+            persp_segment(base, y, xl, xr, x, v, step, next);
+
         uint i = uint(x - x0), dst = px[i];
 
         if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {

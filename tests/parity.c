@@ -1170,6 +1170,16 @@ static int stream_rect_tex;
 
 /* A texture page word (GP0(E1h) bits 0-8): base, semi-transparency mode,
    depth (4, 8 or 15 bits). */
+/*
+ * After a rollback, what shows the palette it put back: for the next few
+ * ops (checkpoint_probe), textured primitives with the texture page and
+ * the CLUT last generated before the checkpoint began, most likely the
+ * palette cached then (a hit draws with the entries saved; a miss loads
+ * them from the VRAM put back). Only in streams with checkpoints.
+ */
+static int checkpoint_probe;
+static uint32_t last_tpage, last_clut, begin_tpage, begin_clut;
+
 static uint32_t tpage(void)
 {
     uint32_t x = (uint32_t)below(16);
@@ -1181,7 +1191,10 @@ static uint32_t tpage(void)
         x = (uint32_t)hot_x >> 6;
         y = (uint32_t)hot_y >> 8;
     }
-    return x | y << 4 | semi << 5 | depth << 7;
+    last_tpage = x | y << 4 | semi << 5 | depth << 7;
+    if (checkpoint_probe > 0)
+        last_tpage = begin_tpage;
+    return last_tpage;
 }
 
 static uint32_t clut(void)
@@ -1195,7 +1208,10 @@ static uint32_t clut(void)
         x = (uint32_t)stream_clut[k][0];
         y = (uint32_t)stream_clut[k][1];
     }
-    return x | y << 6;
+    last_clut = x | y << 6;
+    if (checkpoint_probe > 0)
+        last_clut = begin_clut;
+    return last_clut;
 }
 
 /* Where a texturing stream's transfer goes, now and then: on one of its
@@ -1590,6 +1606,8 @@ static void checkpoint_begin_both(Pair *p, uint32_t seed)
         differ(p, "a returned value", "jbi_checkpoint_begin: %s %d, want %d (begun)",
                opt.name[0], r[0], JBI_CHECKPOINT_OK);
     checkpoint_active = 1;
+    begin_tpage = last_tpage;
+    begin_clut = last_clut;
     checkpoint_area[0] = area_x0;
     checkpoint_area[1] = area_y0;
     checkpoint_area[2] = area_x1;
@@ -1608,6 +1626,7 @@ static void checkpoint_rollback_both(Pair *p, uint32_t seed)
     for (k = 0; k < 2; ++k)
         jbi_checkpoint_rollback(p->ctx[k]);
     checkpoint_active = 0;
+    checkpoint_probe = stream_tex ? 1 + below(3) : 0;
     area_x0 = checkpoint_area[0];
     area_y0 = checkpoint_area[1];
     area_x1 = checkpoint_area[2];
@@ -1698,6 +1717,8 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     area_x1 = 1023;
     area_y1 = 511;
     checkpoint_active = 0;
+    checkpoint_probe = 0;
+    last_tpage = last_clut = 0;
     for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i)
         total += (features & kinds[i].feature) ? kinds[i].weight : 0;
     rng_state = seed * 2654435761u + 0x9e3779b9u;
@@ -1727,6 +1748,10 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 break;
             }
             pick -= kinds[i].weight;
+        }
+        if (checkpoint_probe > 0) {
+            kind = F_TEX;
+            --checkpoint_probe;
         }
         switch (kind) {
         case F_FILL:

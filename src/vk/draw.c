@@ -53,7 +53,6 @@ WORD(jbi_tri_rec, my, 57);
 WORD(jbi_tri_rec, bx, 58);
 WORD(jbi_tri_rec, by, 59);
 WORD(jbi_tri_rec, cross, 60);
-WORD(jbi_line_rec, d.r, 9);
 WORD(jbi_line_rec, c, 22);
 WORD(jbi_line_rec, cs, 28);
 WORD(jbi_line_rec, ax, 34);
@@ -63,9 +62,6 @@ WORD(jbi_line_rec, dy, 37);
 WORD(jbi_line_rec, steps, 38);
 WORD(jbi_line_rec, x_major, 39);
 WORD(jbi_line_rec, sgn, 40);
-WORD(jbi_rect_rec, d.depth, 6);
-WORD(jbi_rect_rec, ox, 22);
-WORD(jbi_rect_rec, oy, 23);
 #undef WORD
 _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,

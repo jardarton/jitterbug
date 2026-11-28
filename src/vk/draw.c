@@ -73,6 +73,15 @@ WORD(jbi_line_rec, dy, 37);
 WORD(jbi_line_rec, steps, 38);
 WORD(jbi_line_rec, x_major, 39);
 WORD(jbi_line_rec, sgn, 40);
+/* rect_line.glsl's (its draw state as the triangle's) */
+WORD(jbi_rect_rec, d.depth, 6);
+WORD(jbi_rect_rec, d.clut, 20);
+WORD(jbi_rect_rec, ox, 22);
+WORD(jbi_rect_rec, oy, 23);
+WORD(jbi_rect_rec, u, 24);
+WORD(jbi_rect_rec, v, 25);
+WORD(jbi_rect_rec, du, 26);
+WORD(jbi_rect_rec, dv, 27);
 /* draw.comp's TRI_PERSP, and texture.glsl's PERSP_* from there */
 WORD(jbi_tri_rec, persp, 62);
 WORD(jbi_persp_rec, zeta, 0);
@@ -129,10 +138,9 @@ void jbi_vk_queue_free(jbi_vk *s)
 
 int jbi_vk_draws(const jbi_prim *p)
 {
-    /* A line is never textured (setup.h); a textured rectangle is not
-       drawn yet. */
+    /* Every kind, at 1x. */
     return p->kind == JBI_PRIM_FILL || p->kind == JBI_PRIM_LINE || p->kind == JBI_PRIM_TRI ||
-           (p->kind == JBI_PRIM_RECT && !(p->flags & JBI_F_TEXTURED));
+           p->kind == JBI_PRIM_RECT;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -283,14 +291,19 @@ static uint32_t add_line(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jb
 
 /* A rectangle's: its bounds, every pixel of which it may write (a
    textured one keeps texel 0's pixels, but the bounds still hold
-   them). The record carries the texture source for when textured ones
-   are drawn; this version adds untextured ones only (jbi_vk_draws). */
-static uint32_t add_rect(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jbi_pass *ps)
+   them). A textured one's palette is the pool slot `slot`, as a
+   triangle's (record). */
+static uint32_t add_rect(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jbi_pass *ps,
+                         int slot)
 {
     jbi_rect_rec r;
+    jbi_prim q = *p;
 
-    if (!jbi_rec_rect(&r, p, ps))
+    q.tex.clut = NULL; /* no pointer into a pool on the CPU */
+    if (!jbi_rec_rect(&r, &q, ps))
         return 0;
+    if (r.d.depth != 0)
+        r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
     memcpy(at, &r, sizeof r);
     jbi_tiles_mark(t, r.d.x0, r.d.y0, r.d.x1 - r.d.x0 + 1, r.d.y1 - r.d.y0 + 1);
     return RECT_WORDS;
@@ -344,12 +357,16 @@ static uint32_t record(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *r
         jbi_tiles_mark(writes, f.x, f.y, f.w, f.h);
         return FILL_WORDS;
     }
-    if (p->kind == JBI_PRIM_LINE || p->kind == JBI_PRIM_RECT) {
-        /* untextured: they read nothing */
-        if (!jbi_vk_draws(p))
-            return 0;
-        return p->kind == JBI_PRIM_LINE ? add_line(rec, writes, p, &ps)
-                                        : add_rect(rec, writes, p, &ps);
+    if (p->kind == JBI_PRIM_LINE) /* never textured: it reads nothing */
+        return add_line(rec, writes, p, &ps);
+    if (p->kind == JBI_PRIM_RECT) {
+        uint32_t words = add_rect(rec, writes, p, &ps, slot);
+
+        /* Textured, its texels, and a 4- or 8-bit one without a slot its
+           CLUT in VRAM, as the policy counts them. */
+        if (words != 0)
+            jbi_policy_read_tiles(p, reads, slot < 0 && (p->depth == 4 || p->depth == 8));
+        return words;
     }
     if (jbi_vk_draws(p)) {
         jbi_tri_rec r;

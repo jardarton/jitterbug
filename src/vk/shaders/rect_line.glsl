@@ -15,10 +15,12 @@ uint rl_write(uint dst, int r, int g, int b, bool semi, int semi_mode, uint stp,
 }
 
 // A rectangle: every pixel in its bounds (which hold the clip), never
-// dithered. Only untextured ones are queued so far (draw.c,
-// jbi_vk_draws); a textured one's texel, at (u + du (x - ox),
-// v + dv (y - oy)) through the window, would come where `texel` is
-// marked, with its transparency and bit 15 (stp, semi only where set).
+// dithered. Textured, pixel (x, y) takes the texel (u + du (x - ox),
+// v + dv (y - oy)), each taken modulo 256 and through the window
+// (tex_fetch, texture.glsl; du and dv are -1 where flipped, and u may be
+// 256 with an x-flip), kept where it is 0; its colour raw or modulated,
+// min((t c) >> 7, 31), its bit 15 or'ed in and alone semi-transparent.
+// Untextured, the colour's top five bits.
 void draw_rect(uint base, int y, int x0)
 {
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
@@ -26,16 +28,31 @@ void draw_rect(uint base, int y, int x0)
     int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + 8);
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     int semi_mode = rec_int(base, 7u);
-    // untextured: the colour's top five bits
-    int r = rec_int(base, 9u) >> 3, g = rec_int(base, 10u) >> 3, b = rec_int(base, 11u) >> 3;
+    int c[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u));
+    bool textured = staging[base + REC_DEPTH] != 0u, semi = (mode & RM_SEMI) != 0u;
+    int ox = rec_int(base, 22u), u = rec_int(base, 24u), du = rec_int(base, 26u);
+    uint tv = uint(rec_int(base, 25u) + (y - rec_int(base, 23u)) * rec_int(base, 27u));
 
     for (int x = xl; x < xr; ++x) {
         uint i = uint(x - x0), dst = px[i];
 
         if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
             continue;
-        // texel: none untextured
-        put(i, rl_write(dst, r, g, b, (mode & RM_SEMI) != 0u, semi_mode, 0u, set_mask));
+        if (!textured) {
+            put(i, rl_write(dst, c[0] >> 3, c[1] >> 3, c[2] >> 3, semi, semi_mode, 0u, set_mask));
+            continue;
+        }
+        uint texel = tex_fetch(base, uint(u + (x - ox) * du), tv), stp = texel & 0x8000u;
+        int ch[3];
+
+        if (texel == 0u)
+            continue; // transparent
+        for (uint k = 0u; k < 3u; ++k) {
+            int t = int((texel >> (5u * k)) & 31u);
+
+            ch[k] = (mode & RM_RAW) != 0u ? t : min((t * c[k]) >> 7, 31);
+        }
+        put(i, rl_write(dst, ch[0], ch[1], ch[2], semi && stp != 0u, semi_mode, stp, set_mask));
     }
 }
 

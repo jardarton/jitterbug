@@ -106,11 +106,14 @@
  *
  * Drawing
  * -------
- * This version draws fills, triangles (untextured and textured,
- * perspective-correct ones too), lines and untextured rectangles, at 1x;
- * vk_submit counts textured rectangles as not drawn
- * (jbi_vk_unsupported_draws) and draws nothing of them, but the policy
- * sees every one.
+ * This version draws every primitive at 1x: fills, triangles (untextured
+ * and textured, perspective-correct ones too), lines and rectangles
+ * (untextured and textured). What it does not do is the scaled pass (a
+ * scale above 1 is refused at creation, and configure falls back to 1x)
+ * and checkpoints (checkpoint_begin is NULL, which contexts report as
+ * unsupported). vk_submit still counts a primitive it would not draw
+ * (jbi_vk_unsupported_draws, jbi_vk_draws), which no primitive is at 1x;
+ * the policy sees every one.
  *
  * The queue policy runs in the software backend's mode for the same
  * configuration (set_mode): with one thread at 1x no queue, each
@@ -121,7 +124,7 @@
  * (src/core/backend.h, "Released work"), which the parity runner and the
  * seed traces compare. Untextured primitives, lines among them, read
  * nothing but the pixels they write, never self-sample and are never
- * ALONE; textured ones are below ("Textures").
+ * ALONE; textured triangles and rectangles are below ("Textures").
  *
  * The queue (draw.c). Each primitive drawn becomes its record
  * (src/raster/setup.h: jbi_fill_rec, jbi_tri_rec, jbi_line_rec,
@@ -185,7 +188,9 @@
  * is drawn, on any number of threads, after everything recorded before.
  * Perspective-correct triangles (JBI_RM_PERSP) are evaluated from their
  * record's jbi_persp_rec at each segment's ends, as soft's persp_span
- * does at 1x, with the configuration's persp_span_1x.
+ * does at 1x, with the configuration's persp_span_1x. Textured rectangles
+ * (rect_line.glsl) step their texels from the top-left corner, by -1 where
+ * flipped, as soft's draw_rect does; their tiles are their bounds.
  */
 #include <string.h>
 
@@ -308,9 +313,9 @@ static void vk_submit(jbi_backend *b, const jbi_prim *p)
 {
     jbi_vk *s = (jbi_vk *)b;
 
-    /* What this version does not draw (textured rectangles) the policy
-       still sees: its CLUT cache, snapshots, hazards and
-       flushes stay what the software backend's would be. */
+    /* Every primitive goes to the policy, so that its CLUT cache,
+       snapshots, hazards and flushes stay the software backend's; one
+       this version would not draw is counted (none at 1x: "Drawing"). */
     if (!jbi_vk_draws(p))
         ++s->unsupported;
     jbi_policy_submit(&s->policy, p);

@@ -1817,11 +1817,17 @@ endif()
 #                              alone (gp0-e1, uv-interpolation)
 #   seed_21-persp_floor_1x_vk, seed_23-persp_clamp_1x_vk   those scenes
 #                              replayed on Vulkan
-#   parity_vk_undrawn          a stream of textured rectangles (which
-#                              Vulkan does not draw yet) fails on Vulkan
-#                              (exit status 1): an undrawn primitive is a
-#                              difference, never a pass by luck
-#   parity_vk_undrawn_reference   the same with Vulkan as the reference
+#   parity_vk_scaled_refused   a stream at 2x is refused on Vulkan (exit
+#                              status 2: no context), not drawn at 1x by
+#                              luck: the scaled pass is phase 6. (It was
+#                              parity_vk_undrawn, a stream of what Vulkan
+#                              did not draw yet; at 1x it now draws every
+#                              primitive, and parity's report of undrawn
+#                              ones, jbt_unsupported_draws, has nothing
+#                              left to catch until a later phase counts
+#                              some.)
+#   parity_vk_scaled_refused_reference   the same with Vulkan as the
+#                              reference
 # The phase-3 and phase-4 seed scenes and lists are those of the 1x ones
 # in which Vulkan leaves nothing undrawn (parity reports any). The rest
 # come with the phases that draw what they need (docs/plan.md): the rest
@@ -1942,26 +1948,28 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
     ${_jb_vk_seed_tests} ${_jb_vk_phase4_lines} ${_jb_vk_seed_tests_lines} ${_jb_vk_phase4}
     ${_jb_vk_seed_tests_tex})
-  jb_expect_status(parity_vk_undrawn 1 "did not draw [0-9]+ primitives? it does not support yet"
+  jb_expect_status(parity_vk_scaled_refused 2 "vk: no context: the backend cannot run on this system"
     NOT "Vulkan validation error"
-    COMMAND test_parity fuzz 1 1 100 rect,tex)
-  # And with Vulkan as the reference: undrawn primitives fail on either side.
-  jb_expect_status(parity_vk_undrawn_reference 1
-    "vk \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
+    COMMAND test_parity --scale 2 fuzz 1 1 100 all)
+  # And with Vulkan as the reference.
+  jb_expect_status(parity_vk_scaled_refused_reference 2
+    "vk: no context: the backend cannot run on this system"
     NOT "Vulkan validation error"
-    COMMAND test_parity --reference vk --backend soft fuzz 1 1 100 rect,tex)
-  set_tests_properties(parity_vk_undrawn parity_vk_undrawn_reference PROPERTIES
+    COMMAND test_parity --reference vk --backend soft --scale 2 fuzz 1 1 100 all)
+  set_tests_properties(parity_vk_scaled_refused parity_vk_scaled_refused_reference PROPERTIES
     LABELS "parity;vk")
   set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)
   if(_jb_vk_validation)
     list(APPEND _jb_vk_run_env JB_VULKAN_VALIDATION=1)
   endif()
-  set_tests_properties(${_jb_vk_variants} parity_vk_undrawn parity_vk_undrawn_reference
+  set_tests_properties(${_jb_vk_variants} parity_vk_scaled_refused
+    parity_vk_scaled_refused_reference
     PROPERTIES ENVIRONMENT "${_jb_vk_run_env}")
   set_tests_properties(${_jb_vk_variants} PROPERTIES
     FAIL_REGULAR_EXPRESSION "Vulkan validation error")
   if(_jb_vk_env_mod)
-    set_tests_properties(${_jb_vk_variants} parity_vk_undrawn parity_vk_undrawn_reference
+    set_tests_properties(${_jb_vk_variants} parity_vk_scaled_refused
+    parity_vk_scaled_refused_reference
       PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
   endif()
 endif()

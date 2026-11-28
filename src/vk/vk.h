@@ -5,13 +5,12 @@
  * backend shares (src/raster). The core never depends on it: whoever
  * links jitterbug_vk creates the backend and hands it to a context.
  *
- * This version works at 1x only and draws fills, triangles, untextured
- * and textured (4-, 8- and 15-bit, the CLUT cache, perspective-correct
- * texturing), lines and untextured rectangles; transfers, scanout, the
- * configuration calls and the test-only operations (backend.h) are
- * complete. Textured rectangles go through the queue policy, so its
- * state stays what the software backend's would be, but are not drawn:
- * jbi_vk_unsupported_draws says that happened.
+ * This version works at 1x only and draws every primitive there: fills,
+ * triangles, lines and rectangles, untextured and textured (4-, 8- and
+ * 15-bit, the CLUT cache, perspective-correct texturing); transfers,
+ * scanout, the configuration calls and the test-only operations
+ * (backend.h) are complete. Not yet: the scaled pass (a scale above 1 is
+ * refused at creation, and configure falls back to 1x) and checkpoints.
  *
  * libvulkan is opened when a backend is created (src/vk/loader.c), not
  * linked: a program linking jitterbug_vk runs, and can fall back to the
@@ -122,7 +121,7 @@ typedef struct jbi_vk jbi_vk;
 jbi_vk *jbi_vk_from(jbi_backend *b);
 
 /* How many primitives were submitted that this version does not draw:
-   textured rectangles. */
+   none at 1x (vk.c, "Drawing"); kept for the scaled pass to come. */
 long jbi_vk_unsupported_draws(const jbi_vk *v);
 
 /* Whether the device failed after creation (lost, or out of memory in a

@@ -28,8 +28,7 @@
  * drawn together, palettes outlive their slots' reuse across batches in
  * flight (and a full pool), and perspective-correct triangles at their
  * extremes (depths, shapes, clipping, spans 1 to 64) are drawn as soft
- * draws them; textured rectangles are counted as not drawn and leave
- * VRAM alone; the device really ran the work (submissions, dispatches
+ * draws them; nothing at 1x is counted as not drawn; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
  *
@@ -460,8 +459,9 @@ static void test_config(void)
     ++checks;
 }
 
-/* Untextured and textured triangles and a line are drawn (as soft draws
-   them); a textured rectangle is counted, not drawn, VRAM untouched. */
+/* Untextured and textured triangles, a textured rectangle and a line are
+   drawn as soft draws them, and nothing is counted as not drawn: every
+   primitive is drawn at 1x. */
 static void both_submit(const jbi_prim *p);
 
 static void test_unsupported(void)
@@ -500,7 +500,7 @@ static void test_unsupported(void)
     p.u.rect.x = p.u.rect.y = 20;
     p.row0 = 20;
     p.row1 = 29;
-    vk->submit(vk, &p);
+    both_submit(&p);
     p.kind = JBI_PRIM_LINE;
     p.flags = 0;
     p.u.line.v[0].x = 40;
@@ -518,9 +518,9 @@ static void test_unsupported(void)
     soft->fill(soft, 0, 400, 16, 16, 0x7fff);
     vk->flush(vk);
     soft->flush(soft);
-    compare_vram("primitives not drawn");
-    if (jbi_vk_unsupported_draws(v) != before + 1)
-        fail("unsupported draws not counted");
+    compare_vram("every kind of primitive drawn");
+    if (jbi_vk_unsupported_draws(v) != before)
+        fail("primitives counted as not drawn");
     ++checks;
 }
 

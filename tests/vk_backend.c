@@ -1161,6 +1161,10 @@ static void test_lines_rects(void)
             line_prim(&p, l[0], l[1], l[2], l[3], 33, 31, 990, 480);
             both_submit(&p);
         }
+        /* before the rectangles of all of VRAM cover them */
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram("lines over every tile and clipped");
         for (int i = 0; i < (int)(sizeof rects / sizeof rects[0]); ++i) {
             const int *r = rects[i];
             jbi_prim p;
@@ -1176,8 +1180,8 @@ static void test_lines_rects(void)
         }
         vk->flush(vk);
         soft->flush(soft);
-        compare_vram("lines and rectangles over every tile and clipped");
-        checks += 3;
+        compare_vram("rectangles over every tile and clipped");
+        checks += 4;
     }
     vk->set_threads(vk, 1);
     soft->set_threads(soft, 1);

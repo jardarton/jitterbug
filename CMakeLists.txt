@@ -320,7 +320,7 @@ if(JB_HAVE_VULKAN)
   set(_jb_vk_spv_dir "${CMAKE_CURRENT_BINARY_DIR}/vk_shaders")
   file(MAKE_DIRECTORY "${_jb_vk_spv_dir}")
   set(_jb_vk_spv "")
-  foreach(_shader fill load copy copy_rows)
+  foreach(_shader draw load copy copy_rows)
     jb_vk_shader(_inc "${CMAKE_CURRENT_SOURCE_DIR}/src/vk/shaders/${_shader}.comp"
       "${_jb_vk_spv_dir}")
     list(APPEND _jb_vk_spv "${_inc}")
@@ -341,6 +341,7 @@ if(JB_HAVE_VULKAN)
   foreach(_t ${_jb_vk_targets})
     add_library(${_t} STATIC
       src/vk/batch.c
+      src/vk/draw.c
       src/vk/loader.c
       src/vk/shaders.c
       src/vk/transfer.c

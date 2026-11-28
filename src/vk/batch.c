@@ -204,6 +204,15 @@ int jbi_vk_reserve(jbi_vk *s, size_t bytes, uint32_t *offset)
     *offset = 0;
     if (s->failed)
         return 0;
+    if (s->released) {
+        /* Released draws go first (vk.c, "Drawing"), and may take staging
+           of their own or submit the batch. */
+        jbi_vk_draw_queue(s);
+        if (s->failed)
+            return 0;
+        b = &s->batches[s->open];
+        at = (b->used + 3) & ~(size_t)3;
+    }
     if (at + bytes > JBI_VK_STAGING || b->commands >= JBI_VK_BATCH_COMMANDS) {
         /* Submitting opens the next batch only after waiting for what the
            device last did with it; if that (or the submission) failed,
@@ -342,15 +351,21 @@ void jbi_vk_submit(jbi_vk *s)
     jbi_vk_batch *b = &s->batches[s->open];
     VkTimelineSemaphoreSubmitInfo timeline;
     VkSubmitInfo info;
-    uint64_t value = s->submitted + 1;
+    uint64_t value;
     VkResult r;
 
     if (s->failed)
         return;
+    if (s->released)
+        jbi_vk_draw_queue(s); /* released draws (vk.c, "Drawing") */
+    if (s->failed)
+        return;
+    b = &s->batches[s->open]; /* which drawing may have submitted */
     jbi_vk_emit_load(s); /* which begins the batch if nothing else did */
     if (s->failed || !b->recording)
         return;
     b->recording = 0;
+    value = s->submitted + 1;
     r = JBI_VK_TRY(&s->dev, EndCommandBuffer, b->cmd);
     if (r == VK_SUCCESS)
         r = jbi_vk_buffer_flush(&s->dev, &b->staging, 0, b->used);

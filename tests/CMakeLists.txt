@@ -1760,7 +1760,8 @@ endif()
 #   parity_jbc_phase2_vk       the one conformance list of transfers alone
 #                              (mask-bit), through the public API
 #   seed_09-display_24bit_vk   seed_09-display_24bit replayed on Vulkan
-#   parity_vk_undrawn          a stream with triangles fails on Vulkan
+#   parity_vk_undrawn          a stream of textured primitives (which
+#                              Vulkan does not draw yet) fails on Vulkan
 #                              (exit status 1): an undrawn primitive is a
 #                              difference, never a pass by luck
 #   parity_vk_undrawn_reference   the same with Vulkan as the reference
@@ -1798,12 +1799,12 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set_tests_properties(seed_09-display_24bit_vk PROPERTIES LABELS "backend;vk")
   jb_expect_status(parity_vk_undrawn 1 "did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error"
-    COMMAND test_parity fuzz 1 1 100 tri)
+    COMMAND test_parity fuzz 1 1 100 tex)
   # And with Vulkan as the reference: undrawn primitives fail on either side.
   jb_expect_status(parity_vk_undrawn_reference 1
     "vk \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error"
-    COMMAND test_parity --reference vk --backend soft fuzz 1 1 100 tri)
+    COMMAND test_parity --reference vk --backend soft fuzz 1 1 100 tex)
   set_tests_properties(parity_vk_undrawn parity_vk_undrawn_reference PROPERTIES
     LABELS "parity;vk")
   set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)

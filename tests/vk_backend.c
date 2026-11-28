@@ -10,7 +10,8 @@
  * combination), stores, and 15- and 24-bit scanout (the default area,
  * display off, wrapping, the limits), then a long random mix. Also: the
  * thread counts it reports equal soft's; scale > 1 falls back to 1x with
- * VRAM kept; triangles, rectangles and lines are counted as not drawn and
+ * VRAM kept; an untextured triangle is drawn as soft draws it, and
+ * textured triangles, rectangles and lines are counted as not drawn and
  * leave VRAM alone; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
@@ -440,7 +441,9 @@ static void test_config(void)
     ++checks;
 }
 
-/* Triangles, rectangles and lines: counted, not drawn, VRAM untouched. */
+/* An untextured triangle is drawn (as soft draws it); textured
+   triangles, rectangles and lines are counted, not drawn, VRAM
+   untouched. */
 static void test_unsupported(void)
 {
     jbi_vk *v = jbi_vk_from(vk);
@@ -458,7 +461,9 @@ static void test_unsupported(void)
     p.u.tri.qy[2] = 100 << 8;
     p.row0 = 0;
     p.row1 = 100;
+    p.u.tri.v[0].r = 200;
     vk->submit(vk, &p);
+    soft->submit(soft, &p);
     p.flags = JBI_F_TEXTURED;
     p.depth = 4;
     p.tex.and_x = p.tex.and_y = 0xff;
@@ -474,6 +479,19 @@ static void test_unsupported(void)
     p.u.rect.x = p.u.rect.y = 20;
     p.row0 = 20;
     p.row1 = 29;
+    vk->submit(vk, &p);
+    p.kind = JBI_PRIM_LINE;
+    p.flags = 0;
+    p.u.line.v[0].x = 40;
+    p.u.line.v[0].y = 40;
+    p.u.line.v[1].x = 90;
+    p.u.line.v[1].y = 60;
+    p.u.line.qx[0] = 40 << 8;
+    p.u.line.qy[0] = 40 << 8;
+    p.u.line.qx[1] = 90 << 8;
+    p.u.line.qy[1] = 60 << 8;
+    p.row0 = 40;
+    p.row1 = 60;
     vk->submit(vk, &p);
     vk->fill(vk, 0, 400, 16, 16, 0x7fff);
     soft->fill(soft, 0, 400, 16, 16, 0x7fff);

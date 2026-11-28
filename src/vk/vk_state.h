@@ -1,9 +1,10 @@
 /*
  * The Vulkan backend's state, shared by its files: vk.c (the backend
  * operations, the queue policy's events), batch.c (command buffers,
- * staging, barriers, submission), transfer.c (fill, load, store, copy,
- * scanout) and shaders.c (the embedded SPIR-V). vk.c's opening comment is
- * the design: memory, batches and synchronisation.
+ * staging, barriers, submission), draw.c (the queue of records and its
+ * binning into tiles), transfer.c (fill, load, store, copy, scanout) and
+ * shaders.c (the embedded SPIR-V). vk.c's opening comment is the design:
+ * memory, batches, drawing and synchronisation.
  */
 #ifndef JBI_VK_VK_STATE_H
 #define JBI_VK_VK_STATE_H
@@ -21,9 +22,13 @@ enum {
     /* Batches (vk.c, "Batches"): command buffers in flight at once, each
        with its own staging. */
     JBI_VK_BATCHES = 3,
-    /* A batch's staging: a whole-VRAM load (1 MiB) fits, as do a full
-       queue's fill records (8192 x 32 bytes) and many row loads. */
+    /* A batch's staging: a whole-VRAM load (1 MiB) fits, as do two
+       drawing dispatches (JBI_VK_CHUNK) and many row loads. */
     JBI_VK_STAGING = 2 << 20,
+    /* The most staging one drawing dispatch's records, tile headers and
+       record lists take (vk.c, "Drawing"): a queue that needs more is
+       drawn in several dispatches, in order. */
+    JBI_VK_CHUNK = JBI_VK_STAGING / 2,
     /* Commands a batch records before it is submitted, which bounds the
        command buffer and how long the device waits for work. */
     JBI_VK_BATCH_COMMANDS = 2048,
@@ -49,7 +54,7 @@ _Static_assert((int)JBI_VK_POOL >= (int)JBI_POLICY_POOL_MIN, "the policy's small
 
 /* The pipelines (shaders.c). */
 enum {
-    JBI_VK_PIPE_FILL,
+    JBI_VK_PIPE_DRAW,
     JBI_VK_PIPE_LOAD,
     JBI_VK_PIPE_COPY,
     JBI_VK_PIPE_COPY_ROWS,
@@ -98,9 +103,17 @@ struct jbi_vk {
     jbi_vk_load load;
 
     jbi_policy policy;
-    jbi_fill_rec *fills; /* the queue's fills, JBI_VK_QUEUE_MAX */
-    int nfills;
-    int queued;          /* everything queued, fills or not */
+    /* The primitives to draw (vk.c, "Drawing"), in order: their records
+       packed in recs (JBI_VK_QUEUE_MAX of the largest, jbi_tri_rec),
+       record k at word rec_at[k] (rec_at[nrecs] the end), and the tiles
+       each may write. released: they are released work (DRAW events),
+       drawn before anything else is recorded; else they are the policy's
+       queue, drawn at its FLUSH. */
+    uint32_t *recs;
+    uint32_t *rec_at;    /* JBI_VK_QUEUE_MAX + 1 */
+    jbi_tiles *rec_tiles; /* JBI_VK_QUEUE_MAX */
+    int nrecs;
+    int released;
 
     int threads, dither;
     int persp_span, persp_span_1x; /* jbi_config's, after their defaults */
@@ -149,8 +162,20 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r);
 int jbi_vk_pipelines_create(jbi_vk *s);
 void jbi_vk_pipelines_destroy(jbi_vk *s);
 
+/* draw.c: the queue of records (vk.c, "Drawing"). */
+/* Allocates the queue (JBI_VK_OK or JBI_VK_NO_MEMORY); freed by
+   jbi_vk_queue_free. */
+int jbi_vk_queue_alloc(jbi_vk *s);
+void jbi_vk_queue_free(jbi_vk *s);
+/* p's record added to the queue if this version draws p and it draws
+   anything (the queue has room: the caller sees to it). */
+void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p);
+/* Whether this version draws p (else it is counted as not drawn). */
+int jbi_vk_draws(const jbi_prim *p);
+/* Draws every record in the queue, in order, and empties it. */
+void jbi_vk_draw_queue(jbi_vk *s);
+
 /* transfer.c: the backend operations. */
-void jbi_vk_fill_queue(jbi_vk *s);
 void jbi_vk_op_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color);
 void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
                     jbi_mask mask);

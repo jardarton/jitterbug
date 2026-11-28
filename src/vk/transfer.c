@@ -1,7 +1,8 @@
 /*
  * The Vulkan backend's VRAM transfers and scanout (backend.h), with the
  * software backend's semantics (src/soft/transfer.c, scanout.c) at 1x:
- * fills queued through the queue policy, loads staged and drawn by
+ * fills queued through the queue policy (and drawn with the other
+ * primitives, draw.c), loads staged and drawn by
  * load.comp, copies by copy.comp or, where source and destination share
  * words, copy_rows.comp, stores and scanouts read back whole VRAM rows.
  */
@@ -13,94 +14,10 @@
 /* Fills */
 
 /* Queued like a primitive, as the policy's record (jbi_policy_fill); the
-   sink keeps it (vk.c) and jbi_vk_fill_queue draws the queue. */
+   sink keeps it with the others (vk.c, "Drawing"; draw.c). */
 void jbi_vk_op_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color)
 {
     jbi_policy_fill(&((jbi_vk *)b)->policy, x, y, w, h, color);
-}
-
-/* Record numbers a fill dispatch's tiles list at most: a full queue of
-   whole-VRAM fills (8192 x 512 tiles) is drawn in several dispatches. */
-enum { FILL_BINS = 65536 };
-
-/* The tiles a fill covers, and how many. */
-static uint32_t fill_tiles(const jbi_fill_rec *f, jbi_tiles *t)
-{
-    uint32_t n = 0;
-
-    memset(t, 0, sizeof *t);
-    jbi_tiles_mark(t, f->x, f->y, f->w, f->h);
-    for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        n += (uint32_t)__builtin_popcount(t->row[r]);
-    return n;
-}
-
-/*
- * The queue's fills in order (the policy's FLUSH or ALONE), binned into
- * the 32x32-pixel tiles they cover: per dispatch, the records, one header
- * per tile with records (the tile, and the range of its record numbers)
- * and the record numbers, tile by tile in queue order, all in staging.
- * fill.comp gives each tile a workgroup. A chunk of the queue that would
- * bin more than FILL_BINS goes in a dispatch of its own, after the one
- * before (the barrier between them keeps the order).
- */
-void jbi_vk_fill_queue(jbi_vk *s)
-{
-    _Static_assert(sizeof(jbi_fill_rec) == 8 * sizeof(uint32_t), "fill.comp reads 8 words");
-    enum { TILES = JBI_TILE_ROWS * JBI_TILE_COLS };
-    int first = 0;
-
-    while (first < s->nfills && !s->failed) {
-        uint32_t count[TILES] = {0}, at[TILES], bins = 0, ntiles = 0, pos = 0, push[3], off;
-        uint32_t *recs, *head, *index;
-        jbi_tiles t;
-        int end = first;
-
-        while (end < s->nfills) {
-            uint32_t n = fill_tiles(&s->fills[end], &t);
-
-            if (end > first && bins + n > FILL_BINS)
-                break;
-            bins += n;
-            for (int r = 0; r < JBI_TILE_ROWS; ++r)
-                for (int c = 0; c < JBI_TILE_COLS; ++c)
-                    if (t.row[r] & (1u << c))
-                        ++count[r * JBI_TILE_COLS + c];
-            ++end;
-        }
-        for (int i = 0; i < TILES; ++i)
-            ntiles += count[i] != 0;
-        if (!jbi_vk_reserve(s,
-                            (size_t)(end - first) * sizeof *s->fills +
-                                (ntiles * 3 + bins) * sizeof(uint32_t),
-                            &off))
-            return;
-        recs = jbi_vk_staged(s, off);
-        memcpy(recs, s->fills + first, (size_t)(end - first) * sizeof *s->fills);
-        head = recs + (end - first) * 8;
-        index = head + ntiles * 3;
-        for (int i = 0; i < TILES; ++i) {
-            if (count[i] == 0)
-                continue;
-            *head++ = (uint32_t)i; /* column | row << 5 */
-            *head++ = pos;
-            *head++ = count[i];
-            at[i] = pos;
-            pos += count[i];
-        }
-        for (int k = first; k < end; ++k) {
-            (void)fill_tiles(&s->fills[k], &t);
-            for (int r = 0; r < JBI_TILE_ROWS; ++r)
-                for (int c = 0; c < JBI_TILE_COLS; ++c)
-                    if (t.row[r] & (1u << c))
-                        index[at[r * JBI_TILE_COLS + c]++] = (uint32_t)(k - first);
-        }
-        push[0] = off / 4;
-        push[1] = off / 4 + (uint32_t)(end - first) * 8;
-        push[2] = push[1] + ntiles * 3;
-        jbi_vk_dispatch(s, JBI_VK_PIPE_FILL, push, sizeof push, ntiles, 1);
-        first = end;
-    }
 }
 
 /* ------------------------------------------------------------------------ */

@@ -21,8 +21,8 @@
  *     is such memory): store and scanout copy the rows they need into it
  *     and wait.
  *   - each batch's staging (below), host-visible (coherent where there is
- *     such memory): what the CPU hands the device, loads' pixels and fills'
- *     records and tile lists.
+ *     such memory): what the CPU hands the device, loads' pixels and the
+ *     drawing dispatches' records and tile lists ("Drawing").
  * Memory that is not host-coherent is flushed after the CPU writes staging
  * (when its batch is submitted) and invalidated before the CPU reads the
  * readback buffer, from nonCoherentAtomSize-aligned offsets (loader.c).
@@ -67,9 +67,9 @@
  *     before: a barrier's first scope reaches every command submitted
  *     earlier on the queue, so it orders batches too. Dispatches within a
  *     command never conflict, because each word has one owner. The coarse
- *     barrier is right for transfers, which mostly run alone; drawing
- *     dispatches (later) will be ordered the same way, at the hazards the
- *     policy flushes at.
+ *     barrier is right for transfers, which mostly run alone, and orders
+ *     drawing dispatches ("Drawing") among themselves and with everything
+ *     around them the same way.
  *   - Host access: the CPU's writes to staging reach the device through
  *     the queue submission (which makes earlier host writes available and
  *     visible to it); the readback copy is followed by a transfer-to-host
@@ -100,6 +100,13 @@
  * only the backend's own host memory is freed. A leak is the one outcome
  * the specification allows there; the process can still exit.
  *
+ * Drawing
+ * -------
+ * This version draws fills and untextured triangles, at 1x; vk_submit
+ * counts textured triangles, rectangles and lines as not drawn
+ * (jbi_vk_unsupported_draws) and draws nothing of them, but the policy
+ * sees every one.
+ *
  * The queue policy runs in the software backend's mode for the same
  * configuration (set_mode): with one thread at 1x no queue, each
  * primitive a DRAW, otherwise a queue of JBI_VK_QUEUE_MAX split between
@@ -109,10 +116,50 @@
  * (src/core/backend.h, "Released work"), which the parity runner and the
  * seed traces compare. (When textured primitives are drawn, a DRAW that
  * samples its own tiles must be drawn serially here, as an ALONE is, since
- * a dispatch's invocations run together.) The sink records what each event
- * asks for and returns; it keeps the queue's fills as jbi_fill_rec records
- * (src/raster/setup.h), which a FLUSH draws, binned into tiles on the CPU
- * (transfer.c), in one dispatch for most queues.
+ * a dispatch's invocations run together. Untextured ones read nothing but
+ * the pixels they write, never self-sample and are never ALONE.)
+ *
+ * The queue (draw.c). Each primitive drawn becomes its record
+ * (src/raster/setup.h: jbi_fill_rec, jbi_tri_rec, with the software
+ * backend's 1x pass options) when its event comes, so that a later
+ * configuration (dithering) cannot change it, and is kept on the CPU in
+ * event order with the 32x32-pixel tiles it may write: a fill's rectangle,
+ * wrapping; for a triangle, the reach of its spans on each tile row within
+ * its bounds (draw.c, tri_tiles), outside which it covers no pixel. A
+ * primitive whose record draws nothing (setup.h) is not kept. QUEUE adds a
+ * record and FLUSH draws them all. DRAW adds one and releases it: released
+ * records are drawn before anything else is recorded (jbi_vk_reserve and
+ * jbi_vk_submit draw them first, and so does a QUEUE after a change of
+ * mode), so consecutive DRAWs share dispatches while every later command,
+ * a raw read included, still finds them drawn, as the software backend's
+ * drawing at once leaves them; a POKE (write_raw) lands after them, as it
+ * must. At most JBI_VK_QUEUE_MAX records wait: the policy's queue flushes
+ * there, and released ones are drawn at that count.
+ *
+ * Dispatches (jbi_vk_draw_queue). The records, in order, in dispatches of
+ * draw.comp, each taking as many as fit JBI_VK_CHUNK bytes of staging
+ * with room for every tile's header: at least one (any one record does,
+ * covering every tile), so neither a long queue, nor a tile listing
+ * thousands of records, nor a triangle over all 512 tiles is ever too
+ * large, and nothing is dropped. A dispatch's staging holds the records
+ * as built, a header per tile with records (the tile, column | row << 5,
+ * and its entries' first and count) and the entries, each a record's word
+ * offset, tile by tile in queue order. One workgroup of 128 invocations
+ * per tile listed (the device minimum, apart from the tile grid); each
+ * invocation owns 4 words (8 pixels) of one row of the tile, reads them
+ * once, applies every record of the tile to them in order (setup.h's
+ * closed forms for coverage and colour, dithering, the mask check against
+ * what it holds, the blend with it, the mask bit set) and writes back the
+ * words that changed. One owner a word, so each pixel's writes come in
+ * queue order without atomics or interlock; no record reaches a pixel
+ * outside its tiles, so tiles are independent. A barrier comes before
+ * every command (Synchronisation), so successive dispatches, and the
+ * transfers and snapshots at which the policy ends a queue (its hazards),
+ * are ordered with the drawing. A dispatch's staging is reserved in the
+ * batch it is recorded in (jbi_vk_reserve submits the open batch first
+ * when it has no room), flushed with the batch where memory is not
+ * coherent, and reused only after the wait for that batch's timeline
+ * value (Batches).
  */
 #include <string.h>
 
@@ -121,27 +168,6 @@
 
 /* ------------------------------------------------------------------------ */
 /* The queue policy's events */
-
-/* One more queued primitive; only fills are kept (the others are not
-   drawn in this version). */
-static void enqueue(jbi_vk *s, const jbi_prim *p)
-{
-    if (p->kind == JBI_PRIM_FILL) {
-        jbi_pass pass;
-
-        memset(&pass, 0, sizeof pass);
-        pass.scale = 1;
-        jbi_rec_fill(&s->fills[s->nfills++], p, &pass);
-    }
-    ++s->queued;
-}
-
-static void draw_queue(jbi_vk *s)
-{
-    jbi_vk_fill_queue(s);
-    s->nfills = 0;
-    s->queued = 0;
-}
 
 /* A copy of the given regions between the backend's buffers. */
 static void copy_buffer(jbi_vk *s, VkBuffer from, VkBuffer to, uint32_t n,
@@ -193,18 +219,27 @@ static void vk_event(void *user, const jbi_policy_event *e)
 
     switch (e->kind) {
     case JBI_POLICY_QUEUE:
-        enqueue(s, e->prim);
+        /* Draws released before a change of mode come first. */
+        if (s->released)
+            jbi_vk_draw_queue(s);
+        jbi_vk_queue_add(s, e->prim);
         break;
     case JBI_POLICY_FLUSH:
-        draw_queue(s);
+        jbi_vk_draw_queue(s);
         break;
     case JBI_POLICY_ALONE:
+        /* Only textured primitives are ALONE, which this version does not
+           draw; the queue is empty. A queue of one. */
+        jbi_vk_queue_add(s, e->prim);
+        jbi_vk_draw_queue(s);
+        break;
     case JBI_POLICY_DRAW:
-        /* ALONE comes only for textured primitives, not drawn yet; DRAW
-           for every primitive with one thread (no queue). Either is a
-           queue of one. */
-        enqueue(s, e->prim);
-        draw_queue(s);
+        /* Released at once, drawn before anything else is recorded
+           (batch.c), with the DRAWs after it in one dispatch. */
+        jbi_vk_queue_add(s, e->prim);
+        s->released = s->nrecs > 0;
+        if (s->nrecs == JBI_VK_QUEUE_MAX)
+            jbi_vk_draw_queue(s);
         break;
     case JBI_POLICY_SNAPSHOT:
         snapshot(s, e);
@@ -247,10 +282,10 @@ static void vk_submit(jbi_backend *b, const jbi_prim *p)
 {
     jbi_vk *s = (jbi_vk *)b;
 
-    /* Not drawn in this version, but the policy sees it: its CLUT cache,
-       snapshots, hazards and flushes stay what the software backend's
-       would be. */
-    if (p->kind != JBI_PRIM_FILL)
+    /* What this version does not draw (textured triangles, rectangles,
+       lines) the policy still sees: its CLUT cache, snapshots, hazards and
+       flushes stay what the software backend's would be. */
+    if (!jbi_vk_draws(p))
         ++s->unsupported;
     jbi_policy_submit(&s->policy, p);
 }
@@ -327,7 +362,7 @@ static void release(jbi_vk *s)
         }
         jbi_vk_device_close(&s->dev);
     }
-    jbi_free(&alloc, s->fills);
+    jbi_vk_queue_free(s);
     jbi_free(&alloc, s);
 }
 
@@ -451,8 +486,8 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     if (s == NULL)
         return NULL;
     s->alloc = cfg->alloc;
-    s->fills = jbi_calloc(&s->alloc, JBI_VK_QUEUE_MAX, sizeof *s->fills);
-    if (s->fills != NULL)
+    r = jbi_vk_queue_alloc(s);
+    if (r == JBI_VK_OK)
         r = jbi_vk_device_open(&s->dev, opt, &s->alloc, cfg->log, cfg->log_user);
     if (r == JBI_VK_OK)
         r = jbi_vk_buffer_create(&s->dev, &s->vram, JBI_VK_VRAM_BYTES, plane, 0,

@@ -8,8 +8,8 @@
 
 #include "vk/vk_state.h"
 
-static const uint32_t spv_fill[] = {
-#include "fill.spv.inc"
+static const uint32_t spv_draw[] = {
+#include "draw.spv.inc"
 };
 static const uint32_t spv_load[] = {
 #include "load.spv.inc"
@@ -58,7 +58,7 @@ int jbi_vk_pipelines_create(jbi_vk *s)
         const uint32_t *code;
         size_t bytes;
     } shaders[JBI_VK_PIPES] = {
-        [JBI_VK_PIPE_FILL] = {spv_fill, sizeof spv_fill},
+        [JBI_VK_PIPE_DRAW] = {spv_draw, sizeof spv_draw},
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
         [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
         [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},

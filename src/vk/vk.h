@@ -5,12 +5,12 @@
  * backend shares (src/raster). The core never depends on it: whoever
  * links jitterbug_vk creates the backend and hands it to a context.
  *
- * This version works at 1x only and draws fills; transfers, scanout, the
- * configuration calls and the test-only operations (backend.h) are
- * complete. Triangles, rectangles and lines
- * go through the queue policy, so its state stays what the software
- * backend's would be, but are not drawn: jbi_vk_unsupported_draws says
- * that happened.
+ * This version works at 1x only and draws fills and untextured
+ * triangles; transfers, scanout, the configuration calls and the
+ * test-only operations (backend.h) are complete. Textured triangles,
+ * rectangles and lines go through the queue policy, so its state stays
+ * what the software backend's would be, but are not drawn:
+ * jbi_vk_unsupported_draws says that happened.
  *
  * libvulkan is opened when a backend is created (src/vk/loader.c), not
  * linked: a program linking jitterbug_vk runs, and can fall back to the
@@ -120,8 +120,8 @@ typedef struct jbi_vk jbi_vk;
 /* The backend as a Vulkan one, or NULL if it is another kind. */
 jbi_vk *jbi_vk_from(jbi_backend *b);
 
-/* How many triangles, rectangles and lines were submitted, which this
-   version does not draw. */
+/* How many primitives were submitted that this version does not draw:
+   textured triangles, rectangles and lines. */
 long jbi_vk_unsupported_draws(const jbi_vk *v);
 
 /* Whether the device failed after creation (lost, or out of memory in a

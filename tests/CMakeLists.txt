@@ -1862,12 +1862,19 @@ endif()
 #                              in one process, as recorded and on 8 threads
 #   seed_multi_vk              seed_multi's pairs of 1x scenes, two
 #                              Vulkan contexts interleaved and at once
+#   friendly_scene_vk, sprite_scene_vk, draw3d_scene_vk, api_golden_vk,
+#   console_scene_<run>_vk, first_light_<run>_vk, demo_<run>_vk
+#                              the public API's stored-hash scenes and the
+#                              examples with jb_create forced onto Vulkan
+#                              (vk_force.c): every 1x run on Vulkan, on one
+#                              thread and four, against the stored hashes
 # With those, every 1x seed scene and conformance stream is compared on
 # Vulkan, and every test on the backend selection runs its 1x cases there;
 # 20-hires_threads and 27-persp_threads configure 2x on the way and wait
 # for the scaled pass. Phase 6 (the scaled pass, docs/plan.md) brings the
 # rest: the scaled scenes, seed_rtt, the scaled cases of checkpoint,
-# clut_cache, gpu_smoke and seed_fixes, seed_multi's own pairs,
+# clut_cache, gpu_smoke and seed_fixes, seed_multi's own pairs, the
+# scenes' and examples' scaled runs on Vulkan (demo's tour among them),
 # seed_sequence, seed_scale*, parity_seed, parity_seed_scale3,
 # parity_jbc_2x and parity_fuzz_all_3x. Until then
 #   JB_TEST_BACKEND=vk ctest -L backend
@@ -2006,6 +2013,56 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
         21-persp_floor_1x 03-textures 23-persp_clamp_1x 08-transfers_and_order)
     list(APPEND _jb_vk_phase5 seed_sequence_1x_8t_vk seed_multi_vk)
   endif()
+  # The public API's stored-hash scenes with jb_create forced onto
+  # Vulkan (vk_force.c: every context at 1x on Vulkan, those above 1x on
+  # soft until the scaled pass, counted): the scenes' 1x runs draw on
+  # Vulkan through the whole public API, on one thread and four, and
+  # every hash must still match. Not in a shared build, whose library
+  # does not export jbi_api_create. console_scene's runs are chosen by
+  # name, as it sets its scale after jb_create; the examples' are in
+  # their own directories (examples/*/CMakeLists.txt, jb_vk_force).
+  if(NOT BUILD_SHARED_LIBS)
+    add_library(jb_vk_force STATIC vk_force.c)
+    set_target_properties(jb_vk_force PROPERTIES
+      C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_include_directories(jb_vk_force PRIVATE
+      ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(jb_vk_force PRIVATE jb_build_flags PUBLIC jitterbug jitterbug_vk)
+    target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create)
+    set(_jb_vk_api)
+    foreach(_scene friendly_scene sprite_scene draw3d_scene)
+      add_executable(test_${_scene}_vk ${_scene}.c)
+      target_link_libraries(test_${_scene}_vk PRIVATE jb_vk_force jb_build_flags)
+      set_target_properties(test_${_scene}_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME ${_scene}_vk
+        COMMAND test_${_scene}_vk ${CMAKE_CURRENT_SOURCE_DIR}/${_scene}.txt)
+      list(APPEND _jb_vk_api ${_scene}_vk)
+    endforeach()
+    add_executable(test_api_golden_vk api_golden.c)
+    target_link_libraries(test_api_golden_vk PRIVATE jb_vk_force jb_trace jb_build_flags)
+    set_target_properties(test_api_golden_vk PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME api_golden_vk COMMAND test_api_golden_vk ${_jb_seed_traces})
+    add_executable(test_console_scene_vk console_scene/main.c)
+    target_link_libraries(test_console_scene_vk PRIVATE console_scene jb_vk_force jb_build_flags)
+    set_target_properties(test_console_scene_vk PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    list(APPEND _jb_vk_api api_golden_vk)
+    foreach(_run base short persp nodither)
+      add_test(NAME console_scene_${_run}_vk
+        COMMAND test_console_scene_vk --threads 1
+          --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt ${_run})
+      list(APPEND _jb_vk_api console_scene_${_run}_vk)
+    endforeach()
+    if(JB_THREADS)
+      add_test(NAME console_scene_base_4t_vk
+        COMMAND test_console_scene_vk --threads 4
+          --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt base)
+      list(APPEND _jb_vk_api console_scene_base_4t_vk)
+    endif()
+    list(APPEND _jb_vk_phase5_api ${_jb_vk_api})
+  endif()
   set_tests_properties(${_jb_vk_phase5} PROPERTIES LABELS "backend;phase5;vk")
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
     ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5}
@@ -2033,6 +2090,25 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     set_tests_properties(${_jb_vk_variants} parity_vk_scaled_refused
     parity_vk_scaled_refused_reference
       PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
+  endif()
+  # jb_vk_force_tests(TEST...): tests of programs linked with jb_vk_force,
+  # in the environment of the other Vulkan variants (JB_TEST_BACKEND is
+  # not read there; vk_force.c puts them on Vulkan), labelled phase5;vk,
+  # failing on a validation error or on no context made on Vulkan. Also
+  # for the examples' directories, which come after this one.
+  set_property(GLOBAL PROPERTY JB_VK_TEST_ENV "${_jb_vk_run_env}")
+  set_property(GLOBAL PROPERTY JB_VK_TEST_ENV_MOD "${_jb_vk_env_mod}")
+  function(jb_vk_force_tests)
+    get_property(_env GLOBAL PROPERTY JB_VK_TEST_ENV)
+    get_property(_mod GLOBAL PROPERTY JB_VK_TEST_ENV_MOD)
+    set_tests_properties(${ARGN} PROPERTIES LABELS "phase5;vk" ENVIRONMENT "${_env}"
+      FAIL_REGULAR_EXPRESSION "Vulkan validation error;jb_vk_force: no context on Vulkan")
+    if(_mod)
+      set_tests_properties(${ARGN} PROPERTIES ENVIRONMENT_MODIFICATION "${_mod}")
+    endif()
+  endfunction()
+  if(_jb_vk_phase5_api)
+    jb_vk_force_tests(${_jb_vk_phase5_api})
   endif()
 endif()
 # ---- end of the tests on Vulkan -----------------------------------------------

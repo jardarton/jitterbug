@@ -67,6 +67,26 @@ if(JB_TESTS)
   if(JB_THREADS)
     add_test(NAME demo_4t COMMAND demo-headless --threads 4 --expect ${_demo_expected})
   endif()
+  # demo_<run>_vk: the runs at 1x throughout (not tour, which goes to 2x
+  # to 4x and back) with jb_create forced onto Vulkan (tests/vk_force.c,
+  # jb_vk_force), on lavapipe with validation, where the tests build has it.
+  if(TARGET jb_vk_force)
+    add_executable(demo-headless-vk main_headless.c)
+    target_link_libraries(demo-headless-vk PRIVATE demo_scene demo_png jb_vk_force)
+    jb_demo_c99(demo-headless-vk)
+    set(_demo_vk)
+    foreach(_run base persp nodither nocache wide float nofog short)
+      add_test(NAME demo_${_run}_vk
+        COMMAND demo-headless-vk --threads 1 --expect ${_demo_expected} ${_run})
+      list(APPEND _demo_vk demo_${_run}_vk)
+    endforeach()
+    if(JB_THREADS)
+      add_test(NAME demo_short_4t_vk
+        COMMAND demo-headless-vk --threads 4 --expect ${_demo_expected} short)
+      list(APPEND _demo_vk demo_short_4t_vk)
+    endif()
+    jb_vk_force_tests(${_demo_vk})
+  endif()
   # The gap check (main_headless.c, --gaps): over the whole loop, at 1x and
   # 2x, 4:3 and widescreen, no pixel that must show the world lets the
   # clear colour through (a crack along a chunk seam, a face culled on a

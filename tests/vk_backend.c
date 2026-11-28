@@ -13,7 +13,9 @@
  * VRAM kept; untextured triangles are drawn as soft draws them (crowded
  * in one tile, more than a dispatch or the queue holds, over every tile,
  * clipped), the tiles they are binned into hold every pixel they cover,
- * and textured triangles, rectangles and lines are counted as
+ * the change from drawing at once to a queue keeps released draws, POKEs
+ * and queued ones in order, dithering switched off for the backend stays
+ * off for what was drawn then, and textured triangles, rectangles and lines are counted as
  * not drawn and leave VRAM alone; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
@@ -735,6 +737,125 @@ static void test_triangles(void)
     soft->set_threads(soft, 1);
 }
 
+/* Both backends' raw 1x planes (backend.h, read_raw: the released work,
+   nothing queued) compared, and on the Vulkan one pixel (x, y), if want
+   is not -1, checked. */
+static void compare_raw(int x, int y, int want, const char *what)
+{
+    char msg[200];
+
+    soft->test->read_raw(soft, JBI_PLANE_1X, 0, 0, JBI_VRAM_W, JBI_VRAM_H, buf_a);
+    vk->test->read_raw(vk, JBI_PLANE_1X, 0, 0, JBI_VRAM_W, JBI_VRAM_H, buf_b);
+    ++checks;
+    if (memcmp(buf_a, buf_b, (size_t)JBI_VRAM_W * JBI_VRAM_H * 2) != 0) {
+        size_t i = 0;
+
+        while (buf_a[i] == buf_b[i])
+            ++i;
+        snprintf(msg, sizeof msg, "%s: raw 1x plane differs at (%d, %d): soft %04x, vulkan %04x",
+                 what, (int)(i % JBI_VRAM_W), (int)(i / JBI_VRAM_W), buf_a[i], buf_b[i]);
+        fail(msg);
+    } else if (want >= 0 && buf_b[(size_t)y * JBI_VRAM_W + x] != want) {
+        snprintf(msg, sizeof msg, "%s: (%d, %d) is %04x on both, want %04x", what, x, y,
+                 buf_b[(size_t)y * JBI_VRAM_W + x], want);
+        fail(msg);
+    }
+}
+
+/* An opaque flat triangle (0, 0) (n, 0) (0, n) moved by (dx, dy), of one
+   colour, on both. */
+static void both_flat_tri(int dx, int dy, int n, int r, int g, int b, int flags, int dither)
+{
+    int v[6] = {dx, dy, dx + n, dy, dx, dy + n};
+    jbi_prim p;
+
+    tri_prim(&p, v, 0, 0, 1023, 511);
+    p.flags = (uint8_t)flags;
+    p.dither = (uint8_t)dither;
+    p.check_mask = 0;
+    p.set_mask = 0;
+    for (int i = 0; i < 3; ++i) {
+        p.u.tri.v[i].r = r;
+        p.u.tri.v[i].g = g;
+        p.u.tri.v[i].b = b;
+    }
+    both_submit(&p);
+}
+
+/*
+ * From drawing at once to a queue. On one thread triangle A is a DRAW,
+ * released at once and (on Vulkan) kept to share a dispatch; then four
+ * threads, and triangle B over it is queued. The raw plane must show A
+ * and not B: the first QUEUE after the change draws the released A, and
+ * does not release B with it. A POKE over both then lands after A and
+ * before B, and after the flush B is drawn over it.
+ */
+static void test_release_to_queue(void)
+{
+    uint16_t poke[16 * 16];
+
+    if (soft->set_threads(soft, 1) != 1 || vk->set_threads(vk, 1) != 1)
+        return;
+    both_fill(0, 0, 128, 64, 0x0000);
+    vk->flush(vk);
+    soft->flush(soft);
+    both_flat_tri(0, 0, 60, 248, 0, 0, 0, 0); /* A: red, 0x001f */
+    if (soft->set_threads(soft, 4) != 4 || vk->set_threads(vk, 4) != 4) {
+        printf("release to queue: skipped, this build runs one thread\n");
+        return;
+    }
+    both_flat_tri(10, 0, 60, 0, 248, 0, 0, 0); /* B: green, 0x03e0, queued */
+    compare_raw(20, 5, 0x001f, "a released draw, then a queued one over it");
+    for (int i = 0; i < 16 * 16; ++i)
+        poke[i] = 0x7c00; /* blue */
+    soft->test->write_raw(soft, JBI_PLANE_1X, 16, 0, 16, 16, poke);
+    vk->test->write_raw(vk, JBI_PLANE_1X, 16, 0, 16, 16, poke);
+    compare_raw(20, 5, 0x7c00, "a POKE after the released draw, before the queued one");
+    compare_raw(5, 5, 0x001f, "the released draw beside the POKE");
+    vk->flush(vk);
+    soft->flush(soft);
+    compare_raw(20, 5, 0x03e0, "the queued draw over the POKE after the flush");
+    compare_vram("released, queued and poked");
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
+/*
+ * Dithering switched off for the backend (configure's dither 0) keeps an
+ * equal-colour Gouraud triangle with its own dither bit undithered: red 8
+ * is 0x0001 at (16, 0), where the matrix's -4 would make it 0x0000. Its
+ * record is made when it comes, so dithering switched on afterwards (with
+ * it still released on one thread, or after its queue's flush on four)
+ * does not change it, and a second triangle then dithers.
+ */
+static void test_dither_switch(void)
+{
+    for (int threads = 1; threads <= 4; threads += 3) {
+        char what[120];
+
+        soft->configure(soft, 1, 0, threads);
+        vk->configure(vk, 1, 0, threads);
+        if (soft->threads(soft) != threads || vk->threads(vk) != threads)
+            continue;
+        both_fill(0, 0, 64, 128, 0x0000);
+        both_flat_tri(0, 0, 40, 8, 8, 8, JBI_F_GOURAUD, 1);
+        soft->configure(soft, 1, -1, threads);
+        vk->configure(vk, 1, -1, threads);
+        both_flat_tri(0, 64, 40, 8, 8, 8, JBI_F_GOURAUD, 1);
+        snprintf(what, sizeof what, "%d thread%s: drawn with dithering off", threads,
+                 threads == 1 ? "" : "s");
+        compare_raw(16, 0, 0x0421, what);
+        vk->flush(vk);
+        soft->flush(soft);
+        snprintf(what, sizeof what, "%d thread%s: drawn with dithering back on", threads,
+                 threads == 1 ? "" : "s");
+        compare_raw(16, 64, 0x0000, what);
+        compare_raw(17, 64, 0x0421, what); /* matrix 0: a pixel the -4 leaves alone */
+    }
+    soft->configure(soft, 1, -1, 1);
+    vk->configure(vk, 1, -1, 1);
+}
+
 /* A 4-bit textured triangle naming the CLUT at (x, y), which the policy
    snapshots into the palette pool (it is not drawn in this version). */
 static void submit_clut(int x, int y)
@@ -1199,6 +1320,8 @@ int main(int argc, char **argv)
     test_unsupported();
     test_bins();
     test_triangles();
+    test_release_to_queue();
+    test_dither_switch();
     test_palettes();
     test_ran(expect);
     vk->destroy(vk);

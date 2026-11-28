@@ -28,6 +28,13 @@
  *   rollback   a temporary draw reloads a changed CLUT, then rollback
  *              restores the palette cached before that draw
  * and each case's VRAM must be the same at every thread count and scale.
+ *
+ * The contexts are made by jb_create's internal form on the backend
+ * JB_TEST_BACKEND names (backend_select.h; src/api/api.h, jbi_api_create).
+ *
+ *   test_clut_cache [--1x]
+ *
+ * --1x: the runs at 1x only, for a backend without the scaled pass.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +42,8 @@
 
 #include <jitterbug.h>
 
+#include "api/api.h"
+#include "backend_select.h"
 #include "core/context.h"
 
 static int failures;
@@ -176,16 +185,24 @@ typedef struct {
 
 static jb_context *make(const Run *r)
 {
+    const char *name = jbt_backend_name(), *why;
+    jbi_backend_factory factory;
+    void *user;
     jb_config cfg;
     jb_context *jb;
+    jb_result result = JB_OK;
 
+    if (jbt_backend_lookup(name, &factory, &user, &why) != 0) {
+        fprintf(stderr, "JB_TEST_BACKEND=%s: %s\n", name, why);
+        exit(2);
+    }
     memset(&cfg, 0, sizeof cfg);
     cfg.scale = r->scale;
     cfg.threads = r->threads;
-    jb = jb_create(&cfg, NULL);
+    jb = jbi_api_create(&cfg, factory, user, &result);
     if (jb == NULL) {
-        printf("FAIL: no context\n");
-        exit(1);
+        fprintf(stderr, "JB_TEST_BACKEND=%s: no context: %s\n", name, jb_result_string(result));
+        exit(2);
     }
     if (!r->cache)
         jbi_set_clut_cache(jb, 0);
@@ -346,7 +363,7 @@ static uint16_t *cases(const Run *r)
     return vram;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     static const Run runs[] = {
         {"1x 1 thread", 1, 1, 1}, {"1x 2 threads", 1, 2, 1}, {"1x 4 threads", 1, 4, 1},
@@ -356,11 +373,20 @@ int main(void)
         {"2x 4 threads, cache off", 2, 4, 0},
     };
     uint16_t *ref = NULL, *ref_off = NULL;
+    int only_1x = argc == 2 && strcmp(argv[1], "--1x") == 0;
     unsigned k;
 
+    if (argc > 1 && !only_1x) {
+        fprintf(stderr, "usage: test_clut_cache [--1x]\n");
+        return 2;
+    }
     for (k = 0; k < sizeof runs / sizeof runs[0]; ++k) {
-        uint16_t *v = cases(&runs[k]);
+        uint16_t *v;
         uint16_t **first = runs[k].cache ? &ref : &ref_off;
+
+        if (only_1x && runs[k].scale > 1)
+            continue;
+        v = cases(&runs[k]);
 
         if (*first == NULL)
             *first = v;

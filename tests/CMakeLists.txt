@@ -570,9 +570,17 @@ jb_api_test(rules)
 add_test(NAME rules COMMAND test_rules)
 
 # clut_cache: the CLUT cache with the queue and workers, at 1x to 3x and 1
-# to 8 threads, and switched off (clut_cache.c says what each case checks).
-jb_api_test(clut_cache INTERNAL)
+# to 8 threads, and switched off (clut_cache.c says what each case checks),
+# on the backend JB_TEST_BACKEND names: built from the library's sources,
+# as it calls src/api/api.h's jbi_api_create.
+add_executable(test_clut_cache clut_cache.c ${JB_API_SOURCES})
+set_target_properties(test_clut_cache PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(test_clut_cache PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_clut_cache PRIVATE jb_internal jb_test_backend jb_build_flags)
 add_test(NAME clut_cache COMMAND test_clut_cache)
+list(APPEND _jb_backend_tests clut_cache)
 
 # api_threads: thread requests in this build (JB_THREADS on or off): all
 # accepted; single-threaded, more than one is clamped to one and logged;
@@ -1838,11 +1846,23 @@ endif()
 #                              some.)
 #   parity_vk_scaled_refused_reference   the same with Vulkan as the
 #                              reference
+#   checkpoint_vk, clut_cache_vk, gpu_smoke_vk, gpu_smoke_stub_vk,
+#   seed_fixes_vk              those tests' 1x cases (--1x) on Vulkan:
+#                              checkpoints drawn at once and queued, the
+#                              CLUT cache on 1 to 8 threads and off, the
+#                              smoke scene, the seed's fixed defects at 1x
+#   seed_sequence_1x_vk, seed_sequence_1x_8t_vk   the 1x scenes that run
+#                              in sequence from the start (00-fill_convention
+#                              to 10-scene; 21 to 23 start where 20 ends),
+#                              in one process, as recorded and on 8 threads
+#   seed_multi_vk              seed_multi's pairs of 1x scenes, two
+#                              Vulkan contexts interleaved and at once
 # With those, every 1x seed scene and conformance stream is compared on
-# Vulkan; 20-hires_threads and 27-persp_threads configure 2x on the way
-# and wait for the scaled pass. The rest come with the phases that do
-# what they need (docs/plan.md): phase 5 checkpoint; phase 6 (the scaled
-# pass) the scaled scenes, gpu_smoke, seed_rtt, seed_fixes, seed_multi,
+# Vulkan, and every test on the backend selection runs its 1x cases there;
+# 20-hires_threads and 27-persp_threads configure 2x on the way and wait
+# for the scaled pass. Phase 6 (the scaled pass, docs/plan.md) brings the
+# rest: the scaled scenes, seed_rtt, the scaled cases of checkpoint,
+# clut_cache, gpu_smoke and seed_fixes, seed_multi's own pairs,
 # seed_sequence, seed_scale*, parity_seed, parity_seed_scale3,
 # parity_jbc_2x and parity_fuzz_all_3x. Until then
 #   JB_TEST_BACKEND=vk ctest -L backend
@@ -1934,8 +1954,48 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set_tests_properties(seed_09-display_24bit_vk PROPERTIES LABELS "backend;vk")
   list(REMOVE_ITEM _jb_vk_seed_tests seed_09-display_24bit_vk)
   set_tests_properties(${_jb_vk_seed_tests} PROPERTIES LABELS "backend;phase3;vk")
+  # Phase 5: checkpoints, and every test on the backend selection that
+  # runs at 1x, on Vulkan (their 1x cases only, --1x, where they also
+  # draw above 1x).
+  add_test(NAME checkpoint_vk COMMAND test_checkpoint --1x)
+  add_test(NAME clut_cache_vk COMMAND test_clut_cache --1x)
+  add_test(NAME gpu_smoke_vk COMMAND test_gpu_smoke --1x)
+  add_test(NAME gpu_smoke_stub_vk COMMAND test_gpu_smoke_stub --1x)
+  add_test(NAME seed_fixes_vk COMMAND test_seed_fixes --1x)
+  add_test(NAME seed_sequence_1x_vk
+    COMMAND test_seed_replay ${_jb_one_thread} --sequence ${_jb_vk_seed_paths}
+      ${PROJECT_SOURCE_DIR}/tests/seed/03-textures.jbt
+      ${PROJECT_SOURCE_DIR}/tests/seed/04-texture_window.jbt
+      ${PROJECT_SOURCE_DIR}/tests/seed/05-semi_transparency.jbt
+      ${PROJECT_SOURCE_DIR}/tests/seed/06-mask_clip_offset.jbt
+      ${PROJECT_SOURCE_DIR}/tests/seed/07-lines.jbt
+      ${PROJECT_SOURCE_DIR}/tests/seed/08-transfers_and_order.jbt
+      ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt
+      ${PROJECT_SOURCE_DIR}/tests/seed/10-scene.jbt
+    WORKING_DIRECTORY ${_jb_seed_out})
+  set(_jb_vk_phase5 checkpoint_vk clut_cache_vk gpu_smoke_vk gpu_smoke_stub_vk seed_fixes_vk
+    seed_sequence_1x_vk)
+  if(JB_THREADS)
+    add_test(NAME seed_sequence_1x_8t_vk
+      COMMAND test_seed_replay --threads 8 --sequence ${_jb_vk_seed_paths}
+        ${PROJECT_SOURCE_DIR}/tests/seed/03-textures.jbt
+        ${PROJECT_SOURCE_DIR}/tests/seed/04-texture_window.jbt
+        ${PROJECT_SOURCE_DIR}/tests/seed/05-semi_transparency.jbt
+        ${PROJECT_SOURCE_DIR}/tests/seed/06-mask_clip_offset.jbt
+        ${PROJECT_SOURCE_DIR}/tests/seed/07-lines.jbt
+        ${PROJECT_SOURCE_DIR}/tests/seed/08-transfers_and_order.jbt
+        ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt
+        ${PROJECT_SOURCE_DIR}/tests/seed/10-scene.jbt
+      WORKING_DIRECTORY ${_jb_seed_out})
+    add_test(NAME seed_multi_vk
+      COMMAND test_seed_multi ${PROJECT_SOURCE_DIR}/tests/seed
+        22-persp_fallback_1x 05-semi_transparency 10-scene 09-display_24bit
+        21-persp_floor_1x 03-textures 23-persp_clamp_1x 08-transfers_and_order)
+    list(APPEND _jb_vk_phase5 seed_sequence_1x_8t_vk seed_multi_vk)
+  endif()
+  set_tests_properties(${_jb_vk_phase5} PROPERTIES LABELS "backend;phase5;vk")
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
-    ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4})
+    ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5})
   jb_expect_status(parity_vk_scaled_refused 2 "vk: no context: the backend cannot run on this system"
     NOT "Vulkan validation error"
     COMMAND test_parity --scale 2 fuzz 1 1 100 all)

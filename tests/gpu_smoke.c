@@ -12,6 +12,10 @@
  *
  * It runs on the backend JB_TEST_BACKEND names (backend_select.h), reading
  * VRAM through the backend's test-only operations.
+ *
+ *   test_gpu_smoke [--1x]
+ *
+ * --1x: the 1x runs only, for a backend without the scaled pass.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -155,15 +159,21 @@ static void check_1x(const char *tag, const uint16_t *v)
 #undef AT
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     static const int scale[4] = {1, 1, 2, 2}, threads[4] = {1, 4, 1, 4};
+    int only_1x = argc == 2 && strcmp(argv[1], "--1x") == 0;
     static uint32_t words[4096];
     static uint16_t ref1x[JBI_VRAM_H * JBI_VRAM_W];
     uint16_t *ref2x = NULL;
     int nwords = scene(words), k;
     uint16_t *buf = NULL;
     size_t cap = 0;
+
+    if (argc > 1 && !only_1x) {
+        fprintf(stderr, "usage: test_gpu_smoke [--1x]\n");
+        return 2;
+    }
 #ifdef JB_SMOKE_STUB
     jbi_precise_source source = precise_stub_source();
 #else
@@ -182,7 +192,7 @@ int main(void)
         ctx = jbt_create(&cfg);
     }
 
-    for (k = 0; k < 4; ++k) {
+    for (k = 0; k < (only_1x ? 2 : 4); ++k) {
         char tag[32];
         const uint16_t *v;
         int w, h, got, consumed;

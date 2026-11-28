@@ -2,10 +2,17 @@
  * Roll back immediate and queued drawing, transfers, and 1x resolves.
  * Check that configuration changes are rejected during a checkpoint.
  * On the backend JB_TEST_BACKEND names (backend_select.h); the raw 1x VRAM
- * is read through its test-only operations.
+ * is read through its test-only operations. Each case runs at 1x on one
+ * thread (drawn at once) and on four (queued), and at 3x on one.
+ *
+ *   test_checkpoint [--1x]
+ *
+ * --1x: the 1x cases only, for a backend without the scaled pass; the
+ * reconfiguration after rollback then changes the threads, not the scale.
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "backend_select.h"
 #include "core/context.h"
@@ -38,7 +45,7 @@ static uint16_t raw_1x(jb_context *ctx, int x, int y)
     return value;
 }
 
-static void run(int scale)
+static void run(int scale, int threads, int only_1x)
 {
     const uint32_t original[] = {0xe3000000u, 0xe407ffffu, 0xe5000001u,
                                  0x68ff0000u, 96u | 96u << 16};
@@ -50,6 +57,7 @@ static void run(int scale)
 
     jbi_config_default(&cfg);
     cfg.scale = scale;
+    cfg.threads = threads;
     ctx = jbt_create(&cfg);
     jbi_fill(ctx, 32, 32, 16, 1, 0xffu);
     jbi_gp0(ctx, original, sizeof original / sizeof original[0]);
@@ -86,15 +94,31 @@ static void run(int scale)
     jbi_store_1x(ctx, 97, 96, 1, 1, &resolved);
     check(scale, "stale tile restored", resolved, BLUE);
 
-    check(scale, "scale change after rollback", jbi_configure(ctx, scale + 1, 0, 1), scale + 1);
-    check(scale, "begin after scale change", jbi_checkpoint_begin(ctx), JBI_CHECKPOINT_OK);
+    if (only_1x) {
+        int other = threads == 1 ? 4 : 1;
+
+        check(scale, "thread change after rollback", jbi_set_threads(ctx, other) != 0, 1);
+        check(scale, "begin after thread change", jbi_checkpoint_begin(ctx), JBI_CHECKPOINT_OK);
+    } else {
+        check(scale, "scale change after rollback", jbi_configure(ctx, scale + 1, 0, 1),
+              scale + 1);
+        check(scale, "begin after scale change", jbi_checkpoint_begin(ctx), JBI_CHECKPOINT_OK);
+    }
     jbi_checkpoint_rollback(ctx);
     jbi_context_destroy(ctx);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    run(1);
-    run(3);
+    int only_1x = argc == 2 && strcmp(argv[1], "--1x") == 0;
+
+    if (argc > 1 && !only_1x) {
+        fprintf(stderr, "usage: test_checkpoint [--1x]\n");
+        return 2;
+    }
+    run(1, 1, only_1x);
+    run(1, 4, only_1x);
+    if (!only_1x)
+        run(3, 1, 0);
     return 0;
 }

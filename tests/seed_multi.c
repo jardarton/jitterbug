@@ -13,7 +13,11 @@
  * counters, and the GP0 and configuration returns. The pairs include
  * scaled scenes and scenes whose backend rasterises on several threads.
  *
- *   seed_multi TRACE_DIR
+ *   seed_multi TRACE_DIR [SCENE SCENE]...
+ *
+ * Without scenes, the pairs below; with them, those pairs (scene names as
+ * in TRACE_DIR, without .jbt), such as the 1x ones for a backend without
+ * the scaled pass.
  *
  * The trace format is read here independently of seed_replay.c, which
  * keeps its process-wide state; this player keeps all of a scene's state
@@ -490,19 +494,23 @@ static int report(const char *mode, Player *p)
 int main(int argc, char **argv)
 {
     static Player a, b;
-    unsigned k;
+    unsigned k, npairs = (unsigned)(sizeof pairs / sizeof pairs[0]);
     int failures = 0;
 
-    if (argc != 2) {
-        fprintf(stderr, "usage: seed_multi TRACE_DIR\n");
+    if (argc < 2 || argc % 2 != 0) {
+        fprintf(stderr, "usage: seed_multi TRACE_DIR [SCENE SCENE]...\n");
         return 2;
     }
-    for (k = 0; k < sizeof pairs / sizeof pairs[0]; ++k) {
+    if (argc > 2)
+        npairs = (unsigned)(argc - 2) / 2;
+    for (k = 0; k < npairs; ++k) {
+        const char *one = argc > 2 ? argv[2 + 2 * k] : pairs[k][0];
+        const char *two = argc > 2 ? argv[3 + 2 * k] : pairs[k][1];
         pthread_t ta, tb;
 
         /* (a) one thread, interleaved op by op. */
-        player_open(&a, argv[1], pairs[k][0]);
-        player_open(&b, argv[1], pairs[k][1]);
+        player_open(&a, argv[1], one);
+        player_open(&b, argv[1], two);
         while (player_step(&a) | player_step(&b))
             ;
         failures += report("interleaved", &a) + report("interleaved", &b);
@@ -510,8 +518,8 @@ int main(int argc, char **argv)
         player_close(&b);
 
         /* (b) two threads at once. */
-        player_open(&a, argv[1], pairs[k][0]);
-        player_open(&b, argv[1], pairs[k][1]);
+        player_open(&a, argv[1], one);
+        player_open(&b, argv[1], two);
         if (pthread_create(&ta, NULL, player_run, &a) != 0 ||
             pthread_create(&tb, NULL, player_run, &b) != 0) {
             fprintf(stderr, "seed_multi: cannot start threads\n");
@@ -523,7 +531,6 @@ int main(int argc, char **argv)
         player_close(&a);
         player_close(&b);
     }
-    printf("seed_multi: %u pairs, %d scenes failed\n", (unsigned)(sizeof pairs / sizeof pairs[0]),
-           failures);
+    printf("seed_multi: %u pairs, %d scenes failed\n", npairs, failures);
     return failures != 0;
 }

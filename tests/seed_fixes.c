@@ -42,6 +42,11 @@
  * the software backend's hazards between worker bands and stale tiles, but
  * what they check, the same pixels at every thread count and from every
  * order of queued work, holds for any backend on the shared queue policy.
+ *
+ *   test_seed_fixes [--1x]
+ *
+ * --1x: the cases at 1x only, for a backend without the scaled pass: (a)
+ * to (e), and (g)'s queued writes; (f) and (g)'s stale tiles are above 1x.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -53,6 +58,7 @@
 #include "raster/policy.h"
 
 static int failures, checks;
+static int max_scale = 2; /* the largest scale of (d), (e) and (g) */
 
 static void check(const char *what, long long got, long long want)
 {
@@ -186,7 +192,7 @@ static void same_at_every_thread_count(const char *what, const uint32_t *w, int 
     int scale, threads, k;
     char msg[128];
 
-    for (scale = 1; scale <= 2; ++scale) {
+    for (scale = 1; scale <= max_scale; ++scale) {
         uint64_t one = vram_after(w, n, 1, scale);
         for (threads = 2; threads <= 8; threads += 3)
             for (k = 0; k < 3; ++k) {
@@ -562,11 +568,14 @@ static void persp_bounds(void)
 {
     char msg[160];
     int scale, threads, old;
-    uint64_t want = persp_stale(1, 1, &old);
+    uint64_t want;
 
-    for (scale = 1; scale <= 2; ++scale)
+    for (scale = 1; scale <= max_scale; ++scale)
         for (threads = 2; threads <= 8; threads += 3)
             persp_queued_writes(scale, threads);
+    if (max_scale < 2)
+        return;
+    want = persp_stale(1, 1, &old);
     check("stale tile, exact_1x: pixels from the texels under the rectangle", old, 0);
     for (threads = 1; threads <= 8; threads += 3) {
         snprintf(msg, sizeof msg, "stale tile at 2x, %d threads: differs from exact_1x",
@@ -578,16 +587,24 @@ static void persp_bounds(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    jb_context *ctx = jbt_create(NULL);
+    jb_context *ctx;
 
+    if (argc == 2 && strcmp(argv[1], "--1x") == 0) {
+        max_scale = 1;
+    } else if (argc > 1) {
+        fprintf(stderr, "usage: test_seed_fixes [--1x]\n");
+        return 2;
+    }
+    ctx = jbt_create(NULL);
     truncated_vram_to_cpu(ctx);
     fill_record();
     polyline_second_vertex();
     self_sampling();
     write_after_read();
-    precise_bounds();
+    if (max_scale > 1)
+        precise_bounds();
     persp_bounds();
     jbi_context_destroy(ctx);
     printf("seed_fixes: %d checks, %d failures\n", checks, failures);

@@ -225,7 +225,7 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     VkValidationFeaturesEXT features;
 #ifdef VK_EXT_layer_settings
     VkBool32 on = VK_TRUE;
-    VkLayerSettingEXT setting;
+    VkLayerSettingEXT setting[2];
     VkLayerSettingsCreateInfoEXT settings;
 #endif
 
@@ -311,16 +311,24 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
 #ifdef VK_EXT_layer_settings
         if (settings_ext) {
             extensions[nextensions++] = VK_EXT_LAYER_SETTINGS_EXTENSION_NAME;
-            memset(&setting, 0, sizeof setting);
-            setting.pLayerName = validation_layer;
-            setting.pSettingName = "validate_sync";
-            setting.type = VK_LAYER_SETTING_TYPE_BOOL32_EXT;
-            setting.valueCount = 1;
-            setting.pValues = &on;
+            /* And the shaders' own accesses: without
+               syncval_shader_accesses_heuristic the layer does not see
+               two dispatches writing VRAM through storage buffers with no
+               barrier between them (the drawing dispatches, vk.c), which
+               it then reports. A layer without the setting ignores it. */
+            memset(setting, 0, sizeof setting);
+            for (int k = 0; k < 2; ++k) {
+                setting[k].pLayerName = validation_layer;
+                setting[k].type = VK_LAYER_SETTING_TYPE_BOOL32_EXT;
+                setting[k].valueCount = 1;
+                setting[k].pValues = &on;
+            }
+            setting[0].pSettingName = "validate_sync";
+            setting[1].pSettingName = "syncval_shader_accesses_heuristic";
             memset(&settings, 0, sizeof settings);
             settings.sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT;
-            settings.settingCount = 1;
-            settings.pSettings = &setting;
+            settings.settingCount = 2;
+            settings.pSettings = setting;
             messenger.pNext = &settings;
         }
 #endif

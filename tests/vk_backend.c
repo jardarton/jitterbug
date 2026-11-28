@@ -1473,6 +1473,38 @@ static void clut_tri(int depth, int x, int y, int cx, int cy)
     both_submit(&p);
 }
 
+/* A textured rectangle as the decoder hands it over (src/core/gp0.c): at
+   (x, y), w by h, from texel (u0, v0) of the page (tpx, tpy) of depth
+   bits with the CLUT at (cx, cy), colour (r, g, b), flipped as asked (an
+   x-flip starts a texel right of u0), no window, the whole VRAM as the
+   clip; flags besides JBI_F_TEXTURED. */
+static void tex_rect(jbi_prim *p, int x, int y, int w, int h, int u0, int v0, int depth,
+                     int tpx, int tpy, int cx, int cy, int flags, int fx, int fy)
+{
+    memset(p, 0, sizeof *p);
+    p->kind = JBI_PRIM_RECT;
+    p->flags = (uint8_t)(JBI_F_TEXTURED | flags);
+    p->depth = (uint8_t)depth;
+    p->flip_x = (uint8_t)fx;
+    p->flip_y = (uint8_t)fy;
+    p->clip_x1 = 1023;
+    p->clip_y1 = 511;
+    p->tex.tpx = tpx;
+    p->tex.tpy = tpy;
+    p->tex.clut_x = cx;
+    p->tex.clut_y = cy;
+    p->tex.and_x = p->tex.and_y = 0xff;
+    p->u.rect.x = x;
+    p->u.rect.y = y;
+    p->u.rect.w = w;
+    p->u.rect.h = h;
+    p->u.rect.r = p->u.rect.g = p->u.rect.b = 128;
+    p->u.rect.u = u0 + (fx ? 1 : 0);
+    p->u.rect.v = v0;
+    p->row0 = (int16_t)(y < 0 ? 0 : y);
+    p->row1 = (int16_t)(y + h - 1 > 511 ? 511 : y + h - 1);
+}
+
 /* n distinct palette entries (never 0, the transparent texel) from seed. */
 static void palette(uint16_t *pal, int n, int seed)
 {
@@ -1694,8 +1726,13 @@ static void test_draw_hazards(void)
  * each with a CLUT of its own, is drawn before the next one's snapshot
  * overwrites its palette, with loads elsewhere filling the batches'
  * staging between them so that submissions (three in flight) come and
- * go; on four threads they queue with their palettes in slots up to the
- * pool's 65536 entries, which then flushes and starts again.
+ * go; on four threads the loads flush the queue every three triangles.
+ * And on four threads with no transfer between them: 300 one-pixel
+ * rectangles, each with an 8-bit CLUT of its own, all queued, so that
+ * their palettes fill the pool's 65536 entries to its last slot (65280,
+ * read back while still queued), and the 257th flushes, moves the cached
+ * palette to slot 0 and starts again; drawn with the right palettes
+ * after that.
  */
 static void test_pool_lifetime(void)
 {
@@ -1738,6 +1775,34 @@ static void test_pool_lifetime(void)
                      (unsigned long long)(st1.submits - st0.submits));
             fail(what);
         }
+    }
+    if (vk->set_threads(vk, 4) == 4 && soft->set_threads(soft, 4) == 4) {
+        uint16_t last[256];
+        jbi_prim p;
+
+        scramble();
+        for (int y = 0; y < 300; ++y) {
+            palette(pal, 256, 700 + y);
+            both_load(512, y, 256, 1, pal, mask_of(0, 0));
+            if (y == 255)
+                memcpy(last, pal, sizeof last);
+        }
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        vk->flush(vk);
+        soft->flush(soft);
+        for (int i = 0; i < 300; ++i) {
+            /* one pixel each, apart, its texel any of the page's 8-bit
+               indices, its own CLUT */
+            tex_rect(&p, 600 + 4 * (i % 100), 400 + 4 * (i / 100), 1, 1, i & 255, i >> 2, 8, 0,
+                     0, 512, i, 0, 0, 0);
+            both_submit(&p);
+            if (i == 255)
+                check_pool(65280, last, "the 256th palette in the pool's last slot, queued");
+        }
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram("300 palettes queued without transfers, the pool filled and reused");
     }
     vk->set_threads(vk, 1);
     soft->set_threads(soft, 1);
@@ -1791,7 +1856,9 @@ static void test_persp_extremes(void)
             scramble();
             for (int i = 0; i < 36; ++i) {
                 const int *v = shapes[i % 6];
-                int uv[6], depth = i % 3 == 0 ? 15 : i % 3 == 1 ? 4 : 8;
+                /* depth apart from shape and depths: every shape and every
+                   set of depths gets all three */
+                int uv[6], depth = (int[]){4, 8, 15}[(i % 6 + i / 6) % 3];
                 jbi_prim p;
 
                 for (int k = 0; k < 6; ++k)

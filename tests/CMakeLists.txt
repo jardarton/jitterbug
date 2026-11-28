@@ -1739,7 +1739,8 @@ set_tests_properties(parity_fuzz_phase2 PROPERTIES LABELS "backend;parity;phase2
 set_tests_properties(parity_fuzz_phase3 PROPERTIES LABELS "backend;parity;phase3")
 set_tests_properties(parity_fuzz_lines_rects PROPERTIES LABELS "backend;parity;phase4")
 set_tests_properties(parity_fuzz_tex PROPERTIES LABELS "backend;parity;phase4")
-set_tests_properties(parity_jbc parity_fuzz_all PROPERTIES LABELS "backend;parity;phase4")
+set_tests_properties(parity_jbc PROPERTIES LABELS "backend;parity;phase4")
+set_tests_properties(parity_fuzz_all PROPERTIES LABELS "backend;parity;phase5")
 set_tests_properties(parity_seed parity_seed_scale3 parity_jbc_2x parity_fuzz_all_3x PROPERTIES
   LABELS "backend;parity;phase6")
 jb_expect_status(parity_broken_copy 1
@@ -1810,9 +1811,9 @@ endif()
 #                              triangles alone (triangle, quad)
 #   seed_00-fill_convention_vk, seed_01-shared_edges_vk,
 #   seed_02-gouraud_and_dither_vk   those scenes replayed on Vulkan
-#   parity_fuzz_phase4_vk, parity_fuzz_phase4_4t_vk   parity_fuzz_all's
-#                              first 16 seeds on Vulkan (every feature:
-#                              everything phase 4 draws at 1x), and the
+#   parity_fuzz_phase4_vk, parity_fuzz_phase4_4t_vk   16 seeds of every
+#                              feature but checkpoint (phase4: everything
+#                              phase 4 draws at 1x) on Vulkan, and the
 #                              next 16 on four threads (queued)
 #   parity_fuzz_lines_rects_vk, parity_fuzz_lines_rects_4t_vk
 #                              parity_fuzz_lines_rects's (lines and
@@ -1846,6 +1847,10 @@ endif()
 #                              some.)
 #   parity_vk_scaled_refused_reference   the same with Vulkan as the
 #                              reference
+#   parity_fuzz_phase5_vk, parity_fuzz_phase5_4t_vk   parity_fuzz_all's
+#                              first 16 seeds on Vulkan (every feature,
+#                              checkpoints too), and the next 16 on four
+#                              threads (queued)
 #   checkpoint_vk, clut_cache_vk, gpu_smoke_vk, gpu_smoke_stub_vk,
 #   seed_fixes_vk              those tests' 1x cases (--1x) on Vulkan:
 #                              checkpoints drawn at once and queued, the
@@ -1882,7 +1887,7 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set(_jb_vk_seed_tests seed_09-display_24bit_vk)
   add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 16 300 phase2)
   add_test(NAME parity_fuzz_phase3_vk COMMAND test_parity fuzz 1 16 300 phase3)
-  add_test(NAME parity_fuzz_phase4_vk COMMAND test_parity fuzz 1 16 300 all)
+  add_test(NAME parity_fuzz_phase4_vk COMMAND test_parity fuzz 1 16 300 phase4)
   add_test(NAME parity_fuzz_lines_rects_vk COMMAND test_parity fuzz 1 16 300 phase3,line,rect)
   add_test(NAME parity_fuzz_tex_vk COMMAND test_parity fuzz 1 16 300 phase3,tex,cache)
   # Queued only where there are threads (--require-threads refuses a run
@@ -1893,7 +1898,7 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     add_test(NAME parity_fuzz_phase3_4t_vk
       COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3)
     add_test(NAME parity_fuzz_phase4_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 all)
+      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase4)
     add_test(NAME parity_fuzz_lines_rects_4t_vk
       COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3,line,rect)
     add_test(NAME parity_fuzz_tex_4t_vk
@@ -1957,6 +1962,14 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   # Phase 5: checkpoints, and every test on the backend selection that
   # runs at 1x, on Vulkan (their 1x cases only, --1x, where they also
   # draw above 1x).
+  add_test(NAME parity_fuzz_phase5_vk COMMAND test_parity fuzz 1 16 300 all)
+  set(_jb_vk_phase5_parity parity_fuzz_phase5_vk)
+  if(JB_THREADS)
+    add_test(NAME parity_fuzz_phase5_4t_vk
+      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 all)
+    list(APPEND _jb_vk_phase5_parity parity_fuzz_phase5_4t_vk)
+  endif()
+  set_tests_properties(${_jb_vk_phase5_parity} PROPERTIES LABELS "backend;parity;phase5;vk")
   add_test(NAME checkpoint_vk COMMAND test_checkpoint --1x)
   add_test(NAME clut_cache_vk COMMAND test_clut_cache --1x)
   add_test(NAME gpu_smoke_vk COMMAND test_gpu_smoke --1x)
@@ -1995,7 +2008,8 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   endif()
   set_tests_properties(${_jb_vk_phase5} PROPERTIES LABELS "backend;phase5;vk")
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
-    ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5})
+    ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5}
+    ${_jb_vk_phase5_parity})
   jb_expect_status(parity_vk_scaled_refused 2 "vk: no context: the backend cannot run on this system"
     NOT "Vulkan validation error"
     COMMAND test_parity --scale 2 fuzz 1 1 100 all)

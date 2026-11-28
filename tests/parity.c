@@ -98,9 +98,14 @@
  * as untextured ones, flipped, from u 0 or 255, which flipped is 256);
  * cache (the CLUT cache switched and cleared); config (jbi_configure mid-stream: dithering
  * default, off or on, and now and then one thread against four, so that
- * drawing at once and queueing follow each other). And sets: phase2
- * (fill, load, store, copy, mask, scanout), phase3 (phase2, tri and
- * config), phase4 and all (everything).
+ * drawing at once and queueing follow each other); checkpoint
+ * (jbi_checkpoint_begin, then later in the stream mostly a rollback, at
+ * times a nested begin, which must be refused, or configuration, threads
+ * and the CLUT cache switch, which must be left as they are; a stream may
+ * end inside one, rolled back or not, and the other operations go on
+ * inside it). And sets: phase2 (fill, load, store, copy, mask, scanout),
+ * phase3 (phase2, tri and config), phase4 (everything but checkpoint) and
+ * all (everything).
  *
  * A candidate that leaves primitives undrawn because it does not support
  * them yet (backend_select.h, jbt_unsupported_draws) differs on that
@@ -1023,10 +1028,11 @@ done:
 enum {
     F_FILL = 1 << 0, F_LOAD = 1 << 1, F_STORE = 1 << 2, F_COPY = 1 << 3, F_MASK = 1 << 4,
     F_SCANOUT = 1 << 5, F_TRI = 1 << 6, F_LINE = 1 << 7, F_RECT = 1 << 8, F_TEX = 1 << 9,
-    F_CACHE = 1 << 10, F_CONFIG = 1 << 11,
+    F_CACHE = 1 << 10, F_CONFIG = 1 << 11, F_CHECKPOINT = 1 << 12,
     F_PHASE2 = F_FILL | F_LOAD | F_STORE | F_COPY | F_MASK | F_SCANOUT,
     F_PHASE3 = F_PHASE2 | F_TRI | F_CONFIG,
-    F_ALL = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
+    F_PHASE4 = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
+    F_ALL = F_PHASE4 | F_CHECKPOINT,
 };
 
 static const struct {
@@ -1036,8 +1042,8 @@ static const struct {
     {"fill", F_FILL}, {"load", F_LOAD}, {"store", F_STORE}, {"copy", F_COPY},
     {"mask", F_MASK}, {"scanout", F_SCANOUT}, {"tri", F_TRI}, {"line", F_LINE},
     {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"config", F_CONFIG},
-    {"phase2", F_PHASE2},
-    {"phase3", F_PHASE3}, {"phase4", F_ALL}, {"all", F_ALL},
+    {"checkpoint", F_CHECKPOINT}, {"phase2", F_PHASE2},
+    {"phase3", F_PHASE3}, {"phase4", F_PHASE4}, {"all", F_ALL},
 };
 
 static unsigned parse_features(const char *list)
@@ -1563,6 +1569,96 @@ static void subpixel_both(Pair *p, const uint32_t *w, int n, const jbi_subpixel 
     compare_int(p, "jbi_gp0_subpixel's words consumed", ret[0], ret[1]);
 }
 
+/*
+ * The checkpoint feature: a stream's checkpoint, and the generator's view
+ * of the drawing area and offset when it began, which the rollback gives
+ * back with the context's drawing registers.
+ */
+static int checkpoint_active;
+static int checkpoint_area[6];
+
+static void checkpoint_begin_both(Pair *p, uint32_t seed)
+{
+    int r[2], k;
+
+    set_what(p, "op %u of seed %u: checkpoint begin", p->op, seed);
+    observe(p, "the planes before jbi_checkpoint_begin");
+    for (k = 0; k < 2; ++k)
+        r[k] = (int)jbi_checkpoint_begin(p->ctx[k]);
+    compare_int(p, "jbi_checkpoint_begin", r[0], r[1]);
+    if (r[0] != JBI_CHECKPOINT_OK)
+        differ(p, "a returned value", "jbi_checkpoint_begin: %s %d, want %d (begun)",
+               opt.name[0], r[0], JBI_CHECKPOINT_OK);
+    checkpoint_active = 1;
+    checkpoint_area[0] = area_x0;
+    checkpoint_area[1] = area_y0;
+    checkpoint_area[2] = area_x1;
+    checkpoint_area[3] = area_y1;
+    checkpoint_area[4] = off_x;
+    checkpoint_area[5] = off_y;
+    observe(p, "the planes after jbi_checkpoint_begin");
+}
+
+static void checkpoint_rollback_both(Pair *p, uint32_t seed)
+{
+    int k;
+
+    set_what(p, "op %u of seed %u: checkpoint rollback", p->op, seed);
+    observe(p, "the planes before jbi_checkpoint_rollback");
+    for (k = 0; k < 2; ++k)
+        jbi_checkpoint_rollback(p->ctx[k]);
+    checkpoint_active = 0;
+    area_x0 = checkpoint_area[0];
+    area_y0 = checkpoint_area[1];
+    area_x1 = checkpoint_area[2];
+    area_y1 = checkpoint_area[3];
+    off_x = checkpoint_area[4];
+    off_y = checkpoint_area[5];
+    observe(p, "the planes after jbi_checkpoint_rollback");
+}
+
+/* Inside a checkpoint: mostly rolled back; else a nested begin, refused,
+   or configuration, threads and the CLUT cache switch, all left as they
+   are (src/core/context.c). */
+static void fuzz_checkpoint(Pair *p, uint32_t seed)
+{
+    int pick = below(8), k;
+
+    if (pick >= 2) {
+        checkpoint_rollback_both(p, seed);
+    } else if (pick == 0) {
+        int r[2];
+
+        set_what(p, "op %u of seed %u: nested checkpoint begin", p->op, seed);
+        for (k = 0; k < 2; ++k)
+            r[k] = (int)jbi_checkpoint_begin(p->ctx[k]);
+        compare_int(p, "a nested jbi_checkpoint_begin", r[0], r[1]);
+        if (r[0] != JBI_CHECKPOINT_ACTIVE)
+            differ(p, "a returned value", "a nested jbi_checkpoint_begin: %s %d, want %d "
+                   "(refused)", opt.name[0], r[0], JBI_CHECKPOINT_ACTIVE);
+    } else {
+        int dither = below(3) - 1, start = opt.threads > 0 ? opt.threads : 1;
+        int threads = start == 1 ? 4 : 1;
+
+        set_what(p, "op %u of seed %u: configuration refused in a checkpoint (%d, %d, %d)",
+                 p->op, seed, opt.scale, dither, threads);
+        for (k = 0; k < 2; ++k) {
+            int before = jbi_threads(p->ctx[k]), cache = jbi_clut_cache(p->ctx[k]);
+            int scale = jbi_configure(p->ctx[k], opt.scale + 1, dither, threads);
+            int set = jbi_set_threads(p->ctx[k], threads);
+
+            jbi_set_clut_cache(p->ctx[k], !cache);
+            if (scale != jbi_scale(p->ctx[k]) || set != 0 || jbi_threads(p->ctx[k]) != before ||
+                jbi_clut_cache(p->ctx[k]) != cache)
+                differ(p, "a returned value", "%s: configuration changed in a checkpoint "
+                       "(scale %d, set_threads %d, threads %d to %d, cache %d to %d)",
+                       opt.name[k], scale, set, before, jbi_threads(p->ctx[k]), cache,
+                       jbi_clut_cache(p->ctx[k]));
+        }
+        observe(p, "the planes after configuration refused in a checkpoint");
+    }
+}
+
 static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
 {
     /* A texturing stream's perspective spans (jbi_config; 0 the default). */
@@ -1575,7 +1671,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     } kinds[] = {
         {F_FILL, 3}, {F_LOAD, 3}, {F_STORE, 2}, {F_COPY, 3}, {F_MASK, 1}, {F_SCANOUT, 1},
         {F_TRI, 6},  {F_LINE, 3}, {F_RECT, 3},  {F_TEX, 6},  {F_CACHE, 1},
-        {F_CONFIG, 1},
+        {F_CONFIG, 1}, {F_CHECKPOINT, 1},
     };
     jbi_config cfg;
     int k, total = 0, i;
@@ -1601,6 +1697,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     area_x0 = area_y0 = off_x = off_y = 0;
     area_x1 = 1023;
     area_y1 = 511;
+    checkpoint_active = 0;
     for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i)
         total += (features & kinds[i].feature) ? kinds[i].weight : 0;
     rng_state = seed * 2654435761u + 0x9e3779b9u;
@@ -1849,6 +1946,12 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             observe(p, "the planes after jbi_configure");
             break;
         }
+        case F_CHECKPOINT:
+            if (checkpoint_active)
+                fuzz_checkpoint(p, seed);
+            else
+                checkpoint_begin_both(p, seed);
+            break;
         case F_CACHE:
             if (below(2)) {
                 x = below(2);
@@ -1865,6 +1968,9 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         }
         after_op(p);
     }
+    /* Ending inside a checkpoint: rolled back or not. */
+    if (checkpoint_active && !p->differs && below(2))
+        checkpoint_rollback_both(p, seed);
     if (!p->differs) {
         set_what(p, "the end of seed %u", seed);
         compare_end(p, "the end of the input");

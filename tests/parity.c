@@ -77,8 +77,10 @@
  * (docs/plan.md) adds them: fill, load, store, copy, mask (GP0(E6h) mask
  * settings for loads, copies and drawing), scanout (15- and 24-bit,
  * display off, the default area); tri (untextured flat and Gouraud
- * triangles and quads, semi-transparency, dithering, drawing area and
- * offset); line (lines and polylines); rect (untextured rectangles);
+ * triangles and quads, equal-colour Gouraud too, small, large, huge,
+ * crowded and at the coordinates' extremes (fuzz_tri), with
+ * semi-transparency, dithering, drawing areas, one-pixel and empty ones
+ * too, and offsets); line (lines and polylines); rect (untextured rectangles);
  * tex (textured triangles and rectangles: 4-, 8- and 15-bit, CLUTs,
  * texture pages and windows, raw and modulated); cache (the CLUT cache
  * switched and cleared). And sets: phase2 (fill, load, store, copy, mask,
@@ -1098,6 +1100,15 @@ static uint32_t vertex(int cx, int cy, int spread)
     return xy(x, y);
 }
 
+/* The same with spreads of their own along x and y. */
+static uint32_t vertex2(int cx, int cy, int sx, int sy)
+{
+    int x = cx + below(2 * sx + 1) - sx;
+    int y = cy + below(2 * sy + 1) - sy;
+
+    return xy(x, y);
+}
+
 static uint32_t colour(void)
 {
     return rnd() & 0xffffffu;
@@ -1137,21 +1148,81 @@ static uint32_t uv(void)
     return rnd() & 0xffffu;
 }
 
-/* Drawing commands: words into w, their count returned. */
-static int fuzz_tri(uint32_t *w, int textured)
+/* Where a stream's crowded triangles go (fuzz_run sets it from the seed,
+   drawing nothing from the generator): many of them in one tile. */
+static int hot_x, hot_y;
+
+/*
+ * Drawing commands: words into w, their count returned.
+ *
+ * Triangles and quads come in shapes chosen to reach what matters to a
+ * tiled backend: mostly small ones anywhere; large ones (up to 800 pixels,
+ * over many tiles); huge ones (up to 1080 by 540, often over the
+ * console's 1023 by 511 limits and not drawn, the rest across most of
+ * VRAM's 512 tiles); some at the 11-bit coordinates' extremes (-1024 and
+ * 1023, off VRAM's edges); and a crowd of tiny and small ones around the
+ * stream's hot spot, many to a tile, overlapping (crowd: one of those).
+ * Gouraud ones have equal colours a quarter of the time (still dithered,
+ * setup.h).
+ */
+static int fuzz_tri(uint32_t *w, int textured, int crowd)
 {
     int gouraud = below(2), quad = below(2), n = 0, verts = quad ? 4 : 3, i;
-    int spread = below(8) == 0 ? 400 : 48, cx = below(1200) - 88, cy = below(640) - 64;
+    int shape = below(16), same = below(4) == 0, spread, cx, cy;
     uint32_t cmd = 0x20u | (uint32_t)gouraud << 4 | (uint32_t)quad << 3 |
-                   (uint32_t)below(2) << 1;
+                   (uint32_t)below(2) << 1, c0;
 
+    if (crowd)
+        shape = 4;
+
+    switch (shape) {
+    case 0:
+    case 1: /* large */
+        spread = 400;
+        cx = below(1200) - 88;
+        cy = below(640) - 64;
+        break;
+    case 2: /* huge: often all of VRAM, and often too large to draw */
+        spread = -1;
+        cx = 512 + below(65) - 32;
+        cy = 256 + below(65) - 32;
+        break;
+    case 3: { /* at the coordinates' extremes */
+        int ex = below(2), ey = below(2), dx = below(16), dy = below(16);
+
+        spread = 600;
+        cx = ex ? 1023 - dx : -1024 + dx;
+        cy = ey ? 1023 - dy : -1024 + dy;
+        break;
+    }
+    case 4:
+    case 5:
+    case 6:
+    case 7: { /* crowded */
+        int dx = below(9), dy = below(9);
+
+        spread = below(2) ? 4 : 24;
+        cx = hot_x + dx - 4;
+        cy = hot_y + dy - 4;
+        break;
+    }
+    default:
+        spread = 48;
+        cx = below(1200) - 88;
+        cy = below(640) - 64;
+        break;
+    }
     if (textured)
         cmd |= 0x04u | (uint32_t)below(2);
-    w[n++] = cmd << 24 | colour();
+    c0 = colour();
+    w[n++] = cmd << 24 | c0;
     for (i = 0; i < verts; ++i) {
-        if (i > 0 && gouraud)
-            w[n++] = colour();
-        w[n++] = vertex(cx, cy, spread);
+        if (i > 0 && gouraud) {
+            uint32_t c = colour();
+
+            w[n++] = same ? c0 : c;
+        }
+        w[n++] = spread < 0 ? vertex2(cx, cy, 540, 270) : vertex(cx, cy, spread);
         if (textured) {
             uint32_t t = uv();
 
@@ -1233,10 +1304,12 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     rng_state = seed * 2654435761u + 0x9e3779b9u;
     if (rng_state == 0)
         rng_state = 1;
+    hot_x = (int)((seed * 7919u) & (JBI_VRAM_W - 1));
+    hot_y = (int)((seed * 104729u >> 3) & (JBI_VRAM_H - 1));
 
     for (p->op = 0; (int)p->op < ops && !p->differs; ++p->op) {
         int pick = below(total), kind = 0;
-        uint32_t w[64];
+        uint32_t w[512];
         int n, x, y, ww, hh, x2, y2;
 
         for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i) {
@@ -1335,17 +1408,34 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 y = below(2); /* dithering */
                 w[n++] = 0xe1000000u | (uint32_t)x | (uint32_t)y << 9 | 1u << 10;
                 break;
-            case 1: /* drawing area and offset */
+            case 1: /* drawing area (one pixel or empty at times) and offset */
                 if (kind == F_TRI || below(4) == 0) {
+                    int area = below(8), wide_offset = below(8) == 0;
+
                     x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
                     w[n++] = 0xe3000000u | (uint32_t)x | (uint32_t)y << 10;
                     x2 = x + below(JBI_VRAM_W - x);
                     y2 = y + below(JBI_VRAM_H - y);
+                    if (area == 0) {
+                        x2 = x;
+                        y2 = y;
+                    } else if (area == 2) { /* all of VRAM, for the huge ones */
+                        w[n - 1] = 0xe3000000u;
+                        x2 = JBI_VRAM_W - 1;
+                        y2 = JBI_VRAM_H - 1;
+                    } else if (area == 1) {
+                        x2 = x > 0 ? x - 1 - below(x) : x;
+                        y2 = y > 0 ? y - below(y + 1) : y;
+                    }
                     w[n++] = 0xe4000000u | (uint32_t)x2 | (uint32_t)y2 << 10;
-                    x2 = below(256) - 128;
-                    y2 = below(256) - 128;
+                    x2 = wide_offset ? below(2048) - 1024 : below(256) - 128;
+                    y2 = wide_offset ? below(2048) - 1024 : below(256) - 128;
                     w[n++] = 0xe5000000u | ((uint32_t)x2 & 0x7ffu) | ((uint32_t)y2 & 0x7ffu) << 11;
                 }
+                break;
+            case 3: /* mask settings among the primitives */
+                if (features & F_MASK)
+                    w[n++] = 0xe6000000u | (uint32_t)below(4);
                 break;
             case 2: /* texture window */
                 if (kind == F_TEX)
@@ -1353,14 +1443,21 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 break;
             default: break;
             }
-            if (kind == F_TRI)
-                n += fuzz_tri(w + n, 0);
+            if (kind == F_TRI && below(8) == 0) {
+                /* a burst in the crowd: many queued together, to a tile */
+                int burst = 2 + below(31);
+
+                for (i = 0; i < burst; ++i)
+                    n += fuzz_tri(w + n, 0, 1);
+            } else if (kind == F_TRI) {
+                n += fuzz_tri(w + n, 0, 0);
+            }
             else if (kind == F_LINE)
                 n += fuzz_line(w + n);
             else if (kind == F_RECT)
                 n += fuzz_rect(w + n, 0);
             else
-                n += below(2) ? fuzz_tri(w + n, 1) : fuzz_rect(w + n, 1);
+                n += below(2) ? fuzz_tri(w + n, 1, 0) : fuzz_rect(w + n, 1);
             set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ...", p->op, seed, n,
                      w[0], n > 1 ? w[1] : 0u);
             gp0_both(p, w, n);

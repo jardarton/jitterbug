@@ -103,9 +103,18 @@
  * times a nested begin, which must be refused, or configuration, threads
  * and the CLUT cache switch, which must be left as they are; a stream may
  * end inside one, rolled back or not, and the other operations go on
- * inside it). And sets: phase2 (fill, load, store, copy, mask, scanout),
- * phase3 (phase2, tri and config), phase4 (everything but checkpoint) and
- * all (everything).
+ * inside it); stale (the 1x plane's stale tiles, which without primitives
+ * nothing else makes: LOWRES_MARK over random rectangles, LOWRES_RESOLVE,
+ * VRAM_GET, and exact_1x switched); raw (POKE, backend.h's write_raw, of
+ * random rectangles of either plane, so that a scaled block holds
+ * different pixels and the planes differ, and HIRES_REPLICATE, both
+ * outside checkpoints); rescale (jbi_configure at another scale, 1x to 5x
+ * and now and then 8x, which makes the scaled plane again from the 1x
+ * one; config goes back to the stream's own). And sets: phase2 (fill,
+ * load, store, copy, mask, scanout), phase3 (phase2, tri and config),
+ * phase4 (tri, line, rect, tex, cache and phase3), all (phase4 and
+ * checkpoint) and vram (phase2, checkpoint, config, stale, raw and
+ * rescale: everything but primitives).
  *
  * A candidate that leaves primitives undrawn because it does not support
  * them yet (backend_select.h, jbt_unsupported_draws) differs on that
@@ -1028,11 +1037,13 @@ done:
 enum {
     F_FILL = 1 << 0, F_LOAD = 1 << 1, F_STORE = 1 << 2, F_COPY = 1 << 3, F_MASK = 1 << 4,
     F_SCANOUT = 1 << 5, F_TRI = 1 << 6, F_LINE = 1 << 7, F_RECT = 1 << 8, F_TEX = 1 << 9,
-    F_CACHE = 1 << 10, F_CONFIG = 1 << 11, F_CHECKPOINT = 1 << 12,
+    F_CACHE = 1 << 10, F_CONFIG = 1 << 11, F_CHECKPOINT = 1 << 12, F_STALE = 1 << 13,
+    F_RAW = 1 << 14, F_RESCALE = 1 << 15,
     F_PHASE2 = F_FILL | F_LOAD | F_STORE | F_COPY | F_MASK | F_SCANOUT,
     F_PHASE3 = F_PHASE2 | F_TRI | F_CONFIG,
     F_PHASE4 = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
     F_ALL = F_PHASE4 | F_CHECKPOINT,
+    F_VRAM = F_PHASE2 | F_CHECKPOINT | F_CONFIG | F_STALE | F_RAW | F_RESCALE,
 };
 
 static const struct {
@@ -1042,8 +1053,9 @@ static const struct {
     {"fill", F_FILL}, {"load", F_LOAD}, {"store", F_STORE}, {"copy", F_COPY},
     {"mask", F_MASK}, {"scanout", F_SCANOUT}, {"tri", F_TRI}, {"line", F_LINE},
     {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"config", F_CONFIG},
-    {"checkpoint", F_CHECKPOINT}, {"phase2", F_PHASE2},
-    {"phase3", F_PHASE3}, {"phase4", F_PHASE4}, {"all", F_ALL},
+    {"checkpoint", F_CHECKPOINT}, {"stale", F_STALE}, {"raw", F_RAW},
+    {"rescale", F_RESCALE}, {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
+    {"phase4", F_PHASE4}, {"all", F_ALL}, {"vram", F_VRAM},
 };
 
 static unsigned parse_features(const char *list)
@@ -1757,6 +1769,75 @@ static void fuzz_checkpoint(Pair *p, uint32_t seed)
     }
 }
 
+/* The stale feature: a rectangle of 1x tiles marked stale (mostly, so
+   that some stay stale until a copy, store_1x, 24-bit scanout or
+   configuration reads them), or filled in, or every stale tile filled in
+   (VRAM_GET), or exact_1x switched. */
+static void fuzz_stale(Pair *p, uint32_t seed)
+{
+    int pick = below(8), x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H), k;
+    int w = below(2) ? extent(JBI_VRAM_W) : 1 + below(300);
+    int h = below(2) ? extent(JBI_VRAM_H) : 1 + below(200);
+
+    if (pick < 4) {
+        set_what(p, "op %u of seed %u: LOWRES_MARK (%d, %d) %d x %d", p->op, seed, x, y, w, h);
+        for (k = 0; k < 2; ++k)
+            jbt_ops(p->ctx[k])->lowres_mark(jbi_context_backend(p->ctx[k]), x, y, w, h);
+    } else if (pick < 6) {
+        set_what(p, "op %u of seed %u: LOWRES_RESOLVE (%d, %d) %d x %d", p->op, seed, x, y, w,
+                 h);
+        for (k = 0; k < 2; ++k)
+            jbt_ops(p->ctx[k])->lowres_resolve(jbi_context_backend(p->ctx[k]), x, y, w, h);
+        observe(p, "the planes after LOWRES_RESOLVE");
+    } else if (pick == 6) {
+        set_what(p, "op %u of seed %u: VRAM_GET", p->op, seed);
+        for (k = 0; k < 2; ++k)
+            jbt_ops(p->ctx[k])->resolve(jbi_context_backend(p->ctx[k]));
+        observe(p, "the planes after VRAM_GET");
+    } else {
+        x = below(2);
+        set_what(p, "op %u of seed %u: exact_1x %d", p->op, seed, x);
+        for (k = 0; k < 2; ++k)
+            jbi_set_exact_1x(p->ctx[k], x);
+        observe(p, "the planes after exact_1x is set");
+    }
+}
+
+/* The raw feature: a POKE of random pixels into a rectangle of either
+   plane (the scaled one where there is one), or HIRES_REPLICATE; neither
+   while a checkpoint is active (backend.h), when the op does nothing. */
+static void fuzz_raw(Pair *p, uint32_t seed, uint16_t *pixels)
+{
+    int replicate = below(4) == 0, plane = below(2), pw, ph, x, y, w, h, k;
+
+    if (!jbt_plane_size(p->ctx[0], plane, &pw, &ph))
+        plane = JBI_PLANE_1X, pw = JBI_VRAM_W, ph = JBI_VRAM_H;
+    x = below(pw);
+    y = below(ph);
+    w = 1 + below(below(4) == 0 ? pw - x : (pw - x < 64 ? pw - x : 64));
+    h = 1 + below(below(4) == 0 ? ph - y : (ph - y < 64 ? ph - y : 64));
+    if (checkpoint_active) {
+        set_what(p, "op %u of seed %u: no POKE or HIRES_REPLICATE in a checkpoint", p->op, seed);
+        return;
+    }
+    if (replicate) {
+        set_what(p, "op %u of seed %u: HIRES_REPLICATE", p->op, seed);
+        for (k = 0; k < 2; ++k)
+            jbt_ops(p->ctx[k])->replicate(jbi_context_backend(p->ctx[k]));
+        observe(p, "the planes after HIRES_REPLICATE");
+        return;
+    }
+    if ((size_t)w * h > (size_t)JBI_VRAM_W * JBI_VRAM_H)
+        h = JBI_VRAM_W * JBI_VRAM_H / w;
+    for (size_t j = 0; j < (size_t)w * h; ++j)
+        pixels[j] = (uint16_t)rnd();
+    set_what(p, "op %u of seed %u: POKE the %s plane (%d, %d) %d x %d", p->op, seed,
+             plane == JBI_PLANE_1X ? "1x" : "scaled", x, y, w, h);
+    for (k = 0; k < 2; ++k)
+        jbt_ops(p->ctx[k])->write_raw(jbi_context_backend(p->ctx[k]), plane, x, y, w, h, pixels);
+    observe(p, "the planes after POKE");
+}
+
 static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
 {
     /* A texturing stream's perspective spans (jbi_config; 0 the default). */
@@ -1769,7 +1850,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     } kinds[] = {
         {F_FILL, 3}, {F_LOAD, 3}, {F_STORE, 2}, {F_COPY, 3}, {F_MASK, 1}, {F_SCANOUT, 1},
         {F_TRI, 6},  {F_LINE, 3}, {F_RECT, 3},  {F_TEX, 6},  {F_CACHE, 1},
-        {F_CONFIG, 1}, {F_CHECKPOINT, 1},
+        {F_CONFIG, 1}, {F_CHECKPOINT, 1}, {F_STALE, 3}, {F_RAW, 2}, {F_RESCALE, 1},
     };
     jbi_config cfg;
     int k, total = 0, i;
@@ -2055,6 +2136,27 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             else
                 checkpoint_begin_both(p, seed);
             break;
+        case F_STALE:
+            fuzz_stale(p, seed);
+            break;
+        case F_RAW:
+            fuzz_raw(p, seed, pixels);
+            break;
+        case F_RESCALE: {
+            /* Another scale (refused in a checkpoint); the stream's
+               threads. */
+            int scale = below(8) == 0 ? 8 : 1 + below(5), dither = below(3) - 1, ret[2];
+            int threads = opt.threads > 0 ? opt.threads : 1;
+
+            set_what(p, "op %u of seed %u: configure at another scale (%d, %d, %d)", p->op, seed,
+                     scale, dither, threads);
+            observe(p, "the planes before jbi_configure");
+            for (k = 0; k < 2; ++k)
+                ret[k] = jbi_configure(p->ctx[k], scale, dither, threads);
+            compare_int(p, "jbi_configure's scale", ret[0], ret[1]);
+            observe(p, "the planes after jbi_configure");
+            break;
+        }
         case F_CACHE:
             if (below(2)) {
                 x = below(2);

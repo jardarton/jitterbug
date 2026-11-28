@@ -1802,17 +1802,18 @@ endif()
 #                              split at their hazards and self-sampling
 #                              ones serial; queued, the policy's ALONE
 #                              serial), the same way
-#   parity_seed_phase4_vk, parity_seed_phase4_4t_vk   every other 1x seed
-#                              scene (03-textures to 08-transfers_and_order,
-#                              10-scene, 21-persp_floor_1x to
-#                              23-persp_clamp_1x), each from its prelude,
-#                              on one thread and on four
+#   parity_seed_phase4_vk, parity_seed_phase4_4t_vk   every 1x seed
+#                              scene (00-fill_convention to 10-scene,
+#                              21-persp_floor_1x to 23-persp_clamp_1x: the
+#                              earlier phases' ones too), each from its
+#                              prelude, on one thread and on four
 #   parity_jbc_vk, parity_jbc_4t_vk   parity_jbc on Vulkan: every
 #                              conformance list (the fetched ones too with
 #                              JB_CONFORMANCE_FETCHED) at 1x through pass 8,
 #                              on one thread and on four
-#   seed_03-textures_vk ... seed_23-persp_clamp_1x_vk   those scenes
-#                              replayed on Vulkan against their hashes
+#   seed_03-textures_vk ... seed_23-persp_clamp_1x_vk   the scenes the
+#                              earlier phases do not replay, replayed on
+#                              Vulkan against their hashes
 #   parity_vk_scaled_refused   a stream at 2x is refused on Vulkan (exit
 #                              status 2: no context), not drawn at 1x by
 #                              luck: the scaled pass is phase 6. (It was
@@ -1895,11 +1896,14 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
       WORKING_DIRECTORY ${_jb_seed_out})
     list(APPEND _jb_vk_seed_tests_phase4 seed_${_scene}_vk)
   endforeach()
-  add_test(NAME parity_seed_phase4_vk COMMAND test_parity --alone seed ${_jb_vk_seed_paths_phase4})
+  # The gate plays every 1x trace: the earlier phases' and the rest.
+  set(_jb_vk_seed_paths_1x ${_jb_vk_seed_paths}
+    ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt ${_jb_vk_seed_paths_phase4})
+  add_test(NAME parity_seed_phase4_vk COMMAND test_parity --alone seed ${_jb_vk_seed_paths_1x})
   add_test(NAME parity_jbc_vk COMMAND test_parity --passes 8 jbc ${JB_CONFORMANCE_LISTS})
   if(JB_THREADS)
     add_test(NAME parity_seed_phase4_4t_vk
-      COMMAND test_parity --alone --threads 4 --require-threads 4 seed ${_jb_vk_seed_paths_phase4})
+      COMMAND test_parity --alone --threads 4 --require-threads 4 seed ${_jb_vk_seed_paths_1x})
     add_test(NAME parity_jbc_4t_vk
       COMMAND test_parity --passes 8 --threads 4 --require-threads 4 jbc ${JB_CONFORMANCE_LISTS})
   endif()

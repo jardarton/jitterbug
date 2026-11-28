@@ -222,8 +222,12 @@
  *     policy's rollback (its flush finds nothing to draw; the cached
  *     palette back to slot 0 by PALETTE_RESTORE), and the saved plane
  *     copied back over VRAM.
- * Nothing goes through the CPU and nothing waits: the saved plane is
- * written and read only by those copies, on the one queue, and lives until
+ * Nothing goes through the CPU, and there is no wait or readback of the
+ * checkpoint's own: the copies are recorded like any other command, so
+ * only the batches' usual backpressure (opening a batch waits for the
+ * device to finish its previous submission, "Batches") can wait. The
+ * saved plane is written and read only by those copies, on the one
+ * queue, and lives until
  * the backend is destroyed (after the device is idle, "Teardown"), so it
  * outlives every batch in flight; the saved palette's area is written only
  * by PALETTE_SAVE. A whole-plane copy (1 MiB at 1x) costs the device less
@@ -231,6 +235,10 @@
  * context refuses configuration while a checkpoint is active
  * (src/core/context.c), so the policy's mode does not change in between,
  * as the policy requires, and write_raw is not called then (backend.h).
+ * When the device fails, begin fails and starts no checkpoint (one whose
+ * save was never recorded is unwound in the policy), and a rollback whose
+ * restore cannot be recorded says so; from then on the backend draws and
+ * returns nothing (jbi_vk_failed).
  */
 #include <string.h>
 
@@ -354,6 +362,15 @@ static int vk_checkpoint_begin(jbi_backend *b)
     whole.dstOffset = 0;
     whole.size = JBI_VK_VRAM_BYTES;
     copy_buffer(s, s->vram.buf, s->saved.buf, 1, &whole);
+    if (s->failed) {
+        /* The device failed in the flush, the palette's save or the copy:
+           nothing was saved, so no checkpoint begins. The policy's is
+           unwound (its state is still begin's; the events it emits go
+           nowhere on a failed device) and the context marks none. */
+        jbi_policy_checkpoint_rollback(&s->policy);
+        jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; no checkpoint begun");
+        return 0;
+    }
     return 1;
 }
 
@@ -369,6 +386,9 @@ static void vk_checkpoint_rollback(jbi_backend *b)
     whole.dstOffset = 0;
     whole.size = JBI_VK_VRAM_BYTES;
     copy_buffer(s, s->saved.buf, s->vram.buf, 1, &whole);
+    if (s->failed)
+        jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; the checkpoint was not "
+                            "rolled back");
 }
 
 /* ------------------------------------------------------------------------ */

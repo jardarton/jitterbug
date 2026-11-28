@@ -34,7 +34,8 @@
  * cached palette of their begin, with work held at begin drawn and at
  * rollback dropped, palettes snapshotted, grown and replaced around begin,
  * transfers, repeated cycles, batches in flight and the pool rolled over
- * inside one, and a begin without memory fails cleanly; nothing at 1x is
+ * inside one, and a begin without memory or on a failed device fails
+ * cleanly, and a rollback on one says it did not restore; nothing at 1x is
  * counted as not drawn; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
@@ -52,6 +53,7 @@
 
 #include "core/backend.h"
 #include "core/config.h"
+#include "core/context.h"
 #include "core/prim.h"
 #include "raster/policy.h"
 #include "raster/setup.h"
@@ -60,7 +62,7 @@
 
 static jbi_backend *soft, *vk;
 static jbi_vk_options opt;
-static long failures, checks, validation_errors, abandoned;
+static long failures, checks, validation_errors, abandoned, not_begun, not_rolled_back;
 static int quiet_log;
 
 static void on_log(void *user, const char *message)
@@ -70,6 +72,10 @@ static void on_log(void *user, const char *message)
         ++validation_errors;
     if (strstr(message, "could not be shown idle") != NULL)
         ++abandoned;
+    if (strstr(message, "no checkpoint begun") != NULL)
+        ++not_begun;
+    if (strstr(message, "the checkpoint was not rolled back") != NULL)
+        ++not_rolled_back;
     if (!quiet_log)
         printf("log: %s\n", message);
 }
@@ -2613,6 +2619,98 @@ static void test_checkpoint_fault(void)
     b->destroy(b);
 }
 
+/* A context's factory for a Vulkan backend with the faults below. */
+static jbi_vk_fault context_fault;
+
+static jbi_backend *faulty_factory(const jbi_config *cfg, void *user, int *scale,
+                                   jbi_create_status *status)
+{
+    jbi_vk_options o = opt;
+    int result;
+    jbi_backend *b;
+
+    (void)user;
+    o.faults = &context_fault;
+    o.nfaults = 1;
+    b = jbi_vk_create(cfg, &o, scale, &result);
+    *status = b != NULL ? JBI_CREATE_OK : JBI_CREATE_UNSUPPORTED;
+    return b;
+}
+
+static jb_context *faulty_context(const char *call, int skip, int vk_result)
+{
+    jbi_config cfg;
+
+    context_fault.call = call;
+    context_fault.skip = skip;
+    context_fault.result = vk_result;
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    cfg.backend = faulty_factory;
+    return jbi_context_create(&cfg);
+}
+
+/*
+ * Checkpoints on a device that fails, through a context, so that what the
+ * context records is checked too: the device lost at the first command
+ * buffer begun after creation's (vkBeginCommandBuffer), which the save's
+ * copy needs. Begin fails (no memory, the only failure it has), says why,
+ * and leaves no checkpoint active, in the context or in the policy: a
+ * second begin fails the same way, not as nested. And a device lost at the
+ * command buffer a rollback's restore needs (after a flush submitted
+ * begin's): the rollback says VRAM was not restored, the context's
+ * checkpoint ends, and the backend has stopped. No wait is needed for
+ * either.
+ */
+static void test_checkpoint_device_fault(void)
+{
+    jb_context *ctx;
+    jbi_checkpoint_result r1, r2;
+    long begun = not_begun, rolled = not_rolled_back;
+
+    quiet_log = 1;
+    ctx = faulty_context("vkBeginCommandBuffer", 1, VK_LOST);
+    if (ctx == NULL) {
+        quiet_log = 0;
+        fail("checkpoint device fault: no context");
+        return;
+    }
+    r1 = jbi_checkpoint_begin(ctx);
+    r2 = jbi_checkpoint_begin(ctx);
+    ++checks;
+    if (r1 == JBI_CHECKPOINT_OK || ctx->checkpoint_active)
+        fail("checkpoint on a device lost at its save: begun");
+    if (r2 == JBI_CHECKPOINT_OK || r2 == JBI_CHECKPOINT_ACTIVE)
+        fail("checkpoint on a lost device, again: begun or nested");
+    if (!jbi_vk_failed(jbi_vk_from(jbi_context_backend(ctx))))
+        fail("checkpoint device fault: the device did not fail");
+    if (not_begun - begun != 1)
+        fail("checkpoint on a lost device: not said once");
+    jbi_checkpoint_rollback(ctx); /* none active: harmless */
+    jbi_context_destroy(ctx);
+
+    ctx = faulty_context("vkBeginCommandBuffer", 2, VK_LOST);
+    if (ctx == NULL) {
+        quiet_log = 0;
+        fail("rollback device fault: no context");
+        return;
+    }
+    ++checks;
+    if (jbi_checkpoint_begin(ctx) != JBI_CHECKPOINT_OK)
+        fail("rollback device fault: begin failed before the fault");
+    jbi_fill(ctx, 0, 0, 64, 64, 0xffu);
+    jbi_flush(ctx);
+    jbi_checkpoint_rollback(ctx);
+    if (ctx->checkpoint_active)
+        fail("rollback on a lost device: the checkpoint is still active");
+    if (!jbi_vk_failed(jbi_vk_from(jbi_context_backend(ctx))))
+        fail("rollback device fault: the device did not fail");
+    if (not_rolled_back - rolled != 1)
+        fail("rollback on a lost device: not said");
+    jbi_context_destroy(ctx);
+    quiet_log = 0;
+}
+
 /* The work ran on the device: submissions made and finished, dispatches
    and copies recorded, and a store's pixels can only have come back from
    it. */
@@ -2803,6 +2901,7 @@ int main(int argc, char **argv)
     test_wait_fault();
     test_teardown_faults();
     test_checkpoint_fault();
+    test_checkpoint_device_fault();
 
     free(buf_a);
     free(buf_b);

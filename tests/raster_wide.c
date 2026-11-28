@@ -94,6 +94,17 @@ static i64 ref_ceil(i64 n, i64 d)
 
 /* ------------------------------------------------------------------------ */
 
+/* jbi_w_join64 of u's halves is u, jbi_w_hi32 of it its floor over 2^32,
+   and jbi_w_from32 of its low half that half sign-extended. */
+static int words64(u64 u)
+{
+    i64 a = s64(u);
+    int32_t lo = (int32_t)(uint32_t)u;
+
+    return jbi_w_join64((uint32_t)u, (uint32_t)(u >> 32)) == a &&
+           jbi_w_hi32(a) == ref_floor(a, (i64)1 << 32) && jbi_w_from32(lo) == (i64)lo;
+}
+
 static void vectors(void)
 {
     size_t i;
@@ -189,6 +200,7 @@ static void vectors(void)
               (long long)i);
         check(jbi_w_addw64(a, b) == s64(r[2]), "jbi_w_addw64 vector", (long long)i);
         check(jbi_w_mulw64(a, b) == s64(r[3]), "jbi_w_mulw64 vector", (long long)i);
+        check(words64(r[0]) && words64(r[1]), "join64, from32, hi32 vector", (long long)i);
     }
     for (i = 0; i < COUNT(jbt_wide_div64); ++i) {
         const u64 *r = jbt_wide_div64[i];
@@ -298,6 +310,7 @@ static void random_inputs(long long n)
         check(jbi_w_clz64((u64)x) == (x ? __builtin_clzll((u64)x) : 64), "jbi_w_clz64", t);
         check(jbi_w_addw64(x, y) == s64((u64)x + (u64)y), "jbi_w_addw64", t);
         check(jbi_w_mulw64(x, y) == s64((u64)x * (u64)y), "jbi_w_mulw64", t);
+        check(words64((u64)x), "join64, from32, hi32", t);
         d = (i64)(word() >> 1);
         if (d == 0)
             d = 1;

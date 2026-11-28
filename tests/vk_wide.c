@@ -44,12 +44,14 @@ enum {
     OP_WRAP,
     OP_DIV,
     OP_TDIV,
+    OP_WORDS64,
     OP_FROM,
     OPS,
 };
 
 static const char *const op_names[OPS] = {"add",   "mul32", "mul64", "shift", "bits", "lt",
-                                          "clamp", "clz64", "wrap64", "div64", "tdiv64", "from64"};
+                                          "clamp", "clz64", "wrap64", "div64", "tdiv64", "words64",
+                                          "from64"};
 
 enum { RANDOM = 20000, MAX_CASES = 32768 };
 
@@ -207,6 +209,12 @@ static int build(int op)
     case OP_TDIV:
         for (i = 0; i < COUNT(jbt_wide_tdiv64); ++i)
             add_case(jbt_wide_tdiv64[i][0], jbt_wide_tdiv64[i][1], 0, 0);
+        break;
+    case OP_WORDS64: /* both columns of the wrapping vectors' inputs */
+        for (i = 0; i < COUNT(jbt_wide_wrap64); ++i) {
+            add_case(jbt_wide_wrap64[i][0], 0, 0, 0);
+            add_case(jbt_wide_wrap64[i][1], 0, 0, 0);
+        }
         break;
     default:
         break;
@@ -393,6 +401,19 @@ static void verify(int op, int rows)
             if (row)
                 check(w[4] == jbt_wide_tdiv64[i][2], op, i, "vector");
             break;
+        case OP_WORDS64: {
+            i64 v = s64(w[0]);
+            int32_t lo = (int32_t)(uint32_t)w[0];
+
+            /* and against what each means: the value itself, its floor
+               over 2^32, the low half sign-extended */
+            check(s64(w[4]) == jbi_w_join64((uint32_t)w[0], (uint32_t)(w[0] >> 32)) &&
+                      s64(w[4]) == v && s64(w[5]) == jbi_w_hi32(v) &&
+                      s64(w[5]) == jbi_w_floordiv64(v, (i64)1 << 32) &&
+                      s64(w[6]) == jbi_w_from32(lo) && s64(w[6]) == lo,
+                  op, i, "C helpers");
+            break;
+        }
         default:
             check(eqw(jbi_w2_from64(s64(w[0])), w[4], w[5]) && s64(w[6]) == jbi_w_from_u64(w[1]),
                   op, i, "C helpers");

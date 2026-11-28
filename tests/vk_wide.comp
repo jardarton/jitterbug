@@ -75,6 +75,11 @@ void main()
     case 10u: // tdiv64: n (w0), d (w1) != 0
         c[b + 4u] = uint64_t(jbi_w_tdiv64(int64_t(w0), int64_t(w1)));
         break;
+    case 11u: // words64: join64 of w0's halves, hi32 of w0, from32 of its low half
+        c[b + 4u] = uint64_t(jbi_w_join64(uint(w0), uint(w0 >> 32)));
+        c[b + 5u] = uint64_t(int64_t(jbi_w_hi32(int64_t(w0))));
+        c[b + 6u] = uint64_t(jbi_w_from32(int(uint(w0))));
+        break;
     default: // from64 of w0, and from_u64 of w1
         r = jbi_w2_from64(int64_t(w0));
         c[b + 4u] = r.lo;

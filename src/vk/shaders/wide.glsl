@@ -34,6 +34,24 @@ int64_t jbi_w_mulw64(int64_t a, int64_t b)
     return jbi_w_from_u64(uint64_t(a) * uint64_t(b));
 }
 
+// A value with 32 fractional bits (a 1x record's): from the two words a
+// shader reads it as, low first; from a 32-bit integer; and its integer
+// part floor(a / 2^32) (an arithmetic shift of int64 in GLSL).
+int64_t jbi_w_join64(uint lo, uint hi)
+{
+    return jbi_w_from_u64(uint64_t(hi) << 32 | uint64_t(lo));
+}
+
+int64_t jbi_w_from32(int v)
+{
+    return int64_t(v);
+}
+
+int jbi_w_hi32(int64_t a)
+{
+    return int(a >> 32);
+}
+
 // The most significant set bit of a 32-bit x > 0.
 int jbi_w_msb32(uint x)
 {

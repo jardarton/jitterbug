@@ -7,7 +7,11 @@
  * Every 128-bit value of that work goes through these: the perspective
  * planes and quotients (src/raster/persp.h) and the scaled pass's values
  * for thin triangles, and for narrow ones in 64 bits
- * (src/soft/raster_hires.c). Set-up that only the CPU runs (the steps of
+ * (src/soft/raster_hires.c); and the 1x pass's 64-bit values (32
+ * fractional bits) as a shader computes them, through jbi_w_join64,
+ * jbi_w_from32, jbi_w_mulw64, jbi_w_addw64 and jbi_w_hi32 (the software
+ * backend steps them in int64 directly, with the same results where they
+ * fit, which they do: setup.h). Set-up that only the CPU runs (the steps of
  * a scaled triangle, hstep, and the clamp runs a span is cut into,
  * hrun_wide) uses __int128 directly and is not here.
  *
@@ -64,6 +68,29 @@ static inline int64_t jbi_w_addw64(int64_t a, int64_t b)
 static inline int64_t jbi_w_mulw64(int64_t a, int64_t b)
 {
     return jbi_w_from_u64((uint64_t)a * (uint64_t)b);
+}
+
+/*
+ * A value with 32 fractional bits, as a 1x record holds it (setup.h,
+ * jbi_tri_rec): made from the two 32-bit words a shader reads it as (low
+ * first, as std430 and a little-endian CPU store it), from a 32-bit
+ * integer, and its integer part floor(a / 2^32), which always fits 32 bits.
+ * floor of a negative a is ~(~a >> 32), as jbi_w_sar does it, so that no
+ * negative value is shifted (C99 leaves that to the implementation).
+ */
+static inline int64_t jbi_w_join64(uint32_t lo, uint32_t hi)
+{
+    return jbi_w_from_u64((uint64_t)hi << 32 | lo);
+}
+
+static inline int64_t jbi_w_from32(int32_t v)
+{
+    return v;
+}
+
+static inline int32_t jbi_w_hi32(int64_t a)
+{
+    return a >= 0 ? (int32_t)(a >> 32) : ~(int32_t)(~a >> 32);
 }
 
 /* The most significant set bit of a 32-bit x > 0 (GLSL findMSB). */

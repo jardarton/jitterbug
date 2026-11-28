@@ -1695,6 +1695,11 @@ endif()
 # hides the fault; the plain run, with only the stream's own
 # observations, must catch it:
 #   parity_merged_loads
+# and against one that draws everything but reports a primitive it did
+# not draw (soft-phantom-undrawn), as a backend that does not support
+# everything yet does: the report alone must fail the input (exit status
+# 1, "did not draw"), with it as the candidate and as the reference:
+#   parity_phantom_undrawn, parity_phantom_undrawn_reference
 # and, without the Vulkan backend in the build, it and a test asked for
 # vk refuse to run rather than run on soft (exit status 2):
 #   parity_vk_missing, backend_vk_missing
@@ -1742,6 +1747,14 @@ set_tests_properties(backend_broken_copy PROPERTIES ENVIRONMENT JB_TEST_BACKEND=
 jb_expect_status(parity_merged_loads 1
   "DIFF [^\n]*merged-loads.jbc \\(plain run\\)" NOT "\\(instrumented run\\)"
   COMMAND test_parity --backend soft-merged-loads jbc ${CMAKE_CURRENT_SOURCE_DIR}/parity/merged-loads.jbc)
+jb_expect_status(parity_phantom_undrawn 1
+  "soft-phantom-undrawn \\(the candidate\\) did not draw 1 primitive it does not support yet"
+  NOT "LOCALISED"
+  COMMAND test_parity --backend soft-phantom-undrawn fuzz 1 1 100 phase3)
+jb_expect_status(parity_phantom_undrawn_reference 1
+  "soft-phantom-undrawn \\(the reference\\) did not draw 1 primitive it does not support yet"
+  NOT "LOCALISED"
+  COMMAND test_parity --reference soft-phantom-undrawn --backend soft fuzz 1 1 100 phase3)
 if(JB_THREADS)
   jb_expect_status(parity_dropped_fill 1
     "DIFF fuzz seed 1[^\n]*the end of the input, with everything queued drawn: the 1x plane"

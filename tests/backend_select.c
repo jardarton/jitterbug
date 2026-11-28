@@ -35,11 +35,17 @@
  *                        them (a raw read included), loses its first row,
  *                        as a backend coalescing consecutive loads into one
  *                        upload might: a fault of batching alone, which a
- *                        raw read between the two hides.
+ *                        raw read between the two hides;
+ *   soft-phantom-undrawn draws everything, but once it has been given a
+ *                        primitive reports one it did not draw
+ *                        (jbt_unsupported_draws), as a backend that does
+ *                        not support everything yet does: its pixels
+ *                        agree, and only that report can make a test
+ *                        fail.
  * Every other operation is the software backend's.
  */
 
-enum { BROKEN_COPY, BROKEN_DROP_FILL, BROKEN_MERGED_LOADS };
+enum { BROKEN_COPY, BROKEN_DROP_FILL, BROKEN_MERGED_LOADS, BROKEN_PHANTOM_UNDRAWN };
 
 typedef struct {
     jbi_backend base; /* first: the interface */
@@ -49,6 +55,7 @@ typedef struct {
     int mode;
     int held; /* soft-drop-last-fill: a fill not passed on yet */
     int after_load; /* soft-merged-loads: the last operation was a load */
+    long undrawn;   /* soft-phantom-undrawn: what it reports */
     int fx, fy, fw, fh;
     uint16_t fcolor;
 } Broken;
@@ -113,6 +120,10 @@ static void broken_clear_cache(jbi_backend *b)
 
 static void broken_submit(jbi_backend *b, const jbi_prim *p)
 {
+    Broken *k = (Broken *)b;
+
+    if (k->mode == BROKEN_PHANTOM_UNDRAWN)
+        k->undrawn = 1;
     inner(b)->submit(inner(b), p);
 }
 
@@ -298,6 +309,13 @@ static jbi_backend *merged_loads_factory(const jbi_config *cfg, void *user, int 
     return broken_make(cfg, BROKEN_MERGED_LOADS, scale, status);
 }
 
+static jbi_backend *phantom_undrawn_factory(const jbi_config *cfg, void *user, int *scale,
+                                            jbi_create_status *status)
+{
+    (void)user;
+    return broken_make(cfg, BROKEN_PHANTOM_UNDRAWN, scale, status);
+}
+
 static jbi_backend *drop_fill_factory(const jbi_config *cfg, void *user, int *scale,
                                       jbi_create_status *status)
 {
@@ -334,6 +352,10 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
     }
     if (strcmp(name, "soft-merged-loads") == 0) {
         *factory = merged_loads_factory;
+        return 0;
+    }
+    if (strcmp(name, "soft-phantom-undrawn") == 0) {
+        *factory = phantom_undrawn_factory;
         return 0;
     }
     if (strcmp(name, "vk") == 0) {
@@ -469,13 +491,14 @@ uint16_t *jbt_drawn(jb_context *ctx, uint16_t **buf, size_t *cap, int *width, in
 
 long jbt_unsupported_draws(jb_context *ctx)
 {
+    jbi_backend *b = jbi_context_backend(ctx);
 #ifdef JB_TEST_VK
-    jbi_vk *v = jbi_vk_from(jbi_context_backend(ctx));
+    jbi_vk *v = jbi_vk_from(b);
 
     if (v != NULL)
         return jbi_vk_unsupported_draws(v);
-#else
-    (void)ctx;
 #endif
+    if (b != NULL && b->destroy == broken_destroy)
+        return ((const Broken *)b)->undrawn;
     return 0;
 }

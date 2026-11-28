@@ -21,7 +21,12 @@
  *   soft-merged-loads  the software backend losing the first row of a load
  *                     that comes straight after another (backend_select.c):
  *                     a fault of batching, which a raw read between the two
- *                     loads hides.
+ *                     loads hides;
+ *   soft-phantom-undrawn  the software backend, drawing everything, that
+ *                     reports one primitive it did not draw once it has
+ *                     been given any (jbt_unsupported_draws): a backend
+ *                     that does not support everything yet, whose pixels
+ *                     agree.
  * Any other name, or a backend that cannot be created (with why:
  * unsupported or out of memory), also fails with exit status 2.
  *
@@ -78,7 +83,8 @@ uint64_t jbt_plane_hash(jb_context *ctx, int plane);
 
 /* The primitives the context's backend was given and did not draw
    because it does not support them yet (the Vulkan backend before its
-   later phases: jbi_vk_unsupported_draws); 0 for the others. A test
+   later phases: jbi_vk_unsupported_draws; soft-phantom-undrawn's one);
+   0 for the others. A test
    comparing such a backend's pixels must fail, not pass by luck. */
 long jbt_unsupported_draws(jb_context *ctx);
 

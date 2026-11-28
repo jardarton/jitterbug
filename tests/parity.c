@@ -1593,10 +1593,83 @@ static void subpixel_both(Pair *p, const uint32_t *w, int n, const jbi_subpixel 
 static int checkpoint_active;
 static int checkpoint_area[6];
 
+/*
+ * The palette a checkpoint saves, made to show (in streams with textures):
+ * before begin, an 8-bit page row of 32 indices from 16 to 255 is loaded,
+ * a one-pixel raw rectangle caches a stream CLUT's 256 entries, and a fill
+ * then overwrites that CLUT in VRAM, so the cached palette and its VRAM
+ * differ. Right after the rollback a 32-pixel raw rectangle samples the
+ * row with that CLUT: a hit, which must draw the entries cached at begin
+ * (16 to 255, beyond a 4-bit palette's), not the fill's.
+ */
+static int probe_valid, probe_u, probe_v;
+static uint32_t probe_mode, probe_clut;
+
+static void probe_registers(Pair *p)
+{
+    uint32_t w[6];
+
+    w[0] = probe_mode;
+    w[1] = 0xe2000000u;
+    w[2] = 0xe3000000u;
+    w[3] = 0xe4000000u | 1023u | 511u << 10;
+    w[4] = 0xe5000000u;
+    w[5] = 0xe6000000u;
+    gp0_both(p, w, 6);
+    area_x0 = area_y0 = off_x = off_y = 0;
+    area_x1 = 1023;
+    area_y1 = 511;
+}
+
+static void probe_rect(Pair *p, int width)
+{
+    uint32_t w[4];
+
+    w[0] = 0x65000000u;
+    w[1] = xy(below(JBI_VRAM_W - width), below(JBI_VRAM_H));
+    w[2] = (uint32_t)probe_u | (uint32_t)probe_v << 8 | probe_clut << 16;
+    w[3] = (uint32_t)width | 1u << 16;
+    gp0_both(p, w, 4);
+}
+
+static void probe_before_begin(Pair *p, uint32_t seed)
+{
+    static const uint32_t clear_cache = 0x01000000u;
+    uint16_t row[16];
+    int k = below(4), cx = stream_clut[k][0] * 16, cy = stream_clut[k][1];
+    int page_x = below(16), page_y = below(2), y, i;
+
+    probe_u = 2 * below(48);
+    probe_v = below(256);
+    y = page_y * 256 + probe_v;
+    if (y == cy) { /* the row apart from the CLUT the fill overwrites */
+        probe_v = (probe_v + 1) & 255;
+        y = page_y * 256 + probe_v;
+    }
+    probe_mode = 0xe1000000u | (uint32_t)page_x | (uint32_t)page_y << 4 | 1u << 7 | 1u << 10;
+    probe_clut = (uint32_t)(cx >> 4) | (uint32_t)cy << 6;
+    probe_valid = 1;
+    set_what(p, "op %u of seed %u: the palette probe's CLUT (%d, %d) cached, then overwritten",
+             p->op, seed, cx, cy);
+    for (i = 0; i < 16; ++i)
+        row[i] = (uint16_t)((16 + below(240)) | (16 + below(240)) << 8);
+    for (k = 0; k < 2; ++k)
+        jbi_load(p->ctx[k], page_x * 64 + probe_u / 2, y, 16, 1, row);
+    probe_registers(p);
+    gp0_both(p, &clear_cache, 1);
+    probe_rect(p, 1);
+    i = (int)colour();
+    for (k = 0; k < 2; ++k)
+        jbi_fill(p->ctx[k], cx, cy, 256, 1, (uint32_t)i);
+}
+
 static void checkpoint_begin_both(Pair *p, uint32_t seed)
 {
     int r[2], k;
 
+    probe_valid = 0;
+    if (stream_tex && below(2))
+        probe_before_begin(p, seed);
     set_what(p, "op %u of seed %u: checkpoint begin", p->op, seed);
     observe(p, "the planes before jbi_checkpoint_begin");
     for (k = 0; k < 2; ++k)
@@ -1634,6 +1707,12 @@ static void checkpoint_rollback_both(Pair *p, uint32_t seed)
     off_x = checkpoint_area[4];
     off_y = checkpoint_area[5];
     observe(p, "the planes after jbi_checkpoint_rollback");
+    if (probe_valid) {
+        set_what(p, "op %u of seed %u: the palette probe after rollback", p->op, seed);
+        probe_registers(p);
+        probe_rect(p, 32);
+        probe_valid = 0;
+    }
 }
 
 /* Inside a checkpoint: mostly rolled back; else a nested begin, refused,
@@ -1736,7 +1815,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     stream_clut[3][1] = (int)((seed * 17u + 100u) & (JBI_VRAM_H - 1));
 
     for (p->op = 0; (int)p->op < ops && !p->differs; ++p->op) {
-        int pick = below(total), kind = 0;
+        int pick = below(total), kind = 0, probing;
         uint32_t w[512];
         int n, x, y, ww, hh, x2, y2;
 
@@ -1749,10 +1828,9 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             }
             pick -= kinds[i].weight;
         }
-        if (checkpoint_probe > 0) {
+        probing = checkpoint_probe > 0;
+        if (probing)
             kind = F_TEX;
-            --checkpoint_probe;
-        }
         switch (kind) {
         case F_FILL:
             x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H);
@@ -1991,6 +2069,10 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             break;
         default: break;
         }
+        /* After the op, so that its own textured primitives (the last
+           of a probe too) take the keys of begin. */
+        if (probing)
+            --checkpoint_probe;
         after_op(p);
     }
     /* Ending inside a checkpoint: rolled back or not. */

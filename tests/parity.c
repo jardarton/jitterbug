@@ -94,7 +94,9 @@
  * and semi-transparent texels; perspective-correct triangles, the depths
  * given with jbi_gp0_subpixel, some with attributes of their own or drawn
  * in one pass only, texture mapping switched, a perspective span from the
- * seed); cache (the CLUT cache switched and cleared); config (jbi_configure mid-stream: dithering
+ * seed; with rect too, the textured rectangles placed, sized and crowded
+ * as untextured ones, flipped, from u 0 or 255, which flipped is 256);
+ * cache (the CLUT cache switched and cleared); config (jbi_configure mid-stream: dithering
  * default, off or on, and now and then one thread against four, so that
  * drawing at once and queueing follow each other). And sets: phase2
  * (fill, load, store, copy, mask, scanout), phase3 (phase2, tri and
@@ -1155,6 +1157,10 @@ static int hot_x, hot_y;
  */
 static int stream_tex;
 static int stream_clut[4][2]; /* CLUT words' x (in 16 pixels) and y */
+/* A stream with textured rectangles (tex and rect): they are placed,
+   sized and crowded as untextured ones, often start at u 0 or 255 (256
+   with an x-flip), and its draw modes flip them. */
+static int stream_rect_tex;
 
 /* A texture page word (GP0(E1h) bits 0-8): base, semi-transparency mode,
    depth (4, 8 or 15 bits). */
@@ -1435,7 +1441,8 @@ static int fuzz_line(uint32_t *w, int crowd)
  */
 static int fuzz_rect(uint32_t *w, int textured, int crowd)
 {
-    int size = below(4), n = 0, x, y, place = textured ? 8 : crowd ? 3 : below(8);
+    int size = below(4), n = 0, x, y;
+    int place = textured && !stream_rect_tex ? 8 : crowd ? 3 : below(8);
     uint32_t cmd = 0x60u | (uint32_t)size << 3 | (uint32_t)below(2) << 1;
 
     if (textured)
@@ -1473,9 +1480,11 @@ static int fuzz_rect(uint32_t *w, int textured, int crowd)
     if (textured) {
         uint32_t t = uv();
 
+        if (stream_rect_tex && below(4) == 0) /* u at an end: 256 when x-flipped */
+            t = (t & ~0xffu) | (below(2) ? 255u : 0u);
         w[n++] = t | clut() << 16;
     }
-    if (size == 0 && textured) {
+    if (size == 0 && textured && !stream_rect_tex) {
         x = extent(256);
         y = extent(256);
         w[n++] = xy(x, y);
@@ -1576,6 +1585,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     cfg.threads = opt.threads > 0 ? opt.threads : 1;
     cfg.exact_1x = opt.exact_1x;
     stream_tex = (features & F_TEX) != 0;
+    stream_rect_tex = stream_tex && (features & F_RECT);
     if (stream_tex) {
         cfg.texture_perspective = 1;
         cfg.persp_span_1x = spans[seed % 8];
@@ -1720,6 +1730,8 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             case 0: /* draw mode: page, semi-transparency, dithering */
                 x = (int)tpage();
                 y = below(2); /* dithering */
+                if (stream_rect_tex) /* the rectangles' flips, bits 12 and 13 */
+                    x |= below(4) << 12;
                 w[n++] = 0xe1000000u | (uint32_t)x | (uint32_t)y << 9 | 1u << 10;
                 break;
             case 1: /* drawing area (one pixel or empty at times) and offset */
@@ -1793,6 +1805,12 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 if (tri) {
                     n += fuzz_tri(w + n, 1, 0);
                     persp = fuzz_subpixel(&sp, (w[prim_at] >> 24 & 0x08u) ? 4 : 3);
+                } else if (stream_rect_tex && below(4) == 0) {
+                    /* a burst in the crowd, over the hot spot's page */
+                    int burst = 2 + below(15);
+
+                    for (i = 0; i < burst; ++i)
+                        n += fuzz_rect(w + n, 1, 1);
                 } else {
                     n += fuzz_rect(w + n, 1, 0);
                 }

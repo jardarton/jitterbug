@@ -62,9 +62,10 @@ void main()
         c[b + 4u] = uint64_t(jbi_w_clz64(w0));
         c[b + 5u] = uint(w0) != 0u ? uint64_t(jbi_w_msb32(uint(w0))) : 0ul;
         break;
-    case 8u: // wrap64: a (w0) + b (w1), a * b
+    case 8u: // wrap64: a (w0) + b (w1), a * b, a - b
         c[b + 4u] = uint64_t(jbi_w_addw64(int64_t(w0), int64_t(w1)));
         c[b + 5u] = uint64_t(jbi_w_mulw64(int64_t(w0), int64_t(w1)));
+        c[b + 6u] = uint64_t(jbi_w_subw64(int64_t(w0), int64_t(w1)));
         break;
     case 9u: // div64: n (w0), d (w1) > 0
         c[b + 4u] = uint64_t(jbi_w_floordiv64(int64_t(w0), int64_t(w1)));
@@ -79,6 +80,9 @@ void main()
         c[b + 4u] = uint64_t(jbi_w_join64(uint(w0), uint(w0 >> 32)));
         c[b + 5u] = uint64_t(int64_t(jbi_w_hi32(int64_t(w0))));
         c[b + 6u] = uint64_t(jbi_w_from32(int(uint(w0))));
+        break;
+    case 12u: // shl64: a (w0) << s (w1, 0..63)
+        c[b + 4u] = jbi_w_shl64(w0, int(w1));
         break;
     default: // from64 of w0, and from_u64 of w1
         r = jbi_w2_from64(int64_t(w0));

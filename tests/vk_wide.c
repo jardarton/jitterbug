@@ -45,13 +45,14 @@ enum {
     OP_DIV,
     OP_TDIV,
     OP_WORDS64,
+    OP_SHL,
     OP_FROM,
     OPS,
 };
 
 static const char *const op_names[OPS] = {"add",   "mul32", "mul64", "shift", "bits", "lt",
                                           "clamp", "clz64", "wrap64", "div64", "tdiv64", "words64",
-                                          "from64"};
+                                          "shl64", "from64"};
 
 enum { RANDOM = 20000, MAX_CASES = 32768 };
 
@@ -210,6 +211,10 @@ static int build(int op)
         for (i = 0; i < COUNT(jbt_wide_tdiv64); ++i)
             add_case(jbt_wide_tdiv64[i][0], jbt_wide_tdiv64[i][1], 0, 0);
         break;
+    case OP_SHL:
+        for (i = 0; i < COUNT(jbt_wide_shl64); ++i)
+            add_case(jbt_wide_shl64[i][0], jbt_wide_shl64[i][1], 0, 0);
+        break;
     case OP_WORDS64: /* both columns of the wrapping vectors' inputs */
         for (i = 0; i < COUNT(jbt_wide_wrap64); ++i) {
             add_case(jbt_wide_wrap64[i][0], 0, 0, 0);
@@ -234,6 +239,9 @@ static int build(int op)
             break;
         case OP_SHIFT:
             add_case(a.lo, a.hi, next() % 128, 0);
+            break;
+        case OP_SHL:
+            add_case(x, next() % 64, 0, 0);
             break;
         case OP_CLAMP: {
             i64 lo = s64(x), hi = s64(y);
@@ -378,11 +386,18 @@ static void verify(int op, int rows)
         }
         case OP_WRAP:
             check(s64(w[4]) == jbi_w_addw64(s64(w[0]), s64(w[1])) &&
-                      s64(w[5]) == jbi_w_mulw64(s64(w[0]), s64(w[1])),
+                      s64(w[5]) == jbi_w_mulw64(s64(w[0]), s64(w[1])) &&
+                      s64(w[6]) == jbi_w_subw64(s64(w[0]), s64(w[1])),
                   op, i, "C helpers");
             if (row)
-                check(w[4] == jbt_wide_wrap64[i][2] && w[5] == jbt_wide_wrap64[i][3], op, i,
-                      "vector");
+                check(w[4] == jbt_wide_wrap64[i][2] && w[5] == jbt_wide_wrap64[i][3] &&
+                          w[6] == jbt_wide_wrap64[i][4],
+                      op, i, "vector");
+            break;
+        case OP_SHL:
+            check(w[4] == jbi_w_shl64(w[0], (int)w[1]), op, i, "C helpers");
+            if (row)
+                check(w[4] == jbt_wide_shl64[i][2], op, i, "vector");
             break;
         case OP_DIV: {
             i64 n = s64(w[0]), d = s64(w[1]);

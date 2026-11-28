@@ -29,9 +29,20 @@ int64_t jbi_w_addw64(int64_t a, int64_t b)
     return jbi_w_from_u64(uint64_t(a) + uint64_t(b));
 }
 
+int64_t jbi_w_subw64(int64_t a, int64_t b)
+{
+    return jbi_w_from_u64(uint64_t(a) - uint64_t(b));
+}
+
 int64_t jbi_w_mulw64(int64_t a, int64_t b)
 {
     return jbi_w_from_u64(uint64_t(a) * uint64_t(b));
+}
+
+// a << s modulo 2^64, unsigned, s in 0..63.
+uint64_t jbi_w_shl64(uint64_t a, int s)
+{
+    return a << s;
 }
 
 // A value with 32 fractional bits (a 1x record's): from the two words a

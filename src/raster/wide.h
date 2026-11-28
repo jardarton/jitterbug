@@ -11,7 +11,9 @@
  * fractional bits) as a shader computes them, through jbi_w_join64,
  * jbi_w_from32, jbi_w_mulw64, jbi_w_addw64 and jbi_w_hi32 (the software
  * backend steps them in int64 directly, with the same results where they
- * fit, which they do: setup.h). Set-up that only the CPU runs (the steps of
+ * fit, which they do: setup.h), and the 64-bit steps of a perspective
+ * quotient (persp.h) with jbi_w_subw64 and jbi_w_shl64 besides, which
+ * soft writes as plain C. Set-up that only the CPU runs (the steps of
  * a scaled triangle, hstep, and the clamp runs a span is cut into,
  * hrun_wide) uses __int128 directly and is not here.
  *
@@ -59,10 +61,15 @@ static inline int64_t jbi_w_from_u64(uint64_t u)
     return u <= (uint64_t)INT64_MAX ? (int64_t)u : -(int64_t)(UINT64_MAX - u) - 1;
 }
 
-/* a + b and a * b modulo 2^64. */
+/* a + b, a - b and a * b modulo 2^64. */
 static inline int64_t jbi_w_addw64(int64_t a, int64_t b)
 {
     return jbi_w_from_u64((uint64_t)a + (uint64_t)b);
+}
+
+static inline int64_t jbi_w_subw64(int64_t a, int64_t b)
+{
+    return jbi_w_from_u64((uint64_t)a - (uint64_t)b);
 }
 
 static inline int64_t jbi_w_mulw64(int64_t a, int64_t b)
@@ -91,6 +98,12 @@ static inline int64_t jbi_w_from32(int32_t v)
 static inline int32_t jbi_w_hi32(int64_t a)
 {
     return a >= 0 ? (int32_t)(a >> 32) : ~(int32_t)(~a >> 32);
+}
+
+/* a << s modulo 2^64, unsigned, s in 0..63. */
+static inline uint64_t jbi_w_shl64(uint64_t a, int s)
+{
+    return a << s;
 }
 
 /* The most significant set bit of a 32-bit x > 0 (GLSL findMSB). */

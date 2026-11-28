@@ -99,7 +99,7 @@ include/jitterbug.h     public C99/C++ API (the API reference)
 src/core/               context, GP0 state and command decode, backend interface, VRAM layout and placer
 src/raster/             shared per-primitive set-up records, wide-integer and perspective helpers, queue policy
 src/soft/               software backend: 1x and scaled VRAMs, rasterisers, transfers, worker pool, scanout
-src/vk/                 internal Vulkan compute backend (in progress): loader, device, 1x transfers, all 1x drawing (draw.c, shaders/), scanout
+src/vk/                 internal Vulkan compute backend (in progress): loader, device, 1x transfers, all 1x drawing (draw.c, shaders/), checkpoints, scanout
 src/geom/               GTE, deterministic float maths, 3D pipeline, screen-space splitter, scene state
 src/api/                jb_* entry points, 2D/3D friendly layer, bitmap font, .jbt/.jbm loaders
 cmake/                  installed CMake config and pkg-config templates

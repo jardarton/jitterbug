@@ -1188,12 +1188,60 @@ static void test_lines_rects(void)
 }
 
 /*
+ * The policy's queue flushes at its capacity (JBI_VK_QUEUE_MAX, 8192, as
+ * soft's), not one primitive later, which only a raw read without an
+ * explicit flush shows: on four threads, 8191 one-pixel lines of red 8
+ * (0x0001), each on a pixel of its own, are all still queued (the raw
+ * planes 0x0000 there), and the 8192nd makes the policy flush, so the raw
+ * planes show the first and the last at 0x0001.
+ */
+static void test_queue_capacity(void)
+{
+    jbi_prim p;
+
+    if (soft->set_threads(soft, 4) != 4 || vk->set_threads(vk, 4) != 4) {
+        printf("queue capacity: skipped, this build runs one thread\n");
+        vk->set_threads(vk, 1);
+        soft->set_threads(soft, 1);
+        return;
+    }
+    both_fill(0, 96, 512, 16, 0x0000); /* a width of 1024 is 0 to a fill */
+    both_fill(512, 96, 512, 16, 0x0000);
+    vk->flush(vk);
+    soft->flush(soft);
+    for (int k = 0; k < 8192; ++k) {
+        int x = k & 1023, y = 100 + (k >> 10);
+
+        line_prim(&p, x, y, x, y, 0, 0, 1023, 511);
+        p.flags = 0;
+        p.dither = 0;
+        p.check_mask = 0;
+        p.set_mask = 0;
+        p.u.line.v[0].r = 8;
+        p.u.line.v[0].g = p.u.line.v[0].b = 0;
+        both_submit(&p);
+        if (k == 8190) {
+            compare_raw(0, 100, 0x0000, "8191 queued lines: the first, not drawn yet");
+            compare_raw(1022, 107, 0x0000, "8191 queued lines: the last, not drawn yet");
+        }
+    }
+    compare_raw(0, 100, 0x0001, "8192 queued lines, the policy's flush: the first");
+    compare_raw(1023, 107, 0x0001, "8192 queued lines, the policy's flush: the last");
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
+/*
  * A flat line is dithered as a Gouraud one: colour 8, 8, 8 along row 0
  * with its dither bit is 0x0000 at (16, 0), where the matrix's -4 takes
  * it below 8, and 0x0421 at (17, 0) (matrix 0). With configure's dither 0
- * it is 0x0421 at both, and its record, made when it comes, stays so after
- * dithering is switched back on. A rectangle is never dithered: 0x0421 at
- * (16, 8) either way.
+ * it is 0x0421 at both, and its record, made when it comes, stays so
+ * after dithering is switched back on. configure flushes the policy
+ * first (vk.c, vk_configure; soft alike): on four threads the queue is
+ * drawn there, with the records made with dithering off, so raw reads
+ * just before it show the line not drawn yet (queued) or drawn (one
+ * thread, released), and just after it drawn. A rectangle is never
+ * dithered: 0x0421 at (16, 8) either way.
  */
 static void test_line_dither(void)
 {
@@ -1224,9 +1272,19 @@ static void test_line_dither(void)
             p.set_mask = 0;
             p.u.rect.r = p.u.rect.g = p.u.rect.b = 8;
             both_submit(&p);
-            if (off) { /* back on before the queue (four threads) is drawn */
+            if (off) {
+                /* Back on. configure flushes first: before it, queued (four
+                   threads, the previous round's 0x0000 still there) or
+                   released (one, drawn); after it, drawn either way. */
+                snprintf(what, sizeof what, "%d thread%s: before configure", threads,
+                         threads == 1 ? "" : "s");
+                compare_raw(16, 0, threads == 1 ? 0x0421 : 0x0000, what);
                 soft->configure(soft, 1, -1, threads);
                 vk->configure(vk, 1, -1, threads);
+                snprintf(what, sizeof what, "%d thread%s: after configure", threads,
+                         threads == 1 ? "" : "s");
+                compare_raw(16, 0, 0x0421, what);
+                compare_raw(16, 2, 0x0421, what);
             }
             vk->flush(vk);
             soft->flush(soft);
@@ -1714,6 +1772,7 @@ int main(int argc, char **argv)
     test_dither_switch();
     test_line_bins();
     test_lines_rects();
+    test_queue_capacity();
     test_line_dither();
     test_palettes();
     test_ran(expect);

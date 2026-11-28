@@ -1918,8 +1918,9 @@ static void test_persp_extremes(void)
  *     left neighbour, a mirror (x-flipped over itself), one copying the
  *     row above, and a 4-bit one over its own CLUT with the cache off;
  *   - on one thread, released rectangles reading what the one before
- *     wrote and writing what it read, placed so that a dispatch would get
- *     them wrong.
+ *     wrote and writing what it read, and with the cache off reading as
+ *     their CLUT what the one before drew, placed so that a dispatch
+ *     would get them wrong.
  */
 static void test_textured_rects(void)
 {
@@ -2051,6 +2052,26 @@ static void test_textured_rects(void)
         vk->flush(vk);
         soft->flush(soft);
         compare_vram("released textured rectangles with hazards between them");
+        /* the cache off: e writes over (512.., 480), the CLUT f then reads
+           as it draws, from tiles before e's */
+        vk->set_clut_cache(vk, 0);
+        soft->set_clut_cache(soft, 0);
+        for (int i = 0; i < 24; ++i) {
+            jbi_prim p;
+
+            both_fill(480, 464, 320, 32, (uint16_t)(0x0421 * (i + 1)));
+            tex_rect(&p, 500, 470 + (i & 7), 300, 20, 0, 0, 15, 768, 256, 0, 0, JBI_F_RAW, 0,
+                     0);
+            both_submit(&p);
+            tex_rect(&p, 8 * i, 8 * (i % 4), 100, 100, 0, 0, i & 1 ? 8 : 4, 320, 0, 512,
+                     470 + (i & 7), 0, 0, 0);
+            both_submit(&p);
+        }
+        vk->set_clut_cache(vk, 1);
+        soft->set_clut_cache(soft, 1);
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram("released textured rectangles reading a CLUT drawn just before");
     }
     vk->set_threads(vk, 1);
     soft->set_threads(soft, 1);

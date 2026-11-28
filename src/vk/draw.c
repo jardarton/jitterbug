@@ -1,9 +1,10 @@
 /*
  * The Vulkan backend's queue of primitives and how it is drawn (vk.c,
- * "Drawing"): the records of the primitives this version draws (fills and
- * untextured triangles at 1x, src/raster/setup.h), the 32x32-pixel tiles
- * each may write, and the dispatches of draw.comp that draw them, binned
- * into those tiles on the CPU.
+ * "Drawing"): the records of the primitives this version draws (fills,
+ * untextured triangles, lines and untextured rectangles at 1x,
+ * src/raster/setup.h), the 32x32-pixel tiles each may write, and the
+ * dispatches of draw.comp that draw them, binned into those tiles on the
+ * CPU.
  */
 #include <stddef.h>
 #include <string.h>
@@ -14,6 +15,8 @@ enum {
     TILES = JBI_TILE_ROWS * JBI_TILE_COLS,
     TRI_WORDS = sizeof(jbi_tri_rec) / 4,
     FILL_WORDS = sizeof(jbi_fill_rec) / 4,
+    LINE_WORDS = sizeof(jbi_line_rec) / 4,
+    RECT_WORDS = sizeof(jbi_rect_rec) / 4,
     /* A dispatch's tile headers: the tile, the first of its entries in
        the record lists, and how many. */
     HEAD_WORDS = 3,
@@ -50,12 +53,34 @@ WORD(jbi_tri_rec, my, 57);
 WORD(jbi_tri_rec, bx, 58);
 WORD(jbi_tri_rec, by, 59);
 WORD(jbi_tri_rec, cross, 60);
+WORD(jbi_line_rec, d.r, 9);
+WORD(jbi_line_rec, c, 22);
+WORD(jbi_line_rec, cs, 28);
+WORD(jbi_line_rec, ax, 34);
+WORD(jbi_line_rec, ay, 35);
+WORD(jbi_line_rec, dx, 36);
+WORD(jbi_line_rec, dy, 37);
+WORD(jbi_line_rec, steps, 38);
+WORD(jbi_line_rec, x_major, 39);
+WORD(jbi_line_rec, sgn, 40);
+WORD(jbi_rect_rec, d.depth, 6);
+WORD(jbi_rect_rec, ox, 22);
+WORD(jbi_rect_rec, oy, 23);
 #undef WORD
-_Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_FILL == 3, "draw.comp: the kinds");
+_Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
+                   JBI_PRIM_FILL == 3,
+               "draw.comp: the kinds");
 _Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_SEMI == 4 && JBI_RM_DITHER == 8 &&
                    JBI_RM_CHECK_MASK == 16,
                "draw.comp: the mode bits");
-_Static_assert(sizeof(jbi_tri_rec) % 4 == 0 && sizeof(jbi_fill_rec) % 4 == 0, "whole words");
+_Static_assert(sizeof(jbi_tri_rec) % 4 == 0 && sizeof(jbi_fill_rec) % 4 == 0 &&
+                   sizeof(jbi_line_rec) % 4 == 0 && sizeof(jbi_rect_rec) % 4 == 0,
+               "whole words");
+/* The queue holds JBI_VK_QUEUE_MAX of the largest record. */
+_Static_assert(sizeof(jbi_line_rec) <= sizeof(jbi_tri_rec) &&
+                   sizeof(jbi_rect_rec) <= sizeof(jbi_tri_rec) &&
+                   sizeof(jbi_fill_rec) <= sizeof(jbi_tri_rec),
+               "a triangle's record is the largest");
 /* One record alone, on every tile, always fits a dispatch. */
 _Static_assert(sizeof(jbi_tri_rec) + TILES * (HEAD_WORDS + 1) * 4 <= JBI_VK_CHUNK,
                "a dispatch holds any one record");
@@ -84,7 +109,11 @@ void jbi_vk_queue_free(jbi_vk *s)
 
 int jbi_vk_draws(const jbi_prim *p)
 {
-    return p->kind == JBI_PRIM_FILL || (p->kind == JBI_PRIM_TRI && !(p->flags & JBI_F_TEXTURED));
+    /* A line is never textured (setup.h); a rectangle may be, which is
+       not drawn yet. */
+    return p->kind == JBI_PRIM_FILL || p->kind == JBI_PRIM_LINE ||
+           ((p->kind == JBI_PRIM_TRI || p->kind == JBI_PRIM_RECT) &&
+            !(p->flags & JBI_F_TEXTURED));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -160,7 +189,93 @@ void jbi_vk_tri_tiles(const jbi_tri_rec *t, jbi_tiles *out)
 }
 
 /* ------------------------------------------------------------------------ */
+/* The tiles a line may write */
+
+/* The minor offset at step i (num = i d), as setup.h and the software
+   backend (src/soft/raster.c, line_minor) round it: steps > 0. */
+static int line_minor(int num, int steps, int half_up)
+{
+    return floor_div(2 * num + steps - (half_up ? 0 : 1), 2 * steps);
+}
+
+/* The minor coordinate of the line's pixel at major coordinate m (in the
+   record's bounds along the major axis, so its step is in [0, steps]). */
+static int line_at(const jbi_line_rec *l, int m)
+{
+    if (l->steps == 0)
+        return l->x_major ? l->ay : l->ax;
+    if (l->x_major)
+        return l->ay + line_minor(l->sgn * (m - l->ax) * l->dy, l->steps, 1);
+    return l->ax + line_minor(l->sgn * (m - l->ay) * l->dx, l->steps, 0);
+}
+
+/*
+ * Exactly the tiles holding a pixel the line draws. A line has one pixel
+ * per major coordinate (x along x, y along y) in [ax, ax + sgn steps],
+ * and its minor coordinate moves monotonically and by at most one a step
+ * (|minor difference| <= steps). So for each tile column (tile row along
+ * y) the line crosses within the record's bounds, its pixels there take
+ * every minor coordinate between those at the first and the last major
+ * coordinate in it; the pixels drawn, those of them inside the bounds'
+ * minor range, take every coordinate of that range's overlap, and the
+ * tiles marked are those of the overlap, no more and no fewer
+ * (vk_backend checks both against every pixel of many lines).
+ */
+void jbi_vk_line_tiles(const jbi_line_rec *l, jbi_tiles *out)
+{
+    int lo0 = l->x_major ? l->d.x0 : l->d.y0, hi0 = l->x_major ? l->d.x1 : l->d.y1;
+    int mlo = l->x_major ? l->d.y0 : l->d.x0, mhi = l->x_major ? l->d.y1 : l->d.x1;
+
+    for (int t = lo0 >> JBI_TILE_SHIFT; t <= hi0 >> JBI_TILE_SHIFT; ++t) {
+        int a = t << JBI_TILE_SHIFT, b = a + (1 << JBI_TILE_SHIFT) - 1, ma, mb, lo, hi;
+
+        a = a < lo0 ? lo0 : a;
+        b = b > hi0 ? hi0 : b;
+        ma = line_at(l, a);
+        mb = line_at(l, b);
+        lo = ma < mb ? ma : mb;
+        hi = ma > mb ? ma : mb;
+        lo = lo < mlo ? mlo : lo;
+        hi = hi > mhi ? mhi : hi;
+        if (lo > hi)
+            continue;
+        if (l->x_major)
+            jbi_tiles_mark(out, a, lo, b - a + 1, hi - lo + 1);
+        else
+            jbi_tiles_mark(out, lo, a, hi - lo + 1, b - a + 1);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
 /* The queue */
+
+/* A line's record at `at` and its tiles; its words, 0 if it draws
+   nothing. */
+static uint32_t add_line(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jbi_pass *ps)
+{
+    jbi_line_rec r;
+
+    if (!jbi_rec_line(&r, p, ps))
+        return 0;
+    memcpy(at, &r, sizeof r);
+    jbi_vk_line_tiles(&r, t);
+    return LINE_WORDS;
+}
+
+/* A rectangle's: its bounds, every pixel of which it may write (a
+   textured one keeps texel 0's pixels, but the bounds still hold
+   them). The record carries the texture source for when textured ones
+   are drawn; this version adds untextured ones only (jbi_vk_draws). */
+static uint32_t add_rect(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jbi_pass *ps)
+{
+    jbi_rect_rec r;
+
+    if (!jbi_rec_rect(&r, p, ps))
+        return 0;
+    memcpy(at, &r, sizeof r);
+    jbi_tiles_mark(t, r.d.x0, r.d.y0, r.d.x1 - r.d.x0 + 1, r.d.y1 - r.d.y0 + 1);
+    return RECT_WORDS;
+}
 
 void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p)
 {
@@ -189,6 +304,12 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p)
         memcpy(at, &f, sizeof f);
         jbi_tiles_mark(t, f.x, f.y, f.w, f.h);
         words = FILL_WORDS;
+    } else if (p->kind == JBI_PRIM_LINE || p->kind == JBI_PRIM_RECT) {
+        if (!jbi_vk_draws(p))
+            return;
+        words = p->kind == JBI_PRIM_LINE ? add_line(at, t, p, &ps) : add_rect(at, t, p, &ps);
+        if (words == 0)
+            return; /* draws nothing (setup.h) */
     } else if (jbi_vk_draws(p)) {
         jbi_tri_rec r;
 

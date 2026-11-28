@@ -1,7 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // The queue's records (src/vk/draw.c), in queue order: fills
-// (jbi_fill_rec) and untextured triangles at 1x (jbi_tri_rec), each pixel
+// (jbi_fill_rec), untextured triangles (jbi_tri_rec), and lines and
+// untextured rectangles (rect_line.glsl) at 1x, each pixel
 // by the closed forms of src/raster/setup.h ("How a pixel is computed
 // from a record"), which src/soft/raster.c steps along its rows.
 //
@@ -29,6 +30,8 @@ layout(push_constant) uniform Push {
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
+#define KIND_RECT 1u
+#define KIND_LINE 2u
 #define KIND_FILL 3u
 #define RM_GOURAUD 1u
 #define RM_SEMI 4u
@@ -94,6 +97,8 @@ uint blend(uint back, int r, int g, int b, int mode)
     return uint(r) | uint(g) << 5 | uint(b) << 10;
 }
 
+#include "rect_line.glsl"
+
 void main()
 {
     uint lid = gl_LocalInvocationID.x;
@@ -123,6 +128,13 @@ void main()
             for (uint i = 0u; i < 8u; ++i)
                 if (((uint(x0) + i - fx) & (VRAM_W - 1u)) < fw)
                     px[i] = color;
+            continue;
+        }
+        if (staging[base] == KIND_RECT || staging[base] == KIND_LINE) {
+            if (staging[base] == KIND_RECT)
+                draw_rect(base, y, x0, px);
+            else
+                draw_line(base, y, x0, px);
             continue;
         }
 

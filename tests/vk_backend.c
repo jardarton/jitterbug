@@ -15,7 +15,7 @@
  * clipped), the tiles they are binned into hold every pixel they cover,
  * the change from drawing at once to a queue keeps released draws, POKEs
  * and queued ones in order, dithering switched off for the backend stays
- * off for what was drawn then, and textured triangles, rectangles and lines are counted as
+ * off for what was drawn then, and textured triangles and rectangles are counted as
  * not drawn and leave VRAM alone; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
@@ -447,9 +447,11 @@ static void test_config(void)
     ++checks;
 }
 
-/* An untextured triangle is drawn (as soft draws it); textured
-   triangles, rectangles and lines are counted, not drawn, VRAM
+/* An untextured triangle and a line are drawn (as soft draws them);
+   textured triangles and rectangles are counted, not drawn, VRAM
    untouched. */
+static void both_submit(const jbi_prim *p);
+
 static void test_unsupported(void)
 {
     jbi_vk *v = jbi_vk_from(vk);
@@ -498,12 +500,12 @@ static void test_unsupported(void)
     p.u.line.qy[1] = 60 << 8;
     p.row0 = 40;
     p.row1 = 60;
-    vk->submit(vk, &p);
+    both_submit(&p);
     vk->fill(vk, 0, 400, 16, 16, 0x7fff);
     soft->fill(soft, 0, 400, 16, 16, 0x7fff);
     vk->flush(vk);
     compare_vram("primitives not drawn");
-    if (jbi_vk_unsupported_draws(v) != before + 4)
+    if (jbi_vk_unsupported_draws(v) != before + 3)
         fail("unsupported draws not counted");
     ++checks;
 }

@@ -153,6 +153,11 @@ struct jbi_tri_rec;
 struct jbi_tiles;
 void jbi_vk_tri_tiles(const struct jbi_tri_rec *r, struct jbi_tiles *out);
 
+/* The same for a line's record: exactly the tiles holding a pixel it
+   draws, no more. For tests. */
+struct jbi_line_rec;
+void jbi_vk_line_tiles(const struct jbi_line_rec *r, struct jbi_tiles *out);
+
 /*
  * Runs a compute shader on the backend's device, after everything
  * recorded so far has finished (queued primitives stay queued): spirv

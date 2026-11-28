@@ -102,10 +102,10 @@
  *
  * Drawing
  * -------
- * This version draws fills and untextured triangles, at 1x; vk_submit
- * counts textured triangles, rectangles and lines as not drawn
- * (jbi_vk_unsupported_draws) and draws nothing of them, but the policy
- * sees every one.
+ * This version draws fills, untextured triangles, lines and untextured
+ * rectangles, at 1x; vk_submit counts textured triangles and rectangles
+ * as not drawn (jbi_vk_unsupported_draws) and draws nothing of them, but
+ * the policy sees every one.
  *
  * The queue policy runs in the software backend's mode for the same
  * configuration (set_mode): with one thread at 1x no queue, each
@@ -116,17 +116,21 @@
  * (src/core/backend.h, "Released work"), which the parity runner and the
  * seed traces compare. (When textured primitives are drawn, a DRAW that
  * samples its own tiles must be drawn serially here, as an ALONE is, since
- * a dispatch's invocations run together. Untextured ones read nothing but
- * the pixels they write, never self-sample and are never ALONE.)
+ * a dispatch's invocations run together. Untextured ones, lines among
+ * them, read nothing but the pixels they write, never self-sample and are
+ * never ALONE.)
  *
  * The queue (draw.c). Each primitive drawn becomes its record
- * (src/raster/setup.h: jbi_fill_rec, jbi_tri_rec, with the software
- * backend's 1x pass options) when its event comes, so that a later
- * configuration (dithering) cannot change it, and is kept on the CPU in
- * event order with the 32x32-pixel tiles it may write: a fill's rectangle,
- * wrapping; for a triangle, the reach of its spans on each tile row within
- * its bounds (draw.c, jbi_vk_tri_tiles), outside which it covers no
- * pixel. A primitive whose record draws nothing (setup.h) is not kept.
+ * (src/raster/setup.h: jbi_fill_rec, jbi_tri_rec, jbi_line_rec,
+ * jbi_rect_rec, with the software backend's 1x pass options) when its
+ * event comes, so that a later configuration (dithering) cannot change it,
+ * and is kept on the CPU in event order with the 32x32-pixel tiles it may
+ * write: a fill's rectangle, wrapping; for a triangle, the reach of its
+ * spans on each tile row within its bounds (draw.c, jbi_vk_tri_tiles),
+ * outside which it covers no pixel; for a line, exactly the tiles holding
+ * a pixel it draws (jbi_vk_line_tiles: per tile column or row along its
+ * major axis, the minor coordinates between those at its ends there); for
+ * a rectangle, its bounds. A primitive whose record draws nothing (setup.h) is not kept.
  * QUEUE adds a record and FLUSH draws them all. DRAW adds one and releases it: released
  * records are drawn before anything else is recorded (jbi_vk_reserve and
  * jbi_vk_submit draw them first, and so does a QUEUE after a change of
@@ -282,8 +286,8 @@ static void vk_submit(jbi_backend *b, const jbi_prim *p)
 {
     jbi_vk *s = (jbi_vk *)b;
 
-    /* What this version does not draw (textured triangles, rectangles,
-       lines) the policy still sees: its CLUT cache, snapshots, hazards and
+    /* What this version does not draw (textured triangles and
+       rectangles) the policy still sees: its CLUT cache, snapshots, hazards and
        flushes stay what the software backend's would be. */
     if (!jbi_vk_draws(p))
         ++s->unsupported;

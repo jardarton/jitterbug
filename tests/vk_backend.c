@@ -30,7 +30,12 @@
  * extremes (depths, shapes, clipping, spans 1 to 64) are drawn as soft
  * draws them, and so are textured rectangles (every depth, flipped,
  * from u 256, windows, clipped, sampling their own pixels, released
- * ones with hazards between them); nothing at 1x is counted as not drawn; the device really ran the work (submissions, dispatches
+ * ones with hazards between them); checkpoints roll back to the VRAM and
+ * cached palette of their begin, with work held at begin drawn and at
+ * rollback dropped, palettes snapshotted, grown and replaced around begin,
+ * transfers, repeated cycles, batches in flight and the pool rolled over
+ * inside one, and a begin without memory fails cleanly; nothing at 1x is
+ * counted as not drawn; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
  *
@@ -2084,6 +2089,288 @@ static void test_textured_rects(void)
     soft->set_threads(soft, 1);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Checkpoints */
+
+static int both_begin(const char *what)
+{
+    int a = soft->checkpoint_begin(soft), b = vk->checkpoint_begin(vk);
+    char msg[200];
+
+    ++checks;
+    if (a != 1 || b != 1) {
+        snprintf(msg, sizeof msg, "%s: checkpoint_begin: soft %d, vulkan %d", what, a, b);
+        fail(msg);
+    }
+    return a == 1 && b == 1;
+}
+
+static void both_rollback(void)
+{
+    soft->checkpoint_rollback(soft);
+    vk->checkpoint_rollback(vk);
+}
+
+/* The raw 1x plane as it is now on soft, which a checkpoint begun just
+   before has saved. */
+static uint16_t at_begin[JBI_VRAM_W * JBI_VRAM_H];
+
+static void keep_at_begin(void)
+{
+    soft->test->read_raw(soft, JBI_PLANE_1X, 0, 0, JBI_VRAM_W, JBI_VRAM_H, at_begin);
+}
+
+/* After a rollback, Vulkan's raw plane (nothing flushed) is what it was at
+   begin, pixel for pixel, and so is soft's; then both as stored. */
+static void check_restored(const char *what)
+{
+    char msg[200];
+
+    for (int k = 0; k < 2; ++k) {
+        jbi_backend *b = k == 0 ? soft : vk;
+
+        b->test->read_raw(b, JBI_PLANE_1X, 0, 0, JBI_VRAM_W, JBI_VRAM_H, buf_b);
+        ++checks;
+        if (memcmp(at_begin, buf_b, sizeof at_begin) != 0) {
+            size_t i = 0;
+
+            while (at_begin[i] == buf_b[i])
+                ++i;
+            snprintf(msg, sizeof msg,
+                     "%s: %s's raw plane after rollback differs from begin's at (%d, %d): "
+                     "%04x, was %04x", what, k == 0 ? "soft" : "vulkan", (int)(i % JBI_VRAM_W),
+                     (int)(i / JBI_VRAM_W), buf_b[i], at_begin[i]);
+            fail(msg);
+        }
+    }
+    compare_vram(what);
+}
+
+/* An 8-bit page of random indices at (0, 0), 256 x 256 texels. */
+static void index_page(void)
+{
+    for (int i = 0; i < 128 * 256; ++i)
+        pixels[i] = (uint16_t)next();
+    both_load(0, 0, 128, 256, pixels, mask_of(0, 0));
+}
+
+/* Lines, rectangles, triangles, textured triangles (each with a CLUT of
+   the rows at x 512, y 300..307) and fills over a box, n of them. */
+static void random_work(int n)
+{
+    for (int i = 0; i < n; ++i) {
+        if (below(5) == 0)
+            clut_tri(below(2) ? 4 : 8, 600 + below(300), below(200), 512, 300 + below(8));
+        else
+            random_mixed(200, 100, 600, 300);
+    }
+}
+
+/*
+ * Checkpoints at 1x against soft's, each for one thread (every primitive
+ * a DRAW, released at once and on Vulkan drawn later) and for four
+ * (queued until the policy flushes): after every rollback both raw planes
+ * (no flush) are what they were at begin, pixel for pixel, and equal.
+ *   - work held at begin (a released or queued triangle and fill) is
+ *     drawn into the saved state; work held at rollback (released or
+ *     queued) is not drawn: no dispatch, its pixels gone;
+ *   - palettes: a CLUT snapshotted just before begin, after a triangle
+ *     over it (released or queued, so the snapshot copies its pixels),
+ *     and then overwritten in VRAM; after begin grown from 16 entries to
+ *     256 and a new CLUT loaded after clear_cache (on one thread into the
+ *     very slot the saved palette came from). After rollback the pool's
+ *     slot 0 holds the 16 entries saved, a 4-bit triangle draws with them
+ *     (a hit) and an 8-bit one loads 256 from the restored VRAM. Then a
+ *     checkpoint begun with no cached palette: none after rollback;
+ *   - loads (a long row-by-row load, pending on Vulkan at rollback),
+ *     overlapping copies, fills and stores in between, rolled back;
+ *   - 40 begin/rollback cycles, with and without work inside and between;
+ *   - batches in flight: whole-VRAM loads just before begin (the saved
+ *     plane must have them) and more than three batches' worth between
+ *     begin and rollback (submissions counted);
+ *   - the pool rolled over across begin: 200 palettes queued before it
+ *     (with four threads; at once on one, all in slot 0), 300 after,
+ *     filling the pool and flushing inside the checkpoint; after rollback
+ *     the palette cached at begin is the one a hit draws with.
+ */
+static void test_checkpoints(void)
+{
+    uint16_t pal[256], saved16[16];
+    jbi_vk_stats st0, st1;
+    char what[200];
+
+    for (int threads = 1; threads <= 4; threads += 3) {
+        const char *mode = threads == 1 ? "drawn at once" : "queued";
+
+        if (vk->set_threads(vk, threads) != threads ||
+            soft->set_threads(soft, threads) != threads) {
+            printf("checkpoints: %d threads skipped, this build runs one\n", threads);
+            continue;
+        }
+        scramble();
+        index_page();
+        for (int y = 300; y < 308; ++y) {
+            palette(pal, 256, y);
+            both_load(512, y, 256, 1, pal, mask_of(0, 0));
+        }
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        vk->flush(vk);
+        soft->flush(soft);
+
+        /* held at begin and at rollback */
+        both_flat_tri(300, 20, 100, 248, 0, 0, 0, 0); /* red */
+        both_fill(400, 0, 64, 32, 0x03e0);
+        if (!both_begin("held work"))
+            return;
+        keep_at_begin();
+        snprintf(what, sizeof what, "the triangle and fill held at begin, %s", mode);
+        compare_raw(310, 30, 0x001f, what);
+        compare_raw(410, 10, 0x03e0, what);
+        both_flat_tri(300, 20, 100, 0, 0, 248, 0, 0); /* blue over it */
+        both_fill(400, 0, 64, 32, 0x7fff);
+        clut_tri(8, 450, 40, 512, 300);
+        jbi_vk_stats_get(jbi_vk_from(vk), &st0);
+        both_rollback();
+        jbi_vk_stats_get(jbi_vk_from(vk), &st1);
+        if (st1.dispatches != st0.dispatches) {
+            snprintf(what, sizeof what, "rollback, %s: %llu dispatches for work it drops", mode,
+                     (unsigned long long)(st1.dispatches - st0.dispatches));
+            fail(what);
+        }
+        snprintf(what, sizeof what, "the work held at rollback dropped, %s", mode);
+        check_restored(what);
+
+        /* palettes before and after begin */
+        both_flat_tri(500, 290, 30, 8, 248, 8, 0, 0); /* over CLUT 300's first entries */
+        clut_tri(4, 600, 0, 512, 300);                /* snapshot 16, with its pixels */
+        soft->test->read_raw(soft, JBI_PLANE_1X, 512, 300, 16, 1, saved16);
+        both_fill(512, 300, 256, 1, 0x001f); /* the CLUT overwritten; the cache keeps it */
+        clut_tri(4, 680, 0, 512, 300);
+        if (!both_begin("palettes"))
+            return;
+        keep_at_begin();
+        clut_tri(8, 760, 0, 512, 300); /* grown to 256, from the fill */
+        clut_tri(4, 840, 0, 512, 300); /* a hit on the 256 */
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        clut_tri(8, 600, 60, 512, 301); /* another CLUT */
+        clut_tri(8, 680, 60, 512, 301);
+        both_rollback();
+        snprintf(what, sizeof what, "palettes after begin rolled back, %s", mode);
+        check_restored(what);
+        check_pool(0, saved16, 16, "the 16 entries cached at begin, back at slot 0");
+        clut_tri(4, 760, 60, 512, 300); /* a hit: the 16 saved */
+        clut_tri(8, 840, 60, 512, 300); /* loads 256 from the restored VRAM */
+        vk->flush(vk);
+        soft->flush(soft);
+        snprintf(what, sizeof what, "the palette cached at begin after rollback, %s", mode);
+        compare_vram(what);
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        if (!both_begin("no cached palette"))
+            return;
+        keep_at_begin();
+        clut_tri(4, 600, 120, 512, 302);
+        both_rollback();
+        check_restored("no cached palette at begin, rolled back");
+        both_fill(512, 302, 256, 1, 0x7c00);
+        clut_tri(4, 680, 120, 512, 302); /* loads again: the fill's entries */
+        snprintf(what, sizeof what, "no cached palette after rollback, %s", mode);
+        compare_raw(-1, -1, -1, what);
+
+        /* loads, copies, fills and stores */
+        if (!both_begin("transfers"))
+            return;
+        keep_at_begin();
+        random_pixels(333 * 64);
+        for (int y = 0; y < 64; ++y)
+            both_load(5, 200 + y, 333, 1, pixels + 333 * y, mask_of(0, 0));
+        both_copy(100, 100, 104, 98, 200, 100, mask_of(0, 0));
+        both_copy(1000, 500, 10, 10, 100, 30, mask_of(1, 1));
+        both_fill(1008, 500, 48, 20, 0x1234);
+        compare_store(0, 0, 400, 300, "a store inside a checkpoint");
+        for (int y = 0; y < 64; ++y)
+            both_load(700, 400 + y, 77, 1, pixels + 77 * y, random_mask());
+        both_rollback();
+        snprintf(what, sizeof what, "loads, copies and fills rolled back, %s", mode);
+        check_restored(what);
+
+        /* repeated cycles */
+        for (int c = 0; c < 40; ++c) {
+            if (c % 3 == 0)
+                random_work(below(40));
+            if (!both_begin("cycles"))
+                return;
+            keep_at_begin();
+            if (c % 4 != 0)
+                random_work(below(60));
+            if (c % 5 == 0)
+                compare_store(0, 0, 1024, 512, "a cycle's store");
+            if (c % 7 == 0) {
+                random_pixels(64 * 64);
+                both_load(below(1024), below(512), 64, 64, pixels, random_mask());
+            }
+            both_rollback();
+            snprintf(what, sizeof what, "cycle %d, %s", c, mode);
+            check_restored(what);
+        }
+
+        /* batches in flight */
+        for (int i = 0; i < 3; ++i) {
+            random_pixels(JBI_VRAM_W * JBI_VRAM_H);
+            both_load(0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(0, 0));
+        }
+        index_page();
+        both_flat_tri(10, 10, 40, 8, 8, 248, 0, 0);
+        jbi_vk_stats_get(jbi_vk_from(vk), &st0);
+        if (!both_begin("batches in flight"))
+            return;
+        keep_at_begin();
+        for (int i = 0; i < 8; ++i) {
+            random_pixels(JBI_VRAM_W * JBI_VRAM_H);
+            both_load(0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(0, 0));
+            random_work(30);
+        }
+        jbi_vk_stats_get(jbi_vk_from(vk), &st1);
+        if (st1.submits - st0.submits < 4) {
+            snprintf(what, sizeof what, "batches in flight: %llu submissions inside a checkpoint",
+                     (unsigned long long)(st1.submits - st0.submits));
+            fail(what);
+        }
+        both_rollback();
+        snprintf(what, sizeof what, "more than three batches rolled back, %s", mode);
+        check_restored(what);
+
+        /* the pool rolled over across begin */
+        for (int y = 0; y < 300; ++y) {
+            palette(pal, 256, 500 + y);
+            both_load(512, y, 256, 1, pal, mask_of(0, 0));
+        }
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        for (int i = 0; i < 200; ++i)
+            clut_tri(8, 600 + 8 * (i % 48), 300 + 2 * (i / 48), 512, i);
+        if (!both_begin("the pool across begin"))
+            return;
+        keep_at_begin();
+        for (int i = 0; i < 300; ++i)
+            clut_tri(8, 600 + 8 * (i % 48), 400 + 2 * (i / 48), 512, (i * 7) % 300);
+        both_rollback();
+        snprintf(what, sizeof what, "the pool rolled over inside a checkpoint, %s", mode);
+        check_restored(what);
+        clut_tri(8, 300, 300, 512, 199); /* a hit on the palette cached at begin */
+        clut_tri(4, 380, 300, 512, 199);
+        vk->flush(vk);
+        soft->flush(soft);
+        snprintf(what, sizeof what, "the palette cached at begin, after the pool rolled over, %s",
+                 mode);
+        compare_vram(what);
+    }
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
 /* A backend that fails the given Vulkan call; NULL with *result. */
 /* A backend that fails the given Vulkan calls; NULL with *result. */
 static jbi_backend *create_faults(const jbi_vk_fault *f, int n, int *result)
@@ -2282,6 +2569,40 @@ static void test_teardown_faults(void)
     checks += 3;
 }
 
+/*
+ * A checkpoint whose saved plane cannot be had (every vkAllocateMemory
+ * after creation's out of memory): begin returns 0, as soft's does without
+ * memory, says so, and starts nothing; the backend draws and reads on as
+ * before, and a later begin fails the same way.
+ */
+static void test_checkpoint_fault(void)
+{
+    jbi_backend *b = NULL;
+    uint16_t px[4] = {0, 0, 0, 0};
+    int result, skip;
+
+    quiet_log = 1;
+    for (skip = 0; skip < 32 && b == NULL; ++skip)
+        b = create_faulty("vkAllocateMemory", skip, VK_OOM, &result);
+    ++checks;
+    if (b == NULL) {
+        quiet_log = 0;
+        fail("checkpoint fault: never created");
+        return;
+    }
+    if (b->checkpoint_begin(b) != 0)
+        fail("checkpoint without memory for its saved plane: begun");
+    b->fill(b, 0, 0, 16, 1, 0x1234);
+    if (b->checkpoint_begin(b) != 0)
+        fail("checkpoint without memory, again: begun");
+    b->fill(b, 0, 1, 16, 1, 0x4321);
+    b->store(b, 0, 0, 2, 2, px);
+    quiet_log = 0;
+    if (px[0] != 0x1234 || px[2] != 0x4321 || jbi_vk_failed(jbi_vk_from(b)))
+        fail("checkpoint fault: the backend stopped drawing");
+    b->destroy(b);
+}
+
 /* The work ran on the device: submissions made and finished, dispatches
    and copies recorded, and a store's pixels can only have come back from
    it. */
@@ -2463,6 +2784,7 @@ int main(int argc, char **argv)
     test_pool_lifetime();
     test_persp_extremes();
     test_textured_rects();
+    test_checkpoints();
     test_ran(expect);
     vk->destroy(vk);
     soft->destroy(soft);
@@ -2470,6 +2792,7 @@ int main(int argc, char **argv)
     test_creation_faults();
     test_wait_fault();
     test_teardown_faults();
+    test_checkpoint_fault();
 
     free(buf_a);
     free(buf_b);

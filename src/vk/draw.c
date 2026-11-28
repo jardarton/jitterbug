@@ -523,6 +523,12 @@ void jbi_vk_draw_queue(jbi_vk *s)
         first = end;
     }
     /* Drawn, or (the device failed) never to be. */
+    jbi_vk_queue_drop(s);
+}
+
+void jbi_vk_queue_drop(jbi_vk *s)
+{
+    s->released = 0;
     s->nrecs = 0;
     memset(&s->queue_writes, 0, sizeof s->queue_writes);
     memset(&s->queue_reads, 0, sizeof s->queue_reads);

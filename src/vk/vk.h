@@ -9,8 +9,8 @@
  * triangles, lines and rectangles, untextured and textured (4-, 8- and
  * 15-bit, the CLUT cache, perspective-correct texturing); transfers,
  * scanout, the configuration calls and the test-only operations
- * (backend.h) are complete. Not yet: the scaled pass (a scale above 1 is
- * refused at creation, and configure falls back to 1x) and checkpoints.
+ * (backend.h) and checkpoints are complete. Not yet: the scaled pass (a
+ * scale above 1 is refused at creation, and configure falls back to 1x).
  *
  * libvulkan is opened when a backend is created (src/vk/loader.c), not
  * linked: a program linking jitterbug_vk runs, and can fall back to the

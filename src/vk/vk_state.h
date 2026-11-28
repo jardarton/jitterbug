@@ -90,6 +90,7 @@ struct jbi_vk {
     jbi_vk_buffer vram;     /* device-local, JBI_VK_VRAM_BYTES */
     jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries */
     jbi_vk_buffer readback; /* host-visible, JBI_VK_VRAM_BYTES */
+    jbi_vk_buffer saved;    /* device-local, JBI_VK_VRAM_BYTES: a checkpoint's (vk.c) */
 
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout layout;
@@ -180,6 +181,9 @@ void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot);
 int jbi_vk_draws(const jbi_prim *p);
 /* Draws every record in the queue, in order, and empties it. */
 void jbi_vk_draw_queue(jbi_vk *s);
+/* Empties the queue, released records too, drawing nothing (at a
+   rollback, which puts back every pixel they could draw). */
+void jbi_vk_queue_drop(jbi_vk *s);
 
 /* transfer.c: the backend operations. */
 void jbi_vk_op_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color);

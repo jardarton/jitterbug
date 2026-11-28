@@ -4,7 +4,8 @@
  *
  * Memory
  * ------
- * Three buffers of the backend's own and one per batch:
+ * Three buffers of the backend's own, a fourth once a checkpoint begins,
+ * and one per batch:
  *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
  *     pixels a word (src/vk/shaders/vram.glsl), device-local. Every shader
  *     gives each word one owner invocation, which reads, changes and writes
@@ -19,6 +20,9 @@
  *   - the readback buffer, all of VRAM, host-visible (cached where there
  *     is such memory): store and scanout copy the rows they need into it
  *     and wait.
+ *   - the saved plane, all of VRAM, device-local, made by the first
+ *     checkpoint_begin and kept until the backend goes: what a rollback
+ *     puts back ("Checkpoints").
  *   - each batch's staging (below), host-visible (coherent where there is
  *     such memory): what the CPU hands the device, loads' pixels and the
  *     drawing dispatches' records and tile lists ("Drawing").
@@ -108,12 +112,11 @@
  * -------
  * This version draws every primitive at 1x: fills, triangles (untextured
  * and textured, perspective-correct ones too), lines and rectangles
- * (untextured and textured). What it does not do is the scaled pass (a
- * scale above 1 is refused at creation, and configure falls back to 1x)
- * and checkpoints (checkpoint_begin is NULL, which contexts report as
- * unsupported). vk_submit still counts a primitive it would not draw
- * (jbi_vk_unsupported_draws, jbi_vk_draws), which no primitive is at 1x;
- * the policy sees every one.
+ * (untextured and textured), and checkpoints ("Checkpoints" below). What
+ * it does not do is the scaled pass (a scale above 1 is refused at
+ * creation, and configure falls back to 1x). vk_submit still counts a
+ * primitive it would not draw (jbi_vk_unsupported_draws, jbi_vk_draws),
+ * which no primitive is at 1x; the policy sees every one.
  *
  * The queue policy runs in the software backend's mode for the same
  * configuration (set_mode): with one thread at 1x no queue, each
@@ -191,6 +194,43 @@
  * does at 1x, with the configuration's persp_span_1x. Textured rectangles
  * (rect_line.glsl) step their texels from the top-left corner, by -1 where
  * flipped, as soft's draw_rect does; their tiles are their bounds.
+ *
+ * Checkpoints
+ * -----------
+ * The software backend (src/soft/soft.c, "Checkpoints") saves each tile
+ * before anything since checkpoint_begin first writes it, and rollback
+ * puts the saved tiles back: after it VRAM is exactly what it was when
+ * the checkpoint began. The cached palette, with its key, length and
+ * validity, is the queue policy's (jbi_policy_checkpoint_begin and
+ * _rollback), its entries kept and put back by PALETTE_SAVE and
+ * PALETTE_RESTORE. This backend reaches the same state with whole-plane
+ * copies on the device, recorded in command order like every other
+ * command, so the barrier before each (Synchronisation) orders it with
+ * what comes before and after, in its batch and across batches in flight:
+ *   - begin: the policy's begin first, which flushes the queue (its FLUSH
+ *     records the drawing) and then saves the cached palette (PALETTE_SAVE,
+ *     pool slot to the saved area, after every SNAPSHOT before it); then
+ *     VRAM is copied into the saved plane. That copy, like every command,
+ *     comes after the released draws and the pending load (jbi_vk_reserve,
+ *     jbi_vk_cmd), so the saved plane holds all the work before begin,
+ *     queued and released, and nothing after it.
+ *   - rollback: what the backend still holds is all from after begin, and
+ *     every pixel it could draw is overwritten below, so it is dropped,
+ *     not drawn: the records, queued or released (jbi_vk_queue_drop), and
+ *     the pending load. (The software backend draws its queue there and
+ *     puts the tiles back over it, which leaves the same VRAM.) Then the
+ *     policy's rollback (its flush finds nothing to draw; the cached
+ *     palette back to slot 0 by PALETTE_RESTORE), and the saved plane
+ *     copied back over VRAM.
+ * Nothing goes through the CPU and nothing waits: the saved plane is
+ * written and read only by those copies, on the one queue, and lives until
+ * the backend is destroyed (after the device is idle, "Teardown"), so it
+ * outlives every batch in flight; the saved palette's area is written only
+ * by PALETTE_SAVE. A whole-plane copy (1 MiB at 1x) costs the device less
+ * than soft's per-tile marks would cost the CPU on every record. The
+ * context refuses configuration while a checkpoint is active
+ * (src/core/context.c), so the policy's mode does not change in between,
+ * as the policy requires, and write_raw is not called then (backend.h).
  */
 #include <string.h>
 
@@ -291,6 +331,47 @@ static void vk_event(void *user, const jbi_policy_event *e)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Checkpoints ("Checkpoints" above) */
+
+static int vk_checkpoint_begin(jbi_backend *b)
+{
+    jbi_vk *s = (jbi_vk *)b;
+    VkBufferCopy whole;
+
+    /* A failed device saves nothing; otherwise only the saved plane's
+       memory can fail, and before anything starts, as in soft. */
+    if (s->failed)
+        return 0;
+    if (s->saved.buf == VK_NULL_HANDLE &&
+        jbi_vk_buffer_create(&s->dev, &s->saved, JBI_VK_VRAM_BYTES,
+                             VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                             0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != JBI_VK_OK) {
+        jbi_vk_log(&s->dev, "jitterbug: no Vulkan memory for a checkpoint");
+        return 0;
+    }
+    jbi_policy_checkpoint_begin(&s->policy);
+    whole.srcOffset = 0;
+    whole.dstOffset = 0;
+    whole.size = JBI_VK_VRAM_BYTES;
+    copy_buffer(s, s->vram.buf, s->saved.buf, 1, &whole);
+    return 1;
+}
+
+static void vk_checkpoint_rollback(jbi_backend *b)
+{
+    jbi_vk *s = (jbi_vk *)b;
+    VkBufferCopy whole;
+
+    jbi_vk_queue_drop(s);
+    s->load.active = 0;
+    jbi_policy_checkpoint_rollback(&s->policy);
+    whole.srcOffset = 0;
+    whole.dstOffset = 0;
+    whole.size = JBI_VK_VRAM_BYTES;
+    copy_buffer(s, s->saved.buf, s->vram.buf, 1, &whole);
+}
+
+/* ------------------------------------------------------------------------ */
 /* The backend operations */
 
 /* The rasterising threads the software backend would report for the
@@ -387,6 +468,7 @@ static void release(jbi_vk *s)
         if (s->dev.device != VK_NULL_HANDLE) {
             jbi_vk_pipelines_destroy(s);
             jbi_vk_batches_destroy(s);
+            jbi_vk_buffer_destroy(&s->dev, &s->saved);
             jbi_vk_buffer_destroy(&s->dev, &s->readback);
             jbi_vk_buffer_destroy(&s->dev, &s->pool);
             jbi_vk_buffer_destroy(&s->dev, &s->vram);
@@ -554,8 +636,8 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->base.store_1x = jbi_vk_op_store; /* at 1x, store */
     s->base.copy = jbi_vk_op_copy;
     s->base.flush = vk_flush;
-    s->base.checkpoint_begin = NULL; /* a later version */
-    s->base.checkpoint_rollback = NULL;
+    s->base.checkpoint_begin = vk_checkpoint_begin;
+    s->base.checkpoint_rollback = vk_checkpoint_rollback;
     s->base.scanout = jbi_vk_op_scanout;
     s->test.plane_size = test_plane_size;
     s->test.read_raw = test_read_raw;

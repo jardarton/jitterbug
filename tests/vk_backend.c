@@ -28,7 +28,9 @@
  * drawn together, palettes outlive their slots' reuse across batches in
  * flight (and a full pool), and perspective-correct triangles at their
  * extremes (depths, shapes, clipping, spans 1 to 64) are drawn as soft
- * draws them; nothing at 1x is counted as not drawn; the device really ran the work (submissions, dispatches
+ * draws them, and so are textured rectangles (every depth, flipped,
+ * from u 256, windows, clipped, sampling their own pixels, released
+ * ones with hazards between them); nothing at 1x is counted as not drawn; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
  *
@@ -1903,6 +1905,157 @@ static void test_persp_extremes(void)
     vk = main_vk;
 }
 
+/*
+ * Textured rectangles, on one thread and on four, compared with soft:
+ *   - every depth, unflipped and flipped either way and both, from u 255
+ *     (256 when x-flipped), raw and modulated, semi-transparent (only
+ *     texels with bit 15 blend), masked, with the palette cached and with
+ *     the cache off, over texels with many transparent ones;
+ *   - texture windows, a clip window cutting all four sides, one pixel,
+ *     and one over all of VRAM;
+ *   - rectangles sampling their own pixels, which only rows top to
+ *     bottom and pixels left to right draw as soft does: one copying its
+ *     left neighbour, a mirror (x-flipped over itself), one copying the
+ *     row above, and a 4-bit one over its own CLUT with the cache off;
+ *   - on one thread, released rectangles reading what the one before
+ *     wrote and writing what it read, placed so that a dispatch would get
+ *     them wrong.
+ */
+static void test_textured_rects(void)
+{
+    static const int depths[] = {4, 8, 15};
+    uint16_t pal[256];
+
+    for (int threads = 1; threads <= 4; threads += 3) {
+        char what[120];
+        jbi_prim p;
+        int k = 0;
+
+        if (vk->set_threads(vk, threads) != threads ||
+            soft->set_threads(soft, threads) != threads) {
+            printf("textured rectangles: %d threads skipped, this build runs one\n", threads);
+            continue;
+        }
+        scramble();
+        /* texels: a quarter transparent, a quarter with bit 15 */
+        for (int i = 0; i < 256 * 256; ++i) {
+            int kind = below(4);
+
+            pixels[i] = (uint16_t)(kind == 0 ? 0 : kind == 1 ? (next() | 0x8000u) : next());
+        }
+        both_load(0, 256, 256, 256, pixels, mask_of(0, 0));
+        palette(pal, 256, 40);
+        pal[3] = 0;          /* a transparent entry */
+        pal[5] |= 0x8000u;   /* a semi-transparent one */
+        both_load(768, 500, 256, 1, pal, mask_of(0, 0));
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
+        for (int d = 0; d < 3; ++d)
+            for (int f = 0; f < 4; ++f)
+                for (int m = 0; m < 4; ++m, ++k) {
+                    int x = 300 + 44 * (k % 16), y = 10 + 34 * (k / 16), flags = 0;
+
+                    if (m & 1)
+                        flags |= JBI_F_RAW;
+                    if (m & 2)
+                        flags |= JBI_F_SEMI;
+                    tex_rect(&p, x, y, 40, 30, (k & 1) ? 255 : below(256), below(256),
+                             depths[d], 0, 256, 768, 500, flags, f & 1, f >> 1);
+                    p.semi_mode = (uint8_t)below(4);
+                    p.u.rect.r = below(256);
+                    p.u.rect.g = below(256);
+                    p.u.rect.b = below(256);
+                    p.check_mask = (uint8_t)(below(4) == 0);
+                    p.set_mask = below(4) == 0 ? 0x8000 : 0;
+                    if (k % 5 == 0) {
+                        vk->set_clut_cache(vk, 0);
+                        soft->set_clut_cache(soft, 0);
+                    }
+                    both_submit(&p);
+                    if (k % 5 == 0) {
+                        vk->set_clut_cache(vk, 1);
+                        soft->set_clut_cache(soft, 1);
+                    }
+                }
+        /* windows: u and v through (c & and) | or */
+        tex_rect(&p, 300, 380, 100, 60, 3, 7, 15, 0, 256, 0, 0, 0, 0, 0);
+        p.tex.and_x = 0xe7;
+        p.tex.or_x = 0x10;
+        p.tex.and_y = 0xf0;
+        p.tex.or_y = 0x08;
+        both_submit(&p);
+        tex_rect(&p, 420, 380, 100, 60, 250, 200, 8, 0, 256, 768, 500, 0, 1, 1);
+        p.tex.and_x = 0x3f;
+        p.tex.and_y = 0x1f;
+        both_submit(&p);
+        /* clipped on every side, one pixel, all of VRAM (a 4-bit page) */
+        tex_rect(&p, 540, 370, 200, 100, 10, 20, 4, 0, 256, 768, 500, 0, 1, 0);
+        p.clip_x0 = 560;
+        p.clip_y0 = 380;
+        p.clip_x1 = 700;
+        p.clip_y1 = 450;
+        p.row0 = 380;
+        p.row1 = 450;
+        both_submit(&p);
+        tex_rect(&p, 760, 400, 1, 1, 9, 9, 15, 0, 256, 0, 0, 0, 0, 0);
+        both_submit(&p);
+        tex_rect(&p, 0, 0, 1023, 511, 0, 0, 4, 64, 256, 768, 500, JBI_F_SEMI, 0, 0);
+        p.semi_mode = 1;
+        both_submit(&p);
+        vk->flush(vk);
+        soft->flush(soft);
+        snprintf(what, sizeof what, "textured rectangles, %d thread%s", threads,
+                 threads == 1 ? "" : "s");
+        compare_vram(what);
+
+        /* sampling their own pixels */
+        scramble();
+        tex_rect(&p, 65, 0, 200, 60, 0, 0, 15, 64, 0, 0, 0, JBI_F_RAW, 0, 0); /* reads x - 1 */
+        both_submit(&p);
+        tex_rect(&p, 300, 100, 128, 50, 106, 100, 15, 320, 0, 0, 0, 0, 1, 0); /* a mirror */
+        both_submit(&p);
+        tex_rect(&p, 500, 1, 100, 100, 52, 0, 15, 448, 0, 0, 0, 0, 0, 0); /* reads y - 1 */
+        both_submit(&p);
+        vk->set_clut_cache(vk, 0);
+        soft->set_clut_cache(soft, 0);
+        tex_rect(&p, 700, 300, 200, 150, 0, 0, 4, 704, 256, 720, 320, JBI_F_SEMI, 0, 0);
+        p.semi_mode = 3;
+        both_submit(&p);
+        vk->set_clut_cache(vk, 1);
+        soft->set_clut_cache(soft, 1);
+        vk->flush(vk);
+        soft->flush(soft);
+        snprintf(what, sizeof what, "self-sampling textured rectangles, %d thread%s", threads,
+                 threads == 1 ? "" : "s");
+        compare_vram(what);
+    }
+    /* released rectangles with hazards between them */
+    if (vk->set_threads(vk, 1) == 1 && soft->set_threads(soft, 1) == 1) {
+        scramble();
+        for (int i = 0; i < 24; ++i) {
+            int dx = 8 * (i % 6), dy = 8 * (i / 6);
+            jbi_prim p;
+
+            /* read after write: a writes (900.., 400..), b samples it */
+            both_fill(896, 400 + 2 * dy, 128, 16, (uint16_t)(0x1234 + 77 * i));
+            tex_rect(&p, 900 + dx, 400 + dy, 100, 100, 0, 0, 15, 128, 0, 0, 0, 0, 0, 0);
+            both_submit(&p);
+            tex_rect(&p, dx, dy, 100, 100, 0, 144, 15, 896, 256, 0, 0, JBI_F_RAW, 0, 0);
+            both_submit(&p);
+            /* write after read: c samples (64.., 0..), d then draws there */
+            tex_rect(&p, 200 + dx, 400 + dy, 100, 100, 0, 0, 15, 64, 0, 0, 0, JBI_F_RAW, 0, 0);
+            both_submit(&p);
+            tex_rect(&p, 100 + dx, 10 + dy, 130, 110, 0, 0, 15, 512, 0, 0, 0, 0, 1, 1);
+            both_submit(&p);
+        }
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram("released textured rectangles with hazards between them");
+    }
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
 /* A backend that fails the given Vulkan call; NULL with *result. */
 /* A backend that fails the given Vulkan calls; NULL with *result. */
 static jbi_backend *create_faults(const jbi_vk_fault *f, int n, int *result)
@@ -2281,6 +2434,7 @@ int main(int argc, char **argv)
     test_draw_hazards();
     test_pool_lifetime();
     test_persp_extremes();
+    test_textured_rects();
     test_ran(expect);
     vk->destroy(vk);
     soft->destroy(soft);

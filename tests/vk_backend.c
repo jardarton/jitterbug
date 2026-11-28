@@ -10,9 +10,10 @@
  * combination), stores, and 15- and 24-bit scanout (the default area,
  * display off, wrapping, the limits), then a long random mix. Also: the
  * thread counts it reports equal soft's; scale > 1 falls back to 1x with
- * VRAM kept; an untextured triangle is drawn as soft draws it, and
- * textured triangles, rectangles and lines are counted as not drawn and
- * leave VRAM alone; the device really ran the work (submissions, dispatches
+ * VRAM kept; untextured triangles are drawn as soft draws them (crowded
+ * in one tile, more than a dispatch or the queue holds, over every tile,
+ * clipped), and textured triangles, rectangles and lines are counted as
+ * not drawn and leave VRAM alone; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn).
  *
@@ -502,6 +503,154 @@ static void test_unsupported(void)
     ++checks;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Untextured triangles: what the fuzz reaches rarely */
+
+/* An untextured triangle as the decoder hands it over (src/core/gp0.c):
+   integer positions, the sub-pixel ones the same, its rows in the clip
+   window; drawing state random unless the caller changes it. */
+static void tri_prim(jbi_prim *p, const int *v, int clip_x0, int clip_y0, int clip_x1,
+                     int clip_y1)
+{
+    int y0 = v[1], y1 = v[1];
+
+    memset(p, 0, sizeof *p);
+    p->kind = JBI_PRIM_TRI;
+    p->flags = (uint8_t)((below(2) ? JBI_F_GOURAUD : 0) | (below(2) ? JBI_F_SEMI : 0));
+    p->semi_mode = (uint8_t)below(4);
+    p->dither = (uint8_t)below(2);
+    p->check_mask = (uint8_t)(below(4) == 0);
+    p->set_mask = below(4) == 0 ? 0x8000 : 0;
+    p->clip_x0 = (int16_t)clip_x0;
+    p->clip_y0 = (int16_t)clip_y0;
+    p->clip_x1 = (int16_t)clip_x1;
+    p->clip_y1 = (int16_t)clip_y1;
+    for (int i = 0; i < 3; ++i) {
+        jbi_vertex *q = &p->u.tri.v[i];
+
+        q->x = v[2 * i];
+        q->y = v[2 * i + 1];
+        q->r = below(256);
+        q->g = below(256);
+        q->b = below(256);
+        p->u.tri.qx[i] = q->x * 256;
+        p->u.tri.qy[i] = q->y * 256;
+        y0 = q->y < y0 ? q->y : y0;
+        y1 = q->y > y1 ? q->y : y1;
+    }
+    p->row0 = (int16_t)(y0 < clip_y0 ? clip_y0 : y0);
+    p->row1 = (int16_t)(y1 > clip_y1 ? clip_y1 : y1);
+}
+
+static void both_submit(const jbi_prim *p)
+{
+    soft->submit(soft, p);
+    vk->submit(vk, p);
+}
+
+/* n triangles with vertices in the w x h rectangle at (x, y). */
+static void random_tris(int n, int x, int y, int w, int h)
+{
+    jbi_prim p;
+    int v[6];
+
+    for (int i = 0; i < n; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            v[2 * k] = x + below(w);
+            v[2 * k + 1] = y + below(h);
+        }
+        tri_prim(&p, v, 0, 0, 1023, 511);
+        both_submit(&p);
+    }
+}
+
+/* Dispatches the Vulkan backend has made. */
+static uint64_t dispatches(void)
+{
+    jbi_vk_stats st;
+
+    jbi_vk_stats_get(jbi_vk_from(vk), &st);
+    return st.dispatches;
+}
+
+/*
+ * Each for one thread (no queue: every triangle a DRAW, released at once)
+ * and for four (queued until the policy flushes), compared with soft
+ * after a flush:
+ *   - 3000 small triangles in one tile, semi-transparent, masked and
+ *     dithered at random, which only the right order of each tile's list
+ *     draws alike (the average of mode 0 depends on it);
+ *   - 9000 of about 70 x 70 pixels over all of VRAM: more records than
+ *     one dispatch's staging holds (JBI_VK_CHUNK), and with four threads
+ *     more than the policy's queue (8192), which flushes;
+ *   - triangles over every tile, clipped at every edge of VRAM, beyond it
+ *     (vertices at -1024 and 2047 are too far apart to draw, at -1000 they
+ *     are clipped), in an empty clip window and in a one-pixel one.
+ * And one thread's 3000 DRAWs take a few dispatches, not one each.
+ */
+static void test_triangles(void)
+{
+    static const int whole[][6] = {
+        {0, 0, 1023, 0, 0, 511},       {1023, 0, 1023, 511, 0, 511},
+        {-1000, -400, 23, -400, -1000, 111}, {1000, 500, 1023, 0, 0, 511},
+        {-1024, 0, 2047, 0, 0, 511},   {512, -300, 1023, 211, 0, 211},
+    };
+    char msg[160];
+
+    for (int threads = 1; threads <= 4; threads += 3) {
+        uint64_t before;
+
+        if (vk->set_threads(vk, threads) != threads || soft->set_threads(soft, threads) != threads) {
+            printf("triangles: %d threads skipped, this build runs one\n", threads);
+            continue;
+        }
+        scramble();
+        before = dispatches();
+        random_tris(3000, 64, 64, 32, 32);
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram(threads == 1 ? "3000 triangles in one tile, one thread"
+                                  : "3000 triangles in one tile, queued");
+        if (threads == 1 && dispatches() - before > 8) {
+            snprintf(msg, sizeof msg, "3000 triangles drawn at once took %llu dispatches",
+                     (unsigned long long)(dispatches() - before));
+            fail(msg);
+        }
+        before = dispatches();
+        for (int i = 0; i < 9000; ++i)
+            random_tris(1, below(1024 - 70), below(512 - 70), 70, 70);
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram(threads == 1 ? "9000 triangles over VRAM, one thread"
+                                  : "9000 triangles over VRAM, queued");
+        printf("triangles: %d thread%s, 9000 over VRAM in %llu dispatches\n", threads,
+               threads == 1 ? "" : "s", (unsigned long long)(dispatches() - before));
+        if (dispatches() - before < 3) {
+            snprintf(msg, sizeof msg, "9000 triangles in %llu dispatches: not split",
+                     (unsigned long long)(dispatches() - before));
+            fail(msg);
+        }
+        for (int i = 0; i < (int)(sizeof whole / sizeof whole[0]); ++i) {
+            jbi_prim p;
+
+            tri_prim(&p, whole[i], 0, 0, 1023, 511);
+            both_submit(&p);
+            tri_prim(&p, whole[i], 600, 300, 599, 300); /* empty */
+            both_submit(&p);
+            tri_prim(&p, whole[i], 300, 200, 300, 200); /* one pixel */
+            both_submit(&p);
+            tri_prim(&p, whole[i], 33, 31, 990, 480);
+            both_submit(&p);
+        }
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram("triangles over every tile and clipped");
+        checks += 3;
+    }
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+}
+
 /* A 4-bit textured triangle naming the CLUT at (x, y), which the policy
    snapshots into the palette pool (it is not drawn in this version). */
 static void submit_clut(int x, int y)
@@ -964,6 +1113,7 @@ int main(int argc, char **argv)
     test_mix();
     test_config();
     test_unsupported();
+    test_triangles();
     test_palettes();
     test_ran(expect);
     vk->destroy(vk);

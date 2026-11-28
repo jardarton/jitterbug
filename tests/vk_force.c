@@ -8,14 +8,14 @@
  * A context at 1x (scale 0 or 1) is made on Vulkan through the backend
  * factory (src/api/api.h, jbi_api_create with jbi_vk_factory), never
  * falling back: if Vulkan cannot be had, jb_create fails with its reason.
- * One above 1x, which the Vulkan backend cannot draw until it has the
- * scaled pass, is made on the software backend by the real jb_create, and
+ * One above 1x, whose primitives' scaled pass the Vulkan backend does not
+ * draw yet, is made on the software backend by the real jb_create, and
  * counted. At exit the counts are printed; a program that made none on
  * Vulkan, or none at all, prints "jb_vk_force: no context on Vulkan",
  * which the tests registered with this library fail on. A context made at
- * 1x and then set above it (jb_set_scale) stays on Vulkan, which falls
- * back to 1x: its frames then differ from the stored hashes, and the test
- * fails.
+ * 1x and then set above it (jb_set_scale) stays on Vulkan, which does not
+ * draw primitives' scaled pass yet: its frames then differ from the stored
+ * hashes, and the test fails.
  *
  * The counters are the program's own (no context's state): contexts are
  * created on one thread in every program this is linked into.

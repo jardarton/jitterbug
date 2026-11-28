@@ -20,6 +20,12 @@ static const uint32_t spv_copy[] = {
 static const uint32_t spv_copy_rows[] = {
 #include "copy_rows.spv.inc"
 };
+static const uint32_t spv_replicate[] = {
+#include "replicate.spv.inc"
+};
+static const uint32_t spv_average[] = {
+#include "average.spv.inc"
+};
 
 static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, VkPipeline *out)
 {
@@ -62,6 +68,8 @@ int jbi_vk_pipelines_create(jbi_vk *s)
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
         [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
         [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},
+        [JBI_VK_PIPE_REPLICATE] = {spv_replicate, sizeof spv_replicate},
+        [JBI_VK_PIPE_AVERAGE] = {spv_average, sizeof spv_average},
     };
 
     for (int i = 0; i < JBI_VK_PIPES; ++i) {

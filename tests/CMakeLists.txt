@@ -1836,16 +1836,15 @@ endif()
 #   seed_03-textures_vk ... seed_23-persp_clamp_1x_vk   the scenes the
 #                              earlier phases do not replay, replayed on
 #                              Vulkan against their hashes
-#   parity_vk_scaled_refused   a stream at 2x is refused on Vulkan (exit
-#                              status 2: no context), not drawn at 1x by
-#                              luck: the scaled pass is phase 6. (It was
-#                              parity_vk_undrawn, a stream of what Vulkan
-#                              did not draw yet; at 1x it now draws every
-#                              primitive, and parity's report of undrawn
-#                              ones, jbt_unsupported_draws, has nothing
-#                              left to catch until a later phase counts
-#                              some.)
-#   parity_vk_scaled_refused_reference   the same with Vulkan as the
+#   parity_vk_scaled_undrawn   a stream of triangles at 2x on Vulkan,
+#                              which draws the scaled plane's transfers
+#                              and fills but not yet primitives' scaled
+#                              pass: it differs by its report of undrawn
+#                              primitives (exit status 1,
+#                              jbt_unsupported_draws), never by luck
+#                              agreeing (it was parity_vk_scaled_refused,
+#                              when a scale above 1 was refused)
+#   parity_vk_scaled_undrawn_reference   the same with Vulkan as the
 #                              reference
 #   parity_fuzz_phase5_vk, parity_fuzz_phase5_4t_vk   parity_fuzz_all's
 #                              first 16 seeds on Vulkan (every feature,
@@ -2067,28 +2066,29 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
     ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5}
     ${_jb_vk_phase5_parity})
-  jb_expect_status(parity_vk_scaled_refused 2 "vk: no context: the backend cannot run on this system"
+  jb_expect_status(parity_vk_scaled_undrawn 1
+    "vk \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error"
-    COMMAND test_parity --scale 2 fuzz 1 1 100 all)
+    COMMAND test_parity --scale 2 fuzz 1 1 100 phase3)
   # And with Vulkan as the reference.
-  jb_expect_status(parity_vk_scaled_refused_reference 2
-    "vk: no context: the backend cannot run on this system"
+  jb_expect_status(parity_vk_scaled_undrawn_reference 1
+    "vk \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error"
-    COMMAND test_parity --reference vk --backend soft --scale 2 fuzz 1 1 100 all)
-  set_tests_properties(parity_vk_scaled_refused parity_vk_scaled_refused_reference PROPERTIES
+    COMMAND test_parity --reference vk --backend soft --scale 2 fuzz 1 1 100 phase3)
+  set_tests_properties(parity_vk_scaled_undrawn parity_vk_scaled_undrawn_reference PROPERTIES
     LABELS "parity;vk")
   set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)
   if(_jb_vk_validation)
     list(APPEND _jb_vk_run_env JB_VULKAN_VALIDATION=1)
   endif()
-  set_tests_properties(${_jb_vk_variants} parity_vk_scaled_refused
-    parity_vk_scaled_refused_reference
+  set_tests_properties(${_jb_vk_variants} parity_vk_scaled_undrawn
+    parity_vk_scaled_undrawn_reference
     PROPERTIES ENVIRONMENT "${_jb_vk_run_env}")
   set_tests_properties(${_jb_vk_variants} PROPERTIES
     FAIL_REGULAR_EXPRESSION "Vulkan validation error")
   if(_jb_vk_env_mod)
-    set_tests_properties(${_jb_vk_variants} parity_vk_scaled_refused
-    parity_vk_scaled_refused_reference
+    set_tests_properties(${_jb_vk_variants} parity_vk_scaled_undrawn
+    parity_vk_scaled_undrawn_reference
       PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
   endif()
   # jb_vk_force_tests(TEST...): tests of programs linked with jb_vk_force,

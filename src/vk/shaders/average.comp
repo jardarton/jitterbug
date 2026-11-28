@@ -1,0 +1,80 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// 1x pixels from the scaled plane, as src/soft/soft.c's
+// jbi_soft_hires_average makes them: each component the rounded mean of
+// the pixel's N x N block, (sum + N^2 / 2) / N^2, and the mask bit of the
+// block's first (top-left) pixel. Uploaded and filled pixels come back
+// exactly; drawn ones smoothed.
+//
+// Tiles (pc.mode 0, the queue policy's RESOLVE): the stale 1x tiles listed
+// in staging from word pc.list, one a word (column | row << 5), filled in
+// whole, every pixel of each. One workgroup per tile; invocation i owns
+// the four words (eight pixels) from column 8 (i & 3) of row i >> 2 of
+// the tile, as draw.comp's do.
+//
+// A rectangle (pc.mode 1, a store above 1x): the w x h pixels from
+// (x, y), wrapping at the 1x VRAM's edges, two to a word into scratch,
+// rows (w + 1) / 2 words apart; invocation (k, j) owns word k of row j.
+
+#include "vram.glsl"
+#include "bindings.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(push_constant) uniform Push {
+    uint n;    // the scale, 2 to 8
+    uint mode; // 0 tiles, 1 a rectangle
+    uint list; // tiles: the list's first word in staging
+    uint x, y, w, h; // a rectangle
+} pc;
+
+// The 1x pixel (x, y) from its block.
+uint block_mean(uint x, uint y)
+{
+    uint n = pc.n, nn = n * n, wpr = plane_words_w(n), r = 0u, g = 0u, b = 0u, first = 0u;
+
+    for (uint j = 0u; j < n; ++j) {
+        uint row = (y * n + j) * wpr;
+
+        for (uint i = 0u; i < n; ++i) {
+            uint sx = x * n + i, c = half_of(hvram[row + (sx >> 1)], sx & 1u);
+
+            if (i == 0u && j == 0u)
+                first = c;
+            r += c & 31u;
+            g += (c >> 5) & 31u;
+            b += (c >> 10) & 31u;
+        }
+    }
+    r = (r + nn / 2u) / nn;
+    g = (g + nn / 2u) / nn;
+    b = (b + nn / 2u) / nn;
+    return r | g << 5 | b << 10 | (first & 0x8000u);
+}
+
+void main()
+{
+    if (pc.mode == 0u) {
+        uint lid = gl_LocalInvocationID.x, t = staging[pc.list + gl_WorkGroupID.x];
+        uint y = (t >> 5) * 32u + (lid >> 2);
+        uint x0 = (t & 31u) * 32u + (lid & 3u) * 8u;
+
+        for (uint i = 0u; i < 4u; ++i) {
+            uint x = x0 + 2u * i;
+            vram[y * WORDS_W + (x >> 1)] = block_mean(x, y) | block_mean(x + 1u, y) << 16;
+        }
+        return;
+    }
+    uint k = gl_GlobalInvocationID.x, j = gl_GlobalInvocationID.y;
+    uint pitch = (pc.w + 1u) >> 1;
+    if (k >= pitch || j >= pc.h)
+        return;
+    uint y = (pc.y + j) & (VRAM_H - 1u), word = 0u;
+
+    for (uint hw = 0u; hw < 2u; ++hw) {
+        uint i = 2u * k + hw;
+        if (i < pc.w)
+            word |= block_mean((pc.x + i) & (VRAM_W - 1u), y) << (16u * hw);
+    }
+    scratch[j * pitch + k] = word;
+}

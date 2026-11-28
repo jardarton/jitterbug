@@ -4,12 +4,14 @@
  *
  * Memory
  * ------
- * Three buffers of the backend's own, a fourth once a checkpoint begins,
- * and one per batch:
+ * Four buffers of the backend's own, a fifth above 1x, one or two more
+ * once a checkpoint begins, and one per batch:
  *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
  *     pixels a word (src/vk/shaders/vram.glsl), device-local. Every shader
  *     gives each word one owner invocation, which reads, changes and writes
  *     it, so transfers at odd x or of odd widths keep the other half.
+ *   - above 1x, the scaled plane, 1024N x 512N pixels in the same layout,
+ *     device-local ("The scaled plane").
  *   - the palette pool: the queue policy's slots (JBI_VK_POOL 16-bit
  *     entries) and two areas of 256 entries beyond them, device-local.
  *     SNAPSHOT copies a CLUT out of VRAM into its slot, PALETTE_MOVE goes
@@ -19,10 +21,14 @@
  *     the slot its record names (texture.glsl).
  *   - the readback buffer, all of VRAM, host-visible (cached where there
  *     is such memory): store and scanout copy the rows they need into it
- *     and wait.
- *   - the saved plane, all of VRAM, device-local, made by the first
- *     checkpoint_begin and kept until the backend goes: what a rollback
- *     puts back ("Checkpoints").
+ *     and wait, in bands of rows where a scaled plane's are more than it
+ *     holds (transfer.c, read_rows).
+ *   - scratch, 1 MiB, device-local: the serial copy's row, a scaled
+ *     store's averaged pixels (bindings.glsl).
+ *   - the saved planes, device-local, made by the first checkpoint_begin
+ *     (the scaled one by the first at that scale) and kept until the
+ *     backend goes (the scaled one until the scale changes): what a
+ *     rollback puts back ("Checkpoints").
  *   - each batch's staging (below), host-visible (coherent where there is
  *     such memory): what the CPU hands the device, loads' pixels and the
  *     drawing dispatches' records and tile lists ("Drawing").
@@ -51,7 +57,8 @@
  * once, and a load is kept pending, not recorded, until another command
  * comes: a row that continues the pending load (the next VRAM row of the
  * same x, width and mask, with its pixels right after the pending ones in
- * the same staging) extends it. A 512-row upload becomes one dispatch.
+ * the same staging) extends it. A 512-row upload becomes one dispatch a
+ * plane.
  *
  * Synchronisation
  * ---------------
@@ -112,17 +119,20 @@
  * -------
  * This version draws every primitive at 1x: fills, triangles (untextured
  * and textured, perspective-correct ones too), lines and rectangles
- * (untextured and textured), and checkpoints ("Checkpoints" below). What
- * it does not do is the scaled pass (a scale above 1 is refused at
- * creation, and configure falls back to 1x). vk_submit still counts a
- * primitive it would not draw (jbi_vk_unsupported_draws, jbi_vk_draws),
- * which no primitive is at 1x; the policy sees every one.
+ * (untextured and textured), and checkpoints ("Checkpoints" below). Above
+ * 1x it draws fills in both planes and every primitive's 1x pass (where
+ * the 1x plane has one: "The scaled plane"), but not yet the scaled pass
+ * of triangles, lines and rectangles. vk_submit counts a primitive it
+ * does not draw in full (jbi_vk_unsupported_draws: jbi_vk_draws, and
+ * above 1x jbi_vk_scaled_draws), which no primitive is at 1x, so that a
+ * comparison above 1x fails rather than agrees by luck; the policy sees
+ * every one.
  *
  * The queue policy runs in the software backend's mode for the same
  * configuration (set_mode): with one thread at 1x no queue, each
- * primitive a DRAW, otherwise a queue of JBI_VK_QUEUE_MAX split between
- * threads (self-sampling primitives ALONE); no scaled plane in this
- * version. Soft's mode, not a GPU's own, because the two must release the
+ * primitive a DRAW, otherwise a queue of JBI_VK_QUEUE_MAX, split between
+ * threads with more than one (self-sampling primitives ALONE), with the
+ * scaled plane above 1x. Soft's mode, not a GPU's own, because the two must release the
  * same work at the same moments for their raw planes to agree
  * (src/core/backend.h, "Released work"), which the parity runner and the
  * seed traces compare. Untextured primitives, lines among them, read
@@ -149,7 +159,9 @@
  * must. At most JBI_VK_QUEUE_MAX records wait: the policy's queue flushes
  * there, and released ones are drawn at that count.
  *
- * Dispatches (jbi_vk_draw_queue). The records, in order, in dispatches of
+ * Dispatches (jbi_vk_draw_queue). The records, in order, a pass at a
+ * time (the 1x pass, then above 1x the scaled pass: each record says
+ * which it is drawn in, draw.c), in dispatches of
  * draw.comp, each taking as many as fit JBI_VK_CHUNK bytes of staging
  * with room for every tile's header: at least one (any one record does,
  * covering every tile), so neither a long queue, nor a tile listing
@@ -195,18 +207,76 @@
  * (rect_line.glsl) step their texels from the top-left corner, by -1 where
  * flipped, as soft's draw_rect does; their tiles are their bounds.
  *
+ * The scaled plane
+ * ----------------
+ * Above 1x the software backend keeps a second VRAM, 1024N x 512N pixels,
+ * each 1x pixel an N x N block of it (src/soft/soft.c), which this backend
+ * keeps on the device as the scaled plane (scaled.c, vram.glsl): 512N x
+ * 512N words, two pixels a word, row Y's words from Y * 512N, so 4 MiB at
+ * 2x, 9 MiB at 3x and 64 MiB at 8x, half of the 128 MiB a storage buffer
+ * is sure to reach (maxStorageBufferRange, checked: a scale beyond the
+ * device's is refused at creation, JBI_VK_UNSUPPORTED, and configure keeps
+ * the old one). At an odd N a 1x pixel's block starts at an odd column
+ * every other pixel, so a word can hold two blocks' pixels; every shader
+ * that writes it owns whole scaled words and works out each half's 1x
+ * pixel by itself, as at 1x.
+ *
+ * Shaders reach it through binding 3 (bindings.glsl: hvram[], plane_get
+ * and plane_set with plane 1; at 1x VRAM is bound there and never reached
+ * through it), with the scale N in their push constants: draw.comp's
+ * pc.scale (1 the 1x pass, N the scaled pass, N^2 workgroups a 1x tile,
+ * one per 32 x 32 sub-tile), load.comp's and copy.comp's plane and plane
+ * size, replicate.comp's and average.comp's n.
+ *
+ * Configure at any scale (also the same one) is the software backend's:
+ * the policy's configure draws the queue and fills in every stale tile
+ * from the old plane, then the new plane is made from the 1x one
+ * (replicate.comp). A new scale waits for the device to finish (the old
+ * plane, the checkpoint's copy of it and the descriptor sets that name the
+ * plane may be in use until then), lets the checkpoint's copy go, makes
+ * the new plane before the old goes (without memory for it the old scale
+ * and picture stay, logged, as in soft; at creation jb_create then reports
+ * no memory), and points every batch's descriptor set at it.
+ *
+ * Transfers write both planes as soft's do (src/soft/transfer.c): a load
+ * puts each pixel into its 1x pixel and into the N x N block (load.comp
+ * with b = N), the mask checked by each plane pixel's own bit; a copy in
+ * the scaled plane is the 1x copy with every coordinate and size times N,
+ * the mask per scaled pixel; a fill's record is drawn in both passes
+ * (draw.comp, apply_hfill); a raw write (POKE) reaches one plane only, in
+ * its own pixels. A store above 1x averages each 1x pixel's block on the
+ * device (average.comp into scratch, then read back), as
+ * jbi_soft_hires_average: each component (sum + N^2 / 2) / N^2, the mask
+ * bit of the block's top-left pixel. store_1x reads the 1x plane. A
+ * 15-bit scanout above 1x reads the scaled rows it shows, in bands the
+ * readback buffer holds; a 24-bit one reads the 1x rows and repeats each
+ * byte triple N times, each row N times, on the CPU.
+ *
+ * Stale tiles (exact_1x off above 1x) are the policy's: it marks the 1x
+ * tiles of primitives drawn into the scaled plane only (fills are drawn
+ * into both), carries marks with copies, and before anything reads them
+ * at 1x (a 4- or 8-bit primitive's texels and CLUT, store_1x, a 24-bit
+ * scanout, set_exact_1x, configure, the test-only resolves) emits RESOLVE,
+ * after drawing the queue; its checkpoint keeps and puts back the marks.
+ * RESOLVE is one dispatch of average.comp over the listed tiles, a
+ * workgroup a tile, each 1x pixel its block's average: on the device, in
+ * command order like everything else, so nothing waits and no plane goes
+ * through the CPU. FLUSH's fills_only_1x is the same skip as the policy's
+ * (jbi_policy_skips_1x), which draw.c reads when it queues a record.
+ *
  * Checkpoints
  * -----------
  * The software backend (src/soft/soft.c, "Checkpoints") saves each tile
  * before anything since checkpoint_begin first writes it, and rollback
  * puts the saved tiles back: after it VRAM is exactly what it was when
- * the checkpoint began. The cached palette, with its key, length and
- * validity, is the queue policy's (jbi_policy_checkpoint_begin and
- * _rollback), its entries kept and put back by PALETTE_SAVE and
- * PALETTE_RESTORE. This backend reaches the same state with whole-plane
- * copies on the device, recorded in command order like every other
- * command, so the barrier before each (Synchronisation) orders it with
- * what comes before and after, in its batch and across batches in flight:
+ * the checkpoint began, both planes. The cached palette, with its key,
+ * length and validity, and the stale tiles are the queue policy's
+ * (jbi_policy_checkpoint_begin and _rollback), the palette's entries kept
+ * and put back by PALETTE_SAVE and PALETTE_RESTORE. This backend reaches
+ * the same state with whole-plane copies on the device, each plane into
+ * its saved copy, recorded in command order like every other command, so
+ * the barrier before each (Synchronisation) orders it with what comes
+ * before and after, in its batch and across batches in flight:
  *   - begin: the policy's begin first, which flushes the queue (its FLUSH
  *     records the drawing) and then saves the cached palette (PALETTE_SAVE,
  *     pool slot to the saved area, after every SNAPSHOT before it); then
@@ -231,7 +301,11 @@
  * the backend is destroyed (after the device is idle, "Teardown"), so it
  * outlives every batch in flight; the saved palette's area is written only
  * by PALETTE_SAVE. A whole-plane copy (1 MiB at 1x) costs the device less
- * than soft's per-tile marks would cost the CPU on every record. The
+ * than soft's per-tile marks would cost the CPU on every record; above 1x
+ * the scaled plane's copy is N^2 MiB each way (64 MiB at 8x), a fraction
+ * of a millisecond at a GPU's copy bandwidth and the same memory as soft's
+ * saved scaled VRAM, so it is copied whole too rather than tile by tile.
+ * The
  * context refuses configuration while a checkpoint is active
  * (src/core/context.c), so the policy's mode does not change in between,
  * as the policy requires, and write_raw is not called then (backend.h).
@@ -333,7 +407,11 @@ static void vk_event(void *user, const jbi_policy_event *e)
     case JBI_POLICY_PALETTE_RESTORE:
         pool_copy(s, JBI_VK_POOL_SAVED, e->slot, e->n);
         break;
-    default: /* RESOLVE, STALE: no scaled plane, so nothing is stale */
+    case JBI_POLICY_RESOLVE:
+        /* After the queue is drawn (the policy flushes first). */
+        jbi_vk_scaled_resolve(s, e->tiles);
+        break;
+    default: /* STALE: only the policy keeps stale tiles */
         break;
     }
 }
@@ -341,27 +419,45 @@ static void vk_event(void *user, const jbi_policy_event *e)
 /* ------------------------------------------------------------------------ */
 /* Checkpoints ("Checkpoints" above) */
 
+/* A whole plane copied from one buffer to another, bytes long. */
+static void copy_plane(jbi_vk *s, VkBuffer from, VkBuffer to, VkDeviceSize bytes)
+{
+    VkBufferCopy whole;
+
+    whole.srcOffset = 0;
+    whole.dstOffset = 0;
+    whole.size = bytes;
+    copy_buffer(s, from, to, 1, &whole);
+}
+
+/* A saved plane of bytes, unless there is one: 1 if there is. */
+static int saved_plane(jbi_vk *s, jbi_vk_buffer *b, VkDeviceSize bytes)
+{
+    return b->buf != VK_NULL_HANDLE ||
+           jbi_vk_buffer_create(&s->dev, b, bytes,
+                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) == JBI_VK_OK;
+}
+
 static int vk_checkpoint_begin(jbi_backend *b)
 {
     jbi_vk *s = (jbi_vk *)b;
-    VkBufferCopy whole;
 
-    /* A failed device saves nothing; otherwise only the saved plane's
-       memory can fail, and before anything starts, as in soft. */
+    /* A failed device saves nothing; otherwise only the saved planes'
+       memory can fail, and before anything starts, as in soft. The scaled
+       one is made at this scale (a configure to another lets it go:
+       scaled.c). */
     if (s->failed)
         return 0;
-    if (s->saved.buf == VK_NULL_HANDLE &&
-        jbi_vk_buffer_create(&s->dev, &s->saved, JBI_VK_VRAM_BYTES,
-                             VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                             0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != JBI_VK_OK) {
+    if (!saved_plane(s, &s->saved, JBI_VK_VRAM_BYTES) ||
+        (s->scale > 1 && !saved_plane(s, &s->hsaved, jbi_vk_plane_bytes(s->scale)))) {
         jbi_vk_log(&s->dev, "jitterbug: no Vulkan memory for a checkpoint");
         return 0;
     }
     jbi_policy_checkpoint_begin(&s->policy);
-    whole.srcOffset = 0;
-    whole.dstOffset = 0;
-    whole.size = JBI_VK_VRAM_BYTES;
-    copy_buffer(s, s->vram.buf, s->saved.buf, 1, &whole);
+    copy_plane(s, s->vram.buf, s->saved.buf, JBI_VK_VRAM_BYTES);
+    if (s->scale > 1)
+        copy_plane(s, s->hvram.buf, s->hsaved.buf, jbi_vk_plane_bytes(s->scale));
     if (s->failed) {
         /* The device failed in the flush, the palette's save or the copy:
            nothing was saved, so no checkpoint begins. The policy's is
@@ -377,15 +473,13 @@ static int vk_checkpoint_begin(jbi_backend *b)
 static void vk_checkpoint_rollback(jbi_backend *b)
 {
     jbi_vk *s = (jbi_vk *)b;
-    VkBufferCopy whole;
 
     jbi_vk_queue_drop(s);
     s->load.active = 0;
     jbi_policy_checkpoint_rollback(&s->policy);
-    whole.srcOffset = 0;
-    whole.dstOffset = 0;
-    whole.size = JBI_VK_VRAM_BYTES;
-    copy_buffer(s, s->saved.buf, s->vram.buf, 1, &whole);
+    copy_plane(s, s->saved.buf, s->vram.buf, JBI_VK_VRAM_BYTES);
+    if (s->scale > 1)
+        copy_plane(s, s->hsaved.buf, s->hvram.buf, jbi_vk_plane_bytes(s->scale));
     if (s->failed)
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; the checkpoint was not "
                             "rolled back");
@@ -402,12 +496,15 @@ static int threads_for(int threads)
     return jbi_pool_can_grow() ? jbi_threads_wanted(threads) : 1;
 }
 
-/* The policy's mode, as the software backend sets it for the same threads
-   at 1x (src/soft/soft.c, set_mode): no queue with one thread. Only with
-   nothing queued (after a flush or a configure). */
+/* The policy's mode, as the software backend sets it for the same
+   configuration (src/soft/soft.c, set_mode): no queue with one thread at
+   1x, a queue above 1x or with more threads, split between threads with
+   more, and the scaled plane above 1x. Only with nothing queued (after a
+   flush or a configure). */
 static void set_mode(jbi_vk *s)
 {
-    jbi_policy_set_mode(&s->policy, s->threads > 1 ? JBI_VK_QUEUE_MAX : 0, s->threads > 1, 0);
+    jbi_policy_set_mode(&s->policy, s->threads > 1 || s->scale > 1 ? JBI_VK_QUEUE_MAX : 0,
+                        s->threads > 1, s->scale > 1);
 }
 
 static void vk_submit(jbi_backend *b, const jbi_prim *p)
@@ -415,9 +512,10 @@ static void vk_submit(jbi_backend *b, const jbi_prim *p)
     jbi_vk *s = (jbi_vk *)b;
 
     /* Every primitive goes to the policy, so that its CLUT cache,
-       snapshots, hazards and flushes stay the software backend's; one
-       this version would not draw is counted (none at 1x: "Drawing"). */
-    if (!jbi_vk_draws(p))
+       snapshots, hazards, stale tiles and flushes stay the software
+       backend's; one this version would not draw in full is counted
+       (none at 1x; above 1x those with a scaled pass: "Drawing"). */
+    if (!jbi_vk_draws(p) || (s->scale > 1 && !jbi_vk_scaled_draws(p)))
         ++s->unsupported;
     jbi_policy_submit(&s->policy, p);
 }
@@ -430,17 +528,20 @@ static void vk_flush(jbi_backend *b)
     jbi_vk_submit(s);
 }
 
+/* As soft_configure: everything queued drawn and every stale tile filled
+   in (the policy's configure, with the scaled plane in use), then the
+   scaled plane made again from the 1x one at the new scale, or the old
+   scale kept when there is no memory for it ("The scaled plane"). */
 static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
 {
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_configure(&s->policy);
-    if (scale > 1)
-        jbi_vk_log(&s->dev, "jitterbug: the Vulkan backend draws at 1x only; drawing at 1x");
     s->threads = threads_for(threads);
     s->dither = dither;
+    scale = jbi_vk_scaled_set(s, scale);
     set_mode(s);
-    return 1;
+    return scale;
 }
 
 static int vk_threads(const jbi_backend *b)
@@ -488,7 +589,10 @@ static void release(jbi_vk *s)
         if (s->dev.device != VK_NULL_HANDLE) {
             jbi_vk_pipelines_destroy(s);
             jbi_vk_batches_destroy(s);
+            jbi_vk_buffer_destroy(&s->dev, &s->hsaved);
+            jbi_vk_buffer_destroy(&s->dev, &s->hvram);
             jbi_vk_buffer_destroy(&s->dev, &s->saved);
+            jbi_vk_buffer_destroy(&s->dev, &s->scratch);
             jbi_vk_buffer_destroy(&s->dev, &s->readback);
             jbi_vk_buffer_destroy(&s->dev, &s->pool);
             jbi_vk_buffer_destroy(&s->dev, &s->vram);
@@ -510,35 +614,33 @@ static void vk_destroy(jbi_backend *b)
 
 /* ------------------------------------------------------------------------ */
 /* The test-only operations (backend.h), with the software backend's
-   semantics at 1x: the raw planes as the released work left them, which
-   here means what has been recorded, run; nothing queued is drawn. */
+   semantics: the raw planes as the released work left them, which here
+   means what has been recorded, run; nothing queued is drawn. */
 
 static int test_plane_size(const jbi_backend *b, int plane, int *width, int *height)
 {
-    int n = plane == JBI_PLANE_1X; /* no scaled plane in this version */
+    const jbi_vk *s = (const jbi_vk *)b;
+    int n = plane == JBI_PLANE_1X ? 1 : s->scale > 1 ? s->scale : 0;
 
-    (void)b;
     *width = JBI_VRAM_W * n;
     *height = JBI_VRAM_H * n;
-    return n;
+    return n != 0;
 }
 
 static void test_read_raw(jbi_backend *b, int plane, int x, int y, int w, int h, uint16_t *dst)
 {
-    (void)plane; /* the 1x plane, the only one */
-    jbi_vk_read_raw((jbi_vk *)b, x, y, w, h, dst);
+    jbi_vk_read_raw((jbi_vk *)b, plane, x, y, w, h, dst);
 }
 
 static void test_write_raw(jbi_backend *b, int plane, int x, int y, int w, int h,
                            const uint16_t *src)
 {
-    (void)plane;
-    jbi_vk_write_raw((jbi_vk *)b, x, y, w, h, src);
+    jbi_vk_write_raw((jbi_vk *)b, plane, x, y, w, h, src);
 }
 
 /* VRAM_GET, LOWRES_RESOLVE, LOWRES_MARK: the policy calls backend.h names,
-   whose events the sink carries out (at 1x nothing is ever stale, so only
-   resolve's flush draws anything). */
+   whose events the sink carries out (RESOLVE: "The scaled plane"; at 1x
+   nothing is ever stale, so only resolve's flush draws anything). */
 static void test_resolve(jbi_backend *b)
 {
     jbi_vk *s = (jbi_vk *)b;
@@ -557,10 +659,12 @@ static void test_lowres_mark(jbi_backend *b, int x, int y, int w, int h)
     jbi_policy_mark_stale(&((jbi_vk *)b)->policy, x, y, w, h);
 }
 
-/* HIRES_REPLICATE: nothing without a scaled plane, as at 1x in soft. */
+/* HIRES_REPLICATE: the scaled plane from the 1x one, after the released
+   work (nothing queued is drawn first, and stale marks stay); nothing at
+   1x, as in soft. */
 static void test_replicate(jbi_backend *b)
 {
-    (void)b;
+    jbi_vk_scaled_replicate((jbi_vk *)b);
 }
 
 static void test_persp_spans(const jbi_backend *b, int *span, int *span_1x)
@@ -578,7 +682,8 @@ static int span_or(int span, int fallback)
     return span >= 1 && span <= JBI_PERSP_SPAN_MAX ? span : fallback;
 }
 
-/* VRAM and the pool zero, as the software backend's start. */
+/* VRAM and the pool zero, as the software backend's start (the scaled
+   plane is made from VRAM at configure). */
 static void clear_all(jbi_vk *s)
 {
     VkCommandBuffer c;
@@ -606,16 +711,6 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     if (result == NULL)
         result = &dummy;
     *result = JBI_VK_NO_MEMORY;
-    if (cfg->scale > 1) {
-        /* No scaled pass in this version: a context asked for one is
-           refused, not given 1x (configure later does fall back, as
-           backend.h lets it). */
-        if (cfg->log != NULL)
-            cfg->log(cfg->log_user, "jitterbug: the Vulkan backend draws at 1x only");
-        jbi_free(&cfg->alloc, s);
-        *result = JBI_VK_UNSUPPORTED;
-        return NULL;
-    }
     if (s == NULL)
         return NULL;
     s->alloc = cfg->alloc;
@@ -633,6 +728,17 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
                                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (r == JBI_VK_OK)
+        r = jbi_vk_buffer_create(&s->dev, &s->scratch, JBI_VK_SCRATCH_BYTES, plane, 0,
+                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (r == JBI_VK_OK && cfg->scale > 1 &&
+        !jbi_vk_plane_fits(s, cfg->scale > JBI_MAX_SCALE ? JBI_MAX_SCALE : cfg->scale)) {
+        /* A device limit, not memory: refused, where configure later
+           keeps its scale ("The scaled plane"). */
+        jbi_vk_log(&s->dev, "jitterbug: a %dx scaled VRAM is more than the device's storage "
+                            "buffers hold", cfg->scale);
+        r = JBI_VK_UNSUPPORTED;
+    }
     if (r == JBI_VK_OK)
         r = jbi_vk_batches_create(s);
     if (r == JBI_VK_OK)
@@ -653,7 +759,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->base.fill = jbi_vk_op_fill;
     s->base.load = jbi_vk_op_load;
     s->base.store = jbi_vk_op_store;
-    s->base.store_1x = jbi_vk_op_store; /* at 1x, store */
+    s->base.store_1x = jbi_vk_op_store_1x;
     s->base.copy = jbi_vk_op_copy;
     s->base.flush = vk_flush;
     s->base.checkpoint_begin = vk_checkpoint_begin;
@@ -674,11 +780,15 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     (void)jbi_policy_init(&s->policy, JBI_VK_POOL, cfg->exact_1x, vk_event, s);
     s->threads = 1;
     s->dither = -1;
-    *scale = vk_configure(&s->base, cfg->scale, cfg->dither, cfg->threads);
-    /* The first work, run to the end here, so that a device that cannot
-       begin, submit or finish it fails creation, with the reason, rather
-       than hand back a backend already stopped. */
+    s->scale = 1;
+    /* VRAM zero, then the configuration, whose scaled plane is made from
+       it. The first work, run to the end here, so that a device that
+       cannot begin, submit or finish it fails creation, with the reason,
+       rather than hand back a backend already stopped. Without memory for
+       the scaled plane the backend runs at 1x, as soft does, which *scale
+       says (jb_create reports it as out of memory). */
     clear_all(s);
+    *scale = vk_configure(&s->base, cfg->scale, cfg->dither, cfg->threads);
     jbi_vk_finish(s);
     if (s->failed) {
         r = jbi_vk_result(s->fail_result);

@@ -17,6 +17,15 @@
 // hazards, and draw.c's for released draws), so no invocation reads a word
 // another writes.
 //
+// Scaled (pc.scale N > 1, tiled): the same records' scaled pass, over the
+// scaled plane (vram.glsl). A 1x tile is 32N x 32N scaled pixels, cut
+// into N x N sub-tiles of 32 x 32: one workgroup per listed tile and
+// sub-tile (workgroup g: tile g / N^2, sub-tile g % N^2, column sub % N
+// and row sub / N), its invocations owning the sub-tile's words as a 1x
+// tile's own them, eight scaled pixels each. This version draws fills'
+// scaled pass (apply_scaled); the other kinds' scaled passes are not yet
+// drawn here (src/vk/draw.c counts them, jbi_vk_scaled_draws).
+//
 // Serial (pc.serial 1). One record that samples pixels it writes itself
 // (the policy's ALONE, or a released draw that does: draw.c): invocation
 // 0 alone draws it as one thread of the software backend does, rows top
@@ -39,6 +48,7 @@ layout(push_constant) uniform Push {
     uint tiles;  // word of the tile headers: tile (column | row << 5), first, count
     uint index;  // word of the entries: each a record's word offset from recs
     uint serial; // 1: the one record at recs, drawn serially
+    uint scale;  // 1: the 1x pass, over the 1x plane; N > 1: the scaled pass, at scale N
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -290,6 +300,30 @@ void apply(uint base, int y, int x0)
         apply_tri(base, y, x0);
 }
 
+// A fill's scaled pass on scaled row y, over px (scaled pixels x0..x0 +
+// 7): each 1x pixel of the fill's N x N block (setup.h, "Fills"), as
+// src/soft/raster_hires.c's draw_hfill, wrapping at the 1x edges.
+void apply_hfill(uint base, int y, int x0)
+{
+    uint n = pc.scale, fx = staging[base + 1u], fy = staging[base + 2u];
+    uint fw = staging[base + 3u], fh = staging[base + 4u];
+    uint color = staging[base + 5u] & 0xffffu;
+
+    if (((uint(y) / n - fy) & (VRAM_H - 1u)) >= fh)
+        return;
+    for (uint i = 0u; i < 8u; ++i)
+        if (((((uint(x0) + i) / n) - fx) & (VRAM_W - 1u)) < fw)
+            put(i, color);
+}
+
+// The record at word base's scaled pass on scaled row y, over px. Only
+// fills here so far (above, "Scaled").
+void apply_scaled(uint base, int y, int x0)
+{
+    if (staging[base] == KIND_FILL)
+        apply_hfill(base, y, x0);
+}
+
 // The columns a serially drawn record may cover on row y, [xl, xr).
 bool row_extent(uint base, int y, out int xl, out int xr)
 {
@@ -335,24 +369,34 @@ void main()
         return;
     }
 
-    uint head = pc.tiles + gl_WorkGroupID.x * 3u;
+    // The tile, and for the scaled pass the sub-tile (above, "Scaled").
+    uint n = pc.scale, nn = n * n, g = gl_WorkGroupID.x / nn, sub = gl_WorkGroupID.x % nn;
+    uint plane = n > 1u ? 1u : 0u;
+    uint head = pc.tiles + g * 3u;
     uint t = staging[head], first = staging[head + 1u], count = staging[head + 2u];
-    int y = int((t >> 5) * 32u + (lid >> 2));
-    int x0 = int((t & 31u) * 32u + (lid & 3u) * 8u); // the first of its eight pixels
+    int y = int((t >> 5) * 32u * n + (sub / n) * 32u + (lid >> 2));
+    // the first of its eight pixels
+    int x0 = int((t & 31u) * 32u * n + (sub % n) * 32u + (lid & 3u) * 8u);
     uint words[4];
 
-    px_at = uint(y) * WORDS_W + uint(x0 >> 1);
+    px_at = plane_word_at(n, uint(x0), uint(y));
     px_serial = false;
     for (uint i = 0u; i < 4u; ++i) {
-        words[i] = vram[px_at + i];
+        words[i] = plane_get(plane, px_at + i);
         px[2u * i] = half_of(words[i], 0u);
         px[2u * i + 1u] = half_of(words[i], 1u);
     }
-    for (uint n = 0u; n < count; ++n)
-        apply(pc.recs + staging[pc.index + first + n], y, x0);
+    for (uint r = 0u; r < count; ++r) {
+        uint base = pc.recs + staging[pc.index + first + r];
+
+        if (plane == 0u)
+            apply(base, y, x0);
+        else
+            apply_scaled(base, y, x0);
+    }
     for (uint i = 0u; i < 4u; ++i) {
         uint w = px[2u * i] | px[2u * i + 1u] << 16;
         if (w != words[i])
-            vram[px_at + i] = w;
+            plane_set(plane, px_at + i, w);
     }
 }

@@ -5,12 +5,14 @@
  * backend shares (src/raster). The core never depends on it: whoever
  * links jitterbug_vk creates the backend and hands it to a context.
  *
- * This version works at 1x only and draws every primitive there: fills,
- * triangles, lines and rectangles, untextured and textured (4-, 8- and
- * 15-bit, the CLUT cache, perspective-correct texturing); transfers,
- * scanout, the configuration calls and the test-only operations
- * (backend.h) and checkpoints are complete. Not yet: the scaled pass (a
- * scale above 1 is refused at creation, and configure falls back to 1x).
+ * This version draws every primitive at 1x: fills, triangles, lines and
+ * rectangles, untextured and textured (4-, 8- and 15-bit, the CLUT cache,
+ * perspective-correct texturing). At 1x and at every scale up to
+ * JBI_MAX_SCALE, transfers, fills, scanout, stale tiles (exact_1x off),
+ * the configuration calls, the test-only operations (backend.h) and
+ * checkpoints are complete, in both planes. Not yet: the scaled pass of
+ * triangles, lines and rectangles above 1x (counted as not drawn,
+ * jbi_vk_unsupported_draws).
  *
  * libvulkan is opened when a backend is created (src/vk/loader.c), not
  * linked: a program linking jitterbug_vk runs, and can fall back to the
@@ -92,10 +94,12 @@ typedef struct jbi_vk_options {
 
 /*
  * A Vulkan backend configured from cfg (scale, dither, threads, exact_1x,
- * log, alloc), with VRAM zero; opt NULL for the defaults. cfg->scale
- * above 1 is JBI_VK_UNSUPPORTED in this version; *scale gets the scale
- * in effect (1). NULL on failure, with *result saying why (JBI_VK_*);
- * result may be NULL.
+ * log, alloc), with VRAM zero; opt NULL for the defaults. *scale gets the
+ * scale in effect: cfg->scale, or 1 when there is no memory for the
+ * scaled plane, as the software backend falls back. A scale whose plane
+ * the device's storage buffers cannot hold (maxStorageBufferRange) is
+ * JBI_VK_UNSUPPORTED. NULL on failure, with *result saying why
+ * (JBI_VK_*); result may be NULL.
  */
 jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int *scale,
                            int *result);
@@ -104,10 +108,9 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
  * jbi_vk_create as a backend factory (config.h, jbi_backend_factory), for
  * jbi_config.backend: user is a jbi_vk_options (NULL for the defaults),
  * JBI_VK_UNSUPPORTED becomes JBI_CREATE_UNSUPPORTED and JBI_VK_NO_MEMORY
- * JBI_CREATE_NO_MEMORY. A scale above 1 in cfg is JBI_CREATE_UNSUPPORTED
- * in this version (no scaled pass), and so is any Vulkan failure that is
- * not out of memory, the initial clear's included. It never falls back to
- * another backend; host memory comes from cfg->alloc.
+ * JBI_CREATE_NO_MEMORY. Any Vulkan failure that is not out of memory, the
+ * initial clear's included, is JBI_CREATE_UNSUPPORTED. It never falls
+ * back to another backend; host memory comes from cfg->alloc.
  */
 jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
                             jbi_create_status *status);
@@ -120,8 +123,8 @@ typedef struct jbi_vk jbi_vk;
 /* The backend as a Vulkan one, or NULL if it is another kind. */
 jbi_vk *jbi_vk_from(jbi_backend *b);
 
-/* How many primitives were submitted that this version does not draw:
-   none at 1x (vk.c, "Drawing"); kept for the scaled pass to come. */
+/* How many primitives were submitted that this version does not draw in
+   full: none at 1x; above 1x those with a scaled pass (vk.c, "Drawing"). */
 long jbi_vk_unsupported_draws(const jbi_vk *v);
 
 /* Whether the device failed after creation (lost, or out of memory in a

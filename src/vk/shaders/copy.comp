@@ -1,11 +1,15 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// VRAM to VRAM (backend.h, copy) when the source's and the destination's
-// words are disjoint (src/vk/transfer.c decides): no word read is written,
-// so every pixel can be copied at once and the result is the row-by-row
-// one of src/soft/transfer.c. w x h pixels from (sx, sy) to (dx, dy),
-// wrapping, with the mask check and set per pixel. Invocation (k, j) owns
-// destination word k of row j, as in load.comp.
+// VRAM to VRAM (backend.h, copy) in one plane when the source's and the
+// destination's words are disjoint (src/vk/transfer.c decides): no word
+// read is written, so every pixel can be copied at once and the result is
+// the row-by-row one of src/soft/transfer.c. w x h pixels of the plane
+// from (sx, sy) to (dx, dy), wrapping at its edges, with the mask check
+// and set per pixel. The scaled plane's copy is the 1x copy's with every
+// coordinate and size times N (soft copies its N rows per 1x row in
+// order, each read before it is written, which is the scaled rows in
+// order). Invocation (k, j) owns destination word k of row j, as in
+// load.comp.
 
 #include "vram.glsl"
 #include "bindings.glsl"
@@ -13,9 +17,11 @@
 layout(local_size_x = 128) in;
 
 layout(push_constant) uniform Push {
-    uint sx, sy, dx, dy, w, h;
+    uint sx, sy, dx, dy, w, h; // in the plane's pixels
     uint check, set;
-    uint words; // destination words a row touches, at most 512
+    uint words;  // destination words a row touches, at most pw / 2
+    uint plane;  // 0 the 1x plane, 1 the scaled one
+    uint pw, ph; // the plane's size in pixels
 } pc;
 
 void main()
@@ -23,20 +29,22 @@ void main()
     uint k = gl_GlobalInvocationID.x, j = gl_GlobalInvocationID.y;
     if (k >= pc.words || j >= pc.h)
         return;
-    uint srow = ((pc.sy + j) & (VRAM_H - 1u)) * WORDS_W;
-    uint wx = ((pc.dx >> 1) + k) & (WORDS_W - 1u);
-    uint at = ((pc.dy + j) & (VRAM_H - 1u)) * WORDS_W + wx;
-    uint word = vram[at], out_word = word;
+    uint wpr = pc.pw >> 1;
+    uint srow = ((pc.sy + j) % pc.ph) * wpr;
+    uint wx = ((pc.dx >> 1) + k) % wpr;
+    uint at = ((pc.dy + j) % pc.ph) * wpr + wx;
+    uint word = plane_get(pc.plane, at), out_word = word;
 
     for (uint hw = 0u; hw < 2u; ++hw) {
-        uint i = (wx * 2u + hw - pc.dx) & (VRAM_W - 1u);
+        uint i = (wx * 2u + hw + pc.pw - pc.dx) % pc.pw;
         if (i >= pc.w)
             continue;
         if (pc.check != 0u && (half_of(out_word, hw) & 0x8000u) != 0u)
             continue;
-        uint sxx = (pc.sx + i) & (VRAM_W - 1u);
-        out_word = with_half(out_word, hw, half_of(vram[srow + (sxx >> 1)], sxx & 1u) | pc.set);
+        uint sxx = (pc.sx + i) % pc.pw;
+        out_word = with_half(out_word, hw,
+                             half_of(plane_get(pc.plane, srow + (sxx >> 1)), sxx & 1u) | pc.set);
     }
     if (out_word != word)
-        vram[at] = out_word;
+        plane_set(pc.plane, at, out_word);
 }

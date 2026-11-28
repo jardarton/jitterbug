@@ -22,22 +22,24 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r)
 
 static VkResult set_layout(jbi_vk *s)
 {
-    VkDescriptorSetLayoutBinding bindings[3];
+    VkDescriptorSetLayoutBinding bindings[JBI_VK_BINDINGS];
     VkDescriptorSetLayoutCreateInfo info;
     VkPushConstantRange push;
     VkPipelineLayoutCreateInfo layout;
     VkResult r;
 
     memset(bindings, 0, sizeof bindings);
-    for (uint32_t i = 0; i < 3; ++i) {
-        bindings[i].binding = i; /* VRAM, the palette pool, the staging */
+    for (uint32_t i = 0; i < JBI_VK_BINDINGS; ++i) {
+        /* VRAM, the palette pool, the staging, the scaled plane, scratch
+           (bindings.glsl) */
+        bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[i].descriptorCount = 1;
         bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    info.bindingCount = 3;
+    info.bindingCount = JBI_VK_BINDINGS;
     info.pBindings = bindings;
     r = JBI_VK_TRY(&s->dev, CreateDescriptorSetLayout, s->dev.device, &info, NULL,
                    &s->set_layout);
@@ -67,7 +69,7 @@ static VkResult descriptors(jbi_vk *s)
     VkResult r;
 
     size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    size.descriptorCount = 3 * JBI_VK_BATCHES;
+    size.descriptorCount = JBI_VK_BINDINGS * JBI_VK_BATCHES;
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     info.maxSets = JBI_VK_BATCHES;
@@ -84,8 +86,6 @@ static VkResult batch_create(jbi_vk *s, jbi_vk_batch *b)
     VkCommandPoolCreateInfo pool;
     VkCommandBufferAllocateInfo cmd;
     VkDescriptorSetAllocateInfo set;
-    VkDescriptorBufferInfo bufs[3];
-    VkWriteDescriptorSet write;
     VkResult r;
     int res;
 
@@ -120,25 +120,35 @@ static VkResult batch_create(jbi_vk *s, jbi_vk_batch *b)
     set.descriptorPool = s->descriptors;
     set.descriptorSetCount = 1;
     set.pSetLayouts = &s->set_layout;
-    r = JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set, &b->set);
-    if (r != VK_SUCCESS)
-        return r;
-    bufs[0].buffer = s->vram.buf;
-    bufs[1].buffer = s->pool.buf;
-    bufs[2].buffer = b->staging.buf;
-    for (int i = 0; i < 3; ++i) {
-        bufs[i].offset = 0;
-        bufs[i].range = VK_WHOLE_SIZE;
+    return JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set, &b->set);
+}
+
+void jbi_vk_batches_bind(jbi_vk *s)
+{
+    for (int k = 0; k < JBI_VK_BATCHES; ++k) {
+        VkDescriptorBufferInfo bufs[JBI_VK_BINDINGS];
+        VkWriteDescriptorSet write;
+
+        bufs[0].buffer = s->vram.buf;
+        bufs[1].buffer = s->pool.buf;
+        bufs[2].buffer = s->batches[k].staging.buf;
+        /* At 1x no shader reaches the scaled plane's binding, which must
+           still name a buffer: VRAM's again. */
+        bufs[3].buffer = s->hvram.buf != VK_NULL_HANDLE ? s->hvram.buf : s->vram.buf;
+        bufs[4].buffer = s->scratch.buf;
+        for (int i = 0; i < JBI_VK_BINDINGS; ++i) {
+            bufs[i].offset = 0;
+            bufs[i].range = VK_WHOLE_SIZE;
+        }
+        memset(&write, 0, sizeof write);
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = s->batches[k].set;
+        write.dstBinding = 0;
+        write.descriptorCount = JBI_VK_BINDINGS;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = bufs;
+        s->dev.vk.UpdateDescriptorSets(s->dev.device, 1, &write, 0, NULL);
     }
-    memset(&write, 0, sizeof write);
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = b->set;
-    write.dstBinding = 0;
-    write.descriptorCount = 3;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    write.pBufferInfo = bufs;
-    s->dev.vk.UpdateDescriptorSets(s->dev.device, 1, &write, 0, NULL);
-    return VK_SUCCESS;
 }
 
 int jbi_vk_batches_create(jbi_vk *s)
@@ -168,6 +178,7 @@ int jbi_vk_batches_create(jbi_vk *s)
         jbi_vk_log(&s->dev, "jitterbug: no Vulkan command buffers or staging (%d)", (int)r);
         return jbi_vk_result(r);
     }
+    jbi_vk_batches_bind(s);
     return JBI_VK_OK;
 }
 
@@ -298,32 +309,56 @@ void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, 
     ++s->dispatches;
 }
 
-/* The words a row of w pixels from x touches, at most a VRAM row's. */
-static uint32_t row_words(uint32_t x, uint32_t w)
+/* The words a row of w pixels from x touches in a plane row of wpr
+   words, at most all of them. */
+static uint32_t row_words(uint32_t x, uint32_t w, uint32_t wpr)
 {
     uint32_t n = ((x + w - 1) >> 1) - (x >> 1) + 1;
 
-    return n > JBI_VK_WORDS_W ? JBI_VK_WORDS_W : n;
+    return n > wpr ? wpr : n;
+}
+
+/* load.comp over one plane (0 or 1, at scale n), each staged pixel b x b
+   of its pixels. */
+static void load_plane(jbi_vk *s, const jbi_vk_load *l, uint32_t plane, uint32_t n, uint32_t b)
+{
+    uint32_t push[13];
+
+    push[0] = l->x;
+    push[1] = l->y;
+    push[2] = l->w;
+    push[3] = l->h;
+    push[4] = l->src;
+    push[5] = l->pitch;
+    push[6] = l->mask.check != 0;
+    push[7] = l->mask.set;
+    push[8] = row_words(l->x * b, l->w * b, JBI_VK_WORDS_W * n);
+    push[9] = plane;
+    push[10] = b;
+    push[11] = JBI_VRAM_W * n;
+    push[12] = JBI_VRAM_H * n;
+    jbi_vk_dispatch(s, JBI_VK_PIPE_LOAD, push, sizeof push, (push[8] + 127) / 128, l->h * b);
 }
 
 void jbi_vk_emit_load(jbi_vk *s)
 {
     jbi_vk_load l = s->load;
-    uint32_t push[9];
+    uint32_t n = (uint32_t)s->scale;
 
     if (!l.active)
         return;
     s->load.active = 0;
-    push[0] = l.x;
-    push[1] = l.y;
-    push[2] = l.w;
-    push[3] = l.h;
-    push[4] = l.src;
-    push[5] = l.pitch;
-    push[6] = l.mask.check != 0;
-    push[7] = l.mask.set;
-    push[8] = row_words(l.x, l.w);
-    jbi_vk_dispatch(s, JBI_VK_PIPE_LOAD, push, sizeof push, (push[8] + 127) / 128, l.h);
+    if (l.target == JBI_VK_LOAD_RAW_SCALED) {
+        load_plane(s, &l, 1, n, 1);
+        return;
+    }
+    /* As the software backend loads (src/soft/transfer.c): every pixel
+       into its N x N block of the scaled plane, checked there by each
+       scaled pixel's own mask bit, and into the 1x plane by the 1x
+       pixel's. The planes are apart, so the order does not matter. */
+    if (l.target == JBI_VK_LOAD_PLANES && n > 1)
+        load_plane(s, &l, 1, n, n);
+    load_plane(s, &l, 0, 1, 1);
 }
 
 /* ------------------------------------------------------------------------ */

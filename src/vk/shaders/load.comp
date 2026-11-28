@@ -1,14 +1,20 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// CPU to VRAM (backend.h, load; src/soft/transfer.c): w x h staged pixels
-// to (x, y), wrapping at the VRAM edges, honouring the mask settings per
-// pixel: with check, a pixel whose bit 15 is set is kept; every pixel
-// written gets set or'ed in.
+// CPU to a plane (backend.h, load and write_raw; src/soft/transfer.c):
+// w x h staged pixels, each a b x b block of the plane's pixels from the
+// plane pixel (x b, y b), wrapping at the plane's edges, honouring the
+// mask settings per plane pixel: with check, a pixel whose bit 15 is set
+// is kept; every pixel written gets set or'ed in. A load is drawn into the
+// 1x plane with b = 1 and, above 1x, into the scaled plane with b = N (as
+// soft's jbi_soft_hires_put, each scaled pixel checked by itself); a raw
+// write (POKE) into either plane with b = 1, in that plane's pixels.
 //
 // Invocation (k, j) owns word k of the row's words, from the one holding
-// pixel x, on VRAM row (y + j) & 511. A row's words are at most 512 (all
-// of a VRAM row), so even a 1024-pixel row at odd x, whose first and last
-// pixels share a word, gives that word one owner, which writes both.
+// plane pixel x b, on plane row (y b + j) mod ph. A row's words are at
+// most the plane's (pw / 2), so even a full-width row at odd x b, whose
+// first and last pixels share a word, gives that word one owner, which
+// writes both. At an odd b a word may hold the last pixel of one staged
+// pixel's block and the first of the next one's: each half finds its own.
 
 #include "vram.glsl"
 #include "bindings.glsl"
@@ -16,31 +22,36 @@
 layout(local_size_x = 128) in;
 
 layout(push_constant) uniform Push {
-    uint x, y, w, h;
+    uint x, y, w, h; // in staged pixels
     uint src;    // staged pixel of row 0, pixel 0
     uint pitch;  // staged pixels from one row to the next
     uint check;  // nonzero: keep pixels with bit 15 set
     uint set;    // 0 or 0x8000
-    uint words;  // words a row touches, at most 512
+    uint words;  // words a plane row touches, at most pw / 2
+    uint plane;  // 0 the 1x plane, 1 the scaled one
+    uint b;      // plane pixels a staged pixel covers, each way
+    uint pw, ph; // the plane's size in pixels
 } pc;
 
 void main()
 {
     uint k = gl_GlobalInvocationID.x, j = gl_GlobalInvocationID.y;
-    if (k >= pc.words || j >= pc.h)
+    if (k >= pc.words || j >= pc.h * pc.b)
         return;
-    uint wx = ((pc.x >> 1) + k) & (WORDS_W - 1u);
-    uint at = ((pc.y + j) & (VRAM_H - 1u)) * WORDS_W + wx;
-    uint word = vram[at], out_word = word;
+    uint wpr = pc.pw >> 1, x0 = pc.x * pc.b, wb = pc.w * pc.b;
+    uint wx = ((x0 >> 1) + k) % wpr;
+    uint at = ((pc.y * pc.b + j) % pc.ph) * wpr + wx;
+    uint word = plane_get(pc.plane, at), out_word = word;
+    uint row = pc.src + (j / pc.b) * pc.pitch;
 
     for (uint hw = 0u; hw < 2u; ++hw) {
-        uint i = (wx * 2u + hw - pc.x) & (VRAM_W - 1u);
-        if (i >= pc.w)
+        uint i = (wx * 2u + hw + pc.pw - x0) % pc.pw;
+        if (i >= wb)
             continue;
         if (pc.check != 0u && (half_of(out_word, hw) & 0x8000u) != 0u)
             continue;
-        out_word = with_half(out_word, hw, staged_pixel(pc.src + j * pc.pitch + i) | pc.set);
+        out_word = with_half(out_word, hw, staged_pixel(row + i / pc.b) | pc.set);
     }
     if (out_word != word)
-        vram[at] = out_word;
+        plane_set(pc.plane, at, out_word);
 }

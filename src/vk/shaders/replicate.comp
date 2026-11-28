@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The scaled plane made from the 1x plane (src/soft/soft.c,
+// jbi_soft_replicate): every scaled pixel (X, Y) at scale N becomes the
+// 1x pixel (X / N, Y / N), no mask; configure's new scaled plane and the
+// test-only replicate (HIRES_REPLICATE). Invocation (k, Y) owns word k of
+// scaled row Y and works out each half's 1x pixel by itself (at an odd N
+// the two may come from different 1x pixels).
+
+#include "vram.glsl"
+#include "bindings.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(push_constant) uniform Push {
+    uint n; // the scale, 2 to 8
+} pc;
+
+void main()
+{
+    uint k = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    uint wpr = plane_words_w(pc.n);
+    if (k >= wpr || y >= VRAM_H * pc.n)
+        return;
+    uint row = (y / pc.n) * WORDS_W, word = 0u;
+
+    for (uint hw = 0u; hw < 2u; ++hw) {
+        uint x = (k * 2u + hw) / pc.n;
+        word = with_half(word, hw, half_of(vram[row + (x >> 1)], x & 1u));
+    }
+    hvram[y * wpr + k] = word;
+}

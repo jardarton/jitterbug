@@ -3,8 +3,8 @@
  * operations, the queue policy's events), batch.c (command buffers,
  * staging, barriers, submission), draw.c (the queue of records, its
  * binning into tiles and its hazards), transfer.c (fill, load, store,
- * copy, scanout) and
- * shaders.c (the embedded SPIR-V). vk.c's opening comment is the design:
+ * copy, scanout), scaled.c (the scaled plane) and shaders.c (the
+ * embedded SPIR-V). vk.c's opening comment is the design:
  * memory, batches, drawing and synchronisation.
  */
 #ifndef JBI_VK_VK_STATE_H
@@ -44,14 +44,22 @@ enum {
     JBI_VK_POOL_SAVED = JBI_VK_POOL + 256,
     JBI_VK_POOL_ENTRIES = JBI_VK_POOL + 512,
     /* The 1x VRAM in 32-bit words, and the readback buffer, which holds
-       all of it. */
+       all of it (and as many rows of the scaled plane as fit: transfer.c,
+       read_rows). */
     JBI_VK_WORDS_W = JBI_VRAM_W / 2,
     JBI_VK_VRAM_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2,
+    /* Scratch (bindings.glsl): a store's averaged pixels, at most all of
+       the 1x VRAM, and the serial copy's row, at most a scaled one. */
+    JBI_VK_SCRATCH_BYTES = JBI_VK_VRAM_BYTES,
+    /* The descriptor set's bindings (bindings.glsl). */
+    JBI_VK_BINDINGS = 5,
     /* Push constants every pipeline may have. */
     JBI_VK_PUSH_BYTES = 64,
 };
 
 _Static_assert((int)JBI_VK_POOL >= (int)JBI_POLICY_POOL_MIN, "the policy's smallest pool");
+_Static_assert((int)JBI_VK_SCRATCH_BYTES >= JBI_VRAM_W * JBI_MAX_SCALE * 4,
+               "scratch holds a scaled row, a word a pixel (copy_rows.comp)");
 
 /* The pipelines (shaders.c). */
 enum {
@@ -59,7 +67,25 @@ enum {
     JBI_VK_PIPE_LOAD,
     JBI_VK_PIPE_COPY,
     JBI_VK_PIPE_COPY_ROWS,
+    JBI_VK_PIPE_REPLICATE,
+    JBI_VK_PIPE_AVERAGE,
     JBI_VK_PIPES,
+};
+
+/* The passes a queued record is drawn in (draw.c): the 1x pass, over the
+   1x plane, and the scaled one. */
+enum {
+    JBI_VK_PASS_1X = 1,
+    JBI_VK_PASS_SCALED = 2,
+};
+
+/* Where a load goes (transfer.c): a load into both planes (the scaled
+   one above 1x, each pixel an N x N block), or a raw write (POKE) into
+   one, in its own pixels. */
+enum {
+    JBI_VK_LOAD_PLANES,
+    JBI_VK_LOAD_RAW_1X,
+    JBI_VK_LOAD_RAW_SCALED,
 };
 
 typedef struct jbi_vk_batch {
@@ -77,7 +103,8 @@ typedef struct jbi_vk_batch {
    of the same transfer may extend (vk.c, "Loads"). */
 typedef struct jbi_vk_load {
     int active;
-    uint32_t x, y, w, h;
+    int target;          /* JBI_VK_LOAD_* */
+    uint32_t x, y, w, h; /* in the target's pixels: 1x ones, or scaled for a raw write */
     uint32_t src, pitch; /* staged pixels */
     jbi_mask mask;
 } jbi_vk_load;
@@ -91,6 +118,13 @@ struct jbi_vk {
     jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries */
     jbi_vk_buffer readback; /* host-visible, JBI_VK_VRAM_BYTES */
     jbi_vk_buffer saved;    /* device-local, JBI_VK_VRAM_BYTES: a checkpoint's (vk.c) */
+    jbi_vk_buffer scratch;  /* device-local, JBI_VK_SCRATCH_BYTES (bindings.glsl) */
+    /* The scaled plane (scaled.c): device-local, jbi_vk_plane_bytes(scale)
+       above 1x, else none; and a checkpoint's copy of it, made by the
+       first checkpoint_begin at this scale. */
+    jbi_vk_buffer hvram;
+    jbi_vk_buffer hsaved;
+    int scale;              /* N: 1, or the scaled plane's scale */
 
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout layout;
@@ -115,6 +149,7 @@ struct jbi_vk {
     uint32_t *recs;
     uint32_t *rec_at;    /* JBI_VK_QUEUE_MAX + 1 */
     jbi_tiles *rec_tiles; /* JBI_VK_QUEUE_MAX */
+    uint8_t rec_pass[JBI_VK_QUEUE_MAX]; /* the passes each is drawn in, JBI_VK_PASS_* */
     jbi_tiles queue_writes, queue_reads; /* the records' tiles together (draw.c) */
     int nrecs;
     int released;
@@ -155,6 +190,9 @@ void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, 
                      uint32_t gy);
 /* Records the pending load (vk.c, "Loads"), if there is one. */
 void jbi_vk_emit_load(jbi_vk *s);
+/* Points every batch's descriptor set at the buffers (bindings.glsl);
+   only while no batch is in flight (at creation, after jbi_vk_finish). */
+void jbi_vk_batches_bind(jbi_vk *s);
 /* Submits the open batch, if it has commands; no wait. */
 void jbi_vk_submit(jbi_vk *s);
 /* Submits and waits for everything submitted. */
@@ -177,8 +215,10 @@ void jbi_vk_queue_free(jbi_vk *s);
 void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot);
 /* The queue drawn, then p alone, serially (the policy's ALONE). */
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot);
-/* Whether this version draws p (else it is counted as not drawn). */
+/* Whether this version draws p's 1x pass, and, above 1x, its scaled
+   pass (else it is counted as not drawn: vk.c, vk_submit). */
 int jbi_vk_draws(const jbi_prim *p);
+int jbi_vk_scaled_draws(const jbi_prim *p);
 /* Draws every record in the queue, in order, and empties it. */
 void jbi_vk_draw_queue(jbi_vk *s);
 /* Empties the queue, released records too, drawing nothing (at a
@@ -190,11 +230,37 @@ void jbi_vk_op_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color);
 void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
                     jbi_mask mask);
 void jbi_vk_op_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst);
+void jbi_vk_op_store_1x(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst);
 void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
                     jbi_mask mask);
-void jbi_vk_read_raw(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst);
-void jbi_vk_write_raw(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src);
+void jbi_vk_read_raw(jbi_vk *s, int plane, int x, int y, int w, int h, uint16_t *dst);
+void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const uint16_t *src);
 int jbi_vk_op_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
                       void *pixels, int *width, int *height, int *stride);
+/* n regions of buffer `from` copied into the readback buffer once
+   everything recorded before has run, bytes of it (from its start) then
+   visible to the host. Returns 1, or 0 once the device failed. Waits. */
+int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *regions,
+                    VkDeviceSize bytes);
+
+/* scaled.c: the scaled plane (vk.c, "The scaled plane"). */
+/* Its bytes at scale n (2 to 8). */
+VkDeviceSize jbi_vk_plane_bytes(int n);
+/* Whether a scaled plane at scale n fits one storage-buffer binding on
+   this device (maxStorageBufferRange). */
+int jbi_vk_plane_fits(const jbi_vk *s, int n);
+/* The scale (1 to JBI_MAX_SCALE) made the backend's, as configure does:
+   a new scaled plane made from the 1x one (also at the same scale), or
+   none at 1x. Returns the scale in effect, the old one when the plane
+   cannot be had (logged; nothing changed). After jbi_policy_configure. */
+int jbi_vk_scaled_set(jbi_vk *s, int scale);
+/* The scaled plane made from the 1x one (replicate.comp), recorded. */
+void jbi_vk_scaled_replicate(jbi_vk *s);
+/* The stale 1x tiles filled in from the scaled plane (the policy's
+   RESOLVE; average.comp), recorded. */
+void jbi_vk_scaled_resolve(jbi_vk *s, const jbi_tiles *tiles);
+/* A store above 1x: the w x h 1x pixels from (x, y), wrapping, averaged
+   from the scaled plane into dst; zeros once the device failed. Waits. */
+void jbi_vk_scaled_store(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst);
 
 #endif

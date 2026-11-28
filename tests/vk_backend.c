@@ -430,7 +430,8 @@ static void test_mix(void)
     compare_vram("after the random mix");
 }
 
-/* What soft and Vulkan report for thread requests, and scale > 1. */
+/* What soft and Vulkan report for thread requests, and configure at 3x
+   and back, VRAM kept (the scaled cases are test_scaled's). */
 static void test_config(void)
 {
     static const int requests[] = {-5, 0, 1, 2, 3, 16, 63, 64, 65, 1000};
@@ -454,11 +455,12 @@ static void test_config(void)
     }
     soft->set_threads(soft, 1);
     scramble();
-    quiet_log = 1;
-    if (vk->configure(vk, 3, -1, 1) != 1)
-        fail("configure at 3x does not fall back to 1x");
-    quiet_log = 0;
-    compare_vram("VRAM kept by configure");
+    if (vk->configure(vk, 3, -1, 1) != 3 || soft->configure(soft, 3, -1, 1) != 3)
+        fail("configure at 3x");
+    compare_vram("VRAM kept by configure at 3x");
+    if (vk->configure(vk, 1, -1, 1) != 1 || soft->configure(soft, 1, -1, 1) != 1)
+        fail("configure back at 1x");
+    compare_vram("VRAM kept by configure back at 1x");
     vk->set_exact_1x(vk, 1);
     vk->set_exact_1x(vk, 0);
     vk->set_clut_cache(vk, 0);
@@ -2789,18 +2791,21 @@ static void test_creation(void)
     b = jbi_vk_create(&cfg, &o, &scale, &result);
     if (b != NULL || result != JBI_VK_UNSUPPORTED)
         fail("device 99: not JBI_VK_UNSUPPORTED");
-    /* No scaled pass yet: a scale above 1 is refused, through the
-       factory too. */
+    /* Above 1x, at the scale asked for, through the factory too. */
     {
         jbi_create_status status;
 
         cfg.scale = 2;
         b = jbi_vk_create(&cfg, &opt, &scale, &result);
-        if (b != NULL || result != JBI_VK_UNSUPPORTED)
-            fail("scale 2: not JBI_VK_UNSUPPORTED");
+        if (b == NULL || result != JBI_VK_OK || scale != 2)
+            fail("scale 2: not created at 2x");
+        if (b != NULL)
+            b->destroy(b);
         b = jbi_vk_factory(&cfg, &opt, &scale, &status);
-        if (b != NULL || status != JBI_CREATE_UNSUPPORTED)
-            fail("the factory at scale 2: not JBI_CREATE_UNSUPPORTED");
+        if (b == NULL || status != JBI_CREATE_OK || scale != 2)
+            fail("the factory at scale 2: not created at 2x");
+        if (b != NULL)
+            b->destroy(b);
         cfg.scale = 1;
     }
     o.device = "0";

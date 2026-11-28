@@ -1,10 +1,11 @@
 /*
  * The Vulkan backend's VRAM transfers and scanout (backend.h), with the
- * software backend's semantics (src/soft/transfer.c, scanout.c) at 1x:
- * fills queued through the queue policy (and drawn with the other
- * primitives, draw.c), loads staged and drawn by
- * load.comp, copies by copy.comp or, where source and destination share
- * words, copy_rows.comp, stores and scanouts read back whole VRAM rows.
+ * software backend's semantics (src/soft/transfer.c, scanout.c): fills
+ * queued through the queue policy (and drawn with the other primitives,
+ * draw.c, into both planes above 1x), loads staged and drawn by load.comp
+ * into both planes, copies in each plane by copy.comp or, where source and
+ * destination share words, copy_rows.comp, stores and scanouts read back
+ * whole plane rows (a store above 1x, averaged on the device: scaled.c).
  */
 #include <string.h>
 
@@ -23,17 +24,26 @@ void jbi_vk_op_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color)
 /* ------------------------------------------------------------------------ */
 /* Loads */
 
+/* The rows of a load's target: VRAM's for a load and a raw 1x write, the
+   scaled plane's for a raw write into it. */
+static uint32_t target_rows(const jbi_vk *s, int target)
+{
+    return target == JBI_VK_LOAD_RAW_SCALED ? (uint32_t)(JBI_VRAM_H * s->scale) : JBI_VRAM_H;
+}
+
 /*
  * The caller's pixels are copied into the open batch's staging before
  * this returns, packed two to a 32-bit word with rows an even number of
  * pixels apart, so that consecutive rows of one transfer are contiguous
  * and GP0's row-by-row loads (src/core/gp0.c, load_words) become one
- * dispatch (vk.c, "Loads"). Nothing waits for the device.
+ * dispatch a plane (vk.c, "Loads"). Nothing waits for the device. h rows
+ * of w pixels must fit the staging (JBI_VK_STAGING).
  */
-static void stage_load(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src, jbi_mask mask)
+static void stage_load(jbi_vk *s, int target, int x, int y, int w, int h, const uint16_t *src,
+                       jbi_mask mask)
 {
     jbi_vk_load *l = &s->load;
-    uint32_t pitch = (uint32_t)(w + (w & 1)), off, *d;
+    uint32_t pitch = (uint32_t)(w + (w & 1)), off, *d, rows = target_rows(s, target);
 
     if (s->failed)
         return;
@@ -48,18 +58,19 @@ static void stage_load(jbi_vk *s, int x, int y, int w, int h, const uint16_t *sr
         if (i < w)
             d[i / 2] = src[i];
     }
-    if (l->active && l->x == (uint32_t)x && l->w == (uint32_t)w &&
-        ((l->y + l->h) & (JBI_VRAM_H - 1)) == (uint32_t)y && l->h + (uint32_t)h <= JBI_VRAM_H &&
+    if (l->active && l->target == target && l->x == (uint32_t)x && l->w == (uint32_t)w &&
+        (l->y + l->h) % rows == (uint32_t)y && l->h + (uint32_t)h <= rows &&
         l->src + l->pitch * l->h == off / 2 &&
         l->mask.check == mask.check && l->mask.set == mask.set) {
         /* The next rows of the same transfer: no row is written twice
-           (at most 512 rows), so drawing them together is drawing them in
-           turn. */
+           (at most the target's rows), so drawing them together is
+           drawing them in turn. */
         l->h += (uint32_t)h;
         return;
     }
     jbi_vk_emit_load(s);
     l->active = 1;
+    l->target = target;
     l->x = (uint32_t)x;
     l->y = (uint32_t)y;
     l->w = (uint32_t)w;
@@ -75,52 +86,46 @@ void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_load(&s->policy);
-    stage_load(s, x, y, w, h, src, mask);
+    stage_load(s, JBI_VK_LOAD_PLANES, x, y, w, h, src, mask);
 }
 
-/* POKE (backend.h, write_raw): a load with no mask, recorded after the
-   released work and before anything queued, which the policy does not
-   hear of, so nothing queued is drawn first. */
-void jbi_vk_write_raw(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src)
+/* POKE (backend.h, write_raw): a load with no mask into one plane alone,
+   in its own pixels, recorded after the released work and before
+   anything queued, which the policy does not hear of, so nothing queued
+   is drawn first. A scaled plane's rectangle may be more than one staging
+   holds: it goes in bands of rows that fit. */
+void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const uint16_t *src)
 {
+    int target = plane == JBI_PLANE_1X ? JBI_VK_LOAD_RAW_1X : JBI_VK_LOAD_RAW_SCALED;
+    int band = JBI_VK_STAGING / ((w + (w & 1)) * 2);
     jbi_mask none;
 
     none.check = 0;
     none.set = 0;
-    stage_load(s, x, y, w, h, src, none);
+    for (int j = 0; j < h; j += band) {
+        int rows = h - j < band ? h - j : band;
+
+        stage_load(s, target, x, y + j, w, rows, src + (size_t)j * w, none);
+    }
 }
 
 /* ------------------------------------------------------------------------ */
-/* Reading VRAM back */
+/* Reading back */
 
-/*
- * VRAM rows y..y + h - 1 (wrapping) as the device has them once
- * everything recorded before has run, whole rows of 512 words from the
- * readback buffer's start; NULL once the device failed. Waits.
- */
-static const uint32_t *read_rows(jbi_vk *s, int y, int h)
+int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *regions,
+                    VkDeviceSize bytes)
 {
-    const VkDeviceSize row = JBI_VRAM_W * 2;
-    VkBufferCopy regions[2];
     VkMemoryBarrier host;
     VkCommandBuffer c;
-    uint32_t n = 1, first = (uint32_t)(h < JBI_VRAM_H - y ? h : JBI_VRAM_H - y), off;
+    uint32_t off;
+    VkResult r;
 
     if (!jbi_vk_reserve(s, 0, &off))
-        return NULL;
+        return 0;
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)
-        return NULL;
-    regions[0].srcOffset = (VkDeviceSize)y * row;
-    regions[0].dstOffset = 0;
-    regions[0].size = first * row;
-    if ((uint32_t)h > first) {
-        regions[1].srcOffset = 0;
-        regions[1].dstOffset = first * row;
-        regions[1].size = ((uint32_t)h - first) * row;
-        n = 2;
-    }
-    s->dev.vk.CmdCopyBuffer(c, s->vram.buf, s->readback.buf, n, regions);
+        return 0;
+    s->dev.vk.CmdCopyBuffer(c, from, s->readback.buf, n, regions);
     ++s->copies;
     /* The copy's writes, visible to the host once the wait below sees the
        batch finished. */
@@ -131,63 +136,112 @@ static const uint32_t *read_rows(jbi_vk *s, int y, int h)
     s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                                  1, &host, 0, NULL, 0, NULL);
     jbi_vk_finish(s);
-    if (!s->failed) {
-        VkResult r = jbi_vk_buffer_invalidate(&s->dev, &s->readback, 0, (VkDeviceSize)h * row);
-
-        if (r != VK_SUCCESS)
-            jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
-    }
-    return s->failed ? NULL : s->readback.map;
+    if (s->failed)
+        return 0;
+    r = jbi_vk_buffer_invalidate(&s->dev, &s->readback, 0, bytes);
+    if (r != VK_SUCCESS)
+        jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
+    return !s->failed;
 }
 
-static uint16_t pixel(const uint32_t *row, int x);
+/* A plane's scale (1 for the 1x plane) and buffer. */
+static uint32_t plane_scale(const jbi_vk *s, int plane)
+{
+    return plane == JBI_PLANE_1X ? 1u : (uint32_t)s->scale;
+}
+
+static VkBuffer plane_buffer(const jbi_vk *s, int plane)
+{
+    return plane == JBI_PLANE_1X ? s->vram.buf : s->hvram.buf;
+}
+
+/* How many rows of a plane at scale n the readback buffer holds: all 512
+   of the 1x plane, 512 / n of the scaled plane's 512n. */
+static uint32_t rows_fit(uint32_t n)
+{
+    return JBI_VK_VRAM_BYTES / (JBI_VRAM_W * 2 * n);
+}
+
+/*
+ * The plane's rows y..y + h - 1 (wrapping at its height; h at most
+ * rows_fit) as the device has them once everything recorded before has
+ * run, whole rows from the readback buffer's start; NULL once the device
+ * failed. Waits.
+ */
+static const uint32_t *read_rows(jbi_vk *s, int plane, uint32_t y, uint32_t h)
+{
+    uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n;
+    VkDeviceSize row = (VkDeviceSize)JBI_VRAM_W * 2 * n;
+    VkBufferCopy regions[2];
+    uint32_t first = h < ph - y ? h : ph - y, count = 1;
+
+    regions[0].srcOffset = (VkDeviceSize)y * row;
+    regions[0].dstOffset = 0;
+    regions[0].size = first * row;
+    if (h > first) {
+        regions[1].srcOffset = 0;
+        regions[1].dstOffset = first * row;
+        regions[1].size = (h - first) * row;
+        count = 2;
+    }
+    return jbi_vk_readback(s, plane_buffer(s, plane), count, regions, (VkDeviceSize)h * row)
+               ? s->readback.map
+               : NULL;
+}
+
+static uint16_t pixel(const uint32_t *row, uint32_t x);
 
 /* Tests (vk.h): n palette-pool entries from entry `at`, after the
    recorded work; the queue stays queued. */
 int jbi_vk_read_pool(jbi_vk *s, int at, int n, uint16_t *dst)
 {
     VkBufferCopy region;
-    VkMemoryBarrier host;
-    VkCommandBuffer c;
-    uint32_t off;
 
-    if (at < 0 || n < 1 || at + n > JBI_VK_POOL_ENTRIES || !jbi_vk_reserve(s, 0, &off))
-        return 0;
-    c = jbi_vk_cmd(s);
-    if (c == VK_NULL_HANDLE)
+    if (at < 0 || n < 1 || at + n > JBI_VK_POOL_ENTRIES)
         return 0;
     region.srcOffset = (VkDeviceSize)at * 2;
     region.dstOffset = 0;
     region.size = (VkDeviceSize)n * 2;
-    s->dev.vk.CmdCopyBuffer(c, s->pool.buf, s->readback.buf, 1, &region);
-    memset(&host, 0, sizeof host);
-    host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
-                                 1, &host, 0, NULL, 0, NULL);
-    jbi_vk_finish(s);
-    if (s->failed || jbi_vk_buffer_invalidate(&s->dev, &s->readback, 0, region.size) != VK_SUCCESS)
+    if (!jbi_vk_readback(s, s->pool.buf, 1, &region, region.size))
         return 0;
     /* Entry at + i was copied to byte 2i: the half i & 1 of word i / 2, as
        the device wrote it. */
     for (int i = 0; i < n; ++i)
-        dst[i] = pixel(s->readback.map, i);
+        dst[i] = pixel(s->readback.map, (uint32_t)i);
     return 1;
 }
 
 /* Pixel x of a row of words. */
-static uint16_t pixel(const uint32_t *row, int x)
+static uint16_t pixel(const uint32_t *row, uint32_t x)
 {
     return (uint16_t)(row[x >> 1] >> ((x & 1) * 16));
 }
 
-/* CAPTURE (backend.h, read_raw): the rectangle (inside VRAM) as the
+/* CAPTURE (backend.h, read_raw): the rectangle (inside the plane) as the
    released work left it: what has been recorded runs, the queue stays
-   queued. */
-void jbi_vk_read_raw(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
+   queued. In bands of rows the readback buffer holds. */
+void jbi_vk_read_raw(jbi_vk *s, int plane, int x, int y, int w, int h, uint16_t *dst)
 {
-    const uint32_t *rows = read_rows(s, y, h);
+    uint32_t n = plane_scale(s, plane), band = rows_fit(n), wpr = JBI_VK_WORDS_W * n;
+
+    for (int j = 0; j < h; j += (int)band) {
+        uint32_t rows = (uint32_t)(h - j) < band ? (uint32_t)(h - j) : band;
+        const uint32_t *got = read_rows(s, plane, (uint32_t)(y + j), rows);
+
+        if (got == NULL) {
+            memset(dst, 0, (size_t)w * (h - j) * sizeof *dst);
+            return;
+        }
+        for (uint32_t r = 0; r < rows; ++r, got += wpr)
+            for (int i = 0; i < w; ++i)
+                *dst++ = pixel(got, (uint32_t)(x + i));
+    }
+}
+
+/* The 1x plane's w x h pixels from (x, y), wrapping, into dst. */
+static void store_1x_rows(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
+{
+    const uint32_t *rows = read_rows(s, JBI_PLANE_1X, (uint32_t)y, (uint32_t)h);
 
     if (rows == NULL) {
         memset(dst, 0, (size_t)w * h * sizeof *dst);
@@ -195,44 +249,53 @@ void jbi_vk_read_raw(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
     }
     for (int j = 0; j < h; ++j, rows += JBI_VK_WORDS_W)
         for (int i = 0; i < w; ++i)
-            *dst++ = pixel(rows, x + i);
+            *dst++ = pixel(rows, (uint32_t)(x + i) & (JBI_VRAM_W - 1));
 }
 
+/* Above 1x, the scaled plane averaged (scaled.c), as soft's store. */
 void jbi_vk_op_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
 {
     jbi_vk *s = (jbi_vk *)b;
-    const uint32_t *rows;
 
     jbi_policy_store(&s->policy);
-    rows = read_rows(s, y, h);
-    if (rows == NULL) {
-        memset(dst, 0, (size_t)w * h * sizeof *dst);
-        return;
-    }
-    for (int j = 0; j < h; ++j, rows += JBI_VK_WORDS_W)
-        for (int i = 0; i < w; ++i)
-            *dst++ = pixel(rows, (x + i) & (JBI_VRAM_W - 1));
+    if (s->scale > 1)
+        jbi_vk_scaled_store(s, x, y, w, h, dst);
+    else
+        store_1x_rows(s, x, y, w, h, dst);
+}
+
+/* The 1x plane, its stale tiles in the rectangle filled in first (the
+   policy's RESOLVE): at 1x, store. */
+void jbi_vk_op_store_1x(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
+{
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_policy_store_1x(&s->policy, x, y, w, h);
+    store_1x_rows(s, x, y, w, h, dst);
 }
 
 /* ------------------------------------------------------------------------ */
 /* Copies */
 
 /* Whether the cyclic ranges [a, a + na) and [b, b + nb) modulo m meet
-   (1 <= na, nb <= m, m a power of two). */
+   (1 <= na, nb <= m). */
 static int ranges_meet(uint32_t a, uint32_t na, uint32_t b, uint32_t nb, uint32_t m)
 {
-    return ((b - a) & (m - 1)) < na || ((a - b) & (m - 1)) < nb;
+    return (b + m - a) % m < na || (a + m - b) % m < nb;
 }
 
-static uint32_t words_of(int x, int w)
+/* The words a row of w pixels from x touches in a plane row of wpr
+   words, at most all of them. */
+static uint32_t words_of(uint32_t x, uint32_t w, uint32_t wpr)
 {
-    uint32_t n = (uint32_t)(((x + w - 1) >> 1) - (x >> 1) + 1);
+    uint32_t n = ((x + w - 1) >> 1) - (x >> 1) + 1;
 
-    return n > JBI_VK_WORDS_W ? JBI_VK_WORDS_W : n;
+    return n > wpr ? wpr : n;
 }
 
 /*
- * Row by row, each row read completely before it is written, as
+ * One plane's copy, its coordinates and sizes in its own pixels. Row by
+ * row, each row read completely before it is written, as
  * src/soft/transfer.c copies. When no word the copy reads is one it
  * writes (the source's rows or its words along a row miss the
  * destination's), that is every pixel at once (copy.comp); otherwise one
@@ -240,79 +303,135 @@ static uint32_t words_of(int x, int w)
  * pixels: an invocation rewrites the whole destination word it owns, so a
  * source pixel in it, even one not copied over, would race.
  */
-void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h, jbi_mask mask)
+static void copy_plane(jbi_vk *s, int plane, uint32_t n, uint32_t sx, uint32_t sy, uint32_t dx,
+                       uint32_t dy, uint32_t w, uint32_t h, jbi_mask mask)
 {
-    jbi_vk *s = (jbi_vk *)b;
-    uint32_t push[9], sw = words_of(sx, w), dw = words_of(dx, w), off;
-    int meet;
+    uint32_t push[12], wpr = JBI_VK_WORDS_W * n, ph = JBI_VRAM_H * n;
+    uint32_t sw = words_of(sx, w, wpr), dw = words_of(dx, w, wpr);
+    int meet = ranges_meet(sy, h, dy, h, ph) && ranges_meet(sx >> 1, sw, dx >> 1, dw, wpr);
 
-    jbi_policy_copy(&s->policy, sx, sy, dx, dy, w, h);
-    if (s->failed)
-        return;
-    meet = ranges_meet((uint32_t)sy, (uint32_t)h, (uint32_t)dy, (uint32_t)h, JBI_VRAM_H) &&
-           ranges_meet((uint32_t)sx >> 1, sw, (uint32_t)dx >> 1, dw, JBI_VK_WORDS_W);
-    push[0] = (uint32_t)sx;
-    push[1] = (uint32_t)sy;
-    push[2] = (uint32_t)dx;
-    push[3] = (uint32_t)dy;
-    push[4] = (uint32_t)w;
-    push[5] = (uint32_t)h;
+    push[0] = sx;
+    push[1] = sy;
+    push[2] = dx;
+    push[3] = dy;
+    push[4] = w;
+    push[5] = h;
     push[6] = mask.check != 0;
     push[7] = mask.set;
     push[8] = dw;
-    if (!jbi_vk_reserve(s, 0, &off))
-        return;
+    push[9] = plane == JBI_PLANE_1X ? 0 : 1;
+    push[10] = JBI_VRAM_W * n;
+    push[11] = ph;
     if (meet)
         jbi_vk_dispatch(s, JBI_VK_PIPE_COPY_ROWS, push, sizeof push, 1, 1);
     else
-        jbi_vk_dispatch(s, JBI_VK_PIPE_COPY, push, sizeof push, (dw + 127) / 128, (uint32_t)h);
+        jbi_vk_dispatch(s, JBI_VK_PIPE_COPY, push, sizeof push, (dw + 127) / 128, h);
+}
+
+/* In both planes above 1x: the scaled copy is the 1x one with every
+   coordinate and size times N (copy.comp). */
+void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h, jbi_mask mask)
+{
+    jbi_vk *s = (jbi_vk *)b;
+    uint32_t n = (uint32_t)s->scale, off;
+
+    jbi_policy_copy(&s->policy, sx, sy, dx, dy, w, h);
+    if (!jbi_vk_reserve(s, 0, &off))
+        return;
+    if (n > 1)
+        copy_plane(s, JBI_PLANE_SCALED, n, (uint32_t)sx * n, (uint32_t)sy * n, (uint32_t)dx * n,
+                   (uint32_t)dy * n, (uint32_t)w * n, (uint32_t)h * n, mask);
+    if (!jbi_vk_reserve(s, 0, &off))
+        return;
+    copy_plane(s, JBI_PLANE_1X, 1, (uint32_t)sx, (uint32_t)sy, (uint32_t)dx, (uint32_t)dy,
+               (uint32_t)w, (uint32_t)h, mask);
 }
 
 /* ------------------------------------------------------------------------ */
 /* Scanout */
 
-/* As src/soft/scanout.c at 1x: the default area and limits shared with it
-   (jbi_display_area), the rows the area covers read back, and the frame
-   formatted from them on the CPU. */
+/* A 15-bit frame above 1x, from the scaled plane: output row r is scaled
+   row (y N + r) mod 512N, its w N pixels from x N, wrapping. Read in
+   bands of rows the readback buffer holds. */
+static int scanout_scaled(jbi_vk *s, int x, int y, int w, int h, uint8_t *frame)
+{
+    uint32_t n = (uint32_t)s->scale, band = rows_fit(n), wpr = JBI_VK_WORDS_W * n;
+    uint32_t pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n, rows = (uint32_t)h * n;
+    uint32_t start = (uint32_t)x * n, width = (uint32_t)w * n, stride = width * 2;
+
+    for (uint32_t r = 0; r < rows; r += band) {
+        uint32_t count = rows - r < band ? rows - r : band;
+        const uint32_t *got = read_rows(s, JBI_PLANE_SCALED, ((uint32_t)y * n + r) % ph, count);
+
+        if (got == NULL)
+            return 0;
+        for (uint32_t k = 0; k < count; ++k, got += wpr) {
+            uint8_t *d = frame + (size_t)(r + k) * stride;
+
+            for (uint32_t i = 0; i < width; ++i) {
+                uint16_t p = pixel(got, (start + i) % pw);
+
+                d[2 * i] = (uint8_t)p;
+                d[2 * i + 1] = (uint8_t)(p >> 8);
+            }
+        }
+    }
+    return 1;
+}
+
+/* As src/soft/scanout.c: the default area and limits shared with it
+   (jbi_display_area); a 15-bit frame from the scaled plane above 1x, a
+   24-bit one (and any at 1x) from the 1x rows the area covers, each pixel
+   repeated N x N; the frame formatted on the CPU. */
 int jbi_vk_op_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_mode,
                       int enabled, void *pixels, int *width, int *height, int *stride_out)
 {
     jbi_vk *s = (jbi_vk *)b;
     uint8_t *frame = pixels;
     const uint32_t *rows = NULL;
-    int w, h, rgb24, stride, x = x0 & (JBI_VRAM_W - 1);
+    int w, h, rgb24, stride, n = s->scale, x = x0 & (JBI_VRAM_W - 1), y = y0 & (JBI_VRAM_H - 1);
+    int ok = 0;
 
     jbi_display_area(w0, h0, rgb24_mode, &w, &h, &rgb24);
-    stride = rgb24 ? w * 3 : w * 2;
+    stride = (rgb24 ? w * 3 : w * 2) * n;
     jbi_policy_scanout(&s->policy, x0, y0, w, h, rgb24, enabled);
-    if (enabled)
-        rows = read_rows(s, y0 & (JBI_VRAM_H - 1), h);
-    if (rows == NULL) {
-        memset(frame, 0, (size_t)stride * h); /* display off: black */
-    } else {
+    if (enabled && n > 1 && !rgb24) {
+        ok = scanout_scaled(s, x, y, w, h, frame);
+    } else if (enabled) {
+        rows = read_rows(s, JBI_PLANE_1X, (uint32_t)y, (uint32_t)h);
+        ok = rows != NULL;
+    }
+    if (!ok) {
+        memset(frame, 0, (size_t)stride * h * n); /* display off: black */
+    } else if (rows != NULL) {
         for (int row = 0; row < h; ++row, rows += JBI_VK_WORDS_W) {
-            uint8_t *d = frame + (size_t)row * stride;
+            uint8_t *d = frame + (size_t)row * n * stride;
 
             if (rgb24) {
                 /* The row's bytes as the display fetch sees them: each
-                   pixel low byte first, from the byte address of x. */
+                   pixel low byte first, from the byte address of x; above
+                   1x each display pixel's three bytes N times. */
                 for (int i = 0; i < w * 3; ++i) {
-                    int at = (x * 2 + i) & (JBI_VRAM_W * 2 - 1);
+                    uint32_t at = (uint32_t)(x * 2 + i) & (JBI_VRAM_W * 2 - 1);
+                    uint8_t c = (uint8_t)(pixel(rows, at >> 1) >> ((at & 1) * 8));
 
-                    d[i] = (uint8_t)(pixel(rows, at >> 1) >> ((at & 1) * 8));
+                    for (int k = 0; k < n; ++k)
+                        d[(i / 3 * n + k) * 3 + i % 3] = c;
                 }
             } else {
                 for (int i = 0; i < w; ++i) {
-                    uint16_t p = pixel(rows, (x + i) & (JBI_VRAM_W - 1));
+                    uint16_t p = pixel(rows, (uint32_t)(x + i) & (JBI_VRAM_W - 1));
 
                     d[2 * i] = (uint8_t)p;
                     d[2 * i + 1] = (uint8_t)(p >> 8);
                 }
             }
+            for (int k = 1; k < n; ++k)
+                memcpy(d + (size_t)k * stride, d, (size_t)stride);
         }
     }
-    *width = w;
-    *height = h;
+    *width = w * n;
+    *height = h * n;
     *stride_out = stride;
     return rgb24 ? JBI_SCANOUT_RGB24 : JBI_SCANOUT_BGR555;
 }

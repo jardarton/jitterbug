@@ -289,7 +289,7 @@ if(TARGET jitterbug_vk)
       "${_jb_vk_env};JB_VULKAN_DEVICE=no such device")
     set(_jb_vk_no_driver "${CMAKE_CURRENT_BINARY_DIR}/no-such-driver.json")
     set_tests_properties(api_backend_no_driver PROPERTIES ENVIRONMENT
-      "VK_DRIVER_FILES=${_jb_vk_no_driver};VK_ICD_FILENAMES=${_jb_vk_no_driver};VK_LOADER_LAYERS_DISABLE=~implicit~")
+      "VK_DRIVER_FILES=${_jb_vk_no_driver};VK_ICD_FILENAMES=${_jb_vk_no_driver};VK_LOADER_LAYERS_DISABLE=~implicit~;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp:print_suppressions=0")
 
     add_executable(test_vk_entry vk_entry.c ${JB_API_SOURCES})
     target_include_directories(test_vk_entry PRIVATE ${PROJECT_SOURCE_DIR}/src)

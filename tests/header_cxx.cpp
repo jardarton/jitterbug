@@ -1,6 +1,11 @@
 // The public header compiles as C++ and links against the C library; its
-// helper macros are constant expressions there too.
+// helper macros are constant expressions there too. The Vulkan backend's
+// header compiles as C++ as well (it is only declared here: this program
+// does not link jitterbug_vk, as the package's consumer_vk.cpp does).
 #include <jitterbug.h>
+#include <jitterbug_vk.h>
+
+#include <type_traits>
 
 static const uint32_t words[] = {
     JB_GP1_DISPLAY_ENABLE(1),
@@ -18,9 +23,15 @@ static const uint32_t words[] = {
     JB_RGB15(1, 2, 3) | JB_TEXEL_SEMI,
 };
 
+// jb_config.backend takes a backend's entry point by its type.
+static_assert(std::is_same<decltype(&jb_vulkan), jb_backend_fn>::value,
+              "jb_vulkan is a jb_backend_fn");
+
 int main()
 {
     if (jb_version() != static_cast<unsigned>(JB_VERSION))
+        return 1;
+    if (jb_backend(nullptr) != -1)
         return 1;
     return words[0] == 0x03000000u && words[12] == 0x8c41u ? 0 : 1;
 }

@@ -184,9 +184,24 @@ static void compare_store(int x, int y, int w, int h, const char *what)
     }
 }
 
+/* Where the time goes on a slow device: a comparison more than 2 s after
+   the one before says how long (main's parts sum them). */
+static double seconds(void);
+static double lap_at;
+
+static void lap(const char *what)
+{
+    double now = seconds();
+
+    if (lap_at > 0 && now - lap_at > 2)
+        printf("vk_backend:   %.1f s up to \"%s\"\n", now - lap_at, what);
+    lap_at = now;
+}
+
 static void compare_vram(const char *what)
 {
     compare_store(0, 0, JBI_VRAM_W, JBI_VRAM_H, what);
+    lap(what);
 }
 
 /* Frames up to 8x's (backend.h: at most w N x 3 by h N bytes). */
@@ -1914,7 +1929,12 @@ static void test_pool_lifetime(void)
  * all of VRAM, slivers, a clip window cutting rows on the left (where
  * segments start at the clip) and the right; perspective attributes
  * other than the vertices' (a clipped polygon's), Gouraud colours (five
- * attributes), 4-, 8- and 15-bit texels; on one thread and on four.
+ * attributes), 4-, 8- and 15-bit texels; on one thread, and at spans 1
+ * and 4 on four too. Each shape is drawn whole on one thread with the
+ * two sets of depths at the extremes (1 against 2^31 - 1, and 1 and 2
+ * against it) and otherwise through a small clip window a third of the
+ * way into its box: drawn serially (each samples VRAM it writes), a whole
+ * one takes seconds on a GPU.
  */
 static void test_persp_extremes(void)
 {
@@ -1949,6 +1969,8 @@ static void test_persp_extremes(void)
         for (int threads = 1; threads <= 4; threads += 3) {
             char what[120];
 
+            if (threads == 4 && spans[s] != 1 && spans[s] != 4)
+                continue;
             if (vk->set_threads(vk, threads) != threads ||
                 soft->set_threads(soft, threads) != threads)
                 continue;
@@ -1979,13 +2001,20 @@ static void test_persp_extremes(void)
                                                         : a == 3 ? p.u.tri.v[k].g
                                                                  : p.u.tri.v[k].b);
                 }
-                if (i & 16) { /* a clip window cutting rows on both sides */
-                    p.clip_x0 = (int16_t)(333 + below(9));
-                    p.clip_x1 = (int16_t)(700 + below(9));
-                    p.clip_y0 = 30;
-                    p.clip_y1 = 480;
-                    p.row0 = (int16_t)(p.row0 < 30 ? 30 : p.row0);
-                    p.row1 = (int16_t)(p.row1 > 480 ? 480 : p.row1);
+                if (threads > 1 || (i / 6 != 0 && i / 6 != 4)) {
+                    /* a clip window cutting rows on both sides, a third
+                       of the way into the shape's box */
+                    int lo = v[0] < v[2] ? (v[0] < v[4] ? v[0] : v[4]) : (v[2] < v[4] ? v[2] : v[4]);
+                    int hi = v[0] > v[2] ? (v[0] > v[4] ? v[0] : v[4]) : (v[2] > v[4] ? v[2] : v[4]);
+                    int x0 = lo + (hi - lo) / 3 + below(9), y0 = p.row0 + (p.row1 - p.row0) / 3;
+
+                    x0 = x0 < 0 ? 0 : x0 > 1000 ? 1000 : x0;
+                    p.clip_x0 = (int16_t)x0;
+                    p.clip_x1 = (int16_t)(x0 + 90 > 1023 ? 1023 : x0 + 90);
+                    p.clip_y0 = (int16_t)y0;
+                    p.clip_y1 = (int16_t)(y0 + 40 > 511 ? 511 : y0 + 40);
+                    p.row0 = (int16_t)y0;
+                    p.row1 = (int16_t)(p.row1 > p.clip_y1 ? p.clip_y1 : p.row1);
                 }
                 both_submit(&p);
             }
@@ -2201,6 +2230,7 @@ static void compare_flushed(const char *what)
     soft->flush(soft);
     vk->flush(vk);
     compare_planes(what);
+    lap(what);
 }
 
 /* Both planes of both backends as the released work left them (no
@@ -2562,7 +2592,9 @@ static void test_scaled_bins(void)
 }
 
 /* Perspective-correct triangles at their extremes at scale n on
-   `threads` threads (both backends there), and one pass only. */
+   `threads` threads (both backends there), and one pass only. A couple
+   of hundred 1x pixels across at most, and clip windows about them: at
+   8x a triangle drawn serially costs seconds on a GPU. */
 static void scaled_persp(int n, int threads)
 {
     char what[160];
@@ -2573,16 +2605,16 @@ static void scaled_persp(int n, int threads)
                                     {65535, 1, 300},    {100, 100, 100},
                                     {1, 2, 0x7fffffff}, {40000, 40001, 39999}};
 
+        /* half as far across from 5x */
+        int cx = below(1024), cy = below(512), r = n >= 5 ? 50 : 100;
+
         scaled_prim(&p, 1, (int[]){4, 8, 15}[i % 3]);
         if (i % 4 == 0) {
-            sliver(&p, below(900), below(400), below(601) - 300, below(201) - 100,
-                   below(257));
+            sliver(&p, cx, cy, below(4 * r + 1) - 2 * r, below(2 * r + 1) - r, below(257));
         } else {
-            int cx = below(1024), cy = below(512);
-
             for (int k = 0; k < 3; ++k)
-                tri_at(&p, k, (long long)(cx + below(601) - 300) * 256 + below(577) - 288,
-                       (long long)(cy + below(301) - 150) * 256 + below(577) - 288);
+                tri_at(&p, k, (long long)(cx + below(2 * r + 1) - r) * 256 + below(577) - 288,
+                       (long long)(cy + below(r + 1) - r / 2) * 256 + below(577) - 288);
         }
         p.flags |= JBI_F_PERSP;
         if (i % 5 == 0)
@@ -2592,11 +2624,13 @@ static void scaled_persp(int n, int threads)
             for (int a = 0; a < 5; ++a)
                 p.u.tri.pattr[k][a] = (uint8_t)below(256);
         }
-        if (i & 8) {
-            p.clip_x0 = (int16_t)(333 + below(9));
-            p.clip_x1 = (int16_t)(700 + below(9));
-            p.clip_y0 = 30;
-            p.clip_y1 = 480;
+        if (i & 8) { /* cutting its rows on both sides */
+            int cw = r * 3 / 10 + below(9), ch = r * 4 / 10;
+
+            p.clip_x0 = (int16_t)(cx - cw < 0 ? 0 : cx - cw);
+            p.clip_x1 = (int16_t)(cx + cw > 1023 ? 1023 : cx + cw);
+            p.clip_y0 = (int16_t)(cy - ch < 0 ? 0 : cy - ch);
+            p.clip_y1 = (int16_t)(cy + ch > 511 ? 511 : cy + ch);
         }
         tri_rows(&p);
         both_submit(&p);
@@ -2620,7 +2654,8 @@ static void scaled_persp(int n, int threads)
  *     ends at the pixels' centres (the 40-bit clamps). Each counted by
  *     setup.h's rule on the CPU, in __int128;
  *   - sub-pixel vertices at the precise slack's corners about the
- *     coordinates' extremes (-2048 to 2046) and VRAM's edges, clipped;
+ *     coordinates' extremes (-2048 to 2046) and VRAM's edges, clipped
+ *     (above 2x to the corner of VRAM nearest the extreme);
  *   - perspective-correct triangles at their extremes (depths 1 and
  *     2^31 - 1, slivers, clip windows, spans 1 to 64), and one pass only
  *     (JBI_F_NO_1X, JBI_F_NO_SCALED);
@@ -2628,8 +2663,8 @@ static void scaled_persp(int n, int threads)
  *     with sub-pixel ends, Gouraud and dithered with dithering on;
  *   - triangles and rectangles sampling their own pixels (15-bit from
  *     the scaled plane, 4-bit with the cache off over their CLUT), and at
- *     8x one over half of VRAM (15.7 million scaled pixels drawn by one
- *     invocation), timed.
+ *     8x one over an eighth of VRAM (3.9 million scaled pixels drawn by
+ *     one invocation, which must be cut into many submissions), timed.
  * Nothing is counted as not drawn.
  */
 static void test_scaled_draw(void)
@@ -2764,7 +2799,18 @@ static void test_scaled_draw(void)
                     p.u.tri.v[k].x = x;
                     p.u.tri.v[k].y = y;
                 }
-                if (i & 1) {
+                if (n > 2) {
+                    /* Above 2x only the 256 x 128 corner of VRAM nearest
+                       the extreme, its outer edges VRAM's or (every other
+                       one) up to 63 pixels in: whole, they are millions of
+                       scaled pixels each, seconds a scale on a GPU. */
+                    int right = e[0] >= 512, bottom = e[1] >= 256, in = i & 1;
+
+                    p.clip_x0 = (int16_t)(right ? 768 : in ? below(64) : 0);
+                    p.clip_x1 = (int16_t)(right ? (in ? 1023 - below(64) : 1023) : 255);
+                    p.clip_y0 = (int16_t)(bottom ? 384 : in ? below(64) : 0);
+                    p.clip_y1 = (int16_t)(bottom ? (in ? 511 - below(64) : 511) : 127);
+                } else if (i & 1) {
                     p.clip_x0 = (int16_t)below(64);
                     p.clip_y0 = (int16_t)below(64);
                     p.clip_x1 = (int16_t)(1023 - below(64));
@@ -2849,8 +2895,8 @@ static void test_scaled_draw(void)
             /* a 15-bit rectangle mirroring itself */
             tex_rect(&p, 300, 100, 128, 50, 106, 100, 15, 320, 0, 0, 0, 0, 1, 0);
             both_submit(&p);
-            if (n == 8) { /* half of VRAM, over its own texels */
-                int big[6] = {65, 0, 1023, 0, 65, 511};
+            if (n == 8) { /* an eighth of VRAM, over its own texels */
+                int big[6] = {65, 0, 1023, 0, 65, 127};
 
                 tex_prim(&p, big, left_uv, 15, 64, 0, 0, 0, JBI_F_RAW);
                 both_submit(&p);
@@ -2867,14 +2913,14 @@ static void test_scaled_draw(void)
                    n, threads, threads == 1 ? "" : "s",
                    (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) * 1e-9,
                    (unsigned long long)(dispatches() - before), (unsigned long long)serial);
-            /* The half of VRAM at 8x, 15.7 million pixels for one
-               invocation, some 20 s on an integrated Radeon, past amdgpu's
-               10 s for a submission: cut into dispatches of rows, some
-               30 ms of work each there (vk_state.h, JBI_VK_BATCH_WORK),
-               about 2,500 of them. */
+            /* The eighth of VRAM at 8x, 3.9 million pixels for one
+               invocation, some 5 s on an integrated Radeon, past Windows'
+               2 s for a submission: cut into dispatches of rows, some 30
+               ms of work each there (vk_state.h, JBI_VK_BATCH_WORK), about
+               600 of them. */
             if (n == 8 && serial < 200) {
                 snprintf(what, sizeof what,
-                         "8x self-sampling half of VRAM in %llu serial dispatches, not cut",
+                         "8x self-sampling an eighth of VRAM in %llu serial dispatches, not cut",
                          (unsigned long long)serial);
                 fail(what);
             }
@@ -4676,7 +4722,7 @@ static void part_done(const char *name)
     double now = seconds();
 
     printf("vk_backend: %-28s %7.1f s (%.1f s in all)\n", name, now - part_began, now - started);
-    part_began = now;
+    part_began = lap_at = now;
 }
 
 #define PART(call) (call, part_done(#call))

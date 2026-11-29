@@ -700,6 +700,17 @@ static void test_bins(void)
 }
 
 /* Dispatches the Vulkan backend has made. */
+/* What has run, from the backend's counters. */
+static jbi_vk_stats stats_now(void)
+{
+    jbi_vk_stats st;
+
+    memset(&st, 0, sizeof st);
+    if (jbi_vk_from(vk) != NULL)
+        jbi_vk_stats_get(jbi_vk_from(vk), &st);
+    return st;
+}
+
 static uint64_t dispatches(void)
 {
     jbi_vk_stats st;
@@ -2809,7 +2820,7 @@ static void test_scaled_draw(void)
         for (int threads = 1; threads <= 4; threads += 3) {
             int left[6] = {65, 0, 320, 0, 65, 255}, left_uv[6] = {0, 0, 255, 0, 0, 255};
             int pal[6] = {700, 300, 900, 300, 700, 500}, pal_uv[6] = {0, 0, 200, 0, 0, 200};
-            uint64_t before;
+            uint64_t before, serial;
             struct timespec t0, t1;
             jbi_prim p;
 
@@ -2821,6 +2832,7 @@ static void test_scaled_draw(void)
                 continue;
             }
             before = dispatches();
+            serial = stats_now().serial_dispatches;
             timespec_get(&t0, TIME_UTC);
             /* 15-bit: scaled (x, y) reads the texel left of its 1x pixel's,
                which this triangle has drawn, in the scaled plane */
@@ -2849,11 +2861,23 @@ static void test_scaled_draw(void)
             snprintf(what, sizeof what, "%dx, %d thread%s: sampling their own pixels", n,
                      threads, threads == 1 ? "" : "s");
             compare_flushed(what);
+            serial = stats_now().serial_dispatches - serial;
             printf("scaled self-sampling %dx, %d thread%s: %.2f s on the device, %llu "
-                   "dispatches\n",
+                   "dispatches (%llu serial)\n",
                    n, threads, threads == 1 ? "" : "s",
                    (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) * 1e-9,
-                   (unsigned long long)(dispatches() - before));
+                   (unsigned long long)(dispatches() - before), (unsigned long long)serial);
+            /* The half of VRAM at 8x, 15.7 million pixels for one
+               invocation, some 20 s on an integrated Radeon, past amdgpu's
+               10 s for a submission: cut into dispatches of rows, a
+               tenth of a second's work each (vk_state.h,
+               JBI_VK_BATCH_WORK), about 240 of them. */
+            if (n == 8 && serial < 200) {
+                snprintf(what, sizeof what,
+                         "8x self-sampling half of VRAM in %llu serial dispatches, not cut",
+                         (unsigned long long)serial);
+                fail(what);
+            }
         }
     }
 
@@ -3636,6 +3660,108 @@ static void scaled_checkpoints(int n, int threads)
 }
 
 /*
+ * Drawing cut into submissions (src/vk/vk_state.h, JBI_VK_BATCH_WORK): a
+ * GPU driver loses the device when one submission runs too long (amdgpu
+ * after 10 s), as one serial draw of half of VRAM at 8x did on radv. With
+ * a budget of one unit (jbi_vk_options.batch_work) every tiled record has
+ * a submission of its own and every row of a serial draw a dispatch and a
+ * submission of its own; the pixels must be soft's still, at 1x and 3x,
+ * one thread and four: serial draws reading the pixel left of theirs and
+ * the one above (a row's texels from the rows dispatches before it), a
+ * 4-bit one over its own CLUT, a rectangle mirroring itself, perspective-
+ * correct ones over themselves, and tiled triangles and lines over them.
+ */
+static void test_work_split(void)
+{
+    jbi_backend *main_soft = soft, *main_vk = vk;
+    jbi_vk_options o = opt;
+
+    o.batch_work = 1;
+    for (int k = 0; k < 4; ++k) {
+        int n = k < 2 ? 1 : 3, threads = k % 2 ? 4 : 1, scale, result;
+        int left[6] = {65, 0, 320, 0, 65, 255}, left_uv[6] = {0, 0, 255, 0, 0, 255};
+        int up[6] = {400, 1, 639, 1, 400, 256}, up_uv[6] = {16, 0, 255, 0, 16, 255};
+        int pal[6] = {700, 300, 900, 300, 700, 500}, pal_uv[6] = {0, 0, 200, 0, 0, 200};
+        jbi_vk_stats before, after;
+        jbi_config cfg;
+        jbi_prim p;
+        char what[120];
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.scale = n;
+        cfg.threads = threads;
+        cfg.persp_span_1x = 3;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &o, &scale, &result);
+        if (soft == NULL || vk == NULL || scale != n ||
+            soft->threads(soft) != threads || vk->threads(vk) != threads) {
+            if (soft != NULL && vk != NULL && (soft->threads(soft) != threads ||
+                                               vk->threads(vk) != threads))
+                printf("work split: %d threads skipped, this build runs one\n", threads);
+            else
+                fail("work split: no backends");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            soft = main_soft;
+            vk = main_vk;
+            continue;
+        }
+        scramble();
+        before = stats_now();
+        tex_prim(&p, left, left_uv, 15, 64, 0, 0, 0, JBI_F_RAW);
+        both_submit(&p);
+        tex_prim(&p, up, up_uv, 15, 384, 0, 0, 0, 0);
+        both_submit(&p);
+        vk->set_clut_cache(vk, 0);
+        soft->set_clut_cache(soft, 0);
+        tex_prim(&p, pal, pal_uv, 4, 704, 256, 720, 320, JBI_F_SEMI);
+        p.semi_mode = 1;
+        both_submit(&p);
+        vk->set_clut_cache(vk, 1);
+        soft->set_clut_cache(soft, 1);
+        tex_rect(&p, 300, 100, 128, 50, 106, 100, 15, 320, 0, 0, 0, 0, 1, 0);
+        both_submit(&p);
+        for (int i = 0; i < 2; ++i) { /* perspective-correct, over themselves */
+            tex_prim(&p, i ? up : left, i ? up_uv : left_uv, 15, i ? 384 : 64, 0, 0, 0,
+                     JBI_F_GOURAUD | JBI_F_PERSP);
+            p.dither = 1;
+            p.u.tri.z[0] = 1;
+            p.u.tri.z[1] = 40000 + i;
+            p.u.tri.z[2] = 300;
+            both_submit(&p);
+        }
+        random_tris(40, 0, 0, 1023, 511);
+        both_flat_tri(66, 300, 150, 200, 40, 40, JBI_F_GOURAUD, 1);
+        snprintf(what, sizeof what, "work split, %dx, %d thread%s", n, threads,
+                 threads == 1 ? "" : "s");
+        compare_flushed(what);
+        after = stats_now();
+        /* every row its own dispatch: up's 256 rows at 1x, 768 at 3x,
+           twice (affine and perspective), at least */
+        if (after.serial_dispatches - before.serial_dispatches < (uint64_t)(2 * 256 * n) ||
+            after.submits - before.submits < after.serial_dispatches - before.serial_dispatches) {
+            snprintf(what, sizeof what,
+                     "work split, %dx, %d threads: %llu serial dispatches in %llu submissions", n,
+                     threads, (unsigned long long)(after.serial_dispatches - before.serial_dispatches),
+                     (unsigned long long)(after.submits - before.submits));
+            fail(what);
+        }
+        printf("work split %dx, %d thread%s: %llu serial dispatches, %llu submissions\n", n,
+               threads, threads == 1 ? "" : "s",
+               (unsigned long long)(after.serial_dispatches - before.serial_dispatches),
+               (unsigned long long)(after.submits - before.submits));
+        vk->destroy(vk);
+        soft->destroy(soft);
+        soft = main_soft;
+        vk = main_vk;
+    }
+    ++checks;
+}
+
+/*
  * A self-sampling primitive the policy holds queued is not drawn before
  * the queue is (backend.h, "Released work"), and is drawn in both passes,
  * its whole 1x pass before its scaled pass (policy.h, ALONE). Above 1x on
@@ -4407,6 +4533,7 @@ int main(int argc, char **argv)
     test_checkpoints();
     test_scaled();
     test_held_self_sampling();
+    test_work_split();
     test_ran(expect);
     vk->destroy(vk);
     soft->destroy(soft);

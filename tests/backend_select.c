@@ -362,7 +362,7 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
     }
     if (strcmp(name, "vk") == 0 || strcmp(name, "vk-phantom-undrawn") == 0) {
 #ifdef JB_TEST_VK
-        static const jbi_vk_options phantom = {NULL, NULL, 0, NULL, 0, 1};
+        static const jbi_vk_options phantom = {.phantom_rects = 1};
 
         *factory = jbi_vk_factory;
         if (name[2] != '\0')

@@ -748,6 +748,8 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         return NULL;
     s->alloc = cfg->alloc;
     s->phantom_rects = opt != NULL && opt->phantom_rects;
+    s->batch_work = opt != NULL && opt->batch_work > 0 ? (uint64_t)opt->batch_work
+                                                       : (uint64_t)JBI_VK_BATCH_WORK;
     r = jbi_vk_queue_alloc(s);
     if (r == JBI_VK_OK)
         r = jbi_vk_device_open(&s->dev, opt, &s->alloc, cfg->log, cfg->log_user);
@@ -877,6 +879,7 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     st->staged = v->staged;
     st->dispatches = v->dispatches;
     st->copies = v->copies;
+    st->serial_dispatches = v->serial_dispatches;
     if (!v->failed &&
         v->dev.vk.GetSemaphoreCounterValue(v->dev.device, v->timeline, &done) != VK_SUCCESS)
         done = 0;

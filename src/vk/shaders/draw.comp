@@ -32,7 +32,8 @@
 // thread of the software backend does, rows top to bottom and each row's
 // pixels left to right, every pixel written to its plane before the next
 // one is drawn, so that a texel read sees every pixel drawn before it.
-// A primitive's 1x record is drawn so before its scaled one.
+// A primitive's 1x record is drawn so before its scaled one. A dispatch
+// draws the rows pc.row0 to pc.row1, and draw.c the rest in later ones.
 //
 // Wide values (a triangle's colours and texture coordinates, 32
 // fractional bits, and its perspective planes) only through wide.glsl.
@@ -51,6 +52,8 @@ layout(push_constant) uniform Push {
     uint serial; // 1: the one record at recs, drawn serially
     uint n;      // the pass: 1 the 1x plane, else the scale of the scaled plane
     uint rcp;    // ceil(2^18 / n), for div_n (scaled.glsl)
+    uint row0;   // serial: the rows drawn, row0 to row1 of the record's
+    uint row1;   // (draw.c cuts a long draw into dispatches of rows)
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -331,14 +334,16 @@ bool row_extent(uint base, int y, out int xl, out int xr)
     return y >= rec_int(base, 3u) && y <= rec_int(base, 5u);
 }
 
-// The record at pc.recs, alone (pc.serial): rows top to bottom, each row
-// eight pixels at a time from left to right, every pixel written at once.
+// The record at pc.recs, alone (pc.serial): its rows pc.row0 to pc.row1
+// top to bottom, each row eight pixels at a time from left to right,
+// every pixel written at once.
 void draw_serial()
 {
     uint base = pc.recs;
+    int last = min(rec_int(base, 5u), int(pc.row1));
 
     px_serial = true;
-    for (int y = rec_int(base, 3u); y <= rec_int(base, 5u); ++y) {
+    for (int y = max(rec_int(base, 3u), int(pc.row0)); y <= last; ++y) {
         int xl, xr;
 
         if (!row_extent(base, y, xl, xr))

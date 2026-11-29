@@ -208,8 +208,18 @@ void jbi_vk_batches_destroy(jbi_vk *s)
 
 int jbi_vk_reserve(jbi_vk *s, size_t bytes, uint32_t *offset)
 {
+    return jbi_vk_reserve_work(s, bytes, 0, offset);
+}
+
+uint64_t jbi_vk_batch_work(const jbi_vk *s)
+{
+    return s->batches[s->open].work;
+}
+
+int jbi_vk_reserve_work(jbi_vk *s, size_t bytes, uint64_t work, uint32_t *offset)
+{
     jbi_vk_batch *b = &s->batches[s->open];
-    size_t at = (b->used + 3) & ~(size_t)3;
+    size_t at;
 
     *offset = 0;
     if (s->failed)
@@ -221,12 +231,15 @@ int jbi_vk_reserve(jbi_vk *s, size_t bytes, uint32_t *offset)
         if (s->failed)
             return 0;
         b = &s->batches[s->open];
-        at = (b->used + 3) & ~(size_t)3;
     }
-    if (at + bytes > JBI_VK_STAGING || b->commands >= JBI_VK_BATCH_COMMANDS) {
-        /* Submitting opens the next batch only after waiting for what the
-           device last did with it; if that (or the submission) failed,
-           its staging may still be in use: no offset in it is handed out. */
+    at = (b->used + 3) & ~(size_t)3;
+    if (at + bytes > JBI_VK_STAGING || b->commands >= JBI_VK_BATCH_COMMANDS ||
+        (work > 0 && b->work > 0 && b->work + work > s->batch_work)) {
+        /* Out of staging or commands, or enough drawing for one
+           submission (vk_state.h, JBI_VK_BATCH_WORK). Submitting opens
+           the next batch only after waiting for what the device last did
+           with it; if that (or the submission) failed, its staging may
+           still be in use: no offset in it is handed out. */
         jbi_vk_submit(s);
         if (s->failed)
             return 0;
@@ -234,6 +247,7 @@ int jbi_vk_reserve(jbi_vk *s, size_t bytes, uint32_t *offset)
         at = 0;
     }
     b->used = at + bytes;
+    b->work += work;
     s->staged += bytes;
     *offset = (uint32_t)at;
     return 1;
@@ -439,6 +453,7 @@ void jbi_vk_submit(jbi_vk *s)
         jbi_vk_fail(s, "vkResetCommandPool", r);
     b->used = 0;
     b->commands = 0;
+    b->work = 0;
 }
 
 void jbi_vk_finish(jbi_vk *s)

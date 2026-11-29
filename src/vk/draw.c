@@ -647,22 +647,99 @@ static uint32_t rcp(uint32_t n)
     return ((1u << 18) + n - 1) / n;
 }
 
-/* One record drawn by itself, serially (draw.comp, pc.serial), after
-   everything recorded before it, in the scaled plane if scaled. */
+/*
+ * Work (vk_state.h, JBI_VK_BATCH_WORK): what the device does for a record,
+ * in units of about one pixel's work in a tiled dispatch, so that a
+ * submission holds a bounded amount of drawing whatever it draws. Tiled,
+ * each tile listed has its every pixel's invocation evaluate the record,
+ * (32 n)^2 pixels at scale n; serially, one invocation takes each pixel
+ * of the rows in turn (eight at a time from the record's left edge),
+ * which on a GPU costs a few hundred times a tiled pixel. A perspective-
+ * correct record divides at every pixel at a span of 1: on an integrated
+ * Radeon (radv), drawn serially, 0.4 us a pixel at 1x untextured or
+ * textured, 1.3 us in the scaled pass, and perspective-correct 4 to 13.5
+ * us at 1x (spans 8 and 1) and 4.5 us scaled; the weights below follow
+ * those, rounded up.
+ */
+enum {
+    WORK_SERIAL = 256, /* a pixel drawn serially, against one tiled */
+    WORK_SCALED = 4,   /* in the scaled pass, drawn serially */
+    WORK_PERSP_1X = 32, /* perspective-correct, at 1x */
+    WORK_PERSP = 4,     /* perspective-correct, in the scaled pass */
+};
+
+static uint64_t persp_weight(const jbi_rec_draw *d, int scaled)
+{
+    if (d->kind != JBI_PRIM_TRI || !(d->mode & JBI_RM_PERSP))
+        return 1;
+    return scaled ? WORK_PERSP : WORK_PERSP_1X;
+}
+
+/* A queued record's work, drawn tiled: its tiles' pixels. */
+static uint64_t tiled_work(const jbi_vk *s, int k, uint32_t tiles)
+{
+    const uint32_t *rec = s->recs + s->rec_at[k];
+    int scaled = (s->rec_flags[k] & REC_SCALED) != 0;
+    uint64_t n = scaled ? (uint64_t)s->scale : 1, w = 1;
+
+    if (rec[0] != JBI_PRIM_FILL) {
+        jbi_rec_draw d;
+
+        memcpy(&d, rec, sizeof d);
+        w = persp_weight(&d, scaled);
+    }
+    return ((uint64_t)tiles << (2 * JBI_TILE_SHIFT)) * n * n * w;
+}
+
+/*
+ * One record drawn by itself, serially (draw.comp, pc.serial), after
+ * everything recorded before it, in the scaled plane if scaled: in
+ * dispatches of consecutive rows, top to bottom, as many rows each as fit
+ * the open batch's work, a batch being submitted whenever the next row
+ * does not fit (one row at least, though, in each). Each is recorded
+ * after the one before, the barrier between them (batch.c), so every
+ * pixel is drawn after those before it, as in one dispatch; but no
+ * submission runs long enough for a driver to stop it (vk_state.h,
+ * JBI_VK_BATCH_WORK).
+ */
 static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words, int scaled)
 {
-    uint32_t push[6], off;
+    jbi_rec_draw d;
+    uint64_t row;
+    int y;
 
-    if (!jbi_vk_reserve(s, (size_t)words * 4, &off))
-        return;
-    memcpy(jbi_vk_staged(s, off), rec, (size_t)words * 4);
-    push[0] = off / 4;
-    push[1] = 0;
-    push[2] = 0;
-    push[3] = 1;
-    push[4] = scaled ? (uint32_t)s->scale : 1;
-    push[5] = rcp(push[4]);
-    jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, 1, 1);
+    memcpy(&d, rec, sizeof d);
+    /* the most a row costs: its parts of eight from the left edge */
+    row = (uint64_t)((d.x1 - (d.x0 & ~7)) / 8 + 1) * 8 * WORK_SERIAL *
+          (scaled ? WORK_SCALED : 1) * persp_weight(&d, scaled);
+    for (y = d.y0; y <= d.y1 && !s->failed;) {
+        uint64_t used = jbi_vk_batch_work(s), rows;
+        uint32_t push[8], off;
+
+        rows = used < s->batch_work ? (s->batch_work - used) / row : 0;
+        if (rows == 0 && used > 0) {
+            jbi_vk_submit(s);
+            continue;
+        }
+        if (rows == 0)
+            rows = 1;
+        if (rows > (uint64_t)(d.y1 - y + 1))
+            rows = (uint64_t)(d.y1 - y + 1);
+        if (!jbi_vk_reserve_work(s, (size_t)words * 4, rows * row, &off))
+            return;
+        memcpy(jbi_vk_staged(s, off), rec, (size_t)words * 4);
+        push[0] = off / 4;
+        push[1] = 0;
+        push[2] = 0;
+        push[3] = 1;
+        push[4] = scaled ? (uint32_t)s->scale : 1;
+        push[5] = rcp(push[4]);
+        push[6] = (uint32_t)y;
+        push[7] = (uint32_t)(y + (int)rows - 1);
+        jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, 1, 1);
+        ++s->serial_dispatches;
+        y += (int)rows;
+    }
 }
 
 /* A primitive's records, each drawn serially: the whole of its 1x pass
@@ -758,7 +835,7 @@ static uint32_t tile_count(const jbi_tiles *t)
 static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint32_t *count,
                           uint32_t recs, uint32_t *head_at)
 {
-    uint32_t at[TILES], ntiles = 0, pos = 0, push[6], base = s->rec_at[first];
+    uint32_t at[TILES], ntiles = 0, pos = 0, push[8], base = s->rec_at[first];
     uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index;
     uint32_t n = scaled ? (uint32_t)s->scale : 1;
 
@@ -789,6 +866,8 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint3
     push[3] = 0; /* tiled */
     push[4] = n;
     push[5] = rcp(n);
+    push[6] = 0;
+    push[7] = 0;
     *head_at += ntiles * HEAD_WORDS + pos;
     jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, ntiles, n);
 }
@@ -809,19 +888,23 @@ static void draw_run(jbi_vk *s, int first, int end)
 {
     while (first < end && !s->failed) {
         uint32_t count[2][TILES] = {{0}}, bins = 0, base = s->rec_at[first], off, head;
+        uint64_t work = 0;
         size_t bytes;
         int last = first;
 
         /* As many records as fit, with room for every tile's header in
-           both passes. */
+           both passes, and as much work as a submission holds (one
+           record at least). */
         while (last < end) {
             uint32_t n = tile_count(&s->rec_tiles[last]);
             size_t words = (size_t)(s->rec_at[last + 1] - base) + 2 * TILES * HEAD_WORDS + bins + n;
             uint32_t *c = count[(s->rec_flags[last] & REC_SCALED) != 0];
+            uint64_t w = tiled_work(s, last, n);
 
-            if (last > first && words * 4 > JBI_VK_CHUNK)
+            if (last > first && (words * 4 > JBI_VK_CHUNK || work + w > s->batch_work))
                 break;
             bins += n;
+            work += w;
             for (int r = 0; r < JBI_TILE_ROWS; ++r)
                 for (uint32_t m = s->rec_tiles[last].row[r]; m != 0; m &= m - 1)
                     ++c[r * JBI_TILE_COLS + __builtin_ctz(m)];
@@ -832,7 +915,7 @@ static void draw_run(jbi_vk *s, int first, int end)
             continue;
         }
         bytes = ((size_t)(s->rec_at[last] - base) + 2 * TILES * HEAD_WORDS + bins) * 4;
-        if (!jbi_vk_reserve(s, bytes, &off))
+        if (!jbi_vk_reserve_work(s, bytes, work, &off))
             break;
         memcpy(jbi_vk_staged(s, off), s->recs + base, (size_t)(s->rec_at[last] - base) * 4);
         head = off / 4 + (s->rec_at[last] - base);

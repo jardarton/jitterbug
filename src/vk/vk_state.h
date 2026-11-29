@@ -33,6 +33,16 @@ enum {
     /* Commands a batch records before it is submitted, which bounds the
        command buffer and how long the device waits for work. */
     JBI_VK_BATCH_COMMANDS = 2048,
+    /* The drawing a batch holds before it is submitted, in units of
+       about a pixel's work in a tiled dispatch (draw.c, "Work"): a GPU
+       driver stops (loses the device for) a submission that runs too
+       long, amdgpu after 10 s and Windows after 2, and one serial draw
+       (vk.c, "Textures") of half of VRAM at 8x is 15.7 million pixels for
+       one invocation, some 20 s on an integrated Radeon. Drawing is cut
+       into submissions of at most this much (a tiled record and a serial
+       record's row are never cut), about a tenth of a second each on
+       that GPU. */
+    JBI_VK_BATCH_WORK = 1 << 26,
     /* Primitives the queue policy lets wait (as the software backend's
        queue, so that both see the same flushes). */
     JBI_VK_QUEUE_MAX = 8192,
@@ -100,6 +110,7 @@ typedef struct jbi_vk_batch {
     uint64_t value;       /* the timeline value its last submission signals; 0 none */
     int recording;
     int commands;
+    uint64_t work;        /* the drawing recorded, JBI_VK_BATCH_WORK's units */
 } jbi_vk_batch;
 
 /* A load recorded but not yet in the command buffer, which the next row
@@ -163,8 +174,10 @@ struct jbi_vk {
     jbi_backend_test test;         /* the test-only operations (vk.c) */
     long unsupported;
     int phantom_rects; /* jbi_vk_options' (tests only) */
+    uint64_t batch_work; /* JBI_VK_BATCH_WORK, or jbi_vk_options' (tests) */
     int failed;
     uint64_t dispatches, copies, submits, staged;
+    uint64_t serial_dispatches; /* draw.c, draw_serial: of dispatches */
     VkResult fail_result; /* the first failure's (jbi_vk_fail) */
 };
 
@@ -186,6 +199,14 @@ void jbi_vk_batches_destroy(jbi_vk *s);
  * at most JBI_VK_STAGING.
  */
 int jbi_vk_reserve(jbi_vk *s, size_t bytes, uint32_t *offset);
+/* The same for a command doing `work` (JBI_VK_BATCH_WORK's units) of
+   drawing: the open batch is submitted first when it holds drawing
+   already and this would take it past s->batch_work (JBI_VK_BATCH_WORK
+   but in tests); then the work is counted in the batch the command goes
+   to. */
+int jbi_vk_reserve_work(jbi_vk *s, size_t bytes, uint64_t work, uint32_t *offset);
+/* The drawing the open batch holds, in the same units. */
+uint64_t jbi_vk_batch_work(const jbi_vk *s);
 void *jbi_vk_staged(jbi_vk *s, uint32_t offset);
 /* The open batch's command buffer, ready for one more command after the
    pending load and the barrier it needs; NULL once the device failed. */

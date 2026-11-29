@@ -94,6 +94,11 @@ typedef struct jbi_vk_options {
        that count (tests/vk_force.c, tests/backend_select.c) are tested
        with it, now that nothing else is counted. */
     int phantom_rects;
+    /* Tests only: the drawing a submission holds (vk_state.h,
+       JBI_VK_BATCH_WORK, in its units) when above 0, so that a small
+       one cuts drawing into many submissions, serial draws into a row
+       or a few each. */
+    long long batch_work;
 } jbi_vk_options;
 
 /*
@@ -150,6 +155,7 @@ int jbi_vk_read_pool(jbi_vk *v, int at, int n, uint16_t *dst);
    value (the submissions the device has finished). */
 typedef struct jbi_vk_stats {
     uint64_t submits, dispatches, copies, staged, completed;
+    uint64_t serial_dispatches; /* of dispatches, those drawing serially */
 } jbi_vk_stats;
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
 

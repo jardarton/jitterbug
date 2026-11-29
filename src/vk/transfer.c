@@ -47,7 +47,14 @@ static void stage_load(jbi_vk *s, int target, int x, int y, int w, int h, const 
 
     if (s->failed)
         return;
-    if (!jbi_vk_reserve(s, (size_t)pitch * h * 2, &off))
+    /* work: a quarter of a unit a pixel written (draw.c, "Work"), each
+       one N x N times in the scaled plane besides */
+    if (!jbi_vk_reserve_work(s, (size_t)pitch * h * 2,
+                             (uint64_t)w * h *
+                                 (target == JBI_VK_LOAD_PLANES
+                                      ? 1 + (uint64_t)s->scale * s->scale * (s->scale > 1)
+                                      : 1) / 4,
+                             &off))
         return;
     d = jbi_vk_staged(s, off);
     for (int j = 0; j < h; ++j, src += w, d += pitch / 2) {
@@ -120,7 +127,7 @@ int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *re
     uint32_t off;
     VkResult r;
 
-    if (!jbi_vk_reserve(s, 0, &off))
+    if (!jbi_vk_reserve_work(s, 0, bytes / 8, &off))
         return 0;
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)
@@ -302,11 +309,18 @@ static uint32_t words_of(uint32_t x, uint32_t w, uint32_t wpr)
  * workgroup goes through the rows in order (copy_rows.comp). Words, not
  * pixels: an invocation rewrites the whole destination word it owns, so a
  * source pixel in it, even one not copied over, would race.
+ *
+ * Work (draw.c, "Work"): copy.comp a quarter of a unit a pixel;
+ * copy_rows.comp, one workgroup waiting on itself row by row, a unit a
+ * pixel (4 ns on the integrated Radeon, 0.13 s for a whole 8x plane),
+ * and so it goes in dispatches of the rows a submission holds, in order:
+ * rows j0.. of the copy are the copy from rows sy + j0 to dy + j0, after
+ * the rows before them as in one dispatch.
  */
 static void copy_plane(jbi_vk *s, int plane, uint32_t n, uint32_t sx, uint32_t sy, uint32_t dx,
                        uint32_t dy, uint32_t w, uint32_t h, jbi_mask mask)
 {
-    uint32_t push[12], wpr = JBI_VK_WORDS_W * n, ph = JBI_VRAM_H * n;
+    uint32_t push[12], wpr = JBI_VK_WORDS_W * n, ph = JBI_VRAM_H * n, off;
     uint32_t sw = words_of(sx, w, wpr), dw = words_of(dx, w, wpr);
     int meet = ranges_meet(sy, h, dy, h, ph) && ranges_meet(sx >> 1, sw, dx >> 1, dw, wpr);
 
@@ -322,10 +336,31 @@ static void copy_plane(jbi_vk *s, int plane, uint32_t n, uint32_t sx, uint32_t s
     push[9] = plane == JBI_PLANE_1X ? 0 : 1;
     push[10] = JBI_VRAM_W * n;
     push[11] = ph;
-    if (meet)
+    if (!meet) {
+        if (jbi_vk_reserve_work(s, 0, (uint64_t)w * h / 4, &off))
+            jbi_vk_dispatch(s, JBI_VK_PIPE_COPY, push, sizeof push, (dw + 127) / 128, h);
+        return;
+    }
+    for (uint32_t j = 0; j < h && !s->failed;) {
+        uint64_t used = jbi_vk_batch_work(s), rows;
+
+        rows = used < s->batch_work ? (s->batch_work - used) / (w ? w : 1) : 0;
+        if (rows == 0 && used > 0) {
+            jbi_vk_submit(s);
+            continue;
+        }
+        if (rows == 0)
+            rows = 1;
+        if (rows > h - j)
+            rows = h - j;
+        if (!jbi_vk_reserve_work(s, 0, rows * w, &off))
+            return;
+        push[1] = (sy + j) % ph;
+        push[3] = (dy + j) % ph;
+        push[5] = (uint32_t)rows;
         jbi_vk_dispatch(s, JBI_VK_PIPE_COPY_ROWS, push, sizeof push, 1, 1);
-    else
-        jbi_vk_dispatch(s, JBI_VK_PIPE_COPY, push, sizeof push, (dw + 127) / 128, h);
+        j += (uint32_t)rows;
+    }
 }
 
 /* In both planes above 1x: the scaled copy is the 1x one with every
@@ -341,7 +376,7 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
     if (n > 1)
         copy_plane(s, JBI_PLANE_SCALED, n, (uint32_t)sx * n, (uint32_t)sy * n, (uint32_t)dx * n,
                    (uint32_t)dy * n, (uint32_t)w * n, (uint32_t)h * n, mask);
-    if (!jbi_vk_reserve(s, 0, &off))
+    if (s->failed)
         return;
     copy_plane(s, JBI_PLANE_1X, 1, (uint32_t)sx, (uint32_t)sy, (uint32_t)dx, (uint32_t)dy,
                (uint32_t)w, (uint32_t)h, mask);

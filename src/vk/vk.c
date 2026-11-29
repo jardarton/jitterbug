@@ -364,9 +364,14 @@ static void copy_buffer(jbi_vk *s, VkBuffer from, VkBuffer to, uint32_t n,
                         const VkBufferCopy *regions)
 {
     VkCommandBuffer c;
+    VkDeviceSize bytes = 0;
     uint32_t off;
 
-    if (!jbi_vk_reserve(s, 0, &off))
+    /* work: a quarter of a unit a pixel (draw.c, "Work"); a checkpoint's
+       8x plane is 64 MiB */
+    for (uint32_t i = 0; i < n; ++i)
+        bytes += regions[i].size;
+    if (!jbi_vk_reserve_work(s, 0, bytes / 8, &off))
         return;
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)

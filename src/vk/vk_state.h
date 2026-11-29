@@ -33,16 +33,23 @@ enum {
     /* Commands a batch records before it is submitted, which bounds the
        command buffer and how long the device waits for work. */
     JBI_VK_BATCH_COMMANDS = 2048,
-    /* The drawing a batch holds before it is submitted, in units of
-       about a pixel's work in a tiled dispatch (draw.c, "Work"): a GPU
-       driver stops (loses the device for) a submission that runs too
-       long, amdgpu after 10 s and Windows after 2, and one serial draw
-       (vk.c, "Textures") of half of VRAM at 8x is 15.7 million pixels for
-       one invocation, some 20 s on an integrated Radeon. Drawing is cut
-       into submissions of at most this much (a tiled record and a serial
-       record's row are never cut), a few tenths of a second each on that
-       GPU (draw.c, "Work"). */
-    JBI_VK_BATCH_WORK = 1 << 26,
+    /* The work a batch holds before it is submitted, in units of about a
+       pixel's work in a tiled dispatch (draw.c, "Work"): a GPU driver
+       stops (loses the device for) a submission that runs too long,
+       amdgpu after 10 s and Windows after 2 (TdrDelay), and one serial
+       draw (vk.c, "Textures") of half of VRAM at 8x is 15.7 million
+       pixels for one invocation, some 20 s on an integrated Radeon 610M.
+       Every command counts its work (drawing, serial or tiled, copies,
+       loads, resolves, the scaled plane made, checkpoints' copies,
+       readbacks), and work is cut into submissions of at most this much:
+       a serial draw or copy by rows, a tiled record over too many tiles by
+       tiles (one row, or one tile, at least). On that GPU, two compute
+       units, among the slowest with Vulkan 1.2, a submission is then
+       under a tenth of a second (draw.c, "Work"), twenty times under
+       Windows' 2 s, for a GPU of half its speed a lane (int64 emulated,
+       say) and a few times slower overall. More submissions cost little
+       (a frame of heavy at 8x has some fifteen). */
+    JBI_VK_BATCH_WORK = 1 << 24,
     /* Primitives the queue policy lets wait (as the software backend's
        queue, so that both see the same flushes). */
     JBI_VK_QUEUE_MAX = 8192,

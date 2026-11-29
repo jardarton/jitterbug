@@ -22,7 +22,8 @@ void jbi_vk_scaled_replicate(jbi_vk *s)
 {
     uint32_t n = (uint32_t)s->scale, off;
 
-    if (n < 2 || !jbi_vk_reserve(s, 0, &off))
+    /* work: a quarter of a unit a pixel moved (draw.c, "Work") */
+    if (n < 2 || !jbi_vk_reserve_work(s, 0, (uint64_t)JBI_VRAM_W * JBI_VRAM_H * n * n / 4, &off))
         return;
     jbi_vk_dispatch(s, JBI_VK_PIPE_REPLICATE, &n, sizeof n, (JBI_VK_WORDS_W * n + 127) / 128,
                     JBI_VRAM_H * n);
@@ -96,7 +97,10 @@ void jbi_vk_scaled_resolve(jbi_vk *s, const jbi_tiles *tiles)
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
         for (uint32_t m = tiles->row[r]; m != 0; m &= m - 1)
             list[count++] = (uint32_t)__builtin_ctz(m) | (uint32_t)r << 5;
-    if (count == 0 || s->scale < 2 || !jbi_vk_reserve(s, count * 4, &off))
+    if (count == 0 || s->scale < 2 ||
+        !jbi_vk_reserve_work(s, count * 4,
+                             ((uint64_t)count << (2 * JBI_TILE_SHIFT)) * s->scale * s->scale / 4,
+                             &off))
         return;
     memcpy(jbi_vk_staged(s, off), list, count * 4);
     memset(push, 0, sizeof push);
@@ -122,7 +126,7 @@ void jbi_vk_scaled_store(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
     region.srcOffset = JBI_VK_SCRATCH_AT;
     region.dstOffset = 0;
     region.size = (VkDeviceSize)pitch * h * 4;
-    if (!jbi_vk_reserve(s, 0, &off)) {
+    if (!jbi_vk_reserve_work(s, 0, (uint64_t)w * h * s->scale * s->scale / 4, &off)) {
         memset(dst, 0, (size_t)w * h * sizeof *dst);
         return;
     }

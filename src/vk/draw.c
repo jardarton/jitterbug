@@ -661,8 +661,11 @@ static uint32_t rcp(uint32_t n)
  * (twice at 8); drawn serially, 0.4 us a pixel at 1x untextured or
  * textured, 1.3 us in the scaled pass, and perspective-correct 4 to 13.5
  * us at 1x (spans 8 and 1) and 4.5 us scaled. The weights below follow
- * those, rounded up: a full submission is then about a tenth of a second
- * of serial drawing there and a third of one of tiled drawing.
+ * those, rounded up: a full submission (JBI_VK_BATCH_WORK, 2^24) is
+ * then about 30 ms of serial drawing there and 90 ms of tiled drawing.
+ * Transfers count too, a quarter of a unit a pixel moved (a copy of all of
+ * an 8x plane, 33.5 million pixels, took 6 ms there), a serial copy a
+ * unit a pixel (transfer.c, copy_plane).
  */
 enum {
     WORK_SERIAL = 256, /* a pixel drawn serially, against one tiled */
@@ -833,7 +836,8 @@ static uint32_t tile_count(const jbi_tiles *t)
  * count) at word *head of the open batch's staging, the entries (the
  * records' word offsets from the staged records, tile by tile in queue
  * order) after them, the records themselves from word recs. At scale n,
- * n workgroups a tile (draw.comp).
+ * n workgroups a tile (draw.comp). A tile whose count is 0 is not drawn
+ * here, though a record lists it (draw_tiles_apart).
  */
 static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint32_t *count,
                           uint32_t recs, uint32_t *head_at)
@@ -860,8 +864,12 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint3
         if (((s->rec_flags[k] & REC_SCALED) != 0) != scaled)
             continue;
         for (int r = 0; r < JBI_TILE_ROWS; ++r)
-            for (uint32_t m = s->rec_tiles[k].row[r]; m != 0; m &= m - 1)
-                index[at[r * JBI_TILE_COLS + __builtin_ctz(m)]++] = s->rec_at[k] - base;
+            for (uint32_t m = s->rec_tiles[k].row[r]; m != 0; m &= m - 1) {
+                int t = r * JBI_TILE_COLS + __builtin_ctz(m);
+
+                if (count[t] != 0) /* not a tile left for another dispatch */
+                    index[at[t]++] = s->rec_at[k] - base;
+            }
     }
     push[0] = recs;
     push[1] = *head_at;
@@ -873,6 +881,49 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint3
     push[7] = 0;
     *head_at += ntiles * HEAD_WORDS + pos;
     jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, ntiles, n);
+}
+
+/*
+ * Record k alone, its work more than a submission holds (a perspective-
+ * correct triangle over much of VRAM at a high scale: tiled, about 1.6 s
+ * on the integrated Radeon for all of an 8x plane at a span of 1), in
+ * dispatches of as many of its tiles as a submission holds, one at
+ * least, each with the record staged again in its batch. Its tiles are
+ * independent, as in one dispatch: each pixel is the record's over what
+ * the tile held, and the record reads no tile it writes (it is not
+ * serial), so neither does it read one an earlier dispatch wrote.
+ */
+static void draw_tiles_apart(jbi_vk *s, int k)
+{
+    int scaled = (s->rec_flags[k] & REC_SCALED) != 0;
+    uint32_t words = s->rec_at[k + 1] - s->rec_at[k];
+    uint64_t per = tiled_work(s, k, 1);
+    int t = 0;
+
+    while (t < TILES && !s->failed) {
+        uint32_t count[TILES] = {0}, n = 0, off, head;
+        uint64_t used = jbi_vk_batch_work(s), room;
+
+        room = used < s->batch_work ? (s->batch_work - used) / per : 0;
+        if (room == 0 && used > 0) {
+            jbi_vk_submit(s);
+            continue;
+        }
+        if (room == 0)
+            room = 1;
+        for (; t < TILES && n < room; ++t)
+            if (s->rec_tiles[k].row[t / JBI_TILE_COLS] >> (t % JBI_TILE_COLS) & 1u) {
+                count[t] = 1;
+                ++n;
+            }
+        if (n == 0)
+            break;
+        if (!jbi_vk_reserve_work(s, ((size_t)words + n * (HEAD_WORDS + 1)) * 4, n * per, &off))
+            return;
+        memcpy(jbi_vk_staged(s, off), s->recs + s->rec_at[k], (size_t)words * 4);
+        head = off / 4 + words;
+        dispatch_pass(s, k, k + 1, scaled, count, off / 4, &head);
+    }
 }
 
 /*
@@ -914,6 +965,11 @@ static void draw_run(jbi_vk *s, int first, int end)
             ++last;
         }
         if (bins == 0) { /* records that draw no pixel: nothing to dispatch */
+            first = last;
+            continue;
+        }
+        if (last == first + 1 && work > s->batch_work) {
+            draw_tiles_apart(s, first);
             first = last;
             continue;
         }

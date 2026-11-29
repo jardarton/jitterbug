@@ -2869,9 +2869,9 @@ static void test_scaled_draw(void)
                    (unsigned long long)(dispatches() - before), (unsigned long long)serial);
             /* The half of VRAM at 8x, 15.7 million pixels for one
                invocation, some 20 s on an integrated Radeon, past amdgpu's
-               10 s for a submission: cut into dispatches of rows, a
-               tenth of a second's work each (vk_state.h,
-               JBI_VK_BATCH_WORK), about 240 of them. */
+               10 s for a submission: cut into dispatches of rows, some
+               30 ms of work each there (vk_state.h, JBI_VK_BATCH_WORK),
+               about 2,500 of them. */
             if (n == 8 && serial < 200) {
                 snprintf(what, sizeof what,
                          "8x self-sampling half of VRAM in %llu serial dispatches, not cut",
@@ -3669,7 +3669,11 @@ static void scaled_checkpoints(int n, int threads)
  * one thread and four: serial draws reading the pixel left of theirs and
  * the one above (a row's texels from the rows dispatches before it), a
  * 4-bit one over its own CLUT, a rectangle mirroring itself, perspective-
- * correct ones over themselves, and tiled triangles and lines over them.
+ * correct ones over themselves, and tiled triangles and lines over them;
+ * then a triangle over hundreds of tiles, each tile a dispatch of its own
+ * (draw.c, draw_tiles_apart), and a copy onto itself, a dispatch a row
+ * (transfer.c, copy_plane), each read row by row from what the rows
+ * before it wrote.
  */
 static void test_work_split(void)
 {
@@ -3739,6 +3743,21 @@ static void test_work_split(void)
                  threads == 1 ? "" : "s");
         compare_flushed(what);
         after = stats_now();
+        {
+            jbi_vk_stats a, b;
+
+            a = stats_now();
+            both_flat_tri(0, 0, 511, 200, 30, 90, JBI_F_GOURAUD, 1); /* 136 tiles at least */
+            compare_flushed("work split: a triangle over many tiles");
+            b = stats_now();
+            if (b.dispatches - a.dispatches < 136)
+                fail("work split: a triangle over many tiles not drawn a tile at a time");
+            both_copy(0, 0, 3, 2, 600, 300, mask_of(0, 0)); /* onto itself: row by row */
+            compare_flushed("work split: a copy onto itself, a row at a time");
+            a = stats_now();
+            if (a.dispatches - b.dispatches < (uint64_t)(n == 1 ? 300 : 300 * (n + 1)))
+                fail("work split: a copy onto itself not copied a row a dispatch");
+        }
         /* every row its own dispatch: up's 256 rows at 1x, 768 at 3x,
            twice (affine and perspective), at least */
         if (after.serial_dispatches - before.serial_dispatches < (uint64_t)(2 * 256 * n) ||

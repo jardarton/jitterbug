@@ -3492,8 +3492,8 @@ static void scaled_transfers(int n, int threads)
  * Stale tiles (exact_1x off) at scale n: the scaled plane scrambled so a
  * resolve's averages differ from the 1x pixels, then
  *   - a tile marked stale is resolved before a 4-bit primitive's CLUT
- *     snapshot (drawn in the 1x pass only, JBI_F_NO_SCALED, so nothing is
- *     counted undrawn; the 1x plane skips it): the pool holds the averages;
+ *     snapshot (drawn in the scaled pass alone: the 1x plane skips it),
+ *     the pool holds the averages, and the primitive draws with them;
  *   - store_1x and a 24-bit scanout resolve what they read;
  *   - a copy from a stale tile marks its destination, and store_1x there
  *     gives the copied blocks' averages;
@@ -3524,7 +3524,7 @@ static void scaled_stale(int n, int threads)
     soft->clear_cache(soft);
     memset(&p, 0, sizeof p);
     p.kind = JBI_PRIM_TRI;
-    p.flags = JBI_F_TEXTURED | JBI_F_NO_SCALED;
+    p.flags = JBI_F_TEXTURED;
     p.depth = 4;
     p.clip_x1 = 1023;
     p.clip_y1 = 511;
@@ -3637,25 +3637,31 @@ static void scaled_checkpoints(int n, int threads)
 
 /*
  * A self-sampling primitive the policy holds queued is not drawn before
- * the queue is (backend.h, "Released work"): above 1x on one thread the
- * queue is not split, so a raw 15-bit triangle writing (1, 0) from the
- * texel (0, 0), drawn in the 1x pass alone (JBI_F_NO_SCALED, nothing
- * undrawn), is QUEUEd, not ALONE, after a fill also held. Before a flush
- * both raw planes are as before it on both backends; a POKE then changes
- * its texel, and the flush draws it with the POKEd one. With four threads
- * at 1x the policy draws it ALONE at once, on both. Then the same at 3x
- * with exact_1x off, where its 1x pass is skipped.
+ * the queue is (backend.h, "Released work"), and is drawn in both passes,
+ * its whole 1x pass before its scaled pass (policy.h, ALONE). Above 1x on
+ * one thread the queue is not split, so a raw 4-bit triangle over (4, 0)
+ * .. (16, 4), whose texels are the 1x pixels it writes (u = 4x from the
+ * texture page at (0, 0): pixel (x, y) reads word (x, y)), is QUEUEd, not
+ * ALONE, after a fill also held. Before a flush both raw planes are as
+ * before it on both backends; a POKE then changes one of its texels, and
+ * the flush draws it with the POKEd one, its scaled pass reading the 1x
+ * pixels its 1x pass wrote (4- and 8-bit texels come from the 1x plane).
+ * With four threads at 1x the policy draws it ALONE at once, on both. Then
+ * the same at 3x with exact_1x off, where its 1x pass is skipped and the
+ * scaled pass reads the 1x pixels as they were.
  */
 static void test_held_self_sampling(void)
 {
     static const struct {
         int scale, threads, exact;
     } cases[] = {{3, 1, 1}, {2, 1, 1}, {1, 4, 1}, {3, 1, 0}};
-    int v[6] = {1, 0, 2, 0, 1, 1}, uv[6] = {0, 0, 1, 0, 0, 1};
-    uint16_t px[2] = {0x1234, 0}, poke = 0x1357;
+    int v[6] = {4, 0, 16, 0, 4, 4}, uv[6] = {16, 0, 64, 0, 16, 4};
+    uint16_t clut[16], poke = 0x9abc, before, after;
     jbi_prim p;
     char what[160];
 
+    for (int i = 0; i < 16; ++i)
+        clut[i] = (uint16_t)(0x0421 * (i + 1) + (i & 1) * 0x8000);
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         int n = cases[i].scale, threads = cases[i].threads;
 
@@ -3667,25 +3673,38 @@ static void test_held_self_sampling(void)
         vk->set_exact_1x(vk, cases[i].exact);
         both_configure(n, threads, "held self-sampling");
         scramble();
-        both_load(0, 0, 2, 1, px, mask_of(0, 0));
+        if (n > 1)
+            scramble_scaled(n);
+        both_load(0, 300, 16, 1, clut, mask_of(0, 0));
         vk->flush(vk);
         soft->flush(soft);
+        vk->clear_cache(vk);
+        soft->clear_cache(soft);
         both_fill(512, 256, 16, 16, 0x7fff); /* held too */
-        tex_prim(&p, v, uv, 15, 0, 0, 0, 0, JBI_F_RAW | JBI_F_NO_SCALED);
+        tex_prim(&p, v, uv, 4, 0, 0, 0, 300, JBI_F_RAW);
         both_submit(&p);
         snprintf(what, sizeof what, "%dx, %d thread%s, exact_1x %d: a held self-sampling "
                  "triangle, before the flush", n, threads, threads == 1 ? "" : "s",
                  cases[i].exact);
         compare_planes(what);
-        soft->test->write_raw(soft, JBI_PLANE_1X, 0, 0, 1, 1, &poke);
-        vk->test->write_raw(vk, JBI_PLANE_1X, 0, 0, 1, 1, &poke);
+        vk->test->read_raw(vk, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, 8 * n, n, 1, 1, &before);
+        soft->test->write_raw(soft, JBI_PLANE_1X, 8, 1, 1, 1, &poke);
+        vk->test->write_raw(vk, JBI_PLANE_1X, 8, 1, 1, 1, &poke);
         vk->flush(vk);
         soft->flush(soft);
         snprintf(what, sizeof what, "%dx, %d thread%s, exact_1x %d: the triangle after a POKE "
                  "of its texel and the flush", n, threads, threads == 1 ? "" : "s",
                  cases[i].exact);
         compare_planes(what);
-        compare_store_1x(0, 0, 4, 1, what);
+        compare_store_1x(0, 0, 20, 6, what);
+        /* It drew where the comparison looks (1x, or the scaled pass). */
+        vk->test->read_raw(vk, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, 8 * n, n, 1, 1, &after);
+        ++checks;
+        if (after == before) {
+            snprintf(what, sizeof what, "%dx, %d thread%s, exact_1x %d: the held triangle drew "
+                     "nothing at (8, 1)", n, threads, threads == 1 ? "" : "s", cases[i].exact);
+            fail(what);
+        }
     }
     soft->set_exact_1x(soft, 1);
     vk->set_exact_1x(vk, 1);

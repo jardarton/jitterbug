@@ -22,7 +22,8 @@
  *   - the readback buffer, all of VRAM, host-visible (cached where there
  *     is such memory): store and scanout copy the rows they need into it
  *     and wait, in bands of rows where a scaled plane's are more than it
- *     holds (transfer.c, read_rows).
+ *     holds (transfer.c, read_rows); a scaled scanout copies only the
+ *     pixels it shows, row by row into the frame's layout (scanout_scaled).
  *   - scratch, 1 MiB after the pool's entries in its buffer: the serial
  *     copy's row, a scaled store's averaged pixels (scratch.glsl). In the
  *     pool's buffer so that the backend binds four storage buffers, the
@@ -47,7 +48,9 @@
  * with a command buffer, a descriptor set and JBI_VK_STAGING bytes of
  * staging. A batch is submitted when something needs its results (store,
  * scanout, destroy), on flush (so that queued work starts), or when its
- * staging or command budget is used up; then the next batch opens, after
+ * staging, command or drawing budget is used up (the last so that no
+ * submission runs long enough for a driver to stop it: vk_state.h,
+ * JBI_VK_BATCH_WORK, and draw.c, "Work"); then the next batch opens, after
  * waiting for the device to finish that batch's previous submission. So
  * staging lives exactly as long as the batch that reads it, the CPU runs
  * at most JBI_VK_BATCHES batches ahead of the device, and a load returns

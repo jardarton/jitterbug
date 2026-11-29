@@ -261,6 +261,8 @@ Write-Host "Results: $ResultsDir`n"
 # ---------------------------------------------------------------------------
 # The steps
 
+# When the steps began, for the driver resets (TDRs) logged since.
+$RunStart = Get-Date
 $q = 1
 if ($Quick) { $q = 4 }
 function Seeds([int]$n) { return [Math]::Max(1, [int][Math]::Floor($n * $SeedScale / $q)) }
@@ -375,6 +377,10 @@ foreach ($t in 1, 4) {
         $true "first-light-headless-vk.exe" @("--threads", "$t", "--expect", $Expected) `
         "jb_vk_force: [0-9]+ contexts? on Vulkan"
 }
+# jb-bench's workloads on Vulkan (jb_config.backend = jb_vulkan, as a
+# program links jitterbug_vk) against the hashes soft-bench-check compares.
+$null = Step "vk-bench-check" "vk: jb-bench's workloads against their stored hashes" `
+    $true "jb-bench.exe" @("--backend", "vk", "--check")
 
 # ---------------------------------------------------------------------------
 # jb-bench, soft and Vulkan: frame times at 1x, 2x, 4x and 8x. Timings are
@@ -384,25 +390,10 @@ $BenchLogs = @()
 if (-not $NoBench -and -not $Quick) {
     $bench = @("--scales", "1,2,4,8", "--threads", "1,0", "--options", "off,on", "--frames", "60",
                "--warmup", "5", "--max-time", "2", "--markdown")
-    # Whether this jb-bench chooses its backend (--backend soft|vk).
-    $probe = Join-Path $ResultsDir "bench-probe.log"
-    $st = Invoke-Program "jb-bench.exe" @("--backend", "soft", "--stats", "--workloads", "fill") `
-        $probe $ResultsDir
-    Remove-Item $probe
-    if ($st -eq 0) {
-        foreach ($b in "soft", "vk") {
-            if (Step "bench-$b" "jb-bench on $b (timings, not a test)" ($b -eq "vk") "jb-bench.exe" `
-                    (@("--backend", $b) + $bench)) {
-                $BenchLogs += $Steps[$Steps.Count - 1]
-            }
-        }
-    } else {
-        if (Step "bench-soft" "jb-bench on soft (timings, not a test)" $false "jb-bench.exe" $bench) {
+    foreach ($b in "soft", "vk") {
+        if (Step "bench-$b" "jb-bench on $b (timings, not a test)" ($b -eq "vk") "jb-bench.exe" `
+                (@("--backend", $b) + $bench)) {
             $BenchLogs += $Steps[$Steps.Count - 1]
-            [void]$Steps.Add([pscustomobject]@{
-                Name = "bench-vk"; Result = "SKIP"; Seconds = 0.0
-                Why = "this jb-bench has no --backend: no Vulkan in it yet"
-                What = "jb-bench on vk"; Log = "" })
         }
     }
 }
@@ -421,6 +412,18 @@ try {
     $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
     $gpus = @(Get-CimInstance Win32_VideoController)
 } catch { }
+# Windows' resets of a GPU that ran a submission past its TdrDelay (the
+# System log's Display event 4101) during the run: each one a lost device
+# for the step then running, which must have failed for it.
+$tdrs = @()
+$tdrNote = "not readable here"
+try {
+    $tdrs = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Display";
+                                              Id = 4101; StartTime = $RunStart } -ErrorAction Stop)
+    $tdrNote = "$($tdrs.Count)"
+} catch {
+    if ($_.Exception.Message -match "No events were found") { $tdrNote = "0" }
+}
 $counts = "{0} passed, {1} failed, {2} skipped, of {3} steps in {4:N0} s" -f $pass, $fail, $skip,
           $Steps.Count, $total
 
@@ -437,6 +440,8 @@ foreach ($g in $gpus) { [void]$out.Add("GPU:      $($g.Name), driver $($g.Driver
 foreach ($d in $Devices) { [void]$out.Add(("devices:  {0}: {1} [{2}]" -f $d.Index, $d.Name, $d.Wide)) }
 [void]$out.Add("options:  SeedScale $SeedScale, Quick $Quick, Validation $Validation, " +
               "KeepImplicitLayers $KeepImplicitLayers, Only '$Only'")
+[void]$out.Add("TDRs:     $tdrNote (Display event 4101 since the steps began)")
+foreach ($e in $tdrs) { [void]$out.Add("TDR:      $($e.TimeCreated): $($e.Message)") }
 [void]$out.Add("")
 [void]$out.Add($counts)
 [void]$out.Add("")
@@ -455,6 +460,9 @@ foreach ($b in $BenchLogs) {
 $summary = Join-Path $ResultsDir "summary.txt"
 $out | Set-Content -Path $summary -Encoding ASCII
 Write-Host ""
+if ($tdrs.Count -gt 0) {
+    Write-Host "$($tdrs.Count) GPU reset(s) (TDR, Display event 4101) during the run" -ForegroundColor Red
+}
 Write-Host $counts
 Write-Host "Summary: $summary"
 if ($fail -gt 0) { exit 1 }

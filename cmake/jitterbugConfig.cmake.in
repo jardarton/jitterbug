@@ -1,8 +1,8 @@
-# find_package(jitterbug 0.2 REQUIRED), then
+# find_package(jitterbug 0.3 REQUIRED), then
 # target_link_libraries(app PRIVATE jitterbug::jitterbug).
 # The Vulkan backend (include/jitterbug_vk.h), where it was built and
 # installed, is the component "vulkan":
-#   find_package(jitterbug 0.2 REQUIRED COMPONENTS vulkan), or
+#   find_package(jitterbug 0.3 REQUIRED COMPONENTS vulkan), or
 #   OPTIONAL_COMPONENTS vulkan and if(TARGET jitterbug::vulkan),
 # then target_link_libraries(app PRIVATE jitterbug::vulkan), which brings
 # jitterbug::jitterbug with it.

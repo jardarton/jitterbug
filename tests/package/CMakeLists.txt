@@ -1,5 +1,5 @@
 # A project that uses jitterbug (check.cmake), as a user's would:
-#   find_package(jitterbug 0.2)  by default, from CMAKE_PREFIX_PATH
+#   find_package(jitterbug 0.3)  by default, from CMAKE_PREFIX_PATH
 #   JB_SOURCE_DIR=<source tree>  through add_subdirectory instead
 # It builds consumer.c as C99, and as C++ when there is a C++ compiler.
 # JB_CONSUMER_VULKAN=ON: consumer_vk.c too, on the Vulkan backend
@@ -24,7 +24,7 @@ if(JB_SOURCE_DIR)
     message(FATAL_ERROR "jitterbug as a subproject has JB_INSTALL on")
   endif()
 else()
-  # The version rule (SameMinorVersion): 0.1, 0.3 and 1.0 are not 0.2. A
+  # The version rule (SameMinorVersion): 0.2, 0.4 and 1.0 are not 0.3. A
   # refused version resets jitterbug_DIR, so one given is put back before
   # every lookup.
   set(_jb_dir "${jitterbug_DIR}")
@@ -33,7 +33,7 @@ else()
       set(jitterbug_DIR "${_jb_dir}" CACHE PATH "" FORCE)
     endif()
   endmacro()
-  foreach(_v 0.1 0.3 1.0)
+  foreach(_v 0.2 0.4 1.0)
     _jb_restore_dir()
     find_package(jitterbug ${_v} QUIET)
     if(jitterbug_FOUND)
@@ -42,22 +42,22 @@ else()
   endforeach()
   # A component there is no such thing as is refused.
   _jb_restore_dir()
-  find_package(jitterbug 0.2 QUIET COMPONENTS no_such_component)
+  find_package(jitterbug 0.3 QUIET COMPONENTS no_such_component)
   if(jitterbug_FOUND)
     message(FATAL_ERROR "find_package(jitterbug COMPONENTS no_such_component) succeeded")
   endif()
   _jb_restore_dir()
   if(JB_CONSUMER_VULKAN)
-    find_package(jitterbug 0.2 REQUIRED COMPONENTS vulkan)
+    find_package(jitterbug 0.3 REQUIRED COMPONENTS vulkan)
   else()
     # Without the backend: the component is not found, and asked for as
     # optional it is simply absent.
-    find_package(jitterbug 0.2 QUIET COMPONENTS vulkan)
+    find_package(jitterbug 0.3 QUIET COMPONENTS vulkan)
     if(jitterbug_FOUND OR jitterbug_vulkan_FOUND)
       message(FATAL_ERROR "find_package(jitterbug COMPONENTS vulkan) found the backend")
     endif()
     _jb_restore_dir()
-    find_package(jitterbug 0.2 REQUIRED OPTIONAL_COMPONENTS vulkan)
+    find_package(jitterbug 0.3 REQUIRED OPTIONAL_COMPONENTS vulkan)
   endif()
   message(STATUS "jitterbug ${jitterbug_VERSION} from ${jitterbug_DIR}")
 endif()

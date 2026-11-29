@@ -780,6 +780,7 @@ jb_result fl_scene_init(fl_scene *s, const fl_switches *sw, int threads)
     c.perspective_correct = sw->perspective;
     c.log = sw->log;
     c.log_user = sw->log_user;
+    c.backend = sw->backend;
     s->jb = jb_create(&c, &r);
     if (s->jb == NULL)
         return r;

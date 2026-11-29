@@ -35,11 +35,14 @@ typedef struct fl_switches {
        log_user), set when it is created; NULL for nowhere. */
     jb_log_fn log;
     void *log_user;
+    /* Not a switch either: the backend the context draws with
+       (jb_config.backend), NULL for the software one. */
+    jb_backend_fn backend;
 } fl_switches;
 
 /* The switches the console has: 1x, no precise vertices, affine
-   textures, dithering on; no log. */
-#define FL_SWITCHES_CONSOLE {1, 0, 0, 1, NULL, NULL}
+   textures, dithering on; no log, the software backend. */
+#define FL_SWITCHES_CONSOLE {1, 0, 0, 1, NULL, NULL, NULL}
 
 enum {
     FL_WIDTH = 320,   /* the display, in 1x pixels */

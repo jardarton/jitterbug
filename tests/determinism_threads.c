@@ -914,6 +914,7 @@ static uint64_t source_workload(const wl_info *wl, int frames, int scale, int op
     o.persp = options;
     o.log = log_fn;
     o.log_user = NULL;
+    o.backend = NULL;
     w = wl->create(&o, &res);
     if (w == NULL) {
         printf("FAIL %s at %dx, %d threads: %s\n", wl->name, scale, threads,

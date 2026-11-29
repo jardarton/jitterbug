@@ -93,6 +93,7 @@ static workload *fl_create(const wl_options *o, jb_result *result)
     sw.perspective = o->persp;
     sw.log = o->log;
     sw.log_user = o->log_user;
+    sw.backend = o->backend;
     if ((r = fl_scene_init(&f->scene, &sw, o->threads)) != JB_OK) {
         free(f);
         *result = r;

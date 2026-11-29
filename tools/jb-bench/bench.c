@@ -2,7 +2,8 @@
  * jb-bench: how long a frame takes, for fixed workloads (workload.h) at
  * each internal scale and thread count, with the options off (the
  * console's look) and with precise vertices and perspective-correct
- * textures on. C99, the public API only.
+ * textures on. C99, the public API only (with jitterbug_vk's where that
+ * is built: JB_BENCH_VK).
  *
  * What is timed is what a program pays for a frame: from its first call
  * (jb_gte_begin_frame) to having the RGBA frame from jb_frame, with the
@@ -24,8 +25,10 @@
  *     --options LIST    off,on: off is the console's look, on is precise
  *                       vertices + perspective-correct textures (off,on)
  *     --backend NAME    soft (the default) or, in a build with the Vulkan
- *                       backend, vk: every context on Vulkan (backend.c),
- *                       on the device it chooses or JB_VULKAN_DEVICE's;
+ *                       backend, vk: every context on Vulkan
+ *                       (jb_config.backend = jb_vulkan, never falling
+ *                       back), on the device it chooses or
+ *                       JB_VULKAN_DEVICE's;
  *                       the thread count then picks the queue policy's
  *                       mode (one: each primitive drawn at once; more:
  *                       queued), as it does for soft
@@ -58,7 +61,7 @@
 
 #include "workload.h"
 #ifdef JB_BENCH_VK
-#include "backend.h"
+#include <jitterbug_vk.h>
 #endif
 
 #ifndef JB_BENCH_BUILD
@@ -146,6 +149,16 @@ static int cpu_count(void)
 /* ------------------------------------------------------------------------ */
 /* Running */
 
+#ifdef JB_BENCH_VK
+/* A context's messages on Vulkan (why it cannot be made, a lost device),
+   to stderr. */
+static void log_stderr(void *user, const char *message)
+{
+    (void)user;
+    fprintf(stderr, "jb-bench: %s\n", message);
+}
+#endif
+
 static workload *start(int wi, int options, int scale, int threads)
 {
     wl_options o;
@@ -157,6 +170,13 @@ static workload *start(int wi, int options, int scale, int threads)
     o.precise = o.persp = options;
     o.log = NULL;
     o.log_user = NULL;
+    o.backend = NULL;
+#ifdef JB_BENCH_VK
+    if (backend == 1) {
+        o.backend = jb_vulkan;
+        o.log = log_stderr;
+    }
+#endif
     w = all_workloads[wi]->create(&o, &r);
     if (w == NULL)
         fprintf(stderr, "jb-bench: %s at %dx, %d threads: cannot start: %s\n",
@@ -244,12 +264,6 @@ static int run(int wi, int options, int scale, int threads, int frames, int warm
         if (n >= 30 && t2 - began > max_time * 1e3)
             break;
     }
-#ifdef JB_BENCH_VK
-    if (!fail && jb_bench_undrawn(w->jb) != 0) {
-        fprintf(stderr, "jb-bench: %ld primitives not drawn on Vulkan\n", jb_bench_undrawn(w->jb));
-        fail = 1;
-    }
-#endif
     w->destroy(w);
     if (!fail) {
         qsort(total, (size_t)n, sizeof *total, cmp_double);
@@ -366,12 +380,6 @@ static int check(void)
             if ((fail = draw(w, (unsigned)k, NULL, &px, &bytes)) == 0)
                 h = fnv1a(h, px, bytes);
         }
-#ifdef JB_BENCH_VK
-        if (!fail && jb_bench_undrawn(w->jb) != 0) {
-            printf("jb-bench: %ld primitives not drawn on Vulkan\n", jb_bench_undrawn(w->jb));
-            fail = 1;
-        }
-#endif
         w->destroy(w);
         if (fail)
             return 1;
@@ -443,13 +451,16 @@ static void print_machine(int markdown, int csv)
     if (backend == 1) {
         jb_config c;
         jb_context *jb;
+        jb_result r;
 
         memset(&c, 0, sizeof c);
-        if ((jb = jb_create(&c, NULL)) != NULL) {
-            printf(" (Vulkan on %s)", jb_bench_device(jb));
+        c.backend = jb_vulkan;
+        c.log = log_stderr;
+        if ((jb = jb_create(&c, &r)) != NULL) {
+            printf(" (%s)", jb_backend_name(jb));
             jb_destroy(jb);
         } else {
-            printf(" (no Vulkan device)");
+            printf(" (no Vulkan: %s)", jb_result_string(r));
         }
     }
 #endif
@@ -660,9 +671,6 @@ int main(int argc, char **argv)
                 fprintf(stderr, "jb-bench: this build has no Vulkan backend\n");
                 return 2;
             }
-#else
-            if (!bad)
-                jb_bench_use_vk(which == 1);
 #endif
             if (!bad)
                 backend = which;

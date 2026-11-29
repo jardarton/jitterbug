@@ -120,6 +120,7 @@ static int read_runs(const char *path, run *runs, int *n)
         }
         r->sw.log = NULL;
         r->sw.log_user = NULL;
+        r->sw.backend = NULL;
         r->hash = strtoull(hash, &hash_end, 16);
         if (*hash_end != '\0') {
             fprintf(stderr, "first-light: %s: bad hash %s\n", path, hash);

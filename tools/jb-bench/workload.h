@@ -47,6 +47,7 @@ typedef struct wl_options {
     int persp;   /* perspective-correct textures */
     jb_log_fn log; /* jb_config.log and log_user: NULL for none */
     void *log_user;
+    jb_backend_fn backend; /* jb_config.backend: NULL for the software one */
 } wl_options;
 
 typedef struct workload workload;

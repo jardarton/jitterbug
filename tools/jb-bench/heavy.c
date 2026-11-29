@@ -360,6 +360,7 @@ static scene *scene_create(const wl_options *o, jb_result *result)
     c.perspective_correct = o->persp;
     c.log = o->log;
     c.log_user = o->log_user;
+    c.backend = o->backend;
     if ((s->base.jb = jb_create(&c, &r)) == NULL) {
         free(s->prims);
         free(s);

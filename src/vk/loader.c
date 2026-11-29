@@ -731,7 +731,9 @@ int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
         return jbi_vk_result(r);
     }
     b->size = size;
+    b->alloc = req.size;
     b->coherent =
+        !d->noncoherent &&
         (d->mem.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     return JBI_VK_OK;
 }
@@ -747,20 +749,26 @@ void jbi_vk_buffer_destroy(jbi_vk_device *d, jbi_vk_buffer *b)
     memset(b, 0, sizeof *b);
 }
 
-/* A mapped range for flush or invalidate: from offset rounded down to the
-   device's nonCoherentAtomSize to the end of the memory, which is always
-   a valid range. */
+/* A mapped range for flush or invalidate: [offset, offset + size) widened
+   to whole nonCoherentAtomSize blocks (at least atom_min, for tests), its
+   end the memory's (VK_WHOLE_SIZE) where the last block would pass it. */
 static VkMappedMemoryRange mapped_range(const jbi_vk_device *d, const jbi_vk_buffer *b,
-                                        VkDeviceSize offset)
+                                        VkDeviceSize offset, VkDeviceSize size)
 {
     VkMappedMemoryRange m;
-    VkDeviceSize atom = d->props.limits.nonCoherentAtomSize;
+    VkDeviceSize atom = d->props.limits.nonCoherentAtomSize, end;
 
+    atom = atom < 1 ? 1 : atom;
+    atom = d->atom_min > atom ? d->atom_min : atom;
+    end = (offset + size + atom - 1) / atom * atom;
     memset(&m, 0, sizeof m);
     m.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
     m.memory = b->mem;
-    m.offset = atom > 1 ? offset - offset % atom : offset;
-    m.size = VK_WHOLE_SIZE;
+    m.offset = offset - offset % atom;
+    m.size = end >= b->alloc ? VK_WHOLE_SIZE : end - m.offset;
+    if (d->sync_check != NULL)
+        d->sync_check(d->sync_user, b, m.offset,
+                      m.size == VK_WHOLE_SIZE ? b->alloc - m.offset : m.size);
     return m;
 }
 
@@ -771,7 +779,7 @@ VkResult jbi_vk_buffer_flush(jbi_vk_device *d, const jbi_vk_buffer *b, VkDeviceS
 
     if (b->coherent || size == 0)
         return VK_SUCCESS;
-    m = mapped_range(d, b, offset);
+    m = mapped_range(d, b, offset, size);
     return JBI_VK_TRY(d, FlushMappedMemoryRanges, d->device, 1, &m);
 }
 
@@ -782,6 +790,6 @@ VkResult jbi_vk_buffer_invalidate(jbi_vk_device *d, const jbi_vk_buffer *b, VkDe
 
     if (b->coherent || size == 0)
         return VK_SUCCESS;
-    m = mapped_range(d, b, offset);
+    m = mapped_range(d, b, offset, size);
     return JBI_VK_TRY(d, InvalidateMappedMemoryRanges, d->device, 1, &m);
 }

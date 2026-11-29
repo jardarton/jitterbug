@@ -113,6 +113,13 @@ typedef struct jbi_vk_options {
        first submission write, as memory used before may: a dropped one
        must still be found. */
     int stale_marks;
+    /* Tests only: nonzero, host-visible memory is taken for not coherent
+       (flushed and invalidated, as on devices whose memory is not), in
+       atoms of 256 bytes (Vulkan's largest nonCoherentAtomSize), and each
+       range flushed or invalidated is checked: whole atoms of its memory,
+       and meeting nothing a submission not yet waited for may write
+       (jbi_vk_stats.sync_faults, logged). */
+    int check_sync;
 } jbi_vk_options;
 
 /*
@@ -188,6 +195,10 @@ int jbi_vk_read_pool(jbi_vk *v, int at, int n, uint16_t *dst);
 typedef struct jbi_vk_stats {
     uint64_t submits, dispatches, copies, staged, completed;
     uint64_t serial_dispatches; /* of dispatches, those drawing serially */
+    /* jbi_vk_options.check_sync: ranges flushed or invalidated, checked,
+       and those that were not whole atoms or met what a submission
+       still running may write */
+    uint64_t sync_checks, sync_faults;
 } jbi_vk_stats;
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
 

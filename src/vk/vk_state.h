@@ -79,15 +79,21 @@ enum {
        read_rows). */
     JBI_VK_WORDS_W = JBI_VRAM_W / 2,
     JBI_VK_VRAM_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2,
-    /* The readback buffer: all of VRAM, then the word each readback's
-       command buffer writes after its copy (transfer.c, "the mark"), then
-       a word for each batch, which its command buffer's last command
-       writes, its timeline value (batch.c, "Marks"). The marks are zeroed
-       by the host before the device first runs anything, and never
-       written by it again. */
-    JBI_VK_READBACK_MARK = JBI_VK_VRAM_BYTES,
-    JBI_VK_BATCH_MARKS = JBI_VK_READBACK_MARK + 4,
-    JBI_VK_READBACK_BYTES = JBI_VK_BATCH_MARKS + 4 * JBI_VK_BATCHES,
+    /* The readback buffer: all of VRAM. */
+    JBI_VK_READBACK_BYTES = JBI_VK_VRAM_BYTES,
+    /* The marks buffer (host-visible): the word each readback's command
+       buffer writes after its copy (transfer.c, "the mark"), and a word
+       for each batch, which its command buffer's last command writes, its
+       timeline value (batch.c, "Marks"), each the first word of a slot of
+       its own of JBI_VK_MARK_SLOT bytes: nonCoherentAtomSize is at most
+       256, so each is its own atoms, and invalidating one counts as
+       accessing no other, which submissions still running may be
+       writing. Zeroed by the host before the device first runs anything,
+       and never written by it again. */
+    JBI_VK_MARK_SLOT = 256,
+    JBI_VK_READBACK_MARK = 0,
+    JBI_VK_BATCH_MARKS = JBI_VK_MARK_SLOT,
+    JBI_VK_MARKS_BYTES = JBI_VK_MARK_SLOT * (1 + JBI_VK_BATCHES),
     /* Scratch (scratch.glsl): a store's averaged pixels, at most all of
        the 1x VRAM, and the serial copy's row, at most a scaled one. It is
        the pool's buffer after its entries, from byte JBI_VK_SCRATCH_AT,
@@ -140,6 +146,7 @@ typedef struct jbi_vk_batch {
     int commands;
     uint64_t work;        /* the drawing recorded, JBI_VK_BATCH_WORK's units */
     uint64_t checked;     /* the last value whose mark was found (batch.c, "Marks") */
+    int reads_back;       /* its last submission's commands write the readback buffer */
 } jbi_vk_batch;
 
 /* A load recorded but not yet in the command buffer, which the next row
@@ -160,6 +167,7 @@ struct jbi_vk {
     jbi_vk_buffer vram;     /* device-local, JBI_VK_VRAM_BYTES */
     jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries, then scratch */
     jbi_vk_buffer readback; /* host-visible, JBI_VK_VRAM_BYTES */
+    jbi_vk_buffer marks;    /* host-visible, JBI_VK_MARKS_BYTES */
     jbi_vk_buffer saved;    /* device-local, JBI_VK_VRAM_BYTES: a checkpoint's (vk.c) */
     /* The scaled plane (scaled.c): device-local, jbi_vk_plane_bytes(scale)
        above 1x, else none; and a checkpoint's copy of it, made by the
@@ -175,6 +183,8 @@ struct jbi_vk {
 
     VkSemaphore timeline;
     uint64_t submitted; /* the value the last submission signals */
+    uint64_t waited;    /* the highest value a wait has returned for */
+    uint64_t sync_checks, sync_faults; /* jbi_vk_options.check_sync (tests) */
     jbi_vk_batch batches[JBI_VK_BATCHES];
     int open;           /* the batch commands go to */
     int barrier_due;    /* a command since the last barrier may write */
@@ -266,6 +276,10 @@ void jbi_vk_submit(jbi_vk *s);
 void jbi_vk_finish(jbi_vk *s);
 /* Logs a failed call and stops the backend using the device. */
 void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r);
+/* jbi_vk_options.check_sync's check of a flushed or invalidated range
+   (jbi_vk_device.sync_check; batch.c). */
+void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset,
+                       VkDeviceSize size);
 
 /* shaders.c: the pipelines, created on the backend's layout. */
 int jbi_vk_pipelines_create(jbi_vk *s);

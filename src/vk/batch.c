@@ -399,8 +399,8 @@ void jbi_vk_emit_load(jbi_vk *s)
  * that ran too long, every later one of the context is dropped while
  * vkWaitSemaphores and the idle waits succeed (transfer.c, "the mark").
  * So each batch's command buffer ends with a word of its own written,
- * the low 32 bits of its timeline value, at JBI_VK_BATCH_MARKS + 4 k in
- * the readback buffer (vkCmdFillBuffer after the barrier, then made
+ * the low 32 bits of its timeline value, at JBI_VK_BATCH_MARKS +
+ * JBI_VK_MARK_SLOT k in the marks buffer, a slot of its own (vkCmdFillBuffer after the barrier, then made
  * visible to the host). Once the wait for that value returns, the word
  * is read: before the batch is used again, and for every batch at
  * jbi_vk_finish, which is before anything reads results back. A word
@@ -415,14 +415,62 @@ static void record_mark(jbi_vk *s, int k, uint64_t value)
     VkMemoryBarrier host;
 
     barrier(s, c);
-    s->dev.vk.CmdFillBuffer(c, s->readback.buf, JBI_VK_BATCH_MARKS + 4 * (VkDeviceSize)k, 4,
-                            (uint32_t)value);
+    s->dev.vk.CmdFillBuffer(c, s->marks.buf, JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)k,
+                            4, (uint32_t)value);
     memset(&host, 0, sizeof host);
     host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
     s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                                  1, &host, 0, NULL, 0, NULL);
+}
+
+/*
+ * Tests (jbi_vk_options.check_sync): each range flushed or invalidated
+ * as Vulkan gets it (loader.c, mapped_range), which must begin at an atom
+ * and end at one or at the memory's end, and meet nothing a submission
+ * not yet waited for may write: its batch's mark slot, the readback mark
+ * and the readback buffer for one that reads back, its staging (written
+ * by the host, read by the device: a flush must not meet it either).
+ */
+static int meets(VkDeviceSize a0, VkDeviceSize a1, VkDeviceSize b0, VkDeviceSize b1)
+{
+    return a0 < b1 && b0 < a1;
+}
+
+void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset,
+                       VkDeviceSize size)
+{
+    jbi_vk *s = user;
+    VkDeviceSize atom = s->dev.props.limits.nonCoherentAtomSize, end = offset + size;
+    const char *why = NULL;
+
+    atom = s->dev.atom_min > atom ? s->dev.atom_min : atom;
+    ++s->sync_checks;
+    if (offset % atom != 0 || (end % atom != 0 && end != buf->alloc) || end > buf->alloc)
+        why = "not whole atoms of the memory";
+    for (int k = 0; k < JBI_VK_BATCHES && why == NULL; ++k) {
+        const jbi_vk_batch *b = &s->batches[k];
+        VkDeviceSize slot = JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)k;
+
+        if (b->value == 0 || b->value <= s->waited)
+            continue; /* nothing of it running */
+        if (buf == &s->marks && meets(offset, end, slot, slot + JBI_VK_MARK_SLOT))
+            why = "a running submission's mark";
+        else if (buf == &s->marks && b->reads_back &&
+                 meets(offset, end, JBI_VK_READBACK_MARK, JBI_VK_READBACK_MARK + JBI_VK_MARK_SLOT))
+            why = "a running readback's mark";
+        else if (buf == &s->readback && b->reads_back)
+            why = "a running readback's pixels";
+        else if (buf == &b->staging)
+            why = "a running submission's staging";
+    }
+    if (why != NULL) {
+        ++s->sync_faults;
+        jbi_vk_log(&s->dev, "jitterbug: check_sync: [%llu, %llu) of a buffer of %llu: %s",
+                   (unsigned long long)offset, (unsigned long long)end,
+                   (unsigned long long)buf->alloc, why);
+    }
 }
 
 /* Batch k's mark, once the wait for its value has returned. */
@@ -433,13 +481,15 @@ static void check_mark(jbi_vk *s, int k)
 
     if (s->failed || b->value == 0 || b->checked == b->value)
         return;
-    r = jbi_vk_buffer_invalidate(&s->dev, &s->readback, JBI_VK_BATCH_MARKS + 4 * (VkDeviceSize)k,
-                                 4);
+    /* Its own slot alone: other batches' may be being written. */
+    r = jbi_vk_buffer_invalidate(&s->dev, &s->marks,
+                                 JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)k, 4);
     if (r != VK_SUCCESS) {
         jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
         return;
     }
-    if (((const uint32_t *)s->readback.map)[JBI_VK_BATCH_MARKS / 4 + k] != (uint32_t)b->value) {
+    if (((const uint32_t *)s->marks.map)[(JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * k) / 4] !=
+        (uint32_t)b->value) {
         jbi_vk_fail(s, "a submission (it did not run: the device was lost)", VK_ERROR_DEVICE_LOST);
         return;
     }
@@ -461,6 +511,8 @@ static void wait_for(jbi_vk *s, uint64_t value)
     r = JBI_VK_TRY(&s->dev, WaitSemaphores, s->dev.device, &info, UINT64_MAX);
     if (r != VK_SUCCESS)
         jbi_vk_fail(s, "vkWaitSemaphores", r);
+    else if (value > s->waited)
+        s->waited = value;
 }
 
 void jbi_vk_submit(jbi_vk *s)
@@ -527,6 +579,7 @@ void jbi_vk_submit(jbi_vk *s)
     b->used = 0;
     b->commands = 0;
     b->work = 0;
+    b->reads_back = 0;
 }
 
 void jbi_vk_finish(jbi_vk *s)

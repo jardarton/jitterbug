@@ -654,6 +654,7 @@ static void release(jbi_vk *s)
             jbi_vk_buffer_destroy(&s->dev, &s->hsaved);
             jbi_vk_buffer_destroy(&s->dev, &s->hvram);
             jbi_vk_buffer_destroy(&s->dev, &s->saved);
+            jbi_vk_buffer_destroy(&s->dev, &s->marks);
             jbi_vk_buffer_destroy(&s->dev, &s->readback);
             jbi_vk_buffer_destroy(&s->dev, &s->pool);
             jbi_vk_buffer_destroy(&s->dev, &s->vram);
@@ -770,17 +771,16 @@ static void clear_all(jbi_vk *s)
  */
 static int marks_zero(jbi_vk *s, int stale)
 {
-    uint32_t *m = (uint32_t *)((uint8_t *)s->readback.map + JBI_VK_READBACK_MARK);
+    uint32_t *m = s->marks.map;
     VkResult r;
 
     if (stale) {
-        m[0] = 1;
+        m[JBI_VK_READBACK_MARK / 4] = 1;
         for (uint32_t k = 0; k < JBI_VK_BATCHES; ++k)
-            m[1 + k] = k + 1;
+            m[(JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * k) / 4] = k + 1;
     }
-    memset(m, 0, JBI_VK_READBACK_BYTES - JBI_VK_READBACK_MARK);
-    r = jbi_vk_buffer_flush(&s->dev, &s->readback, JBI_VK_READBACK_MARK,
-                            JBI_VK_READBACK_BYTES - JBI_VK_READBACK_MARK);
+    memset(m, 0, JBI_VK_MARKS_BYTES);
+    r = jbi_vk_buffer_flush(&s->dev, &s->marks, 0, JBI_VK_MARKS_BYTES);
     return r == VK_SUCCESS ? JBI_VK_OK : jbi_vk_result(r);
 }
 
@@ -806,6 +806,14 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     r = jbi_vk_queue_alloc(s);
     if (r == JBI_VK_OK)
         r = jbi_vk_device_open(&s->dev, opt, &s->alloc, cfg->log, cfg->log_user);
+    if (r == JBI_VK_OK && opt != NULL && opt->check_sync) {
+        /* Tests: every host-visible buffer taken for not coherent, in the
+           largest atoms there are, each range checked (batch.c). */
+        s->dev.noncoherent = 1;
+        s->dev.atom_min = JBI_VK_MARK_SLOT;
+        s->dev.sync_check = jbi_vk_sync_check;
+        s->dev.sync_user = s;
+    }
     if (r == JBI_VK_OK)
         r = jbi_vk_buffer_create(&s->dev, &s->vram, JBI_VK_VRAM_BYTES, plane, 0,
                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -814,6 +822,11 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (r == JBI_VK_OK)
         r = jbi_vk_buffer_create(&s->dev, &s->readback, JBI_VK_READBACK_BYTES,
+                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (r == JBI_VK_OK)
+        r = jbi_vk_buffer_create(&s->dev, &s->marks, JBI_VK_MARKS_BYTES,
                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
                                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
@@ -953,6 +966,8 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     st->dispatches = v->dispatches;
     st->copies = v->copies;
     st->serial_dispatches = v->serial_dispatches;
+    st->sync_checks = v->sync_checks;
+    st->sync_faults = v->sync_faults;
     if (!v->failed &&
         v->dev.vk.GetSemaphoreCounterValue(v->dev.device, v->timeline, &done) != VK_SUCCESS)
         done = 0;

@@ -3922,6 +3922,77 @@ static void test_readback_mark(void)
 }
 
 /*
+ * Memory that is not host-coherent (jbi_vk_options.check_sync: taken for
+ * not coherent on any device, which neither radv nor lavapipe has, in
+ * atoms of 256 bytes): every range flushed or invalidated is whole atoms
+ * of its memory and meets nothing a submission still running may write
+ * (src/vk/batch.c, jbi_vk_sync_check), through loads in many submissions
+ * while others run (a budget of one unit: every row its own), stores,
+ * scanouts, a checkpoint and a change of scale, at 1x and 3x; and the
+ * pixels are soft's.
+ */
+static void test_sync_ranges(void)
+{
+    jbi_backend *main_soft = soft, *main_vk = vk;
+    jbi_vk_options o = opt;
+
+    o.check_sync = 1;
+    o.batch_work = 1;
+    for (int k = 0; k < 2; ++k) {
+        int n = k == 0 ? 1 : 3, scale, result;
+        jbi_vk_stats st;
+        jbi_config cfg;
+        char what[160];
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.scale = n;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &o, &scale, &result);
+        if (soft == NULL || vk == NULL) {
+            fail("sync ranges: no backends");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            soft = main_soft;
+            vk = main_vk;
+            continue;
+        }
+        for (int i = 0; i < 8; ++i) {
+            random_pixels(64 * 32);
+            both_load(below(1024), below(512), 64, 32, pixels, mask_of(0, 0));
+            vk->flush(vk);
+            soft->flush(soft);
+            both_fill(below(1024), below(512), 1 + below(100), 1 + below(50), (uint16_t)next());
+            both_copy(below(1024), below(512), below(1024), below(512), 40, 20, mask_of(0, 0));
+            compare_store(below(1024), below(512), 1 + below(200), 1 + below(100),
+                          "sync ranges: a store");
+        }
+        compare_scanout(0, 0, 320, 240, 0, 1, "sync ranges: a scanout");
+        compare_scanout(100, 50, 320, 240, 1, 1, "sync ranges: a 24-bit scanout");
+        if (both_begin("sync ranges")) {
+            both_fill(0, 0, 300, 200, 0x1234);
+            both_rollback();
+        }
+        both_configure(n == 1 ? 2 : 1, 1, "sync ranges: another scale");
+        compare_planes("sync ranges: at the other scale");
+        jbi_vk_stats_get(jbi_vk_from(vk), &st);
+        snprintf(what, sizeof what, "sync ranges %dx: %llu of %llu ranges not whole atoms or "
+                 "meeting a running submission's writes", n,
+                 (unsigned long long)st.sync_faults, (unsigned long long)st.sync_checks);
+        printf("%s\n", what);
+        if (st.sync_faults != 0 || st.sync_checks < 100)
+            fail(what);
+        vk->destroy(vk);
+        soft->destroy(soft);
+        soft = main_soft;
+        vk = main_vk;
+        checks += 2;
+    }
+}
+
+/*
  * A submission the device dropped (src/vk/batch.c, "Marks";
  * jbi_vk_options.drop_submission: its value signalled, nothing run),
  * here the second of two loads, is found by its batch's missing mark even
@@ -4811,6 +4882,7 @@ int main(int argc, char **argv)
     PART(test_checkpoint_device_fault());
     PART(test_readback_mark());
     PART(test_dropped_submission());
+    PART(test_sync_ranges());
 
     free(buf_a);
     free(buf_b);

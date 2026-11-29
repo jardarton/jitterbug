@@ -105,6 +105,8 @@ typedef struct jbi_vk_fns {
     PFN_vkDestroyDebugUtilsMessengerEXT DestroyDebugUtilsMessengerEXT;
 } jbi_vk_fns;
 
+struct jbi_vk_buffer;
+
 /* The device a backend runs on. Its address is the validation callback's
    user data, so it must not move while open. */
 typedef struct jbi_vk_device {
@@ -121,6 +123,14 @@ typedef struct jbi_vk_device {
     jbi_log_fn log;
     void *log_user;
     long validation_errors;
+    /* Tests only (jbi_vk_options.check_sync): host-visible memory taken
+       for not coherent, flushes and invalidates rounded to this atom at
+       least, and each range handed to sync_check first. */
+    int noncoherent;
+    VkDeviceSize atom_min;
+    void (*sync_check)(void *user, const struct jbi_vk_buffer *b, VkDeviceSize offset,
+                       VkDeviceSize size);
+    void *sync_user;
 #ifdef JBI_VK_FAULT_HOOK
     /* Calls made to fail (vk.h, jbi_vk_fault), each with its count. */
     jbi_vk_fault faults[JBI_VK_FAULTS];
@@ -190,6 +200,7 @@ typedef struct jbi_vk_buffer {
     VkBuffer buf;
     VkDeviceMemory mem;
     VkDeviceSize size;
+    VkDeviceSize alloc; /* its memory's size, at least size */
     void *map;    /* NULL unless host-visible */
     int coherent; /* host-coherent: no flush or invalidate */
 } jbi_vk_buffer;
@@ -205,7 +216,11 @@ int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
 void jbi_vk_buffer_destroy(jbi_vk_device *d, jbi_vk_buffer *b);
 /* Makes host writes to [offset, offset + size) visible to the device
    (vkFlushMappedMemoryRanges where the memory is not coherent), or device
-   writes visible to the host (invalidate). */
+   writes visible to the host (invalidate). The range given to Vulkan is
+   that one widened to whole nonCoherentAtomSize blocks, the last one
+   ending at the memory's end where it would pass it: all of each block
+   counts as accessed, so no other range in one of them may be written by
+   the device meanwhile (vk_state.h, the marks' slots). */
 VkResult jbi_vk_buffer_flush(jbi_vk_device *d, const jbi_vk_buffer *b, VkDeviceSize offset,
                              VkDeviceSize size);
 VkResult jbi_vk_buffer_invalidate(jbi_vk_device *d, const jbi_vk_buffer *b, VkDeviceSize offset,

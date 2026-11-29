@@ -73,7 +73,7 @@ if(JB_TESTS)
   # and set to 2x, 4x, 3x and back. And the gap, fade and pier checks on
   # Vulkan at every scale they run at (demo_gaps_*_vk, demo_fade_*_vk,
   # demo_pier_vk).
-  if(TARGET jb_vk_force)
+  if(TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
     add_executable(demo-headless-vk main_headless.c)
     target_link_libraries(demo-headless-vk PRIVATE demo_scene demo_png jb_vk_force)
     jb_demo_c99(demo-headless-vk)

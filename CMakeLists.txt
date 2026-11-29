@@ -33,6 +33,9 @@ set(JB_VULKAN_LOADER_DEFAULT "" CACHE STRING
   "The Vulkan loader the Vulkan backend opens when the platform's names find none")
 set(JB_VK_LAYER_PATH "$ENV{JB_VK_LAYER_PATH}" CACHE PATH
   "Khronos' validation layer (the directory of VkLayer_khronos_validation.json), for the Vulkan tests")
+option(JB_VK_TEST_PROGRAMS
+  "Build the Vulkan test programs without JB_LAVAPIPE_ICD, to run on another machine's drivers (not registered as tests)"
+  OFF)
 
 # The web build is single-threaded: threads in a browser need cross-origin
 # isolation headers (docs/design.md, "Design choices for 0.1").

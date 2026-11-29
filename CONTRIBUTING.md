@@ -56,6 +56,7 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_VK_TEST_DEVICE` | `$ENV{JB_VK_TEST_DEVICE}` | Run the Vulkan tests on the device whose name contains this (or at this index) instead of lavapipe ([docs/testing.md](docs/testing.md#running-the-vulkan-tests-on-a-gpu)) |
 | `JB_VK_TEST_ICD` | `$ENV{JB_VK_TEST_ICD}` | With `JB_VK_TEST_DEVICE`, the one driver manifest the Vulkan tests load (default: the loader's own drivers) |
 | `JB_VK_TEST_VALIDATION` | `AUTO` | `AUTO`, `ON` or `OFF`: the Vulkan tests with Khronos' validation layer where found (required on lavapipe with `JB_VULKAN=ON`), always, or never |
+| `JB_VK_TEST_PROGRAMS` | `OFF` | Build the Vulkan test programs (`test_vk_backend`, `test_vk_wide`, `first-light-headless-vk`) without `JB_LAVAPIPE_ICD`, to run on another machine's drivers, without registering them as tests (the Windows package, `nix build .#windows-vk-tests`) |
 | `JB_CONFORMANCE_FETCHED` | empty | Path to `nix build .#conformance-lists`, adding the three fetched-only conformance tests |
 | `JB_LIBFUZZER` | `OFF` | Build and run the file loaders' libFuzzer target (Clang only) |
 | `JB_REQUIRE_PTY` | `OFF` | Fail rather than skip the pseudo-terminal probe tests when no PTY is available |

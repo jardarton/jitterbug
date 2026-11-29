@@ -65,12 +65,16 @@ endif()
 
 # first_light_vk, first_light_4t_vk: first_light and first_light_4t with
 # jb_create forced onto Vulkan (tests/vk_force.c, jb_vk_force: every run,
-# at its scale), on lavapipe with validation, where the tests build has it.
+# at its scale), on lavapipe with validation, where the tests build has it
+# (jb_vk_force_tests). With JB_VK_TEST_PROGRAMS and no lavapipe, the
+# program alone (the Windows package, tools/windows).
 if(JB_TESTS AND TARGET jb_vk_force)
   add_executable(first-light-headless-vk main_headless.c)
   target_link_libraries(first-light-headless-vk PRIVATE first_light_scene first_light_png
     jb_vk_force)
   jb_example_c99(first-light-headless-vk)
+endif()
+if(JB_TESTS AND TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
   add_test(NAME first_light_vk
     COMMAND first-light-headless-vk --threads 1 --expect ${_fl_expected})
   set(_fl_vk first_light_vk)

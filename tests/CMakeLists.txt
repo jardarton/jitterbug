@@ -218,15 +218,16 @@ endif()
 # validation error.
 # vk_wide: src/vk/shaders/wide.glsl on the device against src/raster/wide.h
 # on the shared boundary vectors and random inputs.
-if(_jb_vk_tests)
+# With JB_VK_TEST_PROGRAMS the programs are built without a test device
+# too, for another machine's drivers (the Windows package, tools/windows),
+# and not registered.
+if(_jb_vk_tests OR (JB_HAVE_VULKAN AND JB_VK_TEST_PROGRAMS))
   add_executable(test_vk_backend vk_backend.c)
   # The build with the fault hook (CMakeLists.txt): vk_backend fails
   # chosen Vulkan calls.
   target_link_libraries(test_vk_backend PRIVATE jitterbug_vk_faults jb_internal jb_build_flags)
   set_target_properties(test_vk_backend PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-  add_test(NAME vk_backend
-    COMMAND test_vk_backend ${_jb_vk_validation} ${_jb_vk_expect_device})
 
   set(_jb_vk_test_spv "${CMAKE_CURRENT_BINARY_DIR}/vk_shaders")
   file(MAKE_DIRECTORY "${_jb_vk_test_spv}")
@@ -236,6 +237,10 @@ if(_jb_vk_tests)
   target_link_libraries(test_vk_wide PRIVATE jb_vk_internal jb_internal jb_build_flags)
   set_target_properties(test_vk_wide PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+endif()
+if(_jb_vk_tests)
+  add_test(NAME vk_backend
+    COMMAND test_vk_backend ${_jb_vk_validation} ${_jb_vk_expect_device})
   add_test(NAME vk_wide COMMAND test_vk_wide ${_jb_vk_validation})
 
   set_tests_properties(vk_backend vk_wide PROPERTIES ENVIRONMENT "${_jb_vk_env}")
@@ -2115,6 +2120,20 @@ endif()
 # backend selection runs in full there, as
 #   JB_TEST_BACKEND=vk ctest -L backend
 # (with the lavapipe environment) does for all of them at once.
+# jb_vk_force (vk_force.c): every context jb_create makes, on Vulkan, for
+# the forced runs below and the examples'. Not in a shared build, whose
+# library does not export jbi_api_create. With JB_VK_TEST_PROGRAMS also
+# without lavapipe, for the examples' programs alone (first-light's: the
+# Windows package, tools/windows).
+if(TARGET jitterbug_vk AND NOT BUILD_SHARED_LIBS AND (_jb_vk_tests OR JB_VK_TEST_PROGRAMS))
+  add_library(jb_vk_force STATIC vk_force.c)
+  set_target_properties(jb_vk_force PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  target_include_directories(jb_vk_force PRIVATE
+    ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(jb_vk_force PRIVATE jb_build_flags PUBLIC jitterbug jitterbug_vk)
+  target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create -Wl,--wrap=jb_destroy)
+endif()
 if(TARGET jitterbug_vk AND _jb_vk_tests)
   set(_jb_vk_phase2 parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
     parity_jbc_phase2_vk)
@@ -2397,15 +2416,8 @@ if(TARGET jitterbug_vk AND _jb_vk_tests)
   # primitives left undrawn that vk_force.c checks. Each runner makes
   # its context at the run's scale, so every run of a file is played on
   # Vulkan; the examples' are in their own directories
-  # (examples/*/CMakeLists.txt, jb_vk_force).
+  # (examples/*/CMakeLists.txt, jb_vk_force, above).
   if(NOT BUILD_SHARED_LIBS)
-    add_library(jb_vk_force STATIC vk_force.c)
-    set_target_properties(jb_vk_force PROPERTIES
-      C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    target_include_directories(jb_vk_force PRIVATE
-      ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
-    target_link_libraries(jb_vk_force PRIVATE jb_build_flags PUBLIC jitterbug jitterbug_vk)
-    target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create -Wl,--wrap=jb_destroy)
     set(_jb_vk_api)
     foreach(_scene friendly_scene sprite_scene draw3d_scene)
       add_executable(test_${_scene}_vk ${_scene}.c)

@@ -2,7 +2,7 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-11-29
 
 The optional Vulkan backend: identical pixels on a GPU. The API grows by addition only (two `jb_config` fields at its end, two functions, one result code, one backend enum and a new header for the backend), so code written for 0.2 builds unchanged; programs are rebuilt for the new soversion `0.3` (`find_package(jitterbug 0.3)`).
 

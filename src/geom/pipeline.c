@@ -16,14 +16,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/printf.h"
 #include "geom/fmath.h"
 
 typedef int64_t s64;
 
 static jb_result fail(char *detail, size_t n, const char *fn, const char *fmt, ...)
-#ifdef __GNUC__
-    __attribute__((format(printf, 4, 5)))
-#endif
+    JBI_PRINTF(4, 5)
     ;
 
 static jb_result fail(char *detail, size_t n, const char *fn, const char *fmt, ...)

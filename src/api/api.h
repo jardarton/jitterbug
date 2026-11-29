@@ -38,6 +38,7 @@
 
 #include "core/context.h"
 #include "core/layout.h"
+#include "core/printf.h"
 #include "geom/gte.h"
 #include "geom/precise.h"
 #include "geom/scene.h"
@@ -146,9 +147,7 @@ struct jbi_api {
 /* Records the detail of a failure on jb (jb_error_string), latches it as
    the sticky error if none is latched, and logs it; returns r. */
 jb_result jbi_api_fail(jb_context *jb, jb_result r, const char *fmt, ...)
-#ifdef __GNUC__
-    __attribute__((format(printf, 3, 4)))
-#endif
+    JBI_PRINTF(3, 4)
     ;
 
 /* Takes the sticky error (create.c): returns it (JB_OK if none) and clears

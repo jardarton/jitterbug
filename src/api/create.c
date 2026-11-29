@@ -7,6 +7,7 @@
 #include "api/texture.h"
 #include "core/alloc.h"
 #include "core/config.h"
+#include "core/printf.h"
 
 enum { MAX_THREADS = 64 };
 
@@ -95,9 +96,7 @@ jb_result jb_check(jb_context *jb, const char **detail)
 /* A failure before there is a context: to the log only. */
 static jb_context *create_failed(const jb_config *c, jb_result *result, jb_result r,
                                  const char *fmt, ...)
-#ifdef __GNUC__
-    __attribute__((format(printf, 4, 5)))
-#endif
+    JBI_PRINTF(4, 5)
     ;
 
 static jb_context *create_failed(const jb_config *c, jb_result *result, jb_result r,

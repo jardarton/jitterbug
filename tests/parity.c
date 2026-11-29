@@ -146,6 +146,7 @@
 #include "api/api.h"
 #include "backend_select.h"
 #include "core/context.h"
+#include "core/printf.h"
 #include "jbc.h"
 #include "trace.h"
 
@@ -266,7 +267,7 @@ typedef struct {
 static Pair pair;
 
 static void differ(Pair *p, const char *kind, const char *fmt, ...)
-    __attribute__((format(printf, 3, 4)));
+    JBI_PRINTF(3, 4);
 
 /* Whether either backend has left primitives undrawn that it does not
    support yet (backend_select.h): a difference of its own, reported as
@@ -455,7 +456,7 @@ static void compare_end(Pair *p, const char *where)
     compare_planes(p, what);
 }
 
-static void set_what(Pair *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void set_what(Pair *p, const char *fmt, ...) JBI_PRINTF(2, 3);
 
 static void set_what(Pair *p, const char *fmt, ...)
 {
@@ -467,7 +468,7 @@ static void set_what(Pair *p, const char *fmt, ...)
 }
 
 /* More of the current operation's description. */
-static void add_what(Pair *p, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void add_what(Pair *p, const char *fmt, ...) JBI_PRINTF(2, 3);
 
 static void add_what(Pair *p, const char *fmt, ...)
 {

@@ -24,6 +24,7 @@
 
 #include "core/alloc.h"
 #include "core/config.h"
+#include "core/printf.h"
 #include "vk/vk.h"
 
 /* Functions from vkGetInstanceProcAddr(NULL, ...). */
@@ -179,9 +180,7 @@ int jbi_vk_result(VkResult r);
 
 /* A message through the log, if there is one. */
 void jbi_vk_log(const jbi_vk_device *d, const char *fmt, ...)
-#if defined(__GNUC__)
-    __attribute__((format(printf, 2, 3)))
-#endif
+    JBI_PRINTF(2, 3)
     ;
 
 /* A buffer with memory of its own, mapped for good when host-visible. */

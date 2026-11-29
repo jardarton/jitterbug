@@ -1,6 +1,7 @@
 /* The friendly scene state (scene.h). */
 #include "geom/scene.h"
 
+#include "core/printf.h"
 #include "geom/fmath.h"
 
 #include <stdarg.h>
@@ -8,9 +9,7 @@
 #include <string.h>
 
 static jb_result fail(char *detail, size_t n, jb_result r, const char *fmt, ...)
-#ifdef __GNUC__
-    __attribute__((format(printf, 4, 5)))
-#endif
+    JBI_PRINTF(4, 5)
     ;
 
 static jb_result fail(char *detail, size_t n, jb_result r, const char *fmt, ...)

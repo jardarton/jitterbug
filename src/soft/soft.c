@@ -70,6 +70,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/printf.h"
 #include "soft/soft_state.h"
 
 enum {
@@ -80,7 +81,7 @@ enum {
 };
 
 /* A message through the configured log callback; nothing without one. */
-static void log_msg(const jbi_soft *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void log_msg(const jbi_soft *s, const char *fmt, ...) JBI_PRINTF(2, 3);
 
 static void log_msg(const jbi_soft *s, const char *fmt, ...)
 {

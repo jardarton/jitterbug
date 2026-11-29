@@ -1838,13 +1838,70 @@ static void fuzz_stale(Pair *p, uint32_t seed)
     }
 }
 
+/* Both backends' store or store_1x of a rectangle, compared. */
+static void compare_store_op(Pair *p, int one, int x, int y, int w, int h)
+{
+    uint16_t *got[2];
+    int k;
+
+    observe(p, "the planes before the store");
+    for (k = 0; k < 2; ++k) {
+        got[k] = xmalloc((size_t)w * h * sizeof *got[k]);
+        (one ? jbi_store_1x : jbi_store)(p->ctx[k], x, y, w, h, got[k]);
+    }
+    compare_pixels(p, "the pixels stored", got[0], got[1], (size_t)w * h, w);
+    observe(p, "the planes after the store");
+    free(got[0]);
+    free(got[1]);
+}
+
+/*
+ * Scaled blocks of different pixels, read back: up to 8 x 4 1x pixels'
+ * blocks POKEd with random colours, each block's top-left pixel with the
+ * mask bit and the rest without it, or the other way round, then stored
+ * (each block averaged, its top-left pixel's mask bit), then marked stale
+ * with other pixels POKEd into the 1x plane there and stored with
+ * store_1x (the blocks averaged into the 1x plane, where exact_1x is off).
+ * Only with a scaled plane (n above 1).
+ */
+static void fuzz_mixed_blocks(Pair *p, uint32_t seed, uint16_t *pixels, int n)
+{
+    int w = 1 + below(8), h = 1 + below(4), x = below(JBI_VRAM_W - w + 1);
+    int y = below(JBI_VRAM_H - h + 1), k;
+
+    for (int j = 0; j < h * n; ++j)
+        for (int i = 0; i < w * n; ++i) {
+            uint16_t c = (uint16_t)(rnd() & 0x7fffu);
+            int corner = i % n == 0 && j % n == 0, mask = below(2);
+
+            pixels[(size_t)j * w * n + i] = (uint16_t)(c | (corner == mask ? 0x8000u : 0u));
+        }
+    set_what(p, "op %u of seed %u: POKE mixed %dx blocks of (%d, %d) %d x %d, then store", p->op,
+             seed, n, x, y, w, h);
+    for (k = 0; k < 2; ++k)
+        jbt_ops(p->ctx[k])->write_raw(jbi_context_backend(p->ctx[k]), JBI_PLANE_SCALED, x * n,
+                                      y * n, w * n, h * n, pixels);
+    compare_store_op(p, 0, x, y, w, h);
+    for (int i = 0; i < w * h; ++i)
+        pixels[i] = (uint16_t)rnd();
+    set_what(p, "op %u of seed %u: the mixed blocks of (%d, %d) %d x %d marked stale, the 1x "
+                "plane POKEd there, then store_1x", p->op, seed, x, y, w, h);
+    for (k = 0; k < 2; ++k) {
+        jbt_ops(p->ctx[k])->lowres_mark(jbi_context_backend(p->ctx[k]), x, y, w, h);
+        jbt_ops(p->ctx[k])->write_raw(jbi_context_backend(p->ctx[k]), JBI_PLANE_1X, x, y, w, h,
+                                      pixels);
+    }
+    compare_store_op(p, 1, x, y, w, h);
+}
+
 /* The raw feature: a POKE of random pixels into a rectangle of either
    plane (the scaled one where there is one; the 1x one half the time at
-   the stale feature's last marked rectangle), or HIRES_REPLICATE; neither
-   while a checkpoint is active (backend.h), when the op does nothing. */
+   the stale feature's last marked rectangle), mixed scaled blocks read
+   back (fuzz_mixed_blocks), or HIRES_REPLICATE; none while a checkpoint
+   is active (backend.h), when the op does nothing. */
 static void fuzz_raw(Pair *p, uint32_t seed, uint16_t *pixels)
 {
-    int replicate = below(4) == 0, plane = below(2), pw, ph, x, y, w, h, k;
+    int replicate = below(4) == 0, plane = below(2), mixed = below(3) == 0, pw, ph, x, y, w, h, k;
 
     if (!jbt_plane_size(p->ctx[0], plane, &pw, &ph))
         plane = JBI_PLANE_1X, pw = JBI_VRAM_W, ph = JBI_VRAM_H;
@@ -1860,6 +1917,10 @@ static void fuzz_raw(Pair *p, uint32_t seed, uint16_t *pixels)
     h = 1 + below(below(4) == 0 ? ph - y : (ph - y < 64 ? ph - y : 64));
     if (checkpoint_active) {
         set_what(p, "op %u of seed %u: no POKE or HIRES_REPLICATE in a checkpoint", p->op, seed);
+        return;
+    }
+    if (mixed && jbt_plane_size(p->ctx[0], JBI_PLANE_SCALED, &k, &x)) {
+        fuzz_mixed_blocks(p, seed, pixels, k / JBI_VRAM_W);
         return;
     }
     if (replicate) {

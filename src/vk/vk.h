@@ -128,6 +128,16 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
 jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
                             jbi_create_status *status);
 
+/*
+ * The public entry point, jb_vulkan (include/jitterbug_vk.h; entry.c), with
+ * options: req answered (core/config.h, jb_backend_request) through
+ * jbi_vk_factory with opt (NULL for the defaults), opt->loader NULL taking
+ * the environment's JB_VULKAN_LOADER, and another release's request
+ * refused. jb_vulkan is this with NULL; tests pass options (faults).
+ */
+struct jb_backend_request;
+void jbi_vk_request(struct jb_backend_request *req, const jbi_vk_options *opt);
+
 /* ------------------------------------------------------------------------ */
 /* Tests only. */
 

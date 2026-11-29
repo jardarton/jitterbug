@@ -269,8 +269,8 @@ target_compile_options(jitterbug PRIVATE
   $<TARGET_PROPERTY:jb_build_flags,INTERFACE_COMPILE_OPTIONS>)
 target_link_options(jitterbug PRIVATE $<TARGET_PROPERTY:jb_build_flags,INTERFACE_LINK_OPTIONS>)
 
-# The Vulkan backend, jitterbug_vk (src/vk/vk.h): a library of its own
-# beside jitterbug, which never depends on it. It opens libvulkan at run
+# The Vulkan backend, jitterbug_vk (include/jitterbug_vk.h, src/vk/vk.h): a
+# library of its own beside jitterbug, which never depends on it. It opens libvulkan at run
 # time (src/vk/loader.h), so it needs the Vulkan headers to build but no
 # loader to link, and glslang to compile its shaders, which it embeds.
 # JB_VULKAN=AUTO builds it when both are found; ON requires them.
@@ -325,47 +325,115 @@ if(JB_HAVE_VULKAN)
       "${_jb_vk_spv_dir}")
     list(APPEND _jb_vk_spv "${_inc}")
   endforeach()
-  # Static and internal until the backend is public (it is not installed
-  # yet). It is built against the core's internals and linked beside them
-  # (jb_internal, which the tests that use it link): the core's symbols are
-  # not part of a shared jitterbug's exports.
+  set(_jb_vk_sources
+    src/vk/batch.c
+    src/vk/draw.c
+    src/vk/entry.c
+    src/vk/loader.c
+    src/vk/scaled.c
+    src/vk/shaders.c
+    src/vk/transfer.c
+    src/vk/vk.c
+    ${_jb_vk_spv})
+  # jitterbug_vk, the library a program links for the Vulkan backend
+  # (include/jitterbug_vk.h; jitterbug::vulkan, installed below): shared
+  # or static as jitterbug is, with the same version and soname, and
+  # linking jitterbug publicly (its header includes jitterbug.h, and a
+  # program calls jb_create). jitterbug never links it.
   #
-  # jitterbug_vk_faults, with the tests, is the same library with the
-  # fault hook (JBI_VK_FAULT_HOOK, src/vk/loader.h) that makes chosen
-  # Vulkan calls fail, for the tests of the failure paths (vk_backend).
-  # jitterbug_vk itself has no hook in its calls and refuses faults.
+  # It is built against the core's internals: the queue policy and
+  # set-up records (src/raster), the allocator, and the thread-count rule
+  # (src/soft/workers.c). A static one takes them from libjitterbug.a,
+  # which holds them all, so they are linked once; a shared one has its
+  # own copy of those four sources (jb_vk_core), hidden like the rest, as
+  # libjitterbug.so exports only the API. Either way it exports only
+  # jb_vulkan (tests/exports.cmake) and holds no writable data.
+  #
+  # jb_vk_internal, with the tests, is the same sources as a static
+  # library for the tests that reach the backend's internals (vk.h) beside
+  # jb_internal, which a shared jitterbug_vk hides. jitterbug_vk_faults is
+  # that with the fault hook (JBI_VK_FAULT_HOOK, src/vk/loader.h) that
+  # makes chosen Vulkan calls fail, for the tests of the failure paths
+  # (vk_backend). jitterbug_vk and jb_vk_internal have no hook in their
+  # calls and refuse faults.
   set(_jb_vk_targets jitterbug_vk)
   if(JB_TESTS)
-    list(APPEND _jb_vk_targets jitterbug_vk_faults)
+    list(APPEND _jb_vk_targets jb_vk_internal jitterbug_vk_faults)
   endif()
   foreach(_t ${_jb_vk_targets})
-    add_library(${_t} STATIC
-      src/vk/batch.c
-      src/vk/draw.c
-      src/vk/loader.c
-      src/vk/scaled.c
-      src/vk/shaders.c
-      src/vk/transfer.c
-      src/vk/vk.c
-      ${_jb_vk_spv})
+    if(_t STREQUAL "jitterbug_vk")
+      add_library(${_t} ${_jb_vk_sources})
+    else()
+      add_library(${_t} STATIC ${_jb_vk_sources})
+    endif()
     set_target_properties(${_t} PROPERTIES
       C_STANDARD 11
       C_STANDARD_REQUIRED ON
       C_EXTENSIONS OFF
       C_VISIBILITY_PRESET hidden
       POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(${_t} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
-      ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_include_directories(${_t} PRIVATE "${_jb_vk_spv_dir}")
     target_include_directories(${_t} SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
-    target_link_libraries(${_t} PRIVATE jb_build_flags ${CMAKE_DL_LIBS})
     if(NOT JB_THREADS)
       target_compile_definitions(${_t} PRIVATE JBI_NO_THREADS)
+    endif()
+  endforeach()
+  foreach(_t jb_vk_internal jitterbug_vk_faults)
+    if(TARGET ${_t})
+      target_include_directories(${_t} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/include)
+      target_link_libraries(${_t} PRIVATE jb_build_flags ${CMAKE_DL_LIBS})
     endif()
   endforeach()
   if(TARGET jitterbug_vk_faults)
     target_compile_definitions(jitterbug_vk_faults PRIVATE JBI_VK_FAULT_HOOK)
   endif()
+
+  add_library(jitterbug::vulkan ALIAS jitterbug_vk)
+  target_include_directories(jitterbug_vk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(jitterbug_vk PUBLIC jitterbug PRIVATE ${CMAKE_DL_LIBS})
+  target_compile_options(jitterbug_vk PRIVATE
+    $<TARGET_PROPERTY:jb_build_flags,INTERFACE_COMPILE_OPTIONS>)
+  target_link_options(jitterbug_vk PRIVATE
+    $<TARGET_PROPERTY:jb_build_flags,INTERFACE_LINK_OPTIONS>)
+  get_target_property(_jb_vk_type jitterbug_vk TYPE)
+  if(_jb_vk_type STREQUAL "SHARED_LIBRARY")
+    add_library(jb_vk_core OBJECT
+      src/core/alloc.c
+      src/raster/policy.c
+      src/raster/setup.c
+      src/soft/workers.c)
+    set_target_properties(jb_vk_core PROPERTIES
+      C_STANDARD 11
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+      C_VISIBILITY_PRESET hidden
+      POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(jb_vk_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+      ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(jb_vk_core PRIVATE jb_build_flags)
+    if(NOT JB_THREADS)
+      target_compile_definitions(jb_vk_core PRIVATE JBI_NO_THREADS)
+    endif()
+    target_sources(jitterbug_vk PRIVATE $<TARGET_OBJECTS:jb_vk_core>)
+    if(JB_THREADS)
+      target_link_libraries(jitterbug_vk PRIVATE Threads::Threads)
+    endif()
+    # Everything it calls is in it or in what it links (not on macOS,
+    # whose linker has no -z defs; nor with the sanitizers, whose
+    # runtime the program brings).
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT JB_SANITIZE)
+      target_link_options(jitterbug_vk PRIVATE "LINKER:-z,defs")
+    endif()
+  endif()
+  if(WIN32 AND _jb_vk_type STREQUAL "SHARED_LIBRARY")
+    target_compile_definitions(jitterbug_vk INTERFACE JB_VK_SHARED)
+  endif()
+  set_target_properties(jitterbug_vk PROPERTIES
+    EXPORT_NAME vulkan
+    DEFINE_SYMBOL JB_VK_BUILD_SHARED
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${_jb_soversion})
 endif()
 
 # The install (JB_INSTALL): the library, its header, the CMake package

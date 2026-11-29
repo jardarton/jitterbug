@@ -818,6 +818,8 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->test.replicate = test_replicate;
     s->test.persp_spans = test_persp_spans;
     s->base.test = &s->test;
+    s->base.kind = JBI_BACKEND_VULKAN;
+    s->base.device = s->dev.props.deviceName;
     s->persp_span = span_or(cfg->persp_span, JBI_PERSP_SPAN);
     s->persp_span_1x = span_or(cfg->persp_span_1x, JBI_PERSP_SPAN_1X);
     /* Cannot fail: the pool is large enough (vk_state.h). */

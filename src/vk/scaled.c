@@ -119,7 +119,7 @@ void jbi_vk_scaled_store(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
     push[4] = (uint32_t)y;
     push[5] = (uint32_t)w;
     push[6] = (uint32_t)h;
-    region.srcOffset = 0;
+    region.srcOffset = JBI_VK_SCRATCH_AT;
     region.dstOffset = 0;
     region.size = (VkDeviceSize)pitch * h * 4;
     if (!jbi_vk_reserve(s, 0, &off)) {
@@ -127,7 +127,7 @@ void jbi_vk_scaled_store(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
         return;
     }
     jbi_vk_dispatch(s, JBI_VK_PIPE_AVERAGE, push, sizeof push, (pitch + 127) / 128, (uint32_t)h);
-    if (!jbi_vk_readback(s, s->scratch.buf, 1, &region, region.size)) {
+    if (!jbi_vk_readback(s, s->pool.buf, 1, &region, region.size)) {
         memset(dst, 0, (size_t)w * h * sizeof *dst);
         return;
     }

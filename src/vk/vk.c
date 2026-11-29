@@ -4,7 +4,7 @@
  *
  * Memory
  * ------
- * Four buffers of the backend's own, a fifth above 1x, one or two more
+ * Three buffers of the backend's own, a fourth above 1x, one or two more
  * once a checkpoint begins, and one per batch:
  *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
  *     pixels a word (src/vk/shaders/vram.glsl), device-local. Every shader
@@ -23,8 +23,10 @@
  *     is such memory): store and scanout copy the rows they need into it
  *     and wait, in bands of rows where a scaled plane's are more than it
  *     holds (transfer.c, read_rows).
- *   - scratch, 1 MiB, device-local: the serial copy's row, a scaled
- *     store's averaged pixels (bindings.glsl).
+ *   - scratch, 1 MiB after the pool's entries in its buffer: the serial
+ *     copy's row, a scaled store's averaged pixels (scratch.glsl). In the
+ *     pool's buffer so that the backend binds four storage buffers, the
+ *     most every device has for a stage.
  *   - the saved planes, device-local, made by the first checkpoint_begin
  *     (the scaled one by the first at that scale) and kept until the
  *     backend goes (the scaled one until the scale changes): what a
@@ -592,7 +594,6 @@ static void release(jbi_vk *s)
             jbi_vk_buffer_destroy(&s->dev, &s->hsaved);
             jbi_vk_buffer_destroy(&s->dev, &s->hvram);
             jbi_vk_buffer_destroy(&s->dev, &s->saved);
-            jbi_vk_buffer_destroy(&s->dev, &s->scratch);
             jbi_vk_buffer_destroy(&s->dev, &s->readback);
             jbi_vk_buffer_destroy(&s->dev, &s->pool);
             jbi_vk_buffer_destroy(&s->dev, &s->vram);
@@ -721,16 +722,13 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         r = jbi_vk_buffer_create(&s->dev, &s->vram, JBI_VK_VRAM_BYTES, plane, 0,
                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (r == JBI_VK_OK)
-        r = jbi_vk_buffer_create(&s->dev, &s->pool, (VkDeviceSize)JBI_VK_POOL_ENTRIES * 2, plane,
-                                 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        r = jbi_vk_buffer_create(&s->dev, &s->pool, JBI_VK_POOL_BYTES, plane, 0,
+                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (r == JBI_VK_OK)
         r = jbi_vk_buffer_create(&s->dev, &s->readback, JBI_VK_VRAM_BYTES,
                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
                                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (r == JBI_VK_OK)
-        r = jbi_vk_buffer_create(&s->dev, &s->scratch, JBI_VK_SCRATCH_BYTES, plane, 0,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (r == JBI_VK_OK && cfg->scale > 1 &&
         !jbi_vk_plane_fits(s, cfg->scale > JBI_MAX_SCALE ? JBI_MAX_SCALE : cfg->scale)) {
         /* A device limit, not memory: refused, where configure later

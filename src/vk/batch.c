@@ -30,8 +30,8 @@ static VkResult set_layout(jbi_vk *s)
 
     memset(bindings, 0, sizeof bindings);
     for (uint32_t i = 0; i < JBI_VK_BINDINGS; ++i) {
-        /* VRAM, the palette pool, the staging, the scaled plane, scratch
-           (bindings.glsl) */
+        /* VRAM, the palette pool (and scratch), the staging, the scaled
+           plane (bindings.glsl) */
         bindings[i].binding = i;
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[i].descriptorCount = 1;
@@ -135,7 +135,6 @@ void jbi_vk_batches_bind(jbi_vk *s)
         /* At 1x no shader reaches the scaled plane's binding, which must
            still name a buffer: VRAM's again. */
         bufs[3].buffer = s->hvram.buf != VK_NULL_HANDLE ? s->hvram.buf : s->vram.buf;
-        bufs[4].buffer = s->scratch.buf;
         for (int i = 0; i < JBI_VK_BINDINGS; ++i) {
             bufs[i].offset = 0;
             bufs[i].range = VK_WHOLE_SIZE;

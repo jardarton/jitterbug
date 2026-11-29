@@ -5,15 +5,14 @@
 //     records, tile lists);
 //   3 the scaled plane (vram.glsl has its layout; src/vk/scaled.c makes
 //     it), or at 1x, where there is none, VRAM bound again in its place,
-//     which no shader then reads or writes through this binding;
-//   4 scratch, device-local: the serial copy's row (copy_rows.comp) and a
-//     scaled store's averaged pixels (average.comp).
-// VRAM, the scaled plane and scratch are coherent so that a serial copy
-// (copy_rows.comp), one workgroup, sees its own earlier writes.
+//     which no shader then reads or writes through this binding.
+// Four storage buffers, the most every device has for a stage; scratch is
+// the pool's buffer after its entries (scratch.glsl). VRAM and the scaled
+// plane are coherent so that a serial copy (copy_rows.comp), one
+// workgroup, sees its own earlier writes.
 layout(set = 0, binding = 0, std430) coherent buffer Vram { uint vram[]; };
 layout(set = 0, binding = 2, std430) readonly buffer Staging { uint staging[]; };
 layout(set = 0, binding = 3, std430) coherent buffer Hvram { uint hvram[]; };
-layout(set = 0, binding = 4, std430) coherent buffer Scratch { uint scratch[]; };
 
 // Staged pixel k (16-bit, from the start of the staging buffer).
 uint staged_pixel(uint k)

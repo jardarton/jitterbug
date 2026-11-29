@@ -48,11 +48,16 @@ enum {
        read_rows). */
     JBI_VK_WORDS_W = JBI_VRAM_W / 2,
     JBI_VK_VRAM_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2,
-    /* Scratch (bindings.glsl): a store's averaged pixels, at most all of
-       the 1x VRAM, and the serial copy's row, at most a scaled one. */
+    /* Scratch (scratch.glsl): a store's averaged pixels, at most all of
+       the 1x VRAM, and the serial copy's row, at most a scaled one. It is
+       the pool's buffer after its entries, from byte JBI_VK_SCRATCH_AT,
+       so that the descriptor set has four storage buffers, the most every
+       device has for a stage (maxPerStageDescriptorStorageBuffers). */
     JBI_VK_SCRATCH_BYTES = JBI_VK_VRAM_BYTES,
-    /* The descriptor set's bindings (bindings.glsl). */
-    JBI_VK_BINDINGS = 5,
+    JBI_VK_SCRATCH_AT = JBI_VK_POOL_ENTRIES * 2,
+    JBI_VK_POOL_BYTES = JBI_VK_SCRATCH_AT + JBI_VK_SCRATCH_BYTES,
+    /* The descriptor set's bindings (bindings.glsl), storage buffers all. */
+    JBI_VK_BINDINGS = 4,
     /* Push constants every pipeline may have. */
     JBI_VK_PUSH_BYTES = 64,
 };
@@ -60,6 +65,9 @@ enum {
 _Static_assert((int)JBI_VK_POOL >= (int)JBI_POLICY_POOL_MIN, "the policy's smallest pool");
 _Static_assert((int)JBI_VK_SCRATCH_BYTES >= JBI_VRAM_W * JBI_MAX_SCALE * 4,
                "scratch holds a scaled row, a word a pixel (copy_rows.comp)");
+_Static_assert(JBI_VK_SCRATCH_AT / 4 == 33024 && JBI_VK_SCRATCH_AT % 4 == 0,
+               "scratch.glsl: SCRATCH_WORD");
+_Static_assert(JBI_VK_BINDINGS <= 4, "Vulkan's maxPerStageDescriptorStorageBuffers minimum");
 
 /* The pipelines (shaders.c). */
 enum {
@@ -118,10 +126,9 @@ struct jbi_vk {
     jbi_vk_device dev;
 
     jbi_vk_buffer vram;     /* device-local, JBI_VK_VRAM_BYTES */
-    jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries */
+    jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries, then scratch */
     jbi_vk_buffer readback; /* host-visible, JBI_VK_VRAM_BYTES */
     jbi_vk_buffer saved;    /* device-local, JBI_VK_VRAM_BYTES: a checkpoint's (vk.c) */
-    jbi_vk_buffer scratch;  /* device-local, JBI_VK_SCRATCH_BYTES (bindings.glsl) */
     /* The scaled plane (scaled.c): device-local, jbi_vk_plane_bytes(scale)
        above 1x, else none; and a checkpoint's copy of it, made by the
        first checkpoint_begin at this scale. */

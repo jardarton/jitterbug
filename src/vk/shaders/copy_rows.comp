@@ -12,6 +12,7 @@
 
 #include "vram.glsl"
 #include "bindings.glsl"
+#include "scratch.glsl"
 
 layout(local_size_x = 128) in;
 
@@ -33,7 +34,7 @@ void main()
 
         for (uint i = lid; i < pc.w; i += 128u) {
             uint sxx = (pc.sx + i) % pc.pw;
-            scratch[i] = half_of(plane_get(pc.plane, srow + (sxx >> 1)), sxx & 1u);
+            scratch_set(i, half_of(plane_get(pc.plane, srow + (sxx >> 1)), sxx & 1u));
         }
         // The row read reaches every invocation before any of it is
         // written over.
@@ -49,7 +50,7 @@ void main()
                     continue;
                 if (pc.check != 0u && (half_of(out_word, hw) & 0x8000u) != 0u)
                     continue;
-                out_word = with_half(out_word, hw, scratch[i] | pc.set);
+                out_word = with_half(out_word, hw, scratch_get(i) | pc.set);
             }
             if (out_word != word)
                 plane_set(pc.plane, drow + wx, out_word);

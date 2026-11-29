@@ -18,6 +18,7 @@
 
 #include "vram.glsl"
 #include "bindings.glsl"
+#include "scratch.glsl"
 
 layout(local_size_x = 128) in;
 
@@ -76,5 +77,5 @@ void main()
         if (i < pc.w)
             word |= block_mean((pc.x + i) & (VRAM_W - 1u), y) << (16u * hw);
     }
-    scratch[j * pitch + k] = word;
+    scratch_set(j * pitch + k, word);
 }

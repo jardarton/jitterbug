@@ -184,6 +184,21 @@ static workload *start(int wi, int options, int scale, int threads)
     return w;
 }
 
+/* What the calls after the frame's end (its readback and scanout) left
+   for jb_check, such as a device lost while drawing the frame's last
+   primitives: 0, or 1 with the reason printed. */
+static int checked(workload *w, unsigned frame)
+{
+    const char *detail = "";
+    jb_result r = jb_check(w->jb, &detail);
+
+    if (r == JB_OK)
+        return 0;
+    fprintf(stderr, "jb-bench: frame %u: %s (%s)\n", frame, jb_result_string(r),
+            detail != NULL ? detail : "");
+    return 1;
+}
+
 /* One frame; *rgba and its size from jb_frame. 0, or 1 on an error. */
 static int draw(workload *w, unsigned frame, wl_stats *st, const uint8_t **rgba, size_t *bytes)
 {
@@ -201,7 +216,7 @@ static int draw(workload *w, unsigned frame, wl_stats *st, const uint8_t **rgba,
         return 1;
     }
     *bytes = (size_t)fw * (size_t)fh * 4;
-    return 0;
+    return checked(w, frame);
 }
 
 /* A count of 1 to max in decimal digits alone, or 0. */
@@ -255,6 +270,11 @@ static int run(int wi, int options, int scale, int threads, int frames, int warm
         t2 = now_ms();
         if (r != JB_OK || px == NULL) {
             fprintf(stderr, "jb-bench: frame %u failed: %s\n", seq_frame(k), jb_error_string(w->jb));
+            fail = 1;
+            break;
+        }
+        /* Outside the time taken: what the readback and scanout said. */
+        if (checked(w, seq_frame(k))) {
             fail = 1;
             break;
         }

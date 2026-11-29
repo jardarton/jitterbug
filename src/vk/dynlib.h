@@ -23,10 +23,13 @@ typedef void (*jbi_dynlib_fn)(void);
    or NULL if it cannot be opened: one a program or its user named. */
 void *jbi_dynlib_open(const char *name);
 
-/* The platform's own library of that name: on Windows from System32
-   alone (LOAD_LIBRARY_SEARCH_SYSTEM32), never the program's or the
-   current directory or PATH, where anyone may have put a vulkan-1.dll;
-   elsewhere as jbi_dynlib_open. */
+/* The platform's own library of that name: on Windows the file of that
+   name in the system directory, by its full path (GetSystemDirectoryW,
+   System32, redirected for a 32-bit process as any of its loads are) and
+   checked to be that file once loaded, never one of that name from the
+   program's or the current directory or PATH, where anyone may have put
+   a vulkan-1.dll, nor one already loaded from elsewhere; elsewhere as
+   jbi_dynlib_open. */
 void *jbi_dynlib_open_system(const char *name);
 
 /* The library the environment variable `var` names, as jbi_dynlib_open

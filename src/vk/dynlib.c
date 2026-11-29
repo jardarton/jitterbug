@@ -85,9 +85,54 @@ void *jbi_dynlib_open(const char *name)
     return open_utf8(name, 0);
 }
 
+/* Whether module lib's file is in directory dir (n units, no trailing
+   separator) itself, its case aside. */
+static int module_in(HMODULE lib, const wchar_t *dir, UINT n)
+{
+    wchar_t file[MAX_PATH + 1];
+    DWORD m = GetModuleFileNameW(lib, file, MAX_PATH + 1);
+
+    if (m == 0 || m > MAX_PATH || m <= n + 1 || file[n] != L'\\' ||
+        CompareStringOrdinal(file, (int)n, dir, (int)n, TRUE) != CSTR_EQUAL)
+        return 0;
+    for (DWORD i = n + 1; i < m; ++i)
+        if (file[i] == L'\\' || file[i] == L'/')
+            return 0;
+    return 1;
+}
+
+/*
+ * By its full path in the system directory (GetSystemDirectoryW: System32,
+ * which a 32-bit process on 64-bit Windows has redirected to SysWOW64 as
+ * for any of its loads), not by its name alone, which would also take a
+ * module of that name already loaded from anywhere (say one a program
+ * named by JB_VULKAN_LOADER first); and kept only if the module loaded
+ * is that file (GetModuleFileNameW: in System32, or for a 32-bit process
+ * SysWOW64), else let go.
+ */
 void *jbi_dynlib_open_system(const char *name)
 {
-    return open_utf8(name, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    wchar_t dir[MAX_PATH + 1], wow[MAX_PATH + 1], path[2 * MAX_PATH + 2];
+    UINT n = GetSystemDirectoryW(dir, MAX_PATH + 1), nw = 0;
+    HMODULE lib;
+
+    if (n == 0 || n > MAX_PATH)
+        return NULL;
+    memcpy(path, dir, n * sizeof *path);
+    path[n] = L'\\';
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, path + n + 1,
+                            (int)(sizeof path / sizeof *path) - (int)n - 1) == 0)
+        return NULL;
+    lib = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (lib == NULL)
+        return NULL;
+    if (sizeof(void *) == 4)
+        nw = GetSystemWow64DirectoryW(wow, MAX_PATH + 1);
+    if (!module_in(lib, dir, n) && !(nw > 0 && nw <= MAX_PATH && module_in(lib, wow, nw))) {
+        FreeLibrary(lib);
+        return NULL;
+    }
+    return pinned(lib);
 }
 
 int jbi_dynlib_open_env(const char *var, void **lib)

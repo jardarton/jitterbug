@@ -32,7 +32,7 @@ int main(void)
     VkDeviceCreateInfo device_info = {0};
     VkDevice device;
     VkPhysicalDevice chosen = VK_NULL_HANDLE;
-    const char *want = getenv("JB_VULKAN_DEVICE");
+    const char *named = getenv("JB_VULKAN_DEVICE");
     uint32_t device_count = MAX_DEVICES, family_count = MAX_FAMILIES, family, version = 0;
     const float priority = 1.0f;
     VkResult r;
@@ -58,17 +58,17 @@ int main(void)
                getenv("VK_DRIVER_FILES") ? getenv("VK_DRIVER_FILES") : "unset");
         return 1;
     }
-    if (want != NULL && *want != '\0') {
-        size_t digits = strspn(want, "0123456789");
+    if (named != NULL && *named != '\0') {
+        size_t digits = strspn(named, "0123456789");
 
         for (uint32_t i = 0; i < device_count && chosen == VK_NULL_HANDLE; ++i) {
             vkGetPhysicalDeviceProperties(devices[i], &props);
-            if (want[digits] == '\0' ? strtoul(want, NULL, 10) == i
-                                      : strstr(props.deviceName, want) != NULL)
+            if (named[digits] == '\0' ? strtoul(named, NULL, 10) == i
+                                        : strstr(props.deviceName, named) != NULL)
                 chosen = devices[i];
         }
         if (chosen == VK_NULL_HANDLE) {
-            printf("FAIL: no Vulkan device matches JB_VULKAN_DEVICE=%s\n", want);
+            printf("FAIL: no Vulkan device matches JB_VULKAN_DEVICE=%s\n", named);
             return 1;
         }
     } else {

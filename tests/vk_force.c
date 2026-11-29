@@ -5,13 +5,16 @@
  * jb_vk_force library, tests/CMakeLists.txt): every call of jb_create in
  * the program comes here.
  *
- * Every context, at any scale, is made on Vulkan through the backend
- * factory (src/api/api.h, jbi_api_create with jbi_vk_factory), never
- * falling back: if Vulkan cannot be had, jb_create fails with its reason.
- * At exit the count is printed; a program that made none prints
- * "jb_vk_force: no context on Vulkan", which the tests registered with
- * this library fail on. A context set to another scale (jb_set_scale)
- * stays on Vulkan.
+ * Every context, at any scale, is made on Vulkan through the public API, as
+ * a program asks for it: the program's configuration with jb_config.backend
+ * jb_vulkan (include/jitterbug_vk.h) and no fallback, given to the real
+ * jb_create, so if Vulkan cannot be had, jb_create fails with its reason.
+ * A context made is checked to be on Vulkan by jb_backend (a context on any
+ * other backend ends the process: "jb_vk_force: a context not on Vulkan",
+ * exit status 1), and counted. At exit the count is printed; a program that
+ * made none prints "jb_vk_force: no context on Vulkan", which the tests
+ * registered with this library fail on. A context set to another scale
+ * (jb_set_scale) stays on Vulkan.
  *
  * jb_destroy is wrapped too (-Wl,--wrap=jb_destroy): the primitives a
  * context on Vulkan did not draw because the backend does not support them
@@ -25,7 +28,13 @@
  * With JB_VK_FORCE_PHANTOM set to 1 the contexts on Vulkan count every
  * rectangle among the primitives not drawn (jbi_vk_options.phantom_rects),
  * though they draw it, so that the guard above can be shown to fail a run
- * (vk_force_undrawn.c): the backend itself leaves nothing undrawn.
+ * (vk_force_undrawn.c): the backend itself leaves nothing undrawn. That
+ * option is the tests' own, so those contexts are made with an entry point
+ * of this file's instead of jb_vulkan: jb_vulkan's internal form with the
+ * option (src/vk/vk.h, jbi_vk_request), through jb_create all the same.
+ *
+ * The count of primitives not drawn is the backend's internals (vk.h),
+ * which the static libraries hold: this is for static builds only.
  *
  * The counters are the program's own (no context's state): contexts are
  * created and destroyed on one thread in every program this is linked
@@ -33,14 +42,16 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <jitterbug.h>
+#include <jitterbug_vk.h>
 
-#include "api/api.h"
 #include "core/context.h"
 #include "vk/vk.h"
 
+jb_context *__real_jb_create(const jb_config *config, jb_result *result);
 jb_context *__wrap_jb_create(const jb_config *config, jb_result *result);
 void __real_jb_destroy(jb_context *jb);
 void __wrap_jb_destroy(jb_context *jb);
@@ -82,20 +93,36 @@ __attribute__((constructor)) static void report_at_exit(void)
     atexit(report);
 }
 
+/* jb_vulkan with every rectangle counted as not drawn. */
+static void phantom_vulkan(jb_backend_request *request)
+{
+    jbi_vk_options phantom;
+
+    memset(&phantom, 0, sizeof phantom);
+    phantom.phantom_rects = 1;
+    jbi_vk_request(request, &phantom);
+}
+
 jb_context *__wrap_jb_create(const jb_config *config, jb_result *result)
 {
+    const char *e = getenv("JB_VK_FORCE_PHANTOM");
+    jb_config c;
     jb_context *jb;
 
-    ++on_vk;
-    {
-        static jbi_vk_options phantom;
-        const char *e = getenv("JB_VK_FORCE_PHANTOM");
-
-        phantom.phantom_rects = e != NULL && e[0] == '1' && e[1] == '\0';
-        jb = jbi_api_create(config, jbi_vk_factory, phantom.phantom_rects ? &phantom : NULL,
-                            result);
+    if (config != NULL)
+        c = *config;
+    else
+        memset(&c, 0, sizeof c); /* jb_create's defaults */
+    c.backend = e != NULL && strcmp(e, "1") == 0 ? phantom_vulkan : jb_vulkan;
+    c.backend_fallback = 0;
+    jb = __real_jb_create(&c, result);
+    if (jb != NULL && jb_backend(jb) != JB_BACKEND_VULKAN) {
+        printf("jb_vk_force: a context not on Vulkan (%s)\n", jb_backend_name(jb));
+        fflush(stdout);
+        _exit(1);
     }
     if (jb != NULL) {
+        ++on_vk;
         if (nlive == cap_live) {
             size_t cap = cap_live != 0 ? 2 * cap_live : 16;
             jb_context **grown = realloc(live, cap * sizeof *live);

@@ -2330,10 +2330,11 @@ if(TARGET jitterbug_vk AND _jb_vk_tests)
   set_tests_properties(${_jb_vk_phase6_seed} PROPERTIES LABELS "backend;parity;phase6;vk")
   list(APPEND _jb_vk_phase6 ${_jb_vk_phase6_seed})
   # The public API's stored-hash scenes with jb_create forced onto
-  # Vulkan (vk_force.c: every context on Vulkan, at any scale): the
-  # scenes' runs draw on Vulkan through the whole public API, on one
-  # thread and four, and every hash must still match. Not in a shared
-  # build, whose library does not export jbi_api_create. Each runner makes
+  # Vulkan (vk_force.c: every context on Vulkan through jb_config.backend,
+  # at any scale): the scenes' runs draw on Vulkan through the whole
+  # public API, on one thread and four, and every hash must still match.
+  # Not in a shared build, whose libraries do not export the count of
+  # primitives left undrawn that vk_force.c checks. Each runner makes
   # its context at the run's scale, so every run of a file is played on
   # Vulkan; the examples' are in their own directories
   # (examples/*/CMakeLists.txt, jb_vk_force).

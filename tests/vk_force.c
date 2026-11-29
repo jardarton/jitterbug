@@ -5,17 +5,13 @@
  * jb_vk_force library, tests/CMakeLists.txt): every call of jb_create in
  * the program comes here.
  *
- * A context at 1x (scale 0 or 1) is made on Vulkan through the backend
+ * Every context, at any scale, is made on Vulkan through the backend
  * factory (src/api/api.h, jbi_api_create with jbi_vk_factory), never
  * falling back: if Vulkan cannot be had, jb_create fails with its reason.
- * One above 1x, whose primitives' scaled pass the Vulkan backend does not
- * draw yet, is made on the software backend by the real jb_create, and
- * counted. At exit the counts are printed; a program that made none on
- * Vulkan, or none at all, prints "jb_vk_force: no context on Vulkan",
- * which the tests registered with this library fail on. A context made at
- * 1x and then set above it (jb_set_scale) stays on Vulkan, which does not
- * draw primitives' scaled pass yet: its frames then differ from the stored
- * hashes, and the test fails.
+ * At exit the count is printed; a program that made none prints
+ * "jb_vk_force: no context on Vulkan", which the tests registered with
+ * this library fail on. A context set to another scale (jb_set_scale)
+ * stays on Vulkan.
  *
  * jb_destroy is wrapped too (-Wl,--wrap=jb_destroy): the primitives a
  * context on Vulkan did not draw because the backend does not support them
@@ -45,12 +41,11 @@
 #include "core/context.h"
 #include "vk/vk.h"
 
-jb_context *__real_jb_create(const jb_config *config, jb_result *result);
 jb_context *__wrap_jb_create(const jb_config *config, jb_result *result);
 void __real_jb_destroy(jb_context *jb);
 void __wrap_jb_destroy(jb_context *jb);
 
-static unsigned long on_vk, on_soft;
+static unsigned long on_vk;
 static long undrawn;
 /* The contexts on Vulkan not destroyed yet. */
 static jb_context **live;
@@ -70,8 +65,7 @@ static void report(void)
     if (on_vk == 0)
         printf("jb_vk_force: no context on Vulkan\n");
     else
-        printf("jb_vk_force: %lu contexts at 1x on Vulkan, %lu above 1x on soft\n", on_vk,
-               on_soft);
+        printf("jb_vk_force: %lu context%s on Vulkan\n", on_vk, on_vk == 1 ? "" : "s");
     if (undrawn != 0)
         printf("jb_vk_force: %ld primitive%s not drawn on Vulkan\n", undrawn,
                undrawn == 1 ? "" : "s");
@@ -90,10 +84,6 @@ __attribute__((constructor)) static void report_at_exit(void)
 
 jb_context *__wrap_jb_create(const jb_config *config, jb_result *result)
 {
-    if (config != NULL && config->scale > 1) {
-        ++on_soft;
-        return __real_jb_create(config, result);
-    }
     jb_context *jb;
 
     ++on_vk;

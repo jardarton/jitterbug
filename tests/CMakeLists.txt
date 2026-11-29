@@ -1883,46 +1883,53 @@ endif()
 #                              exact_1x on, and off (stale: tiles marked
 #                              stale and resolved), on one thread and on
 #                              four (queued), each its own seeds
+#   parity_fuzz_draw_<N>x_vk, parity_fuzz_draw_<N>x_4t_vk   the scaled
+#                              pass's drawing streams (triangles, lines,
+#                              rectangles, textured, sub-pixel positions
+#                              and slivers, VRAM preloaded) at 2x to 8x,
+#                              one thread and four
+#   parity_fuzz_mixed_<N>x_vk, parity_fuzz_mixed_<N>x_stale_vk,
+#   parity_fuzz_mixed_<N>x_4t_vk, parity_fuzz_mixed_<N>x_stale_4t_vk
+#                              every feature together (all, vram, precise,
+#                              preload) at 2x to 8x, exact_1x on and off,
+#                              one thread and four
+#   parity_lines_lp256_vk, parity_lines_3x_lp256_vk,
+#   parity_seed_lines_lp256_vk lines on lavapipe's 8-wide vectors (x86-64)
+#   seed_11-hires_skip_1x_vk ... seed_20-hires_threads_vk,
+#   seed_24-persp_floor_2x_vk ... seed_27-persp_threads_vk   the scaled
+#                              seed scenes replayed on Vulkan
 #   checkpoint_vk, clut_cache_vk, gpu_smoke_vk, gpu_smoke_stub_vk,
-#   seed_fixes_vk              those tests' 1x cases (--1x) on Vulkan:
-#                              checkpoints drawn at once and queued, the
-#                              CLUT cache on 1 to 8 threads and off, the
-#                              smoke scene, the seed's fixed defects at 1x
-#   seed_sequence_1x_vk, seed_sequence_1x_8t_vk   the 1x scenes that run
-#                              in sequence from the start (00-fill_convention
-#                              to 10-scene; 21 to 23 start where 20 ends),
-#                              in one process, as recorded and on 8 threads
-#   seed_multi_vk              seed_multi's pairs of 1x scenes, two
-#                              Vulkan contexts interleaved and at once
+#   seed_fixes_vk, seed_rtt_vk those tests in full on Vulkan, at every
+#                              scale they use (checkpoints that change
+#                              scale among them)
+#   seed_sequence_vk, seed_sequence_1t_vk, seed_sequence_8t_vk   every
+#                              scene in sequence, at the recorded threads
+#                              and with 1 and 8 forced
+#   seed_scale3_vk, seed_scale4_vk, seed_scale8_vk   the sequence at 3x, 4x
+#                              and 8x against tests/seed/scaled
+#   seed_multi_vk              seed_multi's own pairs, two Vulkan contexts
+#                              interleaved and at once
+#   parity_seed_vk, parity_seed_scale3_vk, parity_jbc_2x_vk,
+#   parity_fuzz_all_3x_vk      parity_seed, parity_seed_scale3,
+#                              parity_jbc_2x and parity_fuzz_all_3x with
+#                              Vulkan as the candidate
 #   friendly_scene_vk, sprite_scene_vk, draw3d_scene_vk, api_golden_vk,
 #   console_scene_vk, console_scene_4t_vk, first_light_vk,
-#   first_light_4t_vk, demo_<run>_vk, demo_<run>_4t_vk, demo_gaps_1x*_vk,
-#   demo_fade_1x_vk
+#   first_light_4t_vk, demo_vk, demo_4t_vk, demo_gaps_*_vk,
+#   demo_fade_1x_vk, demo_fade_2x_vk, demo_pier_vk
 #                              the public API's stored-hash scenes and the
-#                              examples with jb_create forced onto Vulkan
+#                              examples with jb_create forced onto Vulkan,
+#                              every run at its scale (vk_force.c)
 #   vk_force_undrawn, vk_force_undrawn_teardown   vk_force.c's guard: a
 #                              rectangle counted as undrawn on Vulkan (at
 #                              2x, JB_VK_FORCE_PHANTOM) by a program that
 #                              returns 0, its contexts left live or
 #                              destroyed, must exit 1 with the report
-#                              (vk_force.c): every 1x run on Vulkan, on one
-#                              thread and four, against the stored hashes
-# With those, every 1x seed scene and conformance stream is compared on
-# Vulkan, every test on the backend selection runs its 1x cases there, and
-# the scaled plane's transfers, fills, scanout, stale tiles and
-# checkpoints are compared at 2x to 8x; 20-hires_threads and
-# 27-persp_threads configure 2x on the way and wait for the scaled pass of
-# primitives, as does every scaled seed scene (17-hires_display too: its
-# frames have triangles), and so do the scaled cases of checkpoint,
-# gpu_smoke and seed_fixes, which all draw (clut_cache's read only the 1x
-# plane, which agrees, but are left for the scaled pass too). Phase 6
-# (the scaled pass, docs/plan.md) brings the rest: the scaled scenes, seed_rtt, the scaled cases of checkpoint,
-# clut_cache, gpu_smoke and seed_fixes, seed_multi's own pairs, the
-# scenes' and examples' scaled runs on Vulkan (demo's tour among them),
-# seed_sequence, seed_scale*, parity_seed, parity_seed_scale3,
-# parity_jbc_2x and parity_fuzz_all_3x. Until then
+# With those, every seed scene and conformance stream is compared on
+# Vulkan at every scale the suite plays it at, and every test on the
+# backend selection runs in full there, as
 #   JB_TEST_BACKEND=vk ctest -L backend
-# (with the lavapipe environment) shows how far each one gets.
+# (with the lavapipe environment) does for all of them at once.
 if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set(_jb_vk_phase2 parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
     parity_jbc_phase2_vk)
@@ -2010,9 +2017,8 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set_tests_properties(seed_09-display_24bit_vk PROPERTIES LABELS "backend;vk")
   list(REMOVE_ITEM _jb_vk_seed_tests seed_09-display_24bit_vk)
   set_tests_properties(${_jb_vk_seed_tests} PROPERTIES LABELS "backend;phase3;vk")
-  # Phase 5: checkpoints, and every test on the backend selection that
-  # runs at 1x, on Vulkan (their 1x cases only, --1x, where they also
-  # draw above 1x).
+  # Phase 5: checkpoints at 1x (the tests on the backend selection, at
+  # every scale, are phase 6's below).
   add_test(NAME parity_fuzz_phase5_vk COMMAND test_parity fuzz 1 16 300 all)
   set(_jb_vk_phase5_parity parity_fuzz_phase5_vk)
   if(JB_THREADS)
@@ -2081,6 +2087,41 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
       list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_4t_vk)
     endif()
   endforeach()
+  # parity_fuzz_mixed_<n>x_vk, with _stale (exact_1x off) and _4t (four
+  # threads, queued and split): the drawing streams with every other
+  # feature among them (all, vram, precise, preload: transfers, scanout,
+  # checkpoints, stale tiles marked and resolved, POKEs, scale changes),
+  # where the merged scaled plane and scaled pass meet: at 2x, 3x and 4x on
+  # 8 seeds, 5x to 8x on 2, each job its own seeds.
+  set(_jb_vk_seed 1001)
+  foreach(_n 2 3 4 5 6 7 8)
+    if(_n GREATER 4)
+      set(_seeds 2)
+    else()
+      set(_seeds 8)
+    endif()
+    foreach(_threads 1 4)
+      if(_threads EQUAL 4 AND NOT JB_THREADS)
+        continue()
+      endif()
+      foreach(_exact 1 0)
+        set(_name parity_fuzz_mixed_${_n}x)
+        set(_args --scale ${_n} --exact-1x ${_exact})
+        if(_exact EQUAL 0)
+          string(APPEND _name _stale)
+        endif()
+        if(_threads EQUAL 4)
+          string(APPEND _name _4t)
+          list(APPEND _args --threads 4 --require-threads 4)
+        endif()
+        math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
+        add_test(NAME ${_name}_vk
+          COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300 all,vram,precise,preload)
+        list(APPEND _jb_vk_phase6_draw ${_name}_vk)
+        math(EXPR _jb_vk_seed "${_last} + 1")
+      endforeach()
+    endforeach()
+  endforeach()
   # parity_lines_lp256_vk, parity_seed_lines_lp256_vk: lines (the line
   # fuzz at 1x and 3x, and seed scene 07-lines) with lavapipe's vectors set
   # to 8 lanes (LP_NATIVE_VECTOR_WIDTH=256, its default where there is
@@ -2097,51 +2138,80 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     list(APPEND _jb_vk_phase6_draw ${_jb_vk_lp256})
   endif()
   set_tests_properties(${_jb_vk_phase6_draw} PROPERTIES LABELS "backend;parity;phase6;vk")
-  add_test(NAME checkpoint_vk COMMAND test_checkpoint --1x)
-  add_test(NAME clut_cache_vk COMMAND test_clut_cache --1x)
-  add_test(NAME gpu_smoke_vk COMMAND test_gpu_smoke --1x)
-  add_test(NAME gpu_smoke_stub_vk COMMAND test_gpu_smoke_stub --1x)
-  add_test(NAME seed_fixes_vk COMMAND test_seed_fixes --1x)
-  add_test(NAME seed_sequence_1x_vk
-    COMMAND test_seed_replay ${_jb_one_thread} --sequence ${_jb_vk_seed_paths}
-      ${PROJECT_SOURCE_DIR}/tests/seed/03-textures.jbt
-      ${PROJECT_SOURCE_DIR}/tests/seed/04-texture_window.jbt
-      ${PROJECT_SOURCE_DIR}/tests/seed/05-semi_transparency.jbt
-      ${PROJECT_SOURCE_DIR}/tests/seed/06-mask_clip_offset.jbt
-      ${PROJECT_SOURCE_DIR}/tests/seed/07-lines.jbt
-      ${PROJECT_SOURCE_DIR}/tests/seed/08-transfers_and_order.jbt
-      ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt
-      ${PROJECT_SOURCE_DIR}/tests/seed/10-scene.jbt
-    WORKING_DIRECTORY ${_jb_seed_out})
-  set(_jb_vk_phase5 checkpoint_vk clut_cache_vk gpu_smoke_vk gpu_smoke_stub_vk seed_fixes_vk
-    seed_sequence_1x_vk)
-  if(JB_THREADS)
-    add_test(NAME seed_sequence_1x_8t_vk
-      COMMAND test_seed_replay --threads 8 --sequence ${_jb_vk_seed_paths}
-        ${PROJECT_SOURCE_DIR}/tests/seed/03-textures.jbt
-        ${PROJECT_SOURCE_DIR}/tests/seed/04-texture_window.jbt
-        ${PROJECT_SOURCE_DIR}/tests/seed/05-semi_transparency.jbt
-        ${PROJECT_SOURCE_DIR}/tests/seed/06-mask_clip_offset.jbt
-        ${PROJECT_SOURCE_DIR}/tests/seed/07-lines.jbt
-        ${PROJECT_SOURCE_DIR}/tests/seed/08-transfers_and_order.jbt
-        ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt
-        ${PROJECT_SOURCE_DIR}/tests/seed/10-scene.jbt
+  # Phase 6, the full matrix on Vulkan (docs/plan.md): every test on the
+  # backend selection in full, at every scale it plays (the scaled seed
+  # scenes, the sequences as recorded and with threads forced, at 3x, 4x
+  # and 8x, seed_rtt, seed_multi's own pairs, the scaled cases of
+  # checkpoint, clut_cache, gpu_smoke and seed_fixes), and the soft
+  # parity runs above 1x with Vulkan as the candidate.
+  set(_jb_vk_phase6 "")
+  foreach(_scene 11-hires_skip_1x 12-hires_coverage 13-hires_sprites_and_transfers
+      14-hires_render_to_texture 15-hires_dither 16-hires_precise 17-hires_display
+      18-hires_coverage_3t 19-hires_render_to_texture_3t 20-hires_threads 24-persp_floor_2x
+      25-persp_fallback_2x 26-persp_clamp_2x 27-persp_threads)
+    add_test(NAME seed_${_scene}_vk
+      COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/${_scene}.jbt
       WORKING_DIRECTORY ${_jb_seed_out})
-    add_test(NAME seed_multi_vk
-      COMMAND test_seed_multi ${PROJECT_SOURCE_DIR}/tests/seed
-        22-persp_fallback_1x 05-semi_transparency 10-scene 09-display_24bit
-        21-persp_floor_1x 03-textures 23-persp_clamp_1x 08-transfers_and_order)
-    list(APPEND _jb_vk_phase5 seed_sequence_1x_8t_vk seed_multi_vk)
+    list(APPEND _jb_vk_phase6 seed_${_scene}_vk)
+  endforeach()
+  add_test(NAME checkpoint_vk COMMAND test_checkpoint)
+  add_test(NAME clut_cache_vk COMMAND test_clut_cache)
+  add_test(NAME gpu_smoke_vk COMMAND test_gpu_smoke)
+  add_test(NAME gpu_smoke_stub_vk COMMAND test_gpu_smoke_stub)
+  add_test(NAME seed_fixes_vk COMMAND test_seed_fixes)
+  add_test(NAME seed_rtt_vk COMMAND test_seed_rtt)
+  list(APPEND _jb_vk_phase6 checkpoint_vk clut_cache_vk gpu_smoke_vk gpu_smoke_stub_vk
+    seed_fixes_vk seed_rtt_vk)
+  foreach(_threads ${_jb_forced_threads})
+    add_test(NAME seed_sequence_${_threads}t_vk
+      COMMAND test_seed_replay --threads ${_threads} --sequence ${_jb_seed_traces}
+      WORKING_DIRECTORY ${_jb_seed_out})
+    list(APPEND _jb_vk_phase6 seed_sequence_${_threads}t_vk)
+  endforeach()
+  if(JB_THREADS)
+    add_test(NAME seed_sequence_vk COMMAND test_seed_replay --sequence ${_jb_seed_traces}
+      WORKING_DIRECTORY ${_jb_seed_out})
+    add_test(NAME seed_multi_vk COMMAND test_seed_multi ${PROJECT_SOURCE_DIR}/tests/seed)
+    list(APPEND _jb_vk_phase6 seed_sequence_vk seed_multi_vk)
+    foreach(_scale 3 4 8)
+      add_test(NAME seed_scale${_scale}_vk
+        COMMAND test_seed_replay --scale ${_scale} ${_jb_seed_scaled} --sequence ${_jb_seed_traces}
+        WORKING_DIRECTORY ${_jb_seed_out})
+      list(APPEND _jb_vk_phase6 seed_scale${_scale}_vk)
+    endforeach()
+  else()
+    foreach(_scale 3 4 8)
+      add_test(NAME seed_scale${_scale}_1t_vk
+        COMMAND test_seed_replay --threads 1 --scale ${_scale} ${_jb_seed_scaled}
+          --sequence ${_jb_seed_traces}
+        WORKING_DIRECTORY ${_jb_seed_out})
+      list(APPEND _jb_vk_phase6 seed_scale${_scale}_1t_vk)
+    endforeach()
   endif()
+  set_tests_properties(${_jb_vk_phase6} PROPERTIES LABELS "backend;phase6;vk")
+  # parity_seed_vk, parity_seed_scale3_vk, parity_jbc_2x_vk,
+  # parity_fuzz_all_3x_vk: parity_seed, parity_seed_scale3, parity_jbc_2x
+  # and parity_fuzz_all_3x with Vulkan as the candidate.
+  add_test(NAME parity_seed_vk COMMAND test_parity seed ${_jb_seed_traces})
+  add_test(NAME parity_seed_scale3_vk COMMAND test_parity --scale 3 seed ${_jb_seed_traces})
+  add_test(NAME parity_fuzz_all_3x_vk
+    COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
+  set(_jb_vk_phase6_seed parity_seed_vk parity_seed_scale3_vk parity_fuzz_all_3x_vk)
+  if(JB_THREADS)
+    add_test(NAME parity_jbc_2x_vk
+      COMMAND test_parity --passes 8 --scale 2 --threads 4 jbc ${JB_CONFORMANCE_LISTS})
+    list(APPEND _jb_vk_phase6_seed parity_jbc_2x_vk)
+  endif()
+  set_tests_properties(${_jb_vk_phase6_seed} PROPERTIES LABELS "backend;parity;phase6;vk")
+  list(APPEND _jb_vk_phase6 ${_jb_vk_phase6_seed})
   # The public API's stored-hash scenes with jb_create forced onto
-  # Vulkan (vk_force.c: every context at 1x on Vulkan, those above 1x on
-  # soft until the scaled pass, counted): the scenes' 1x runs draw on
-  # Vulkan through the whole public API, on one thread and four, and
-  # every hash must still match. Not in a shared build, whose library
-  # does not export jbi_api_create. Each runner makes its context at the
-  # run's scale, so every run of a file is played, those at 1x on Vulkan;
-  # the examples' are in their own directories (examples/*/CMakeLists.txt,
-  # jb_vk_force).
+  # Vulkan (vk_force.c: every context on Vulkan, at any scale): the
+  # scenes' runs draw on Vulkan through the whole public API, on one
+  # thread and four, and every hash must still match. Not in a shared
+  # build, whose library does not export jbi_api_create. Each runner makes
+  # its context at the run's scale, so every run of a file is played on
+  # Vulkan; the examples' are in their own directories
+  # (examples/*/CMakeLists.txt, jb_vk_force).
   if(NOT BUILD_SHARED_LIBS)
     add_library(jb_vk_force STATIC vk_force.c)
     set_target_properties(jb_vk_force PROPERTIES
@@ -2194,10 +2264,9 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
       NOT "Vulkan validation error" COMMAND test_vk_force_undrawn --teardown)
     set(_jb_vk_force_guard vk_force_undrawn vk_force_undrawn_teardown)
   endif()
-  set_tests_properties(${_jb_vk_phase5} PROPERTIES LABELS "backend;phase5;vk")
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
-    ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5}
-    ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity} ${_jb_vk_phase6_draw})
+    ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4}
+    ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity} ${_jb_vk_phase6_draw} ${_jb_vk_phase6})
   jb_expect_status(parity_vk_phantom_undrawn 1
     "vk-phantom-undrawn \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error|LOCALISED"
@@ -2239,7 +2308,7 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   function(jb_vk_force_tests)
     get_property(_env GLOBAL PROPERTY JB_VK_TEST_ENV)
     get_property(_mod GLOBAL PROPERTY JB_VK_TEST_ENV_MOD)
-    set_tests_properties(${ARGN} PROPERTIES LABELS "phase5;vk" ENVIRONMENT "${_env}"
+    set_tests_properties(${ARGN} PROPERTIES LABELS "phase5;phase6;vk" ENVIRONMENT "${_env}"
       FAIL_REGULAR_EXPRESSION
       "Vulkan validation error;jb_vk_force: no context on Vulkan;jb_vk_force: [0-9]+ primitives? not drawn on Vulkan")
     if(_mod)

@@ -64,9 +64,8 @@ if(JB_TESTS)
 endif()
 
 # first_light_vk, first_light_4t_vk: first_light and first_light_4t with
-# jb_create forced onto Vulkan (tests/vk_force.c, jb_vk_force: the runs at
-# 1x on Vulkan, the others, made at their scale, on soft until the scaled
-# pass), on lavapipe with validation, where the tests build has it.
+# jb_create forced onto Vulkan (tests/vk_force.c, jb_vk_force: every run,
+# at its scale), on lavapipe with validation, where the tests build has it.
 if(JB_TESTS AND TARGET jb_vk_force)
   add_executable(first-light-headless-vk main_headless.c)
   target_link_libraries(first-light-headless-vk PRIVATE first_light_scene first_light_png

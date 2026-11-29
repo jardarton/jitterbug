@@ -67,46 +67,57 @@ if(JB_TESTS)
   if(JB_THREADS)
     add_test(NAME demo_4t COMMAND demo-headless --threads 4 --expect ${_demo_expected})
   endif()
-  # demo_<run>_vk, demo_<run>_4t_vk: the runs at 1x throughout on one
-  # thread and four, with jb_create forced onto Vulkan (tests/vk_force.c,
-  # jb_vk_force), on lavapipe with validation, where the tests build has
-  # it; and the gap checks at 1x (4:3 and widescreen, both geometry paths)
-  # and the fade check at 1x. Not on Vulkan until the scaled pass: tour
-  # (made at 1x, it goes to 2x to 4x and back, and a Vulkan context set
-  # above 1x falls back), the runs, gap and fade checks above 1x, and the
-  # pier check (at 2x).
+  # demo_vk, demo_4t_vk: every run on one thread and four with jb_create
+  # forced onto Vulkan (tests/vk_force.c, jb_vk_force), on lavapipe with
+  # validation, where the tests build has it: tour among them, made at 1x
+  # and set to 2x, 4x, 3x and back. And the gap, fade and pier checks on
+  # Vulkan at every scale they run at (demo_gaps_*_vk, demo_fade_*_vk,
+  # demo_pier_vk).
   if(TARGET jb_vk_force)
     add_executable(demo-headless-vk main_headless.c)
     target_link_libraries(demo-headless-vk PRIVATE demo_scene demo_png jb_vk_force)
     jb_demo_c99(demo-headless-vk)
-    set(_demo_vk)
-    foreach(_run base persp nodither nocache wide float nofog short)
-      add_test(NAME demo_${_run}_vk
-        COMMAND demo-headless-vk --threads 1 --expect ${_demo_expected} ${_run})
-      list(APPEND _demo_vk demo_${_run}_vk)
-      if(JB_THREADS)
-        add_test(NAME demo_${_run}_4t_vk
-          COMMAND demo-headless-vk --threads 4 --expect ${_demo_expected} ${_run})
-        list(APPEND _demo_vk demo_${_run}_4t_vk)
-      endif()
-    endforeach()
-    foreach(_wide 0 1)
-      foreach(_float 0 1)
-        set(_name demo_gaps_1x)
-        if(_wide)
-          string(APPEND _name _wide)
-        endif()
-        if(_float)
-          string(APPEND _name _float)
-        endif()
-        add_test(NAME ${_name}_vk COMMAND demo-headless-vk --gaps 1 --frames 44 --step 64
-          --panel 0 --scale 1 --widescreen ${_wide} --float ${_float})
-        list(APPEND _demo_vk ${_name}_vk)
+    add_test(NAME demo_vk COMMAND demo-headless-vk --threads 1 --expect ${_demo_expected})
+    set(_demo_vk demo_vk)
+    if(JB_THREADS)
+      add_test(NAME demo_4t_vk COMMAND demo-headless-vk --threads 4 --expect ${_demo_expected})
+      list(APPEND _demo_vk demo_4t_vk)
+    endif()
+    foreach(_scale 1 2)
+      foreach(_wide 0 1)
+        foreach(_float 0 1)
+          set(_name demo_gaps_${_scale}x)
+          if(_wide)
+            string(APPEND _name _wide)
+          endif()
+          if(_float)
+            string(APPEND _name _float)
+          endif()
+          add_test(NAME ${_name}_vk COMMAND demo-headless-vk --gaps 1 --frames 44 --step 64
+            --panel 0 --scale ${_scale} --widescreen ${_wide} --float ${_float})
+          list(APPEND _demo_vk ${_name}_vk)
+        endforeach()
       endforeach()
+      add_test(NAME demo_fade_${_scale}x_vk COMMAND demo-headless-vk --fade 17 --frames 44
+        --step 64 --panel 0 --scale ${_scale})
+      list(APPEND _demo_vk demo_fade_${_scale}x_vk)
     endforeach()
-    add_test(NAME demo_fade_1x_vk COMMAND demo-headless-vk --fade 17 --frames 44 --step 64
-      --panel 0 --scale 1)
-    list(APPEND _demo_vk demo_fade_1x_vk)
+    foreach(_float 0 1)
+      set(_name demo_gaps_2x_precise)
+      set(_name4 demo_gaps_4x_precise)
+      if(_float)
+        string(APPEND _name _float)
+        string(APPEND _name4 _float)
+      endif()
+      add_test(NAME ${_name}_vk COMMAND demo-headless-vk --gaps 1 --frames 22 --step 64
+        --panel 0 --scale 2 --precise 1 --float ${_float})
+      add_test(NAME ${_name4}_vk COMMAND demo-headless-vk --gaps 1 --frames 4 --step 64
+        --panel 0 --scale 4 --precise 1 --float ${_float})
+      list(APPEND _demo_vk ${_name}_vk ${_name4}_vk)
+    endforeach()
+    add_test(NAME demo_pier_vk COMMAND demo-headless-vk --pier 1 --start 603 --frames 40
+      --step 16 --panel 0 --scale 2)
+    list(APPEND _demo_vk demo_pier_vk)
     jb_vk_force_tests(${_demo_vk})
   endif()
   # The gap check (main_headless.c, --gaps): over the whole loop, at 1x and

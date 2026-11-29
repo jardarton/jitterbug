@@ -538,7 +538,7 @@ static void reconfigure(void)
               "jb_set_scale: scale -1 is negative");
     check("jb_set_scale 9", jb_set_scale(jb, 9), JB_ERROR_UNSUPPORTED);
     check_str("jb_set_scale 9: error string", jb_error_string(jb),
-              "jb_set_scale: scale 9: the software backend draws at 1x to 8x");
+              "jb_set_scale: scale 9: jitterbug draws at 1x to 8x");
     check("jb_set_threads -1", jb_set_threads(jb, -1), JB_ERROR_INVALID_ARGUMENT);
     check("jb_set_threads 65", jb_set_threads(jb, 65), JB_ERROR_INVALID_ARGUMENT);
     check_str("jb_set_threads 65: error string", jb_error_string(jb),

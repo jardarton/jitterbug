@@ -12,15 +12,17 @@
    thread that made the call into the context. */
 typedef void (*jbi_log_fn)(void *user, const char *message);
 
-/* Why a backend, and so a context, could not be made. */
+/* Why a backend, and so a context, could not be made. The numbers are
+   part of jb_backend_request's prefix (below), the same in every
+   release: never renumbered. */
 typedef enum jbi_create_status {
     JBI_CREATE_OK = 0,
     /* An allocation failed (host memory, or the device's for a GPU
        backend). */
-    JBI_CREATE_NO_MEMORY,
+    JBI_CREATE_NO_MEMORY = 1,
     /* The backend cannot run here at all: no loader, no suitable device,
        a required feature or limit missing. Not a reason to try again. */
-    JBI_CREATE_UNSUPPORTED,
+    JBI_CREATE_UNSUPPORTED = 2,
 } jbi_create_status;
 
 struct jbi_backend;
@@ -51,6 +53,10 @@ typedef struct jbi_backend *(*jbi_backend_factory)(const struct jbi_config *cfg,
  * backend_version, reads version before anything else, and refuses
  * another release's request with status JBI_CREATE_UNSUPPORTED, touching
  * nothing after them. The core fills in every member before the call.
+ * The handshake only works between releases that have it: a 0.2 core has
+ * no jb_config.backend at all, and static archives of two releases linked
+ * into one program share every internal symbol, so they are never told
+ * apart (link both from one release).
  */
 struct jb_backend_request {
     /* The same in every release. */

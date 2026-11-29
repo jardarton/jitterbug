@@ -14,14 +14,14 @@ enum { MAX_THREADS = 64 };
    pointers, which a position-independent library would have to relocate
    (writable data). */
 static const char result_text[] = "ok\0invalid argument\0out of memory\0unsupported\0"
-                                  "unknown result";
-static const unsigned char result_at[] = {0, 3, 20, 34, 46};
+                                  "device lost\0unknown result";
+static const unsigned char result_at[] = {0, 3, 20, 34, 46, 58};
 
 const char *jb_result_string(jb_result result)
 {
     unsigned k = (unsigned)result;
 
-    return result_text + result_at[k < 4 ? k : 4];
+    return result_text + result_at[k < 5 ? k : 5];
 }
 
 const char *jb_error_string(const jb_context *jb)
@@ -48,10 +48,33 @@ jb_result jbi_api_fail(jb_context *jb, jb_result r, const char *fmt, ...)
     return r;
 }
 
+/* A device that has failed (jbi_backend.lost) is latched as a failure
+   whenever the sticky error is taken with nothing else latched, so that
+   jb_check and jb_end_frame keep saying it; logged the first time. */
+static void latch_lost(jb_context *jb)
+{
+    struct jbi_api *a = jb->api;
+    static const char detail[] = "the backend's device failed (lost, or out of memory in a "
+                                 "submission): nothing more is drawn";
+
+    if (!jbi_context_backend(jb)->lost || a->sticky != JB_OK)
+        return;
+    if (!a->lost_said) {
+        a->lost_said = 1;
+        (void)jbi_api_fail(jb, JB_ERROR_DEVICE_LOST, "%s", detail);
+        return;
+    }
+    a->sticky = JB_ERROR_DEVICE_LOST;
+    memcpy(a->sticky_detail, detail, sizeof detail);
+}
+
 jb_result jbi_api_take_error(jb_context *jb, const char **detail)
 {
     struct jbi_api *a = jb->api;
-    jb_result r = a->sticky;
+    jb_result r;
+
+    latch_lost(jb);
+    r = a->sticky;
 
     if (detail != NULL)
         *detail = r != JB_OK ? a->sticky_detail : "";
@@ -188,7 +211,7 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
                              "jb_create: scale %d is negative", c.scale);
     if (c.scale > JBI_MAX_SCALE)
         return create_failed(&c, result, JB_ERROR_UNSUPPORTED,
-                             "jb_create: scale %d: the software backend draws at 1x to %dx",
+                             "jb_create: scale %d: jitterbug draws at 1x to %dx",
                              c.scale, JBI_MAX_SCALE);
     if (c.width < 0 || c.width > JBI_VRAM_W || c.height < 0 || c.height > JBI_VRAM_H)
         return create_failed(&c, result, JB_ERROR_INVALID_ARGUMENT,
@@ -358,7 +381,7 @@ jb_result jb_set_scale(jb_context *jb, int scale)
                             scale);
     if (scale > JBI_MAX_SCALE)
         return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
-                            "jb_set_scale: scale %d: the software backend draws at 1x to %dx",
+                            "jb_set_scale: scale %d: jitterbug draws at 1x to %dx",
                             scale, JBI_MAX_SCALE);
     want = scale > 1 ? scale : 1;
     old = jbi_scale(jb);
@@ -368,6 +391,15 @@ jb_result jb_set_scale(jb_context *jb, int scale)
        a change of scale starts none. */
     if (jbi_configure(jb, want, DITHER_DEFAULT, jbi_threads(jb)) == want)
         return JB_OK;
+    /* Why the backend kept its scale (core/backend.h). */
+    if (jbi_context_backend(jb)->lost)
+        return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
+                            "jb_set_scale: the backend's device failed; still at %dx", old);
+    if (jbi_context_backend(jb)->refused == JBI_CREATE_UNSUPPORTED)
+        return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
+                            "jb_set_scale: the device cannot hold the %dx scaled VRAM (the log "
+                            "says why); still drawing at %dx",
+                            want, old);
     return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                         "jb_set_scale: no memory for the %dx scaled VRAM; still drawing at %dx",
                         want, old);

@@ -133,6 +133,18 @@ struct jbi_backend {
        backend all zero is a software one. */
     int kind;
     const char *device;
+    /*
+     * Set by the backend, read by the core. refused: why the last
+     * configure (which the core clears it before) that kept a scale other
+     * than the one asked for did
+     * (jbi_create_status, config.h: JBI_CREATE_UNSUPPORTED for a limit of
+     * the device or a driver refusing the plane; JBI_CREATE_OK, as a
+     * backend that never sets it leaves it, is taken as no memory). lost:
+     * not 0 once the device has failed (lost, or out of memory in a
+     * submission) and the backend draws nothing more; it stays set.
+     */
+    int refused;
+    int lost;
 };
 
 /* jbi_backend.kind, as include/jitterbug.h numbers them (JB_BACKEND_*). */

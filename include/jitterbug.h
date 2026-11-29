@@ -97,7 +97,8 @@ typedef enum jb_result {
     JB_OK = 0,
     JB_ERROR_INVALID_ARGUMENT = 1, /* a NULL or out-of-range argument */
     JB_ERROR_OUT_OF_MEMORY = 2,    /* an allocation failed; nothing changed */
-    JB_ERROR_UNSUPPORTED = 3       /* a valid request this build can't do */
+    JB_ERROR_UNSUPPORTED = 3,      /* a valid request this build can't do */
+    JB_ERROR_DEVICE_LOST = 4       /* the backend's device failed (jb_check) */
 } jb_result;
 
 /* A short constant description of a result code ("out of memory"), or
@@ -124,6 +125,17 @@ typedef struct jb_context jb_context;
  *
  * For jb NULL it returns JB_ERROR_INVALID_ARGUMENT with *detail
  * "no context".
+ *
+ * A backend's device that fails after the context is made (on Vulkan: the
+ * device lost, as when a driver resets a GPU that ran too long, or out of
+ * memory in a submission) is latched too: from then on, whenever nothing
+ * else is latched, jb_check and jb_end_frame return JB_ERROR_DEVICE_LOST,
+ * which stays as the failure does. The context draws nothing more; every
+ * other call still returns as before and is harmless (reads give zeros,
+ * jb_frame a black frame), jb_set_scale fails with JB_ERROR_DEVICE_LOST,
+ * and jb_destroy frees it. A program that wants to go on drawing makes a
+ * new context (on the same backend, or with jb_config.backend NULL on the
+ * software one). The software backend never fails this way.
  */
 JB_API jb_result jb_check(jb_context *jb, const char **detail);
 
@@ -145,7 +157,10 @@ typedef void (*jb_free_fn)(void *user, void *ptr);
  * pkg-config's jitterbug_vk). jb_backend_request is the library's own and
  * is not defined here: a program passes such a function in
  * jb_config.backend and never calls it, and there is no way to write one.
- * A backend library and this one must be the same release.
+ * A backend library and this one must be the same release: shared
+ * libraries of two releases are told apart, and the backend refuses with
+ * JB_ERROR_UNSUPPORTED; static archives of two releases linked into one
+ * program cannot be, so link both from one release.
  */
 typedef struct jb_backend_request jb_backend_request;
 typedef void (*jb_backend_fn)(jb_backend_request *request);
@@ -153,6 +168,11 @@ typedef void (*jb_backend_fn)(jb_backend_request *request);
 /*
  * How a context is made. All zero means every default, so
  * jb_create(&(jb_config){ .scale = 2 }, NULL) in C99 changes one thing.
+ * Zero the whole struct ({0}, a designated initialiser, or memset) before
+ * setting fields, never only the fields a program knows of: the struct
+ * grows at its end from one release to the next, and a field left
+ * indeterminate (backend, a function pointer, above all) is undefined
+ * behaviour when jb_create reads it.
  */
 typedef struct jb_config {
     /*
@@ -383,7 +403,11 @@ JB_API const char *jb_error_string(const jb_context *jb);
  * jb_frame's size becomes the display size times the new scale. The same
  * scale as now does nothing. Without memory for the new scale it is
  * JB_ERROR_OUT_OF_MEMORY and nothing changes: the context goes on at its
- * old scale with its picture as it was.
+ * old scale with its picture as it was. The same, but
+ * JB_ERROR_UNSUPPORTED, when the backend's device cannot hold the new
+ * scale's VRAM for another reason (on Vulkan, a limit of the device or the
+ * driver refusing it; the log says which), and JB_ERROR_DEVICE_LOST once
+ * the device has failed (jb_check).
  *
  * jb_set_threads: jb_config.threads, with its range; the pixels do not
  * depend on it, and nothing drawn changes. The same value as now does

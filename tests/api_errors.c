@@ -197,6 +197,7 @@ static void strings(void)
     check_str("JB_ERROR_OUT_OF_MEMORY", jb_result_string(JB_ERROR_OUT_OF_MEMORY),
               "out of memory");
     check_str("JB_ERROR_UNSUPPORTED", jb_result_string(JB_ERROR_UNSUPPORTED), "unsupported");
+    check_str("JB_ERROR_DEVICE_LOST", jb_result_string(JB_ERROR_DEVICE_LOST), "device lost");
     check_str("an unknown result", jb_result_string((jb_result)99), "unknown result");
     check_str("an unknown negative result", jb_result_string((jb_result)-1), "unknown result");
     check_str("jb_error_string(NULL)", jb_error_string(NULL), "no context");

@@ -26,6 +26,16 @@
  *     forced or not: never unsupported, and never a fallback to the
  *     software backend; every allocation is freed each time.
  *
+ *   test_api_backend limit
+ *     Vulkan works here, but the device's storage buffers hold 5 MB (the
+ *     test's environment sees to that: tests/vk_fake_loader.c as
+ *     JB_VULKAN_LOADER, with JB_FAKE_VULKAN=storage=5242880): forced, 1x
+ *     and 2x are made on Vulkan and 3x is JB_ERROR_UNSUPPORTED, saying
+ *     why, and with the fallback 3x is the software backend; a Vulkan
+ *     context at 2x asked for 3x or 4x is refused with JB_ERROR_UNSUPPORTED
+ *     and keeps its scale, its frame and its VRAM as they were (still the
+ *     software backend's at 2x), and is then set to 1x.
+ *
  * Every log message is printed ("log: "), so that the test fails on a
  * validation error (JB_VULKAN_VALIDATION=1, tests/CMakeLists.txt). Exit
  * status 0 when every check passes.
@@ -115,6 +125,25 @@ static unsigned long long fnv(const void *data, size_t n, unsigned long long h)
     return h;
 }
 
+/* What a context shows and holds: the frame's bytes and the whole 1x VRAM,
+   hashed together (0 when a call failed). */
+static unsigned long long observe(jb_context *jb)
+{
+    static uint16_t vram[1024 * 512];
+    const uint8_t *frame;
+    int w = 0, h = 0, ok = 1;
+    unsigned long long hash = 0xcbf29ce484222325ull;
+
+    frame = jb_frame(jb, &w, &h);
+    ok &= frame != NULL;
+    if (frame != NULL)
+        hash = fnv(frame, (size_t)w * (size_t)h * 4, hash);
+    ok &= jb_vram_read(jb, 0, 0, 1024, 512, vram) == JB_OK;
+    hash = fnv(vram, sizeof vram, hash);
+    ok &= jb_check(jb, NULL) == JB_OK;
+    return ok ? hash : 0;
+}
+
 /*
  * A scene through both levels, then what it left: the frame's bytes and
  * the whole 1x VRAM, hashed together (0 when a call failed). Dithered
@@ -125,16 +154,14 @@ static unsigned long long fnv(const void *data, size_t n, unsigned long long h)
 static unsigned long long scene(jb_context *jb)
 {
     static uint8_t texels[16 * 16];
-    static uint16_t vram[1024 * 512];
     uint16_t palette[16];
     jb_texture_desc desc;
     jb_texture tex;
     jb_poly quad;
     jb_line line;
     jb_sprite sprite;
-    const uint8_t *frame;
-    int w = 0, h = 0, ok = 1;
-    unsigned long long hash = 0xcbf29ce484222325ull;
+    int ok = 1;
+    unsigned long long hash;
 
     for (int i = 0; i < 16 * 16; ++i)
         texels[i] = (uint8_t)((i % 16 + i / 16) % 16);
@@ -178,15 +205,8 @@ static unsigned long long scene(jb_context *jb)
 
     ok &= jb_vram_copy(jb, 0, 0, 700, 300, 64, 48) == JB_OK;
     ok &= jb_vram_fill(jb, 720, 320, 32, 16, JB_RGB(9, 99, 199)) == JB_OK;
-
-    frame = jb_frame(jb, &w, &h);
-    ok &= frame != NULL;
-    if (frame != NULL)
-        hash = fnv(frame, (size_t)w * (size_t)h * 4, hash);
-    ok &= jb_vram_read(jb, 0, 0, 1024, 512, vram) == JB_OK;
-    hash = fnv(vram, sizeof vram, hash);
-    ok &= jb_check(jb, NULL) == JB_OK;
     ok &= jb_texture_destroy(jb, &tex) == JB_OK;
+    hash = observe(jb);
     return ok ? hash : 0;
 }
 
@@ -371,15 +391,79 @@ static void vulkan(const char *device)
     quiet = 0;
 }
 
+static void limit(void)
+{
+    char what[120];
+    jb_result r = JB_OK;
+    jb_context *jb;
+    unsigned long long before, want = soft_scene(2, 0);
+    int w = 0, h = 0;
+
+    for (int s = 1; s <= 3; ++s) {
+        jb_config c = config(s, 1);
+
+        logged[0] = '\0';
+        jb = jb_create(&c, &r);
+        snprintf(what, sizeof what, "forced at %dx: %s", s, s < 3 ? "on Vulkan" : "unsupported");
+        check(what, s < 3 ? jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN
+                          : jb == NULL && r == JB_ERROR_UNSUPPORTED,
+              1);
+        jb_destroy(jb);
+    }
+    check("3x: the limit said", has("more than the device's storage buffers hold"), 1);
+    {
+        jb_config c = config(3, 0);
+
+        jb = jb_create(&c, &r);
+        check("3x with the fallback: software", jb_backend(jb), JB_BACKEND_SOFTWARE);
+        jb_destroy(jb);
+    }
+
+    {
+        jb_config c = config(2, 1);
+
+        jb = jb_create(&c, &r);
+    }
+    check("2x: on Vulkan", jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+    if (jb == NULL)
+        return;
+    before = scene(jb);
+    check("2x: the software backend's pixels", before != 0 && before == want, 1);
+    for (int s = 3; s <= 4; ++s) {
+        logged[0] = '\0';
+        snprintf(what, sizeof what, "2x set to %dx: unsupported", s);
+        check(what, jb_set_scale(jb, s), JB_ERROR_UNSUPPORTED);
+        snprintf(what, sizeof what, "2x set to %dx: the limit said", s);
+        check(what, has("more than the device's storage buffers hold"), 1);
+        jb_check(jb, NULL); /* the refusal, latched */
+        jb_frame(jb, &w, &h);
+        snprintf(what, sizeof what, "2x set to %dx: still 2x", s);
+        check(what, w == 640 && h == 480, 1);
+        snprintf(what, sizeof what, "2x set to %dx: frame and VRAM as they were", s);
+        check(what, observe(jb) == before, 1);
+    }
+    check("then to 1x", jb_set_scale(jb, 1), JB_OK);
+    jb_frame(jb, &w, &h);
+    check("at 1x", w == 320 && h == 240, 1);
+    check("still on Vulkan", jb_backend(jb), JB_BACKEND_VULKAN);
+    jb_destroy(jb);
+    check("memory freed", mem.live, 0);
+}
+
 int main(int argc, char **argv)
 {
     mem.left = -1;
+    if (argc == 2 && strcmp(argv[1], "limit") == 0) {
+        limit();
+        printf("api_backend limit: %d checks, %d failures\n", checks, failures);
+        return failures != 0;
+    }
     if (argc == 3 && strcmp(argv[1], "unavailable") == 0) {
         unavailable(argv[2]);
     } else if (argc == 3 && strcmp(argv[1], "vulkan") == 0) {
         vulkan(argv[2]);
     } else {
-        fprintf(stderr, "usage: test_api_backend unavailable TEXT | vulkan DEVICE\n");
+        fprintf(stderr, "usage: test_api_backend unavailable TEXT | vulkan DEVICE | limit\n");
         return 2;
     }
     printf("api_backend %s: %d checks, %d failures\n", argv[1], checks, failures);

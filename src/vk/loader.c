@@ -120,6 +120,13 @@ static int open_loader(jbi_vk_device *d, const char *name)
     } else {
         for (i = 0; i < sizeof names / sizeof names[0] && d->lib == NULL; ++i)
             d->lib = open_lib(names[i]);
+#ifdef JBI_VK_LOADER_DEFAULT
+        /* The build's own (CMake JB_VULKAN_LOADER_DEFAULT), after the
+           platform's names: where the loader is on no library path, as in
+           a Nix store. */
+        if (d->lib == NULL)
+            d->lib = open_lib(JBI_VK_LOADER_DEFAULT);
+#endif
     }
     if (d->lib == NULL) {
         jbi_vk_log(d, "jitterbug: no Vulkan loader (%s)", name != NULL ? name : names[0]);
@@ -348,7 +355,11 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     r = JBI_VK_TRY(d, CreateInstance, &info, NULL, &d->instance);
     if (r != VK_SUCCESS) {
         d->instance = VK_NULL_HANDLE;
-        jbi_vk_log(d, "jitterbug: vkCreateInstance failed (%d)", (int)r);
+        if (r == VK_ERROR_INCOMPATIBLE_DRIVER)
+            jbi_vk_log(d, "jitterbug: no Vulkan driver the loader can use (vkCreateInstance: "
+                          "VK_ERROR_INCOMPATIBLE_DRIVER)");
+        else
+            jbi_vk_log(d, "jitterbug: vkCreateInstance failed (%d)", (int)r);
         return jbi_vk_result(r);
     }
 
@@ -638,8 +649,12 @@ int jbi_vk_device_idle(jbi_vk_device *d)
 {
     VkResult r = VK_ERROR_UNKNOWN;
 
-    for (int tries = 0; tries < 3 && r != VK_SUCCESS; ++tries)
+    for (int tries = 0; tries < 3 && r != VK_SUCCESS && r != VK_ERROR_DEVICE_LOST; ++tries)
         r = JBI_VK_TRY(d, DeviceWaitIdle, d->device);
+    if (r == VK_ERROR_DEVICE_LOST) {
+        jbi_vk_log(d, "jitterbug: the Vulkan device is lost; its objects are destroyed");
+        return 1;
+    }
     if (r != VK_SUCCESS)
         jbi_vk_log(d, "jitterbug: vkDeviceWaitIdle failed (Vulkan result %d)", (int)r);
     return r == VK_SUCCESS;

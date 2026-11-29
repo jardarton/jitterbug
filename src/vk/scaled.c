@@ -45,7 +45,7 @@ int jbi_vk_scaled_set(jbi_vk *s, int scale)
                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     jbi_vk_buffer fresh;
-    int old = s->scale;
+    int old = s->scale, r;
 
     scale = scale < 1 ? 1 : scale > JBI_MAX_SCALE ? JBI_MAX_SCALE : scale;
     if (scale == old) {
@@ -55,6 +55,7 @@ int jbi_vk_scaled_set(jbi_vk *s, int scale)
         return scale;
     }
     if (scale > 1 && !jbi_vk_plane_fits(s, scale)) {
+        s->base.refused = JBI_CREATE_UNSUPPORTED;
         jbi_vk_log(&s->dev,
                    "jitterbug: a %dx scaled VRAM is more than the device's storage buffers hold "
                    "(%u bytes); drawing at %dx",
@@ -67,6 +68,7 @@ int jbi_vk_scaled_set(jbi_vk *s, int scale)
        failed nothing can be shown finished, so nothing changes. */
     jbi_vk_finish(s);
     if (s->failed) {
+        s->base.refused = JBI_CREATE_UNSUPPORTED;
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; still at %dx", old);
         return old;
     }
@@ -76,9 +78,16 @@ int jbi_vk_scaled_set(jbi_vk *s, int scale)
        picture is still there, untouched, as in soft. */
     drop(s, 1);
     memset(&fresh, 0, sizeof fresh);
-    if (scale > 1 && jbi_vk_buffer_create(&s->dev, &fresh, jbi_vk_plane_bytes(scale), usage, 0,
-                                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != JBI_VK_OK) {
-        jbi_vk_log(&s->dev, "jitterbug: no memory for %dx internal resolution; drawing at %dx",
+    r = scale > 1 ? jbi_vk_buffer_create(&s->dev, &fresh, jbi_vk_plane_bytes(scale), usage, 0,
+                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                  : JBI_VK_OK;
+    if (r != JBI_VK_OK) {
+        /* Out of memory is a fallback to the old scale, as in soft; any
+           other refusal is the device's, which jb_create and jb_set_scale
+           report as unsupported (backend.h, refused). */
+        s->base.refused = r == JBI_VK_NO_MEMORY ? JBI_CREATE_NO_MEMORY : JBI_CREATE_UNSUPPORTED;
+        jbi_vk_log(&s->dev, "jitterbug: %s for %dx internal resolution; drawing at %dx",
+                   r == JBI_VK_NO_MEMORY ? "no memory" : "the Vulkan driver refused the plane",
                    scale, old);
         return old;
     }

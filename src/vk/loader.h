@@ -158,7 +158,11 @@ int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_al
    was, or jbi_vk_device_idle said so). */
 void jbi_vk_device_close(jbi_vk_device *d);
 /* Whether the device is idle: vkDeviceWaitIdle succeeded, at the third try
-   at most. */
+   at most, or the device is lost (VK_ERROR_DEVICE_LOST, which is not
+   tried again): a lost device runs nothing more, and its objects, the
+   device and the instance may then be destroyed (the Vulkan
+   specification, "Lost Device"). Any other failure leaves completion
+   uncertain: not idle. */
 int jbi_vk_device_idle(jbi_vk_device *d);
 /*
  * Lets go of a device that could not be shown idle without destroying it

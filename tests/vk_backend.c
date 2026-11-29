@@ -4113,9 +4113,12 @@ static void test_teardown_faults(void)
     f[0].call = "vkWaitSemaphores";
     f[0].skip = 1; /* creation's wait succeeds */
     f[0].result = VK_OOM;
+    /* Out of memory, not VK_ERROR_DEVICE_LOST: a lost device is idle by
+       definition and torn down (vk_entry.c), but this one may still be
+       running the work the failed wait could not see finish. */
     f[1].call = "vkDeviceWaitIdle";
     f[1].skip = 0;
-    f[1].result = VK_LOST;
+    f[1].result = VK_OOM;
     quiet_log = 1;
     b = create_faults(f, 2, &result);
     if (b == NULL) {

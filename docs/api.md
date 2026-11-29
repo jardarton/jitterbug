@@ -19,7 +19,7 @@ Header section: `Results`.
 
 - `JB_VERSION_MAJOR`, `JB_VERSION_MINOR`, `JB_VERSION_PATCH`, `JB_VERSION` — compile-time version macros (`0.3.0`).
 - `jb_version()`, `jb_version_string()` — runtime version check.
-- `jb_result` — `JB_OK`, `JB_ERROR_INVALID_ARGUMENT`, `JB_ERROR_OUT_OF_MEMORY`, `JB_ERROR_UNSUPPORTED`. `jb_result_string(r)` gives a short constant string.
+- `jb_result` — `JB_OK`, `JB_ERROR_INVALID_ARGUMENT`, `JB_ERROR_OUT_OF_MEMORY`, `JB_ERROR_UNSUPPORTED`, `JB_ERROR_DEVICE_LOST` (the backend's device failed; see [Backends](#backends)). `jb_result_string(r)` gives a short constant string.
 - `jb_error_string(jb)` — detail of the most recent failed call on `jb`.
 - `jb_check(jb, &detail)` — sticky error. Every failing call on a context latches the *first* failure until `jb_check` or `jb_end_frame` consumes and clears it, so frame rendering code can draw unchecked and inspect `jb_end_frame(jb)` once at the end.
 
@@ -58,7 +58,12 @@ jb_context *jb = jb_create(&cfg, &result);
 printf("drawing with %s\n", jb_backend_name(jb));
 ```
 
-The Vulkan backend chooses a discrete GPU first, then an integrated, virtual or CPU device. Environment variables, read when a context is made, override it for development and support: `JB_VULKAN_DEVICE` (a device index or part of its name; only that device is tried), `JB_VULKAN_VALIDATION=1` (Khronos' validation layer, messages to the log) and `JB_VULKAN_LOADER` (the Vulkan loader to open). Each context has its own Vulkan instance and device, so the threading contract above is unchanged. A device that fails after creation (lost, or out of memory in a submission) is logged once, and the context then draws nothing and reads back zeros; calls do not return an error for it.
+The Vulkan backend chooses a discrete GPU first, then an integrated, virtual or CPU device. Environment variables, read when a context is made, override it for development and support: `JB_VULKAN_DEVICE` (a device index or part of its name; only that device is tried), `JB_VULKAN_VALIDATION=1` (Khronos' validation layer, messages to the log) and `JB_VULKAN_LOADER` (the Vulkan loader to open). Without `JB_VULKAN_LOADER` the platform's loader names are tried, then the one the build was given (CMake `JB_VULKAN_LOADER_DEFAULT`; the flake's packages name their own `vulkan-loader`, which is on no library path). Each context has its own Vulkan instance and device, so the threading contract above is unchanged.
+
+- **Device loss:** a device that fails after creation (lost — for example when the driver resets a GPU whose work ran too long — or out of memory in a submission) is logged once and latched like any failure: from then on `jb_check` and `jb_end_frame` return `JB_ERROR_DEVICE_LOST` whenever nothing else is latched. The context draws nothing more; its other calls stay harmless (reads give zeros), `jb_set_scale` fails with `JB_ERROR_DEVICE_LOST`, and `jb_destroy` frees it. To go on drawing, make a new context. The software backend never fails this way.
+- **Scales the device cannot hold:** `jb_set_scale` to a scale whose VRAM the device cannot hold (a limit, or the driver refusing it) is `JB_ERROR_UNSUPPORTED`; without memory it is `JB_ERROR_OUT_OF_MEMORY`. Either way the context keeps its scale and picture.
+- **Zero the whole `jb_config`** (`= {0}` or `memset`) before setting fields: `jb_config` grows at its end between releases, and an indeterminate `backend` pointer is undefined behaviour.
+- **Same release:** `jitterbug_vk` and `libjitterbug` must come from one release. Shared libraries of two releases are told apart (`JB_ERROR_UNSUPPORTED`, logged); static archives of two releases linked together cannot be.
 
 ## Runtime switches
 

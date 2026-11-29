@@ -15,6 +15,7 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r)
         s->fail_result = r;
     }
     s->failed = 1;
+    s->base.lost = 1; /* for the core: the context reports it (jb_check) */
 }
 
 /* ------------------------------------------------------------------------ */

@@ -14,10 +14,24 @@
  *     backend for it, until the device has what it needs;
  *   - host memory running out in the driver (vkCreateDevice failing with
  *     VK_ERROR_OUT_OF_HOST_MEMORY) likewise;
+ *   - the same at 2x, where the scaled plane is one of the buffers: out of
+ *     memory (vkAllocateMemory) stays JB_ERROR_OUT_OF_MEMORY; any other
+ *     refusal of a buffer (vkCreateBuffer failing with VK_ERROR_UNKNOWN
+ *     after each number of good calls in turn), the scaled plane's
+ *     included, is JB_ERROR_UNSUPPORTED forced and the software backend at
+ *     2x with the fallback, never taken for a lack of memory;
  *   - a driver that will not start (vkCreateInstance failing with
  *     VK_ERROR_INITIALIZATION_FAILED or VK_ERROR_INCOMPATIBLE_DRIVER) is
  *     JB_ERROR_UNSUPPORTED forced, and the software backend with the
  *     fallback;
+ *   - the device lost mid-frame (vkWaitSemaphores, or vkQueueSubmit,
+ *     failing with VK_ERROR_DEVICE_LOST after creation's): jb_check and
+ *     jb_end_frame report JB_ERROR_DEVICE_LOST, again and again, logged
+ *     once; every later call is harmless (reads zeros, a frame, and
+ *     jb_set_scale JB_ERROR_DEVICE_LOST); jb_destroy frees every host
+ *     allocation, and where vkDeviceWaitIdle confirms the loss it destroys
+ *     the device's objects, the device and the instance rather than
+ *     abandoning them;
  *   - the loader: JB_VULKAN_LOADER naming one that is not there is
  *     unsupported, and an option naming one overrides it.
  *
@@ -39,7 +53,9 @@ enum {
     VK_OOM_HOST = -1,   /* VK_ERROR_OUT_OF_HOST_MEMORY */
     VK_OOM_DEVICE = -2, /* VK_ERROR_OUT_OF_DEVICE_MEMORY */
     VK_INIT_FAILED = -3,
-    VK_INCOMPATIBLE = -9
+    VK_LOST = -4,
+    VK_INCOMPATIBLE = -9,
+    VK_UNKNOWN = -13
 };
 
 static int failures, checks;
@@ -68,8 +84,27 @@ static void log_fn(void *user, const char *message)
 
 /* The options the entry point below passes. */
 static jbi_vk_options opt;
-static jbi_vk_fault fault;
+static jbi_vk_fault fault[2];
 static int validation;
+
+/* Host allocations still live. */
+static long live;
+
+static void *count_alloc(void *user, size_t size)
+{
+    void *p = malloc(size);
+
+    (void)user;
+    live += p != NULL;
+    return p;
+}
+
+static void count_free(void *user, void *p)
+{
+    (void)user;
+    --live;
+    free(p);
+}
 
 static void faulty_vulkan(jb_backend_request *req)
 {
@@ -80,19 +115,33 @@ static void set_fault(const char *call, int skip, int result)
 {
     memset(&opt, 0, sizeof opt);
     opt.validation = validation;
-    fault.call = call;
-    fault.skip = skip;
-    fault.result = result;
-    opt.faults = call != NULL ? &fault : NULL;
+    fault[0].call = call;
+    fault[0].skip = skip;
+    fault[0].result = result;
+    opt.faults = call != NULL ? fault : NULL;
     opt.nfaults = call != NULL;
 }
+
+/* A second call made to fail, after set_fault's. */
+static void add_fault(const char *call, int skip, int result)
+{
+    fault[1].call = call;
+    fault[1].skip = skip;
+    fault[1].result = result;
+    opt.nfaults = 2;
+}
+
+static int create_scale = 1;
 
 static jb_context *create(int fallback, jb_result *r)
 {
     jb_config c;
 
     memset(&c, 0, sizeof c);
+    c.scale = create_scale;
     c.log = log_fn;
+    c.alloc = count_alloc;
+    c.free = count_free;
     c.backend = faulty_vulkan;
     c.backend_fallback = fallback;
     logged[0] = '\0';
@@ -163,12 +212,136 @@ static int in_turn(const char *call, int result, jb_result want)
 
 static void test_memory(void)
 {
-    int n = in_turn("vkAllocateMemory", VK_OOM_DEVICE, JB_ERROR_OUT_OF_MEMORY);
+    int n = in_turn("vkAllocateMemory", VK_OOM_DEVICE, JB_ERROR_OUT_OF_MEMORY), n2;
 
     printf("device memory: %d allocations at creation\n", n);
     check("device memory: allocations at creation", n > 0, 1);
     n = in_turn("vkCreateDevice", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY);
     check("host memory in vkCreateDevice: one call", n, 1);
+    /* At 2x, the scaled plane one allocation more. */
+    create_scale = 2;
+    n2 = in_turn("vkAllocateMemory", VK_OOM_DEVICE, JB_ERROR_OUT_OF_MEMORY);
+    create_scale = 1;
+    printf("device memory: %d allocations at creation at 2x\n", n2);
+    check("device memory at 2x: the scaled plane's allocation too", n2 > n, 1);
+    check("device memory: all freed", live, 0);
+}
+
+/* At 2x, every buffer refused in turn for a reason other than memory,
+   the scaled plane's among them: unsupported forced, the software
+   backend at 2x with the fallback. */
+static void test_buffers_refused(void)
+{
+    char what[200];
+    int skip, made = 0;
+
+    create_scale = 2;
+    for (skip = 0; skip < 64 && !made; ++skip) {
+        jb_result r = JB_OK;
+        jb_context *jb;
+
+        set_fault("vkCreateBuffer", skip, VK_UNKNOWN);
+        jb = create(0, &r);
+        if (jb != NULL) {
+            snprintf(what, sizeof what, "vkCreateBuffer after %d: on Vulkan at 2x", skip);
+            check(what, jb_backend(jb) == JB_BACKEND_VULKAN && jb_set_scale(jb, 2) == JB_OK, 1);
+            jb_destroy(jb);
+            made = 1;
+            break;
+        }
+        snprintf(what, sizeof what, "vkCreateBuffer failing after %d: unsupported", skip);
+        check(what, r, JB_ERROR_UNSUPPORTED);
+        jb = create(1, &r);
+        snprintf(what, sizeof what, "vkCreateBuffer failing after %d, fallback: software at 2x",
+                 skip);
+        check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_SOFTWARE, 1);
+        if (jb != NULL) {
+            int w = 0, h = 0;
+
+            jb_frame(jb, &w, &h);
+            check("the fallback at 2x: a 2x frame", w, 640);
+        }
+        jb_destroy(jb);
+    }
+    create_scale = 1;
+    printf("buffers at 2x: %d made before the last\n", skip);
+    check("buffers refused at 2x: a context in the end", made, 1);
+    check("buffers refused at 2x: several buffers, the scaled plane last", skip > 1, 1);
+    check("buffers refused: all freed", live, 0);
+}
+
+/* Counts the occurrences of text in the log. */
+static int said(const char *text)
+{
+    int n = 0;
+
+    for (const char *p = logged; (p = strstr(p, text)) != NULL; p += strlen(text))
+        ++n;
+    return n;
+}
+
+/* A frame that needs the device: a fill, the frame ended, then read. */
+static jb_result frame(jb_context *jb, uint16_t *px)
+{
+    jb_result r;
+    int w, h;
+
+    jb_begin_frame(jb, JB_RGB(255, 0, 0));
+    r = jb_end_frame(jb);
+    jb_vram_fill(jb, 0, 0, 16, 16, JB_RGB(0, 255, 0));
+    *px = 0x1234;
+    jb_vram_read(jb, 4, 4, 1, 1, px);
+    jb_frame(jb, &w, &h);
+    return r;
+}
+
+static void test_device_lost(void)
+{
+    const char *calls[2] = {"vkWaitSemaphores", "vkQueueSubmit"};
+
+    for (int i = 0; i < 2; ++i) {
+        char what[160];
+        const char *detail = "";
+        jb_result r = JB_OK;
+        jb_context *jb;
+        uint16_t px = 0;
+
+        set_fault(calls[i], 1, VK_LOST);
+        if (i == 1) /* the loss confirmed at teardown */
+            add_fault("vkDeviceWaitIdle", 0, VK_LOST);
+        jb = create(0, &r);
+        snprintf(what, sizeof what, "%s lost: created on Vulkan", calls[i]);
+        check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+        if (jb == NULL)
+            continue;
+        frame(jb, &px);
+        frame(jb, &px);
+        snprintf(what, sizeof what, "%s lost: jb_check says so", calls[i]);
+        check(what, jb_check(jb, &detail), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "%s lost: with its detail", calls[i]);
+        check(what, strstr(detail, "device failed") != NULL, 1);
+        snprintf(what, sizeof what, "%s lost: again at the next frame's end", calls[i]);
+        check(what, frame(jb, &px), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "%s lost: and at jb_check after that", calls[i]);
+        check(what, jb_check(jb, NULL), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "%s lost: reads give zeros", calls[i]);
+        check(what, px, 0);
+        snprintf(what, sizeof what, "%s lost: jb_set_scale", calls[i]);
+        check(what, jb_set_scale(jb, 2), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "%s lost: still on Vulkan", calls[i]);
+        check(what, jb_backend(jb), JB_BACKEND_VULKAN);
+        snprintf(what, sizeof what, "%s lost: latched with a message once", calls[i]);
+        check(what, said("device failed (lost"), 1);
+        logged[0] = '\0';
+        jb_destroy(jb);
+        snprintf(what, sizeof what, "%s lost: every allocation freed", calls[i]);
+        check(what, live, 0);
+        snprintf(what, sizeof what, "%s lost: %s", calls[i],
+                 i == 1 ? "a confirmed loss destroys the device" : "an idle device destroyed");
+        check(what, said("left as they are (leaked)"), 0);
+        if (i == 1)
+            check("a confirmed loss: said", said("the Vulkan device is lost"), 1);
+    }
 }
 
 static void test_driver(void)
@@ -229,7 +402,9 @@ int main(int argc, char **argv)
     }
     test_requests();
     test_memory();
+    test_buffers_refused();
     test_driver();
+    test_device_lost();
     test_loader();
     printf("vk_entry: %d checks, %d failures\n", checks, failures);
     return failures != 0;

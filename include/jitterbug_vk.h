@@ -32,8 +32,8 @@
  * timelineSemaphore, and a compute queue; and above 1x, storage buffers
  * of 1 MB x scale x scale (maxStorageBufferRange: every Vulkan device
  * holds 8x's 64 MB). Without them jb_create fails with
- * JB_ERROR_UNSUPPORTED (or, for jb_set_scale, JB_ERROR_OUT_OF_MEMORY with
- * the old scale kept), and the log says what is missing.
+ * JB_ERROR_UNSUPPORTED (and jb_set_scale too, with the old scale and its
+ * picture kept), and the log says what is missing.
  *
  * Choosing the device: among the devices with what it needs, a discrete
  * GPU first, then an integrated one, a virtual one, a CPU one, and the
@@ -55,13 +55,19 @@
  *                         developing jitterbug: without the layer it is
  *                         JB_ERROR_UNSUPPORTED.
  *   JB_VULKAN_LOADER      the Vulkan loader to open instead of the
- *                         platform's, a file name or a path.
+ *                         platform's, a file name or a path. Without it
+ *                         the platform's names are tried, then the one
+ *                         the build was given (CMake JB_VULKAN_LOADER_DEFAULT,
+ *                         as the flake's packages are, for a loader on no
+ *                         library path).
  * Empty is the same as unset.
  *
  * After creation: a device that fails (lost, or out of memory in a
- * submission) is reported to the log once; from then on the context draws
- * nothing more, and reads back and shows zeros. Calls do not return an
- * error for it.
+ * submission) is reported to the log once, and jb_check and jb_end_frame
+ * report JB_ERROR_DEVICE_LOST from then on (jitterbug.h, jb_check); the
+ * context draws nothing more, and reads back and shows zeros. A device
+ * reset by its driver (a submission running too long, a driver update) is
+ * the usual cause; a new context starts on it afresh.
  */
 #ifndef JITTERBUG_VK_H
 #define JITTERBUG_VK_H
@@ -90,8 +96,8 @@ extern "C" {
  * made with it is on Vulkan (jb_backend gives JB_BACKEND_VULKAN), or
  * jb_create fails: JB_ERROR_UNSUPPORTED for no Vulkan loader, no device
  * with what the backend needs (above), a scale whose VRAM the device
- * cannot hold, a driver that will not start, or a jitterbug of another
- * release; JB_ERROR_OUT_OF_MEMORY when host memory (jb_config.alloc, or
+ * cannot hold (a limit, or the driver refusing it), a driver that will not
+ * start, or a jitterbug of another release; JB_ERROR_OUT_OF_MEMORY when host memory (jb_config.alloc, or
  * the driver's) or device memory runs out. It never falls back by itself:
  * jb_config.backend_fallback does that, for JB_ERROR_UNSUPPORTED only.
  */

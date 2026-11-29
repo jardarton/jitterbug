@@ -254,7 +254,8 @@ endif()
 #   api_backend_no_driver  a loader with no driver (VK_DRIVER_FILES naming
 #                          none): the same
 #   api_backend_no_device  JB_VULKAN_DEVICE naming a device that is not
-#                          there: the same
+#                          there: the same (and api_backend_no_devices,
+#                          _no_int64 and _limit below)
 #   api_backend_vulkan     on lavapipe, with validation: forced and with the
 #                          fallback, on Vulkan with the software backend's
 #                          pixels, and every host allocation failing in
@@ -276,7 +277,7 @@ if(TARGET jitterbug_vk)
     "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/no-such-vulkan/libvulkan.so.1")
   if(JB_LAVAPIPE_ICD)
     add_test(NAME api_backend_no_driver
-      COMMAND test_api_backend unavailable "vkCreateInstance failed (-9)")
+      COMMAND test_api_backend unavailable "no Vulkan driver the loader can use")
     add_test(NAME api_backend_no_device
       COMMAND test_api_backend unavailable "no suitable Vulkan device matches")
     add_test(NAME api_backend_vulkan COMMAND test_api_backend vulkan llvmpipe)
@@ -299,8 +300,35 @@ if(TARGET jitterbug_vk)
     add_test(NAME vk_entry COMMAND test_vk_entry ${_jb_vk_validation})
     set_tests_properties(vk_entry PROPERTIES ENVIRONMENT "${_jb_vk_env}")
 
+    # What lavapipe has, taken away by a loader of the tests' own in front
+    # of the real one (vk_fake_loader.c, JB_FAKE_VULKAN):
+    #   api_backend_no_devices  the loader enumerates no device
+    #   api_backend_no_int64    the device lacks shaderInt64
+    #   api_backend_limit       its storage buffers hold 5 MB: 3x is
+    #                           unsupported at creation and as a resize,
+    #                           which keeps the old scale and pixels
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_library(jb_vk_fake_loader MODULE vk_fake_loader.c)
+      target_include_directories(jb_vk_fake_loader SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
+      target_link_libraries(jb_vk_fake_loader PRIVATE ${CMAKE_DL_LIBS})
+      set_target_properties(jb_vk_fake_loader PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
+        PREFIX "lib" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+      set(_jb_fake "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/libjb_vk_fake_loader.so")
+      add_test(NAME api_backend_no_devices
+        COMMAND test_api_backend unavailable "jitterbug: no Vulkan device")
+      add_test(NAME api_backend_no_int64 COMMAND test_api_backend unavailable "lacks shaderInt64")
+      add_test(NAME api_backend_limit COMMAND test_api_backend limit)
+      set_tests_properties(api_backend_no_devices PROPERTIES ENVIRONMENT
+        "${_jb_vk_env};${_jb_fake};JB_FAKE_VULKAN=no-devices")
+      set_tests_properties(api_backend_no_int64 PROPERTIES ENVIRONMENT
+        "${_jb_vk_env};${_jb_fake};JB_FAKE_VULKAN=no-int64")
+      set_tests_properties(api_backend_limit PROPERTIES ENVIRONMENT
+        "${_jb_vk_api_env};${_jb_fake};JB_FAKE_VULKAN=storage=5242880")
+      set(_jb_vk_fake_tests api_backend_no_devices api_backend_no_int64 api_backend_limit)
+    endif()
     set(_jb_vk_api_tests api_backend_no_driver api_backend_no_device api_backend_vulkan
-      vk_entry)
+      vk_entry ${_jb_vk_fake_tests})
     set_tests_properties(${_jb_vk_api_tests} PROPERTIES
       FAIL_REGULAR_EXPRESSION "Vulkan validation error")
     if(_jb_vk_env_mod)

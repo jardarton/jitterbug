@@ -25,6 +25,12 @@ option(JB_INSTALL "Install the library, its header, CMake package and pkg-config
   ${PROJECT_IS_TOP_LEVEL})
 set(JB_LAVAPIPE_ICD "$ENV{JB_LAVAPIPE_ICD}" CACHE FILEPATH
   "Mesa's software Vulkan driver (lvp_icd.*.json), for Vulkan tests without a GPU")
+# The Vulkan loader jitterbug_vk opens when the platform's names
+# (libvulkan.so.1 ...) find none: a path, for an install whose loader is on
+# no library path (the flake's packages set it to their vulkan-loader's).
+# JB_VULKAN_LOADER at run time still overrides it.
+set(JB_VULKAN_LOADER_DEFAULT "" CACHE STRING
+  "The Vulkan loader the Vulkan backend opens when the platform's names find none")
 set(JB_VK_LAYER_PATH "$ENV{JB_VK_LAYER_PATH}" CACHE PATH
   "Khronos' validation layer (the directory of VkLayer_khronos_validation.json), for the Vulkan tests")
 
@@ -376,6 +382,10 @@ if(JB_HAVE_VULKAN)
     target_include_directories(${_t} SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
     if(NOT JB_THREADS)
       target_compile_definitions(${_t} PRIVATE JBI_NO_THREADS)
+    endif()
+    if(NOT JB_VULKAN_LOADER_DEFAULT STREQUAL "")
+      target_compile_definitions(${_t} PRIVATE
+        "JBI_VK_LOADER_DEFAULT=\"${JB_VULKAN_LOADER_DEFAULT}\"")
     endif()
   endforeach()
   foreach(_t jb_vk_internal jitterbug_vk_faults)

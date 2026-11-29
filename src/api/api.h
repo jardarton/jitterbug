@@ -132,6 +132,7 @@ struct jbi_api {
        name, with the device's (VK_MAX_PHYSICAL_DEVICE_NAME_SIZE, 256). */
     int backend_kind;
     char backend_name[272];
+    int lost_said; /* the device's failure has been latched once */
 
     jb_log_fn log;
     void *log_user;

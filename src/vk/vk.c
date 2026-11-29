@@ -842,6 +842,14 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         *result = r;
         return NULL;
     }
+    /* A scaled plane the device refused for a reason other than memory:
+       unsupported, as a limit is above, rather than the fallback to 1x
+       that jb_create reports as out of memory. */
+    if (s->base.refused == JBI_CREATE_UNSUPPORTED) {
+        release(s);
+        *result = JBI_VK_UNSUPPORTED;
+        return NULL;
+    }
     *result = JBI_VK_OK;
     return &s->base;
 }

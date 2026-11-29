@@ -105,6 +105,8 @@ void jbi_checkpoint_rollback(jb_context *ctx)
 
 int jbi_configure(jb_context *ctx, int scale, int dither, int threads)
 {
+    /* refused says why this configure, not an earlier one, kept a scale. */
+    ctx->backend->refused = JBI_CREATE_OK;
     if (!ctx->checkpoint_active)
         ctx->scale = ctx->backend->configure(ctx->backend, scale, dither, threads);
     return ctx->scale;

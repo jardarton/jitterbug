@@ -71,7 +71,11 @@ void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx)
 
 #include <pthread.h>
 #include <stdatomic.h>
+#ifdef _WIN32
+#include <windows.h> /* GetActiveProcessorCount; threads are winpthreads' */
+#else
 #include <unistd.h>
+#endif
 
 enum { SPIN = 4000 };
 
@@ -147,7 +151,11 @@ static void *worker_main(void *arg)
 
 int jbi_cpu_count(void)
 {
+#ifdef _WIN32
+    long n = (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     return n < 1 ? 1 : (int)n;
 }
 

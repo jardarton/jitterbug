@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "vk/dynlib.h"
+#include "vk_loader_default.h" /* JBI_VK_LOADER_DEFAULT, if the build has one (CMakeLists.txt) */
 
 void jbi_vk_log(const jbi_vk_device *d, const char *fmt, ...)
 {

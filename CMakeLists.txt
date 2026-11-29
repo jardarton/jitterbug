@@ -366,6 +366,19 @@ if(JB_HAVE_VULKAN)
   # makes chosen Vulkan calls fail, for the tests of the failure paths
   # (vk_backend). jitterbug_vk and jb_vk_internal have no hook in their
   # calls and refuse faults.
+  # vk_loader_default.h: JB_VULKAN_LOADER_DEFAULT as a C string (its
+  # backslashes, a Windows path's, and quotes escaped; anything else, ';'
+  # included, as it is), or nothing; rewritten only when it changes.
+  set(_jb_vk_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/vk_generated")
+  set(_jb_vk_loader_define "")
+  if(NOT JB_VULKAN_LOADER_DEFAULT STREQUAL "")
+    string(REPLACE "\\" "\\\\" _jb_vk_loader_c "${JB_VULKAN_LOADER_DEFAULT}")
+    string(REPLACE "\"" "\\\"" _jb_vk_loader_c "${_jb_vk_loader_c}")
+    set(_jb_vk_loader_define "#define JBI_VK_LOADER_DEFAULT \"${_jb_vk_loader_c}\"")
+  endif()
+  file(CONFIGURE OUTPUT "${_jb_vk_gen_dir}/vk_loader_default.h"
+    CONTENT "/* Made by CMake from JB_VULKAN_LOADER_DEFAULT (src/vk/loader.c). */\n@_jb_vk_loader_define@\n"
+    @ONLY)
   set(_jb_vk_targets jitterbug_vk)
   if(JB_TESTS)
     list(APPEND _jb_vk_targets jb_vk_internal jitterbug_vk_faults)
@@ -387,13 +400,9 @@ if(JB_HAVE_VULKAN)
     if(NOT JB_THREADS)
       target_compile_definitions(${_t} PRIVATE JBI_NO_THREADS)
     endif()
-    if(NOT JB_VULKAN_LOADER_DEFAULT STREQUAL "")
-      # A C string: its backslashes (a Windows path) and quotes escaped.
-      string(REPLACE "\\" "\\\\" _jb_vk_loader_c "${JB_VULKAN_LOADER_DEFAULT}")
-      string(REPLACE "\"" "\\\"" _jb_vk_loader_c "${_jb_vk_loader_c}")
-      target_compile_definitions(${_t} PRIVATE
-        "JBI_VK_LOADER_DEFAULT=\"${_jb_vk_loader_c}\"")
-    endif()
+    # JB_VULKAN_LOADER_DEFAULT, through a header (below) rather than a -D,
+    # which would split a path at a ';'.
+    target_include_directories(${_t} PRIVATE "${_jb_vk_gen_dir}")
   endforeach()
   foreach(_t jb_vk_internal jitterbug_vk_faults)
     if(TARGET ${_t})

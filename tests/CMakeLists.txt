@@ -122,29 +122,43 @@ set(JB_VK_TEST_ICD "$ENV{JB_VK_TEST_ICD}" CACHE FILEPATH
 set(JB_VK_TEST_VALIDATION "AUTO" CACHE STRING
   "The Vulkan tests with Khronos' validation layer: AUTO, ON or OFF")
 set_property(CACHE JB_VK_TEST_VALIDATION PROPERTY STRINGS AUTO ON OFF)
+# Non-empty strings, not CMake truth: a device index 0 (or a name such as
+# "N") is a choice, though if() reads it as false.
 set(_jb_vk_tests OFF)
 set(_jb_vk_device "")
-if(JB_HAVE_VULKAN AND JB_VK_TEST_DEVICE)
+set(_jb_vk_icd "")
+# The name the public API's tests (api_backend_vulkan) expect in
+# jb_backend_name: llvmpipe's on lavapipe, JB_VK_TEST_DEVICE's on a
+# device it names, and for an index any ("Vulkan: ", which every name
+# begins with).
+set(_jb_vk_api_name "")
+if(JB_HAVE_VULKAN AND NOT "${JB_VK_TEST_DEVICE}" STREQUAL "")
   set(_jb_vk_tests ON)
   set(_jb_vk_device "${JB_VK_TEST_DEVICE}")
   set(_jb_vk_icd "${JB_VK_TEST_ICD}")
   set(_jb_vk_on "${JB_VK_TEST_DEVICE}")
-elseif(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
+  if(_jb_vk_device MATCHES "^[0-9]+$")
+    set(_jb_vk_api_name "Vulkan: ")
+  else()
+    set(_jb_vk_api_name "${_jb_vk_device}")
+  endif()
+elseif(JB_HAVE_VULKAN AND NOT "${JB_LAVAPIPE_ICD}" STREQUAL "")
   set(_jb_vk_tests ON)
   set(_jb_vk_icd "${JB_LAVAPIPE_ICD}")
   set(_jb_vk_on lavapipe)
+  set(_jb_vk_api_name llvmpipe)
 endif()
 if(_jb_vk_tests)
   set(_jb_vk_env
     "VK_LOADER_LAYERS_DISABLE=~implicit~"
     "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp:print_suppressions=0")
-  if(_jb_vk_icd)
+  if(NOT _jb_vk_icd STREQUAL "")
     list(APPEND _jb_vk_env "VK_DRIVER_FILES=${_jb_vk_icd}" "VK_ICD_FILENAMES=${_jb_vk_icd}")
   endif()
   # vk_backend checks the name of the device it ran on (an index names
   # none).
   set(_jb_vk_expect_device --expect-device llvmpipe)
-  if(_jb_vk_device)
+  if(NOT _jb_vk_device STREQUAL "")
     list(APPEND _jb_vk_env "JB_VULKAN_DEVICE=${_jb_vk_device}")
     if(_jb_vk_device MATCHES "^[0-9]+$")
       set(_jb_vk_expect_device "")
@@ -189,7 +203,7 @@ if(_jb_vk_tests)
   else()
     message(STATUS "No Vulkan validation layer (JB_VK_LAYER_PATH): the Vulkan tests run without it")
   endif()
-  if(_jb_vk_icd)
+  if(NOT _jb_vk_icd STREQUAL "")
     message(STATUS "The Vulkan tests run on ${_jb_vk_on} (${_jb_vk_icd})")
   else()
     message(STATUS "The Vulkan tests run on ${_jb_vk_on} (the loader's own drivers)")
@@ -261,7 +275,7 @@ endif()
 #   api_backend_no_device  JB_VULKAN_DEVICE naming a device that is not
 #                          there: the same (and api_backend_no_devices,
 #                          _no_int64 and _limit below)
-#   api_backend_vulkan     on lavapipe, with validation: forced and with the
+#   api_backend_vulkan     on the tests' device, with validation: forced and with the
 #                          fallback, on Vulkan with the software backend's
 #                          pixels, and every host allocation failing in
 #                          turn out of memory, never a fallback
@@ -280,12 +294,13 @@ if(TARGET jitterbug_vk)
   add_test(NAME api_backend_no_loader COMMAND test_api_backend unavailable "no Vulkan loader")
   set_tests_properties(api_backend_no_loader PROPERTIES ENVIRONMENT
     "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/no-such-vulkan/libvulkan.so.1")
-  if(JB_LAVAPIPE_ICD)
+  # On the Vulkan tests' device (lavapipe, or JB_VK_TEST_DEVICE's).
+  if(_jb_vk_tests)
     add_test(NAME api_backend_no_driver
       COMMAND test_api_backend unavailable "no Vulkan driver the loader can use")
     add_test(NAME api_backend_no_device
       COMMAND test_api_backend unavailable "no suitable Vulkan device matches")
-    add_test(NAME api_backend_vulkan COMMAND test_api_backend vulkan llvmpipe)
+    add_test(NAME api_backend_vulkan COMMAND test_api_backend vulkan "${_jb_vk_api_name}")
     set(_jb_vk_api_env ${_jb_vk_env})
     if(_jb_vk_validation)
       list(APPEND _jb_vk_api_env JB_VULKAN_VALIDATION=1)

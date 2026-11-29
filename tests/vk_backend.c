@@ -1276,6 +1276,51 @@ static void test_queue_capacity(void)
     soft->set_threads(soft, 1);
 }
 
+static int both_scale(int n, int threads);
+static void compare_raw_planes(const char *what, uint16_t first);
+
+/*
+ * The same above 1x on one thread, where the policy queues (soft's mode)
+ * and each primitive takes two records, one a pass: 8191 one-pixel lines
+ * are all still queued, both raw planes untouched, and the 8192nd makes
+ * the policy's flush, which draws them all. A queue that released its
+ * records at 8192 records, half as many primitives, would show the first
+ * lines drawn early.
+ */
+static void test_queue_capacity_scaled(void)
+{
+    jbi_prim p;
+
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    both_fill(0, 96, 512, 16, 0x0000);
+    both_fill(512, 96, 512, 16, 0x0000);
+    if (!both_scale(3, 1)) {
+        fail("queue capacity at 3x: configure");
+        return;
+    }
+    for (int k = 0; k < 8192; ++k) {
+        int x = k & 1023, y = 100 + (k >> 10);
+
+        line_prim(&p, x, y, x, y, 0, 0, 1023, 511);
+        p.flags = 0;
+        p.dither = 0;
+        p.check_mask = 0;
+        p.set_mask = 0;
+        p.u.line.v[0].r = 8;
+        p.u.line.v[0].g = p.u.line.v[0].b = 0;
+        both_submit(&p);
+        if (k == 4096 || k == 8190)
+            compare_raw_planes(k == 4096 ? "3x, 4097 queued lines: not drawn yet"
+                                         : "3x, 8191 queued lines: not drawn yet",
+                               0x0000);
+    }
+    compare_raw_planes("3x, 8192 queued lines, the policy's flush", 0x0001);
+    both_scale(1, 1);
+    soft->set_exact_1x(soft, 0);
+    vk->set_exact_1x(vk, 0);
+}
+
 /*
  * A flat line is dithered as a Gouraud one: colour 8, 8, 8 along row 0
  * with its dither bit is 0x0000 at (16, 0), where the matrix's -4 takes
@@ -2147,6 +2192,31 @@ static void compare_flushed(const char *what)
     compare_planes(what);
 }
 
+/* Both planes of both backends as the released work left them (no
+   flush, compare_planes), and in each the first line's pixel, (0, 100) at
+   1x and its n x n block's first scaled pixel, `first` on both. */
+static void compare_raw_planes(const char *what, uint16_t first)
+{
+    char msg[240];
+
+    compare_planes(what);
+    for (int plane = 0; plane < 2; ++plane) {
+        int w, h, n;
+        uint16_t px;
+
+        if (!vk->test->plane_size(vk, plane, &w, &h))
+            continue;
+        n = w / JBI_VRAM_W;
+        vk->test->read_raw(vk, plane, 0, 100 * n, 1, 1, &px);
+        ++checks;
+        if (px != first) {
+            snprintf(msg, sizeof msg, "%s: the %s plane's first line pixel is %04x, want %04x",
+                     what, plane == 0 ? "1x" : "scaled", px, first);
+            fail(msg);
+        }
+    }
+}
+
 /* round(n / d), d > 0 */
 static long long round_div(long long n, long long d)
 {
@@ -2619,10 +2689,14 @@ static void test_scaled_draw(void)
                2^-15 / n of a pixel across (sx = 255 2^40 / (width n)), which
                covers a scaled pixel about once in 2^15 / (L n) for a length
                of L: long ones are searched for on the CPU, and drawn. */
-            if (n >= 4) {
+            /* and more, found the same way, until the slivers' products
+               have passed 64 bits at 20 covered pixels (at every scale) */
+            {
                 long found = 0, steps[2] = {0, 0};
 
-                for (int tries = 0; tries < (n == 8 ? 20000 : 6000) && found < 12; ++tries) {
+                for (int tries = 0; tries < 30000 &&
+                                    ((n >= 4 && found < 12) || beyond[0] + steps[0] < 20);
+                     ++tries) {
                     jbi_htri_rec r;
                     int dx = (700 + below(301)) * (below(2) ? 1 : -1), dy = below(401) - 200;
                     long long len = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
@@ -2637,14 +2711,17 @@ static void test_scaled_draw(void)
                     if (!jbi_rec_htri(&r, &p, &ps))
                         continue;
                     count_clamps(&r, &l0, &h0, b0, 1 << 20);
-                    if (b0[1] == 0)
+                    if (!(n >= 4 && found < 12 && b0[1] > 0) &&
+                        !(beyond[0] + steps[0] < 20 && b0[0] > 0))
                         continue;
-                    ++found;
+                    found += b0[1] > 0;
+                    steps[0] += b0[0];
                     steps[1] += b0[1];
                     both_submit(&p);
                 }
+                beyond[0] += steps[0];
                 beyond[1] += steps[1];
-                snprintf(what, sizeof what, "%dx, %d thread%s: steps beyond 64 bits", n, threads,
+                snprintf(what, sizeof what, "%dx, %d thread%s: beyond 64 bits", n, threads,
                          threads == 1 ? "" : "s");
                 compare_flushed(what);
             }
@@ -4294,6 +4371,7 @@ int main(int argc, char **argv)
     test_line_bins();
     test_lines_rects();
     test_queue_capacity();
+    test_queue_capacity_scaled();
     test_line_dither();
     test_palettes();
     test_clut_order();

@@ -3646,7 +3646,8 @@ static void scaled_checkpoints(int n, int threads)
  * before it on both backends; a POKE then changes one of its texels, and
  * the flush draws it with the POKEd one, its scaled pass reading the 1x
  * pixels its 1x pass wrote (4- and 8-bit texels come from the 1x plane).
- * With four threads at 1x the policy draws it ALONE at once, on both. Then
+ * With four threads the policy draws it ALONE at once, on both, at 1x
+ * and at 3x (where draw.c draws its two passes serially in turn). Then
  * the same at 3x with exact_1x off, where its 1x pass is skipped and the
  * scaled pass reads the 1x pixels as they were.
  */
@@ -3654,7 +3655,7 @@ static void test_held_self_sampling(void)
 {
     static const struct {
         int scale, threads, exact;
-    } cases[] = {{3, 1, 1}, {2, 1, 1}, {1, 4, 1}, {3, 1, 0}};
+    } cases[] = {{3, 1, 1}, {2, 1, 1}, {1, 4, 1}, {3, 4, 1}, {3, 1, 0}};
     int v[6] = {4, 0, 16, 0, 4, 4}, uv[6] = {16, 0, 64, 0, 16, 4};
     uint16_t clut[16], poke = 0x9abc, before, after;
     jbi_prim p;
@@ -3682,12 +3683,12 @@ static void test_held_self_sampling(void)
         soft->clear_cache(soft);
         both_fill(512, 256, 16, 16, 0x7fff); /* held too */
         tex_prim(&p, v, uv, 4, 0, 0, 0, 300, JBI_F_RAW);
+        vk->test->read_raw(vk, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, 8 * n, n, 1, 1, &before);
         both_submit(&p);
         snprintf(what, sizeof what, "%dx, %d thread%s, exact_1x %d: a held self-sampling "
                  "triangle, before the flush", n, threads, threads == 1 ? "" : "s",
                  cases[i].exact);
         compare_planes(what);
-        vk->test->read_raw(vk, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, 8 * n, n, 1, 1, &before);
         soft->test->write_raw(soft, JBI_PLANE_1X, 8, 1, 1, 1, &poke);
         vk->test->write_raw(vk, JBI_PLANE_1X, 8, 1, 1, 1, &poke);
         vk->flush(vk);

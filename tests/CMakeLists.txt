@@ -852,14 +852,45 @@ if(NOT EMSCRIPTEN)
   add_test(NAME exports COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug> -DTYPE=${_jb_type}
     -DNM=${CMAKE_NM} -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug.h
     -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
-  # jitterbug_vk (a static library, with no API of its own yet) holds no
-  # writable data either: its function tables are each backend's own. And
-  # it has no fault hook (jbi_vk_faulted), which only jitterbug_vk_faults,
-  # the tests' build, has.
+  # jitterbug_vk exports jb_vulkan alone (include/jitterbug_vk.h) and holds
+  # no writable data either: its function tables are each backend's own.
+  # And it has no fault hook (jbi_vk_faulted), which only
+  # jitterbug_vk_faults, the tests' build, has.
   if(TARGET jitterbug_vk)
+    get_target_property(_jb_vk_type jitterbug_vk TYPE)
     add_test(NAME exports_vk COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
-      -DTYPE=STATIC_LIBRARY -DNM=${CMAKE_NM} -DDATA_ONLY=ON -DABSENT=jbi_vk_faulted
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+      -DTYPE=${_jb_vk_type} -DNM=${CMAKE_NM}
+      -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug_vk.h -DMACRO=JB_VK_API -DMIN=1
+      -DABSENT=jbi_vk_faulted -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+  endif()
+  # libdeps: jitterbug refers to no Vulkan function and nothing of
+  # jitterbug_vk, and (shared) needs neither libvulkan nor libjitterbug_vk;
+  # jitterbug_vk refers to no Vulkan function and does not need libvulkan,
+  # which it opens (tests/package/libdeps.cmake, run on the installed
+  # libraries too). libdeps_bites: the check fails jitterbug_vk taken for
+  # the core, which opens the loader (dlopen).
+  set(_jb_readelf "${CMAKE_READELF}")
+  if(NOT _jb_readelf)
+    find_program(_jb_readelf NAMES readelf)
+  endif()
+  set(_jb_libdeps -DNM=${CMAKE_NM})
+  if(_jb_readelf)
+    list(APPEND _jb_libdeps -DREADELF=${_jb_readelf})
+  endif()
+  if(NOT APPLE AND NOT WIN32)
+    add_test(NAME libdeps COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug>
+      -DTYPE=${_jb_type} -DROLE=core ${_jb_libdeps}
+      -P ${PROJECT_SOURCE_DIR}/tests/package/libdeps.cmake)
+    if(TARGET jitterbug_vk)
+      add_test(NAME libdeps_vk COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
+        -DTYPE=${_jb_vk_type} -DROLE=vk ${_jb_libdeps}
+        -P ${PROJECT_SOURCE_DIR}/tests/package/libdeps.cmake)
+      add_test(NAME libdeps_bites COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
+        -DTYPE=${_jb_vk_type} -DROLE=core ${_jb_libdeps}
+        -P ${PROJECT_SOURCE_DIR}/tests/package/libdeps.cmake)
+      set_tests_properties(libdeps_bites PROPERTIES
+        PASS_REGULAR_EXPRESSION "refers to(.|\n)*dlopen")
+    endif()
   endif()
 endif()
 

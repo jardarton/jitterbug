@@ -1,43 +1,24 @@
 # What the built library shows the world (cmake -P):
 #   -DLIB=<library file> -DTYPE=SHARED_LIBRARY|STATIC_LIBRARY -DNM=<nm>
-#   -DHEADER=<include/jitterbug.h>
-#   or, for a static library with no API of its own (jitterbug_vk):
-#   -DLIB=<library file> -DTYPE=STATIC_LIBRARY -DNM=<nm> -DDATA_ONLY=ON
-#     [-DABSENT=<symbol>;...]   symbols it must not define
+#   -DHEADER=<include/jitterbug.h> [-DMACRO=JB_API] [-DMIN=10]
+#   [-DABSENT=<symbol>;...]   symbols it must not define
+# and for the Vulkan backend's library, jitterbug_vk:
+#   -DHEADER=<include/jitterbug_vk.h> -DMACRO=JB_VK_API -DMIN=1
 #
-# The functions the header declares with JB_API are the API. A shared
-# library must export exactly those (its dynamic symbol table defines
-# nothing else); a static one must define every one of them and hold no
-# writable data (no D, d, B or b symbols: the library keeps no global
-# state). DATA_ONLY checks only the last.
-
-if(DATA_ONLY)
-  execute_process(COMMAND "${NM}" --defined-only "${LIB}"
-    OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
-  if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "${NM} failed on ${LIB}")
-  endif()
-  string(REPLACE "\n" ";" _lines "${_out}")
-  set(_data "")
-  foreach(_l ${_lines})
-    if(_l MATCHES "^[0-9a-fA-F]+ [BbDd] (.+)$" AND NOT CMAKE_MATCH_1 MATCHES "^_+(odr_)?asan")
-      list(APPEND _data "${CMAKE_MATCH_1}")
-    endif()
-  endforeach()
-  if(_data)
-    message(FATAL_ERROR "${LIB} holds writable data: ${_data}")
-  endif()
-  foreach(_sym ${ABSENT})
-    if(_out MATCHES "[0-9a-fA-F]+ [A-Za-z] ${_sym}\n")
-      message(FATAL_ERROR "${LIB} defines ${_sym}, which it must not")
-    endif()
-  endforeach()
-  message(STATUS "exports: ${LIB} holds no writable data")
-  return()
+# The functions the header declares with MACRO (JB_API) are the API, at
+# least MIN of them. A shared library must export exactly those (its
+# dynamic symbol table defines nothing else); a static one must define
+# every one of them and hold no writable data (no D, d, B or b symbols:
+# the library keeps no global state).
+if(NOT MACRO)
+  set(MACRO JB_API)
+endif()
+if(NOT MIN)
+  set(MIN 10)
 endif()
 
 file(READ "${HEADER}" _header)
-string(REGEX MATCHALL "JB_API[^;(]*[ *]jb_[a-z0-9_]+\\(" _decls "${_header}")
+string(REGEX MATCHALL "${MACRO}[^;(]*[ *]jb_[a-z0-9_]+\\(" _decls "${_header}")
 set(_api "")
 foreach(_d ${_decls})
   string(REGEX MATCH "jb_[a-z0-9_]+\\($" _name "${_d}")
@@ -46,8 +27,8 @@ foreach(_d ${_decls})
 endforeach()
 list(SORT _api)
 list(LENGTH _api _count)
-if(_count LESS 10)
-  message(FATAL_ERROR "found only ${_count} JB_API declarations in ${HEADER}: ${_api}")
+if(_count LESS MIN)
+  message(FATAL_ERROR "found only ${_count} ${MACRO} declarations in ${HEADER}: ${_api}")
 endif()
 
 if(TYPE STREQUAL "SHARED_LIBRARY")
@@ -100,3 +81,16 @@ else()
   message(STATUS "exports: the static library defines the ${_count} jb_ functions and holds "
                  "no writable data")
 endif()
+# Symbols it must not define, hidden or not (the symbol table of a shared
+# library that is not stripped).
+if(ABSENT)
+  execute_process(COMMAND "${NM}" --defined-only "${LIB}" OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "${NM} failed on ${LIB}")
+  endif()
+endif()
+foreach(_sym ${ABSENT})
+  if(_out MATCHES "[0-9a-fA-F]+ [A-Za-z] ${_sym}\n")
+    message(FATAL_ERROR "${LIB} defines ${_sym}, which it must not")
+  endif()
+endforeach()

@@ -2778,6 +2778,64 @@ static void scaled_checkpoints(int n, int threads)
 }
 
 /*
+ * A self-sampling primitive the policy holds queued is not drawn before
+ * the queue is (backend.h, "Released work"): above 1x on one thread the
+ * queue is not split, so a raw 15-bit triangle writing (1, 0) from the
+ * texel (0, 0), drawn in the 1x pass alone (JBI_F_NO_SCALED, nothing
+ * undrawn), is QUEUEd, not ALONE, after a fill also held. Before a flush
+ * both raw planes are as before it on both backends; a POKE then changes
+ * its texel, and the flush draws it with the POKEd one. With four threads
+ * at 1x the policy draws it ALONE at once, on both. Then the same at 3x
+ * with exact_1x off, where its 1x pass is skipped.
+ */
+static void test_held_self_sampling(void)
+{
+    static const struct {
+        int scale, threads, exact;
+    } cases[] = {{3, 1, 1}, {2, 1, 1}, {1, 4, 1}, {3, 1, 0}};
+    int v[6] = {1, 0, 2, 0, 1, 1}, uv[6] = {0, 0, 1, 0, 0, 1};
+    uint16_t px[2] = {0x1234, 0}, poke = 0x1357;
+    jbi_prim p;
+    char what[160];
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        int n = cases[i].scale, threads = cases[i].threads;
+
+        if (threads > 1 && vk->set_threads(vk, threads) != threads) {
+            printf("held self-sampling: %d threads skipped, this build runs one\n", threads);
+            continue;
+        }
+        soft->set_exact_1x(soft, cases[i].exact);
+        vk->set_exact_1x(vk, cases[i].exact);
+        both_configure(n, threads, "held self-sampling");
+        scramble();
+        both_load(0, 0, 2, 1, px, mask_of(0, 0));
+        vk->flush(vk);
+        soft->flush(soft);
+        both_fill(512, 256, 16, 16, 0x7fff); /* held too */
+        tex_prim(&p, v, uv, 15, 0, 0, 0, 0, JBI_F_RAW | JBI_F_NO_SCALED);
+        both_submit(&p);
+        snprintf(what, sizeof what, "%dx, %d thread%s, exact_1x %d: a held self-sampling "
+                 "triangle, before the flush", n, threads, threads == 1 ? "" : "s",
+                 cases[i].exact);
+        compare_planes(what);
+        soft->test->write_raw(soft, JBI_PLANE_1X, 0, 0, 1, 1, &poke);
+        vk->test->write_raw(vk, JBI_PLANE_1X, 0, 0, 1, 1, &poke);
+        vk->flush(vk);
+        soft->flush(soft);
+        snprintf(what, sizeof what, "%dx, %d thread%s, exact_1x %d: the triangle after a POKE "
+                 "of its texel and the flush", n, threads, threads == 1 ? "" : "s",
+                 cases[i].exact);
+        compare_planes(what);
+        compare_store_1x(0, 0, 4, 1, what);
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    vk->set_threads(vk, 1);
+    both_configure(1, 1, "back to 1x");
+}
+
+/*
  * The scaled plane against soft's at 2x, 3x, 4x, 5x and 8x (odd scales
  * share words between blocks), on one thread and four (queued: at scale
  * both queue anyway, and four split it): every transfer, fills, scanout,
@@ -3465,6 +3523,7 @@ int main(int argc, char **argv)
     test_textured_rects();
     test_checkpoints();
     test_scaled();
+    test_held_self_sampling();
     test_ran(expect);
     vk->destroy(vk);
     soft->destroy(soft);

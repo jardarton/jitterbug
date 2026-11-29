@@ -435,9 +435,12 @@ static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words)
  * a tile another of the queue writes, or write one another reads; the
  * policy's hazards see to that for its queue (QUEUE), and these for the
  * released draws (DRAW), which the software backend draws one by one: a
- * record that would meet the queue so has the queue drawn first, and one
- * that reads tiles it writes itself is drawn alone, serially, as the
- * policy's ALONE.
+ * record that would meet the queue so has the queue drawn first. One that
+ * reads tiles it writes itself stays in the queue, marked serial, and is
+ * drawn by itself, serially, where it stands when the queue is drawn
+ * (jbi_vk_draw_queue): a queued one (above 1x on one thread, where the
+ * policy does not split its queue and so has no ALONE) only when the
+ * policy releases the queue, as soft draws it, not before.
  */
 void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot)
 {
@@ -453,11 +456,8 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot)
     if (s->nrecs == JBI_VK_QUEUE_MAX || tiles_meet(&reads, &s->queue_writes) ||
         tiles_meet(&writes, &s->queue_reads))
         jbi_vk_draw_queue(s); /* never a full queue: the policy's flushes at that count */
-    if (tiles_meet(&reads, &writes)) {
-        jbi_vk_draw_queue(s);
-        draw_serial(s, rec, words);
-        return;
-    }
+    if (tiles_meet(&reads, &writes))
+        pass |= JBI_VK_SERIAL;
     memcpy(s->recs + s->rec_at[s->nrecs], rec, (size_t)words * 4);
     s->rec_tiles[s->nrecs] = writes;
     s->rec_pass[s->nrecs] = (uint8_t)pass;
@@ -503,19 +503,19 @@ static uint32_t tile_count(const jbi_tiles *t)
  * workgroups a tile (draw.comp, "Scaled"). A barrier comes between
  * dispatches (batch.c), so a later one draws over an earlier one.
  */
-static void draw_pass(jbi_vk *s, int pass)
+static void draw_pass(jbi_vk *s, int pass, int from, int to)
 {
     uint32_t n = pass == JBI_VK_PASS_1X ? 1u : (uint32_t)s->scale;
-    int first = 0;
+    int first = from;
 
-    while (first < s->nrecs && !s->failed) {
+    while (first < to && !s->failed) {
         uint32_t count[TILES] = {0}, at[TILES], bins = 0, ntiles = 0, pos = 0, push[5], off;
         uint32_t base = s->rec_at[first], *recs, *head, *index;
         size_t bytes;
         int end = first;
 
         /* As many records as fit, with room for every tile's header. */
-        while (end < s->nrecs) {
+        while (end < to) {
             uint32_t k = s->rec_pass[end] & pass ? tile_count(&s->rec_tiles[end]) : 0;
             size_t words = (size_t)(s->rec_at[end + 1] - base) + TILES * HEAD_WORDS + bins + k;
 
@@ -568,19 +568,30 @@ static void draw_pass(jbi_vk *s, int pass)
 }
 
 /*
- * The queue drawn, the 1x pass and then, above 1x, the scaled pass. The
- * software backend draws each record's passes in turn, but no record of
- * a queue reads what another writes in either plane (the policy's hazards,
- * and draw.c's for released draws, by 1x tiles that stand for both
- * planes), and one reading what it writes itself is drawn alone, so
- * drawing every record's 1x pass first leaves the same planes.
+ * The queue drawn in order, in runs between its serial records, each run
+ * the 1x pass and then, above 1x, the scaled pass, and each serial record
+ * by itself after the run before it (its 1x pass; its scaled pass, after
+ * the whole 1x pass, is not drawn yet: policy.h, ALONE). The software
+ * backend draws each record's passes in turn, but no record of a queue
+ * reads what another writes in either plane (the policy's hazards, and
+ * draw.c's for released draws, by 1x tiles that stand for both planes),
+ * so drawing a run's 1x pass first leaves the same planes.
  */
 void jbi_vk_draw_queue(jbi_vk *s)
 {
+    int from = 0;
+
     s->released = 0;
-    draw_pass(s, JBI_VK_PASS_1X);
-    if (s->scale > 1)
-        draw_pass(s, JBI_VK_PASS_SCALED);
+    for (int k = 0; k <= s->nrecs && !s->failed; ++k) {
+        if (k < s->nrecs && !(s->rec_pass[k] & JBI_VK_SERIAL))
+            continue;
+        draw_pass(s, JBI_VK_PASS_1X, from, k);
+        if (s->scale > 1)
+            draw_pass(s, JBI_VK_PASS_SCALED, from, k);
+        if (k < s->nrecs && (s->rec_pass[k] & JBI_VK_PASS_1X))
+            draw_serial(s, s->recs + s->rec_at[k], s->rec_at[k + 1] - s->rec_at[k]);
+        from = k + 1;
+    }
     /* Drawn, or (the device failed) never to be. */
     jbi_vk_queue_drop(s);
 }

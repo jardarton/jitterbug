@@ -77,6 +77,9 @@ enum {
 enum {
     JBI_VK_PASS_1X = 1,
     JBI_VK_PASS_SCALED = 2,
+    /* Not a pass: the record reads tiles it writes, so it is drawn by
+       itself, serially, where it stands in the queue (draw.c). */
+    JBI_VK_SERIAL = 4,
 };
 
 /* Where a load goes (transfer.c): a load into both planes (the scaled

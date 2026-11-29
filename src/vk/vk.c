@@ -810,7 +810,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         /* Tests: every host-visible buffer taken for not coherent, in the
            largest atoms there are, each range checked (batch.c). */
         s->dev.noncoherent = 1;
-        s->dev.atom_min = JBI_VK_MARK_SLOT;
+        s->dev.atom_min = 256; /* Vulkan's largest nonCoherentAtomSize */
         s->dev.sync_check = jbi_vk_sync_check;
         s->dev.sync_user = s;
     }

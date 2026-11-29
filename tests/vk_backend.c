@@ -1923,6 +1923,57 @@ static void test_pool_lifetime(void)
 }
 
 /*
+ * A triangle's clip window about its centroid (inside it), w x h 1x
+ * pixels within VRAM, its rows clipped to it; and how many pixel centres
+ * at scale n it covers there (up to cap), counted on the CPU from its
+ * sub-pixel vertices, so that a case through a small window is known to
+ * draw something.
+ */
+static void clip_about_centroid(jbi_prim *p, int w, int h)
+{
+    long long cx = 0, cy = 0;
+
+    for (int k = 0; k < 3; ++k)
+        cx += p->u.tri.qx[k], cy += p->u.tri.qy[k];
+    cx = cx / 3 / 256 - w / 2;
+    cy = cy / 3 / 256 - h / 2;
+    cx = cx < 0 ? 0 : cx > 1023 - w ? 1023 - w : cx;
+    cy = cy < 0 ? 0 : cy > 511 - h ? 511 - h : cy;
+    p->clip_x0 = (int16_t)cx;
+    p->clip_x1 = (int16_t)(cx + w);
+    p->clip_y0 = (int16_t)cy;
+    p->clip_y1 = (int16_t)(cy + h);
+    p->row0 = (int16_t)(p->row0 < p->clip_y0 ? p->clip_y0 : p->row0);
+    p->row1 = (int16_t)(p->row1 > p->clip_y1 ? p->clip_y1 : p->row1);
+}
+
+static long covered(const jbi_prim *p, int n, long cap)
+{
+    double x[3], y[3], area;
+    long count = 0;
+
+    for (int k = 0; k < 3; ++k) {
+        x[k] = p->u.tri.qx[k] / 256.0;
+        y[k] = p->u.tri.qy[k] / 256.0;
+    }
+    area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+    for (int yy = p->clip_y0 * n; yy < (p->clip_y1 + 1) * n && count < cap; ++yy)
+        for (int xx = p->clip_x0 * n; xx < (p->clip_x1 + 1) * n && count < cap; ++xx) {
+            double px = (xx + 0.5) / n, py = (yy + 0.5) / n;
+            int in = 1;
+
+            for (int k = 0; k < 3 && in; ++k) {
+                int a = k, b = (k + 1) % 3;
+                double e = (x[b] - x[a]) * (py - y[a]) - (y[b] - y[a]) * (px - x[a]);
+
+                in = area > 0 ? e >= 0 : e <= 0;
+            }
+            count += in && area != 0;
+        }
+    return count;
+}
+
+/*
  * Perspective-correct triangles at their extremes, for spans of 1, 3, 4
  * (the default) and 64 pixels, each on a pair of backends of its own:
  * depths 1 against 2^31 - 1, a far and a near pair, equal depths; over
@@ -1932,9 +1983,10 @@ static void test_pool_lifetime(void)
  * attributes), 4-, 8- and 15-bit texels; on one thread, and at spans 1
  * and 4 on four too. Each shape is drawn whole on one thread with the
  * two sets of depths at the extremes (1 against 2^31 - 1, and 1 and 2
- * against it) and otherwise through a small clip window a third of the
- * way into its box: drawn serially (each samples VRAM it writes), a whole
- * one takes seconds on a GPU.
+ * against it) and otherwise through a small clip window about its
+ * centroid, which it is checked to cover 16 pixels of at least: drawn
+ * serially (each samples VRAM it writes), a whole one takes seconds on a
+ * GPU.
  */
 static void test_persp_extremes(void)
 {
@@ -2002,19 +2054,16 @@ static void test_persp_extremes(void)
                                                                  : p.u.tri.v[k].b);
                 }
                 if (threads > 1 || (i / 6 != 0 && i / 6 != 4)) {
-                    /* a clip window cutting rows on both sides, a third
-                       of the way into the shape's box */
-                    int lo = v[0] < v[2] ? (v[0] < v[4] ? v[0] : v[4]) : (v[2] < v[4] ? v[2] : v[4]);
-                    int hi = v[0] > v[2] ? (v[0] > v[4] ? v[0] : v[4]) : (v[2] > v[4] ? v[2] : v[4]);
-                    int x0 = lo + (hi - lo) / 3 + below(9), y0 = p.row0 + (p.row1 - p.row0) / 3;
-
-                    x0 = x0 < 0 ? 0 : x0 > 1000 ? 1000 : x0;
-                    p.clip_x0 = (int16_t)x0;
-                    p.clip_x1 = (int16_t)(x0 + 90 > 1023 ? 1023 : x0 + 90);
-                    p.clip_y0 = (int16_t)y0;
-                    p.clip_y1 = (int16_t)(y0 + 40 > 511 ? 511 : y0 + 40);
-                    p.row0 = (int16_t)y0;
-                    p.row1 = (int16_t)(p.row1 > p.clip_y1 ? p.clip_y1 : p.row1);
+                    /* a clip window about the centroid, cutting rows on
+                       both sides, through which it draws */
+                    clip_about_centroid(&p, 90 + below(9), 40);
+                    ++checks;
+                    if (covered(&p, 1, 16) < 16) {
+                        snprintf(what, sizeof what,
+                                 "perspective extremes: shape %d's clip window covers nothing",
+                                 i % 6);
+                        fail(what);
+                    }
                 }
                 both_submit(&p);
             }
@@ -2599,6 +2648,7 @@ static void scaled_persp(int n, int threads)
 {
     char what[160];
     jbi_prim p;
+    int windows = 0;
 
     for (int i = 0; i < 48; ++i) {
         static const int zs[][3] = {{1, 0x7fffffff, 1}, {0x7fffffff, 0x7fffffff, 1},
@@ -2624,20 +2674,32 @@ static void scaled_persp(int n, int threads)
             for (int a = 0; a < 5; ++a)
                 p.u.tri.pattr[k][a] = (uint8_t)below(256);
         }
-        if (i & 8) { /* cutting its rows on both sides */
-            int cw = r * 3 / 10 + below(9), ch = r * 4 / 10;
-
-            p.clip_x0 = (int16_t)(cx - cw < 0 ? 0 : cx - cw);
-            p.clip_x1 = (int16_t)(cx + cw > 1023 ? 1023 : cx + cw);
-            p.clip_y0 = (int16_t)(cy - ch < 0 ? 0 : cy - ch);
-            p.clip_y1 = (int16_t)(cy + ch > 511 ? 511 : cy + ch);
-        }
         tri_rows(&p);
+        if (i & 8 && i % 4 != 0) {
+            /* a window about its centroid cutting its rows on both sides,
+               used where the triangle covers 16 scaled pixels through it
+               (not one whose centroid is off VRAM, or too small) */
+            clip_about_centroid(&p, r * 3 / 5 + below(9), r * 4 / 5);
+            if (covered(&p, n, 16) >= 16) {
+                ++windows;
+            } else {
+                p.clip_x0 = p.clip_y0 = 0;
+                p.clip_x1 = 1023;
+                p.clip_y1 = 511;
+                tri_rows(&p);
+            }
+        }
         both_submit(&p);
     }
     snprintf(what, sizeof what, "%dx, %d thread%s: perspective extremes", n, threads,
              threads == 1 ? "" : "s");
     compare_flushed(what);
+    ++checks;
+    if (windows < 9) { /* half of them at least */
+        snprintf(what, sizeof what, "%dx: %d of 18 perspective extremes drawn through a window", n,
+                 windows);
+        fail(what);
+    }
 }
 
 /*
@@ -2664,7 +2726,9 @@ static void scaled_persp(int n, int threads)
  *   - triangles and rectangles sampling their own pixels (15-bit from
  *     the scaled plane, 4-bit with the cache off over their CLUT), and at
  *     8x one over an eighth of VRAM (3.9 million scaled pixels drawn by
- *     one invocation, which must be cut into many submissions), timed.
+ *     one invocation, which must be cut into many submissions), timed;
+ *     and at 8x a short, wide perspective-correct one whose every row is
+ *     more than a submission holds, cut into groups of eight pixels.
  * Nothing is counted as not drawn.
  */
 static void test_scaled_draw(void)
@@ -2924,6 +2988,44 @@ static void test_scaled_draw(void)
                          (unsigned long long)serial);
                 fail(what);
             }
+        }
+    }
+
+    /* At 8x, at the budget every submission has (JBI_VK_BATCH_WORK), a
+       short, wide perspective-correct triangle over its own texels: each
+       scaled row, 5,600 pixels of 700 groups of eight at 8 x 256 x 4 x 8
+       units each, is three submissions' worth, cut into dispatches of
+       groups (draw.c, draw_serial), and must be soft's. */
+    for (int threads = 1; threads <= 4; threads += 3) {
+        int wide[6] = {65, 300, 765, 300, 65, 303}, wide_uv[6] = {0, 44, 255, 44, 0, 47};
+        uint64_t serial;
+        jbi_prim p;
+
+        if (!both_scale(1, threads))
+            continue;
+        scramble();
+        if (!both_scale(8, threads)) {
+            fail("scaled self-sampling perspective: configure");
+            continue;
+        }
+        serial = stats_now().serial_dispatches;
+        tex_prim(&p, wide, wide_uv, 15, 64, 256, 0, 0, JBI_F_RAW | JBI_F_PERSP);
+        p.u.tri.z[0] = 1;
+        p.u.tri.z[1] = 40000;
+        p.u.tri.z[2] = 300;
+        both_submit(&p);
+        snprintf(what, sizeof what, "8x, %d thread%s: a wide perspective-correct row over itself",
+                 threads, threads == 1 ? "" : "s");
+        compare_flushed(what);
+        serial = stats_now().serial_dispatches - serial;
+        ++checks;
+        /* 3 rows of 8 scaled rows each, three dispatches a row at least */
+        if (serial < 3 * 3 * 8) {
+            snprintf(what, sizeof what,
+                     "8x: a wide perspective-correct row over itself in %llu serial dispatches, "
+                     "its rows not cut into groups",
+                     (unsigned long long)serial);
+            fail(what);
         }
     }
 
@@ -3831,19 +3933,37 @@ static void test_work_split(void)
                 a = stats_now();
                 if (a.dispatches - b.dispatches < 16 * 2)
                     fail("work split: a load not loaded a row a dispatch");
+                b = stats_now();
                 compare_store(100, 400, 64, 16, "work split: a store averaged a row at a time");
+                a = stats_now();
+                if (a.dispatches - b.dispatches < 16)
+                    fail("work split: a store not averaged a row a dispatch");
                 soft->set_exact_1x(soft, 0);
                 vk->set_exact_1x(vk, 0);
                 soft->test->lowres_mark(soft, 0, 0, 128, 64);
                 vk->test->lowres_mark(vk, 0, 0, 128, 64);
+                b = stats_now();
                 compare_store_1x(0, 0, 128, 64, "work split: stale tiles resolved one at a time");
+                a = stats_now();
+                if (a.dispatches - b.dispatches < 4 * 2) /* 4 x 2 tiles */
+                    fail("work split: stale tiles not resolved a tile a dispatch");
                 soft->set_exact_1x(soft, 1);
                 vk->set_exact_1x(vk, 1);
+                b = stats_now();
                 if (both_begin("work split")) {
+                    /* the 1x plane in 16 bands of 64 KiB, the 3x one in 144 */
+                    a = stats_now();
+                    if (a.copies - b.copies < 16 + 144)
+                        fail("work split: a checkpoint's planes not saved in bands");
                     both_fill(0, 0, 1024, 511, 0x1234);
+                    b = stats_now();
                     both_rollback();
+                    a = stats_now();
+                    if (a.copies - b.copies < 16 + 144)
+                        fail("work split: a checkpoint's planes not put back in bands");
                     compare_planes("work split: a checkpoint's planes copied in bands");
                 }
+                checks += 4;
             }
         }
         /* every group of eight of every row its own dispatch: up's h n

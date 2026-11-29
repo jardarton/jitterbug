@@ -416,6 +416,13 @@ if(JB_HAVE_VULKAN)
       target_compile_definitions(jb_vk_core PRIVATE JBI_NO_THREADS)
     endif()
     target_sources(jitterbug_vk PRIVATE $<TARGET_OBJECTS:jb_vk_core>)
+    # Installed beside libjitterbug, which it needs: found from its own
+    # directory, wherever the prefix is moved.
+    if(APPLE)
+      set_target_properties(jitterbug_vk PROPERTIES INSTALL_RPATH "@loader_path")
+    elseif(UNIX)
+      set_target_properties(jitterbug_vk PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endif()
     if(JB_THREADS)
       target_link_libraries(jitterbug_vk PRIVATE Threads::Threads)
     endif()
@@ -438,7 +445,10 @@ endif()
 
 # The install (JB_INSTALL): the library, its header, the CMake package
 # (find_package(jitterbug), the target jitterbug::jitterbug), the
-# pkg-config file and the licence. tests/package checks what a user gets.
+# pkg-config file and the licence; and with the Vulkan backend
+# jitterbug_vk, its header, the package's component "vulkan" (the target
+# jitterbug::vulkan, in a file of its own that the package reads where it
+# is installed) and jitterbug_vk.pc. tests/package checks what a user gets.
 # The tools install their own (jb_install_tool, below).
 jb_join_path(JB_LICENSE_DIR "${_jb_install_DATADIR}" licenses/jitterbug)
 # A sanitized build is for the project's own tests: its static library
@@ -464,6 +474,14 @@ if(JB_INSTALL)
     RUNTIME DESTINATION ${_jb_install_BINDIR})
   install(FILES include/jitterbug.h DESTINATION ${_jb_install_INCLUDEDIR})
   install(EXPORT jitterbugTargets NAMESPACE jitterbug:: DESTINATION ${_jb_cmake_dir})
+  if(TARGET jitterbug_vk)
+    install(TARGETS jitterbug_vk EXPORT jitterbugVulkanTargets
+      ARCHIVE DESTINATION ${_jb_install_LIBDIR}
+      LIBRARY DESTINATION ${_jb_install_LIBDIR}
+      RUNTIME DESTINATION ${_jb_install_BINDIR})
+    install(FILES include/jitterbug_vk.h DESTINATION ${_jb_install_INCLUDEDIR})
+    install(EXPORT jitterbugVulkanTargets NAMESPACE jitterbug:: DESTINATION ${_jb_cmake_dir})
+  endif()
   get_target_property(_jb_type jitterbug TYPE)
   if(_jb_type STREQUAL "SHARED_LIBRARY")
     set(JB_PKG_SHARED ON)
@@ -532,6 +550,22 @@ if(JB_INSTALL)
   configure_file(cmake/jitterbug.pc.in ${CMAKE_CURRENT_BINARY_DIR}/jitterbug.pc @ONLY)
   jb_join_path(_jb_pc_dir "${_jb_install_LIBDIR}" pkgconfig)
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/jitterbug.pc DESTINATION ${_jb_pc_dir})
+  # jitterbug_vk.pc: the same directories; jitterbug of this very release
+  # (Requires), and for a static library the dynamic loader's library
+  # (dlopen) besides.
+  if(TARGET jitterbug_vk)
+    set(_jb_vk_private "")
+    foreach(_lib ${CMAKE_DL_LIBS})
+      list(APPEND _jb_vk_private -l${_lib})
+    endforeach()
+    list(JOIN _jb_vk_private " " JB_VK_PC_LIBS_PRIVATE)
+    set(JB_VK_PC_CFLAGS "")
+    if(WIN32 AND JB_PKG_SHARED)
+      set(JB_VK_PC_CFLAGS " -DJB_VK_SHARED")
+    endif()
+    configure_file(cmake/jitterbug_vk.pc.in ${CMAKE_CURRENT_BINARY_DIR}/jitterbug_vk.pc @ONLY)
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/jitterbug_vk.pc DESTINATION ${_jb_pc_dir})
+  endif()
 
   # Licences under share/licenses (kept where documentation is left out
   # of an install): jitterbug's, and with the tools those of the code

@@ -601,13 +601,16 @@
         '';
 
       # What a user of the release gets (tests/package/check.cmake): the
-      # source tarball configured with nothing but CMake, built, and its
-      # tests run (no JB_CONFORMANCE_FETCHED: the fetched-only programs are
-      # left out, as the status says); then installed, static and shared
-      # (also with absolute library and header directories in the prefix)
-      # and for wasm32, into a prefix that is then moved, and a consumer
-      # built against each through find_package, pkg-config (not wasm) and
-      # add_subdirectory, and run.
+      # source tarball configured with nothing but CMake (and what the
+      # Vulkan backend needs to build: its headers and glslang), built, and
+      # its tests run (no JB_CONFORMANCE_FETCHED: the fetched-only programs
+      # are left out, as the status says; no lavapipe: the Vulkan tests
+      # that need a device are left out); then installed, static and shared
+      # (also with absolute library and header directories in the prefix),
+      # with the Vulkan backend and without, and for wasm32, into a prefix
+      # that is then moved, and the consumers built against each through
+      # find_package, pkg-config (not wasm) and add_subdirectory, and run,
+      # the Vulkan one with no loader and on lavapipe.
       packageCheck =
         pkgs:
         pkgs.clangStdenv.mkDerivation {
@@ -620,7 +623,9 @@
             pkgs.pkg-config
             pkgs.emscripten
             pkgs.nodejs
+            pkgs.glslang
           ];
+          buildInputs = [ pkgs.vulkan-headers ];
           dontUseCmakeConfigure = true;
           buildPhase = ''
             runHook preBuild
@@ -628,19 +633,24 @@
             cmake -S . -B build -G Ninja
             cmake --build build -j $NIX_BUILD_CORES
             ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES
+            # The consumers on lavapipe, through the loader they open.
+            vulkan="-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"
             for shared in OFF ON; do
-              cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-$shared -DSHARED=$shared \
+              cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-$shared -DSHARED=$shared $vulkan \
+                -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
+              # Without the Vulkan backend: none of it installed.
+              cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-novk-$shared -DSHARED=$shared \
                 -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
               # With absolute install directories in the prefix, installed
               # with --prefix elsewhere.
               cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-absolute-$shared -DSHARED=$shared \
-                -DABSOLUTE=ON -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
+                $vulkan -DABSOLUTE=ON -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             done
             # The same with the library directory as the prefix itself
             # (shared: the tools' RPATH), and written with a trailing /.
-            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-absolute-root -DSHARED=ON \
+            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-absolute-root -DSHARED=ON $vulkan \
               -DABSOLUTE=ROOT -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
-            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-absolute-slash -DSHARED=OFF \
+            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-absolute-slash -DSHARED=OFF $vulkan \
               -DABSOLUTE=SLASH -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             # emscripten's writable cache, as in the wasm builds.
             export EM_CACHE=$TMPDIR/emscripten-cache
@@ -662,8 +672,9 @@
         };
 
       # A Nix user's build against the flake's packages: packages.default
-      # (static, with the tools) and the shared library's build, through
-      # find_package and pkg-config.
+      # (static, with the tools and the Vulkan backend) and the shared
+      # library's build, through find_package and pkg-config, the Vulkan
+      # consumer with no loader and on lavapipe.
       packageNixCheck =
         pkgs:
         pkgs.clangStdenv.mkDerivation {
@@ -684,9 +695,11 @@
           dontUseCmakeConfigure = true;
           buildPhase = ''
             runHook preBuild
-            cmake -DPREFIX=${jitterbug pkgs { }} -DTOOLS=ON -DWORK=$TMPDIR/static -DGENERATOR=Ninja \
-              -DCC=$CC -P tests/package/check.cmake
-            cmake -DPREFIX=${jitterbug pkgs { shared = true; }} -DSHARED=ON -DTOOLS=ON \
+            export HOME=$TMPDIR
+            vulkan="-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"
+            cmake -DPREFIX=${jitterbug pkgs { }} -DTOOLS=ON $vulkan -DWORK=$TMPDIR/static \
+              -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
+            cmake -DPREFIX=${jitterbug pkgs { shared = true; }} -DSHARED=ON -DTOOLS=ON $vulkan \
               -DWORK=$TMPDIR/shared -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             runHook postBuild
           '';

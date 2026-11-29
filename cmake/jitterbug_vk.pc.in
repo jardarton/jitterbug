@@ -1,0 +1,11 @@
+prefix=@JB_PC_PREFIX@
+libdir=@JB_PC_LIBDIR@
+includedir=@JB_PC_INCLUDEDIR@
+
+Name: jitterbug_vk
+Description: jitterbug's Vulkan backend, which draws what jitterbug draws on a GPU
+Version: @PROJECT_VERSION@
+Requires: jitterbug = @PROJECT_VERSION@
+Libs: -L"${libdir}" -ljitterbug_vk
+Libs.private: @JB_VK_PC_LIBS_PRIVATE@
+Cflags: -I"${includedir}"@JB_VK_PC_CFLAGS@

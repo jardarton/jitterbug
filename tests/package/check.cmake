@@ -23,6 +23,17 @@
 #         [-DTOOLS=ON] ... -P tests/package/check.cmake
 #     the same for an install made elsewhere (the flake's packages.default),
 #     through find_package and pkg-config; TOOLS: it has the tools too.
+#
+# Either way, -DVULKAN=ON: with the Vulkan backend (JB_VULKAN=ON when
+# building), which must be installed (jitterbug_vk.h, libjitterbug_vk,
+# the package's component "vulkan", jitterbug_vk.pc) and is used by
+# consumer_vk.c, through each of the three ways too, run with no Vulkan
+# loader (JB_VULKAN_LOADER naming none: the software backend) and, with
+# -DLAVAPIPE_ICD=<lvp_icd.*.json> -DVULKAN_LOADER_DIR=<libvulkan's
+# directory>, on lavapipe (Vulkan). Without it (JB_VULKAN=OFF), none of
+# that may be installed and the component is not found. And the installed
+# libraries are checked as tests/package/libdeps.cmake checks them:
+# jitterbug never depends on Vulkan, nor jitterbug_vk on libvulkan.
 cmake_minimum_required(VERSION 3.24)
 
 if(NOT WORK)
@@ -36,6 +47,9 @@ if(NOT DEFINED SHARED)
 endif()
 if(NOT CC)
   set(CC cc)
+endif()
+if(NOT VULKAN)
+  set(VULKAN OFF)
 endif()
 set(_here ${CMAKE_CURRENT_LIST_DIR})
 file(REMOVE_RECURSE ${WORK})
@@ -58,27 +72,49 @@ function(run)
   endif()
 endfunction()
 
-# Runs a consumer: it must print "jitterbug <version>: ok".
+# Runs a consumer: it must print "jitterbug <version>: ok". ARGN: its
+# arguments, after ENV its environment (cmake -E env).
 function(run_consumer what program)
-  execute_process(COMMAND ${EMULATOR} ${program} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out
-    ERROR_VARIABLE _out)
+  cmake_parse_arguments(PARSE_ARGV 2 _r "" "" "ARGS;ENV")
+  set(_env)
+  if(_r_ENV)
+    set(_env ${CMAKE_COMMAND} -E env ${_r_ENV})
+  endif()
+  execute_process(COMMAND ${_env} ${EMULATOR} ${program} ${_r_ARGS} RESULT_VARIABLE _rc
+    OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
   if(NOT _rc EQUAL 0 OR NOT _out MATCHES "^jitterbug [0-9]+\\.[0-9]+\\.[0-9]+: ok")
-    message(FATAL_ERROR "${what}: ${program} failed (${_rc}):\n${_out}")
+    message(FATAL_ERROR "${what}: ${program} ${_r_ARGS} failed (${_rc}):\n${_out}")
   endif()
   string(STRIP "${_out}" _out)
   message(STATUS "${what}: ${_out}")
 endfunction()
 
+# Runs consumer_vk: on the software backend with no Vulkan loader, and on
+# Vulkan where lavapipe is given (it must say so).
+function(run_consumer_vk what program)
+  run_consumer("${what}, no Vulkan" ${program} ARGS software
+    ENV JB_VULKAN_LOADER=${WORK}/no-vulkan/libvulkan.so.1)
+  if(LAVAPIPE_ICD)
+    run_consumer("${what}, lavapipe" ${program} ARGS vulkan
+      ENV VK_DRIVER_FILES=${LAVAPIPE_ICD} VK_ICD_FILENAMES=${LAVAPIPE_ICD}
+        VK_LOADER_LAYERS_DISABLE=~implicit~ LD_LIBRARY_PATH=${VULKAN_LOADER_DIR}
+        HOME=${WORK})
+  endif()
+endfunction()
+
 # The consumer project (CMakeLists.txt here), configured with ARGN,
 # built, and both its programs run.
 function(consume what dir)
-  run(${CMAKE_COMMAND} -S ${_here} -B ${dir} ${_gen} ${_cross} -DCMAKE_BUILD_TYPE=Release ${ARGN})
+  run(${CMAKE_COMMAND} -S ${_here} -B ${dir} ${_gen} ${_cross} -DCMAKE_BUILD_TYPE=Release
+    -DJB_CONSUMER_VULKAN=${VULKAN} ${ARGN})
   run(${CMAKE_COMMAND} --build ${dir})
-  foreach(_p consumer consumer_cxx)
+  foreach(_p consumer consumer_cxx consumer_vk consumer_vk_cxx)
     file(GLOB _exe ${dir}/${_p} ${dir}/${_p}.js ${dir}/${_p}.exe)
-    if(_exe)
+    if(_exe AND _p MATCHES "_vk")
+      run_consumer_vk("${what} (${_p})" ${_exe})
+    elseif(_exe)
       run_consumer("${what} (${_p})" ${_exe})
-    elseif(_p STREQUAL "consumer")
+    elseif(_p STREQUAL "consumer" OR (VULKAN AND _p STREQUAL "consumer_vk"))
       message(FATAL_ERROR "${what}: no ${_p} in ${dir}")
     endif()
   endforeach()
@@ -103,7 +139,7 @@ if(SOURCE)
   endif()
   run(${CMAKE_COMMAND} -S ${SOURCE} -B ${_build} ${_gen} ${_cross} -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_INSTALL_PREFIX=${WORK}/prefix -DBUILD_SHARED_LIBS=${SHARED} ${_dirs}
-    -DJB_TESTS=OFF -DJB_TOOLS=ON -DJB_EXAMPLES=OFF -DJB_VULKAN=OFF -DJB_WERROR=ON)
+    -DJB_TESTS=OFF -DJB_TOOLS=ON -DJB_EXAMPLES=OFF -DJB_VULKAN=${VULKAN} -DJB_WERROR=ON)
   run(${CMAKE_COMMAND} --build ${_build})
   run(${CMAKE_COMMAND} --install ${_build} --prefix ${_installed})
   if(ABSOLUTE AND EXISTS ${WORK}/prefix)
@@ -136,6 +172,18 @@ foreach(_f include/jitterbug.h share/licenses/jitterbug/LICENSE)
     message(FATAL_ERROR "${PREFIX}: no ${_f}")
   endif()
 endforeach()
+# The Vulkan backend: all of it, or none of it. The libraries are found
+# by name in the library directory (the .pc's).
+file(GLOB _vk_files ${PREFIX}/include/jitterbug_vk.h ${_pcdir}/jitterbug_vk.pc
+  ${_cmakedir}/jitterbugVulkanTargets.cmake)
+file(GLOB _core_libs ${_pcdir}/../libjitterbug.* ${_pcdir}/../jitterbug.*)
+file(GLOB _vk_libs ${_pcdir}/../libjitterbug_vk.* ${_pcdir}/../jitterbug_vk.*)
+list(LENGTH _vk_files _nvk)
+if(VULKAN AND (NOT _nvk EQUAL 3 OR NOT _vk_libs))
+  message(FATAL_ERROR "${PREFIX}: the Vulkan backend is not all installed: ${_vk_files} ${_vk_libs}")
+elseif(NOT VULKAN AND (_vk_files OR _vk_libs))
+  message(FATAL_ERROR "${PREFIX}: built without Vulkan, but has ${_vk_files} ${_vk_libs}")
+endif()
 if(SOURCE OR TOOLS)
   # The tools (JB_TOOLS), and the licences of what they have compiled in.
   set(_ext "")
@@ -164,11 +212,13 @@ endif()
 # The package names nothing of the build: no internal target, no build or
 # source directory, and (moved) not the prefix it was installed into.
 file(GLOB _package ${_cmakedir}/*.cmake)
-set(_forbidden jb_build_flags jb_internal "LINK_ONLY:>")
+file(GLOB _pcs ${_pcdir}/jitterbug*.pc)
+set(_forbidden jb_build_flags jb_internal jb_vk_internal jb_vk_core jitterbug_vk_faults
+  "LINK_ONLY:>")
 if(SOURCE)
   list(APPEND _forbidden ${SOURCE} ${WORK}/build ${WORK}/prefix ${WORK}/stage)
 endif()
-foreach(_f ${_package} ${_pc})
+foreach(_f ${_package} ${_pcs})
   file(READ ${_f} _text)
   foreach(_word ${_forbidden})
     string(FIND "${_text}" "${_word}" _at)
@@ -188,6 +238,46 @@ if(SHARED)
 elseif(NOT TOOLCHAIN AND NOT _text MATCHES "\\$<LINK_ONLY:m>")
   message(FATAL_ERROR "${_targets}: the static library does not bring libm")
 endif()
+# jitterbug::vulkan brings jitterbug::jitterbug, and a static one the
+# dynamic loader's library (dlopen) too.
+if(VULKAN)
+  file(READ ${_cmakedir}/jitterbugVulkanTargets.cmake _text)
+  if(SHARED AND NOT _text MATCHES "INTERFACE_LINK_LIBRARIES \"jitterbug::jitterbug\"\n")
+    message(FATAL_ERROR "jitterbugVulkanTargets.cmake: the shared library links more than jitterbug")
+  elseif(NOT SHARED AND NOT _text MATCHES "INTERFACE_LINK_LIBRARIES \"jitterbug::jitterbug;\\\\?\\$<LINK_ONLY:dl>\"")
+    message(FATAL_ERROR "jitterbugVulkanTargets.cmake: the static library does not bring "
+      "jitterbug and libdl")
+  endif()
+endif()
+
+# What the libraries need (libdeps.cmake): no Vulkan in jitterbug, and
+# jitterbug_vk opening it rather than linking it. ELF only: not for wasm,
+# whose libraries have no Vulkan anyway.
+if(NOT TOOLCHAIN)
+  find_program(_nm NAMES nm llvm-nm REQUIRED)
+  find_program(_readelf NAMES readelf llvm-readelf)
+  set(_deps -DNM=${_nm})
+  if(_readelf)
+    list(APPEND _deps -DREADELF=${_readelf})
+  endif()
+  set(_type STATIC_LIBRARY)
+  if(SHARED)
+    set(_type SHARED_LIBRARY)
+  endif()
+  foreach(_role core vk)
+    if(_role STREQUAL "core")
+      set(_libs ${_core_libs})
+    else()
+      set(_libs ${_vk_libs})
+    endif()
+    foreach(_lib ${_libs})
+      if(NOT IS_SYMLINK ${_lib})
+        run(${CMAKE_COMMAND} -DLIB=${_lib} -DTYPE=${_type} -DROLE=${_role} ${_deps}
+          -P ${_here}/libdeps.cmake)
+      endif()
+    endforeach()
+  endforeach()
+endif()
 
 # find_package, from CMAKE_PREFIX_PATH (and the root path a cross
 # toolchain searches only under).
@@ -202,57 +292,74 @@ if(TOOLCHAIN)
 endif()
 consume(find_package ${WORK}/find-package ${_find})
 
-# pkg-config, as a Makefile would use it (not for a cross build).
+# pkg-config, as a Makefile would use it (not for a cross build):
+# jitterbug.pc for consumer.c, and jitterbug_vk.pc (which brings
+# jitterbug.pc) for consumer_vk.c.
 if(NOT TOOLCHAIN)
   find_program(_pkgconfig NAMES pkg-config pkgconf REQUIRED)
   set(ENV{PKG_CONFIG_PATH} ${_pcdir})
-  function(pkgconfig out)
-    execute_process(COMMAND ${_pkgconfig} ${ARGN} jitterbug RESULT_VARIABLE _rc
+  function(pkgconfig out module)
+    execute_process(COMMAND ${_pkgconfig} ${ARGN} ${module} RESULT_VARIABLE _rc
       OUTPUT_VARIABLE _o OUTPUT_STRIP_TRAILING_WHITESPACE)
     if(NOT _rc EQUAL 0)
-      message(FATAL_ERROR "pkg-config ${ARGN} jitterbug failed")
+      message(FATAL_ERROR "pkg-config ${ARGN} ${module} failed")
     endif()
     set(${out} "${_o}" PARENT_SCOPE)
   endfunction()
-  pkgconfig(_version --modversion)
   file(STRINGS ${PREFIX}/include/jitterbug.h _v REGEX "^#define JB_VERSION_(MAJOR|MINOR|PATCH) ")
   string(REGEX REPLACE "[^;]*JB_VERSION_[A-Z]+ ([0-9]+)" "\\1" _v "${_v}")
   list(JOIN _v "." _v)
-  if(NOT _version STREQUAL _v)
-    message(FATAL_ERROR "pkg-config says ${_version}, the header ${_v}")
+  set(_modules jitterbug)
+  if(VULKAN)
+    list(APPEND _modules jitterbug_vk)
   endif()
-  pkgconfig(_libdir --variable=libdir)
+  foreach(_module ${_modules})
+    pkgconfig(_version ${_module} --modversion)
+    if(NOT _version STREQUAL _v)
+      message(FATAL_ERROR "pkg-config says ${_module} is ${_version}, the header ${_v}")
+    endif()
+  endforeach()
+  pkgconfig(_libdir jitterbug --variable=libdir)
   # A static library is linked with --static, which adds Libs.private.
   if(SHARED)
-    set(_ways --libs)
+    set(_way --libs)
   else()
-    set(_ways --static)
+    set(_way --static)
   endif()
-  foreach(_way ${_ways})
+  set(_rpath)
+  if(SHARED)
+    set(_rpath -Wl,-rpath,${_libdir})
+  endif()
+  foreach(_module ${_modules})
+    if(_module STREQUAL "jitterbug")
+      set(_src consumer)
+    else()
+      set(_src consumer_vk)
+    endif()
     if(_way STREQUAL "--static")
-      pkgconfig(_flags --cflags --libs --static)
+      pkgconfig(_flags ${_module} --cflags --libs --static)
       if(NOT _flags MATCHES "-lm")
-        message(FATAL_ERROR "pkg-config --static gives no -lm: ${_flags}")
+        message(FATAL_ERROR "pkg-config --static ${_module} gives no -lm: ${_flags}")
       endif()
     else()
-      pkgconfig(_flags --cflags --libs)
+      pkgconfig(_flags ${_module} --cflags --libs)
     endif()
     separate_arguments(_flags UNIX_COMMAND "${_flags}")
-    set(_exe ${WORK}/pkg-config${_way}/consumer)
+    set(_exe ${WORK}/pkg-config${_way}/${_src})
     file(MAKE_DIRECTORY ${WORK}/pkg-config${_way})
-    set(_rpath)
-    if(SHARED)
-      set(_rpath -Wl,-rpath,${_libdir})
+    run(${CC} -std=c99 -pedantic-errors -o ${_exe} ${_here}/${_src}.c ${_flags} ${_rpath})
+    if(_src STREQUAL "consumer")
+      run_consumer("pkg-config ${_way}" ${_exe})
+    else()
+      run_consumer_vk("pkg-config ${_way} jitterbug_vk" ${_exe})
     endif()
-    run(${CC} -std=c99 -pedantic-errors -o ${_exe} ${_here}/consumer.c ${_flags} ${_rpath})
-    run_consumer("pkg-config ${_way}" ${_exe})
   endforeach()
 endif()
 
 # add_subdirectory of the source tree, as FetchContent does.
 if(SOURCE)
   consume(add_subdirectory ${WORK}/add-subdirectory -DJB_SOURCE_DIR=${SOURCE}
-    -DBUILD_SHARED_LIBS=${SHARED})
+    -DBUILD_SHARED_LIBS=${SHARED} -DJB_VULKAN=${VULKAN})
 endif()
 
 message(STATUS "package: all consumers ran")

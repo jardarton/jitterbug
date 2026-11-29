@@ -2501,6 +2501,45 @@ static void compare_store_1x(int x, int y, int w, int h, const char *what)
     }
 }
 
+/*
+ * The whole scaled plane POKEd in one call (more rows than one staging
+ * holds above 2x: write_raw goes in bands), then read back in one call
+ * (more rows than the readback buffer holds: read_raw goes in bands), on
+ * both, the whole plane compared; frame_a and frame_b hold an 8x plane.
+ */
+static void whole_scaled_plane(int n)
+{
+    int w = JBI_VRAM_W * n, h = JBI_VRAM_H * n;
+    uint16_t *a = (uint16_t *)frame_a, *b = (uint16_t *)frame_b;
+    char msg[160];
+
+    for (size_t i = 0; i < (size_t)w * h; ++i)
+        a[i] = (uint16_t)next();
+    soft->test->write_raw(soft, JBI_PLANE_SCALED, 0, 0, w, h, a);
+    vk->test->write_raw(vk, JBI_PLANE_SCALED, 0, 0, w, h, a);
+    memset(b, 0, (size_t)w * h * 2);
+    vk->test->read_raw(vk, JBI_PLANE_SCALED, 0, 0, w, h, b);
+    ++checks;
+    if (memcmp(a, b, (size_t)w * h * 2) != 0) {
+        size_t i = 0;
+
+        while (a[i] == b[i])
+            ++i;
+        snprintf(msg, sizeof msg, "%dx: the whole scaled plane POKEd and read in one call "
+                 "differs at (%d, %d)", n, (int)(i % (size_t)w), (int)(i / (size_t)w));
+        fail(msg);
+    }
+    /* An odd rectangle across bands, inside the plane. */
+    vk->test->read_raw(vk, JBI_PLANE_SCALED, 3, 5, w - 7, h - 9, b);
+    soft->test->read_raw(soft, JBI_PLANE_SCALED, 3, 5, w - 7, h - 9, a);
+    ++checks;
+    if (memcmp(a, b, (size_t)(w - 7) * (h - 9) * 2) != 0) {
+        snprintf(msg, sizeof msg, "%dx: an odd rectangle of the scaled plane read in one call",
+                 n);
+        fail(msg);
+    }
+}
+
 /* Every transfer at scale n against soft's, both planes compared. */
 static void scaled_transfers(int n, int threads)
 {
@@ -2511,6 +2550,7 @@ static void scaled_transfers(int n, int threads)
 
     both_configure(n, threads, "transfers");
     scramble();
+    whole_scaled_plane(n);
     scramble_scaled(n);
     compare_planes("both planes scrambled");
     /* Loads at odd x and widths, wrapping, every mask, over blocks whose

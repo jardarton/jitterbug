@@ -669,9 +669,10 @@ static uint32_t rcp(uint32_t n)
  * cut by rows, tiles or bands as drawing is. The largest pieces never cut
  * are a serial draw's group of eight pixels (8 x 256 x 4 x 8 units for a
  * perspective-correct one at 8x: 65,536), a tile drawn tiled (a 256 x 256
- * one at 8x, perspective-correct: 524,288) and a row of a transfer (8192
- * pixels at 8x, four units each serially: 32,768), all well under a
- * submission's 2^24.
+ * one at 8x, perspective-correct: 524,288) and a row of a transfer (a 1x
+ * row of 1024 pixels loaded at 8x, 65 writes each: 66,560; a scaled row
+ * copied serially, 8192 pixels of four units: 32,768), all well under a
+ * submission's 2^24: the largest, a tile, is a thirty-second of it.
  */
 enum {
     WORK_SERIAL = 256, /* a pixel drawn serially, against one tiled */

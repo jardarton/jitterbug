@@ -1,6 +1,6 @@
 # API tour
 
-The public API lives in a single C99 header, [include/jitterbug.h](../include/jitterbug.h), which is also the complete reference. Every symbol begins with `jb_` or `JB_`, the header compiles as strict C99 and C++11, and there is no global state.
+The public API lives in a single C99 header, [include/jitterbug.h](../include/jitterbug.h), which is also the complete reference; the optional Vulkan backend adds one function in its own header, [include/jitterbug_vk.h](../include/jitterbug_vk.h). Every symbol begins with `jb_` or `JB_`, the header compiles as strict C99 and C++11, and there is no global state.
 
 This page groups the API by task and points to the matching section of [include/jitterbug.h](../include/jitterbug.h) for full parameter ranges, edge cases and error codes.
 
@@ -29,10 +29,36 @@ The library never aborts and never prints to `stdout` or `stderr`; diagnostics g
 
 Header section: `Contexts`.
 
-- `jb_create(const jb_config *config, jb_result *result)` — allocates and resets a context (`config == NULL` selects all defaults: 1x scale, 320x240 display, auto thread count, console options on/off as on hardware, GTE geometry path, 8192 frame primitive records, 1024 ordering-table buckets).
+- `jb_create(const jb_config *config, jb_result *result)` — allocates and resets a context (`config == NULL` selects all defaults: the software backend, 1x scale, 320x240 display, auto thread count, console options on/off as on hardware, GTE geometry path, 8192 frame primitive records, 1024 ordering-table buckets).
 - `jb_destroy(jb_context *jb)` — joins worker threads and frees all context memory.
 - **Custom allocator and logging:** pass `alloc`/`free`/`alloc_user` and `log`/`log_user` in `jb_config`. After warm-up (first `jb_begin_frame` and first `jb_frame` at a given scale/size), drawing a frame makes no allocations.
 - **Threading contract:** use a single `jb_context` from one thread at a time. Distinct contexts are completely independent and may run concurrently on different threads. Internal rasterisation worker threads are hidden inside calls and never invoke user callbacks.
+
+## Backends
+
+Header sections: `Contexts` in [include/jitterbug.h](../include/jitterbug.h), and [include/jitterbug_vk.h](../include/jitterbug_vk.h).
+
+A context draws with the software backend (on the CPU) unless it is made with another. The Vulkan backend lives in a separate library, `jitterbug_vk`, which draws exactly the same pixels on a GPU, at every scale and with every option; every call behaves the same on either backend.
+
+- `jb_config.backend` — `NULL` (the default) for the software backend, or a backend library's entry point: `jb_vulkan` from `jitterbug_vk.h`. The program links that library (CMake: `find_package(jitterbug 0.3 REQUIRED COMPONENTS vulkan)` and `jitterbug::vulkan`; pkg-config: `jitterbug_vk`); `libjitterbug` itself never loads or links it, and `jitterbug_vk` does not link Vulkan but opens the Vulkan loader when a context is made, so a program linking it still starts where Vulkan is missing.
+- **Forced** (`backend_fallback = 0`, the default): the context is on that backend or `jb_create` fails — `JB_ERROR_UNSUPPORTED` when it cannot run here (no Vulkan loader, no device with Vulkan 1.2, `shaderInt64`, `timelineSemaphore` and a compute queue, a scale whose VRAM the device cannot hold, a driver that will not start, a `jitterbug_vk` of another release), `JB_ERROR_OUT_OF_MEMORY` when host or device memory runs out. It never falls back by itself.
+- **Fallback** (`jb_config.backend_fallback = 1`): where the backend is unsupported, the context is made on the software backend with the same configuration, and the reason goes to the log. Running out of memory is still `JB_ERROR_OUT_OF_MEMORY`.
+- `jb_backend(jb)` — `JB_BACKEND_SOFTWARE` or `JB_BACKEND_VULKAN`: which backend the context got. It never changes during the context's life, `jb_set_scale` included.
+- `jb_backend_name(jb)` — the backend as text for a log or a bug report: `"software"`, or `"Vulkan: "` and the device's name (such as `"Vulkan: AMD Radeon 610M (RADV GFX1036)"`).
+
+```c
+#include <jitterbug.h>
+#include <jitterbug_vk.h>
+
+jb_config cfg = {0};
+jb_result result;
+cfg.backend = jb_vulkan;     /* Vulkan, or JB_ERROR_UNSUPPORTED */
+cfg.backend_fallback = 1;    /* or the software backend instead */
+jb_context *jb = jb_create(&cfg, &result);
+printf("drawing with %s\n", jb_backend_name(jb));
+```
+
+The Vulkan backend chooses a discrete GPU first, then an integrated, virtual or CPU device. Environment variables, read when a context is made, override it for development and support: `JB_VULKAN_DEVICE` (a device index or part of its name; only that device is tried), `JB_VULKAN_VALIDATION=1` (Khronos' validation layer, messages to the log) and `JB_VULKAN_LOADER` (the Vulkan loader to open). Each context has its own Vulkan instance and device, so the threading contract above is unchanged. A device that fails after creation (lost, or out of memory in a submission) is logged once, and the context then draws nothing and reads back zeros; calls do not return an error for it.
 
 ## Runtime switches
 

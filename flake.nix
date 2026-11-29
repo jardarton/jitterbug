@@ -205,6 +205,9 @@
             (lib.cmakeFeature "JB_VULKAN" "ON")
             (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
             (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
+            # The Vulkan loader, for programs that link jitterbug_vk: in
+            # the store, it is on no library path.
+            (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" "${pkgs.vulkan-loader}/lib/libvulkan.so.1")
             # The conformance programs not in the repository (tests/conformance).
             (lib.cmakeFeature "JB_CONFORMANCE_FETCHED" "${conformanceLists pkgs}")
             # A probe_pty_* test without a pseudo-terminal fails here
@@ -696,7 +699,9 @@
           buildPhase = ''
             runHook preBuild
             export HOME=$TMPDIR
-            vulkan="-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"
+            # The packages open their own vulkan-loader (JB_VULKAN_LOADER_DEFAULT): the
+            # consumers run on lavapipe with no library path.
+            vulkan="-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DLOADER_DEFAULT=ON"
             cmake -DPREFIX=${jitterbug pkgs { }} -DTOOLS=ON $vulkan -DWORK=$TMPDIR/static \
               -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             cmake -DPREFIX=${jitterbug pkgs { shared = true; }} -DSHARED=ON -DTOOLS=ON $vulkan \

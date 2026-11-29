@@ -6,12 +6,22 @@
 # (jitterbug::vulkan: the package's component "vulkan", or the subproject's
 # target), which must be there; OFF: it must not be (the component is not
 # found, the target not made), and the rest works without it.
+# JB_CONSUMER_CORE_ONLY=ON: find_package(jitterbug 0.3 REQUIRED) alone and
+# consumer.c, which must work whatever state the Vulkan backend's files
+# are in (check.cmake breaks them), its targets not read.
 cmake_minimum_required(VERSION 3.24)
 project(jb_consumer LANGUAGES C)
 
 set(JB_SOURCE_DIR "" CACHE PATH "jitterbug's source tree, for add_subdirectory")
 option(JB_CONSUMER_VULKAN "Build consumer_vk against jitterbug::vulkan" OFF)
-if(JB_SOURCE_DIR)
+option(JB_CONSUMER_CORE_ONLY "Look up the core alone" OFF)
+if(JB_CONSUMER_CORE_ONLY)
+  find_package(jitterbug 0.3 REQUIRED)
+  if(TARGET jitterbug::vulkan)
+    message(FATAL_ERROR "find_package(jitterbug) without the component read its targets")
+  endif()
+  set(JB_CONSUMER_VULKAN OFF)
+elseif(JB_SOURCE_DIR)
   add_subdirectory(${JB_SOURCE_DIR} jitterbug)
   # A subproject builds the libraries alone, and installs nothing.
   foreach(_t test_version jb-tex jb-mesh jb-bench first-light-headless demo-headless
@@ -61,7 +71,8 @@ else()
   endif()
   message(STATUS "jitterbug ${jitterbug_VERSION} from ${jitterbug_DIR}")
 endif()
-if(JB_CONSUMER_VULKAN AND NOT TARGET jitterbug::vulkan)
+if(JB_CONSUMER_CORE_ONLY)
+elseif(JB_CONSUMER_VULKAN AND NOT TARGET jitterbug::vulkan)
   message(FATAL_ERROR "no jitterbug::vulkan")
 elseif(NOT JB_CONSUMER_VULKAN AND TARGET jitterbug::vulkan)
   message(FATAL_ERROR "jitterbug::vulkan, though jitterbug was built without it")

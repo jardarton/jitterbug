@@ -30,7 +30,10 @@
 # consumer_vk.c, through each of the three ways too, run with no Vulkan
 # loader (JB_VULKAN_LOADER naming none: the software backend) and, with
 # -DLAVAPIPE_ICD=<lvp_icd.*.json> -DVULKAN_LOADER_DIR=<libvulkan's
-# directory>, on lavapipe (Vulkan). Without it (JB_VULKAN=OFF), none of
+# directory>, on lavapipe (Vulkan); with -DLOADER_DEFAULT=ON as well
+# (the install was built with JB_VULKAN_LOADER_DEFAULT naming the loader,
+# as the flake's packages are) it runs there with no library path, so the
+# loader must be found through that default. Without it (JB_VULKAN=OFF), none of
 # that may be installed and the component is not found. And the installed
 # libraries are checked as tests/package/libdeps.cmake checks them:
 # jitterbug never depends on Vulkan, nor jitterbug_vk on libvulkan.
@@ -94,7 +97,11 @@ endfunction()
 function(run_consumer_vk what program)
   run_consumer("${what}, no Vulkan" ${program} ARGS software
     ENV JB_VULKAN_LOADER=${WORK}/no-vulkan/libvulkan.so.1)
-  if(LAVAPIPE_ICD)
+  if(LAVAPIPE_ICD AND LOADER_DEFAULT)
+    run_consumer("${what}, lavapipe, the default loader" ${program} ARGS vulkan
+      ENV --unset=LD_LIBRARY_PATH VK_DRIVER_FILES=${LAVAPIPE_ICD} VK_ICD_FILENAMES=${LAVAPIPE_ICD}
+        VK_LOADER_LAYERS_DISABLE=~implicit~ HOME=${WORK})
+  elseif(LAVAPIPE_ICD)
     run_consumer("${what}, lavapipe" ${program} ARGS vulkan
       ENV VK_DRIVER_FILES=${LAVAPIPE_ICD} VK_ICD_FILENAMES=${LAVAPIPE_ICD}
         VK_LOADER_LAYERS_DISABLE=~implicit~ LD_LIBRARY_PATH=${VULKAN_LOADER_DIR}
@@ -354,6 +361,40 @@ if(NOT TOOLCHAIN)
       run_consumer_vk("pkg-config ${_way} jitterbug_vk" ${_exe})
     endif()
   endforeach()
+endif()
+
+# A companion install that is broken (the Vulkan backend's libraries gone,
+# its CMake files left): the core alone is still found and works, and only
+# a lookup asking for the component fails.
+if(VULKAN AND NOT TOOLCHAIN)
+  set(_broken ${WORK}/broken-companion)
+  # Writable (the Nix store's are not).
+  file(COPY ${PREFIX}/ DESTINATION ${_broken} NO_SOURCE_PERMISSIONS
+    DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+      WORLD_READ WORLD_EXECUTE)
+  file(GLOB_RECURSE _gone ${_broken}/*jitterbug_vk.*)
+  list(FILTER _gone EXCLUDE REGEX "\\.(h|pc)$")
+  if(NOT _gone)
+    message(FATAL_ERROR "${_broken}: no jitterbug_vk library to remove")
+  endif()
+  file(REMOVE ${_gone})
+  set(_bfind -DCMAKE_PREFIX_PATH=${_broken})
+  if(ABSOLUTE STREQUAL "ROOT")
+    string(REPLACE "${PREFIX}" "${_broken}" _bdir "${_cmakedir}")
+    list(APPEND _bfind -Djitterbug_DIR=${_bdir})
+  endif()
+  # consume, with no Vulkan consumer to expect (VULKAN is the function's).
+  function(consume_core)
+    set(VULKAN OFF)
+    consume(${ARGN})
+  endfunction()
+  consume_core("core only, the companion broken" ${WORK}/core-only ${_bfind}
+    -DJB_CONSUMER_CORE_ONLY=ON)
+  execute_process(COMMAND ${CMAKE_COMMAND} -S ${_here} -B ${WORK}/broken-vulkan ${_gen}
+      -DJB_CONSUMER_VULKAN=ON ${_bfind} RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+  if(_rc EQUAL 0)
+    message(FATAL_ERROR "find_package(jitterbug COMPONENTS vulkan) took a broken install")
+  endif()
 endif()
 
 # add_subdirectory of the source tree, as FetchContent does.

@@ -3,7 +3,8 @@
 # The Vulkan backend (include/jitterbug_vk.h), where it was built and
 # installed, is the component "vulkan":
 #   find_package(jitterbug 0.3 REQUIRED COMPONENTS vulkan), or
-#   OPTIONAL_COMPONENTS vulkan and if(TARGET jitterbug::vulkan),
+#   OPTIONAL_COMPONENTS vulkan and if(TARGET jitterbug::vulkan) (without
+#   either, its targets are not read),
 # then target_link_libraries(app PRIVATE jitterbug::vulkan), which brings
 # jitterbug::jitterbug with it.
 @PACKAGE_INIT@
@@ -19,8 +20,11 @@ if(NOT jitterbug_SHARED AND jitterbug_THREADS)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/jitterbugTargets.cmake")
+# The Vulkan backend's targets only when the component is asked for, so
+# that a lookup of the core alone never depends on its files.
 set(jitterbug_vulkan_FOUND FALSE)
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/jitterbugVulkanTargets.cmake")
+if("vulkan" IN_LIST jitterbug_FIND_COMPONENTS
+    AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/jitterbugVulkanTargets.cmake")
   include("${CMAKE_CURRENT_LIST_DIR}/jitterbugVulkanTargets.cmake")
   set(jitterbug_vulkan_FOUND TRUE)
 endif()

@@ -110,11 +110,14 @@
  * different pixels and the planes differ, and HIRES_REPLICATE, both
  * outside checkpoints); rescale (jbi_configure at another scale, 1x to 5x
  * and now and then 8x, which makes the scaled plane again from the 1x
- * one; config goes back to the stream's own). And sets: phase2 (fill,
+ * one; config goes back to the stream's own); blocks (above 1x, scaled
+ * blocks POKEd with different pixels, the top-left one's mask bit unlike
+ * the rest's, read back by store and, marked stale, store_1x: averaging
+ * and resolving on blocks that are not one colour). And sets: phase2 (fill,
  * load, store, copy, mask, scanout), phase3 (phase2, tri and config),
  * phase4 (tri, line, rect, tex, cache and phase3), all (phase4 and
- * checkpoint) and vram (phase2, checkpoint, config, stale, raw and
- * rescale: everything but primitives).
+ * checkpoint) and vram (phase2, checkpoint, config, stale, raw, rescale
+ * and blocks: everything but primitives).
  *
  * A candidate that leaves primitives undrawn because it does not support
  * them yet (backend_select.h, jbt_unsupported_draws) differs on that
@@ -1038,12 +1041,12 @@ enum {
     F_FILL = 1 << 0, F_LOAD = 1 << 1, F_STORE = 1 << 2, F_COPY = 1 << 3, F_MASK = 1 << 4,
     F_SCANOUT = 1 << 5, F_TRI = 1 << 6, F_LINE = 1 << 7, F_RECT = 1 << 8, F_TEX = 1 << 9,
     F_CACHE = 1 << 10, F_CONFIG = 1 << 11, F_CHECKPOINT = 1 << 12, F_STALE = 1 << 13,
-    F_RAW = 1 << 14, F_RESCALE = 1 << 15,
+    F_RAW = 1 << 14, F_RESCALE = 1 << 15, F_BLOCKS = 1 << 16,
     F_PHASE2 = F_FILL | F_LOAD | F_STORE | F_COPY | F_MASK | F_SCANOUT,
     F_PHASE3 = F_PHASE2 | F_TRI | F_CONFIG,
     F_PHASE4 = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
     F_ALL = F_PHASE4 | F_CHECKPOINT,
-    F_VRAM = F_PHASE2 | F_CHECKPOINT | F_CONFIG | F_STALE | F_RAW | F_RESCALE,
+    F_VRAM = F_PHASE2 | F_CHECKPOINT | F_CONFIG | F_STALE | F_RAW | F_RESCALE | F_BLOCKS,
 };
 
 static const struct {
@@ -1054,7 +1057,7 @@ static const struct {
     {"mask", F_MASK}, {"scanout", F_SCANOUT}, {"tri", F_TRI}, {"line", F_LINE},
     {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"config", F_CONFIG},
     {"checkpoint", F_CHECKPOINT}, {"stale", F_STALE}, {"raw", F_RAW},
-    {"rescale", F_RESCALE}, {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
+    {"rescale", F_RESCALE}, {"blocks", F_BLOCKS}, {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
     {"phase4", F_PHASE4}, {"all", F_ALL}, {"vram", F_VRAM},
 };
 
@@ -1856,25 +1859,37 @@ static void compare_store_op(Pair *p, int one, int x, int y, int w, int h)
 }
 
 /*
- * Scaled blocks of different pixels, read back: up to 8 x 4 1x pixels'
- * blocks POKEd with random colours, each block's top-left pixel with the
- * mask bit and the rest without it, or the other way round, then stored
- * (each block averaged, its top-left pixel's mask bit), then marked stale
- * with other pixels POKEd into the 1x plane there and stored with
- * store_1x (the blocks averaged into the 1x plane, where exact_1x is off).
- * Only with a scaled plane (n above 1).
+ * The blocks feature: scaled blocks of different pixels, read back. Up to
+ * 8 x 4 1x pixels' blocks POKEd with random colours, each block's
+ * top-left pixel with the mask bit and every other pixel of it without,
+ * or the other way round (once per block), then stored (each block
+ * averaged, its top-left pixel's mask bit), then marked stale with other
+ * pixels POKEd into the 1x plane there and stored with store_1x (the
+ * blocks averaged into the 1x plane, where exact_1x is off). Only with a
+ * scaled plane and outside a checkpoint (backend.h: no POKE in one), else
+ * the op does nothing.
  */
-static void fuzz_mixed_blocks(Pair *p, uint32_t seed, uint16_t *pixels, int n)
+static void fuzz_blocks(Pair *p, uint32_t seed, uint16_t *pixels)
 {
     int w = 1 + below(8), h = 1 + below(4), x = below(JBI_VRAM_W - w + 1);
-    int y = below(JBI_VRAM_H - h + 1), k;
+    int y = below(JBI_VRAM_H - h + 1), pw, ph, n, k;
+    int polarity[4][8];
 
+    if (checkpoint_active || !jbt_plane_size(p->ctx[0], JBI_PLANE_SCALED, &pw, &ph)) {
+        set_what(p, "op %u of seed %u: no mixed blocks at 1x or in a checkpoint", p->op, seed);
+        return;
+    }
+    n = pw / JBI_VRAM_W;
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i)
+            polarity[j][i] = below(2);
     for (int j = 0; j < h * n; ++j)
         for (int i = 0; i < w * n; ++i) {
             uint16_t c = (uint16_t)(rnd() & 0x7fffu);
-            int corner = i % n == 0 && j % n == 0, mask = below(2);
+            int corner = i % n == 0 && j % n == 0;
 
-            pixels[(size_t)j * w * n + i] = (uint16_t)(c | (corner == mask ? 0x8000u : 0u));
+            pixels[(size_t)j * w * n + i] =
+                (uint16_t)(c | (corner == polarity[j / n][i / n] ? 0x8000u : 0u));
         }
     set_what(p, "op %u of seed %u: POKE mixed %dx blocks of (%d, %d) %d x %d, then store", p->op,
              seed, n, x, y, w, h);
@@ -1882,6 +1897,8 @@ static void fuzz_mixed_blocks(Pair *p, uint32_t seed, uint16_t *pixels, int n)
         jbt_ops(p->ctx[k])->write_raw(jbi_context_backend(p->ctx[k]), JBI_PLANE_SCALED, x * n,
                                       y * n, w * n, h * n, pixels);
     compare_store_op(p, 0, x, y, w, h);
+    if (p->differs) /* reported as the store's */
+        return;
     for (int i = 0; i < w * h; ++i)
         pixels[i] = (uint16_t)rnd();
     set_what(p, "op %u of seed %u: the mixed blocks of (%d, %d) %d x %d marked stale, the 1x "
@@ -1896,12 +1913,11 @@ static void fuzz_mixed_blocks(Pair *p, uint32_t seed, uint16_t *pixels, int n)
 
 /* The raw feature: a POKE of random pixels into a rectangle of either
    plane (the scaled one where there is one; the 1x one half the time at
-   the stale feature's last marked rectangle), mixed scaled blocks read
-   back (fuzz_mixed_blocks), or HIRES_REPLICATE; none while a checkpoint
-   is active (backend.h), when the op does nothing. */
+   the stale feature's last marked rectangle), or HIRES_REPLICATE; neither
+   while a checkpoint is active (backend.h), when the op does nothing. */
 static void fuzz_raw(Pair *p, uint32_t seed, uint16_t *pixels)
 {
-    int replicate = below(4) == 0, plane = below(2), mixed = below(3) == 0, pw, ph, x, y, w, h, k;
+    int replicate = below(4) == 0, plane = below(2), pw, ph, x, y, w, h, k;
 
     if (!jbt_plane_size(p->ctx[0], plane, &pw, &ph))
         plane = JBI_PLANE_1X, pw = JBI_VRAM_W, ph = JBI_VRAM_H;
@@ -1917,10 +1933,6 @@ static void fuzz_raw(Pair *p, uint32_t seed, uint16_t *pixels)
     h = 1 + below(below(4) == 0 ? ph - y : (ph - y < 64 ? ph - y : 64));
     if (checkpoint_active) {
         set_what(p, "op %u of seed %u: no POKE or HIRES_REPLICATE in a checkpoint", p->op, seed);
-        return;
-    }
-    if (mixed && jbt_plane_size(p->ctx[0], JBI_PLANE_SCALED, &k, &x)) {
-        fuzz_mixed_blocks(p, seed, pixels, k / JBI_VRAM_W);
         return;
     }
     if (replicate) {
@@ -1954,6 +1966,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         {F_FILL, 3}, {F_LOAD, 3}, {F_STORE, 2}, {F_COPY, 3}, {F_MASK, 1}, {F_SCANOUT, 1},
         {F_TRI, 6},  {F_LINE, 3}, {F_RECT, 3},  {F_TEX, 6},  {F_CACHE, 1},
         {F_CONFIG, 1}, {F_CHECKPOINT, 1}, {F_STALE, 3}, {F_RAW, 2}, {F_RESCALE, 1},
+        {F_BLOCKS, 1},
     };
     jbi_config cfg;
     int k, total = 0, i;
@@ -2247,6 +2260,9 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             break;
         case F_RAW:
             fuzz_raw(p, seed, pixels);
+            break;
+        case F_BLOCKS:
+            fuzz_blocks(p, seed, pixels);
             break;
         case F_RESCALE: {
             /* Another scale (refused in a checkpoint); the stream's

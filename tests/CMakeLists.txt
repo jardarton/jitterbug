@@ -2081,6 +2081,21 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
       list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_4t_vk)
     endif()
   endforeach()
+  # parity_lines_lp256_vk, parity_seed_lines_lp256_vk: lines (the line
+  # fuzz at 1x and 3x, and seed scene 07-lines) with lavapipe's vectors set
+  # to 8 lanes (LP_NATIVE_VECTOR_WIDTH=256, its default where there is
+  # AVX2, so whatever the host), where draw.comp once compiled to code
+  # that drew lines' pixels on the wrong rows (tests/vk_miscompile).
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    add_test(NAME parity_lines_lp256_vk COMMAND test_parity fuzz 1 16 300 line)
+    add_test(NAME parity_lines_3x_lp256_vk
+      COMMAND test_parity --scale 3 fuzz 1 8 300 line,precise,preload)
+    add_test(NAME parity_seed_lines_lp256_vk
+      COMMAND test_parity --alone seed ${PROJECT_SOURCE_DIR}/tests/seed/07-lines.jbt)
+    set(_jb_vk_lp256 parity_lines_lp256_vk parity_lines_3x_lp256_vk parity_seed_lines_lp256_vk)
+    set_tests_properties(${_jb_vk_lp256} PROPERTIES LABELS "backend;parity;phase6;vk")
+    list(APPEND _jb_vk_phase6_draw ${_jb_vk_lp256})
+  endif()
   set_tests_properties(${_jb_vk_phase6_draw} PROPERTIES LABELS "backend;parity;phase6;vk")
   add_test(NAME checkpoint_vk COMMAND test_checkpoint --1x)
   add_test(NAME clut_cache_vk COMMAND test_clut_cache --1x)
@@ -2208,6 +2223,10 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     set_tests_properties(${_jb_vk_variants} parity_vk_phantom_undrawn
     parity_vk_phantom_undrawn_reference
       PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
+  endif()
+  if(_jb_vk_lp256)
+    set_tests_properties(${_jb_vk_lp256} PROPERTIES
+      ENVIRONMENT "${_jb_vk_run_env};LP_NATIVE_VECTOR_WIDTH=256")
   endif()
   # jb_vk_force_tests(TEST...): tests of programs linked with jb_vk_force,
   # in the environment of the other Vulkan variants (JB_TEST_BACKEND is

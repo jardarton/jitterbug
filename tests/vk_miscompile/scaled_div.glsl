@@ -1,0 +1,385 @@
+// NOT BUILT: the scaled.glsl that draw_div.comp includes (see there).
+// The scaled pass for draw.comp, which includes this after its record
+// readers, floor_div, blend, the dither matrix, its pixel buffer px with
+// put(), and persp_segment: triangles (jbi_htri_rec), rectangles
+// (jbi_rect_rec at scale n) and lines (jbi_hline_rec) drawn into the
+// scaled plane (bindings.glsl, 512 n words a row), each pixel by setup.h's
+// closed forms ("Triangles scaled", "Perspective-correct triangles",
+// "Rectangles", "Lines scaled"), which src/soft/raster_hires.c steps along
+// its rows. Every wide value through wide.glsl. 4- and 8-bit texels and
+// CLUT entries come from the 1x plane (texture.glsl's tex_fetch), 15-bit
+// ones from the scaled plane at their sub-texel; dithering is by the 1x
+// pixel, (x / n, y / n).
+
+// jbi_htri_rec's words (draw.c checks them).
+#define HT_SX 22u
+#define HT_SY 42u
+#define HT_LO 62u
+#define HT_HI 72u
+#define HT_AX 82u
+#define HT_AY 83u
+#define HT_TX 84u
+#define HT_TY 85u
+#define HT_MX 86u
+#define HT_MY 87u
+#define HT_BX 88u
+#define HT_BY 89u
+#define HT_CROSS 90u
+#define HT_A0 92u
+#define HT_PERSP 98u
+// The scaled pass's fixed point (setup.h, JBI_REC_HF).
+#define HF 40
+
+// The scaled plane's pixel (x, y), at scale pc.n.
+uint scaled_pixel(uint x, uint y)
+{
+    return half_of(scaled[y * WORDS_W * pc.n + (x >> 1u)], x & 1u);
+}
+
+// A 40-bit value's integer part, and its sub-texel at scale n,
+// floor(fract(a) n) (setup.h): a is in [0, 256 2^40), held to its range.
+int hf_int(int64_t a)
+{
+    return int(jbi_w_sar64(a, HF));
+}
+
+int hf_sub(int64_t a, int n)
+{
+    int64_t f = jbi_w_subw64(a, jbi_w_mulw64(jbi_w_sar64(a, HF), jbi_w_join64(0u, 256u)));
+
+    return int(jbi_w_sar64(jbi_w_mulw64(f, jbi_w_from32(n)), HF));
+}
+
+// The texel at (u, v) of the record at word base in the scaled pass (u
+// and v modulo 256, then through the window): 15-bit ones from the
+// scaled plane, sub-texel (su, sv) of the 1x texel's n x n block, as
+// raster_hires.c's fetch_15_hires; 4- and 8-bit ones as at 1x.
+uint tex_fetch_hi(uint base, uint u, uint v, int su, int sv)
+{
+    if (staging[base + REC_DEPTH] != 15u)
+        return tex_fetch(base, u, v);
+    uint n = pc.n;
+    uint row = (staging[base + REC_TPY] + (((v & 0xffu) & staging[base + REC_AND_Y]) |
+                                           staging[base + REC_OR_Y])) &
+               (VRAM_H - 1u);
+    uint col = (staging[base + REC_TPX] + (((u & 0xffu) & staging[base + REC_AND_X]) |
+                                           staging[base + REC_OR_X])) &
+               (VRAM_W - 1u);
+
+    return scaled_pixel(col * n + uint(su), row * n + uint(sv));
+}
+
+// The dither matrix's entry for scaled pixel (x, y): its 1x pixel's.
+int hdither(int x, int y)
+{
+    int n = int(pc.n);
+
+    return dither_matrix[((y / n) & 3) * 4 + ((x / n) & 3)];
+}
+
+// ---------------------------------------------------------------------------
+// Triangles
+
+// The first scaled column at or right of the edge a-b on the row at yq
+// (1/256 scaled pixels), ya < yb: the products are under 2^45 (setup.c).
+int hedge(int xa, int ya, int xb, int yb, int yq)
+{
+    int64_t dy = jbi_w_from32(yb - ya);
+    int64_t num = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(xa), dy),
+                               jbi_w_mulw64(jbi_w_from32(yq - ya), jbi_w_from32(xb - xa)));
+
+    return int(jbi_w_ceildiv64(num, jbi_w_mulw64(dy, jbi_w_from32(256))));
+}
+
+// A scaled triangle's span on row y, [xl, xr) in its bounds; false if
+// empty. Row y is taken at 256 y, the short edge top-mid serving the rows
+// with 256 y < my.
+bool htri_span(uint base, int y, out int xl, out int xr)
+{
+    xl = 0;
+    xr = 0;
+    if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
+        return false;
+    int tx = rec_int(base, HT_TX), ty = rec_int(base, HT_TY);
+    int mx = rec_int(base, HT_MX), my = rec_int(base, HT_MY);
+    int bx = rec_int(base, HT_BX), by = rec_int(base, HT_BY), yq = y * 256;
+
+    xl = hedge(tx, ty, bx, by, yq);
+    xr = yq < my ? hedge(tx, ty, mx, my, yq) : hedge(mx, my, bx, by, yq);
+    if (rec_int(base, HT_CROSS) < 0) {
+        int s = xl;
+        xl = xr;
+        xr = s;
+    }
+    xl = max(xl, rec_int(base, 2u));
+    xr = min(xr, rec_int(base, 4u) + 1);
+    return xl < xr;
+}
+
+// The 128-bit record field at word w (sx[k], sy[k]).
+jbi_w128 rec_w128(uint base, uint w)
+{
+    return jbi_w2_join(staging[base + w], staging[base + w + 1u], staging[base + w + 2u],
+                       staging[base + w + 3u]);
+}
+
+// The scaled triangle at word base on row y, over px (pixels x0..x0 + 7).
+// Affine: attribute k at its first covered pixel lo is, before its clamp,
+// a0 2^40 + 2^39 + 2^20 + floor((sx dxq + sy dyq) / 256) in 128 bits,
+// with (dxq, dyq) the centre of scaled pixel (lo, y) relative to its 1x
+// pixel, from vertex 0 (setup.h); a pixel further on adds sx, exactly
+// (floor((d + 256 sx) / 256) = floor(d / 256) + sx), and each pixel's
+// value is held to [lo_k, hi_k]. Perspective: per segment (persp_segment
+// at 40 bits), not held again.
+void apply_htri(uint base, int y, int x0)
+{
+    int xl, xr;
+
+    if (!htri_span(base, y, xl, xr))
+        return;
+    int lo = max(xl, x0), hi = min(xr, x0 + 8);
+    if (lo >= hi)
+        return;
+
+    int n = int(pc.n);
+    uint mode = staging[base + 1u], set_mask = staging[base + 8u];
+    bool textured = staging[base + REC_DEPTH] != 0u;
+    bool gouraud = (mode & RM_GOURAUD) != 0u, persp = (mode & RM_PERSP) != 0u;
+    int semi_mode = rec_int(base, 7u), next = lo;
+    jbi_w128 v[5], st[5];
+    int64_t pv[5], pst[5], e[5];
+
+    for (uint k = 0u; k < 5u; ++k) {
+        v[k] = jbi_w2_from64(jbi_w_from32(0));
+        st[k] = v[k];
+        pv[k] = jbi_w_from32(0);
+        pst[k] = pv[k];
+    }
+    if (!persp) {
+        int dxq = lo * 256 + 128 - 128 * n - rec_int(base, HT_AX);
+        int dyq = y * 256 + 128 - 128 * n - rec_int(base, HT_AY);
+
+        for (uint k = 0u; k < 5u; ++k) {
+            if (!(k < 3u ? gouraud : textured))
+                continue;
+            // a0 2^40 + 2^39 (half a unit) + 2^20 (HBIAS)
+            int64_t at0 = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(rec_int(base, HT_A0 + k)),
+                                                    jbi_w_join64(0u, 256u)),
+                                       jbi_w_join64(1u << 20, 128u));
+
+            st[k] = rec_w128(base, HT_SX + 4u * k);
+            v[k] = jbi_w2_add(
+                jbi_w2_sar(jbi_w2_add(jbi_w2_mul32(st[k], dxq),
+                                      jbi_w2_mul32(rec_w128(base, HT_SY + 4u * k), dyq)),
+                           8),
+                jbi_w2_from64(at0));
+        }
+    }
+    for (int x = lo; x < hi; ++x) {
+        if (persp && x == next)
+            persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next);
+        for (uint k = 0u; k < 5u; ++k)
+            e[k] = persp ? pv[k]
+                         : jbi_w2_clamp64(v[k], rec_wide(base, HT_LO + 2u * k),
+                                          rec_wide(base, HT_HI + 2u * k));
+
+        uint i = uint(x - x0), dst = px[i];
+
+        if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
+            int ch[3];
+            uint texel = 0u, stp = 0u;
+            bool keep = false;
+            int d = hdither(x, y);
+
+            for (uint k = 0u; k < 3u; ++k)
+                ch[k] = gouraud ? hf_int(e[k]) : rec_int(base, 9u + k); // flat r, g, b
+            if (textured) {
+                texel = tex_fetch_hi(base, uint(hf_int(e[3])), uint(hf_int(e[4])),
+                                     hf_sub(e[3], n), hf_sub(e[4], n));
+                keep = texel == 0u; // transparent
+                stp = texel & 0x8000u;
+                for (uint k = 0u; k < 3u; ++k) {
+                    int t = int((texel >> (5u * k)) & 31u);
+
+                    if ((mode & RM_RAW) != 0u)
+                        ch[k] = t;
+                    else if ((mode & RM_DITHER) != 0u)
+                        ch[k] = clamp(((t * ch[k]) >> 4) + d, 0, 255) >> 3;
+                    else
+                        ch[k] = min((t * ch[k]) >> 7, 31);
+                }
+            } else {
+                for (uint k = 0u; k < 3u; ++k)
+                    ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
+            }
+            if (!keep) {
+                uint out_px = (mode & RM_SEMI) != 0u && (!textured || stp != 0u)
+                                  ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+                                  : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
+                put(i, (out_px | stp | set_mask) & 0xffffu);
+            }
+        }
+        for (uint k = 0u; k < 5u; ++k) {
+            v[k] = jbi_w2_add(v[k], st[k]);
+            pv[k] = jbi_w_addw64(pv[k], pst[k]);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rectangles
+
+// A rectangle at scale n: every scaled pixel in its bounds; pixel (x, y)
+// is in 1x pixel tx = floor((x - ox) / n) of it, sub-pixel sx = (x - ox)
+// - n tx (likewise ty, sy), and takes the texel (u + du tx, v + dv ty),
+// a 15-bit one's sub-texel (du > 0 ? sx : n - 1 - sx, dv > 0 ? sy :
+// n - 1 - sy) (raster_hires.c, draw_hrect). Never dithered.
+void draw_hrect(uint base, int y, int x0)
+{
+    if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
+        return;
+    int n = int(pc.n);
+    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + 8);
+    uint mode = staging[base + 1u], set_mask = staging[base + 8u];
+    int semi_mode = rec_int(base, 7u);
+    int c[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u));
+    bool textured = staging[base + REC_DEPTH] != 0u, semi = (mode & RM_SEMI) != 0u;
+    int ox = rec_int(base, 22u), u = rec_int(base, 24u), du = rec_int(base, 26u);
+    int dv = rec_int(base, 27u), ry = y - rec_int(base, 23u), ty = ry / n, sv = ry - ty * n;
+    uint tv = uint(rec_int(base, 25u) + ty * dv);
+
+    if (dv < 0)
+        sv = n - 1 - sv;
+    for (int x = xl; x < xr; ++x) {
+        uint i = uint(x - x0), dst = px[i];
+
+        if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
+            continue;
+        if (!textured) {
+            put(i, rl_write(dst, c[0] >> 3, c[1] >> 3, c[2] >> 3, semi, semi_mode, 0u, set_mask));
+            continue;
+        }
+        int rx = x - ox, tx = rx / n, sx = rx - tx * n;
+        uint texel = tex_fetch_hi(base, uint(u + tx * du), tv, du > 0 ? sx : n - 1 - sx, sv);
+        uint stp = texel & 0x8000u;
+        int ch[3];
+
+        if (texel == 0u)
+            continue; // transparent
+        for (uint k = 0u; k < 3u; ++k) {
+            int t = int((texel >> (5u * k)) & 31u);
+
+            ch[k] = (mode & RM_RAW) != 0u ? t : min((t * c[k]) >> 7, 31);
+        }
+        put(i, rl_write(dst, ch[0], ch[1], ch[2], semi && stp != 0u, semi_mode, stp, set_mask));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lines
+
+// The pixel nearest to c = a + (b - a) num / den (1/256 scaled pixels,
+// num held to [0, den]): an exact half to the larger pixel with half_up,
+// else the smaller (setup.h, jbi_line_nearest). |a|, |b| < 2^22, den <
+// 2^15: the products fit 64 bits.
+int hline_nearest(int a, int b, int num, int den, bool half_up)
+{
+    if (den <= 0 || num <= 0) {
+        num = 0;
+        den = 1;
+    } else if (num > den) {
+        num = den;
+    }
+    int64_t d = jbi_w_from32(den);
+    int64_t c = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(a), d),
+                             jbi_w_mulw64(jbi_w_from32(b - a), jbi_w_from32(num)));
+    int64_t d256 = jbi_w_mulw64(d, jbi_w_from32(256)), h = jbi_w_mulw64(d, jbi_w_from32(128));
+
+    return half_up ? int(jbi_w_floordiv64(jbi_w_addw64(c, h), d256))
+                   : int(jbi_w_ceildiv64(jbi_w_subw64(c, h), d256));
+}
+
+// A line's colour channel at fraction num / den of its way (held to
+// [0, 1]): c0 + 1/2 plus g12 (12 fractional bits a 1x step) times steps
+// times that fraction, rounded down (raster_hires.c, line_colour).
+int hline_colour(int c0, int64_t g12, int steps, int num, int den)
+{
+    int64_t v = jbi_w_from32((c0 << 12) + 2048);
+
+    if (den > 0 && num > 0)
+        v = jbi_w_addw64(v, jbi_w_floordiv64(jbi_w_mulw64(jbi_w_mulw64(g12, jbi_w_from32(steps)),
+                                                          jbi_w_from32(min(num, den))),
+                                             jbi_w_from32(den)));
+    return int(jbi_w_sar64(v, 12));
+}
+
+// The scaled line's pixel (x, y) at major pixel m, over dst: its colour
+// from the 1x line's first vertex, dithered by the 1x pixel (flat lines
+// too), mask checked, blended and masked (raster_hires.c, hi_plot).
+uint hline_pixel(uint base, int m, int x, int y, uint dst)
+{
+    uint mode = staging[base + 1u];
+    int n = int(pc.n), den = 2 * rec_int(base, 36u);
+    int num = 2 * (m - rec_int(base, 34u)) - (n - 1);
+    int from = rec_int(base, 33u) != 0 ? den - clamp(num, 0, max(den, 0)) : num;
+    int ch[3];
+
+    if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
+        return dst;
+    for (uint k = 0u; k < 3u; ++k) {
+        int c = hline_colour(rec_int(base, 39u + k), rec_wide(base, 22u + 2u * k),
+                             rec_int(base, 38u), from, den);
+
+        if ((mode & RM_DITHER) != 0u)
+            c = clamp(c + hdither(x, y), 0, 255);
+        ch[k] = c >> 3;
+    }
+    return rl_write(dst, ch[0], ch[1], ch[2], (mode & RM_SEMI) != 0u, rec_int(base, 7u), 0u,
+                    staging[base + 8u]);
+}
+
+// A scaled line: at each major pixel m in [ms, me], the n minor pixels
+// from the one nearest the line there (setup.h, "Lines scaled"), in the
+// bounds. Along x, each of the eight columns is a major pixel of its own;
+// along y, row y is one.
+void draw_hline(uint base, int y, int x0)
+{
+    if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
+        return;
+    int n = int(pc.n);
+    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + 8);
+    int ms = rec_int(base, 34u), me = rec_int(base, 35u), den = 2 * rec_int(base, 36u);
+
+    if (rec_int(base, 32u) == 0) { // along x
+        for (int x = xl; x < xr; ++x) {
+            if (x < ms || x > me)
+                continue;
+            int lo = hline_nearest(rec_int(base, 29u), rec_int(base, 31u),
+                                   2 * (x - ms) - (n - 1), den, true);
+
+            if (y >= lo && y < lo + n)
+                put(uint(x - x0), hline_pixel(base, x, x, y, px[x - x0]));
+        }
+        return;
+    }
+    if (y < ms || y > me) // along y
+        return;
+    int lo = hline_nearest(rec_int(base, 28u), rec_int(base, 30u), 2 * (y - ms) - (n - 1), den,
+                           false);
+
+    for (int x = max(xl, lo); x < min(xr, lo + n); ++x)
+        put(uint(x - x0), hline_pixel(base, y, x, y, px[x - x0]));
+}
+
+// ---------------------------------------------------------------------------
+
+// The scaled record at word base on row y, over px.
+void apply_scaled(uint base, uint kind, int y, int x0)
+{
+    if (kind == KIND_TRI)
+        apply_htri(base, y, x0);
+    else if (kind == KIND_RECT)
+        draw_hrect(base, y, x0);
+    else if (kind == KIND_LINE)
+        draw_hline(base, y, x0);
+}

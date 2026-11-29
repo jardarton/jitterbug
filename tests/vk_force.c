@@ -17,12 +17,14 @@
  * draw primitives' scaled pass yet: its frames then differ from the stored
  * hashes, and the test fails.
  *
- * jb_destroy is wrapped too (-Wl,--wrap=jb_destroy): before a context on
- * Vulkan goes, the primitives it did not draw because the backend does not
- * support them yet (jbi_vk_unsupported_draws) are counted, and at exit a
- * nonzero count prints "jb_vk_force: N primitives not drawn on Vulkan",
- * which the tests fail on too: a run that left primitives undrawn must not
- * pass because its hashes happened to match.
+ * jb_destroy is wrapped too (-Wl,--wrap=jb_destroy): the primitives a
+ * context on Vulkan did not draw because the backend does not support them
+ * yet (jbi_vk_unsupported_draws) are counted when it goes, and at exit
+ * for every one still live (a program may return without destroying its
+ * contexts). A nonzero count prints "jb_vk_force: N primitives not drawn
+ * on Vulkan" and makes the process exit with status 1 however it ended
+ * (and the tests fail on the line too): a run that left primitives
+ * undrawn must not pass because its hashes happened to match.
  *
  * The counters are the program's own (no context's state): contexts are
  * created and destroyed on one thread in every program this is linked
@@ -30,6 +32,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <jitterbug.h>
 
@@ -44,9 +47,21 @@ void __wrap_jb_destroy(jb_context *jb);
 
 static unsigned long on_vk, on_soft;
 static long undrawn;
+/* The contexts on Vulkan not destroyed yet. */
+static jb_context **live;
+static size_t nlive, cap_live;
+
+static long undrawn_of(jb_context *jb)
+{
+    jbi_vk *v = jbi_vk_from(jbi_context_backend(jb));
+
+    return v != NULL ? jbi_vk_unsupported_draws(v) : 0;
+}
 
 static void report(void)
 {
+    for (size_t i = 0; i < nlive; ++i)
+        undrawn += undrawn_of(live[i]);
     if (on_vk == 0)
         printf("jb_vk_force: no context on Vulkan\n");
     else
@@ -56,6 +71,10 @@ static void report(void)
         printf("jb_vk_force: %ld primitive%s not drawn on Vulkan\n", undrawn,
                undrawn == 1 ? "" : "s");
     fflush(stdout);
+    if (undrawn != 0) {
+        fflush(stderr);
+        _exit(1);
+    }
 }
 
 /* At start, so that the counts are printed even when nothing is made. */
@@ -70,15 +89,35 @@ jb_context *__wrap_jb_create(const jb_config *config, jb_result *result)
         ++on_soft;
         return __real_jb_create(config, result);
     }
+    jb_context *jb;
+
     ++on_vk;
-    return jbi_api_create(config, jbi_vk_factory, NULL, result);
+    jb = jbi_api_create(config, jbi_vk_factory, NULL, result);
+    if (jb != NULL) {
+        if (nlive == cap_live) {
+            size_t cap = cap_live != 0 ? 2 * cap_live : 16;
+            jb_context **grown = realloc(live, cap * sizeof *live);
+
+            if (grown == NULL) {
+                printf("jb_vk_force: out of memory\n");
+                fflush(stdout);
+                _exit(2);
+            }
+            live = grown;
+            cap_live = cap;
+        }
+        live[nlive++] = jb;
+    }
+    return jb;
 }
 
 void __wrap_jb_destroy(jb_context *jb)
 {
-    jbi_vk *v = jb != NULL ? jbi_vk_from(jbi_context_backend(jb)) : NULL;
-
-    if (v != NULL)
-        undrawn += jbi_vk_unsupported_draws(v);
+    for (size_t i = 0; i < nlive; ++i)
+        if (live[i] == jb) {
+            undrawn += undrawn_of(jb);
+            live[i] = live[--nlive];
+            break;
+        }
     __real_jb_destroy(jb);
 }

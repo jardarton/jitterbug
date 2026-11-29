@@ -1891,6 +1891,10 @@ endif()
 #   demo_fade_1x_vk
 #                              the public API's stored-hash scenes and the
 #                              examples with jb_create forced onto Vulkan
+#   vk_force_undrawn, vk_force_undrawn_teardown   vk_force.c's guard: a
+#                              rectangle left undrawn on Vulkan (at 2x) by a
+#                              program that returns 0, its contexts left
+#                              live or destroyed, must exit 1 with the report
 #                              (vk_force.c): every 1x run on Vulkan, on one
 #                              thread and four, against the stored hashes
 # With those, every 1x seed scene and conformance stream is compared on
@@ -2122,6 +2126,18 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
       list(APPEND _jb_vk_api console_scene_4t_vk)
     endif()
     list(APPEND _jb_vk_phase5_api ${_jb_vk_api})
+    # vk_force's own guard: a program leaving a primitive undrawn on
+    # Vulkan (a context at 1x set to 2x draws a rectangle) and returning
+    # 0, its contexts destroyed or left live, exits 1 with the report.
+    add_executable(test_vk_force_undrawn vk_force_undrawn.c)
+    target_link_libraries(test_vk_force_undrawn PRIVATE jb_vk_force jb_build_flags)
+    set_target_properties(test_vk_force_undrawn PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    jb_expect_status(vk_force_undrawn 1 "jb_vk_force: 1 primitive not drawn on Vulkan"
+      NOT "Vulkan validation error" COMMAND test_vk_force_undrawn)
+    jb_expect_status(vk_force_undrawn_teardown 1 "jb_vk_force: 1 primitive not drawn on Vulkan"
+      NOT "Vulkan validation error" COMMAND test_vk_force_undrawn --teardown)
+    set(_jb_vk_force_guard vk_force_undrawn vk_force_undrawn_teardown)
   endif()
   set_tests_properties(${_jb_vk_phase5} PROPERTIES LABELS "backend;phase5;vk")
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
@@ -2172,6 +2188,16 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   endfunction()
   if(_jb_vk_phase5_api)
     jb_vk_force_tests(${_jb_vk_phase5_api})
+  endif()
+  if(_jb_vk_force_guard)
+    # The environment of the others, but not their failing regular
+    # expression: these must print the report, and exit 1 for it.
+    get_property(_env GLOBAL PROPERTY JB_VK_TEST_ENV)
+    set_tests_properties(${_jb_vk_force_guard} PROPERTIES LABELS "phase6;vk" ENVIRONMENT "${_env}")
+    if(_jb_vk_env_mod)
+      set_tests_properties(${_jb_vk_force_guard} PROPERTIES
+        ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
+    endif()
   endif()
 endif()
 # ---- end of the tests on Vulkan -----------------------------------------------

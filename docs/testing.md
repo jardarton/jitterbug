@@ -339,7 +339,7 @@ nix develop -c sh -c '
 
 ### On Windows (`tools/windows`)
 
-`nix build .#windows-vk-tests` (x86-64 hosts) gives `result/jitterbug-win/` and `result/jitterbug-win.zip`: the Windows build of `checks.windows` (MinGW-w64 GCC for the UCRT, `-ffp-contract=off`, CMake's Release, linked statically, so it needs only Windows 10 or later and its Vulkan driver's `vulkan-1.dll`, which `src/vk/dynlib.c` opens from `System32` alone via `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32` and pins, as `RTLD_NODELETE` keeps `libvulkan` mapped; `JB_VULKAN_LOADER` is read as UTF-16 with long-path support), packaged by `tools/windows/package.sh`:
+`nix build .#windows-vk-tests` (x86-64 hosts) gives `result/jitterbug-win/` and `result/jitterbug-win.zip`: the Windows build of `checks.windows` (MinGW-w64 GCC for the UCRT, `-ffp-contract=off`, CMake's Release, linked statically, so it needs only Windows 10 or later and its Vulkan driver's `vulkan-1.dll`, which `src/vk/dynlib.c` opens by its full path in the system directory (`GetSystemDirectoryW`, the loaded module's file checked with `GetModuleFileNameW`) and pins, as `RTLD_NODELETE` keeps `libvulkan` mapped; `JB_VULKAN_LOADER` is read as UTF-16 with long-path support), packaged by `tools/windows/package.sh`:
 
 - `bin/`: `test_parity`, `test_vk_backend`, `test_vk_wide`, `test_seed_replay`, `test_checkpoint`, `test_gpu_smoke`, `jb-bench`, `first-light-headless` and `first-light-headless-vk` (`.exe`, all writing `stdout` unbuffered so a timed-out step keeps its log);
 - `data/`: the seed traces with their golden images and `scaled/` references, the conformance lists `parity_jbc` plays (the fetched ones too, with their notices) and `examples/first-light/expected.txt`;

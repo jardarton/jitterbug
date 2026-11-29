@@ -28,7 +28,8 @@ out.
 
 .PARAMETER Only
 Runs only the steps whose names match this regular expression (as
-"^vk-parity-fuzz" or "soft|seed").
+"^vk-parity-fuzz" or "soft|seed"); one that matches none is an error
+(exit status 2).
 
 .PARAMETER NoBench
 Leaves jb-bench out.
@@ -401,6 +402,12 @@ if (-not $NoBench -and -not $Quick) {
 # ---------------------------------------------------------------------------
 # The summary
 
+# -Only that picks nothing is a mistake, not a pass.
+if ($Only -ne "" -and $Steps.Count -eq 0) {
+    Write-Host "No step matches -Only '$Only'." -ForegroundColor Red
+    exit 2
+}
+
 $pass = @($Steps | Where-Object { $_.Result -eq "PASS" }).Count
 $fail = @($Steps | Where-Object { $_.Result -eq "FAIL" }).Count
 $skip = @($Steps | Where-Object { $_.Result -eq "SKIP" }).Count
@@ -422,7 +429,8 @@ try {
                                               Id = 4101; StartTime = $RunStart } -ErrorAction Stop)
     $tdrNote = "$($tdrs.Count)"
 } catch {
-    if ($_.Exception.Message -match "No events were found") { $tdrNote = "0" }
+    # None found is an error of its own id, in every language.
+    if ($_.FullyQualifiedErrorId -like "NoMatchingEventsFound*") { $tdrNote = "0" }
 }
 $counts = "{0} passed, {1} failed, {2} skipped, of {3} steps in {4:N0} s" -f $pass, $fail, $skip,
           $Steps.Count, $total
@@ -440,7 +448,7 @@ foreach ($g in $gpus) { [void]$out.Add("GPU:      $($g.Name), driver $($g.Driver
 foreach ($d in $Devices) { [void]$out.Add(("devices:  {0}: {1} [{2}]" -f $d.Index, $d.Name, $d.Wide)) }
 [void]$out.Add("options:  SeedScale $SeedScale, Quick $Quick, Validation $Validation, " +
               "KeepImplicitLayers $KeepImplicitLayers, Only '$Only'")
-[void]$out.Add("TDRs:     $tdrNote (Display event 4101 since the steps began)")
+[void]$out.Add("TDRs:     $tdrNote Display 4101 events (GPU resets) since the steps began")
 foreach ($e in $tdrs) { [void]$out.Add("TDR:      $($e.TimeCreated): $($e.Message)") }
 [void]$out.Add("")
 [void]$out.Add($counts)
@@ -461,7 +469,7 @@ $summary = Join-Path $ResultsDir "summary.txt"
 $out | Set-Content -Path $summary -Encoding ASCII
 Write-Host ""
 if ($tdrs.Count -gt 0) {
-    Write-Host "$($tdrs.Count) GPU reset(s) (TDR, Display event 4101) during the run" -ForegroundColor Red
+    Write-Host "$($tdrs.Count) Display 4101 events (GPU resets, TDRs) during the run" -ForegroundColor Red
 }
 Write-Host $counts
 Write-Host "Summary: $summary"

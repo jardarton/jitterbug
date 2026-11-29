@@ -2118,23 +2118,36 @@ static void fuzz_raw(Pair *p, uint32_t seed, uint16_t *pixels)
     observe(p, "the planes after POKE");
 }
 
+/* The operations a stream picks from, each a feature's, with its weight;
+   precise and preload have none (they change how others are made). */
+static const struct {
+    unsigned feature;
+    int weight;
+} kinds[] = {
+    {F_FILL, 3}, {F_LOAD, 3}, {F_STORE, 2}, {F_COPY, 3}, {F_MASK, 1}, {F_SCANOUT, 1},
+    {F_TRI, 6},  {F_LINE, 3}, {F_RECT, 3},  {F_TEX, 6},  {F_CACHE, 1},
+    {F_CONFIG, 1}, {F_CHECKPOINT, 1}, {F_STALE, 3}, {F_RAW, 2}, {F_RESCALE, 1},
+    {F_BLOCKS, 1},
+};
+
+/* The weights of the operations the features give, 0 if none. */
+static int fuzz_weight(unsigned features)
+{
+    int total = 0;
+
+    for (int i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i)
+        total += (features & kinds[i].feature) ? kinds[i].weight : 0;
+    return total;
+}
+
 static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
 {
     /* A texturing stream's perspective spans (jbi_config; 0 the default). */
     static const int spans[] = {0, 1, 2, 3, 5, 8, 17, 64};
     static const uint32_t env[] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10, 0xe5000000u};
     static uint16_t pixels[JBI_VRAM_W * JBI_VRAM_H];
-    static const struct {
-        unsigned feature;
-        int weight;
-    } kinds[] = {
-        {F_FILL, 3}, {F_LOAD, 3}, {F_STORE, 2}, {F_COPY, 3}, {F_MASK, 1}, {F_SCANOUT, 1},
-        {F_TRI, 6},  {F_LINE, 3}, {F_RECT, 3},  {F_TEX, 6},  {F_CACHE, 1},
-        {F_CONFIG, 1}, {F_CHECKPOINT, 1}, {F_STALE, 3}, {F_RAW, 2}, {F_RESCALE, 1},
-        {F_BLOCKS, 1},
-    };
     jbi_config cfg;
-    int k, total = 0, i;
+    int k, total = fuzz_weight(features), i;
 
     jbi_config_default(&cfg);
     /* preload: made at 1x, VRAM loaded, then configured at the scale */
@@ -2165,8 +2178,6 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     stale_rect[0] = stale_rect[1] = 0;
     stale_rect[2] = JBI_VRAM_W;
     stale_rect[3] = JBI_VRAM_H;
-    for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i)
-        total += (features & kinds[i].feature) ? kinds[i].weight : 0;
     rng_state = seed * 2654435761u + 0x9e3779b9u;
     if (rng_state == 0)
         rng_state = 1;
@@ -2690,6 +2701,9 @@ int main(int argc, char **argv)
         in.features = parse_features(argv[i + 3]);
         if (first < 0 || last < first || in.ops < 1)
             usage();
+        if (fuzz_weight(in.features) == 0)
+            die("fuzz features \"%s\" give no operation (precise and preload only change how "
+                "other features' operations are made)", argv[i + 3]);
         for (; first <= last; ++first) {
             in.seed = (uint32_t)first;
             ++inputs;

@@ -40,6 +40,7 @@ nix flake check -L
 | `wasm` | Single-threaded Emscripten (`wasm32`) build tested under Node, including example web modules |
 | `x86-64-v3` | Clang `-O3 -march=x86-64-v3` run under QEMU Haswell-v4 (x86-64 hosts): verifies AVX/AVX2 instructions are emitted, no fused multiply-adds appear in `libjitterbug.a`, `isa --expect x86-64-v3` passes, and every stored hash matches |
 | `arm64`, `arm64-clang` | Cross-compiled `aarch64-linux` with GCC and Clang, run under QEMU user-mode emulation (x86-64 hosts) |
+| `windows` | Cross-compiled Windows x86-64 with MinGW-w64 GCC for the UCRT (`pkgsCross.ucrt64`, statically linked), the programs of the Windows package (below) built with `-DJB_WERROR=ON` and `JB_VK_TEST_PROGRAMS=ON`, each checked to import only Windows' own DLLs; every registered test whose programs are built (66: the seed replays at every scale and thread count against the stored hashes, the soft parity runs, `gpu_smoke`, `checkpoint`, `first_light`, `jb_bench_check`) run under Wine without Vulkan (x86-64 hosts) |
 | `conformance-record` | Re-records all 13 `ps1-tests` programs from pinned inputs, compares the 10 checked-in recordings (lists, dumps, logs and licence) byte for byte, checks fixture identities in `tests/conformance/fixtures.txt` for all 13, and verifies none of the 3 fetched-only programs is checked in |
 | `fuzz-diff` | Differential fuzzing against `psxstack`'s software GPU (strict, bounded, invariants, transcripts, fixed cases, mutation self-test and sanitized run) |
 | `gte-cases` | Re-converts `third_party/ps1-tests/gte/test-all.txt` from pinned `ps1-tests` and verifies byte-for-byte identity |
@@ -51,7 +52,7 @@ nix flake check -L
 
 By default `check-browser.mjs` checks that frames advance; when running either script by hand, any non-empty `JB_CHECK_FPS` value (for example `JB_CHECK_FPS=1`) enables a check expecting 30–70 frames of advance between two samples about a second apart (see the header comment in each `check-browser.mjs` for the by-hand command). Hosted CI runs only the `clang` and `wasm` flake checks (and builds the demo for GitHub Pages on pushes to `main`), not the browser checks.
 
-Every library test build (`clang`, `gcc`, `sanitize`, `shared`, `O0`, `wasm`, `x86-64-v3`, `arm64`, `arm64-clang`; not `package`) also verifies (`noRebless`) that no CTest entry invokes `rebless.sh`, `--bless` (except `seed_bless_source`, which verifies refusal) or `--record-scale`.
+Every library test build (`clang`, `gcc`, `sanitize`, `shared`, `O0`, `wasm`, `x86-64-v3`, `arm64`, `arm64-clang`, `windows`; not `package`) also verifies (`noRebless`) that no CTest entry invokes `rebless.sh`, `--bless` (except `seed_bless_source`, which verifies refusal) or `--record-scale`.
 
 Single-threaded builds (`JB_THREADS=OFF`, including Emscripten) omit multi-thread-only tests (`context_lifecycle`, `seed_multi`, `seed_sequence`, `seed_sequence_8t`, `seed_scale*_8t`, `first_light_4t`, `demo_4t`, `console_scene_4t`, `probe_pty_*`, `probe_line_*`, `parity_dropped_fill`, `parity_*_4t_vk`, `seed_sequence_vk`, `seed_sequence_8t_vk`, `seed_scale3_vk`, `seed_scale4_vk`, `seed_scale8_vk`, `seed_multi_vk`, `demo_4t_vk`, `console_scene_4t_vk`, `first_light_4t_vk`), register `seed_scale*_1t` and `seed_scale*_1t_vk` in place of `seed_scale*` and `seed_scale*_vk`, and force `--threads 1` on seed replay.
 
@@ -327,6 +328,27 @@ nix develop -c sh -c '
     --exact-1x 0 fuzz 1 50 300 all,vram,precise,preload
 '
 ```
+
+### On Windows (`tools/windows`)
+
+`nix build .#windows-vk-tests` (x86-64 hosts) gives `result/jitterbug-win/` and `result/jitterbug-win.zip`: the Windows build of `checks.windows` (MinGW-w64 GCC for the UCRT, `-ffp-contract=off`, CMake's Release, linked statically, so it needs only Windows 10 or later and its Vulkan driver's `vulkan-1.dll`, which `src/vk/dynlib.c` opens with `LoadLibraryW` and pins, as `RTLD_NODELETE` keeps `libvulkan` mapped), packaged by `tools/windows/package.sh`:
+
+- `bin/`: `test_parity`, `test_vk_backend`, `test_vk_wide`, `test_seed_replay`, `test_checkpoint`, `test_gpu_smoke`, `jb-bench`, `first-light-headless` and `first-light-headless-vk` (`.exe`);
+- `data/`: the seed traces with their golden images and `scaled/` references, the conformance lists `parity_jbc` plays (the fetched ones too, with their notices) and `examples/first-light/expected.txt`;
+- `run.ps1`, `build-info.txt` (compiler, flags, commit) and `licenses/`.
+
+On the Windows machine, with no validation layer needed (`-Validation` asks for one):
+
+```powershell
+Get-ChildItem -Recurse jitterbug-win | Unblock-File   # if it was downloaded through a browser
+cd jitterbug-win
+powershell -ExecutionPolicy Bypass -File run.ps1                 # lists the devices
+powershell -ExecutionPolicy Bypass -File run.ps1 -Device NVIDIA  # runs the matrix on one
+```
+
+`-Device` is passed on as `JB_VULKAN_DEVICE` (a substring of the name, case-sensitive, or an index), and implicit layers (overlays) are off (`VK_LOADER_LAYERS_DISABLE=~implicit~`, as on Linux) unless `-KeepImplicitLayers` is given. The run plays the software renderer alone against the stored hashes first (seed sequences at 1x and at 3x, 4x and 8x, `gpu_smoke`, `checkpoint`, `first-light`, `jb-bench --check`), then on Vulkan (`JB_TEST_BACKEND=vk`): `vk_backend` (with `--expect-device` for a name), `vk_wide`, `gpu_smoke`, `checkpoint`, the parity fuzz at 1x, 2x, 3x, 4x and 8x with `exact_1x` on and off on one thread and four (every feature, with `vram`, `precise` and `preload` above 1x, its own seeds from 20001, which ctest's lavapipe runs do not play), the scaled pass's drawing streams at 2x to 8x, parity over the seed traces (1x, `--alone` on four threads, 3x, 8x) and the conformance lists (1x on one and four threads, 2x), the seed replays (as recorded, 1 and 8 threads forced, 3x, 4x, 8x) and `first-light-headless-vk` on one thread and four; and `jb-bench` at 1x, 2x, 4x and 8x (on Vulkan too when it has `--backend`). Each step writes `results/<device>-<time>/NN-step.log` (and any mismatch images under `out/`), and `summary.txt` there has every step's result and time, the pass and fail counts, the machine and the bench tables. `-Quick` plays a quarter of the fuzz seeds without the 8x steps or the bench, `-SeedScale N` multiplies the fuzz seeds, `-Only REGEX` picks steps, and `-TimeoutMinutes` (20) stops a step that hangs.
+
+Not on Windows yet: the rest of the suite (the probe, the pseudo-terminal tests, `context_lifecycle`'s `/proc` count and the like, and MSVC), `first-light-headless --record` run concurrently (it replaces the file with `rename`, which Windows' does not do over an existing file), and `test_seed_replay`'s refusal to `--dump` and `--compare` into one directory or `--bless` into `tests/seed`, which compares directories by inode (always 0 there, so any two directories on a drive count as the same).
 
 ### The parity runner (`tests/parity.c`)
 

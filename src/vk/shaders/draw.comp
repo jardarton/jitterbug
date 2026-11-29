@@ -1,37 +1,37 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// The queue's records (src/vk/draw.c), in queue order: fills
-// (jbi_fill_rec), triangles (jbi_tri_rec), untextured and textured, and
-// lines and untextured rectangles (rect_line.glsl) at 1x, each pixel by
-// the closed forms of src/raster/setup.h ("How a pixel is computed from a
-// record"), which src/soft/raster.c steps along its rows.
+// The queue's records (src/vk/draw.c), in queue order, one pass's a
+// dispatch: at 1x (pc.n 1) fills (jbi_fill_rec), triangles (jbi_tri_rec),
+// untextured and textured, and lines and rectangles (rect_line.glsl) in
+// the 1x plane; scaled (pc.n above 1) triangles, rectangles, lines and
+// fills (jbi_htri_rec, jbi_rect_rec, jbi_hline_rec, jbi_fill_rec at scale
+// n: scaled.glsl) in the scaled plane (hvram); each pixel by the closed forms of src/raster/setup.h ("How a
+// pixel is computed from a record"), which src/soft/raster.c and
+// raster_hires.c step along their rows.
 //
-// Tiled (pc.serial 0). The CPU bins the records into the 32x32-pixel
-// tiles they may write. One workgroup per tile with records; invocation i
-// owns the four words (eight pixels) from column 8 (i & 3) of row i >> 2
-// of the tile, keeps them while it applies the tile's records to them in
+// Tiled (pc.serial 0). The CPU bins the records into the 32x32-pixel 1x
+// tiles they may write, which at scale n are n 32 by n 32 scaled pixels.
+// n workgroups of 128 invocations per tile with records (x the tile's
+// header, y which 32 of its rows); invocation i of workgroup (x, y) owns
+// the 8n pixels (4n words) from column 8n (i & 3) of row 32 y + (i >> 2)
+// of the tile's pixels in its plane, eight at a time (a part): it keeps
+// a part's four words while it applies the tile's records to them in
 // order, and writes back those that changed: one owner a word, so the
 // records' order is the order of every pixel's writes, its
 // semi-transparency and its mask check, with no atomics. Texels and CLUTs
 // come from tiles no record of the dispatch writes (the queue policy's
-// hazards, and draw.c's for released draws), so no invocation reads a word
-// another writes.
-//
-// Scaled (pc.scale N > 1, tiled): the same records' scaled pass, over the
-// scaled plane (vram.glsl). A 1x tile is 32N x 32N scaled pixels, cut
-// into N x N sub-tiles of 32 x 32: one workgroup per listed tile and
-// sub-tile (workgroup g: tile g / N^2, sub-tile g % N^2, column sub % N
-// and row sub / N), its invocations owning the sub-tile's words as a 1x
-// tile's own them, eight scaled pixels each. This version draws fills'
-// scaled pass (apply_scaled); the other kinds' scaled passes are not yet
-// drawn here (src/vk/draw.c counts them, jbi_vk_scaled_draws).
+// hazards, and draw.c's for released draws), so no invocation reads a
+// word another writes. (Only shifts and multiplies find an invocation's
+// pixels: lavapipe's 8-wide code got rows wrong from a division and
+// remainder by the scale.)
 //
 // Serial (pc.serial 1). One record that samples pixels it writes itself
-// (the policy's ALONE, or a released draw that does: draw.c): invocation
-// 0 alone draws it as one thread of the software backend does, rows top
-// to bottom and each row's pixels left to right, every pixel written to
-// VRAM before the next one is drawn, so that a texel read sees every
-// pixel drawn before it.
+// (the policy's ALONE, or a released draw that does, or a queued one
+// above 1x on one thread: draw.c): invocation 0 alone draws it as one
+// thread of the software backend does, rows top to bottom and each row's
+// pixels left to right, every pixel written to its plane before the next
+// one is drawn, so that a texel read sees every pixel drawn before it.
+// A primitive's 1x record is drawn so before its scaled one.
 //
 // Wide values (a triangle's colours and texture coordinates, 32
 // fractional bits, and its perspective planes) only through wide.glsl.
@@ -48,7 +48,8 @@ layout(push_constant) uniform Push {
     uint tiles;  // word of the tile headers: tile (column | row << 5), first, count
     uint index;  // word of the entries: each a record's word offset from recs
     uint serial; // 1: the one record at recs, drawn serially
-    uint scale;  // 1: the 1x pass, over the 1x plane; N > 1: the scaled pass, at scale N
+    uint n;      // the pass: 1 the 1x plane, else the scale of the scaled plane
+    uint rcp;    // ceil(2^18 / n), for div_n (scaled.glsl)
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -68,11 +69,12 @@ layout(push_constant) uniform Push {
 // jbi_dither_matrix (src/soft/raster.c), row-major.
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
 
-// The eight pixels being drawn, from px_at, the word of the first; serial:
-// each pixel changed goes to VRAM at once (above).
+// The eight pixels being drawn, from px_at, the word of the first, in the
+// plane of the pass (px_scaled); serial: each pixel changed goes to that
+// plane at once (above).
 uint px[8];
 uint px_at;
-bool px_serial;
+bool px_serial, px_scaled;
 
 int rec_int(uint base, uint w)
 {
@@ -130,12 +132,24 @@ uint blend(uint back, int r, int g, int b, int mode)
     return uint(r) | uint(g) << 5 | uint(b) << 10;
 }
 
-// Pixel i of px becomes p; serial, its word goes to VRAM at once.
+// Pixel i of px becomes p; serial, its word goes to its plane at once.
 void put(uint i, uint p)
 {
     px[i] = p;
-    if (px_serial)
-        vram[px_at + (i >> 1u)] = px[i & ~1u] | px[i | 1u] << 16;
+    if (px_serial) {
+        uint w = px[i & ~1u] | px[i | 1u] << 16;
+
+        if (px_scaled)
+            hvram[px_at + (i >> 1u)] = w;
+        else
+            vram[px_at + (i >> 1u)] = w;
+    }
+}
+
+// Word k of the pixels being drawn, from their plane.
+uint plane_word(uint k)
+{
+    return px_scaled ? hvram[px_at + k] : vram[px_at + k];
 }
 
 #include "rect_line.glsl"
@@ -162,25 +176,25 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     return xl < xr;
 }
 
-// A perspective triangle's values at x (persp.h, soft's persp_span): the
-// row's span [xl, xr) is cut every span pixels from xl; x's segment
-// starts at s0, and its other end e is s0 + span, or xr - 1 for the last;
-// with A and B the exact values there, each value is A + (x - s0)
-// trunc((B - A) / (e - s0)), which v[] gets (r, g, b, u, v) with the
-// steps, and *next the first pixel of the next segment.
-void persp_segment(uint base, int y, int xl, int xr, int x, inout int64_t v[5],
+// A perspective triangle's values at x (persp.h, soft's persp_span and
+// hpersp_span), from its perspective record at word p, in its pass's
+// fixed point (frac): the row's span [xl, xr) is cut every span pixels
+// from xl; x's segment starts at s0, and its other end e is s0 + span, or
+// xr - 1 for the last; with A and B the exact values there, each value is
+// A + (x - s0) trunc((B - A) / (e - s0)), which v[] gets (r, g, b, u, v)
+// with the steps, and *next the first pixel of the next segment.
+void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
                    inout int64_t step[5], out int next)
 {
-    uint p = base + TRI_PERSP;
     int span = rec_int(p, PERSP_SPAN);
     int s0 = xl + ((x - xl) / span) * span;
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
     int64_t a[5], b[5];
 
-    persp_at(p, s0, y, a);
+    persp_at(p, frac, s0, y, a);
     if (e > s0)
-        persp_at(p, e, y, b);
+        persp_at(p, frac, e, y, b);
     for (int k = 0; k < 5; ++k) {
         // persp_at's order is u, v, r, g, b; v[]'s r, g, b, u, v.
         int j = k < 2 ? k + 3 : k - 2;
@@ -228,7 +242,7 @@ void apply_tri(uint base, int y, int x0)
     }
     for (int x = lo; x < hi; ++x) {
         if (persp && x == next)
-            persp_segment(base, y, xl, xr, x, v, step, next);
+            persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next);
 
         uint i = uint(x - x0), dst = px[i];
 
@@ -285,11 +299,17 @@ void apply_fill(uint base, int y, int x0)
             put(i, color);
 }
 
+#include "scaled.glsl"
+
 // The record at word base on row y, over px.
 void apply(uint base, int y, int x0)
 {
     uint kind = staging[base];
 
+    if (px_scaled) {
+        apply_scaled(base, kind, y, x0);
+        return;
+    }
     if (kind == KIND_FILL)
         apply_fill(base, y, x0);
     else if (kind == KIND_RECT)
@@ -300,35 +320,11 @@ void apply(uint base, int y, int x0)
         apply_tri(base, y, x0);
 }
 
-// A fill's scaled pass on scaled row y, over px (scaled pixels x0..x0 +
-// 7): each 1x pixel of the fill's N x N block (setup.h, "Fills"), as
-// src/soft/raster_hires.c's draw_hfill, wrapping at the 1x edges.
-void apply_hfill(uint base, int y, int x0)
-{
-    uint n = pc.scale, fx = staging[base + 1u], fy = staging[base + 2u];
-    uint fw = staging[base + 3u], fh = staging[base + 4u];
-    uint color = staging[base + 5u] & 0xffffu;
-
-    if (((uint(y) / n - fy) & (VRAM_H - 1u)) >= fh)
-        return;
-    for (uint i = 0u; i < 8u; ++i)
-        if (((((uint(x0) + i) / n) - fx) & (VRAM_W - 1u)) < fw)
-            put(i, color);
-}
-
-// The record at word base's scaled pass on scaled row y, over px. Only
-// fills here so far (above, "Scaled").
-void apply_scaled(uint base, int y, int x0)
-{
-    if (staging[base] == KIND_FILL)
-        apply_hfill(base, y, x0);
-}
-
 // The columns a serially drawn record may cover on row y, [xl, xr).
 bool row_extent(uint base, int y, out int xl, out int xr)
 {
     if (staging[base] == KIND_TRI)
-        return tri_span(base, y, xl, xr);
+        return px_scaled ? htri_span(base, y, xl, xr) : tri_span(base, y, xl, xr);
     xl = rec_int(base, 2u);
     xr = rec_int(base, 4u) + 1;
     return y >= rec_int(base, 3u) && y <= rec_int(base, 5u);
@@ -347,9 +343,9 @@ void draw_serial()
         if (!row_extent(base, y, xl, xr))
             continue;
         for (int x0 = xl & ~7; x0 < xr; x0 += 8) {
-            px_at = uint(y) * WORDS_W + uint(x0 >> 1);
+            px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
             for (uint i = 0u; i < 4u; ++i) {
-                uint word = vram[px_at + i];
+                uint word = plane_word(i);
 
                 px[2u * i] = half_of(word, 0u);
                 px[2u * i + 1u] = half_of(word, 1u);
@@ -363,40 +359,41 @@ void main()
 {
     uint lid = gl_LocalInvocationID.x;
 
+    px_scaled = pc.n > 1u;
     if (pc.serial != 0u) {
         if (lid == 0u && gl_WorkGroupID.x == 0u)
             draw_serial();
         return;
     }
 
-    // The tile, and for the scaled pass the sub-tile (above, "Scaled").
-    uint n = pc.scale, nn = n * n, g = gl_WorkGroupID.x / nn, sub = gl_WorkGroupID.x % nn;
-    uint plane = n > 1u ? 1u : 0u;
-    uint head = pc.tiles + g * 3u;
+    uint head = pc.tiles + gl_WorkGroupID.x * 3u;
     uint t = staging[head], first = staging[head + 1u], count = staging[head + 2u];
-    int y = int((t >> 5) * 32u * n + (sub / n) * 32u + (lid >> 2));
-    // the first of its eight pixels
-    int x0 = int((t & 31u) * 32u * n + (sub % n) * 32u + (lid & 3u) * 8u);
-    uint words[4];
+    uint side = 32u * pc.n;
+    int y = int((t >> 5) * side + gl_WorkGroupID.y * 32u + (lid >> 2));
+    int from = int((t & 31u) * side + (lid & 3u) * 8u * pc.n);
 
-    px_at = plane_word_at(n, uint(x0), uint(y));
     px_serial = false;
-    for (uint i = 0u; i < 4u; ++i) {
-        words[i] = plane_get(plane, px_at + i);
-        px[2u * i] = half_of(words[i], 0u);
-        px[2u * i + 1u] = half_of(words[i], 1u);
-    }
-    for (uint r = 0u; r < count; ++r) {
-        uint base = pc.recs + staging[pc.index + first + r];
+    for (uint part = 0u; part < pc.n; ++part) {
+        int x0 = from + int(part * 8u); // the first of the part's eight pixels
+        uint words[4];
 
-        if (plane == 0u)
-            apply(base, y, x0);
-        else
-            apply_scaled(base, y, x0);
-    }
-    for (uint i = 0u; i < 4u; ++i) {
-        uint w = px[2u * i] | px[2u * i + 1u] << 16;
-        if (w != words[i])
-            plane_set(plane, px_at + i, w);
+        px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
+        for (uint i = 0u; i < 4u; ++i) {
+            words[i] = plane_word(i);
+            px[2u * i] = half_of(words[i], 0u);
+            px[2u * i + 1u] = half_of(words[i], 1u);
+        }
+        for (uint n = 0u; n < count; ++n)
+            apply(pc.recs + staging[pc.index + first + n], y, x0);
+        for (uint i = 0u; i < 4u; ++i) {
+            uint w = px[2u * i] | px[2u * i + 1u] << 16;
+
+            if (w == words[i])
+                continue;
+            if (px_scaled)
+                hvram[px_at + i] = w;
+            else
+                vram[px_at + i] = w;
+        }
     }
 }

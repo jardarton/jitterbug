@@ -5,14 +5,12 @@
  * backend shares (src/raster). The core never depends on it: whoever
  * links jitterbug_vk creates the backend and hands it to a context.
  *
- * This version draws every primitive at 1x: fills, triangles, lines and
- * rectangles, untextured and textured (4-, 8- and 15-bit, the CLUT cache,
- * perspective-correct texturing). At 1x and at every scale up to
- * JBI_MAX_SCALE, transfers, fills, scanout, stale tiles (exact_1x off),
- * the configuration calls, the test-only operations (backend.h) and
- * checkpoints are complete, in both planes. Not yet: the scaled pass of
- * triangles, lines and rectangles above 1x (counted as not drawn,
- * jbi_vk_unsupported_draws).
+ * This version draws every primitive at every scale up to JBI_MAX_SCALE,
+ * in the passes the software backend draws it in: fills, triangles, lines
+ * and rectangles, untextured and textured (4-, 8- and 15-bit, the CLUT
+ * cache, perspective-correct texturing). Transfers, fills, scanout, stale
+ * tiles (exact_1x off), the configuration calls, the test-only operations
+ * (backend.h) and checkpoints are complete, in both planes.
  *
  * libvulkan is opened when a backend is created (src/vk/loader.c), not
  * linked: a program linking jitterbug_vk runs, and can fall back to the
@@ -124,7 +122,7 @@ typedef struct jbi_vk jbi_vk;
 jbi_vk *jbi_vk_from(jbi_backend *b);
 
 /* How many primitives were submitted that this version does not draw in
-   full: none at 1x; above 1x those with a scaled pass (vk.c, "Drawing"). */
+   full (vk.c, "Drawing"): none. */
 long jbi_vk_unsupported_draws(const jbi_vk *v);
 
 /* Whether the device failed after creation (lost, or out of memory in a
@@ -160,6 +158,14 @@ void jbi_vk_tri_tiles(const struct jbi_tri_rec *r, struct jbi_tiles *out);
    draws, no more. For tests. */
 struct jbi_line_rec;
 void jbi_vk_line_tiles(const struct jbi_line_rec *r, struct jbi_tiles *out);
+
+/* The same in the scaled pass, by the 1x pixels holding each scaled
+   pixel: a triangle's (every scaled pixel it covers must be in one of
+   them) and a line's (every scaled pixel it draws). For tests. */
+struct jbi_htri_rec;
+struct jbi_hline_rec;
+void jbi_vk_htri_tiles(const struct jbi_htri_rec *r, struct jbi_tiles *out);
+void jbi_vk_hline_tiles(const struct jbi_hline_rec *r, struct jbi_tiles *out);
 
 /*
  * Runs a compute shader on the backend's device, after everything

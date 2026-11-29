@@ -36,6 +36,8 @@ enum {
     /* Primitives the queue policy lets wait (as the software backend's
        queue, so that both see the same flushes). */
     JBI_VK_QUEUE_MAX = 8192,
+    /* Their records: one for each pass a primitive is drawn in (draw.c). */
+    JBI_VK_RECS = 2 * JBI_VK_QUEUE_MAX,
     /* The palette pool, in 16-bit entries (as the software backend's),
        and after it two areas of 256: where PALETTE_MOVE goes through, and
        the checkpoint's saved palette. */
@@ -78,16 +80,6 @@ enum {
     JBI_VK_PIPE_REPLICATE,
     JBI_VK_PIPE_AVERAGE,
     JBI_VK_PIPES,
-};
-
-/* The passes a queued record is drawn in (draw.c): the 1x pass, over the
-   1x plane, and the scaled one. */
-enum {
-    JBI_VK_PASS_1X = 1,
-    JBI_VK_PASS_SCALED = 2,
-    /* Not a pass: the record reads tiles it writes, so it is drawn by
-       itself, serially, where it stands in the queue (draw.c). */
-    JBI_VK_SERIAL = 4,
 };
 
 /* Where a load goes (transfer.c): a load into both planes (the scaled
@@ -149,17 +141,19 @@ struct jbi_vk {
     jbi_vk_load load;
 
     jbi_policy policy;
-    /* The primitives to draw (vk.c, "Drawing"), in order: their records
-       packed in recs (JBI_VK_QUEUE_MAX of the largest, jbi_tri_rec),
-       record k at word rec_at[k] (rec_at[nrecs] the end), the tiles each
-       may write, and the tiles all of them write and read (vk.c,
-       "Textures"). released: they are released work (DRAW events), drawn
-       before anything else is recorded; else they are the policy's
-       queue, drawn at its FLUSH. */
+    /* The primitives to draw (vk.c, "Drawing"), in order: their records,
+       a primitive's 1x one before its scaled one, packed in recs
+       (JBI_VK_QUEUE_MAX primitives' worth of the largest of each pass,
+       jbi_tri_rec and jbi_htri_rec), record k at word rec_at[k]
+       (rec_at[nrecs] the end), the tiles each may write, its pass and
+       whether it is drawn serially (draw.c, rec_flags), and the tiles all
+       of them write and read (vk.c, "Textures"). released: they are
+       released work (DRAW events), drawn before anything else is
+       recorded; else they are the policy's queue, drawn at its FLUSH. */
     uint32_t *recs;
-    uint32_t *rec_at;    /* JBI_VK_QUEUE_MAX + 1 */
-    jbi_tiles *rec_tiles; /* JBI_VK_QUEUE_MAX */
-    uint8_t rec_pass[JBI_VK_QUEUE_MAX]; /* the passes each is drawn in, JBI_VK_PASS_* */
+    uint32_t *rec_at;    /* JBI_VK_RECS + 1 */
+    jbi_tiles *rec_tiles; /* JBI_VK_RECS */
+    uint8_t *rec_flags;   /* JBI_VK_RECS */
     jbi_tiles queue_writes, queue_reads; /* the records' tiles together (draw.c) */
     int nrecs;
     int released;
@@ -219,16 +213,17 @@ void jbi_vk_pipelines_destroy(jbi_vk *s);
    jbi_vk_queue_free. */
 int jbi_vk_queue_alloc(jbi_vk *s);
 void jbi_vk_queue_free(jbi_vk *s);
-/* p's record, with its palette in pool slot `slot` (-1: none), added to
-   the queue if this version draws p and it draws anything; drawn first
-   or alone where it meets the queue's tiles or its own (draw.c). */
-void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot);
-/* The queue drawn, then p alone, serially (the policy's ALONE). */
+/* p's records, a pass each, with its palette in pool slot `slot` (-1:
+   none), added to the queue if it draws anything; released (a DRAW),
+   drawn first or alone where it meets the queue's tiles or its own;
+   queued, marked serial where it meets its own (draw.c). */
+void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released);
+/* The queue drawn, then p alone, serially, its 1x pass before its scaled
+   one (the policy's ALONE). */
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot);
-/* Whether this version draws p's 1x pass, and, above 1x, its scaled
-   pass (else it is counted as not drawn: vk.c, vk_submit). */
+/* Whether this version draws p, in every pass (else it is counted as not
+   drawn: vk.c, vk_submit). */
 int jbi_vk_draws(const jbi_prim *p);
-int jbi_vk_scaled_draws(const jbi_prim *p);
 /* Draws every record in the queue, in order, and empties it. */
 void jbi_vk_draw_queue(jbi_vk *s);
 /* Empties the queue, released records too, drawing nothing (at a

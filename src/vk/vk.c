@@ -121,14 +121,14 @@
  * -------
  * This version draws every primitive at 1x: fills, triangles (untextured
  * and textured, perspective-correct ones too), lines and rectangles
- * (untextured and textured), and checkpoints ("Checkpoints" below). Above
- * 1x it draws fills in both planes and every primitive's 1x pass (where
- * the 1x plane has one: "The scaled plane"), but not yet the scaled pass
- * of triangles, lines and rectangles. vk_submit counts a primitive it
- * does not draw in full (jbi_vk_unsupported_draws: jbi_vk_draws, and
- * above 1x jbi_vk_scaled_draws), which no primitive is at 1x, so that a
- * comparison above 1x fails rather than agrees by luck; the policy sees
- * every one.
+ * (untextured and textured), and checkpoints ("Checkpoints" below), and
+ * above 1x every primitive in the passes the software backend draws it
+ * in: fills in both planes, triangles, lines and rectangles in the 1x
+ * pass (where the 1x plane has one: "The scaled plane") and the scaled
+ * pass ("The scaled pass"). vk_submit still counts a primitive it would
+ * not draw (jbi_vk_unsupported_draws, jbi_vk_draws), which no primitive
+ * is at any scale, so that a comparison fails rather than agrees by luck
+ * should one ever be; the policy sees every one.
  *
  * The queue policy runs in the software backend's mode for the same
  * configuration (set_mode): with one thread at 1x no queue, each
@@ -226,9 +226,9 @@
  * Shaders reach it through binding 3 (bindings.glsl: hvram[], plane_get
  * and plane_set with plane 1; at 1x VRAM is bound there and never reached
  * through it), with the scale N in their push constants: draw.comp's
- * pc.scale (1 the 1x pass, N the scaled pass, N^2 workgroups a 1x tile,
- * one per 32 x 32 sub-tile), load.comp's and copy.comp's plane and plane
- * size, replicate.comp's and average.comp's n.
+ * pc.n (1 the 1x pass, N the scaled pass: "The scaled pass" below),
+ * load.comp's and copy.comp's plane and plane size, replicate.comp's and
+ * average.comp's n.
  *
  * Configure at any scale (also the same one) is the software backend's:
  * the policy's configure draws the queue and fills in every stale tile
@@ -244,15 +244,15 @@
  * puts each pixel into its 1x pixel and into the N x N block (load.comp
  * with b = N), the mask checked by each plane pixel's own bit; a copy in
  * the scaled plane is the 1x copy with every coordinate and size times N,
- * the mask per scaled pixel; a fill's record is drawn in both passes
- * (draw.comp, apply_hfill); a raw write (POKE) reaches one plane only, in
- * its own pixels. A store above 1x averages each 1x pixel's block on the
- * device (average.comp into scratch, then read back), as
- * jbi_soft_hires_average: each component (sum + N^2 / 2) / N^2, the mask
- * bit of the block's top-left pixel. store_1x reads the 1x plane. A
- * 15-bit scanout above 1x reads the scaled rows it shows, in bands the
- * readback buffer holds; a 24-bit one reads the 1x rows and repeats each
- * byte triple N times, each row N times, on the CPU.
+ * the mask per scaled pixel; a fill is drawn in both passes, a record
+ * each (draw.comp, scaled.glsl's apply_hfill); a raw write (POKE)
+ * reaches one plane only, in its own pixels. A store above 1x averages
+ * each 1x pixel's block on the device (average.comp into scratch, then
+ * read back), as jbi_soft_hires_average: each component (sum + N^2 / 2)
+ * / N^2, the mask bit of the block's top-left pixel. store_1x reads the
+ * 1x plane. A 15-bit scanout above 1x reads the scaled rows it shows, in
+ * bands the readback buffer holds; a 24-bit one reads the 1x rows and
+ * repeats each byte triple N times, each row N times, on the CPU.
  *
  * Stale tiles (exact_1x off above 1x) are the policy's: it marks the 1x
  * tiles of primitives drawn into the scaled plane only (fills are drawn
@@ -265,6 +265,38 @@
  * command order like everything else, so nothing waits and no plane goes
  * through the CPU. FLUSH's fills_only_1x is the same skip as the policy's
  * (jbi_policy_skips_1x), which draw.c reads when it queues a record.
+ *
+ * The scaled pass
+ * ---------------
+ * (draw.c, draw.comp, scaled.glsl.) Above 1x each primitive is recorded
+ * once for each pass it is drawn in, the software backend's records with
+ * its options (draw.c, pass_1x and pass_scaled): its 1x one (none for a
+ * primitive other than a fill when the 1x plane takes only fills, the
+ * policy's stale tiles), then its scaled one (jbi_htri_rec, jbi_rect_rec
+ * and jbi_fill_rec at scale n, jbi_hline_rec), each with a flag of its
+ * pass, in one queue. Scaled records are binned into the same 32x32 1x
+ * tiles, by the 1x pixels holding the scaled pixels they may write
+ * (jbi_vk_htri_tiles, jbi_vk_hline_tiles, a rectangle's bounds, a fill's
+ * rectangle, wrapping). A run of records is drawn a chunk at a time, the
+ * chunk's records staged once, its 1x records in one dispatch and its
+ * scaled ones in another, n workgroups of 128 a tile at scale n (the
+ * dispatch's y: which 32 of the tile's 32n scaled rows), each invocation
+ * owning 4n words of one row and drawing them eight pixels at a time
+ * (draw.comp): one owner a word in either plane, and no division or
+ * remainder by the scale where an invocation finds its pixels (draw.comp
+ * says why). The two dispatches' order is free: no record reads what
+ * another of the queue writes, nor what its own other pass writes (draw.c
+ * draws that primitive serially).
+ * A self-sampling primitive is drawn serially, its whole 1x pass before
+ * its scaled pass, as one thread of soft draws it (whose 4- and 8-bit
+ * texels then come from the updated 1x plane): at once for the policy's
+ * ALONE (more than one thread) and a released DRAW, and, queued above 1x
+ * on one thread (the policy's queue unsplit: soft draws it in its
+ * place), kept in the queue marked serial and drawn in its place at the
+ * FLUSH, so that the raw planes show nothing of it before. Scaled
+ * triangles' values are 128-bit (wide.glsl, jbi_w2_*) at the first pixel
+ * an invocation covers and stepped exactly from there, each held to its
+ * 40-bit range.
  *
  * Checkpoints
  * -----------
@@ -377,7 +409,7 @@ static void vk_event(void *user, const jbi_policy_event *e)
         /* Draws released before a change of mode come first. */
         if (s->released)
             jbi_vk_draw_queue(s);
-        jbi_vk_queue_add(s, e->prim, e->slot);
+        jbi_vk_queue_add(s, e->prim, e->slot, 0);
         break;
     case JBI_POLICY_FLUSH:
         jbi_vk_draw_queue(s);
@@ -391,7 +423,7 @@ static void vk_event(void *user, const jbi_policy_event *e)
         /* Released at once, drawn before anything else is recorded
            (batch.c), with the DRAWs after it in one dispatch where their
            tiles allow (draw.c). */
-        jbi_vk_queue_add(s, e->prim, e->slot);
+        jbi_vk_queue_add(s, e->prim, e->slot, 1);
         s->released = s->nrecs > 0;
         if (s->nrecs == JBI_VK_QUEUE_MAX)
             jbi_vk_draw_queue(s);
@@ -515,9 +547,9 @@ static void vk_submit(jbi_backend *b, const jbi_prim *p)
 
     /* Every primitive goes to the policy, so that its CLUT cache,
        snapshots, hazards, stale tiles and flushes stay the software
-       backend's; one this version would not draw in full is counted
-       (none at 1x; above 1x those with a scaled pass: "Drawing"). */
-    if (!jbi_vk_draws(p) || (s->scale > 1 && !jbi_vk_scaled_draws(p)))
+       backend's; one this version would not draw is counted (none:
+       "Drawing"). */
+    if (!jbi_vk_draws(p))
         ++s->unsupported;
     jbi_policy_submit(&s->policy, p);
 }

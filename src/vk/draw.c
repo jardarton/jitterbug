@@ -1,12 +1,12 @@
 /*
  * The Vulkan backend's queue of primitives and how it is drawn (vk.c,
- * "Drawing"): the records of the primitives this version draws (fills,
- * triangles, untextured and textured, lines and rectangles in the 1x
- * pass, src/raster/setup.h, and fills in the scaled pass too), the
- * 32x32-pixel tiles each may write and those it reads, the passes each is
- * drawn in, and the dispatches of draw.comp that draw them, binned into
- * those tiles on the CPU, a pass at a time, or one record alone, drawn
- * serially.
+ * "Drawing"): the records of the primitives it draws (fills, triangles,
+ * lines and rectangles, untextured and textured, src/raster/setup.h), one
+ * for each pass a primitive is drawn in (the 1x pass, and above 1x the
+ * scaled pass, "The scaled pass" below), the 32x32-pixel 1x tiles each
+ * may write and those its primitive reads, and the dispatches of
+ * draw.comp that draw them, binned into those tiles on the CPU, or one
+ * primitive alone, drawn serially.
  */
 #include <stddef.h>
 #include <string.h>
@@ -19,9 +19,16 @@ enum {
     FILL_WORDS = sizeof(jbi_fill_rec) / 4,
     LINE_WORDS = sizeof(jbi_line_rec) / 4,
     RECT_WORDS = sizeof(jbi_rect_rec) / 4,
+    HTRI_WORDS = sizeof(jbi_htri_rec) / 4,
+    HLINE_WORDS = sizeof(jbi_hline_rec) / 4,
     /* A dispatch's tile headers: the tile, the first of its entries in
        the record lists, and how many. */
     HEAD_WORDS = 3,
+    /* The most one primitive's records take: a triangle's in both passes. */
+    PRIM_WORDS = TRI_WORDS + HTRI_WORDS,
+    /* rec_flags: the record is the scaled pass's; it is drawn serially. */
+    REC_SCALED = 1,
+    REC_SERIAL = 2,
 };
 
 /* draw.comp reads the records by these word offsets and kinds. */
@@ -95,7 +102,6 @@ WORD(jbi_persp_rec, ya, 25);
 WORD(jbi_persp_rec, count, 26);
 WORD(jbi_persp_rec, span, 27);
 WORD(jbi_persp_rec, attr, 28);
-#undef WORD
 _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,
                "draw.comp: the kinds");
@@ -107,25 +113,66 @@ _Static_assert(JBI_PERSP_ATTRS == 5, "texture.glsl: u, v, r, g, b");
 _Static_assert(sizeof(jbi_tri_rec) % 4 == 0 && sizeof(jbi_fill_rec) % 4 == 0 &&
                    sizeof(jbi_line_rec) % 4 == 0 && sizeof(jbi_rect_rec) % 4 == 0,
                "whole words");
-/* The queue holds JBI_VK_QUEUE_MAX of the largest record. */
+/* scaled.glsl's (its draw state as the triangle's) */
+WORD(jbi_htri_rec, sx, 22);
+WORD(jbi_htri_rec, sy, 42);
+WORD(jbi_htri_rec, lo, 62);
+WORD(jbi_htri_rec, hi, 72);
+WORD(jbi_htri_rec, ax, 82);
+WORD(jbi_htri_rec, ay, 83);
+WORD(jbi_htri_rec, tx, 84);
+WORD(jbi_htri_rec, ty, 85);
+WORD(jbi_htri_rec, mx, 86);
+WORD(jbi_htri_rec, my, 87);
+WORD(jbi_htri_rec, bx, 88);
+WORD(jbi_htri_rec, by, 89);
+WORD(jbi_htri_rec, cross, 90);
+WORD(jbi_htri_rec, n, 91);
+WORD(jbi_htri_rec, a0, 92);
+WORD(jbi_htri_rec, persp, 98);
+WORD(jbi_rect_rec, n, 28);
+WORD(jbi_hline_rec, g12, 22);
+WORD(jbi_hline_rec, p0, 28);
+WORD(jbi_hline_rec, p1, 30);
+WORD(jbi_hline_rec, major, 32);
+WORD(jbi_hline_rec, swapped, 33);
+WORD(jbi_hline_rec, ms, 34);
+WORD(jbi_hline_rec, me, 35);
+WORD(jbi_hline_rec, len, 36);
+WORD(jbi_hline_rec, n, 37);
+WORD(jbi_hline_rec, steps, 38);
+WORD(jbi_hline_rec, c0, 39);
+#undef WORD
+_Static_assert(sizeof(jbi_w128) == 16 && offsetof(jbi_w128, lo) == 0, "scaled.glsl: jbi_w128");
+_Static_assert(sizeof(jbi_htri_rec) % 4 == 0 && sizeof(jbi_hline_rec) % 4 == 0, "whole words");
+/* The queue holds JBI_VK_QUEUE_MAX primitives' records, each pass's at
+   most the largest of that pass. */
 _Static_assert(sizeof(jbi_line_rec) <= sizeof(jbi_tri_rec) &&
                    sizeof(jbi_rect_rec) <= sizeof(jbi_tri_rec) &&
                    sizeof(jbi_fill_rec) <= sizeof(jbi_tri_rec),
-               "a triangle's record is the largest");
-/* One record alone, on every tile, always fits a dispatch. */
-_Static_assert(sizeof(jbi_tri_rec) + TILES * (HEAD_WORDS + 1) * 4 <= JBI_VK_CHUNK,
-               "a dispatch holds any one record");
+               "a triangle's record is the largest at 1x");
+_Static_assert(sizeof(jbi_hline_rec) <= sizeof(jbi_htri_rec) &&
+                   sizeof(jbi_rect_rec) <= sizeof(jbi_htri_rec) &&
+                   sizeof(jbi_fill_rec) <= sizeof(jbi_htri_rec),
+               "a triangle's record is the largest scaled");
+_Static_assert(JBI_VK_RECS == 2 * JBI_VK_QUEUE_MAX, "a record a pass");
+/* One primitive's records alone, on every tile in both passes, always fit
+   a dispatch. */
+_Static_assert((PRIM_WORDS + 2 * TILES * (HEAD_WORDS + 1)) * 4 <= JBI_VK_CHUNK,
+               "a dispatch holds any one primitive");
 _Static_assert(JBI_VK_CHUNK <= JBI_VK_STAGING, "a dispatch fits a batch's staging");
 
 int jbi_vk_queue_alloc(jbi_vk *s)
 {
-    s->recs = jbi_calloc(&s->alloc, JBI_VK_QUEUE_MAX, sizeof(jbi_tri_rec));
-    s->rec_at = jbi_calloc(&s->alloc, JBI_VK_QUEUE_MAX + 1, sizeof *s->rec_at);
-    s->rec_tiles = jbi_calloc(&s->alloc, JBI_VK_QUEUE_MAX, sizeof *s->rec_tiles);
+    s->recs = jbi_calloc(&s->alloc, JBI_VK_QUEUE_MAX, (size_t)PRIM_WORDS * 4);
+    s->rec_at = jbi_calloc(&s->alloc, JBI_VK_RECS + 1, sizeof *s->rec_at);
+    s->rec_tiles = jbi_calloc(&s->alloc, JBI_VK_RECS, sizeof *s->rec_tiles);
+    s->rec_flags = jbi_calloc(&s->alloc, JBI_VK_RECS, sizeof *s->rec_flags);
     s->nrecs = 0;
     s->released = 0;
-    return s->recs != NULL && s->rec_at != NULL && s->rec_tiles != NULL ? JBI_VK_OK
-                                                                        : JBI_VK_NO_MEMORY;
+    return s->recs != NULL && s->rec_at != NULL && s->rec_tiles != NULL && s->rec_flags != NULL
+               ? JBI_VK_OK
+               : JBI_VK_NO_MEMORY;
 }
 
 void jbi_vk_queue_free(jbi_vk *s)
@@ -133,39 +180,18 @@ void jbi_vk_queue_free(jbi_vk *s)
     jbi_free(&s->alloc, s->recs);
     jbi_free(&s->alloc, s->rec_at);
     jbi_free(&s->alloc, s->rec_tiles);
+    jbi_free(&s->alloc, s->rec_flags);
     s->recs = NULL;
     s->rec_at = NULL;
     s->rec_tiles = NULL;
+    s->rec_flags = NULL;
 }
 
 int jbi_vk_draws(const jbi_prim *p)
 {
-    /* Every kind, at 1x. */
+    /* Every kind, in both passes. */
     return p->kind == JBI_PRIM_FILL || p->kind == JBI_PRIM_LINE || p->kind == JBI_PRIM_TRI ||
            p->kind == JBI_PRIM_RECT;
-}
-
-int jbi_vk_scaled_draws(const jbi_prim *p)
-{
-    /* Fills; and a primitive with no scaled pass to draw: one drawn in
-       the 1x pass alone (JBI_F_NO_SCALED) or with no rows. The other
-       kinds' scaled passes are not drawn yet (draw.comp, "Scaled"). */
-    return p->kind == JBI_PRIM_FILL || (p->flags & JBI_F_NO_SCALED) || p->row0 > p->row1;
-}
-
-/* The passes p's records are drawn in (JBI_VK_PASS_*), as the software
-   backend's flush draws them (src/soft/soft.c, run_worker): the 1x pass
-   unless the 1x plane skips everything but fills (the policy's stale
-   tiles), and above 1x the scaled pass, which this version draws for
-   fills only. */
-static int passes(const jbi_vk *s, const jbi_prim *p)
-{
-    int fill = p->kind == JBI_PRIM_FILL;
-    int pass = fill || !jbi_policy_skips_1x(&s->policy) ? JBI_VK_PASS_1X : 0;
-
-    if (s->scale > 1 && fill)
-        pass |= JBI_VK_PASS_SCALED;
-    return pass;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -299,7 +325,130 @@ void jbi_vk_line_tiles(const jbi_line_rec *l, jbi_tiles *out)
 }
 
 /* ------------------------------------------------------------------------ */
+/* The tiles a scaled record may write */
+
+/*
+ * The scaled pass (setup.h: jbi_htri_rec, jbi_rect_rec at scale n,
+ * jbi_hline_rec) draws into the scaled plane, whose pixel (x, y) lies in
+ * 1x pixel (x / n, y / n); its records are binned into the same 1x tiles
+ * as the 1x pass's (each n 32 by n 32 scaled pixels), by the 1x pixels
+ * holding the scaled pixels they may write.
+ */
+
+/* The first scaled column at or right of the edge a-b on the row at yq
+   (1/256 scaled pixels), as setup.h's rule and raster_hires.c's hedge
+   give it: ya < yb, ya <= yq <= yb. The products are under 2^45. */
+static int hedge_x(int64_t xa, int64_t ya, int64_t xb, int64_t yb, int64_t yq)
+{
+    int64_t dy = yb - ya;
+
+    return (int)jbi_w_ceildiv64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
+}
+
+/* Row y's span [*l, *r) before the bounds, y in the record's rows. */
+static void hrow_span(const jbi_htri_rec *t, int y, int *l, int *r)
+{
+    int64_t yq = (int64_t)y * 256;
+    int a = hedge_x(t->tx, t->ty, t->bx, t->by, yq);
+    int b = yq < t->my ? hedge_x(t->tx, t->ty, t->mx, t->my, yq)
+                       : hedge_x(t->mx, t->my, t->bx, t->by, yq);
+
+    *l = t->cross < 0 ? b : a;
+    *r = t->cross < 0 ? a : b;
+}
+
+/*
+ * As jbi_vk_tri_tiles, on scaled rows: on the scaled rows ya..yb a tile
+ * row of n 32 scaled rows has of the record's, each span end is one
+ * edge's column, ceil of a linear function of the row, so monotonic over
+ * the rows one edge serves; the short edge top-mid serves the rows with
+ * 256 y < my, below ym = ceil(my / 256), and mid-bot the rest. So the
+ * least left end and the greatest right end over ya, yb, ym - 1 and ym
+ * (those in ya..yb) bound every span, and the 1x tiles marked are those
+ * of the 1x columns holding [least left, greatest right) within the
+ * bounds, on the tile row (vk_backend checks it against every row of
+ * many triangles at every scale).
+ */
+void jbi_vk_htri_tiles(const jbi_htri_rec *t, jbi_tiles *out)
+{
+    int n = t->n, rows = n << JBI_TILE_SHIFT;
+    int ym = (int)jbi_w_ceildiv64(t->my, 256);
+
+    for (int row = t->d.y0 / rows; row <= t->d.y1 / rows; ++row) {
+        int ya = row * rows, yb = ya + rows - 1;
+        int ys[4], lo = t->d.x1 + 1, hi = t->d.x0;
+
+        ya = ya < t->d.y0 ? t->d.y0 : ya;
+        yb = yb > t->d.y1 ? t->d.y1 : yb;
+        ys[0] = ya;
+        ys[1] = yb;
+        ys[2] = ym - 1;
+        ys[3] = ym;
+        for (int i = 0; i < 4; ++i) {
+            int l, r;
+
+            if (ys[i] < ya || ys[i] > yb)
+                continue;
+            hrow_span(t, ys[i], &l, &r);
+            lo = l < lo ? l : lo;
+            hi = r > hi ? r : hi;
+        }
+        lo = lo < t->d.x0 ? t->d.x0 : lo;
+        hi = hi > t->d.x1 + 1 ? t->d.x1 + 1 : hi;
+        if (lo < hi)
+            jbi_tiles_mark(out, lo / n, ya / n, (hi - 1) / n - lo / n + 1, yb / n - ya / n + 1);
+    }
+}
+
+/* A scaled line's first minor pixel at major pixel m (setup.h,
+   jbi_hline_rec; raster_hires.c, draw_hline). */
+static int hline_lo(const jbi_hline_rec *l, int m)
+{
+    int64_t num = 2 * (int64_t)(m - l->ms) - (l->n - 1), den = 2 * (int64_t)l->len;
+    int minor = l->major ^ 1;
+
+    return jbi_line_nearest(l->p0[minor], l->p1[minor], num, den, l->major == 0);
+}
+
+/*
+ * A scaled line draws, at each major pixel m in [ms, me], the n minor
+ * pixels from hline_lo(m), which is monotonic in m (the nearest pixel to
+ * a point moving along the line). So over the major pixels a tile column
+ * (tile row along y) holds within the bounds, its minor pixels lie
+ * between the least and the greatest of hline_lo at the first and the
+ * last of them, plus n - 1: the tiles marked are those of that range
+ * within the bounds' minor range (vk_backend checks every pixel of many
+ * lines at every scale against them).
+ */
+void jbi_vk_hline_tiles(const jbi_hline_rec *l, jbi_tiles *out)
+{
+    int n = l->n, cols = n << JBI_TILE_SHIFT;
+    int lo0 = l->major == 0 ? l->d.x0 : l->d.y0, hi0 = l->major == 0 ? l->d.x1 : l->d.y1;
+    int mlo = l->major == 0 ? l->d.y0 : l->d.x0, mhi = l->major == 0 ? l->d.y1 : l->d.x1;
+
+    for (int t = lo0 / cols; t <= hi0 / cols; ++t) {
+        int a = t * cols, b = a + cols - 1, ma, mb, lo, hi;
+
+        a = a < lo0 ? lo0 : a;
+        b = b > hi0 ? hi0 : b;
+        ma = hline_lo(l, a);
+        mb = hline_lo(l, b);
+        lo = ma < mb ? ma : mb;
+        hi = (ma > mb ? ma : mb) + n - 1;
+        lo = lo < mlo ? mlo : lo;
+        hi = hi > mhi ? mhi : hi;
+        if (lo > hi)
+            continue;
+        if (l->major == 0)
+            jbi_tiles_mark(out, a / n, lo / n, b / n - a / n + 1, hi / n - lo / n + 1);
+        else
+            jbi_tiles_mark(out, lo / n, a / n, hi / n - lo / n + 1, b / n - a / n + 1);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
 /* The queue */
+
 
 /* A line's record at `at` and its tiles; its words, 0 if it draws
    nothing. */
@@ -316,13 +465,14 @@ static uint32_t add_line(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jb
 
 /* A rectangle's: its bounds, every pixel of which it may write (a
    textured one keeps texel 0's pixels, but the bounds still hold
-   them). A textured one's palette is the pool slot `slot`, as a
-   triangle's (record). */
+   them), in 1x pixels at either scale. A textured one's palette is the
+   pool slot `slot`, as a triangle's (record_1x). */
 static uint32_t add_rect(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jbi_pass *ps,
                          int slot)
 {
     jbi_rect_rec r;
     jbi_prim q = *p;
+    int n = ps->scale;
 
     q.tex.clut = NULL; /* no pointer into a pool on the CPU */
     if (!jbi_rec_rect(&r, &q, ps))
@@ -330,7 +480,8 @@ static uint32_t add_rect(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jb
     if (r.d.depth != 0)
         r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
     memcpy(at, &r, sizeof r);
-    jbi_tiles_mark(t, r.d.x0, r.d.y0, r.d.x1 - r.d.x0 + 1, r.d.y1 - r.d.y0 + 1);
+    jbi_tiles_mark(t, r.d.x0 / n, r.d.y0 / n, r.d.x1 / n - r.d.x0 / n + 1,
+                   r.d.y1 / n - r.d.y0 / n + 1);
     return RECT_WORDS;
 }
 
@@ -349,32 +500,47 @@ static void tiles_add(jbi_tiles *to, const jbi_tiles *t)
 }
 
 /*
- * p's record into rec (TRI_WORDS words at most), with the tiles it may
- * write (*writes) and those it reads (*reads: its texels, and a CLUT it
- * reads from VRAM, as the policy counts them). slot is the pool slot of
- * its palette, the policy's (QUEUE, ALONE, DRAW), or -1 for none: the
- * record names it (jbi_rec_draw.clut) where the software backend's names
- * its place in its own pool. Returns the record's words, 0 if this
- * version does not draw p or it draws nothing (setup.h).
+ * The passes' options, the software backend's for the same configuration
+ * (src/soft/soft.c, soft_configure). The 1x pass: at 1x dithered unless
+ * dithering is off and perspective where there is any; beside a scaled
+ * pass always dithered (where the primitive is) and affine. The scaled
+ * pass: dithered only where dithering is on, perspective where there is
+ * any, with the configuration's spans.
  */
-static uint32_t record(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
-                       jbi_tiles *writes, jbi_tiles *reads)
+static void pass_1x(const jbi_vk *s, jbi_pass *ps)
+{
+    memset(ps, 0, sizeof *ps);
+    ps->scale = 1;
+    ps->dither = s->scale > 1 || s->dither != 0;
+    ps->persp = s->scale == 1;
+    ps->persp_span = s->persp_span_1x;
+    ps->palettes = NULL; /* the palette is the slot, set in the record */
+}
+
+static void pass_scaled(const jbi_vk *s, jbi_pass *ps)
+{
+    memset(ps, 0, sizeof *ps);
+    ps->scale = s->scale;
+    ps->dither = s->dither > 0;
+    ps->persp = 1;
+    ps->persp_span = s->persp_span;
+    ps->palettes = NULL;
+}
+
+/*
+ * p's 1x record into rec (TRI_WORDS words at most), with the tiles it may
+ * write (added to *writes). slot is the pool slot of its palette, the
+ * policy's (QUEUE, ALONE, DRAW), or -1 for none: the record names it
+ * (jbi_rec_draw.clut) where the software backend's names its place in its
+ * own pool. Returns the record's words, 0 if it draws nothing at 1x
+ * (setup.h).
+ */
+static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
+                          jbi_tiles *writes)
 {
     jbi_pass ps;
-    jbi_prim q;
 
-    /* The software backend's 1x pass (src/soft/soft.c, soft_configure):
-       at 1x dithered unless dithering is off, perspective where there is
-       any; above 1x always dithered (dithering then decides the scaled
-       pass's) and affine (perspective is the scaled pass's). */
-    memset(&ps, 0, sizeof ps);
-    ps.scale = 1;
-    ps.dither = !(s->scale == 1 && s->dither == 0);
-    ps.persp = s->scale == 1;
-    ps.persp_span = s->persp_span_1x;
-    ps.palettes = NULL; /* the palette is the slot, set below */
-    memset(writes, 0, sizeof *writes);
-    memset(reads, 0, sizeof *reads);
+    pass_1x(s, &ps);
     if (p->kind == JBI_PRIM_FILL) {
         jbi_fill_rec f;
 
@@ -385,19 +551,12 @@ static uint32_t record(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *r
     }
     if (p->kind == JBI_PRIM_LINE) /* never textured: it reads nothing */
         return add_line(rec, writes, p, &ps);
-    if (p->kind == JBI_PRIM_RECT) {
-        uint32_t words = add_rect(rec, writes, p, &ps, slot);
-
-        /* Textured, its texels, and a 4- or 8-bit one without a slot its
-           CLUT in VRAM, as the policy counts them. */
-        if (words != 0)
-            jbi_policy_read_tiles(p, reads, slot < 0 && (p->depth == 4 || p->depth == 8));
-        return words;
-    }
+    if (p->kind == JBI_PRIM_RECT)
+        return add_rect(rec, writes, p, &ps, slot);
     if (jbi_vk_draws(p)) {
         jbi_tri_rec r;
+        jbi_prim q = *p;
 
-        q = *p;
         q.tex.clut = NULL; /* no pointer into a pool on the CPU */
         if (!jbi_rec_tri(&r, &q, &ps))
             return 0;
@@ -405,18 +564,94 @@ static uint32_t record(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *r
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         memcpy(rec, &r, sizeof r);
         jbi_vk_tri_tiles(&r, writes);
-        /* A 4- or 8-bit one without a slot reads its CLUT from VRAM. */
-        jbi_policy_read_tiles(p, reads, slot < 0 && (r.d.depth == 4 || r.d.depth == 8));
         return TRI_WORDS;
     }
     return 0;
 }
 
-/* One record drawn by itself, serially (draw.comp, pc.serial), after
-   everything recorded before it. */
-static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words)
+/* The same in the scaled pass (HTRI_WORDS words at most), above 1x; a
+   fill's 1x tiles are those of its 1x pass. */
+static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
+                              jbi_tiles *writes)
 {
-    uint32_t push[5], off;
+    jbi_pass ps;
+
+    pass_scaled(s, &ps);
+    if (p->kind == JBI_PRIM_FILL) {
+        jbi_fill_rec f;
+
+        jbi_rec_fill(&f, p, &ps);
+        memcpy(rec, &f, sizeof f);
+        jbi_tiles_mark(writes, f.x, f.y, f.w, f.h);
+        return FILL_WORDS;
+    }
+    if (p->kind == JBI_PRIM_LINE) {
+        jbi_hline_rec r;
+
+        if (!jbi_rec_hline(&r, p, &ps))
+            return 0;
+        memcpy(rec, &r, sizeof r);
+        jbi_vk_hline_tiles(&r, writes);
+        return HLINE_WORDS;
+    }
+    if (p->kind == JBI_PRIM_RECT)
+        return add_rect(rec, writes, p, &ps, slot);
+    if (p->kind == JBI_PRIM_TRI) {
+        jbi_htri_rec r;
+        jbi_prim q = *p;
+
+        q.tex.clut = NULL;
+        if (!jbi_rec_htri(&r, &q, &ps))
+            return 0;
+        if (r.d.depth != 0)
+            r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
+        memcpy(rec, &r, sizeof r);
+        jbi_vk_htri_tiles(&r, writes);
+        return HTRI_WORDS;
+    }
+    return 0;
+}
+
+/*
+ * p's records, those of the passes it is drawn in: at 1x its 1x one;
+ * above 1x its 1x one (unless the 1x plane takes only fills: the policy's
+ * stale tiles, policy.h) and its scaled one. Each into rec[i], words[i]
+ * words (0: none) and the tiles it may write, writes[i]; the 1x one first.
+ * *reads: the tiles p reads (its texels, and a CLUT it reads from VRAM, as
+ * the policy counts them; the same tiles of the 1x VRAM hold both planes'
+ * texels). Returns how many there are.
+ */
+static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t (*rec)[HTRI_WORDS],
+                   uint32_t *words, jbi_tiles *writes, jbi_tiles *reads)
+{
+    int n = 0, paletted = (p->flags & JBI_F_TEXTURED) && (p->depth == 4 || p->depth == 8);
+
+    memset(writes, 0, 2 * sizeof *writes);
+    memset(reads, 0, sizeof *reads);
+    words[0] = words[1] = 0;
+    if (s->scale == 1 || p->kind == JBI_PRIM_FILL || !jbi_policy_skips_1x(&s->policy))
+        words[0] = record_1x(s, p, slot, rec[0], &writes[0]);
+    if (s->scale > 1)
+        words[1] = record_scaled(s, p, slot, rec[1], &writes[1]);
+    n = (words[0] != 0) + (words[1] != 0);
+    /* Textured, its texels, and a 4- or 8-bit one without a slot its CLUT
+       in VRAM. Lines and fills read nothing. */
+    if (n > 0 && (p->kind == JBI_PRIM_TRI || p->kind == JBI_PRIM_RECT))
+        jbi_policy_read_tiles(p, reads, slot < 0 && paletted);
+    return n;
+}
+
+/* ceil(2^18 / n), draw.comp's pc.rcp (scaled.glsl, div_n). */
+static uint32_t rcp(uint32_t n)
+{
+    return ((1u << 18) + n - 1) / n;
+}
+
+/* One record drawn by itself, serially (draw.comp, pc.serial), after
+   everything recorded before it, in the scaled plane if scaled. */
+static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words, int scaled)
+{
+    uint32_t push[6], off;
 
     if (!jbi_vk_reserve(s, (size_t)words * 4, &off))
         return;
@@ -425,8 +660,20 @@ static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words)
     push[1] = 0;
     push[2] = 0;
     push[3] = 1;
-    push[4] = 1; /* the 1x pass */
+    push[4] = scaled ? (uint32_t)s->scale : 1;
+    push[5] = rcp(push[4]);
     jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, 1, 1);
+}
+
+/* A primitive's records, each drawn serially: the whole of its 1x pass
+   before its scaled pass, as one thread of the software backend draws
+   them (soft.c, run_worker), whose 4- and 8-bit texels then come from
+   the 1x plane as the 1x pass left it. */
+static void draw_serials(jbi_vk *s, uint32_t (*rec)[HTRI_WORDS], const uint32_t *words)
+{
+    for (int i = 0; i < 2; ++i)
+        if (words[i] != 0)
+            draw_serial(s, rec[i], words[i], i);
 }
 
 /*
@@ -435,51 +682,58 @@ static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words)
  * a tile another of the queue writes, or write one another reads; the
  * policy's hazards see to that for its queue (QUEUE), and these for the
  * released draws (DRAW), which the software backend draws one by one: a
- * record that would meet the queue so has the queue drawn first. One that
- * reads tiles it writes itself stays in the queue, marked serial, and is
- * drawn by itself, serially, where it stands when the queue is drawn
- * (jbi_vk_draw_queue): a queued one (above 1x on one thread, where the
- * policy does not split its queue and so has no ALONE) only when the
- * policy releases the queue, as soft draws it, not before.
+ * record that would meet the queue so has the queue drawn first, and one
+ * that reads tiles it writes itself is drawn alone, serially, as the
+ * policy's ALONE.
+ *
+ * A queued primitive that reads tiles it writes itself (above 1x on one
+ * thread, where the policy's queue is not split between threads and has
+ * no ALONE: soft's one thread draws its queue in order, each primitive's
+ * 1x pass and then its scaled pass) stays queued, its records marked to
+ * be drawn serially in their place (jbi_vk_draw_queue): drawing the
+ * queue before the policy's FLUSH would show in the raw planes, which
+ * hold only released work (backend.h).
  */
-void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot)
+void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
 {
-    uint32_t rec[TRI_WORDS], words;
-    jbi_tiles writes, reads;
-    int pass = passes(s, p);
+    uint32_t rec[2][HTRI_WORDS], words[2];
+    jbi_tiles writes[2], reads, all;
+    int self;
 
-    if (pass == 0) /* nothing this version draws (vk_submit counts it) */
+    if (records(s, p, slot, rec, words, writes, &reads) == 0)
         return;
-    words = record(s, p, slot, rec, &writes, &reads);
-    if (words == 0)
+    all = writes[0];
+    tiles_add(&all, &writes[1]);
+    self = tiles_meet(&reads, &all);
+    if (s->nrecs + 2 > JBI_VK_RECS ||
+        (released && (tiles_meet(&reads, &s->queue_writes) || tiles_meet(&all, &s->queue_reads))))
+        jbi_vk_draw_queue(s); /* never a full queue: the policy's flushes at its count */
+    if (released && self) {
+        jbi_vk_draw_queue(s);
+        draw_serials(s, rec, words);
         return;
-    if (s->nrecs == JBI_VK_QUEUE_MAX || tiles_meet(&reads, &s->queue_writes) ||
-        tiles_meet(&writes, &s->queue_reads))
-        jbi_vk_draw_queue(s); /* never a full queue: the policy's flushes at that count */
-    if (tiles_meet(&reads, &writes))
-        pass |= JBI_VK_SERIAL;
-    memcpy(s->recs + s->rec_at[s->nrecs], rec, (size_t)words * 4);
-    s->rec_tiles[s->nrecs] = writes;
-    s->rec_pass[s->nrecs] = (uint8_t)pass;
-    tiles_add(&s->queue_writes, &writes);
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (words[i] == 0)
+            continue;
+        memcpy(s->recs + s->rec_at[s->nrecs], rec[i], (size_t)words[i] * 4);
+        s->rec_tiles[s->nrecs] = writes[i];
+        s->rec_flags[s->nrecs] = (uint8_t)((i ? REC_SCALED : 0) | (self ? REC_SERIAL : 0));
+        s->rec_at[s->nrecs + 1] = s->rec_at[s->nrecs] + words[i];
+        ++s->nrecs;
+    }
+    tiles_add(&s->queue_writes, &all);
     tiles_add(&s->queue_reads, &reads);
-    s->rec_at[s->nrecs + 1] = s->rec_at[s->nrecs] + words;
-    ++s->nrecs;
 }
 
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
 {
-    uint32_t rec[TRI_WORDS], words;
-    jbi_tiles writes, reads;
+    uint32_t rec[2][HTRI_WORDS], words[2];
+    jbi_tiles writes[2], reads;
 
     jbi_vk_draw_queue(s); /* released draws before a change of mode */
-    /* Its 1x pass, where it has one; its scaled pass (after the whole 1x
-       pass, policy.h) is not drawn yet (a fill is never ALONE). */
-    if (!(passes(s, p) & JBI_VK_PASS_1X))
-        return;
-    words = record(s, p, slot, rec, &writes, &reads);
-    if (words != 0)
-        draw_serial(s, rec, words);
+    if (records(s, p, slot, rec, words, writes, &reads) > 0)
+        draw_serials(s, rec, words);
 }
 
 /* The tiles of a set, and how many. */
@@ -493,104 +747,124 @@ static uint32_t tile_count(const jbi_tiles *t)
 }
 
 /*
- * One pass of the queue (JBI_VK_PASS_*) in dispatches of draw.comp, in
- * order (vk.c, "Drawing"): the records drawn in it. Each dispatch takes
- * the next records whose staging fits JBI_VK_CHUNK: the records as they
- * are (those of other passes among them too, unlisted), one header per
- * tile with records of the pass (the tile, column | row << 5, and its
- * entries' first and count), and the entries, the pass's records' word
- * offsets tile by tile in queue order. The scaled pass has N^2
- * workgroups a tile (draw.comp, "Scaled"). A barrier comes between
- * dispatches (batch.c), so a later one draws over an earlier one.
+ * A dispatch of draw.comp over the records [first, end) of one pass whose
+ * tiles' entry counts are in count (vk.c, "Drawing"): one header per tile
+ * with records (the tile, column | row << 5, and its entries' first and
+ * count) at word *head of the open batch's staging, the entries (the
+ * records' word offsets from the staged records, tile by tile in queue
+ * order) after them, the records themselves from word recs. At scale n,
+ * n workgroups a tile (draw.comp).
  */
-static void draw_pass(jbi_vk *s, int pass, int from, int to)
+static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint32_t *count,
+                          uint32_t recs, uint32_t *head_at)
 {
-    uint32_t n = pass == JBI_VK_PASS_1X ? 1u : (uint32_t)s->scale;
-    int first = from;
+    uint32_t at[TILES], ntiles = 0, pos = 0, push[6], base = s->rec_at[first];
+    uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index;
+    uint32_t n = scaled ? (uint32_t)s->scale : 1;
 
-    while (first < to && !s->failed) {
-        uint32_t count[TILES] = {0}, at[TILES], bins = 0, ntiles = 0, pos = 0, push[5], off;
-        uint32_t base = s->rec_at[first], *recs, *head, *index;
+    for (int i = 0; i < TILES; ++i)
+        ntiles += count[i] != 0;
+    if (ntiles == 0)
+        return;
+    index = head + ntiles * HEAD_WORDS;
+    for (int i = 0; i < TILES; ++i) {
+        if (count[i] == 0)
+            continue;
+        *head++ = (uint32_t)i;
+        *head++ = pos;
+        *head++ = count[i];
+        at[i] = pos;
+        pos += count[i];
+    }
+    for (int k = first; k < end; ++k) {
+        if (((s->rec_flags[k] & REC_SCALED) != 0) != scaled)
+            continue;
+        for (int r = 0; r < JBI_TILE_ROWS; ++r)
+            for (uint32_t m = s->rec_tiles[k].row[r]; m != 0; m &= m - 1)
+                index[at[r * JBI_TILE_COLS + __builtin_ctz(m)]++] = s->rec_at[k] - base;
+    }
+    push[0] = recs;
+    push[1] = *head_at;
+    push[2] = *head_at + ntiles * HEAD_WORDS;
+    push[3] = 0; /* tiled */
+    push[4] = n;
+    push[5] = rcp(n);
+    *head_at += ntiles * HEAD_WORDS + pos;
+    jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, ntiles, n);
+}
+
+/*
+ * The records [first, end), none serial, in dispatches of draw.comp, in
+ * order (vk.c, "Drawing"). Each chunk takes the next records whose
+ * staging fits JBI_VK_CHUNK: the records as they are, and for each pass
+ * its tile headers and entries (dispatch_pass); the 1x pass's dispatch,
+ * then the scaled pass's. Records of the two passes write different
+ * planes, and none reads what another of the queue writes (the policy's
+ * hazards) or what its own other pass writes (that is a primitive read
+ * serially, jbi_vk_queue_add), so the two dispatches' order is free. A
+ * barrier comes between dispatches (batch.c), so a later one draws over
+ * an earlier one.
+ */
+static void draw_run(jbi_vk *s, int first, int end)
+{
+    while (first < end && !s->failed) {
+        uint32_t count[2][TILES] = {{0}}, bins = 0, base = s->rec_at[first], off, head;
         size_t bytes;
-        int end = first;
+        int last = first;
 
-        /* As many records as fit, with room for every tile's header. */
-        while (end < to) {
-            uint32_t k = s->rec_pass[end] & pass ? tile_count(&s->rec_tiles[end]) : 0;
-            size_t words = (size_t)(s->rec_at[end + 1] - base) + TILES * HEAD_WORDS + bins + k;
+        /* As many records as fit, with room for every tile's header in
+           both passes. */
+        while (last < end) {
+            uint32_t n = tile_count(&s->rec_tiles[last]);
+            size_t words = (size_t)(s->rec_at[last + 1] - base) + 2 * TILES * HEAD_WORDS + bins + n;
+            uint32_t *c = count[(s->rec_flags[last] & REC_SCALED) != 0];
 
-            if (end > first && words * 4 > JBI_VK_CHUNK)
+            if (last > first && words * 4 > JBI_VK_CHUNK)
                 break;
-            bins += k;
-            if (k != 0)
-                for (int r = 0; r < JBI_TILE_ROWS; ++r)
-                    for (uint32_t m = s->rec_tiles[end].row[r]; m != 0; m &= m - 1)
-                        ++count[r * JBI_TILE_COLS + __builtin_ctz(m)];
-            ++end;
+            bins += n;
+            for (int r = 0; r < JBI_TILE_ROWS; ++r)
+                for (uint32_t m = s->rec_tiles[last].row[r]; m != 0; m &= m - 1)
+                    ++c[r * JBI_TILE_COLS + __builtin_ctz(m)];
+            ++last;
         }
-        for (int i = 0; i < TILES; ++i)
-            ntiles += count[i] != 0;
-        bytes = ((size_t)(s->rec_at[end] - base) + ntiles * HEAD_WORDS + bins) * 4;
-        if (ntiles == 0) { /* records that draw no pixel: nothing to dispatch */
-            first = end;
+        if (bins == 0) { /* records that draw no pixel: nothing to dispatch */
+            first = last;
             continue;
         }
+        bytes = ((size_t)(s->rec_at[last] - base) + 2 * TILES * HEAD_WORDS + bins) * 4;
         if (!jbi_vk_reserve(s, bytes, &off))
             break;
-        recs = jbi_vk_staged(s, off);
-        memcpy(recs, s->recs + base, (size_t)(s->rec_at[end] - base) * 4);
-        head = recs + (s->rec_at[end] - base);
-        index = head + ntiles * HEAD_WORDS;
-        for (int i = 0; i < TILES; ++i) {
-            if (count[i] == 0)
-                continue;
-            *head++ = (uint32_t)i;
-            *head++ = pos;
-            *head++ = count[i];
-            at[i] = pos;
-            pos += count[i];
-        }
-        for (int k = first; k < end; ++k) {
-            if (!(s->rec_pass[k] & pass))
-                continue;
-            for (int r = 0; r < JBI_TILE_ROWS; ++r)
-                for (uint32_t m = s->rec_tiles[k].row[r]; m != 0; m &= m - 1)
-                    index[at[r * JBI_TILE_COLS + __builtin_ctz(m)]++] = s->rec_at[k] - base;
-        }
-        push[0] = off / 4;
-        push[1] = push[0] + (s->rec_at[end] - base);
-        push[2] = push[1] + ntiles * HEAD_WORDS;
-        push[3] = 0; /* tiled */
-        push[4] = n;
-        jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, ntiles * n * n, 1);
-        first = end;
+        memcpy(jbi_vk_staged(s, off), s->recs + base, (size_t)(s->rec_at[last] - base) * 4);
+        head = off / 4 + (s->rec_at[last] - base);
+        dispatch_pass(s, first, last, 0, count[0], off / 4, &head);
+        dispatch_pass(s, first, last, 1, count[1], off / 4, &head);
+        first = last;
     }
 }
 
 /*
- * The queue drawn in order, in runs between its serial records, each run
- * the 1x pass and then, above 1x, the scaled pass, and each serial record
- * by itself after the run before it (its 1x pass; its scaled pass, after
- * the whole 1x pass, is not drawn yet: policy.h, ALONE). The software
- * backend draws each record's passes in turn, but no record of a queue
- * reads what another writes in either plane (the policy's hazards, and
- * draw.c's for released draws, by 1x tiles that stand for both planes),
- * so drawing a run's 1x pass first leaves the same planes.
+ * The queue, in order: runs of records drawn together (draw_run), and
+ * between them each record marked serial drawn by itself (a queued
+ * primitive's 1x record, then its scaled one, jbi_vk_queue_add).
  */
 void jbi_vk_draw_queue(jbi_vk *s)
 {
-    int from = 0;
+    int first = 0;
 
     s->released = 0;
-    for (int k = 0; k <= s->nrecs && !s->failed; ++k) {
-        if (k < s->nrecs && !(s->rec_pass[k] & JBI_VK_SERIAL))
+    while (first < s->nrecs && !s->failed) {
+        int end = first;
+
+        if (s->rec_flags[first] & REC_SERIAL) {
+            draw_serial(s, s->recs + s->rec_at[first], s->rec_at[first + 1] - s->rec_at[first],
+                        (s->rec_flags[first] & REC_SCALED) != 0);
+            ++first;
             continue;
-        draw_pass(s, JBI_VK_PASS_1X, from, k);
-        if (s->scale > 1)
-            draw_pass(s, JBI_VK_PASS_SCALED, from, k);
-        if (k < s->nrecs && (s->rec_pass[k] & JBI_VK_PASS_1X))
-            draw_serial(s, s->recs + s->rec_at[k], s->rec_at[k + 1] - s->rec_at[k]);
-        from = k + 1;
+        }
+        while (end < s->nrecs && !(s->rec_flags[end] & REC_SERIAL))
+            ++end;
+        draw_run(s, first, end);
+        first = end;
     }
     /* Drawn, or (the device failed) never to be. */
     jbi_vk_queue_drop(s);

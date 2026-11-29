@@ -1,8 +1,8 @@
 // Texturing for draw.comp: texel fetches through the texture window, from
 // the 1x VRAM and the palette pool, as src/soft/raster.c's tex_fetch does,
-// and the perspective-correct values of a 1x triangle (src/raster/persp.h,
-// jbi_persp_rec_at) from its record (jbi_persp_rec), every wide value
-// through wide.glsl. src/raster/setup.h ("How a pixel is computed from a
+// and the perspective-correct values of a triangle in either pass
+// (src/raster/persp.h, jbi_persp_rec_at) from its record (jbi_persp_rec),
+// every wide value through wide.glsl. src/raster/setup.h ("How a pixel is computed from a
 // record") is the specification of both.
 //
 // Included after wide.glsl, vram.glsl and bindings.glsl.
@@ -72,7 +72,7 @@ uint tex_fetch(uint base, uint u, uint v)
 }
 
 // ---------------------------------------------------------------------------
-// Perspective-correct values at 1x (persp.h, the file's top: steps 1 to 5)
+// Perspective-correct values (persp.h, the file's top: steps 1 to 5)
 
 int64_t persp_wide(uint p, uint w)
 {
@@ -91,12 +91,13 @@ uint64_t persp_norm(jbi_w128 a, int s)
     return s >= 0 ? jbi_w2_shr(a, s).lo : jbi_w_shl64(a.lo, -s);
 }
 
-// The attributes at pixel (x, y) of the perspective record at word p, in
-// 32-bit fixed point with the 1x bias 2^16, each clamped to the vertices'
-// range (jbi_persp_rec_at at frac 32): out[0] u, out[1] v, out[2..4] r,
-// g, b when its count is 5. D_i(p) in int64, w_i = zeta_i D_i(p) by three
-// 64x64-bit products, M and N_k their sums, then the normalised quotient.
-void persp_at(uint p, int x, int y, out int64_t res[5])
+// The attributes at pixel (x, y) of the pass of the perspective record at
+// word p, in fixed point with frac fractional bits (32 at 1x, 40 scaled)
+// and the pass's bias 2^(frac - 16), each clamped to the vertices' range
+// (jbi_persp_rec_at): out[0] u, out[1] v, out[2..4] r, g, b when its
+// count is 5. D_i(p) in int64, w_i = zeta_i D_i(p) by three 64x64-bit
+// products, M and N_k their sums, then the normalised quotient.
+void persp_at(uint p, int frac, int x, int y, out int64_t res[5])
 {
     int count = int(staging[p + PERSP_COUNT]);
     int64_t dx = jbi_w_from32(x - int(staging[p + PERSP_XA]));
@@ -138,13 +139,17 @@ void persp_at(uint p, int x, int y, out int64_t res[5])
             // N' >= 2^40 exactly when N_k >= 2^(40 + s), tested before any
             // shift.
             if (jbi_w2_bitlen(n) > 40 + s) {
-                res[k] = jbi_w_join64(0u, uint(hi));
+                res[k] = jbi_w_join64(0u, uint(hi) << uint(frac - 32));
                 continue;
             }
             q = jbi_w_udiv64(jbi_w_shl64(persp_norm(n, s), 22), mn);
         }
+        // lo << frac and hi << frac (under 2^48), and q << (frac - 22)
+        // plus the bias (under 2^51)
         res[k] = jbi_w2_clamp64(
-            jbi_w2_from64(jbi_w_addw64(jbi_w_from_u64(jbi_w_shl64(q, 10)), jbi_w_from32(65536))),
-            jbi_w_join64(0u, uint(lo)), jbi_w_join64(0u, uint(hi)));
+            jbi_w2_from64(jbi_w_addw64(jbi_w_from_u64(jbi_w_shl64(q, frac - 22)),
+                                       jbi_w_from32(1 << (frac - 16)))),
+            jbi_w_join64(0u, uint(lo) << uint(frac - 32)),
+            jbi_w_join64(0u, uint(hi) << uint(frac - 32)));
     }
 }

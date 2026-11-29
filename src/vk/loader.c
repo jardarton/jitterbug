@@ -429,13 +429,13 @@ static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
     /* The VRAM and a batch's staging are bound whole (vk_state.h), four
        storage buffers in all for every stage (bindings.glsl), the load,
        copy and replicate shaders dispatch a row of workgroups per row of
-       a plane (up to 512 x 8), and draw.comp up to 64 workgroups per 1x
-       tile at 8x (32768). Vulkan guarantees all of it; a broken driver is
-       told apart here. */
+       a plane (up to 512 x 8), and draw.comp and average.comp a workgroup
+       per 1x tile (512) in x, draw.comp at scale n n of them in y. Vulkan
+       guarantees all of it; a broken driver is told apart here. */
     if (props.limits.maxStorageBufferRange < (2u << 20) ||
         props.limits.maxPerStageDescriptorStorageBuffers < 4 ||
         props.limits.maxDescriptorSetStorageBuffers < 4 ||
-        props.limits.maxComputeWorkGroupCount[0] < 32768 ||
+        props.limits.maxComputeWorkGroupCount[0] < 512 ||
         props.limits.maxComputeWorkGroupCount[1] < 512 * 8 ||
         props.limits.maxPushConstantsSize < 128) {
         *why = "the limits Vulkan guarantees";

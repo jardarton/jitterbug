@@ -28,7 +28,8 @@
  *     failing with VK_ERROR_DEVICE_LOST after creation's): jb_check and
  *     jb_end_frame report JB_ERROR_DEVICE_LOST, again and again, logged
  *     once; every later call is harmless (reads zeros, a frame, and
- *     jb_set_scale JB_ERROR_DEVICE_LOST); jb_destroy frees every host
+ *     jb_set_scale JB_ERROR_DEVICE_LOST, to the scale it has too);
+ *     jb_destroy frees every host
  *     allocation, and where vkDeviceWaitIdle confirms the loss it destroys
  *     the device's objects, the device and the instance rather than
  *     abandoning them;
@@ -337,6 +338,8 @@ static void test_device_lost(void)
         check(what, px, 0);
         snprintf(what, sizeof what, "%s lost: jb_set_scale", calls[i]);
         check(what, jb_set_scale(jb, 2), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "%s lost: jb_set_scale to the scale it has", calls[i]);
+        check(what, jb_set_scale(jb, 1), JB_ERROR_DEVICE_LOST);
         snprintf(what, sizeof what, "%s lost: still on Vulkan", calls[i]);
         check(what, jb_backend(jb), JB_BACKEND_VULKAN);
         snprintf(what, sizeof what, "%s lost: latched with a message once", calls[i]);

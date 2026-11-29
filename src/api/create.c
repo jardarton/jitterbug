@@ -384,6 +384,10 @@ jb_result jb_set_scale(jb_context *jb, int scale)
                             scale, JBI_MAX_SCALE);
     want = scale > 1 ? scale : 1;
     old = jbi_scale(jb);
+    /* A failed device first, the scale it has too (jitterbug.h). */
+    if (jbi_context_backend(jb)->lost)
+        return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
+                            "jb_set_scale: the backend's device failed; still at %dx", old);
     if (want == old)
         return JB_OK;
     /* With the threads there are (jbi_threads), not those once asked for:

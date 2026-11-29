@@ -23,7 +23,8 @@
 // hazards, and draw.c's for released draws), so no invocation reads a
 // word another writes. (Only shifts and multiplies find an invocation's
 // pixels: lavapipe's 8-wide code got rows wrong from a division and
-// remainder by the scale.)
+// remainder by the scale; tests/vk_miscompile keeps that shader, and
+// parity_lines*_lp256_vk guard against its like.)
 //
 // Serial (pc.serial 1). One record that samples pixels it writes itself
 // (the policy's ALONE, or a released draw that does, or a queued one

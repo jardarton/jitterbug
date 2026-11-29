@@ -3674,9 +3674,13 @@ static void scaled_checkpoints(int n, int threads)
  * 4-bit one over its own CLUT, a rectangle mirroring itself, perspective-
  * correct ones over themselves, and tiled triangles and lines over them;
  * then a triangle over hundreds of tiles, each tile a dispatch of its own
- * (draw.c, draw_tiles_apart), and a copy onto itself, a dispatch a row
+ * (draw.c, draw_tiles_apart), a copy onto itself, a dispatch a row
  * (transfer.c, copy_plane), each read row by row from what the rows
- * before it wrote.
+ * before it wrote, and a copy apart, a row a dispatch too; at 3x a load
+ * into both planes and an averaged store a row a dispatch, stale tiles
+ * resolved a tile a dispatch, and a checkpoint's planes saved and put
+ * back in bands. Small primitives, every piece being a submission waited
+ * for (vk_backend took minutes on GPUs with larger ones).
  */
 static void test_work_split(void)
 {
@@ -3685,10 +3689,15 @@ static void test_work_split(void)
 
     o.batch_work = 1;
     for (int k = 0; k < 4; ++k) {
+        /* Small, as every piece is a submission waited on (some 3,000 at
+           3x): H rows of W pixels, half as many at 3x, whose scaled
+           rows are three times as many and as wide. */
         int n = k < 2 ? 1 : 3, threads = k % 2 ? 4 : 1, scale, result;
-        int left[6] = {65, 0, 320, 0, 65, 255}, left_uv[6] = {0, 0, 255, 0, 0, 255};
-        int up[6] = {400, 1, 639, 1, 400, 256}, up_uv[6] = {16, 0, 255, 0, 16, 255};
-        int pal[6] = {700, 300, 900, 300, 700, 500}, pal_uv[6] = {0, 0, 200, 0, 0, 200};
+        int h = n == 1 ? 32 : 16, w = 2 * h;
+        int left[6] = {65, 0, 65 + w, 0, 65, h}, left_uv[6] = {0, 0, w, 0, 0, h};
+        int up[6] = {400, 1, 400 + w, 1, 400, 1 + h}, up_uv[6] = {16, 0, 16 + w, 0, 16, h};
+        /* over its CLUT at (704, 304) */
+        int pal[6] = {700, 300, 732, 300, 700, 332}, pal_uv[6] = {0, 0, 32, 0, 0, 32};
         jbi_vk_stats before, after;
         jbi_config cfg;
         jbi_prim p;
@@ -3724,12 +3733,12 @@ static void test_work_split(void)
         both_submit(&p);
         vk->set_clut_cache(vk, 0);
         soft->set_clut_cache(soft, 0);
-        tex_prim(&p, pal, pal_uv, 4, 704, 256, 720, 320, JBI_F_SEMI);
+        tex_prim(&p, pal, pal_uv, 4, 704, 256, 704, 304, JBI_F_SEMI);
         p.semi_mode = 1;
         both_submit(&p);
         vk->set_clut_cache(vk, 1);
         soft->set_clut_cache(soft, 1);
-        tex_rect(&p, 300, 100, 128, 50, 106, 100, 15, 320, 0, 0, 0, 0, 1, 0);
+        tex_rect(&p, 300, 100, w, h / 2, 10, 100, 15, 320, 0, 0, 0, 0, 1, 0);
         both_submit(&p);
         for (int i = 0; i < 2; ++i) { /* perspective-correct, over themselves */
             tex_prim(&p, i ? up : left, i ? up_uv : left_uv, 15, i ? 384 : 64, 0, 0, 0,
@@ -3755,17 +3764,46 @@ static void test_work_split(void)
             b = stats_now();
             if (b.dispatches - a.dispatches < 136)
                 fail("work split: a triangle over many tiles not drawn a tile at a time");
-            both_copy(0, 0, 3, 2, 600, 300, mask_of(0, 0)); /* onto itself: row by row */
+            both_copy(0, 0, 3, 2, 200, 100, mask_of(0, 0)); /* onto itself: row by row */
             compare_flushed("work split: a copy onto itself, a row at a time");
             a = stats_now();
-            if (a.dispatches - b.dispatches < (uint64_t)(n == 1 ? 300 : 300 * (n + 1)))
+            if (a.dispatches - b.dispatches < (uint64_t)(n == 1 ? 100 : 100 * (n + 1)))
                 fail("work split: a copy onto itself not copied a row a dispatch");
+            both_copy(0, 0, 500, 200, 200, 100, mask_of(0, 0)); /* apart: in parallel */
+            compare_flushed("work split: a copy, a row at a time");
+            b = stats_now();
+            if (b.dispatches - a.dispatches < (uint64_t)(n == 1 ? 100 : 100 * (n + 1)))
+                fail("work split: a copy not copied a row a dispatch");
+            if (n > 1) {
+                /* The scaled plane's transfers by rows and tiles, and a
+                   checkpoint's planes by bands (the creation's scaled
+                   plane, made from the 1x one, was already a row a
+                   dispatch). */
+                random_pixels(64 * 16);
+                both_load(100, 400, 64, 16, pixels, mask_of(0, 0));
+                compare_flushed("work split: a load into both planes, a row at a time");
+                a = stats_now();
+                if (a.dispatches - b.dispatches < 16 * 2)
+                    fail("work split: a load not loaded a row a dispatch");
+                compare_store(100, 400, 64, 16, "work split: a store averaged a row at a time");
+                soft->set_exact_1x(soft, 0);
+                vk->set_exact_1x(vk, 0);
+                soft->test->lowres_mark(soft, 0, 0, 128, 64);
+                vk->test->lowres_mark(vk, 0, 0, 128, 64);
+                compare_store_1x(0, 0, 128, 64, "work split: stale tiles resolved one at a time");
+                soft->set_exact_1x(soft, 1);
+                vk->set_exact_1x(vk, 1);
+                if (both_begin("work split")) {
+                    both_fill(0, 0, 1024, 511, 0x1234);
+                    both_rollback();
+                    compare_planes("work split: a checkpoint's planes copied in bands");
+                }
+            }
         }
-        /* every group of eight of every row its own dispatch: up's 256
-           rows of 30 groups at 1x, 768 of 90 at 3x, twice (affine and
-           perspective), at least */
+        /* every group of eight of every row its own dispatch: up's h n
+           rows of w n / 8 groups at least, twice (affine and perspective) */
         if (after.serial_dispatches - before.serial_dispatches <
-                (uint64_t)(2 * 256 * n * 30 * n) ||
+                (uint64_t)(2 * h * n * (w * n / 8)) ||
             after.submits - before.submits < after.serial_dispatches - before.serial_dispatches) {
             snprintf(what, sizeof what,
                      "work split, %dx, %d threads: %llu serial dispatches in %llu submissions", n,
@@ -4620,6 +4658,29 @@ static void test_creation(void)
     checks += 5;
 }
 
+/* Seconds since some fixed time (C11's clock, which every platform has). */
+static double seconds(void)
+{
+    struct timespec t;
+
+    timespec_get(&t, TIME_UTC);
+    return (double)t.tv_sec + t.tv_nsec / 1e9;
+}
+
+/* Each part's time, printed as it ends: a run stopped from outside (a
+   step's time limit) still says how far it got and what took long. */
+static double started, part_began;
+
+static void part_done(const char *name)
+{
+    double now = seconds();
+
+    printf("vk_backend: %-28s %7.1f s (%.1f s in all)\n", name, now - part_began, now - started);
+    part_began = now;
+}
+
+#define PART(call) (call, part_done(#call))
+
 int main(int argc, char **argv)
 {
     const char *expect = NULL;
@@ -4636,6 +4697,10 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    /* Unbuffered: what a stopped run printed is in its log (Windows'
+       runtime has no line buffering). */
+    setvbuf(stdout, NULL, _IONBF, 0);
+    started = part_began = seconds();
     buf_a = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *buf_a);
     buf_b = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *buf_b);
     pixels = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *pixels);
@@ -4654,52 +4719,52 @@ int main(int argc, char **argv)
         return 1;
     }
     compare_vram("fresh VRAM");
-    test_fills();
-    test_loads();
-    test_row_loads();
-    test_copies();
-    test_scanout();
-    test_mix();
-    test_config();
-    test_unsupported();
-    test_bins();
-    test_triangles();
-    test_release_to_queue();
-    test_dither_switch();
-    test_line_bins();
-    test_lines_rects();
-    test_queue_capacity();
-    test_queue_capacity_scaled();
-    test_line_dither();
-    test_palettes();
-    test_clut_order();
-    test_self_sampling();
-    test_draw_hazards();
-    test_pool_lifetime();
-    test_persp_extremes();
-    test_textured_rects();
-    test_scaled_bins();
-    test_scaled_draw();
-    test_scaled_spans();
-    test_scaled_stale();
-    test_checkpoints();
-    test_scaled();
-    test_held_self_sampling();
-    test_work_split();
-    test_ran(expect);
+    PART(test_fills());
+    PART(test_loads());
+    PART(test_row_loads());
+    PART(test_copies());
+    PART(test_scanout());
+    PART(test_mix());
+    PART(test_config());
+    PART(test_unsupported());
+    PART(test_bins());
+    PART(test_triangles());
+    PART(test_release_to_queue());
+    PART(test_dither_switch());
+    PART(test_line_bins());
+    PART(test_lines_rects());
+    PART(test_queue_capacity());
+    PART(test_queue_capacity_scaled());
+    PART(test_line_dither());
+    PART(test_palettes());
+    PART(test_clut_order());
+    PART(test_self_sampling());
+    PART(test_draw_hazards());
+    PART(test_pool_lifetime());
+    PART(test_persp_extremes());
+    PART(test_textured_rects());
+    PART(test_scaled_bins());
+    PART(test_scaled_draw());
+    PART(test_scaled_spans());
+    PART(test_scaled_stale());
+    PART(test_checkpoints());
+    PART(test_scaled());
+    PART(test_held_self_sampling());
+    PART(test_work_split());
+    PART(test_ran(expect));
     if (jbi_vk_from(vk) != NULL && jbi_vk_failure(jbi_vk_from(vk)) != 0)
         fail("the main backend failed");
     vk->destroy(vk);
     soft->destroy(soft);
-    test_creation();
-    test_creation_faults();
-    test_wait_fault();
-    test_teardown_faults();
-    test_checkpoint_fault();
-    test_scaled_faults();
-    test_checkpoint_device_fault();
-    test_readback_mark();
-    test_dropped_submission();
+    PART(test_creation());
+    PART(test_creation_faults());
+    PART(test_wait_fault());
+    PART(test_teardown_faults());
+    PART(test_checkpoint_fault());
+    PART(test_scaled_faults());
+    PART(test_checkpoint_device_fault());
+    PART(test_readback_mark());
+    PART(test_dropped_submission());
 
     free(buf_a);
     free(buf_b);

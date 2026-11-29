@@ -2,15 +2,18 @@
  * A Vulkan instance and a device with what the Vulkan backend needs
  * (src/vk/loader.c): Vulkan 1.2, a compute queue, and shaderInt64 and
  * timelineSemaphore enabled, with no display. ctest points the loader at
- * Mesa's software driver (JB_LAVAPIPE_ICD), so this runs without a GPU. It
- * tests the machine, not jitterbug: the Vulkan backend's tests (vk_backend,
- * vk_wide) need exactly this to work in the sandbox that `nix flake check`
- * builds in, and this says plainly when it does not.
+ * Mesa's software driver (JB_LAVAPIPE_ICD), so this runs without a GPU, or
+ * with JB_VK_TEST_DEVICE at the device JB_VULKAN_DEVICE names (as the
+ * backend reads it, src/vk/loader.c: an index if all digits, else part of
+ * the name). It tests the machine, not jitterbug: the Vulkan backend's
+ * tests (vk_backend, vk_wide) need exactly this to work in the sandbox
+ * that `nix flake check` builds in, and this says plainly when it does not.
  */
 #include <vulkan/vulkan.h>
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define MAX_DEVICES 8
 #define MAX_FAMILIES 16
@@ -28,6 +31,8 @@ int main(void)
     VkDeviceQueueCreateInfo queue_info = {0};
     VkDeviceCreateInfo device_info = {0};
     VkDevice device;
+    VkPhysicalDevice chosen = VK_NULL_HANDLE;
+    const char *want = getenv("JB_VULKAN_DEVICE");
     uint32_t device_count = MAX_DEVICES, family_count = MAX_FAMILIES, family, version = 0;
     const float priority = 1.0f;
     VkResult r;
@@ -53,7 +58,23 @@ int main(void)
                getenv("VK_DRIVER_FILES") ? getenv("VK_DRIVER_FILES") : "unset");
         return 1;
     }
-    vkGetPhysicalDeviceProperties(devices[0], &props);
+    if (want != NULL && *want != '\0') {
+        size_t digits = strspn(want, "0123456789");
+
+        for (uint32_t i = 0; i < device_count && chosen == VK_NULL_HANDLE; ++i) {
+            vkGetPhysicalDeviceProperties(devices[i], &props);
+            if (want[digits] == '\0' ? strtoul(want, NULL, 10) == i
+                                      : strstr(props.deviceName, want) != NULL)
+                chosen = devices[i];
+        }
+        if (chosen == VK_NULL_HANDLE) {
+            printf("FAIL: no Vulkan device matches JB_VULKAN_DEVICE=%s\n", want);
+            return 1;
+        }
+    } else {
+        chosen = devices[0];
+    }
+    vkGetPhysicalDeviceProperties(chosen, &props);
     if (props.apiVersion < VK_API_VERSION_1_2) {
         printf("FAIL: %s is older than Vulkan 1.2\n", props.deviceName);
         return 1;
@@ -61,13 +82,13 @@ int main(void)
     f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     features.pNext = &f12;
-    vkGetPhysicalDeviceFeatures2(devices[0], &features);
+    vkGetPhysicalDeviceFeatures2(chosen, &features);
     if (!features.features.shaderInt64 || !f12.timelineSemaphore) {
         printf("FAIL: %s lacks shaderInt64 or timelineSemaphore\n", props.deviceName);
         return 1;
     }
 
-    vkGetPhysicalDeviceQueueFamilyProperties(devices[0], &family_count, families);
+    vkGetPhysicalDeviceQueueFamilyProperties(chosen, &family_count, families);
     for (family = 0; family < family_count; family++)
         if (families[family].queueFlags & VK_QUEUE_COMPUTE_BIT)
             break;
@@ -93,7 +114,7 @@ int main(void)
         device_info.pNext = &features;
         device_info.queueCreateInfoCount = 1;
         device_info.pQueueCreateInfos = &queue_info;
-        r = vkCreateDevice(devices[0], &device_info, NULL, &device);
+        r = vkCreateDevice(chosen, &device_info, NULL, &device);
     }
     if (r != VK_SUCCESS) {
         printf("FAIL: vkCreateDevice returned %d on %s\n", (int)r, props.deviceName);

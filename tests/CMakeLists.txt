@@ -94,54 +94,113 @@ else()
   message(FATAL_ERROR "JB_ISA_EXPECT: only x86-64-v3 is known, not ${JB_ISA_EXPECT}")
 endif()
 
-# The Vulkan tests run on Mesa's software driver (JB_LAVAPIPE_ICD), with no
-# GPU and no display, and with nothing but it and, where given, Khronos'
-# validation layer (JB_VK_LAYER_PATH): the loader reads only these, and
-# implicit layers stay off. The backend opens the loader itself
-# (src/vk/loader.h), so its directory is put on the library path.
-# tests/lsan.supp: the driver's own leaks are not ours to fix.
-if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
+# The device the Vulkan tests run on. By default Mesa's software driver
+# (JB_LAVAPIPE_ICD), with no GPU and no display, as the flake's checks run
+# them. JB_VK_TEST_DEVICE (a CMake cache entry, or the environment variable
+# of that name when the build is configured) puts every one of them on
+# another device instead, a real GPU: the loader's own drivers, or only
+# JB_VK_TEST_ICD's where that is given (a driver manifest, *_icd.*.json),
+# and among their devices the one whose name contains JB_VK_TEST_DEVICE
+# (or the one at that index, a decimal number; src/vk/loader.c), which
+# the tests get as JB_VULKAN_DEVICE and vk_backend and vk_smoke check
+# they ran on:
+#   cmake -B build-gpu -DJB_VK_TEST_DEVICE=RADV -DJB_LAVAPIPE_ICD=
+# (docs/testing.md, "Running the Vulkan tests on a GPU"). Implicit layers
+# stay off and the loader sees the validation layer (JB_VK_LAYER_PATH)
+# alone besides; the backend opens the loader itself (src/vk/loader.h), so
+# its directory is put on the library path. tests/lsan.supp: a driver's
+# own leaks are not ours to fix.
+set(JB_VK_TEST_DEVICE "$ENV{JB_VK_TEST_DEVICE}" CACHE STRING
+  "Run the Vulkan tests on the device whose name contains this, not on lavapipe")
+set(JB_VK_TEST_ICD "$ENV{JB_VK_TEST_ICD}" CACHE FILEPATH
+  "With JB_VK_TEST_DEVICE: the driver manifest the Vulkan tests load (default: the loader's own)")
+# JB_VK_TEST_VALIDATION: AUTO runs the Vulkan tests with Khronos'
+# validation layer where it is found, and requires it on lavapipe when
+# the build asked for Vulkan (JB_VULKAN=ON, as the flake's checks do); ON
+# requires it on any device; OFF runs without it (on a GPU, for timings,
+# or where the layer is not installed).
+set(JB_VK_TEST_VALIDATION "AUTO" CACHE STRING
+  "The Vulkan tests with Khronos' validation layer: AUTO, ON or OFF")
+set_property(CACHE JB_VK_TEST_VALIDATION PROPERTY STRINGS AUTO ON OFF)
+set(_jb_vk_tests OFF)
+set(_jb_vk_device "")
+if(JB_HAVE_VULKAN AND JB_VK_TEST_DEVICE)
+  set(_jb_vk_tests ON)
+  set(_jb_vk_device "${JB_VK_TEST_DEVICE}")
+  set(_jb_vk_icd "${JB_VK_TEST_ICD}")
+  set(_jb_vk_on "${JB_VK_TEST_DEVICE}")
+elseif(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
+  set(_jb_vk_tests ON)
+  set(_jb_vk_icd "${JB_LAVAPIPE_ICD}")
+  set(_jb_vk_on lavapipe)
+endif()
+if(_jb_vk_tests)
   set(_jb_vk_env
-    "VK_DRIVER_FILES=${JB_LAVAPIPE_ICD}"
-    "VK_ICD_FILENAMES=${JB_LAVAPIPE_ICD}"
     "VK_LOADER_LAYERS_DISABLE=~implicit~"
     "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp:print_suppressions=0")
+  if(_jb_vk_icd)
+    list(APPEND _jb_vk_env "VK_DRIVER_FILES=${_jb_vk_icd}" "VK_ICD_FILENAMES=${_jb_vk_icd}")
+  endif()
+  # vk_backend checks the name of the device it ran on (an index names
+  # none).
+  set(_jb_vk_expect_device --expect-device llvmpipe)
+  if(_jb_vk_device)
+    list(APPEND _jb_vk_env "JB_VULKAN_DEVICE=${_jb_vk_device}")
+    if(_jb_vk_device MATCHES "^[0-9]+$")
+      set(_jb_vk_expect_device "")
+    else()
+      set(_jb_vk_expect_device --expect-device "${_jb_vk_device}")
+    endif()
+  endif()
   set(_jb_vk_env_mod "")
   if(Vulkan_LIBRARY)
     get_filename_component(_jb_vk_loader_dir "${Vulkan_LIBRARY}" DIRECTORY)
     list(APPEND _jb_vk_env_mod "LD_LIBRARY_PATH=path_list_prepend:${_jb_vk_loader_dir}")
   endif()
-  # Validation: required where the build asked for Vulkan (JB_VULKAN=ON, as
-  # the flake's checks do), else used where it is found. Always with
-  # synchronisation validation: a layer that can enable it through neither
-  # VK_EXT_layer_settings nor VK_EXT_validation_features is refused when
-  # the backend is created (src/vk/loader.c), so the tests fail rather
-  # than run without it.
+  # Validation: always with synchronisation validation: a layer that can
+  # enable it through neither VK_EXT_layer_settings nor
+  # VK_EXT_validation_features is refused when the backend is created
+  # (src/vk/loader.c), so the tests fail rather than run without it.
   set(_jb_vk_validation "")
-  set(_jb_vk_layers "${JB_VK_LAYER_PATH}")
-  if(NOT _jb_vk_layers)
-    find_path(JB_VK_LAYER_FOUND VkLayer_khronos_validation.json
-      PATH_SUFFIXES share/vulkan/explicit_layer.d)
-    if(JB_VK_LAYER_FOUND)
-      set(_jb_vk_layers "${JB_VK_LAYER_FOUND}")
+  set(_jb_vk_layers "")
+  if(NOT JB_VK_TEST_VALIDATION MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "JB_VK_TEST_VALIDATION is AUTO, ON or OFF, not ${JB_VK_TEST_VALIDATION}")
+  endif()
+  if(NOT JB_VK_TEST_VALIDATION STREQUAL "OFF")
+    set(_jb_vk_layers "${JB_VK_LAYER_PATH}")
+    if(NOT _jb_vk_layers)
+      find_path(JB_VK_LAYER_FOUND VkLayer_khronos_validation.json
+        PATH_SUFFIXES share/vulkan/explicit_layer.d)
+      if(JB_VK_LAYER_FOUND)
+        set(_jb_vk_layers "${JB_VK_LAYER_FOUND}")
+      endif()
     endif()
   endif()
   if(_jb_vk_layers AND EXISTS "${_jb_vk_layers}/VkLayer_khronos_validation.json")
     list(APPEND _jb_vk_env "VK_ADD_LAYER_PATH=${_jb_vk_layers}")
     set(_jb_vk_validation --validation)
-  elseif(JB_VULKAN STREQUAL "ON")
-    message(FATAL_ERROR "JB_VULKAN=ON with JB_LAVAPIPE_ICD, but no validation layer: set "
+  elseif(JB_VK_TEST_VALIDATION STREQUAL "ON" OR
+      (JB_VK_TEST_VALIDATION STREQUAL "AUTO" AND JB_VULKAN STREQUAL "ON" AND
+       _jb_vk_on STREQUAL "lavapipe"))
+    message(FATAL_ERROR "The Vulkan tests on ${_jb_vk_on} need a validation layer: set "
       "JB_VK_LAYER_PATH to the directory of VkLayer_khronos_validation.json")
+  elseif(JB_VK_TEST_VALIDATION STREQUAL "OFF")
+    message(STATUS "JB_VK_TEST_VALIDATION=OFF: the Vulkan tests run without validation")
   else()
     message(STATUS "No Vulkan validation layer (JB_VK_LAYER_PATH): the Vulkan tests run without it")
+  endif()
+  if(_jb_vk_icd)
+    message(STATUS "The Vulkan tests run on ${_jb_vk_on} (${_jb_vk_icd})")
+  else()
+    message(STATUS "The Vulkan tests run on ${_jb_vk_on} (the loader's own drivers)")
   endif()
 endif()
 
 # vk_smoke: the machine can run the Vulkan tests: an instance and a device
 # with what the Vulkan backend needs (Vulkan 1.2, a compute queue,
-# shaderInt64, timelineSemaphore) on lavapipe. It tests the machine, not
-# jitterbug.
-if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD AND TARGET Vulkan::Vulkan)
+# shaderInt64, timelineSemaphore) on lavapipe, or on JB_VK_TEST_DEVICE. It
+# tests the machine, not jitterbug.
+if(_jb_vk_tests AND TARGET Vulkan::Vulkan)
   add_executable(test_vk_smoke vk_smoke.c)
   target_link_libraries(test_vk_smoke PRIVATE Vulkan::Vulkan jb_build_flags)
   set_target_properties(test_vk_smoke PROPERTIES
@@ -149,16 +208,17 @@ if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD AND TARGET Vulkan::Vulkan)
   add_test(NAME vk_smoke COMMAND test_vk_smoke)
   set_tests_properties(vk_smoke PROPERTIES ENVIRONMENT "${_jb_vk_env}")
 elseif(JB_HAVE_VULKAN)
-  message(STATUS "JB_LAVAPIPE_ICD not set: skipping the Vulkan tests")
+  message(STATUS "Neither JB_LAVAPIPE_ICD nor JB_VK_TEST_DEVICE set: skipping the Vulkan tests")
 endif()
 
 # vk_backend: the Vulkan backend (src/vk) against the software one, byte
 # for byte, through the backend operations: fills, loads, copies, stores
 # and scanout, and its creation and configuration (vk_backend.c). It must
-# run on lavapipe ("llvmpipe"), with no validation error.
+# run on lavapipe ("llvmpipe"), or on JB_VK_TEST_DEVICE, with no
+# validation error.
 # vk_wide: src/vk/shaders/wide.glsl on the device against src/raster/wide.h
 # on the shared boundary vectors and random inputs.
-if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
+if(_jb_vk_tests)
   add_executable(test_vk_backend vk_backend.c)
   # The build with the fault hook (CMakeLists.txt): vk_backend fails
   # chosen Vulkan calls.
@@ -166,7 +226,7 @@ if(JB_HAVE_VULKAN AND JB_LAVAPIPE_ICD)
   set_target_properties(test_vk_backend PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   add_test(NAME vk_backend
-    COMMAND test_vk_backend ${_jb_vk_validation} --expect-device llvmpipe)
+    COMMAND test_vk_backend ${_jb_vk_validation} ${_jb_vk_expect_device})
 
   set(_jb_vk_test_spv "${CMAKE_CURRENT_BINARY_DIR}/vk_shaders")
   file(MAKE_DIRECTORY "${_jb_vk_test_spv}")
@@ -1930,7 +1990,7 @@ endif()
 # backend selection runs in full there, as
 #   JB_TEST_BACKEND=vk ctest -L backend
 # (with the lavapipe environment) does for all of them at once.
-if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
+if(TARGET jitterbug_vk AND _jb_vk_tests)
   set(_jb_vk_phase2 parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
     parity_jbc_phase2_vk)
   set(_jb_vk_phase3 parity_fuzz_phase3_vk parity_fuzz_phase3_4t_vk parity_seed_phase3_vk

@@ -67,6 +67,10 @@ enum {
        read_rows). */
     JBI_VK_WORDS_W = JBI_VRAM_W / 2,
     JBI_VK_VRAM_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2,
+    /* The readback buffer: all of VRAM, then the word each readback's
+       command buffer writes after its copy (transfer.c, "the mark"). */
+    JBI_VK_READBACK_MARK = JBI_VK_VRAM_BYTES,
+    JBI_VK_READBACK_BYTES = JBI_VK_VRAM_BYTES + 4,
     /* Scratch (scratch.glsl): a store's averaged pixels, at most all of
        the 1x VRAM, and the serial copy's row, at most a scaled one. It is
        the pool's buffer after its entries, from byte JBI_VK_SCRATCH_AT,
@@ -181,6 +185,8 @@ struct jbi_vk {
     jbi_backend_test test;         /* the test-only operations (vk.c) */
     long unsupported;
     int phantom_rects; /* jbi_vk_options' (tests only) */
+    int drop_readbacks; /* jbi_vk_options' (tests only) */
+    uint32_t readbacks; /* readbacks recorded: each one's mark (transfer.c) */
     uint64_t batch_work; /* JBI_VK_BATCH_WORK, or jbi_vk_options' (tests) */
     int failed;
     uint64_t dispatches, copies, submits, staged;

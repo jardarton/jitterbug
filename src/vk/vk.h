@@ -99,6 +99,10 @@ typedef struct jbi_vk_options {
        one cuts drawing into many submissions, serial draws into a row
        or a few each. */
     long long batch_work;
+    /* Tests only: nonzero, a readback records no copy, as if the device
+       had dropped the submission (as amdgpu drops a lost context's): its
+       mark is missing, which must fail the backend as lost. */
+    int drop_readbacks;
 } jbi_vk_options;
 
 /*
@@ -138,8 +142,16 @@ long jbi_vk_unsupported_draws(const jbi_vk *v);
 
 /* Whether the device failed after creation (lost, or out of memory in a
    submission). From then on nothing reaches VRAM, and store and scanout
-   return zeros; the failure is logged. */
+   return zeros; the failure is logged. A lost device is noticed by the
+   first call that reports it (a submission, a wait) or by a readback
+   whose copy did not run (transfer.c, "the mark"): before any store or
+   scanout returns pixels of it, so that none returns a lost device's
+   pixels as if they were drawn. */
 int jbi_vk_failed(const jbi_vk *v);
+/* The Vulkan result of that failure (VkResult, negative): -4,
+   VK_ERROR_DEVICE_LOST, for a lost device, or an out-of-memory one; 0
+   while the backend has not failed. */
+int jbi_vk_failure(const jbi_vk *v);
 
 /* The device in use, as the driver names it. */
 const char *jbi_vk_device_name(const jbi_vk *v);

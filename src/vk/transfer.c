@@ -119,12 +119,26 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
 /* ------------------------------------------------------------------------ */
 /* Reading back */
 
+/*
+ * The mark. A device can be lost with every wait still succeeding: on
+ * radv, when amdgpu stops a submission that ran too long, the timeline
+ * semaphore reaches its value for that one and every later one of the
+ * context (dropped, never run), vkWaitSemaphores, vkQueueWaitIdle and
+ * vkDeviceWaitIdle return VK_SUCCESS, and only the next vkQueueSubmit
+ * says VK_ERROR_DEVICE_LOST. A readback would then hand back whatever the
+ * readback buffer held. So each readback's command buffer writes a word
+ * of its own after the copy, the count of readbacks so far, at
+ * JBI_VK_READBACK_MARK (vkCmdFillBuffer, a transfer write the host
+ * barrier covers like the copy's); a readback whose word is not there
+ * after the wait did not run, and the backend fails as lost
+ * (VK_ERROR_DEVICE_LOST) before anything reads its pixels.
+ */
 int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *regions,
                     VkDeviceSize bytes)
 {
     VkMemoryBarrier host;
     VkCommandBuffer c;
-    uint32_t off;
+    uint32_t off, mark;
     VkResult r;
 
     if (!jbi_vk_reserve_work(s, 0, bytes / 8, &off))
@@ -132,7 +146,11 @@ int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *re
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)
         return 0;
-    s->dev.vk.CmdCopyBuffer(c, from, s->readback.buf, n, regions);
+    mark = ++s->readbacks;
+    if (!s->drop_readbacks) {
+        s->dev.vk.CmdCopyBuffer(c, from, s->readback.buf, n, regions);
+        s->dev.vk.CmdFillBuffer(c, s->readback.buf, JBI_VK_READBACK_MARK, 4, mark);
+    }
     ++s->copies;
     /* The copy's writes, visible to the host once the wait below sees the
        batch finished. */
@@ -145,9 +163,12 @@ int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *re
     jbi_vk_finish(s);
     if (s->failed)
         return 0;
-    r = jbi_vk_buffer_invalidate(&s->dev, &s->readback, 0, bytes);
+    r = jbi_vk_buffer_invalidate(&s->dev, &s->readback, 0, JBI_VK_READBACK_BYTES);
     if (r != VK_SUCCESS)
         jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
+    else if (((const uint32_t *)s->readback.map)[JBI_VK_READBACK_MARK / 4] != mark)
+        jbi_vk_fail(s, "a readback (its submission did not run: the device was lost)",
+                    VK_ERROR_DEVICE_LOST);
     return !s->failed;
 }
 

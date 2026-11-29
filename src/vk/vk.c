@@ -19,8 +19,10 @@
  *     PALETTE_SAVE and PALETTE_RESTORE use the second. Only those copies
  *     write it; draw.comp reads a 4- or 8-bit primitive's palette from
  *     the slot its record names (texture.glsl).
- *   - the readback buffer, all of VRAM, host-visible (cached where there
- *     is such memory): store and scanout copy the rows they need into it
+ *   - the readback buffer, all of VRAM and a word (transfer.c, "the
+ *     mark": a readback that did not run is a lost device), host-visible
+ *     (cached where there is such memory): store and scanout copy the
+ *     rows they need into it
  *     and wait, in bands of rows where a scaled plane's are more than it
  *     holds (transfer.c, read_rows); a scaled scanout copies only the
  *     pixels it shows, row by row into the frame's layout (scanout_scaled).
@@ -756,6 +758,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         return NULL;
     s->alloc = cfg->alloc;
     s->phantom_rects = opt != NULL && opt->phantom_rects;
+    s->drop_readbacks = opt != NULL && opt->drop_readbacks;
     s->batch_work = opt != NULL && opt->batch_work > 0 ? (uint64_t)opt->batch_work
                                                        : (uint64_t)JBI_VK_BATCH_WORK;
     r = jbi_vk_queue_alloc(s);
@@ -768,7 +771,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         r = jbi_vk_buffer_create(&s->dev, &s->pool, JBI_VK_POOL_BYTES, plane, 0,
                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (r == JBI_VK_OK)
-        r = jbi_vk_buffer_create(&s->dev, &s->readback, JBI_VK_VRAM_BYTES,
+        r = jbi_vk_buffer_create(&s->dev, &s->readback, JBI_VK_READBACK_BYTES,
                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
                                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
@@ -872,6 +875,11 @@ long jbi_vk_unsupported_draws(const jbi_vk *v)
 int jbi_vk_failed(const jbi_vk *v)
 {
     return v->failed;
+}
+
+int jbi_vk_failure(const jbi_vk *v)
+{
+    return v->failed ? (int)v->fail_result : 0;
 }
 
 const char *jbi_vk_device_name(const jbi_vk *v)

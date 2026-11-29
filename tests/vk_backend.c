@@ -3781,6 +3781,54 @@ static void test_work_split(void)
 }
 
 /*
+ * A readback whose submission never ran (as amdgpu drops a lost context's
+ * submissions while every wait succeeds: src/vk/transfer.c, "the mark")
+ * fails the backend as lost (VK_ERROR_DEVICE_LOST), and returns zeros, not
+ * whatever the readback buffer held: jbi_vk_options.drop_readbacks records
+ * no copy and no mark. The pixels loaded are read back as zeros, the
+ * failure is -4, and nothing more is submitted.
+ */
+static void test_readback_mark(void)
+{
+    jbi_vk_options o = opt;
+    jbi_config cfg;
+    jbi_backend *b;
+    jbi_vk *v;
+    uint16_t px[4] = {0x1234, 0x5678, 0x9abc, 0xdef0}, got[4] = {1, 1, 1, 1};
+    jbi_vk_stats st0, st1;
+    int scale, result;
+
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    o.drop_readbacks = 1;
+    b = jbi_vk_create(&cfg, &o, &scale, &result);
+    if (b == NULL) {
+        fail("readback mark: no backend");
+        return;
+    }
+    v = jbi_vk_from(b);
+    quiet_log = 1;
+    if (jbi_vk_failure(v) != 0)
+        fail("readback mark: failed before anything was read back");
+    b->load(b, 10, 10, 4, 1, px, mask_of(0, 0));
+    b->store(b, 10, 10, 4, 1, got);
+    if (!jbi_vk_failed(v) || jbi_vk_failure(v) != -4) /* VK_ERROR_DEVICE_LOST */
+        fail("readback mark: a readback that did not run is not a lost device");
+    if (got[0] != 0 || got[1] != 0 || got[2] != 0 || got[3] != 0)
+        fail("readback mark: a readback that did not run returned pixels");
+    jbi_vk_stats_get(v, &st0);
+    b->fill(b, 0, 0, 64, 64, 0x1234);
+    b->flush(b);
+    b->store(b, 0, 0, 4, 1, got);
+    jbi_vk_stats_get(v, &st1);
+    if (st1.submits != st0.submits)
+        fail("readback mark: submitted after the device was lost");
+    b->destroy(b);
+    quiet_log = 0;
+    checks += 4;
+}
+
+/*
  * A self-sampling primitive the policy holds queued is not drawn before
  * the queue is (backend.h, "Released work"), and is drawn in both passes,
  * its whole 1x pass before its scaled pass (policy.h, ALONE). Above 1x on
@@ -4554,6 +4602,8 @@ int main(int argc, char **argv)
     test_held_self_sampling();
     test_work_split();
     test_ran(expect);
+    if (jbi_vk_from(vk) != NULL && jbi_vk_failure(jbi_vk_from(vk)) != 0)
+        fail("the main backend failed");
     vk->destroy(vk);
     soft->destroy(soft);
     test_creation();
@@ -4563,6 +4613,7 @@ int main(int argc, char **argv)
     test_checkpoint_fault();
     test_scaled_faults();
     test_checkpoint_device_fault();
+    test_readback_mark();
 
     free(buf_a);
     free(buf_b);

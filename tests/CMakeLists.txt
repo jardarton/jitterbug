@@ -850,7 +850,7 @@ add_test(NAME api_golden_scale3 COMMAND test_api_golden --scale 3 ${_jb_seed_tra
 if(NOT EMSCRIPTEN)
   get_target_property(_jb_type jitterbug TYPE)
   add_test(NAME exports COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug> -DTYPE=${_jb_type}
-    -DNM=${CMAKE_NM} -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug.h
+    -DNM=${CMAKE_NM} -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug.h -DSANITIZED=${JB_SANITIZE}
     -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   # jitterbug_vk exports jb_vulkan alone (include/jitterbug_vk.h) and holds
   # no writable data either: its function tables are each backend's own.
@@ -861,7 +861,8 @@ if(NOT EMSCRIPTEN)
     add_test(NAME exports_vk COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
       -DTYPE=${_jb_vk_type} -DNM=${CMAKE_NM}
       -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug_vk.h -DMACRO=JB_VK_API -DMIN=1
-      -DABSENT=jbi_vk_faulted -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+      -DABSENT=jbi_vk_faulted -DSANITIZED=${JB_SANITIZE}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   endif()
   # libdeps: jitterbug refers to no Vulkan function and nothing of
   # jitterbug_vk, and (shared) needs neither libvulkan nor libjitterbug_vk;

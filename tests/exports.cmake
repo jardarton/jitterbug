@@ -2,6 +2,7 @@
 #   -DLIB=<library file> -DTYPE=SHARED_LIBRARY|STATIC_LIBRARY -DNM=<nm>
 #   -DHEADER=<include/jitterbug.h> [-DMACRO=JB_API] [-DMIN=10]
 #   [-DABSENT=<symbol>;...]   symbols it must not define
+#   [-DSANITIZED=ON]          the sanitizer build (below)
 # and for the Vulkan backend's library, jitterbug_vk:
 #   -DHEADER=<include/jitterbug_vk.h> -DMACRO=JB_VK_API -DMIN=1
 #
@@ -9,7 +10,11 @@
 # least MIN of them. A shared library must export exactly those (its
 # dynamic symbol table defines nothing else); a static one must define
 # every one of them and hold no writable data (no D, d, B or b symbols:
-# the library keeps no global state).
+# the library keeps no global state). In the sanitizer build,
+# AddressSanitizer's own globals are not the library's, nor are the
+# copies of local initialisers it makes the compiler keep in read-only
+# data (__const.<function>.<variable>, in .data.rel.ro when they hold
+# pointers), which other builds build on the stack.
 if(NOT MACRO)
   set(MACRO JB_API)
 endif()
@@ -62,8 +67,7 @@ else()
   foreach(_l ${_lines})
     if(_l MATCHES "^[0-9a-fA-F]+ [BbDd] (.+)$")
       set(_sym "${CMAKE_MATCH_1}")
-      # AddressSanitizer's own globals, in the sanitizer build, are not ours.
-      if(NOT _sym MATCHES "^_+(odr_)?asan")
+      if(NOT (_sym MATCHES "^_+(odr_)?asan" OR (SANITIZED AND _sym MATCHES "^__const\\.")))
         list(APPEND _data "${_sym}")
       endif()
     elseif(_l MATCHES "^[0-9a-fA-F]+ T (jb_.+)$")

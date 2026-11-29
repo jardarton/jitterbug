@@ -1681,6 +1681,10 @@ endif()
 #                       and the CLUT cache switched (phase 4)
 #   parity_fuzz_all, parity_fuzz_all_3x   every feature, at 1x and at 3x
 #                       on three threads with exact_1x off (stale tiles)
+#   parity_fuzz_vram_3x  every feature but primitives (vram: phase2,
+#                       checkpoint, config, stale tiles marked and resolved,
+#                       raw plane writes, scale changes) at 3x on four
+#                       threads with exact_1x off
 # and they carry the labels "backend" and "parity" (with the phase whose
 # features they need: phase2, phase3, phase4 for parity_jbc and
 # parity_fuzz_all, which are 1x, and the line, rect and tex ones, or
@@ -1735,14 +1739,16 @@ add_test(NAME parity_fuzz_tex COMMAND test_parity fuzz 1 40 300 phase3,tex,cache
 add_test(NAME parity_fuzz_all COMMAND test_parity fuzz 1 40 300 all)
 add_test(NAME parity_fuzz_all_3x
   COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
+add_test(NAME parity_fuzz_vram_3x
+  COMMAND test_parity --scale 3 --threads 4 --exact-1x 0 fuzz 1 10 300 vram)
 set_tests_properties(parity_fuzz_phase2 PROPERTIES LABELS "backend;parity;phase2")
 set_tests_properties(parity_fuzz_phase3 PROPERTIES LABELS "backend;parity;phase3")
 set_tests_properties(parity_fuzz_lines_rects PROPERTIES LABELS "backend;parity;phase4")
 set_tests_properties(parity_fuzz_tex PROPERTIES LABELS "backend;parity;phase4")
 set_tests_properties(parity_jbc PROPERTIES LABELS "backend;parity;phase4")
 set_tests_properties(parity_fuzz_all PROPERTIES LABELS "backend;parity;phase5")
-set_tests_properties(parity_seed parity_seed_scale3 parity_jbc_2x parity_fuzz_all_3x PROPERTIES
-  LABELS "backend;parity;phase6")
+set_tests_properties(parity_seed parity_seed_scale3 parity_jbc_2x parity_fuzz_all_3x
+  parity_fuzz_vram_3x PROPERTIES LABELS "backend;parity;phase6")
 jb_expect_status(parity_broken_copy 1
   "LOCALISED fuzz seed 1[^\n]*first mismatch is in the planes, at op [0-9]+ of seed 1: copy"
   COMMAND test_parity --backend soft-broken-copy fuzz 1 3 200 phase2)
@@ -1850,6 +1856,14 @@ endif()
 #                              first 16 seeds on Vulkan (every feature,
 #                              checkpoints too), and the next 16 on four
 #                              threads (queued)
+#   parity_fuzz_vram_<N>x_vk, parity_fuzz_vram_<N>x_stale_vk,
+#   parity_fuzz_vram_<N>x_4t_vk, parity_fuzz_vram_<N>x_stale_4t_vk
+#                              the vram streams (every feature but
+#                              primitives) at 2x, 3x and 4x, 4 seeds each,
+#                              and at 8x, one (its planes are 64 MiB): with
+#                              exact_1x on, and off (stale: tiles marked
+#                              stale and resolved), on one thread and on
+#                              four (queued), each its own seeds
 #   checkpoint_vk, clut_cache_vk, gpu_smoke_vk, gpu_smoke_stub_vk,
 #   seed_fixes_vk              those tests' 1x cases (--1x) on Vulkan:
 #                              checkpoints drawn at once and queued, the
@@ -1870,10 +1884,15 @@ endif()
 #                              (vk_force.c): every 1x run on Vulkan, on one
 #                              thread and four, against the stored hashes
 # With those, every 1x seed scene and conformance stream is compared on
-# Vulkan, and every test on the backend selection runs its 1x cases there;
-# 20-hires_threads and 27-persp_threads configure 2x on the way and wait
-# for the scaled pass. Phase 6 (the scaled pass, docs/plan.md) brings the
-# rest: the scaled scenes, seed_rtt, the scaled cases of checkpoint,
+# Vulkan, every test on the backend selection runs its 1x cases there, and
+# the scaled plane's transfers, fills, scanout, stale tiles and
+# checkpoints are compared at 2x to 8x; 20-hires_threads and
+# 27-persp_threads configure 2x on the way and wait for the scaled pass of
+# primitives, as does every scaled seed scene (17-hires_display too: its
+# frames have triangles), and so do the scaled cases of checkpoint,
+# gpu_smoke and seed_fixes, which all draw (clut_cache's read only the 1x
+# plane, which agrees, but are left for the scaled pass too). Phase 6
+# (the scaled pass, docs/plan.md) brings the rest: the scaled scenes, seed_rtt, the scaled cases of checkpoint,
 # clut_cache, gpu_smoke and seed_fixes, seed_multi's own pairs, the
 # scenes' and examples' scaled runs on Vulkan (demo's tour among them),
 # seed_sequence, seed_scale*, parity_seed, parity_seed_scale3,
@@ -1978,6 +1997,38 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     list(APPEND _jb_vk_phase5_parity parity_fuzz_phase5_4t_vk)
   endif()
   set_tests_properties(${_jb_vk_phase5_parity} PROPERTIES LABELS "backend;parity;phase5;vk")
+  # Phase 6, the scaled plane: the vram streams at 2x, 3x, 4x and 8x,
+  # exact_1x on and off, one thread and four, each job its own seeds.
+  set(_jb_vk_phase6_parity "")
+  set(_jb_vk_seed 1)
+  foreach(_scale 2 3 4 8)
+    if(_scale EQUAL 8)
+      set(_seeds 1)
+    else()
+      set(_seeds 4)
+    endif()
+    foreach(_threads 1 4)
+      if(_threads EQUAL 4 AND NOT JB_THREADS)
+        continue()
+      endif()
+      foreach(_exact 1 0)
+        set(_name parity_fuzz_vram_${_scale}x)
+        set(_args --scale ${_scale} --exact-1x ${_exact})
+        if(_exact EQUAL 0)
+          string(APPEND _name _stale)
+        endif()
+        if(_threads EQUAL 4)
+          string(APPEND _name _4t)
+          list(APPEND _args --threads 4 --require-threads 4)
+        endif()
+        math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
+        add_test(NAME ${_name}_vk COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300 vram)
+        list(APPEND _jb_vk_phase6_parity ${_name}_vk)
+        math(EXPR _jb_vk_seed "${_last} + 1")
+      endforeach()
+    endforeach()
+  endforeach()
+  set_tests_properties(${_jb_vk_phase6_parity} PROPERTIES LABELS "backend;parity;phase6;vk")
   add_test(NAME checkpoint_vk COMMAND test_checkpoint --1x)
   add_test(NAME clut_cache_vk COMMAND test_clut_cache --1x)
   add_test(NAME gpu_smoke_vk COMMAND test_gpu_smoke --1x)
@@ -2065,7 +2116,7 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set_tests_properties(${_jb_vk_phase5} PROPERTIES LABELS "backend;phase5;vk")
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
     ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5}
-    ${_jb_vk_phase5_parity})
+    ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity})
   jb_expect_status(parity_vk_scaled_undrawn 1
     "vk \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error"

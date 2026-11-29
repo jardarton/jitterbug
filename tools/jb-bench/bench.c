@@ -49,8 +49,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h> /* the clock, CPUs and the machine's names */
+#else
 #include <unistd.h>
 #include <sys/utsname.h>
+#endif
 
 #include "workload.h"
 #ifdef JB_BENCH_VK
@@ -80,10 +84,18 @@ typedef struct {
 
 static double now_ms(void)
 {
+#ifdef _WIN32
+    LARGE_INTEGER t, f;
+
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    return (double)t.QuadPart * 1e3 / (double)f.QuadPart;
+#else
     struct timespec t;
 
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+#endif
 }
 
 static unsigned seq_frame(int k)
@@ -123,7 +135,11 @@ static const unsigned long long fnv_basis = 0xcbf29ce484222325ull;
 
 static int cpu_count(void)
 {
+#ifdef _WIN32
+    long n = (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     return n < 1 ? 1 : (int)n;
 }
 
@@ -373,13 +389,35 @@ static int check(void)
 /* ------------------------------------------------------------------------ */
 /* Output */
 
+#ifdef _WIN32
+/* A string value of HKEY_LOCAL_MACHINE\key, or "" without it. */
+static void registry_string(const char *key, const char *value, char *out, DWORD size)
+{
+    out[0] = '\0';
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_SZ, NULL, out, &size) !=
+        ERROR_SUCCESS)
+        out[0] = '\0';
+}
+#endif
+
 static void print_machine(int markdown, int csv)
 {
     const char *lead = csv ? "# " : markdown ? "- " : "";
+#ifdef _WIN32
+    static const char nt[] = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    char product[128], build[32];
+#else
     struct utsname u;
+#endif
     char line[256], cpu[160] = "unknown";
     FILE *fp;
 
+#ifdef _WIN32
+    registry_string("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",
+                    cpu, sizeof cpu);
+    if (cpu[0] == '\0')
+        strcpy(cpu, "unknown");
+#endif
     if ((fp = fopen("/proc/cpuinfo", "r")) != NULL) {
         while (fgets(line, sizeof line, fp) != NULL)
             if (strncmp(line, "model name", 10) == 0) {
@@ -416,8 +454,15 @@ static void print_machine(int markdown, int csv)
     }
 #endif
     printf("\n");
+#ifdef _WIN32
+    registry_string(nt, "ProductName", product, sizeof product);
+    registry_string(nt, "CurrentBuildNumber", build, sizeof build);
+    printf("%ssystem: %s build %s\n", lead, product[0] != '\0' ? product : "Windows",
+           build[0] != '\0' ? build : "unknown");
+#else
     if (uname(&u) == 0)
         printf("%ssystem: %s %s %s\n", lead, u.sysname, u.release, u.machine);
+#endif
     if ((fp = fopen("/proc/loadavg", "r")) != NULL) {
         if (fgets(line, sizeof line, fp) != NULL) {
             line[strcspn(line, "\n")] = '\0';

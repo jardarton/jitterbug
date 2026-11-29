@@ -4,7 +4,7 @@ jitterbug includes three command-line tools:
 
 - **`jb-tex`** — converts a PNG image into a `.jbt` texture (`4`-, `8`- or `15`-bit, with quantisation, optional Floyd-Steinberg dithering and palette-animation frames).
 - **`jb-mesh`** — converts an OBJ or glTF 2.0 model into a `.jbm` mesh with integer positions, 4.12 normals, vertex colours, texel coordinates and texture slots.
-- **`jb-bench`** — times the software renderer across fixed workloads, internal scales, thread counts and runtime options.
+- **`jb-bench`** — times the software renderer (or, with `--backend vk`, the Vulkan backend) across fixed workloads, internal scales, thread counts and runtime options.
 
 The binary formats written by `jb-tex` and `jb-mesh` are documented in [docs/formats.md](formats.md).
 
@@ -105,7 +105,7 @@ If a material references a texture in its MTL or glTF file but is given no `--te
 
 ## `jb-bench`
 
-Times the software renderer on three deterministic 320x240 workloads (`first-light`, `heavy` and `fill`) through the public API. See [docs/performance.md](performance.md) for workload descriptions and published results.
+Times the software renderer on three deterministic 320x240 workloads (`first-light`, `heavy` and `fill`) through the public API, or the Vulkan backend with `--backend vk`. See [docs/performance.md](performance.md) for workload descriptions and published results.
 
 ```sh
 jb-bench [options]
@@ -117,6 +117,7 @@ jb-bench [options]
 | `--scales LIST` | `1,2,3,4,6,8` (`1,2,3` under Emscripten) | Comma-separated internal scales (`1..8`). |
 | `--threads LIST` | `1,2,4,8,0` (`1` under Emscripten) | Comma-separated thread counts (`0` = auto, one per CPU up to 16). |
 | `--options LIST` | `off,on` | `off` (console defaults) and/or `on` (precise vertices + perspective-correct textures). |
+| `--backend NAME` | `soft` | `soft`, or `vk` in static builds with the Vulkan backend: every context is made on Vulkan (never falling back to software), on the device the backend chooses or the one `JB_VULKAN_DEVICE` names, which is printed with the machine; the thread count then picks the queue policy's mode (one: each primitive drawn at once; more: queued), as for `soft`. Give it before `--check` to check the hashes on Vulkan (`jb_bench_check_vk`). |
 | `--frames N` | `120` | Timed frames per configuration. |
 | `--warmup N` | `10` | Untimed warm-up frames before timing. |
 | `--max-time S` | `10` | Stop a configuration early after `S` seconds once at least 30 frames have been timed. |

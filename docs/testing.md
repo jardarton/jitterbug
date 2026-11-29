@@ -292,12 +292,41 @@ The stored-hash API scenes and the examples' headless runners compile against `<
 
 ### Vulkan test environment and validation
 
-Under CTest, `vk_smoke`, `vk_backend`, `vk_wide` and the `vk`-labelled tests run against Mesa's software driver (`JB_LAVAPIPE_ICD`, setting `VK_DRIVER_FILES`, `VK_ICD_FILENAMES`, `VK_LOADER_LAYERS_DISABLE=~implicit~` and `tests/lsan.supp` for driver-internal leaks). When `JB_VK_LAYER_PATH` is set (or `VkLayer_khronos_validation.json` is found; required when `JB_VULKAN=ON` and `JB_LAVAPIPE_ICD` is set), CTest sets `VK_ADD_LAYER_PATH` and enables Khronos' validation layer (`--validation` on `vk_backend` and `vk_wide`, `JB_VULKAN_VALIDATION=1` on the `vk`-labelled tests). Synchronisation validation is always enabled alongside it: via `VK_EXT_layer_settings` with both `validate_sync` and `syncval_shader_accesses_heuristic` (so the layer also checks compute shaders' storage-buffer reads and writes; a layer without that setting ignores it), or via `VK_EXT_validation_features` revision 4+ (which has no shader-access switch); a layer lacking both is refused with `JBI_VK_UNSUPPORTED`, and any `Vulkan validation error` fails the test. On x86-64, `parity_lines_lp256_vk`, `parity_lines_3x_lp256_vk` and `parity_seed_lines_lp256_vk` additionally set `LP_NATIVE_VECTOR_WIDTH=256` to guard against the Mesa 26.3 lavapipe 8-wide vector miscompile recorded in `tests/vk_miscompile/`.
+Under CTest, `vk_smoke`, `vk_backend`, `vk_wide` and the `vk`-labelled tests run against Mesa's software driver (unless `JB_VK_TEST_DEVICE` names another device: "Running the Vulkan tests on a GPU" below; `JB_LAVAPIPE_ICD`, setting `VK_DRIVER_FILES`, `VK_ICD_FILENAMES`, `VK_LOADER_LAYERS_DISABLE=~implicit~` and `tests/lsan.supp` for driver-internal leaks). When `JB_VK_LAYER_PATH` is set (or `VkLayer_khronos_validation.json` is found; required when `JB_VULKAN=ON` and `JB_LAVAPIPE_ICD` is set), CTest sets `VK_ADD_LAYER_PATH` and enables Khronos' validation layer (`--validation` on `vk_backend` and `vk_wide`, `JB_VULKAN_VALIDATION=1` on the `vk`-labelled tests). Synchronisation validation is always enabled alongside it: via `VK_EXT_layer_settings` with both `validate_sync` and `syncval_shader_accesses_heuristic` (so the layer also checks compute shaders' storage-buffer reads and writes; a layer without that setting ignores it), or via `VK_EXT_validation_features` revision 4+ (which has no shader-access switch); a layer lacking both is refused with `JBI_VK_UNSUPPORTED`, and any `Vulkan validation error` fails the test. On x86-64, `parity_lines_lp256_vk`, `parity_lines_3x_lp256_vk` and `parity_seed_lines_lp256_vk` additionally set `LP_NATIVE_VECTOR_WIDTH=256` to guard against the Mesa 26.3 lavapipe 8-wide vector miscompile recorded in `tests/vk_miscompile/`.
 
 Two runtime environment variables configure `src/vk/loader.c` when not overridden in `jbi_vk_options`:
 
 - `JB_VULKAN_DEVICE`: overrides automatic device selection (discrete > integrated > virtual > CPU). A decimal number picks an index in the loader's device list; anything else matches the first device whose name contains the string (case-sensitive). A forced device is the only one tried and fails with `JBI_VK_UNSUPPORTED` if missing or unsuitable.
 - `JB_VULKAN_VALIDATION`: set to `1` to enable `VK_LAYER_KHRONOS_validation` with synchronisation validation (messages go to the context log, or `stderr` if none is set; fails with `JBI_VK_UNSUPPORTED` if the layer is absent).
+
+### Running the Vulkan tests on a GPU
+
+The flake's checks and a default build run every Vulkan test on lavapipe. To run the same tests on a real device instead, configure a build with `JB_VK_TEST_DEVICE` (a CMake cache entry, or an environment variable of that name read when the build is configured). Its value is passed to the tests as `JB_VULKAN_DEVICE`: part of the device's name as `vulkaninfo --summary` prints it (case-sensitive), or its index in the loader's list. Clearing `JB_LAVAPIPE_ICD` is optional, since the device switch takes precedence over it:
+
+```sh
+nix develop -c cmake -S . -B build-gpu -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DJB_TOOLS=ON -DJB_EXAMPLES=ON -DJB_VULKAN=ON -DJB_VK_TEST_DEVICE=RADV
+nix develop -c cmake --build build-gpu
+nix develop -c ctest --test-dir build-gpu -R '^vk_(smoke|wide|backend)$' --output-on-failure
+nix develop -c ctest --test-dir build-gpu -L vk -j4 --output-on-failure
+JB_TEST_BACKEND=vk nix develop -c ctest --test-dir build-gpu -L backend -j4 --output-on-failure
+```
+
+- `JB_VK_TEST_DEVICE`: `RADV` for AMD's Mesa driver, `Intel` (for example `Intel(R) Arc` or `Intel(R) UHD`) for Mesa's `anv`, `NVIDIA` for Nvidia's driver, or an index. `vk_smoke` and `vk_backend` check that they ran on the device it names (by name; an index is not checked).
+- `JB_VK_TEST_ICD`: optionally, one driver manifest (`*_icd.*.json`) the tests load alone (`VK_DRIVER_FILES`), for example `/run/opengl-driver/share/vulkan/icd.d/radeon_icd.x86_64.json`, `intel_icd.x86_64.json` or Nvidia's `nvidia_icd.json`. It is empty by default, so the tests use the loader's own drivers (on NixOS, `/run/opengl-driver`), and the loader may log one line per driver it skips.
+- `JB_VK_TEST_VALIDATION`: `AUTO` (default) uses Khronos' validation layer where it is found (`JB_VK_LAYER_PATH`, set by `nix develop`) and requires it only on lavapipe with `JB_VULKAN=ON`; `ON` requires it on any device; `OFF` runs without it (where the layer is not installed, or for timings: the layer's synchronisation validation makes a run several times slower).
+
+The tests expect the same pixels on every device, so any failure on a GPU is a bug. Some are much slower on a GPU than on lavapipe: a self-sampling primitive is drawn serially by one invocation, which on an integrated Radeon takes about 0.4 µs a pixel at 1x and 1.3 µs in the scaled pass, so `vk_backend` (whose perspective-correct extremes are drawn serially at a span of 1, and whose 8x case draws half of VRAM serially) takes about 15 minutes there. Drawing is cut into submissions of bounded work (`src/vk/vk_state.h`, `JBI_VK_BATCH_WORK`) so that no submission runs long enough for the driver to stop it (amdgpu after 10 s, Windows after 2 s). If a device is lost all the same, the kernel log (`journalctl -k`) names the process whose submission timed out.
+
+The parity fuzz can be run on the device directly, with the environment CTest would give it:
+
+```sh
+nix develop -c sh -c '
+  export JB_VULKAN_DEVICE=RADV VK_ADD_LAYER_PATH="$JB_VK_LAYER_PATH" JB_VULKAN_VALIDATION=1
+  build-gpu/tests/test_parity --backend vk --scale 8 --threads 4 --require-threads 4 \
+    --exact-1x 0 fuzz 1 50 300 all,vram,precise,preload
+'
+```
 
 ### The parity runner (`tests/parity.c`)
 

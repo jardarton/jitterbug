@@ -53,6 +53,9 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; builds the internal `jitterbug_vk` library (`src/vk/`, opening `libvulkan` via `dlopen` for Vulkan 1.2 with `shaderInt64` and `timelineSemaphore` on a compute queue; requires Vulkan headers and `glslang` to compile its shaders) and, with `JB_LAVAPIPE_ICD`, its tests on lavapipe |
 | `JB_LAVAPIPE_ICD` | `$ENV{JB_LAVAPIPE_ICD}` | Path to Mesa's lavapipe ICD (`lvp_icd.*.json`) for running the Vulkan tests without a GPU (set in `nix develop`) |
 | `JB_VK_LAYER_PATH` | `$ENV{JB_VK_LAYER_PATH}` | Directory of `VkLayer_khronos_validation.json` for Khronos' validation layer in the Vulkan tests (set in `nix develop`; required when `JB_VULKAN=ON` and `JB_LAVAPIPE_ICD` is set, searched otherwise) |
+| `JB_VK_TEST_DEVICE` | `$ENV{JB_VK_TEST_DEVICE}` | Run the Vulkan tests on the device whose name contains this (or at this index) instead of lavapipe ([docs/testing.md](docs/testing.md#running-the-vulkan-tests-on-a-gpu)) |
+| `JB_VK_TEST_ICD` | `$ENV{JB_VK_TEST_ICD}` | With `JB_VK_TEST_DEVICE`, the one driver manifest the Vulkan tests load (default: the loader's own drivers) |
+| `JB_VK_TEST_VALIDATION` | `AUTO` | `AUTO`, `ON` or `OFF`: the Vulkan tests with Khronos' validation layer where found (required on lavapipe with `JB_VULKAN=ON`), always, or never |
 | `JB_CONFORMANCE_FETCHED` | empty | Path to `nix build .#conformance-lists`, adding the three fetched-only conformance tests |
 | `JB_LIBFUZZER` | `OFF` | Build and run the file loaders' libFuzzer target (Clang only) |
 | `JB_REQUIRE_PTY` | `OFF` | Fail rather than skip the pseudo-terminal probe tests when no PTY is available |

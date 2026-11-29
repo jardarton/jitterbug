@@ -253,7 +253,7 @@ int main(int argc, char **argv)
     }
     free(ref2x);
     free(buf);
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
 #ifndef JB_SMOKE_STUB
     jbi_precise_destroy(table);
 #endif

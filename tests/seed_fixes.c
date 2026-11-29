@@ -87,7 +87,7 @@ static jb_context *create_at(const jbi_config *cfg, const char *what)
     check(msg, jbt_plane_size(ctx, JBI_PLANE_SCALED, &w, &h), want > 1);
     if (jbi_scale(ctx) == want && jbt_plane_size(ctx, JBI_PLANE_SCALED, &w, &h) == (want > 1))
         return ctx;
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
     return NULL;
 }
 
@@ -156,7 +156,7 @@ static void polyline_second_vertex(void)
     check("polyline: its first vertex is drawn", px[0], 0x03e0);
     check("polyline: its third vertex is drawn", px[1], 0x03e0);
     check("polyline: the command after it is drawn", px[2], 0x03e0);
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
 }
 
 /* The 1x VRAM's hash after w, on `threads` threads at `scale`. */
@@ -178,7 +178,7 @@ static uint64_t vram_after(const uint32_t *w, int n, int threads, int scale)
     jbi_reset_state(ctx);
     jbi_gp0(ctx, w, n);
     jbi_store_1x(ctx, 0, 0, 0, 0, v);
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
     for (i = 0; i < sizeof v / sizeof v[0]; ++i) {
         h ^= v[i];
         h *= 0x100000001b3ull;
@@ -335,7 +335,7 @@ static uint64_t shifted(int scale, int threads, int dx, int dy, const uint32_t *
         h ^= hv[i];
         h *= 0x100000001b3ull;
     }
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
     free(b1);
     free(b2);
     return h;
@@ -496,7 +496,7 @@ static void persp_queued_writes(int scale, int threads)
     snprintf(msg, sizeof msg, "perspective triangle after a queued fill at %dx, %d threads: "
              "pixels not the fill's colour", scale, threads);
     check(msg, wrong, 0);
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
     free(buf);
 }
 
@@ -559,7 +559,7 @@ static uint64_t persp_stale(int exact_1x, int threads, int *old)
         h ^= v[i];
         h *= 0x100000001b3ull;
     }
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
     free(buf);
     return h;
 }
@@ -606,7 +606,7 @@ int main(int argc, char **argv)
     if (max_scale > 1)
         precise_bounds();
     persp_bounds();
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
     printf("seed_fixes: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

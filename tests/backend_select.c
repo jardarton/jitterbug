@@ -4,9 +4,11 @@
  */
 #include "backend_select.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "soft/soft.h"
 
@@ -501,4 +503,45 @@ long jbt_unsupported_draws(jb_context *ctx)
     if (b != NULL && b->destroy == broken_destroy)
         return ((const Broken *)b)->undrawn;
     return 0;
+}
+
+/* The undrawn primitives of every context counted (jbt_note_undrawn), and
+   whether the exit handler that fails the process for them is in place. */
+static atomic_long undrawn_total;
+static atomic_flag undrawn_handler = ATOMIC_FLAG_INIT;
+
+static void fail_if_undrawn(void)
+{
+    long n = atomic_load(&undrawn_total);
+
+    if (n == 0)
+        return;
+    printf("FAIL %s: %ld primitive%s left undrawn (not supported yet): the run fails\n",
+           jbt_backend_name(), n, n == 1 ? "" : "s");
+    fflush(stdout);
+    fflush(stderr);
+    _exit(1);
+}
+
+long jbt_note_undrawn(jb_context *ctx)
+{
+    long n = ctx != NULL ? jbt_unsupported_draws(ctx) : 0;
+
+    if (n == 0)
+        return 0;
+    if (!atomic_flag_test_and_set(&undrawn_handler))
+        atexit(fail_if_undrawn);
+    atomic_fetch_add(&undrawn_total, n);
+    printf("FAIL %s did not draw %ld primitive%s it does not support yet\n", jbt_backend_name(),
+           n, n == 1 ? "" : "s");
+    fflush(stdout);
+    return n;
+}
+
+void jbt_destroy(jb_context *ctx)
+{
+    if (ctx == NULL)
+        return;
+    (void)jbt_note_undrawn(ctx);
+    jbi_context_destroy(ctx);
 }

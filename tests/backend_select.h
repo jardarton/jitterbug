@@ -88,6 +88,23 @@ uint64_t jbt_plane_hash(jb_context *ctx, int plane);
    comparing such a backend's pixels must fail, not pass by luck. */
 long jbt_unsupported_draws(jb_context *ctx);
 
+/*
+ * The context's undrawn primitives (jbt_unsupported_draws) counted for the
+ * process, with a FAIL line saying how many when there are any; returns
+ * them. Once any context has been counted with some, the process exits
+ * with status 1 however main returns (an exit handler), so a run on a
+ * backend that left primitives undrawn fails rather than passes by luck,
+ * whatever its checks found. Thread-safe. jbt_destroy does it for a
+ * context it destroys; a test destroying a context otherwise (jb_destroy)
+ * calls it first.
+ */
+long jbt_note_undrawn(jb_context *ctx);
+
+/* jbt_note_undrawn, then the context destroyed (jbi_context_destroy; one
+   made through the public API is the test's to jb_destroy after
+   jbt_note_undrawn). */
+void jbt_destroy(jb_context *ctx);
+
 /* What tests read from the software backend directly before, through the
    test-only operations, into *buf as jbt_plane_read does:
      jbt_vram: everything finished and every stale tile filled in, then

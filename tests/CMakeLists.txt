@@ -1712,6 +1712,10 @@ endif()
 # everything yet does: the report alone must fail the input (exit status
 # 1, "did not draw"), with it as the candidate and as the reference:
 #   parity_phantom_undrawn, parity_phantom_undrawn_reference
+# and so must a test on the backend selection that replays a scene on it
+# (backend_select.h, jbt_destroy: every runner fails on undrawn primitives),
+# though every hash matches:
+#   backend_phantom_undrawn
 # and, without the Vulkan backend in the build, it and a test asked for
 # vk refuse to run rather than run on soft (exit status 2):
 #   parity_vk_missing, backend_vk_missing
@@ -1770,6 +1774,12 @@ jb_expect_status(parity_phantom_undrawn_reference 1
   "soft-phantom-undrawn \\(the reference\\) did not draw 1 primitive it does not support yet"
   NOT "LOCALISED"
   COMMAND test_parity --reference soft-phantom-undrawn --backend soft fuzz 1 1 100 phase3)
+jb_expect_status(backend_phantom_undrawn 1
+  "FAIL soft-phantom-undrawn: 1 primitive left undrawn \\(not supported yet\\): the run fails"
+  NOT "FAIL 10-scene"
+  COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/10-scene.jbt)
+set_tests_properties(backend_phantom_undrawn PROPERTIES
+  ENVIRONMENT JB_TEST_BACKEND=soft-phantom-undrawn WORKING_DIRECTORY ${_jb_seed_out})
 if(JB_THREADS)
   jb_expect_status(parity_dropped_fill 1
     "DIFF fuzz seed 1[^\n]*the end of the input, with everything queued drawn: the 1x plane"
@@ -2081,7 +2091,7 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     target_include_directories(jb_vk_force PRIVATE
       ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
     target_link_libraries(jb_vk_force PRIVATE jb_build_flags PUBLIC jitterbug jitterbug_vk)
-    target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create)
+    target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create -Wl,--wrap=jb_destroy)
     set(_jb_vk_api)
     foreach(_scene friendly_scene sprite_scene draw3d_scene)
       add_executable(test_${_scene}_vk ${_scene}.c)
@@ -2145,7 +2155,8 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   # jb_vk_force_tests(TEST...): tests of programs linked with jb_vk_force,
   # in the environment of the other Vulkan variants (JB_TEST_BACKEND is
   # not read there; vk_force.c puts them on Vulkan), labelled phase5;vk,
-  # failing on a validation error or on no context made on Vulkan. Also
+  # failing on a validation error, on no context made on Vulkan, or on
+  # primitives Vulkan left undrawn. Also
   # for the examples' directories, which come after this one.
   set_property(GLOBAL PROPERTY JB_VK_TEST_ENV "${_jb_vk_run_env}")
   set_property(GLOBAL PROPERTY JB_VK_TEST_ENV_MOD "${_jb_vk_env_mod}")
@@ -2153,7 +2164,8 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     get_property(_env GLOBAL PROPERTY JB_VK_TEST_ENV)
     get_property(_mod GLOBAL PROPERTY JB_VK_TEST_ENV_MOD)
     set_tests_properties(${ARGN} PROPERTIES LABELS "phase5;vk" ENVIRONMENT "${_env}"
-      FAIL_REGULAR_EXPRESSION "Vulkan validation error;jb_vk_force: no context on Vulkan")
+      FAIL_REGULAR_EXPRESSION
+      "Vulkan validation error;jb_vk_force: no context on Vulkan;jb_vk_force: [0-9]+ primitives? not drawn on Vulkan")
     if(_mod)
       set_tests_properties(${ARGN} PROPERTIES ENVIRONMENT_MODIFICATION "${_mod}")
     endif()

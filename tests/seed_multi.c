@@ -456,7 +456,7 @@ static int player_step(Player *p)
 
 static void player_close(Player *p)
 {
-    jbi_context_destroy(p->ctx);
+    jbt_destroy(p->ctx);
     free(p->data);
     free(p->buf);
 }

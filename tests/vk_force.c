@@ -17,8 +17,16 @@
  * draw primitives' scaled pass yet: its frames then differ from the stored
  * hashes, and the test fails.
  *
+ * jb_destroy is wrapped too (-Wl,--wrap=jb_destroy): before a context on
+ * Vulkan goes, the primitives it did not draw because the backend does not
+ * support them yet (jbi_vk_unsupported_draws) are counted, and at exit a
+ * nonzero count prints "jb_vk_force: N primitives not drawn on Vulkan",
+ * which the tests fail on too: a run that left primitives undrawn must not
+ * pass because its hashes happened to match.
+ *
  * The counters are the program's own (no context's state): contexts are
- * created on one thread in every program this is linked into.
+ * created and destroyed on one thread in every program this is linked
+ * into.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,12 +34,16 @@
 #include <jitterbug.h>
 
 #include "api/api.h"
+#include "core/context.h"
 #include "vk/vk.h"
 
 jb_context *__real_jb_create(const jb_config *config, jb_result *result);
 jb_context *__wrap_jb_create(const jb_config *config, jb_result *result);
+void __real_jb_destroy(jb_context *jb);
+void __wrap_jb_destroy(jb_context *jb);
 
 static unsigned long on_vk, on_soft;
+static long undrawn;
 
 static void report(void)
 {
@@ -40,6 +52,9 @@ static void report(void)
     else
         printf("jb_vk_force: %lu contexts at 1x on Vulkan, %lu above 1x on soft\n", on_vk,
                on_soft);
+    if (undrawn != 0)
+        printf("jb_vk_force: %ld primitive%s not drawn on Vulkan\n", undrawn,
+               undrawn == 1 ? "" : "s");
     fflush(stdout);
 }
 
@@ -57,4 +72,13 @@ jb_context *__wrap_jb_create(const jb_config *config, jb_result *result)
     }
     ++on_vk;
     return jbi_api_create(config, jbi_vk_factory, NULL, result);
+}
+
+void __wrap_jb_destroy(jb_context *jb)
+{
+    jbi_vk *v = jb != NULL ? jbi_vk_from(jbi_context_backend(jb)) : NULL;
+
+    if (v != NULL)
+        undrawn += jbi_vk_unsupported_draws(v);
+    __real_jb_destroy(jb);
 }

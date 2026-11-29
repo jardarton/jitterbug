@@ -1480,7 +1480,7 @@ int main(int argc, char **argv)
                sc.n > 0 ? "goldens skipped (none at this scale)"
                         : "goldens skipped (end not standalone)",
                total.skipped_goldens);
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
     free(snap.buf[0]);
     free(snap.buf[1]);
     if (bl.compare != NULL && (bl.missing > 0 || bl.compared == 0)) {

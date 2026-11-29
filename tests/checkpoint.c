@@ -105,7 +105,7 @@ static void run(int scale, int threads, int only_1x)
         check(scale, "begin after scale change", jbi_checkpoint_begin(ctx), JBI_CHECKPOINT_OK);
     }
     jbi_checkpoint_rollback(ctx);
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
 }
 
 int main(int argc, char **argv)

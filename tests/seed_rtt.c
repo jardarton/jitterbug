@@ -167,7 +167,7 @@ int main(int argc, char **argv)
             jbi_fill(ctx, 0, 256, 1023, 256, 0);
             if (jbi_gp0(ctx, words, count) != count) {
                 printf("FAIL: jbi_gp0 did not take every word\n");
-                jbi_context_destroy(ctx);
+                jbt_destroy(ctx);
                 free(buf);
                 return 1;
             }
@@ -187,7 +187,7 @@ int main(int argc, char **argv)
             }
         }
     }
-    jbi_context_destroy(ctx);
+    jbt_destroy(ctx);
     free(buf);
     if (!print && !failures)
         printf("ok\n");

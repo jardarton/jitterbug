@@ -359,6 +359,7 @@ static uint16_t *cases(const Run *r)
     }
 
     jb_vram_read(g.jb, 0, 0, 1024, 512, vram);
+    jbt_note_undrawn(g.jb); /* the run fails on any (backend_select.h) */
     jb_destroy(g.jb);
     return vram;
 }

@@ -62,6 +62,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "core/backend.h"
 #include "core/config.h"
@@ -703,6 +704,8 @@ static uint64_t dispatches(void)
 {
     jbi_vk_stats st;
 
+    if (jbi_vk_from(vk) == NULL)
+        return 0;
     jbi_vk_stats_get(jbi_vk_from(vk), &st);
     return st.dispatches;
 }
@@ -2116,6 +2119,784 @@ static void test_textured_rects(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* The scaled pass */
+
+/*
+ * Above 1x everything is drawn in both passes (the scaled one into the
+ * scaled plane), or one. These compare both raw planes after a flush
+ * (compare_flushed); VRAM's pixels mostly come from a load at 1x before
+ * configure, which fills the scaled plane from the 1x one on both
+ * (soft.c, soft_configure; vk scaled.c).
+ */
+
+static void compare_planes(const char *what);
+
+/* Both backends at scale n on `threads` threads; 0 if either is not. */
+static int both_scale(int n, int threads)
+{
+    int a = soft->configure(soft, n, -1, threads), b = vk->configure(vk, n, -1, threads);
+
+    return a == n && b == n && soft->threads(soft) == threads && vk->threads(vk) == threads;
+}
+
+/* Both planes of both backends, everything queued drawn. */
+static void compare_flushed(const char *what)
+{
+    soft->flush(soft);
+    vk->flush(vk);
+    compare_planes(what);
+}
+
+/* round(n / d), d > 0 */
+static long long round_div(long long n, long long d)
+{
+    long long m = 2 * n + d, q = m / (2 * d);
+
+    return m < 0 && m % (2 * d) != 0 ? q - 1 : q;
+}
+
+static long long ext_gcd(long long a, long long b, long long *x, long long *y)
+{
+    long long x1, y1, g;
+
+    if (b == 0) {
+        *x = a >= 0 ? 1 : -1;
+        *y = 0;
+        return a >= 0 ? a : -a;
+    }
+    g = ext_gcd(b, a % b, &x1, &y1);
+    *x = y1;
+    *y = x1 - (a / b) * y1;
+    return g;
+}
+
+/* Vertex i of a triangle at sub-pixel position (qx, qy) (1/256 pixels),
+   its pixel the nearest one, as a precise source gives it (gp0.c). */
+static void tri_at(jbi_prim *p, int i, long long qx, long long qy)
+{
+    p->u.tri.v[i].x = (int)round_div(qx, 256);
+    p->u.tri.v[i].y = (int)round_div(qy, 256);
+    p->u.tri.qx[i] = (int)qx;
+    p->u.tri.qy[i] = (int)qy;
+}
+
+/* The rows a triangle's record set out (the decoder's, gp0.c: the
+   pixels' rows and the sub-pixel positions', a row of margin), in the
+   clip. */
+static void tri_rows(jbi_prim *p)
+{
+    int y0 = 1 << 20, y1 = -(1 << 20);
+
+    for (int i = 0; i < 3; ++i) {
+        int a = p->u.tri.v[i].y, b = jbi_q_pixel(p->u.tri.qy[i]);
+
+        y0 = a - 1 < y0 ? a - 1 : y0;
+        y0 = b < y0 ? b : y0;
+        y1 = a + 1 > y1 ? a + 1 : y1;
+        y1 = b + 1 > y1 ? b + 1 : y1;
+    }
+    p->row0 = (int16_t)(y0 < p->clip_y0 ? p->clip_y0 : y0);
+    p->row1 = (int16_t)(y1 > p->clip_y1 ? p->clip_y1 : y1);
+}
+
+/*
+ * A sliver: positions P0 and P1 near (x, y) and (x + dx, y + dy) (1x
+ * pixels), the step between them made primitive, and P2 the lattice
+ * point at doubled area +-m (1/256 pixels squared) off the line through
+ * them nearest where t (0..1) of the way along it is. With m 1 the
+ * thinnest triangles there are, covering hardly a pixel; with m 512 L /
+ * n (L about its length in pixels) about 1 / 128n of a pixel across, and
+ * thinner by powers of two below that, covering a few scaled pixels with
+ * steps near or beyond 64 bits. Their scaled values need 128 bits
+ * (JBI_RM_WIDE) where attributes differ.
+ */
+static void sliver_m(jbi_prim *p, int x, int y, int dx, int dy, int t256, long long m)
+{
+    long long p0x = (long long)x * 256 + below(577) - 288, p0y = (long long)y * 256 + below(577) - 288;
+    long long a = (long long)dx * 256 + below(65) - 32, b = (long long)dy * 256 + below(65) - 32;
+    long long u, w, c, d, k;
+    int sign = below(2) ? 1 : -1;
+
+    if (b == 0)
+        b = 1; /* else only a = +-1 would do */
+    while (ext_gcd(a, b, &u, &w) != 1)
+        ++a;
+    c = -w * sign * m;
+    d = u * sign * m;
+    /* along the line to t of the way, then the lattice point there */
+    k = round_div(((a * t256) / 256 - c) * a + ((b * t256) / 256 - d) * b, a * a + b * b);
+    tri_at(p, 0, p0x, p0y);
+    tri_at(p, 1, p0x + a, p0y + b);
+    tri_at(p, 2, p0x + c + k * a, p0y + d + k * b);
+}
+
+static void sliver(jbi_prim *p, int x, int y, int dx, int dy, int t256)
+{
+    sliver_m(p, x, y, dx, dy, t256, 1);
+}
+
+/* An untextured Gouraud or textured triangle's state over the whole
+   VRAM, its attributes (colours, texture coordinates) at random or at
+   the range's ends. */
+static void scaled_prim(jbi_prim *p, int textured, int depth)
+{
+    memset(p, 0, sizeof *p);
+    p->kind = JBI_PRIM_TRI;
+    p->flags = (uint8_t)(JBI_F_GOURAUD | (textured ? JBI_F_TEXTURED : 0) |
+                         (below(3) == 0 ? JBI_F_SEMI : 0) |
+                         (textured && below(4) == 0 ? JBI_F_RAW : 0));
+    p->depth = (uint8_t)depth;
+    p->semi_mode = (uint8_t)below(4);
+    p->dither = (uint8_t)below(2);
+    p->check_mask = (uint8_t)(below(6) == 0);
+    p->set_mask = below(6) == 0 ? 0x8000 : 0;
+    p->clip_x1 = 1023;
+    p->clip_y1 = 511;
+    p->tex.tpx = 64 * below(16);
+    p->tex.tpy = 256 * below(2);
+    p->tex.clut_x = 16 * below(64);
+    p->tex.clut_y = below(512);
+    p->tex.and_x = p->tex.and_y = 0xff;
+    for (int i = 0; i < 3; ++i) {
+        jbi_vertex *q = &p->u.tri.v[i];
+        int ends = below(2);
+
+        q->r = ends ? 255 * below(2) : below(256);
+        q->g = ends ? 255 * below(2) : below(256);
+        q->b = ends ? 255 * below(2) : below(256);
+        q->u = ends ? 255 * below(2) : below(256);
+        q->v = ends ? 255 * below(2) : below(256);
+    }
+}
+
+/*
+ * The values a scaled triangle's record gives covered pixel (x, y) before
+ * they are held to their range (setup.h, "Triangles scaled"), in __int128
+ * written out again; how many of a record's pixels fall below and above
+ * their ranges, over its first rows (at most `budget` pixels).
+ */
+static void count_clamps(const jbi_htri_rec *r, long *below_lo, long *above_hi, long beyond[2],
+                         long budget)
+{
+    int first = (r->d.mode & JBI_RM_GOURAUD) ? 0 : 3;
+    int last = r->d.depth != 0 && !(r->d.mode & JBI_RM_PERSP) ? 5 : 3;
+
+    for (int y = r->d.y0; y <= r->d.y1 && budget > 0; ++y) {
+        long long yq = (long long)y * 256;
+        int xl = (int)jbi_w_ceildiv64((long long)r->tx * (r->by - r->ty) +
+                                          (yq - r->ty) * (r->bx - r->tx),
+                                      (long long)(r->by - r->ty) * 256);
+        int xr;
+
+        if (yq < r->my)
+            xr = (int)jbi_w_ceildiv64((long long)r->tx * (r->my - r->ty) +
+                                          (yq - r->ty) * (r->mx - r->tx),
+                                      (long long)(r->my - r->ty) * 256);
+        else
+            xr = (int)jbi_w_ceildiv64((long long)r->mx * (r->by - r->my) +
+                                          (yq - r->my) * (r->bx - r->mx),
+                                      (long long)(r->by - r->my) * 256);
+        if (r->cross < 0) {
+            int t = xl;
+            xl = xr;
+            xr = t;
+        }
+        xl = xl < r->d.x0 ? r->d.x0 : xl;
+        xr = xr > r->d.x1 + 1 ? r->d.x1 + 1 : xr;
+        for (int x = xl; x < xr && budget > 0; ++x, --budget) {
+            long long dxq = (long long)x * 256 + 128 - 128 * r->n - r->ax;
+            long long dyq = yq + 128 - 128 * r->n - r->ay;
+
+            for (int k = first; k < last; ++k) {
+                jbi_i128 sx = jbi_w_value(r->sx[k]), sy = jbi_w_value(r->sy[k]);
+                jbi_i128 d = sx * dxq + sy * dyq, f = d / 256;
+                jbi_i128 v;
+
+                if (d % 256 != 0 && d < 0)
+                    --f;
+                v = f + ((jbi_i128)r->a0[k] << 40) + ((jbi_i128)1 << 39) + ((jbi_i128)1 << 20);
+                *below_lo += v < r->lo[k];
+                *above_hi += v > r->hi[k];
+                /* 64-bit products would wrap, or the step itself not fit
+                   (soft's narrow form needs none of these, raster_hires.c) */
+                beyond[0] += d >= (jbi_i128)INT64_MAX || d <= (jbi_i128)INT64_MIN;
+                beyond[1] += sx >= (jbi_i128)INT64_MAX || sx <= (jbi_i128)INT64_MIN;
+            }
+        }
+    }
+}
+
+/*
+ * The tiles a scaled record is binned into hold every scaled pixel it
+ * draws, at every scale from 2 to 8, CPU only: triangles with sub-pixel
+ * vertices (anywhere in the precise slack, slivers of doubled area one,
+ * at and beyond VRAM's edges, clipped by random windows), every covered
+ * pixel of every row by setup.h's rule written out again; lines with
+ * sub-pixel ends, every pixel drawn (setup.h, "Lines scaled"). The tiles
+ * marked with no pixel are counted (triangles are binned by each tile
+ * row's span extremes, lines by each tile column's minor extremes, so
+ * both may mark a few).
+ */
+static void test_scaled_bins(void)
+{
+    char msg[200];
+
+    for (int n = 2; n <= JBI_MAX_SCALE; ++n) {
+        long tris = 0, pixels_seen = 0, missed = 0, marked = 0, used = 0, lines = 0;
+        jbi_pass ps;
+
+        memset(&ps, 0, sizeof ps);
+        ps.scale = n;
+        for (int i = 0; i < 3000; ++i) {
+            static const int spreads[] = {3, 40, 200, 3, 40, 200, 3, 1000};
+            int sp = spreads[below(8)], cx = below(1300) - 150, cy = below(700) - 100;
+            jbi_htri_rec r;
+            jbi_tiles t, seen;
+            jbi_prim p;
+
+            scaled_prim(&p, 0, 0);
+            if (below(4) == 0) {
+                sliver(&p, cx, cy, below(2 * sp + 1) - sp, below(sp + 1) - sp / 2, below(257));
+            } else {
+                for (int k = 0; k < 3; ++k)
+                    tri_at(&p, k, (long long)(cx + below(2 * sp + 1) - sp) * 256 + below(577) - 288,
+                           (long long)(cy + below(sp + 1) - sp / 2) * 256 + below(577) - 288);
+            }
+            if (below(2)) {
+                p.clip_x0 = (int16_t)below(1024);
+                p.clip_y0 = (int16_t)below(512);
+                p.clip_x1 = (int16_t)(p.clip_x0 + below(1024 - p.clip_x0));
+                p.clip_y1 = (int16_t)(p.clip_y0 + below(512 - p.clip_y0));
+            }
+            if (!jbi_rec_htri(&r, &p, &ps))
+                continue;
+            ++tris;
+            memset(&t, 0, sizeof t);
+            memset(&seen, 0, sizeof seen);
+            jbi_vk_htri_tiles(&r, &t);
+            for (int y = r.d.y0; y <= r.d.y1; ++y) {
+                long long yq = (long long)y * 256;
+                long long ndl = (long long)r.tx * (r.by - r.ty) + (yq - r.ty) * (r.bx - r.tx);
+                long long ddl = (long long)(r.by - r.ty) * 256;
+                int xl = (int)(ndl / ddl + (ndl % ddl > 0)), xr; /* ceil */
+
+                if (yq < r.my) {
+                    long long nd = (long long)r.tx * (r.my - r.ty) + (yq - r.ty) * (r.mx - r.tx);
+                    long long dd = (long long)(r.my - r.ty) * 256;
+
+                    xr = (int)(nd / dd + (nd % dd > 0));
+                } else {
+                    long long nd = (long long)r.mx * (r.by - r.my) + (yq - r.my) * (r.bx - r.mx);
+                    long long dd = (long long)(r.by - r.my) * 256;
+
+                    xr = (int)(nd / dd + (nd % dd > 0));
+                }
+                if (r.cross < 0) {
+                    int tmp = xl;
+                    xl = xr;
+                    xr = tmp;
+                }
+                xl = xl < r.d.x0 ? r.d.x0 : xl;
+                xr = xr > r.d.x1 + 1 ? r.d.x1 + 1 : xr;
+                for (int x = xl; x < xr; ++x) {
+                    int tc = (x / n) >> 5, tr = (y / n) >> 5;
+
+                    ++pixels_seen;
+                    seen.row[tr] |= 1u << tc;
+                    if (!(t.row[tr] & 1u << tc) && ++missed <= 5) {
+                        snprintf(msg, sizeof msg,
+                                 "%dx: triangle (%d, %d) (%d, %d) (%d, %d): scaled pixel (%d, %d) "
+                                 "in tile (%d, %d), not binned",
+                                 n, p.u.tri.qx[0], p.u.tri.qy[0], p.u.tri.qx[1], p.u.tri.qy[1],
+                                 p.u.tri.qx[2], p.u.tri.qy[2], x, y, tc, tr);
+                        fail(msg);
+                    }
+                }
+            }
+            for (int k = 0; k < JBI_TILE_ROWS; ++k) {
+                marked += __builtin_popcount(t.row[k]);
+                used += __builtin_popcount(seen.row[k]);
+            }
+        }
+        for (int i = 0; i < 1500; ++i) {
+            jbi_hline_rec l;
+            jbi_tiles t, seen;
+            jbi_prim p;
+            int v[4];
+
+            random_line_ends(v);
+            line_prim(&p, v[0], v[1], v[2], v[3], 0, 0, 1023, 511);
+            for (int k = 0; k < 2; ++k) {
+                p.u.line.qx[k] += below(577) - 288;
+                p.u.line.qy[k] += below(577) - 288;
+            }
+            if (below(2)) {
+                p.clip_x0 = (int16_t)below(1024);
+                p.clip_y0 = (int16_t)below(512);
+                p.clip_x1 = (int16_t)(p.clip_x0 + below(1024 - p.clip_x0));
+                p.clip_y1 = (int16_t)(p.clip_y0 + below(512 - p.clip_y0));
+            }
+            if (!jbi_rec_hline(&l, &p, &ps))
+                continue;
+            ++lines;
+            memset(&t, 0, sizeof t);
+            memset(&seen, 0, sizeof seen);
+            jbi_vk_hline_tiles(&l, &t);
+            for (int m = l.ms; m <= l.me; ++m) {
+                int minor = l.major ^ 1;
+                int lo = jbi_line_nearest(l.p0[minor], l.p1[minor], 2 * (int64_t)(m - l.ms) - (n - 1),
+                                          2 * (int64_t)l.len, l.major == 0);
+
+                for (int k = lo; k < lo + n; ++k) {
+                    int x = l.major == 0 ? m : k, y = l.major == 0 ? k : m, tc, tr;
+
+                    if (x < l.d.x0 || x > l.d.x1 || y < l.d.y0 || y > l.d.y1)
+                        continue;
+                    tc = (x / n) >> 5;
+                    tr = (y / n) >> 5;
+                    ++pixels_seen;
+                    seen.row[tr] |= 1u << tc;
+                    if (!(t.row[tr] & 1u << tc) && ++missed <= 10) {
+                        snprintf(msg, sizeof msg,
+                                 "%dx: line (%d, %d) (%d, %d): scaled pixel (%d, %d) in tile "
+                                 "(%d, %d), not binned",
+                                 n, p.u.line.qx[0], p.u.line.qy[0], p.u.line.qx[1],
+                                 p.u.line.qy[1], x, y, tc, tr);
+                        fail(msg);
+                    }
+                }
+            }
+            for (int k = 0; k < JBI_TILE_ROWS; ++k) {
+                marked += __builtin_popcount(t.row[k]);
+                used += __builtin_popcount(seen.row[k]);
+            }
+        }
+        printf("scaled bins %dx: %ld triangles, %ld lines, %ld pixels, every one binned; %ld of "
+               "%ld tiles marked hold none\n",
+               n, tris, lines, pixels_seen, marked - used, marked);
+        ++checks;
+        if (missed > 0 || tris < 700 || lines < 300)
+            fail("scaled bins");
+    }
+}
+
+/* Perspective-correct triangles at their extremes at scale n on
+   `threads` threads (both backends there), and one pass only. */
+static void scaled_persp(int n, int threads)
+{
+    char what[160];
+    jbi_prim p;
+
+    for (int i = 0; i < 48; ++i) {
+        static const int zs[][3] = {{1, 0x7fffffff, 1}, {0x7fffffff, 0x7fffffff, 1},
+                                    {65535, 1, 300},    {100, 100, 100},
+                                    {1, 2, 0x7fffffff}, {40000, 40001, 39999}};
+
+        scaled_prim(&p, 1, (int[]){4, 8, 15}[i % 3]);
+        if (i % 4 == 0) {
+            sliver(&p, below(900), below(400), below(601) - 300, below(201) - 100,
+                   below(257));
+        } else {
+            int cx = below(1024), cy = below(512);
+
+            for (int k = 0; k < 3; ++k)
+                tri_at(&p, k, (long long)(cx + below(601) - 300) * 256 + below(577) - 288,
+                       (long long)(cy + below(301) - 150) * 256 + below(577) - 288);
+        }
+        p.flags |= JBI_F_PERSP;
+        if (i % 5 == 0)
+            p.flags |= i % 10 == 0 ? JBI_F_NO_1X : JBI_F_NO_SCALED;
+        for (int k = 0; k < 3; ++k) {
+            p.u.tri.z[k] = zs[i % 6][k];
+            for (int a = 0; a < 5; ++a)
+                p.u.tri.pattr[k][a] = (uint8_t)below(256);
+        }
+        if (i & 8) {
+            p.clip_x0 = (int16_t)(333 + below(9));
+            p.clip_x1 = (int16_t)(700 + below(9));
+            p.clip_y0 = 30;
+            p.clip_y1 = 480;
+        }
+        tri_rows(&p);
+        both_submit(&p);
+    }
+    snprintf(what, sizeof what, "%dx, %d thread%s: perspective extremes", n, threads,
+             threads == 1 ? "" : "s");
+    compare_flushed(what);
+}
+
+/*
+ * The scaled pass drawn as soft draws it, at scales 2, 3, 4, 5 and 8, on
+ * one thread (the policy's queue, unsplit: a self-sampling primitive
+ * queued and drawn serially in its place) and on four (split: ALONE),
+ * both planes compared:
+ *   - slivers with attributes at their range's ends, the 128-bit values
+ *     (JBI_RM_WIDE, counted), untextured and textured at every depth:
+ *     of doubled area one, and thin enough for a few covered pixels
+ *     whose products pass 64 bits; from 4x, long ones found on the CPU
+ *     whose steps themselves pass 64 bits at a covered pixel; and small
+ *     triangles with sub-pixel vertices whose values pass their ranges'
+ *     ends at the pixels' centres (the 40-bit clamps). Each counted by
+ *     setup.h's rule on the CPU, in __int128;
+ *   - sub-pixel vertices at the precise slack's corners about the
+ *     coordinates' extremes (-2048 to 2046) and VRAM's edges, clipped;
+ *   - perspective-correct triangles at their extremes (depths 1 and
+ *     2^31 - 1, slivers, clip windows, spans 1 to 64), and one pass only
+ *     (JBI_F_NO_1X, JBI_F_NO_SCALED);
+ *   - textured rectangles (15-bit sub-texels, flipped, u 256) and lines
+ *     with sub-pixel ends, Gouraud and dithered with dithering on;
+ *   - triangles and rectangles sampling their own pixels (15-bit from
+ *     the scaled plane, 4-bit with the cache off over their CLUT), and at
+ *     8x one over half of VRAM (15.7 million scaled pixels drawn by one
+ *     invocation), timed.
+ * Nothing is counted as not drawn.
+ */
+static void test_scaled_draw(void)
+{
+    static const int scales[] = {2, 3, 4, 5, 8};
+    jbi_vk *v = jbi_vk_from(vk);
+    long undrawn = v ? jbi_vk_unsupported_draws(v) : 0;
+    char what[160];
+
+    /* exact_1x on: nothing stale (test_scaled_stale and the scaled plane's
+       test_scaled have stale tiles) */
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+
+    for (size_t si = 0; si < sizeof scales / sizeof scales[0]; ++si) {
+        int n = scales[si];
+
+        for (int threads = 1; threads <= 4; threads += 3) {
+            long wide = 0, records = 0, lo_clamps = 0, hi_clamps = 0, beyond[2] = {0, 0};
+            jbi_pass ps;
+            jbi_prim p;
+
+            memset(&ps, 0, sizeof ps);
+            ps.scale = n;
+            if (!both_scale(1, threads)) {
+                printf("scaled: %d threads skipped, this build runs one\n", threads);
+                continue;
+            }
+            scramble();
+            if (!both_scale(n, threads)) {
+                fail("scaled: configure");
+                continue;
+            }
+            /* dithering on in both passes */
+            soft->configure(soft, n, 1, threads);
+            vk->configure(vk, n, 1, threads);
+            for (int i = 0; i < 400; ++i) {
+                jbi_htri_rec r;
+                int depth = (int[]){0, 4, 8, 15}[i % 4];
+
+                scaled_prim(&p, depth != 0, depth);
+                if (i % 3 != 2) {
+                    int dx = below(801) - 400, dy = below(401) - 200;
+                    long long len = (long long)(dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) + 1;
+
+                    /* half of them a few scaled pixels' worth wide */
+                    sliver_m(&p, below(1100) - 40, below(560) - 20, dx, dy, below(257),
+                             i % 2 ? 1 : ((4 * 512 * len / n) >> below(7)) + 1);
+                } else {
+                    int cx = below(1024), cy = below(512);
+
+                    for (int k = 0; k < 3; ++k)
+                        tri_at(&p, k, (long long)(cx + below(7) - 3) * 256 + below(577) - 288,
+                               (long long)(cy + below(7) - 3) * 256 + below(577) - 288);
+                }
+                tri_rows(&p);
+                if (jbi_rec_htri(&r, &p, &ps)) {
+                    ++records;
+                    wide += (r.d.mode & JBI_RM_WIDE) != 0;
+                    count_clamps(&r, &lo_clamps, &hi_clamps, beyond, 4096);
+                }
+                both_submit(&p);
+            }
+            snprintf(what, sizeof what, "%dx, %d thread%s: slivers and clamps", n, threads,
+                     threads == 1 ? "" : "s");
+            compare_flushed(what);
+            /* Steps beyond 64 bits at a covered pixel need a sliver under
+               2^-15 / n of a pixel across (sx = 255 2^40 / (width n)), which
+               covers a scaled pixel about once in 2^15 / (L n) for a length
+               of L: long ones are searched for on the CPU, and drawn. */
+            if (n >= 4) {
+                long found = 0, steps[2] = {0, 0};
+
+                for (int tries = 0; tries < (n == 8 ? 20000 : 6000) && found < 12; ++tries) {
+                    jbi_htri_rec r;
+                    int dx = (700 + below(301)) * (below(2) ? 1 : -1), dy = below(401) - 200;
+                    long long len = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+                    long l0 = 0, h0 = 0, b0[2] = {0, 0};
+
+                    scaled_prim(&p, below(2), (int[]){4, 8, 15}[below(3)]);
+                    if (!(p.flags & JBI_F_TEXTURED))
+                        p.depth = 0;
+                    sliver_m(&p, dx > 0 ? below(100) : 1000 + below(23), 100 + below(300), dx, dy,
+                             below(257), 1 + below((int)(2 * len / n) + 1));
+                    tri_rows(&p);
+                    if (!jbi_rec_htri(&r, &p, &ps))
+                        continue;
+                    count_clamps(&r, &l0, &h0, b0, 1 << 20);
+                    if (b0[1] == 0)
+                        continue;
+                    ++found;
+                    steps[1] += b0[1];
+                    both_submit(&p);
+                }
+                beyond[1] += steps[1];
+                snprintf(what, sizeof what, "%dx, %d thread%s: steps beyond 64 bits", n, threads,
+                         threads == 1 ? "" : "s");
+                compare_flushed(what);
+            }
+            if (threads == 1)
+                printf("scaled %dx: %ld of %ld triangles 128-bit, %ld values held up, %ld "
+                       "down; %ld with products, %ld with steps beyond 64 bits\n",
+                       n, wide, records, lo_clamps, hi_clamps, beyond[0], beyond[1]);
+            ++checks;
+            if (wide < 40 || lo_clamps == 0 || hi_clamps == 0 || beyond[0] < 20 ||
+                (n >= 4 && beyond[1] < 2))
+                fail("scaled: the slivers and clamps were not reached");
+
+            /* the coordinates' extremes and VRAM's edges */
+            for (int i = 0; i < 120; ++i) {
+                static const int ex[][2] = {{-2048, 0}, {2046, 0}, {0, -2048}, {0, 2046},
+                                            {-1000, -400}, {1500, 900}, {0, 0}, {1023, 511}};
+                const int *e = ex[i % 8];
+                int corner = below(2);
+
+                scaled_prim(&p, below(2), (int[]){4, 8, 15}[below(3)]);
+                if (!(p.flags & JBI_F_TEXTURED))
+                    p.depth = 0;
+                for (int k = 0; k < 3; ++k) {
+                    int x = e[0] + (k == 1 ? (e[0] > 0 ? -1 : 1) * below(1024) : below(3)),
+                        y = e[1] + (k == 2 ? (e[1] > 0 ? -1 : 1) * below(512) : below(3));
+
+                    tri_at(&p, k, (long long)x * 256 + (corner ? 288 : -288),
+                           (long long)y * 256 + (below(2) ? 288 : -288));
+                    p.u.tri.v[k].x = x;
+                    p.u.tri.v[k].y = y;
+                }
+                if (i & 1) {
+                    p.clip_x0 = (int16_t)below(64);
+                    p.clip_y0 = (int16_t)below(64);
+                    p.clip_x1 = (int16_t)(1023 - below(64));
+                    p.clip_y1 = (int16_t)(511 - below(64));
+                }
+                tri_rows(&p);
+                both_submit(&p);
+            }
+            snprintf(what, sizeof what, "%dx, %d thread%s: extremes", n, threads,
+                     threads == 1 ? "" : "s");
+            compare_flushed(what);
+
+            scaled_persp(n, threads);
+
+            /* textured rectangles and sub-pixel lines */
+            for (int i = 0; i < 200; ++i) {
+                int ends[4];
+
+                if (i & 1) {
+                    int depth = (int[]){4, 8, 15}[below(3)], fx = below(2), fy = below(2);
+
+                    tex_rect(&p, below(1100) - 40, below(560) - 20, 1 + below(200),
+                             1 + below(120), below(2) ? 255 : below(256), below(256), depth,
+                             64 * below(16), 256 * below(2), 16 * below(64), below(512),
+                             (below(2) ? JBI_F_SEMI : 0) | (below(3) == 0 ? JBI_F_RAW : 0), fx,
+                             fy);
+                    p.semi_mode = (uint8_t)below(4);
+                    p.check_mask = (uint8_t)(below(6) == 0);
+                    p.set_mask = below(6) == 0 ? 0x8000 : 0;
+                } else {
+                    random_line_ends(ends);
+                    line_prim(&p, ends[0], ends[1], ends[2], ends[3], below(64), below(64),
+                              1023 - below(64), 511 - below(64));
+                    for (int k = 0; k < 2; ++k) {
+                        p.u.line.qx[k] += below(577) - 288;
+                        p.u.line.qy[k] += below(577) - 288;
+                    }
+                    p.row0 = (int16_t)(p.row0 - 1 < p.clip_y0 ? p.clip_y0 : p.row0 - 1);
+                    p.row1 = (int16_t)(p.row1 + 1 > p.clip_y1 ? p.clip_y1 : p.row1 + 1);
+                }
+                both_submit(&p);
+            }
+            snprintf(what, sizeof what, "%dx, %d thread%s: rectangles and lines", n, threads,
+                     threads == 1 ? "" : "s");
+            compare_flushed(what);
+        }
+    }
+
+    /* Sampling their own pixels, at 8x and 3x, timed. */
+    for (int k = 0; k < 2; ++k) {
+        int n = k == 0 ? 8 : 3;
+
+        for (int threads = 1; threads <= 4; threads += 3) {
+            int left[6] = {65, 0, 320, 0, 65, 255}, left_uv[6] = {0, 0, 255, 0, 0, 255};
+            int pal[6] = {700, 300, 900, 300, 700, 500}, pal_uv[6] = {0, 0, 200, 0, 0, 200};
+            uint64_t before;
+            struct timespec t0, t1;
+            jbi_prim p;
+
+            if (!both_scale(1, threads))
+                continue;
+            scramble();
+            if (!both_scale(n, threads)) {
+                fail("scaled self-sampling: configure");
+                continue;
+            }
+            before = dispatches();
+            timespec_get(&t0, TIME_UTC);
+            /* 15-bit: scaled (x, y) reads the texel left of its 1x pixel's,
+               which this triangle has drawn, in the scaled plane */
+            tex_prim(&p, left, left_uv, 15, 64, 0, 0, 0, JBI_F_RAW);
+            both_submit(&p);
+            /* 4-bit with the cache off over its own CLUT */
+            soft->set_clut_cache(soft, 0);
+            vk->set_clut_cache(vk, 0);
+            tex_prim(&p, pal, pal_uv, 4, 704, 256, 720, 320, JBI_F_SEMI);
+            p.semi_mode = 1;
+            both_submit(&p);
+            soft->set_clut_cache(soft, 1);
+            vk->set_clut_cache(vk, 1);
+            /* a 15-bit rectangle mirroring itself */
+            tex_rect(&p, 300, 100, 128, 50, 106, 100, 15, 320, 0, 0, 0, 0, 1, 0);
+            both_submit(&p);
+            if (n == 8) { /* half of VRAM, over its own texels */
+                int big[6] = {65, 0, 1023, 0, 65, 511};
+
+                tex_prim(&p, big, left_uv, 15, 64, 0, 0, 0, JBI_F_RAW);
+                both_submit(&p);
+            }
+            vk->flush(vk);
+            vk->test->read_raw(vk, JBI_PLANE_1X, 0, 0, 1, 1, buf_b); /* waits for the device */
+            timespec_get(&t1, TIME_UTC);
+            snprintf(what, sizeof what, "%dx, %d thread%s: sampling their own pixels", n,
+                     threads, threads == 1 ? "" : "s");
+            compare_flushed(what);
+            printf("scaled self-sampling %dx, %d thread%s: %.2f s on the device, %llu "
+                   "dispatches\n",
+                   n, threads, threads == 1 ? "" : "s",
+                   (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) * 1e-9,
+                   (unsigned long long)(dispatches() - before));
+        }
+    }
+
+    soft->set_exact_1x(soft, 0);
+    vk->set_exact_1x(vk, 0);
+
+    ++checks;
+    if (v && jbi_vk_unsupported_draws(v) != undrawn)
+        fail("scaled: counted as not drawn");
+    both_scale(1, 1);
+}
+
+/*
+ * With exact_1x off, the scaled pass alone draws a primitive (the 1x
+ * plane takes only fills: the policy's stale tiles), untextured and
+ * 15-bit ones here, which read nothing stale (one sampling its own
+ * pixels in the scaled plane, with no 1x record), on backends of their own:
+ * what fills stale tiles in (a change of configuration, 4- and 8-bit
+ * texels) the scaled plane's test_scaled checks.
+ */
+static void test_scaled_stale(void)
+{
+    jbi_backend *main_soft = soft, *main_vk = vk;
+    char what[160];
+
+    for (int threads = 1; threads <= 4; threads += 3) {
+        jbi_config cfg;
+        jbi_prim p;
+        int scale, result;
+        long undrawn;
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.exact_1x = 0;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        if (soft == NULL || vk == NULL) {
+            fail("scaled stale: no backends");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            break;
+        }
+        undrawn = jbi_vk_unsupported_draws(jbi_vk_from(vk));
+        if (both_scale(1, threads)) {
+            scramble();
+            if (both_scale(4, threads)) {
+                random_tris(300, 0, 0, 1024, 512);
+                for (int i = 0; i < 100; ++i) {
+                    int ends[4];
+
+                    random_line_ends(ends);
+                    line_prim(&p, ends[0], ends[1], ends[2], ends[3], 0, 0, 1023, 511);
+                    both_submit(&p);
+                }
+                tex_rect(&p, 500, 300, 200, 100, 0, 0, 15, 128, 256, 0, 0, 0, 0, 0);
+                both_submit(&p);
+                { /* sampling its own pixels in the scaled plane, with no 1x pass */
+                    int left[6] = {65, 0, 320, 0, 65, 255}, left_uv[6] = {0, 0, 255, 0, 0, 255};
+
+                    tex_prim(&p, left, left_uv, 15, 64, 0, 0, 0, JBI_F_RAW);
+                    both_submit(&p);
+                }
+                snprintf(what, sizeof what, "4x, exact_1x off, %d thread%s", threads,
+                         threads == 1 ? "" : "s");
+                compare_flushed(what);
+                ++checks;
+                if (jbi_vk_unsupported_draws(jbi_vk_from(vk)) != undrawn)
+                    fail("scaled stale: counted as not drawn");
+            }
+        }
+        vk->destroy(vk);
+        soft->destroy(soft);
+    }
+    soft = main_soft;
+    vk = main_vk;
+}
+
+/* Perspective at its extremes with the scaled pass's spans 1, 3, 8 and
+   64 (backends of their own), at 3x and 8x. */
+static void test_scaled_spans(void)
+{
+    static const int spans[] = {1, 3, 8, 64};
+    jbi_backend *main_soft = soft, *main_vk = vk;
+
+    for (int s = 0; s < 4; ++s) {
+        jbi_config cfg;
+        int scale, result;
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.persp_span = spans[s];
+        cfg.exact_1x = 1;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        if (soft == NULL || vk == NULL) {
+            fail("scaled spans: no backends");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            break;
+        }
+        for (int n = 3; n <= 8; n += 5)
+            for (int threads = 1; threads <= 4; threads += 3) {
+                if (!both_scale(1, threads))
+                    continue;
+                scramble();
+                if (both_scale(n, threads))
+                    scaled_persp(n, threads);
+            }
+        vk->destroy(vk);
+        soft->destroy(soft);
+    }
+    soft = main_soft;
+    vk = main_vk;
+}
+
+/* ------------------------------------------------------------------------ */
 /* Checkpoints */
 
 static int both_begin(const char *what)
@@ -3521,6 +4302,10 @@ int main(int argc, char **argv)
     test_pool_lifetime();
     test_persp_extremes();
     test_textured_rects();
+    test_scaled_bins();
+    test_scaled_draw();
+    test_scaled_spans();
+    test_scaled_stale();
     test_checkpoints();
     test_scaled();
     test_held_self_sampling();

@@ -19,6 +19,22 @@ if(NOT MSVC)
   target_compile_options(jb-bench PRIVATE -pedantic-errors)
 endif()
 
+# --backend vk (backend.c): where the Vulkan backend is built and the
+# library is static (the backend factory, src/api/api.h, is internal; a
+# shared jitterbug does not export it), jb_create is wrapped at link time
+# (GNU ld and lld) so that the workloads' contexts can be made on Vulkan.
+if(TARGET jitterbug_vk AND NOT BUILD_SHARED_LIBS AND NOT APPLE AND NOT MSVC)
+  add_library(jb_bench_vk STATIC backend.c)
+  target_link_libraries(jb_bench_vk PRIVATE jitterbug_vk jitterbug jb_build_flags)
+  target_link_libraries(jb_bench_vk INTERFACE jitterbug_vk)
+  set_target_properties(jb_bench_vk PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  target_link_libraries(jb-bench PRIVATE jb_bench_vk)
+  target_compile_definitions(jb-bench PRIVATE JB_BENCH_VK)
+  target_link_options(jb-bench PRIVATE -Wl,--wrap=jb_create)
+  set(_jb_bench_vk ON)
+endif()
+
 # What it was built with, printed with its results.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _jb_bench_type)
 set(_jb_bench_build
@@ -41,4 +57,10 @@ jb_install_tool(jb-bench)
 # every thread count. Nothing is timed.
 if(JB_TESTS)
   add_test(NAME jb_bench_check COMMAND jb-bench --check)
+  # And on Vulkan, against the same hashes, in the Vulkan tests'
+  # environment (tests/CMakeLists.txt, jb_vk_force_tests).
+  if(_jb_bench_vk AND COMMAND jb_vk_force_tests)
+    add_test(NAME jb_bench_check_vk COMMAND jb-bench --backend vk --check)
+    jb_vk_force_tests(jb_bench_check_vk)
+  endif()
 endif()

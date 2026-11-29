@@ -23,6 +23,12 @@
  *                       emscripten, which is single-threaded)
  *     --options LIST    off,on: off is the console's look, on is precise
  *                       vertices + perspective-correct textures (off,on)
+ *     --backend NAME    soft (the default) or, in a build with the Vulkan
+ *                       backend, vk: every context on Vulkan (backend.c),
+ *                       on the device it chooses or JB_VULKAN_DEVICE's;
+ *                       the thread count then picks the queue policy's
+ *                       mode (one: each primitive drawn at once; more:
+ *                       queued), as it does for soft
  *     --frames N        timed frames per configuration (120)
  *     --warmup N        frames drawn first, untimed (10)
  *     --max-time S      stop a configuration after S seconds once it has
@@ -34,7 +40,8 @@
  *     --check           draw a few frames of each workload at a few scales,
  *                       thread counts and options and compare their hashes
  *                       with the ones stored here; exit status 1 on any
- *                       difference. Times nothing.
+ *                       difference. Times nothing. With --backend vk (given
+ *                       first), on Vulkan, against the same hashes.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -46,6 +53,9 @@
 #include <sys/utsname.h>
 
 #include "workload.h"
+#ifdef JB_BENCH_VK
+#include "backend.h"
+#endif
 
 #ifndef JB_BENCH_BUILD
 #define JB_BENCH_BUILD "unknown"
@@ -57,6 +67,8 @@ static const wl_info *const all_workloads[] = {&wl_first_light, &wl_heavy, &wl_f
 enum { NWORKLOADS = sizeof all_workloads / sizeof all_workloads[0] };
 
 static const char *const option_names[2] = {"off", "on"};
+static const char *const backend_names[2] = {"soft", "vk"};
+static int backend; /* 0 soft, 1 vk (--backend) */
 
 typedef struct {
     int workload, options, scale, threads;
@@ -216,6 +228,12 @@ static int run(int wi, int options, int scale, int threads, int frames, int warm
         if (n >= 30 && t2 - began > max_time * 1e3)
             break;
     }
+#ifdef JB_BENCH_VK
+    if (!fail && jb_bench_undrawn(w->jb) != 0) {
+        fprintf(stderr, "jb-bench: %ld primitives not drawn on Vulkan\n", jb_bench_undrawn(w->jb));
+        fail = 1;
+    }
+#endif
     w->destroy(w);
     if (!fail) {
         qsort(total, (size_t)n, sizeof *total, cmp_double);
@@ -332,6 +350,12 @@ static int check(void)
             if ((fail = draw(w, (unsigned)k, NULL, &px, &bytes)) == 0)
                 h = fnv1a(h, px, bytes);
         }
+#ifdef JB_BENCH_VK
+        if (!fail && jb_bench_undrawn(w->jb) != 0) {
+            printf("jb-bench: %ld primitives not drawn on Vulkan\n", jb_bench_undrawn(w->jb));
+            fail = 1;
+        }
+#endif
         w->destroy(w);
         if (fail)
             return 1;
@@ -376,6 +400,22 @@ static void print_machine(int markdown, int csv)
     printf("%scompiler: gcc %s\n", lead, __VERSION__);
 #endif
     printf("%sCPU: %s, %d logical CPUs online\n", lead, cpu, cpu_count());
+    printf("%sbackend: %s", lead, backend_names[backend]);
+#ifdef JB_BENCH_VK
+    if (backend == 1) {
+        jb_config c;
+        jb_context *jb;
+
+        memset(&c, 0, sizeof c);
+        if ((jb = jb_create(&c, NULL)) != NULL) {
+            printf(" (Vulkan on %s)", jb_bench_device(jb));
+            jb_destroy(jb);
+        } else {
+            printf(" (no Vulkan device)");
+        }
+    }
+#endif
+    printf("\n");
     if (uname(&u) == 0)
         printf("%ssystem: %s %s %s\n", lead, u.sysname, u.release, u.machine);
     if ((fp = fopen("/proc/loadavg", "r")) != NULL) {
@@ -566,6 +606,22 @@ int main(int argc, char **argv)
 
         if (strcmp(o, "--check") == 0)
             return check();
+        else if (strcmp(o, "--backend") == 0 && more) {
+            int which = -1;
+
+            bad = parse_names(argv[++i], &which, 1, backend_names, 2) != 1;
+#ifndef JB_BENCH_VK
+            if (which == 1) {
+                fprintf(stderr, "jb-bench: this build has no Vulkan backend\n");
+                return 2;
+            }
+#else
+            if (!bad)
+                jb_bench_use_vk(which == 1);
+#endif
+            if (!bad)
+                backend = which;
+        }
         else if (strcmp(o, "--markdown") == 0)
             markdown = 1;
         else if (strcmp(o, "--csv") == 0)

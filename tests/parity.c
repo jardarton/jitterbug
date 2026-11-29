@@ -1769,13 +1769,18 @@ static void fuzz_checkpoint(Pair *p, uint32_t seed)
     }
 }
 
-/* The stale feature: a rectangle of 1x tiles marked stale (mostly, so
+/* The last rectangle the stale feature marked (fuzz_run resets it). */
+static int stale_rect[4];
+
+/* The stale feature: a rectangle of 1x tiles marked stale (often, so
    that some stay stale until a copy, store_1x, 24-bit scanout or
-   configuration reads them), or filled in, or every stale tile filled in
-   (VRAM_GET), or exact_1x switched. */
+   configuration reads them), store_1x or a 24-bit scanout over part of
+   the last one marked (where a POKE or a load with the mask may have made
+   the planes differ, so a missed resolve shows), or a rectangle filled
+   in, or every stale tile filled in (VRAM_GET), or exact_1x switched. */
 static void fuzz_stale(Pair *p, uint32_t seed)
 {
-    int pick = below(8), x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H), k;
+    int pick = below(10), x = coord(JBI_VRAM_W), y = coord(JBI_VRAM_H), k;
     int w = below(2) ? extent(JBI_VRAM_W) : 1 + below(300);
     int h = below(2) ? extent(JBI_VRAM_H) : 1 + below(200);
 
@@ -1783,13 +1788,43 @@ static void fuzz_stale(Pair *p, uint32_t seed)
         set_what(p, "op %u of seed %u: LOWRES_MARK (%d, %d) %d x %d", p->op, seed, x, y, w, h);
         for (k = 0; k < 2; ++k)
             jbt_ops(p->ctx[k])->lowres_mark(jbi_context_backend(p->ctx[k]), x, y, w, h);
+        stale_rect[0] = x, stale_rect[1] = y, stale_rect[2] = w, stale_rect[3] = h;
     } else if (pick < 6) {
+        /* Within the last marked rectangle (wrapping as it does), at most
+           64 rows, half the time from its corner, where the raw feature
+           POKEs the 1x plane. */
+        int corner = below(2);
+        int sx = (stale_rect[0] + (corner ? 0 : below(stale_rect[2]))) & (JBI_VRAM_W - 1);
+        int sy = (stale_rect[1] + (corner ? 0 : below(stale_rect[3]))) & (JBI_VRAM_H - 1);
+        int sw = 1 + below(stale_rect[2]), sh = 1 + below(stale_rect[3] < 64 ? stale_rect[3] : 64);
+
+        if (pick == 4) {
+            uint16_t *got[2];
+
+            set_what(p, "op %u of seed %u: store_1x over stale tiles (%d, %d) %d x %d", p->op,
+                     seed, sx, sy, sw, sh);
+            observe(p, "the planes before the store");
+            for (k = 0; k < 2; ++k) {
+                got[k] = xmalloc((size_t)sw * sh * sizeof *got[k]);
+                jbi_store_1x(p->ctx[k], sx, sy, sw, sh, got[k]);
+            }
+            compare_pixels(p, "the pixels stored", got[0], got[1], (size_t)sw * sh, sw);
+            observe(p, "the planes after the store");
+            free(got[0]);
+            free(got[1]);
+        } else {
+            sw = sw > 682 ? 682 : sw;
+            set_what(p, "op %u of seed %u: 24-bit scanout over stale tiles (%d, %d) %d x %d",
+                     p->op, seed, sx, sy, sw, sh);
+            compare_scanout(p, sx, sy, sw, sh, 1, 1);
+        }
+    } else if (pick < 8) {
         set_what(p, "op %u of seed %u: LOWRES_RESOLVE (%d, %d) %d x %d", p->op, seed, x, y, w,
                  h);
         for (k = 0; k < 2; ++k)
             jbt_ops(p->ctx[k])->lowres_resolve(jbi_context_backend(p->ctx[k]), x, y, w, h);
         observe(p, "the planes after LOWRES_RESOLVE");
-    } else if (pick == 6) {
+    } else if (pick == 8) {
         set_what(p, "op %u of seed %u: VRAM_GET", p->op, seed);
         for (k = 0; k < 2; ++k)
             jbt_ops(p->ctx[k])->resolve(jbi_context_backend(p->ctx[k]));
@@ -1804,7 +1839,8 @@ static void fuzz_stale(Pair *p, uint32_t seed)
 }
 
 /* The raw feature: a POKE of random pixels into a rectangle of either
-   plane (the scaled one where there is one), or HIRES_REPLICATE; neither
+   plane (the scaled one where there is one; the 1x one half the time at
+   the stale feature's last marked rectangle), or HIRES_REPLICATE; neither
    while a checkpoint is active (backend.h), when the op does nothing. */
 static void fuzz_raw(Pair *p, uint32_t seed, uint16_t *pixels)
 {
@@ -1814,6 +1850,12 @@ static void fuzz_raw(Pair *p, uint32_t seed, uint16_t *pixels)
         plane = JBI_PLANE_1X, pw = JBI_VRAM_W, ph = JBI_VRAM_H;
     x = below(pw);
     y = below(ph);
+    if (plane == JBI_PLANE_1X && below(2)) {
+        /* Where the stale feature last marked, so that the 1x plane there
+           differs from its blocks' averages and a missed resolve shows. */
+        x = stale_rect[0];
+        y = stale_rect[1];
+    }
     w = 1 + below(below(4) == 0 ? pw - x : (pw - x < 64 ? pw - x : 64));
     h = 1 + below(below(4) == 0 ? ph - y : (ph - y < 64 ? ph - y : 64));
     if (checkpoint_active) {
@@ -1879,6 +1921,9 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     checkpoint_active = 0;
     checkpoint_probe = 0;
     last_tpage = last_clut = 0;
+    stale_rect[0] = stale_rect[1] = 0;
+    stale_rect[2] = JBI_VRAM_W;
+    stale_rect[3] = JBI_VRAM_H;
     for (i = 0; i < (int)(sizeof kinds / sizeof kinds[0]); ++i)
         total += (features & kinds[i].feature) ? kinds[i].weight : 0;
     rng_state = seed * 2654435761u + 0x9e3779b9u;

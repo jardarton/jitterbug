@@ -1852,15 +1852,16 @@ endif()
 #   seed_03-textures_vk ... seed_23-persp_clamp_1x_vk   the scenes the
 #                              earlier phases do not replay, replayed on
 #                              Vulkan against their hashes
-#   parity_vk_scaled_undrawn   a stream of triangles at 2x on Vulkan,
-#                              which draws the scaled plane's transfers
-#                              and fills but not yet primitives' scaled
-#                              pass: it differs by its report of undrawn
-#                              primitives (exit status 1,
-#                              jbt_unsupported_draws), never by luck
-#                              agreeing (it was parity_vk_scaled_refused,
-#                              when a scale above 1 was refused)
-#   parity_vk_scaled_undrawn_reference   the same with Vulkan as the
+#   parity_vk_phantom_undrawn  a stream of rectangles at 2x on Vulkan
+#                              counting each as not drawn though it draws
+#                              it (vk-phantom-undrawn, backend_select.h):
+#                              it differs by that report alone (exit
+#                              status 1, jbt_unsupported_draws on Vulkan's
+#                              own count), as a backend that left any
+#                              primitive undrawn would (it was
+#                              parity_vk_scaled_undrawn while the scaled
+#                              pass was missing)
+#   parity_vk_phantom_undrawn_reference   the same with it as the
 #                              reference
 #   parity_fuzz_phase5_vk, parity_fuzz_phase5_4t_vk   parity_fuzz_all's
 #                              first 16 seeds on Vulkan (every feature,
@@ -1892,9 +1893,10 @@ endif()
 #                              the public API's stored-hash scenes and the
 #                              examples with jb_create forced onto Vulkan
 #   vk_force_undrawn, vk_force_undrawn_teardown   vk_force.c's guard: a
-#                              rectangle left undrawn on Vulkan (at 2x) by a
-#                              program that returns 0, its contexts left
-#                              live or destroyed, must exit 1 with the report
+#                              rectangle counted as undrawn on Vulkan (at
+#                              2x, JB_VK_FORCE_PHANTOM) by a program that
+#                              returns 0, its contexts left live or
+#                              destroyed, must exit 1 with the report
 #                              (vk_force.c): every 1x run on Vulkan, on one
 #                              thread and four, against the stored hashes
 # With those, every 1x seed scene and conformance stream is compared on
@@ -2127,7 +2129,8 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     endif()
     list(APPEND _jb_vk_phase5_api ${_jb_vk_api})
     # vk_force's own guard: a program leaving a primitive undrawn on
-    # Vulkan (a context at 1x set to 2x draws a rectangle) and returning
+    # Vulkan (a context at 1x set to 2x draws a rectangle, which
+    # JB_VK_FORCE_PHANTOM counts as not drawn: vk_force.c) and returning
     # 0, its contexts destroyed or left live, exits 1 with the report.
     add_executable(test_vk_force_undrawn vk_force_undrawn.c)
     target_link_libraries(test_vk_force_undrawn PRIVATE jb_vk_force jb_build_flags)
@@ -2143,29 +2146,30 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
     ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5}
     ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity})
-  jb_expect_status(parity_vk_scaled_undrawn 1
-    "vk \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
-    NOT "Vulkan validation error"
-    COMMAND test_parity --scale 2 fuzz 1 1 100 phase3)
+  jb_expect_status(parity_vk_phantom_undrawn 1
+    "vk-phantom-undrawn \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
+    NOT "Vulkan validation error" NOT "LOCALISED"
+    COMMAND test_parity --backend vk-phantom-undrawn --scale 2 fuzz 1 1 100 rect)
   # And with Vulkan as the reference.
-  jb_expect_status(parity_vk_scaled_undrawn_reference 1
-    "vk \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
-    NOT "Vulkan validation error"
-    COMMAND test_parity --reference vk --backend soft --scale 2 fuzz 1 1 100 phase3)
-  set_tests_properties(parity_vk_scaled_undrawn parity_vk_scaled_undrawn_reference PROPERTIES
+  jb_expect_status(parity_vk_phantom_undrawn_reference 1
+    "vk-phantom-undrawn \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
+    NOT "Vulkan validation error" NOT "LOCALISED"
+    COMMAND test_parity --reference vk-phantom-undrawn --backend soft --scale 2
+      fuzz 1 1 100 rect)
+  set_tests_properties(parity_vk_phantom_undrawn parity_vk_phantom_undrawn_reference PROPERTIES
     LABELS "parity;vk")
   set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)
   if(_jb_vk_validation)
     list(APPEND _jb_vk_run_env JB_VULKAN_VALIDATION=1)
   endif()
-  set_tests_properties(${_jb_vk_variants} parity_vk_scaled_undrawn
-    parity_vk_scaled_undrawn_reference
+  set_tests_properties(${_jb_vk_variants} parity_vk_phantom_undrawn
+    parity_vk_phantom_undrawn_reference
     PROPERTIES ENVIRONMENT "${_jb_vk_run_env}")
   set_tests_properties(${_jb_vk_variants} PROPERTIES
     FAIL_REGULAR_EXPRESSION "Vulkan validation error")
   if(_jb_vk_env_mod)
-    set_tests_properties(${_jb_vk_variants} parity_vk_scaled_undrawn
-    parity_vk_scaled_undrawn_reference
+    set_tests_properties(${_jb_vk_variants} parity_vk_phantom_undrawn
+    parity_vk_phantom_undrawn_reference
       PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
   endif()
   # jb_vk_force_tests(TEST...): tests of programs linked with jb_vk_force,
@@ -2193,7 +2197,8 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     # The environment of the others, but not their failing regular
     # expression: these must print the report, and exit 1 for it.
     get_property(_env GLOBAL PROPERTY JB_VK_TEST_ENV)
-    set_tests_properties(${_jb_vk_force_guard} PROPERTIES LABELS "phase6;vk" ENVIRONMENT "${_env}")
+    set_tests_properties(${_jb_vk_force_guard} PROPERTIES LABELS "phase6;vk"
+      ENVIRONMENT "${_env};JB_VK_FORCE_PHANTOM=1")
     if(_jb_vk_env_mod)
       set_tests_properties(${_jb_vk_force_guard} PROPERTIES
         ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")

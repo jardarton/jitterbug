@@ -1,12 +1,14 @@
 /*
  * vk_force_undrawn: tests/vk_force.c's guard against primitives left
  * undrawn on Vulkan. Linked with jb_vk_force, so both contexts made here at
- * 1x are on Vulkan; one is then set to 2x (jb_set_scale), where the Vulkan
- * backend does not draw a primitive's scaled pass yet, and draws a
- * rectangle there. With --teardown both contexts are destroyed before
- * returning, without it they are left live; either way the program returns
- * 0, and the guard must make it exit with status 1 and print
- * "jb_vk_force: 1 primitive not drawn on Vulkan" (tests/CMakeLists.txt).
+ * 1x are on Vulkan, and run with JB_VK_FORCE_PHANTOM=1, so a rectangle is
+ * counted as not drawn (vk_force.c: the backend draws everything, so only
+ * that makes the count nonzero). One draws nothing; the other is set to 2x
+ * (jb_set_scale) and draws one rectangle there. With --teardown both
+ * contexts are destroyed before returning, without it they are left live;
+ * either way the program returns 0, and the guard must make it exit with
+ * status 1 and print "jb_vk_force: 1 primitive not drawn on Vulkan"
+ * (tests/CMakeLists.txt).
  *
  *   test_vk_force_undrawn [--teardown]
  */
@@ -35,7 +37,7 @@ int main(int argc, char **argv)
         printf("no contexts\n");
         return 2;
     }
-    jb_gp0(a, rect, 5);
+    jb_gp0(a, rect, 2);
     jb_gp0(b, rect, 5);
     jb_vram_read(b, 8, 8, 1, 1, &px);
     if (teardown) {

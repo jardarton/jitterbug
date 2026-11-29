@@ -26,7 +26,12 @@
  *                     reports one primitive it did not draw once it has
  *                     been given any (jbt_unsupported_draws): a backend
  *                     that does not support everything yet, whose pixels
- *                     agree.
+ *                     agree;
+ *   vk-phantom-undrawn  the Vulkan backend, drawing everything, that
+ *                     counts every rectangle among the primitives it did
+ *                     not draw (jbi_vk_options.phantom_rects): the same on
+ *                     Vulkan's own count, which nothing else makes
+ *                     nonzero.
  * Any other name, or a backend that cannot be created (with why:
  * unsupported or out of memory), also fails with exit status 2.
  *

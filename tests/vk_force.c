@@ -26,6 +26,11 @@
  * (and the tests fail on the line too): a run that left primitives
  * undrawn must not pass because its hashes happened to match.
  *
+ * With JB_VK_FORCE_PHANTOM set to 1 the contexts on Vulkan count every
+ * rectangle among the primitives not drawn (jbi_vk_options.phantom_rects),
+ * though they draw it, so that the guard above can be shown to fail a run
+ * (vk_force_undrawn.c): the backend itself leaves nothing undrawn.
+ *
  * The counters are the program's own (no context's state): contexts are
  * created and destroyed on one thread in every program this is linked
  * into.
@@ -92,7 +97,14 @@ jb_context *__wrap_jb_create(const jb_config *config, jb_result *result)
     jb_context *jb;
 
     ++on_vk;
-    jb = jbi_api_create(config, jbi_vk_factory, NULL, result);
+    {
+        static jbi_vk_options phantom;
+        const char *e = getenv("JB_VK_FORCE_PHANTOM");
+
+        phantom.phantom_rects = e != NULL && e[0] == '1' && e[1] == '\0';
+        jb = jbi_api_create(config, jbi_vk_factory, phantom.phantom_rects ? &phantom : NULL,
+                            result);
+    }
     if (jb != NULL) {
         if (nlive == cap_live) {
             size_t cap = cap_live != 0 ? 2 * cap_live : 16;

@@ -88,6 +88,12 @@ typedef struct jbi_vk_options {
     /* Tests only: calls made to fail (above), up to JBI_VK_FAULTS. */
     const jbi_vk_fault *faults;
     int nfaults;
+    /* Tests only: nonzero, every rectangle is counted among the primitives
+       not drawn (jbi_vk_unsupported_draws), though it is drawn, as a
+       backend that did not draw everything would count it: the guards on
+       that count (tests/vk_force.c, tests/backend_select.c) are tested
+       with it, now that nothing else is counted. */
+    int phantom_rects;
 } jbi_vk_options;
 
 /*
@@ -122,7 +128,7 @@ typedef struct jbi_vk jbi_vk;
 jbi_vk *jbi_vk_from(jbi_backend *b);
 
 /* How many primitives were submitted that this version does not draw in
-   full (vk.c, "Drawing"): none. */
+   full (vk.c, "Drawing"): none, but for jbi_vk_options.phantom_rects. */
 long jbi_vk_unsupported_draws(const jbi_vk *v);
 
 /* Whether the device failed after creation (lost, or out of memory in a

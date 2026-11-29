@@ -162,6 +162,7 @@ struct jbi_vk {
     int persp_span, persp_span_1x; /* jbi_config's, after their defaults */
     jbi_backend_test test;         /* the test-only operations (vk.c) */
     long unsupported;
+    int phantom_rects; /* jbi_vk_options' (tests only) */
     int failed;
     uint64_t dispatches, copies, submits, staged;
     VkResult fail_result; /* the first failure's (jbi_vk_fail) */

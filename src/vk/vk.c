@@ -548,8 +548,8 @@ static void vk_submit(jbi_backend *b, const jbi_prim *p)
     /* Every primitive goes to the policy, so that its CLUT cache,
        snapshots, hazards, stale tiles and flushes stay the software
        backend's; one this version would not draw is counted (none:
-       "Drawing"). */
-    if (!jbi_vk_draws(p))
+       "Drawing"; a rectangle for phantom_rects, vk.h). */
+    if (!jbi_vk_draws(p) || (s->phantom_rects && p->kind == JBI_PRIM_RECT))
         ++s->unsupported;
     jbi_policy_submit(&s->policy, p);
 }
@@ -747,6 +747,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     if (s == NULL)
         return NULL;
     s->alloc = cfg->alloc;
+    s->phantom_rects = opt != NULL && opt->phantom_rects;
     r = jbi_vk_queue_alloc(s);
     if (r == JBI_VK_OK)
         r = jbi_vk_device_open(&s->dev, opt, &s->alloc, cfg->log, cfg->log_user);

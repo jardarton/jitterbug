@@ -1,10 +1,6 @@
 /*
  * The Vulkan backend's loader, instance and device (loader.h).
  */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L /* dlopen */
-#endif
-
 #include "vk/loader.h"
 
 #include <stdarg.h>
@@ -12,11 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
+#include "vk/dynlib.h"
 
 void jbi_vk_log(const jbi_vk_device *d, const char *fmt, ...)
 {
@@ -65,41 +57,20 @@ int jbi_vk_result(VkResult r)
 /* ------------------------------------------------------------------------ */
 /* The loader */
 
-/* A function pointer from a symbol: ISO C has no conversion between object
-   and function pointers, so the bytes are copied (POSIX guarantees they
-   are the same size for dlsym). */
+/* The loader's entry point, from the library (dynlib.h). */
 static PFN_vkGetInstanceProcAddr entry_point(void *lib)
 {
-    PFN_vkGetInstanceProcAddr fn = NULL;
-#ifdef _WIN32
-    FARPROC p = GetProcAddress((HMODULE)lib, "vkGetInstanceProcAddr");
-
-    memcpy(&fn, &p, sizeof fn);
-#else
-    void *p = dlsym(lib, "vkGetInstanceProcAddr");
-
-    _Static_assert(sizeof p == sizeof fn, "function and object pointers differ in size");
-    memcpy(&fn, &p, sizeof fn);
-#endif
-    return fn;
+    return (PFN_vkGetInstanceProcAddr)jbi_dynlib_symbol(lib, "vkGetInstanceProcAddr");
 }
 
 static void *open_lib(const char *name)
 {
-#ifdef _WIN32
-    return (void *)LoadLibraryA(name);
-#else
-    return dlopen(name, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
-#endif
+    return jbi_dynlib_open(name);
 }
 
 static void close_lib(void *lib)
 {
-#ifdef _WIN32
-    FreeLibrary((HMODULE)lib);
-#else
-    dlclose(lib);
-#endif
+    jbi_dynlib_close(lib);
 }
 
 static int open_loader(jbi_vk_device *d, const char *name)
@@ -670,7 +641,7 @@ void jbi_vk_device_abandon(jbi_vk_device *d)
     d->messenger = VK_NULL_HANDLE;
     d->device = VK_NULL_HANDLE;
     d->instance = VK_NULL_HANDLE;
-    d->lib = NULL; /* RTLD_NODELETE keeps it mapped regardless */
+    d->lib = NULL; /* never unloaded regardless (dynlib.h) */
 }
 
 void jbi_vk_device_close(jbi_vk_device *d)

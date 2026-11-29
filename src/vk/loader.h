@@ -9,11 +9,13 @@
  * volk keeps its function pointers in writable globals, which the library
  * has none of (tests/exports.cmake). Here each backend has its tables, so
  * contexts on different threads (include/jitterbug.h) create and use
- * theirs independently; dlopen is reference-counted and thread-safe.
+ * theirs independently; opening a library is reference-counted and
+ * thread-safe.
  *
- * libvulkan is opened RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE: every symbol
- * resolved up front, none put in the global namespace, and the library
- * never unmapped, so that LeakSanitizer can still name its frames at exit
+ * libvulkan (vulkan-1.dll on Windows) is opened through dynlib.h: every
+ * symbol resolved up front, none put in the global namespace, and the
+ * library never unloaded (RTLD_NODELETE, or a pinned module on Windows),
+ * so that LeakSanitizer can still name its frames at exit
  * (tests/lsan.supp suppresses the driver's own leaks by them).
  */
 #ifndef JBI_VK_LOADER_H
@@ -106,7 +108,7 @@ typedef struct jbi_vk_fns {
 /* The device a backend runs on. Its address is the validation callback's
    user data, so it must not move while open. */
 typedef struct jbi_vk_device {
-    void *lib; /* the loader (dlopen) */
+    void *lib; /* the loader (jbi_dynlib_open) */
     jbi_vk_fns vk;
     VkInstance instance;
     VkDebugUtilsMessengerEXT messenger;

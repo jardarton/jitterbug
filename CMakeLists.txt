@@ -334,6 +334,7 @@ if(JB_HAVE_VULKAN)
   set(_jb_vk_sources
     src/vk/batch.c
     src/vk/draw.c
+    src/vk/dynlib.c
     src/vk/entry.c
     src/vk/loader.c
     src/vk/scaled.c

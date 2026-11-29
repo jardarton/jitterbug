@@ -1914,7 +1914,7 @@ endif()
 #                              parity_jbc_2x and parity_fuzz_all_3x with
 #                              Vulkan as the candidate
 #   friendly_scene_vk, sprite_scene_vk, draw3d_scene_vk, api_golden_vk,
-#   console_scene_vk, console_scene_4t_vk, first_light_vk,
+#   api_golden_scale3_vk, console_scene_vk, console_scene_4t_vk, first_light_vk,
 #   first_light_4t_vk, demo_vk, demo_4t_vk, demo_gaps_*_vk,
 #   demo_fade_1x_vk, demo_fade_2x_vk, demo_pier_vk
 #                              the public API's stored-hash scenes and the
@@ -2196,12 +2196,12 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   add_test(NAME parity_seed_scale3_vk COMMAND test_parity --scale 3 seed ${_jb_seed_traces})
   add_test(NAME parity_fuzz_all_3x_vk
     COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
-  set(_jb_vk_phase6_seed parity_seed_vk parity_seed_scale3_vk parity_fuzz_all_3x_vk)
-  if(JB_THREADS)
-    add_test(NAME parity_jbc_2x_vk
-      COMMAND test_parity --passes 8 --scale 2 --threads 4 jbc ${JB_CONFORMANCE_LISTS})
-    list(APPEND _jb_vk_phase6_seed parity_jbc_2x_vk)
-  endif()
+  # parity_jbc_2x_vk asks for four threads as parity_jbc_2x does, in every
+  # build (one where there are none, on both backends alike).
+  add_test(NAME parity_jbc_2x_vk
+    COMMAND test_parity --passes 8 --scale 2 --threads 4 jbc ${JB_CONFORMANCE_LISTS})
+  set(_jb_vk_phase6_seed parity_seed_vk parity_seed_scale3_vk parity_fuzz_all_3x_vk
+    parity_jbc_2x_vk)
   set_tests_properties(${_jb_vk_phase6_seed} PROPERTIES LABELS "backend;parity;phase6;vk")
   list(APPEND _jb_vk_phase6 ${_jb_vk_phase6_seed})
   # The public API's stored-hash scenes with jb_create forced onto
@@ -2235,6 +2235,7 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     set_target_properties(test_api_golden_vk PROPERTIES
       C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     add_test(NAME api_golden_vk COMMAND test_api_golden_vk ${_jb_seed_traces})
+    add_test(NAME api_golden_scale3_vk COMMAND test_api_golden_vk --scale 3 ${_jb_seed_traces})
     add_executable(test_console_scene_vk console_scene/main.c)
     target_link_libraries(test_console_scene_vk PRIVATE console_scene jb_vk_force jb_build_flags)
     set_target_properties(test_console_scene_vk PROPERTIES
@@ -2242,7 +2243,7 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     add_test(NAME console_scene_vk
       COMMAND test_console_scene_vk --threads 1
         --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
-    list(APPEND _jb_vk_api api_golden_vk console_scene_vk)
+    list(APPEND _jb_vk_api api_golden_vk api_golden_scale3_vk console_scene_vk)
     if(JB_THREADS)
       add_test(NAME console_scene_4t_vk
         COMMAND test_console_scene_vk --threads 4

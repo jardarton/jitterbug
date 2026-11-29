@@ -4,7 +4,7 @@
  *
  * Memory
  * ------
- * Three buffers of the backend's own, a fourth above 1x, one or two more
+ * Four buffers of the backend's own, a fifth above 1x, one or two more
  * once a checkpoint begins, and one per batch:
  *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
  *     pixels a word (src/vk/shaders/vram.glsl), device-local. Every shader
@@ -19,10 +19,12 @@
  *     PALETTE_SAVE and PALETTE_RESTORE use the second. Only those copies
  *     write it; draw.comp reads a 4- or 8-bit primitive's palette from
  *     the slot its record names (texture.glsl).
- *   - the readback buffer, all of VRAM, a word (transfer.c, "the mark": a
- *     readback that did not run is a lost device) and a word a batch
- *     (batch.c, "Marks": a submission that did not run is one too), the
- *     words zeroed by the host at creation (marks_zero), host-visible
+ *   - the marks, host-visible: a word (transfer.c, "the mark": a readback
+ *     that did not run is a lost device) and a word a batch (batch.c,
+ *     "Marks": a submission that did not run is one too), each in a slot
+ *     of 256 bytes, whole atoms of its own (vk_state.h), zeroed by the
+ *     host at creation (marks_zero).
+ *   - the readback buffer, all of VRAM, host-visible
  *     (cached where there is such memory): store and scanout copy the
  *     rows they need into it
  *     and wait, in bands of rows where a scaled plane's are more than it

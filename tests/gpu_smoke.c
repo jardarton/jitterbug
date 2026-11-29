@@ -170,6 +170,10 @@ int main(int argc, char **argv)
     uint16_t *buf = NULL;
     size_t cap = 0;
 
+    /* Unbuffered, so that a run stopped from outside leaves its output
+       (Windows' runtime has no line buffering). */
+    setvbuf(stdout, NULL, _IONBF, 0);
+
     if (argc > 1 && !only_1x) {
         fprintf(stderr, "usage: test_gpu_smoke [--1x]\n");
         return 2;

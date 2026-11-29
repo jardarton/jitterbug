@@ -2626,6 +2626,10 @@ int main(int argc, char **argv)
     int i = 1, k, differ_count = 0, inputs = 0;
     const char *mode, *why;
 
+    /* Unbuffered, so that a run stopped from outside leaves its output
+       (Windows' runtime has no line buffering). */
+    setvbuf(stdout, NULL, _IONBF, 0);
+
     opt.name[1] = jbt_backend_name();
     for (; i < argc && strncmp(argv[i], "--", 2) == 0; ++i) {
         if (strcmp(argv[i], "--backend") == 0 && i + 1 < argc)

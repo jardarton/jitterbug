@@ -469,6 +469,10 @@ int main(int argc, char **argv)
     jbi_vk *v;
     int scale, result, op;
 
+    /* Unbuffered, so that a run stopped from outside leaves its output
+       (Windows' runtime has no line buffering). */
+    setvbuf(stdout, NULL, _IONBF, 0);
+
     memset(&opt, 0, sizeof opt);
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--validation") == 0) {

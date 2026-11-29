@@ -1343,6 +1343,10 @@ int main(int argc, char **argv)
 {
     int i = 1, sequence = 0, threads = 0, failures = 0;
 
+    /* Unbuffered, so that a run stopped from outside leaves its output
+       (Windows' runtime has no line buffering). */
+    setvbuf(stdout, NULL, _IONBF, 0);
+
     for (; i < argc && argv[i][0] == '-'; ++i) {
         if (strcmp(argv[i], "--sequence") == 0) {
             sequence = 1;

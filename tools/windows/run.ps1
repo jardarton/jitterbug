@@ -128,6 +128,10 @@ function Invoke-Program([string]$exe, [string[]]$arguments, [string]$log, [strin
             Remove-Item $part
         }
     }
+    if ($status -eq -1) {
+        Add-Content -Path $log -Encoding ASCII `
+            -Value "> timed out after $TimeoutMinutes min: stopped (the output above is what it printed)"
+    }
     return $status
 }
 
@@ -165,7 +169,7 @@ function Step([string]$name, [string]$what, [bool]$vk, [string]$exe, [string[]]$
     $result = "PASS"
     $why = ""
     if ($status -eq -1) {
-        $result = "FAIL"; $why = "timed out after $TimeoutMinutes min"
+        $result = "FAIL"; $why = ("timed out: stopped after {0:N0} s (-TimeoutMinutes {1})" -f $secs, $TimeoutMinutes)
     } elseif ($status -ne 0) {
         $result = "FAIL"; $why = "exit status $status"
     } elseif ($text -match $FailPattern) {
@@ -423,14 +427,16 @@ try {
 # System log's Display event 4101) during the run: each one a lost device
 # for the step then running, which must have failed for it.
 $tdrs = @()
-$tdrNote = "not readable here"
+$tdrNote = "Display 4101 events (GPU resets) not readable here"
 try {
     $tdrs = @(Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Display";
                                               Id = 4101; StartTime = $RunStart } -ErrorAction Stop)
-    $tdrNote = "$($tdrs.Count)"
+    $tdrNote = "$($tdrs.Count) Display 4101 events (GPU resets) since the steps began"
 } catch {
     # None found is an error of its own id, in every language.
-    if ($_.FullyQualifiedErrorId -like "NoMatchingEventsFound*") { $tdrNote = "0" }
+    if ($_.FullyQualifiedErrorId -like "NoMatchingEventsFound*") {
+        $tdrNote = "0 Display 4101 events (GPU resets) since the steps began"
+    }
 }
 $counts = "{0} passed, {1} failed, {2} skipped, of {3} steps in {4:N0} s" -f $pass, $fail, $skip,
           $Steps.Count, $total
@@ -448,7 +454,7 @@ foreach ($g in $gpus) { [void]$out.Add("GPU:      $($g.Name), driver $($g.Driver
 foreach ($d in $Devices) { [void]$out.Add(("devices:  {0}: {1} [{2}]" -f $d.Index, $d.Name, $d.Wide)) }
 [void]$out.Add("options:  SeedScale $SeedScale, Quick $Quick, Validation $Validation, " +
               "KeepImplicitLayers $KeepImplicitLayers, Only '$Only'")
-[void]$out.Add("TDRs:     $tdrNote Display 4101 events (GPU resets) since the steps began")
+[void]$out.Add("TDRs:     $tdrNote")
 foreach ($e in $tdrs) { [void]$out.Add("TDR:      $($e.TimeCreated): $($e.Message)") }
 [void]$out.Add("")
 [void]$out.Add($counts)

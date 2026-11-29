@@ -674,6 +674,10 @@ int main(int argc, char **argv)
     result *res;
     int nres = 0;
 
+    /* Unbuffered, so that a run stopped from outside leaves its output
+       (Windows' runtime has no line buffering). */
+    setvbuf(stdout, NULL, _IONBF, 0);
+
     for (i = 0; i < NWORKLOADS; ++i)
         wl_names[i] = all_workloads[i]->name;
     for (i = 1; i < argc; ++i) {

@@ -3786,7 +3786,9 @@ static void test_work_split(void)
  * fails the backend as lost (VK_ERROR_DEVICE_LOST), and returns zeros, not
  * whatever the readback buffer held: jbi_vk_options.drop_readbacks records
  * no copy and no mark. The pixels loaded are read back as zeros, the
- * failure is -4, and nothing more is submitted.
+ * failure is -4, the backend says it is lost for the core
+ * (jbi_backend.lost, which jb_check reports as JB_ERROR_DEVICE_LOST:
+ * vk_entry.c), and nothing more is submitted.
  */
 static void test_readback_mark(void)
 {
@@ -3808,12 +3810,14 @@ static void test_readback_mark(void)
     }
     v = jbi_vk_from(b);
     quiet_log = 1;
-    if (jbi_vk_failure(v) != 0)
+    if (jbi_vk_failure(v) != 0 || b->lost)
         fail("readback mark: failed before anything was read back");
     b->load(b, 10, 10, 4, 1, px, mask_of(0, 0));
     b->store(b, 10, 10, 4, 1, got);
     if (!jbi_vk_failed(v) || jbi_vk_failure(v) != -4) /* VK_ERROR_DEVICE_LOST */
         fail("readback mark: a readback that did not run is not a lost device");
+    if (!b->lost)
+        fail("readback mark: the loss is not told to the core (jbi_backend.lost)");
     if (got[0] != 0 || got[1] != 0 || got[2] != 0 || got[3] != 0)
         fail("readback mark: a readback that did not run returned pixels");
     jbi_vk_stats_get(v, &st0);
@@ -3825,7 +3829,7 @@ static void test_readback_mark(void)
         fail("readback mark: submitted after the device was lost");
     b->destroy(b);
     quiet_log = 0;
-    checks += 4;
+    checks += 5;
 }
 
 /*

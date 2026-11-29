@@ -1685,6 +1685,11 @@ endif()
 #                       checkpoint, config, stale tiles marked and resolved,
 #                       raw plane writes, scale changes) at 3x on four
 #                       threads with exact_1x off
+#   parity_fuzz_draw_3x the scaled pass's drawing at 3x on three threads:
+#                       triangles, lines and rectangles, textured, with
+#                       sub-pixel positions and slivers (precise), VRAM
+#                       loaded at 1x first (preload), the cache and
+#                       configuration switched
 # and they carry the labels "backend" and "parity" (with the phase whose
 # features they need: phase2, phase3, phase4 for parity_jbc and
 # parity_fuzz_all, which are 1x, and the line, rect and tex ones, or
@@ -1745,6 +1750,9 @@ add_test(NAME parity_fuzz_all_3x
   COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
 add_test(NAME parity_fuzz_vram_3x
   COMMAND test_parity --scale 3 --threads 4 --exact-1x 0 fuzz 1 10 300 vram)
+add_test(NAME parity_fuzz_draw_3x
+  COMMAND test_parity --scale 3 --threads 3 fuzz 1 10 300
+    tri,line,rect,tex,cache,config,mask,precise,preload)
 set_tests_properties(parity_fuzz_phase2 PROPERTIES LABELS "backend;parity;phase2")
 set_tests_properties(parity_fuzz_phase3 PROPERTIES LABELS "backend;parity;phase3")
 set_tests_properties(parity_fuzz_lines_rects PROPERTIES LABELS "backend;parity;phase4")
@@ -1752,7 +1760,7 @@ set_tests_properties(parity_fuzz_tex PROPERTIES LABELS "backend;parity;phase4")
 set_tests_properties(parity_jbc PROPERTIES LABELS "backend;parity;phase4")
 set_tests_properties(parity_fuzz_all PROPERTIES LABELS "backend;parity;phase5")
 set_tests_properties(parity_seed parity_seed_scale3 parity_jbc_2x parity_fuzz_all_3x
-  parity_fuzz_vram_3x PROPERTIES LABELS "backend;parity;phase6")
+  parity_fuzz_vram_3x parity_fuzz_draw_3x PROPERTIES LABELS "backend;parity;phase6")
 jb_expect_status(parity_broken_copy 1
   "LOCALISED fuzz seed 1[^\n]*first mismatch is in the planes, at op [0-9]+ of seed 1: copy"
   COMMAND test_parity --backend soft-broken-copy fuzz 1 3 200 phase2)
@@ -2045,6 +2053,32 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
     endforeach()
   endforeach()
   set_tests_properties(${_jb_vk_phase6_parity} PROPERTIES LABELS "backend;parity;phase6;vk")
+  # Phase 6, the scaled pass's drawing: streams of drawing, their textures
+  # loaded at 1x before the scale is set (preload), with sub-pixel
+  # positions and slivers (precise): parity_fuzz_draw_<n>x_vk at 2x, 3x
+  # and 4x on 16 seeds, 8x on 8, and the same on four threads (_4t_vk,
+  # the policy's queue split: self-sampling primitives ALONE).
+  set(_jb_vk_draw_features tri,line,rect,tex,cache,config,mask,precise,preload)
+  set(_jb_vk_phase6_draw "")
+  foreach(_n 2 3 4 8)
+    if(_n EQUAL 8)
+      set(_last 8)
+    else()
+      set(_last 16)
+    endif()
+    add_test(NAME parity_fuzz_draw_${_n}x_vk
+      COMMAND test_parity --scale ${_n} fuzz 1 ${_last} 300 ${_jb_vk_draw_features})
+    list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_vk)
+    if(JB_THREADS)
+      math(EXPR _first "${_last} + 1")
+      math(EXPR _end "${_last} * 2")
+      add_test(NAME parity_fuzz_draw_${_n}x_4t_vk
+        COMMAND test_parity --scale ${_n} --threads 4 --require-threads 4
+          fuzz ${_first} ${_end} 300 ${_jb_vk_draw_features})
+      list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_4t_vk)
+    endif()
+  endforeach()
+  set_tests_properties(${_jb_vk_phase6_draw} PROPERTIES LABELS "backend;parity;phase6;vk")
   add_test(NAME checkpoint_vk COMMAND test_checkpoint --1x)
   add_test(NAME clut_cache_vk COMMAND test_clut_cache --1x)
   add_test(NAME gpu_smoke_vk COMMAND test_gpu_smoke --1x)
@@ -2145,15 +2179,15 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   set_tests_properties(${_jb_vk_phase5} PROPERTIES LABELS "backend;phase5;vk")
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
     ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4} ${_jb_vk_phase5}
-    ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity})
+    ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity} ${_jb_vk_phase6_draw})
   jb_expect_status(parity_vk_phantom_undrawn 1
     "vk-phantom-undrawn \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
-    NOT "Vulkan validation error" NOT "LOCALISED"
+    NOT "Vulkan validation error|LOCALISED"
     COMMAND test_parity --backend vk-phantom-undrawn --scale 2 fuzz 1 1 100 rect)
   # And with Vulkan as the reference.
   jb_expect_status(parity_vk_phantom_undrawn_reference 1
     "vk-phantom-undrawn \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
-    NOT "Vulkan validation error" NOT "LOCALISED"
+    NOT "Vulkan validation error|LOCALISED"
     COMMAND test_parity --reference vk-phantom-undrawn --backend soft --scale 2
       fuzz 1 1 100 rect)
   set_tests_properties(parity_vk_phantom_undrawn parity_vk_phantom_undrawn_reference PROPERTIES

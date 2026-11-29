@@ -2056,13 +2056,16 @@ if(TARGET jitterbug_vk AND JB_LAVAPIPE_ICD)
   # Phase 6, the scaled pass's drawing: streams of drawing, their textures
   # loaded at 1x before the scale is set (preload), with sub-pixel
   # positions and slivers (precise): parity_fuzz_draw_<n>x_vk at 2x, 3x
-  # and 4x on 16 seeds, 8x on 8, and the same on four threads (_4t_vk,
-  # the policy's queue split: self-sampling primitives ALONE).
+  # and 4x on 16 seeds, 8x on 8, 5x, 6x and 7x on 4 (the other scales soft
+  # draws), and the same on four threads (_4t_vk, the policy's queue
+  # split: self-sampling primitives ALONE).
   set(_jb_vk_draw_features tri,line,rect,tex,cache,config,mask,precise,preload)
   set(_jb_vk_phase6_draw "")
-  foreach(_n 2 3 4 8)
+  foreach(_n 2 3 4 5 6 7 8)
     if(_n EQUAL 8)
       set(_last 8)
+    elseif(_n GREATER 4)
+      set(_last 4)
     else()
       set(_last 16)
     endif()

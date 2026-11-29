@@ -40,8 +40,8 @@ enum {
        (vk.c, "Textures") of half of VRAM at 8x is 15.7 million pixels for
        one invocation, some 20 s on an integrated Radeon. Drawing is cut
        into submissions of at most this much (a tiled record and a serial
-       record's row are never cut), about a tenth of a second each on
-       that GPU. */
+       record's row are never cut), a few tenths of a second each on that
+       GPU (draw.c, "Work"). */
     JBI_VK_BATCH_WORK = 1 << 26,
     /* Primitives the queue policy lets wait (as the software backend's
        queue, so that both see the same flushes). */

@@ -655,17 +655,20 @@ static uint32_t rcp(uint32_t n)
  * (32 n)^2 pixels at scale n; serially, one invocation takes each pixel
  * of the rows in turn (eight at a time from the record's left edge),
  * which on a GPU costs a few hundred times a tiled pixel. A perspective-
- * correct record divides at every pixel at a span of 1: on an integrated
- * Radeon (radv), drawn serially, 0.4 us a pixel at 1x untextured or
+ * correct record divides at every pixel at a span of 1. On an integrated
+ * Radeon 610M (radv, two compute units): tiled, about 5 ns a tile pixel
+ * untextured at 8x, eight times that perspective-correct at a span of 1
+ * (twice at 8); drawn serially, 0.4 us a pixel at 1x untextured or
  * textured, 1.3 us in the scaled pass, and perspective-correct 4 to 13.5
- * us at 1x (spans 8 and 1) and 4.5 us scaled; the weights below follow
- * those, rounded up.
+ * us at 1x (spans 8 and 1) and 4.5 us scaled. The weights below follow
+ * those, rounded up: a full submission is then about a tenth of a second
+ * of serial drawing there and a third of one of tiled drawing.
  */
 enum {
     WORK_SERIAL = 256, /* a pixel drawn serially, against one tiled */
     WORK_SCALED = 4,   /* in the scaled pass, drawn serially */
     WORK_PERSP_1X = 32, /* perspective-correct, at 1x */
-    WORK_PERSP = 4,     /* perspective-correct, in the scaled pass */
+    WORK_PERSP = 8,     /* perspective-correct, in the scaled pass */
 };
 
 static uint64_t persp_weight(const jbi_rec_draw *d, int scaled)

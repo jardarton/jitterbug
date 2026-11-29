@@ -1,0 +1,461 @@
+<#
+.SYNOPSIS
+jitterbug's Vulkan backend tested on this machine's own drivers.
+
+.DESCRIPTION
+Runs the Windows build's test programs (bin\, from nix build
+.#windows-vk-tests) on one Vulkan device: first the software renderer
+alone against the stored hashes (no GPU), then the Vulkan backend against
+the software one (parity) and against the stored hashes, then jb-bench on
+both. Each step's output goes to a log of its own in the results
+directory, and summary.txt there lists every step's result, the pass and
+fail counts and the bench tables.
+
+No validation layer is needed (-Validation asks for one). The device is
+chosen with JB_VULKAN_DEVICE, which the programs read: a substring of the
+device's name (case-sensitive, as "NVIDIA" or "Intel"), or its index.
+Without -Device the devices are listed and nothing is run.
+
+.PARAMETER Device
+The device to run on: a substring of its name or its index.
+
+.PARAMETER SeedScale
+Multiplies the number of fuzz seeds of each parity step (default 1).
+
+.PARAMETER Quick
+A short run: a quarter of the fuzz seeds, the 8x steps and the bench left
+out.
+
+.PARAMETER Only
+Runs only the steps whose names match this regular expression (as
+"^vk-parity-fuzz" or "soft|seed").
+
+.PARAMETER NoBench
+Leaves jb-bench out.
+
+.PARAMETER Validation
+Runs the Vulkan steps with Khronos' validation layer (JB_VULKAN_VALIDATION=1;
+it must be installed, as with the Vulkan SDK).
+
+.PARAMETER KeepImplicitLayers
+Leaves the implicit Vulkan layers on (overlays and the like, which other
+software installs); by default they are off (VK_LOADER_LAYERS_DISABLE),
+as on Linux the tests run without them.
+
+.PARAMETER TimeoutMinutes
+A step running longer is stopped and fails (default 20).
+
+.PARAMETER Results
+The directory the results go to (default results\<device>-<time> here).
+
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File run.ps1
+Lists the Vulkan devices.
+
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File run.ps1 -Device NVIDIA
+Runs every step on the device whose name contains NVIDIA.
+#>
+param(
+    [string]$Device = "",
+    [int]$SeedScale = 1,
+    [switch]$Quick,
+    [string]$Only = "",
+    [switch]$NoBench,
+    [switch]$Validation,
+    [switch]$KeepImplicitLayers,
+    [int]$TimeoutMinutes = 20,
+    [string]$Results = ""
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = "Stop"
+
+$Root = $PSScriptRoot
+$Bin = Join-Path $Root "bin"
+# The programs are given paths with forward slashes: they name files by
+# what follows the last one (tests/seed_replay.c).
+function Fwd([string]$p) { return $p.Replace('\', '/') }
+$Data = Fwd (Join-Path $Root "data")
+$Seeds = @(Get-ChildItem (Join-Path $Root "data\seed") -Filter *.jbt | Sort-Object Name |
+           ForEach-Object { Fwd $_.FullName })
+$Lists = @(Get-ChildItem (Join-Path $Root "data\conformance") -Filter *.jbc | Sort-Object Name |
+           ForEach-Object { Fwd $_.FullName })
+$Scaled = "$Data/seed/scaled"
+$Expected = "$Data/first-light/expected.txt"
+
+foreach ($v in "JB_TEST_BACKEND", "JB_VULKAN_DEVICE", "JB_VULKAN_VALIDATION", "JB_VK_FORCE_PHANTOM") {
+    Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+}
+if (-not $KeepImplicitLayers) { $env:VK_LOADER_LAYERS_DISABLE = "~implicit~" }
+
+# ---------------------------------------------------------------------------
+# Running a program
+
+# One argument as the C runtime splits a command line.
+function Quote([string]$a) {
+    if ($a -eq "") { return '""' }
+    if ($a -notmatch '[\s"]') { return $a }
+    return '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+
+# Runs bin\<exe> with its arguments in dir, its output (stdout, then
+# stderr) to log; returns its exit status, -1 on a timeout (which stops it).
+function Invoke-Program([string]$exe, [string[]]$arguments, [string]$log, [string]$dir) {
+    $start = @{
+        FilePath = (Join-Path $Bin $exe); WorkingDirectory = $dir; NoNewWindow = $true
+        PassThru = $true; RedirectStandardOutput = "$log.stdout"; RedirectStandardError = "$log.stderr"
+    }
+    $line = ""
+    if ($arguments.Count -gt 0) {
+        $line = ($arguments | ForEach-Object { Quote $_ }) -join " "
+        $start.ArgumentList = $line
+    }
+    Set-Content -Path $log -Value "> $exe $line" -Encoding ASCII
+    $p = Start-Process @start
+    $null = $p.Handle # so that ExitCode is kept
+    if (-not $p.WaitForExit($TimeoutMinutes * 60 * 1000)) {
+        try { $p.Kill() } catch { }
+        [void]$p.WaitForExit(30000)
+        $status = -1
+    } else {
+        $status = $p.ExitCode
+    }
+    foreach ($part in "$log.stdout", "$log.stderr") {
+        if (Test-Path $part) {
+            Get-Content $part | Add-Content -Path $log -Encoding ASCII
+            Remove-Item $part
+        }
+    }
+    return $status
+}
+
+# What fails a run whatever its exit status (as ctest's
+# FAIL_REGULAR_EXPRESSION does on Linux).
+$FailPattern = "Vulkan validation error|jb_vk_force: no context on Vulkan|" +
+               "jb_vk_force: [0-9]+ primitives? not drawn on Vulkan"
+
+$Steps = New-Object System.Collections.ArrayList
+$StepNo = 0
+
+# A step: bin\<exe> with its arguments, on Vulkan when vk
+# (JB_TEST_BACKEND=vk, and the device), what it proves for the summary,
+# and expect, a pattern its output must have. Returns whether it ran.
+function Step([string]$name, [string]$what, [bool]$vk, [string]$exe, [string[]]$arguments,
+              [string]$expect = "") {
+    if ($Only -ne "" -and $name -notmatch $Only) { return $false }
+    $script:StepNo++
+    $log = Join-Path $ResultsDir ("{0:D2}-{1}.log" -f $script:StepNo, $name)
+    $dir = Join-Path $ResultsDir "out\$name"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    if ($vk) {
+        $env:JB_TEST_BACKEND = "vk"
+        $env:JB_VULKAN_DEVICE = $Device
+        if ($Validation) { $env:JB_VULKAN_VALIDATION = "1" }
+    }
+    Write-Host ("[{0:D2}] {1,-30} " -f $script:StepNo, $name) -NoNewline
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $status = Invoke-Program $exe $arguments $log $dir
+    $secs = $clock.Elapsed.TotalSeconds
+    foreach ($v in "JB_TEST_BACKEND", "JB_VULKAN_DEVICE", "JB_VULKAN_VALIDATION") {
+        Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+    }
+    $text = Get-Content $log -Raw
+    $result = "PASS"
+    $why = ""
+    if ($status -eq -1) {
+        $result = "FAIL"; $why = "timed out after $TimeoutMinutes min"
+    } elseif ($status -ne 0) {
+        $result = "FAIL"; $why = "exit status $status"
+    } elseif ($text -match $FailPattern) {
+        $result = "FAIL"; $why = "the log says: " + $Matches[0]
+    } elseif ($expect -ne "" -and $text -notmatch $expect) {
+        $result = "FAIL"; $why = "the log lacks: $expect"
+    }
+    # Images a mismatch wrote are kept beside the log; an empty directory
+    # is not.
+    if (-not (Get-ChildItem $dir)) { Remove-Item $dir }
+    $color = "Green"
+    if ($result -ne "PASS") { $color = "Red" }
+    Write-Host ("{0} {1,7:N1} s {2}" -f $result, $secs, $why) -ForegroundColor $color
+    [void]$script:Steps.Add([pscustomobject]@{
+        Name = $name; Result = $result; Seconds = $secs; Why = $why; What = $what
+        Log = (Split-Path $log -Leaf)
+    })
+    return $true
+}
+
+# ---------------------------------------------------------------------------
+# The devices: test_vk_wide on each index in turn, which names the device
+# the backend sees there (and checks its 64- and 128-bit maths), until an
+# index has none.
+
+function Get-Devices([string]$dir) {
+    $found = @()
+    for ($i = 0; $i -lt 16; $i++) {
+        $env:JB_VULKAN_DEVICE = "$i"
+        $log = Join-Path $dir "device-$i.log"
+        $status = Invoke-Program "test_vk_wide.exe" @() $log $dir
+        Remove-Item Env:JB_VULKAN_DEVICE
+        $text = Get-Content $log -Raw
+        if ($text -match "Vulkan device [0-9]+ \((.+)\) lacks (.+)") {
+            $name = $Matches[1]
+            $ok = "unsuitable: lacks " + $Matches[2].Trim()
+        } elseif ($text -match "(?m)^device: (.+)$") {
+            $name = $Matches[1].Trim()
+            $ok = "vk_wide passed"
+            if ($status -ne 0) { $ok = "vk_wide FAILED (exit status $status)" }
+        } else {
+            if ($i -eq 0) { Write-Host ($text.Trim()) }
+            Remove-Item $log
+            break
+        }
+        $found += [pscustomobject]@{ Index = $i; Name = $name; Wide = $ok }
+    }
+    return $found
+}
+
+$listDir = Join-Path ([System.IO.Path]::GetTempPath()) ("jitterbug-devices-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Force -Path $listDir | Out-Null
+Write-Host "Vulkan devices, as jitterbug's backend sees them (JB_VULKAN_DEVICE=index):"
+$Devices = @(Get-Devices $listDir)
+foreach ($d in $Devices) { Write-Host ("  {0}: {1}  [{2}]" -f $d.Index, $d.Name, $d.Wide) }
+$vulkaninfo = Get-Command vulkaninfo -ErrorAction SilentlyContinue
+
+if ($Device -eq "") {
+    Remove-Item -Recurse $listDir
+    if ($vulkaninfo) { Write-Host "`n(vulkaninfo --summary shows the drivers' versions.)" }
+    Write-Host "`nChoose one: run.ps1 -Device <a substring of its name, or its index>, as -Device NVIDIA"
+    exit 0
+}
+
+$chosen = @($Devices | Where-Object {
+    ($Device -match '^[0-9]+$' -and $_.Index -eq [int]$Device) -or
+    ($Device -notmatch '^[0-9]+$' -and $_.Name.Contains($Device)) })
+if ($chosen.Count -eq 0) {
+    Remove-Item -Recurse $listDir
+    Write-Host "No device matches -Device $Device." -ForegroundColor Red
+    exit 2
+}
+$DeviceName = $chosen[0].Name
+
+if ($Results -eq "") {
+    $tag = ($DeviceName -replace '[^A-Za-z0-9]+', '-').Trim('-')
+    $Results = Join-Path $Root ("results\$tag-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+}
+New-Item -ItemType Directory -Force -Path $Results | Out-Null
+$ResultsDir = (Resolve-Path $Results).Path
+Move-Item (Join-Path $listDir "*.log") $ResultsDir
+Remove-Item -Recurse $listDir
+if ($vulkaninfo) {
+    try {
+        Start-Process -FilePath $vulkaninfo.Source -ArgumentList "--summary" -NoNewWindow -Wait `
+            -RedirectStandardOutput (Join-Path $ResultsDir "vulkaninfo.txt") `
+            -RedirectStandardError (Join-Path $ResultsDir "vulkaninfo-stderr.txt")
+    } catch { }
+}
+
+Write-Host "`nDevice: $DeviceName (JB_VULKAN_DEVICE=$Device)"
+Write-Host "Results: $ResultsDir`n"
+
+# ---------------------------------------------------------------------------
+# The steps
+
+$q = 1
+if ($Quick) { $q = 4 }
+function Seeds([int]$n) { return [Math]::Max(1, [int][Math]::Floor($n * $SeedScale / $q)) }
+# FIRST and LAST of the next n fuzz seeds: each job its own, and none of
+# the ones ctest plays on lavapipe.
+$NextSeed = 20001
+function Take([int]$n) {
+    $first = $script:NextSeed
+    $script:NextSeed += $n
+    return @("$first", "$($first + $n - 1)")
+}
+
+# The software renderer alone, against the stored hashes: the Windows
+# build gives the pixels every other build gives (docs/determinism.md).
+$null = Step "soft-seed-sequence" "soft: every seed scene in sequence, the stored hashes and images" `
+    $false "test_seed_replay.exe" (@("--sequence") + $Seeds)
+$null = Step "soft-seed-sequence-1t" "soft: the same with one thread forced" `
+    $false "test_seed_replay.exe" (@("--threads", "1", "--sequence") + $Seeds)
+foreach ($s in 3, 4, 8) {
+    if ($Quick -and $s -eq 8) { continue }
+    $null = Step "soft-seed-scale$s" "soft: the sequence at ${s}x against tests/seed/scaled" `
+        $false "test_seed_replay.exe" (@("--scale", "$s", $Scaled, "--sequence") + $Seeds)
+}
+$null = Step "soft-gpu-smoke" "soft: GP0 words at 1x and 2x, one thread and four" `
+    $false "test_gpu_smoke.exe" @()
+$null = Step "soft-checkpoint" "soft: drawing, transfers and resolves rolled back" `
+    $false "test_checkpoint.exe" @()
+$null = Step "soft-first-light" "soft: examples/first-light's runs against expected.txt, 4 threads" `
+    $false "first-light-headless.exe" @("--threads", "4", "--expect", $Expected)
+$null = Step "soft-bench-check" "soft: jb-bench's workloads against their stored hashes" `
+    $false "jb-bench.exe" @("--check")
+
+# The Vulkan backend on its own.
+$expectDevice = @()
+if ($Device -notmatch '^[0-9]+$') { $expectDevice = @("--expect-device", $Device) }
+$null = Step "vk-backend" "vk: the backend's operations against soft's, creation, faults, queues" `
+    $true "test_vk_backend.exe" $expectDevice "(?m)^ok: "
+$null = Step "vk-wide" "vk: wide.glsl's 64- and 128-bit maths on the device against wide.h" `
+    $true "test_vk_wide.exe" @() "(?m)^ok: "
+$null = Step "vk-gpu-smoke" "vk: gpu_smoke on Vulkan" $true "test_gpu_smoke.exe" @()
+$null = Step "vk-checkpoint" "vk: checkpoint on Vulkan" $true "test_checkpoint.exe" @()
+
+# Parity fuzz: random streams on soft and on Vulkan, compared wherever the
+# stream looks, at each scale with exact_1x on and off, on one thread and
+# on four (queued): every feature (all at 1x; above it with vram, precise
+# and preload too: the scaled plane, stale tiles, sub-pixel positions).
+foreach ($s in 1, 2, 3, 4, 8) {
+    if ($Quick -and $s -eq 8) { continue }
+    $features = "all,vram,precise,preload"
+    $n = Seeds 8
+    if ($s -eq 1) { $features = "all"; $n = Seeds 16 }
+    if ($s -eq 8) { $n = Seeds 4 }
+    foreach ($t in 1, 4) {
+        foreach ($e in 1, 0) {
+            $a = @("--scale", "$s", "--exact-1x", "$e", "--threads", "$t")
+            if ($t -gt 1) { $a += @("--require-threads", "$t") }
+            $null = Step "vk-parity-fuzz-${s}x-exact$e-${t}t" `
+                "vk: $n fuzz seeds of $features at ${s}x, exact_1x $e, $t thread(s)" `
+                $true "test_parity.exe" ($a + @("fuzz") + (Take $n) + @("300", $features))
+        }
+    }
+}
+# The scaled pass's drawing alone: triangles, lines, rectangles, textures,
+# sub-pixel positions and slivers, VRAM preloaded.
+foreach ($s in 2, 3, 4, 8) {
+    if ($Quick -and $s -eq 8) { continue }
+    $n = Seeds 8
+    if ($s -eq 8) { $n = Seeds 4 }
+    foreach ($t in 1, 4) {
+        $a = @("--scale", "$s", "--threads", "$t")
+        if ($t -gt 1) { $a += @("--require-threads", "$t") }
+        $null = Step "vk-parity-draw-${s}x-${t}t" "vk: $n drawing fuzz seeds at ${s}x, $t thread(s)" `
+            $true "test_parity.exe" ($a + @("fuzz") + (Take $n) +
+                @("300", "tri,line,rect,tex,cache,config,mask,precise,preload"))
+    }
+}
+
+# Parity over the seed traces and the conformance lists.
+$null = Step "vk-parity-seed" "vk: the seed traces in sequence, soft against Vulkan" `
+    $true "test_parity.exe" (@("seed") + $Seeds)
+$null = Step "vk-parity-seed-alone-4t" "vk: each seed trace from its prelude, four threads" `
+    $true "test_parity.exe" (@("--alone", "--threads", "4", "--require-threads", "4", "seed") + $Seeds)
+foreach ($s in 3, 8) {
+    if ($Quick -and $s -eq 8) { continue }
+    $null = Step "vk-parity-seed-scale$s" "vk: the seed traces at ${s}x" `
+        $true "test_parity.exe" (@("--scale", "$s", "seed") + $Seeds)
+}
+$null = Step "vk-parity-jbc" "vk: every conformance list at 1x through pass 8" `
+    $true "test_parity.exe" (@("--passes", "8", "jbc") + $Lists)
+$null = Step "vk-parity-jbc-4t" "vk: the conformance lists at 1x, four threads" `
+    $true "test_parity.exe" (@("--passes", "8", "--threads", "4", "--require-threads", "4", "jbc") + $Lists)
+$null = Step "vk-parity-jbc-2x-4t" "vk: the conformance lists at 2x, four threads" `
+    $true "test_parity.exe" (@("--passes", "8", "--scale", "2", "--threads", "4", "jbc") + $Lists)
+
+# The seed replays on Vulkan, against the stored hashes and images.
+$null = Step "vk-seed-sequence" "vk: every seed scene in sequence at the recorded threads" `
+    $true "test_seed_replay.exe" (@("--sequence") + $Seeds)
+$null = Step "vk-seed-sequence-1t" "vk: the same with one thread forced" `
+    $true "test_seed_replay.exe" (@("--threads", "1", "--sequence") + $Seeds)
+$null = Step "vk-seed-sequence-8t" "vk: the same with eight threads forced" `
+    $true "test_seed_replay.exe" (@("--threads", "8", "--sequence") + $Seeds)
+foreach ($s in 3, 4, 8) {
+    if ($Quick -and $s -eq 8) { continue }
+    $null = Step "vk-seed-scale$s" "vk: the sequence at ${s}x against tests/seed/scaled" `
+        $true "test_seed_replay.exe" (@("--scale", "$s", $Scaled, "--sequence") + $Seeds)
+}
+
+# An example through the public API, every context forced onto Vulkan.
+foreach ($t in 1, 4) {
+    $null = Step "vk-first-light-${t}t" `
+        "vk: examples/first-light's runs against expected.txt, $t thread(s)" `
+        $true "first-light-headless-vk.exe" @("--threads", "$t", "--expect", $Expected) `
+        "jb_vk_force: [0-9]+ contexts? on Vulkan"
+}
+
+# ---------------------------------------------------------------------------
+# jb-bench, soft and Vulkan: frame times at 1x, 2x, 4x and 8x. Timings are
+# observations: a bench step fails only when the program does.
+
+$BenchLogs = @()
+if (-not $NoBench -and -not $Quick) {
+    $bench = @("--scales", "1,2,4,8", "--threads", "1,0", "--options", "off,on", "--frames", "60",
+               "--warmup", "5", "--max-time", "2", "--markdown")
+    # Whether this jb-bench chooses its backend (--backend soft|vk).
+    $probe = Join-Path $ResultsDir "bench-probe.log"
+    $st = Invoke-Program "jb-bench.exe" @("--backend", "soft", "--stats", "--workloads", "fill") `
+        $probe $ResultsDir
+    Remove-Item $probe
+    if ($st -eq 0) {
+        foreach ($b in "soft", "vk") {
+            if (Step "bench-$b" "jb-bench on $b (timings, not a test)" ($b -eq "vk") "jb-bench.exe" `
+                    (@("--backend", $b) + $bench)) {
+                $BenchLogs += $Steps[$Steps.Count - 1]
+            }
+        }
+    } else {
+        if (Step "bench-soft" "jb-bench on soft (timings, not a test)" $false "jb-bench.exe" $bench) {
+            $BenchLogs += $Steps[$Steps.Count - 1]
+            [void]$Steps.Add([pscustomobject]@{
+                Name = "bench-vk"; Result = "SKIP"; Seconds = 0.0
+                Why = "this jb-bench has no --backend: no Vulkan in it yet"
+                What = "jb-bench on vk"; Log = "" })
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# The summary
+
+$pass = @($Steps | Where-Object { $_.Result -eq "PASS" }).Count
+$fail = @($Steps | Where-Object { $_.Result -eq "FAIL" }).Count
+$skip = @($Steps | Where-Object { $_.Result -eq "SKIP" }).Count
+$total = 0.0
+foreach ($s in $Steps) { $total += $s.Seconds }
+$os = $null; $cpu = $null; $gpus = @()
+try {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $gpus = @(Get-CimInstance Win32_VideoController)
+} catch { }
+$counts = "{0} passed, {1} failed, {2} skipped, of {3} steps in {4:N0} s" -f $pass, $fail, $skip,
+          $Steps.Count, $total
+
+$out = New-Object System.Collections.ArrayList
+[void]$out.Add("jitterbug on Windows: the Vulkan backend on $DeviceName")
+[void]$out.Add("")
+[void]$out.Add("date:     $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+$info = Join-Path $Root "build-info.txt"
+if (Test-Path $info) { foreach ($l in Get-Content $info) { [void]$out.Add("build:    $l") } }
+if ($os) { [void]$out.Add("system:   $($os.Caption) $($os.Version)") }
+if ($cpu) { [void]$out.Add("CPU:      $($cpu.Name.Trim()), $($cpu.NumberOfLogicalProcessors) logical") }
+foreach ($g in $gpus) { [void]$out.Add("GPU:      $($g.Name), driver $($g.DriverVersion)") }
+[void]$out.Add("device:   $DeviceName (JB_VULKAN_DEVICE=$Device)")
+foreach ($d in $Devices) { [void]$out.Add(("devices:  {0}: {1} [{2}]" -f $d.Index, $d.Name, $d.Wide)) }
+[void]$out.Add("options:  SeedScale $SeedScale, Quick $Quick, Validation $Validation, " +
+              "KeepImplicitLayers $KeepImplicitLayers, Only '$Only'")
+[void]$out.Add("")
+[void]$out.Add($counts)
+[void]$out.Add("")
+foreach ($s in $Steps) {
+    $line = "{0,-4} {1,-30} {2,7:N1} s  {3}" -f $s.Result, $s.Name, $s.Seconds, $s.What
+    if ($s.Why -ne "") { $line += "  [$($s.Why)]" }
+    [void]$out.Add($line)
+}
+foreach ($b in $BenchLogs) {
+    [void]$out.Add("")
+    [void]$out.Add("---- $($b.Name) ($($b.Log)) ----")
+    foreach ($l in Get-Content (Join-Path $ResultsDir $b.Log)) {
+        if ($l -notmatch '^> ') { [void]$out.Add($l) }
+    }
+}
+$summary = Join-Path $ResultsDir "summary.txt"
+$out | Set-Content -Path $summary -Encoding ASCII
+Write-Host ""
+Write-Host $counts
+Write-Host "Summary: $summary"
+if ($fail -gt 0) { exit 1 }
+exit 0

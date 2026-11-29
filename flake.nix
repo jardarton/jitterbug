@@ -799,6 +799,137 @@
           };
         };
 
+      # Windows x86-64, cross-compiled with MinGW-w64's GCC for the UCRT
+      # (pkgsCross.ucrt64, from the binary cache; winpthreads for the
+      # threads): the programs that test the Vulkan backend on a Windows
+      # machine's own drivers, linked statically (libgcc, winpthreads,
+      # mcfgthread), so that they need nothing but Windows' own DLLs and
+      # vulkan-1.dll, which the backend opens itself (src/vk/dynlib.c).
+      # The flags every build has (-ffp-contract=off), CMake's Release.
+      # postBuild checks the programs' imports, then runs every registered
+      # test whose programs are built, under Wine (CMAKE_CROSSCOMPILING_EMULATOR,
+      # no Vulkan): the seed replays against the stored hashes at every
+      # scale and thread count, parity soft against soft, gpu_smoke,
+      # checkpoint, first-light's and jb-bench's hashes. Left out:
+      # first_light_headless_cli, whose concurrent --record needs rename()
+      # to replace a file, which Windows' does not. $out/jitterbug-win is
+      # the package (tools/windows/package.sh): the programs, their data
+      # and run.ps1, which runs them on a chosen device.
+      windows =
+        pkgs:
+        let
+          cross = pkgs.pkgsCross.ucrt64;
+          emulator = cross.stdenv.hostPlatform.emulator pkgs;
+          programs = [
+            "test_parity"
+            "test_vk_backend"
+            "test_vk_wide"
+            "test_seed_replay"
+            "test_checkpoint"
+            "test_gpu_smoke"
+            "jb-bench"
+            "first-light-headless"
+            "first-light-headless-vk"
+          ];
+        in
+        cross.stdenv.mkDerivation {
+          pname = "jitterbug-windows-vk-tests";
+          inherit version src;
+          nativeBuildInputs = [
+            pkgs.cmake
+            pkgs.ninja
+            pkgs.jq
+            pkgs.file
+            pkgs.glslang
+          ];
+          buildInputs = [ cross.windows.pthreads ];
+          cmakeBuildType = "Release";
+          cmakeFlags = [
+            (lib.cmakeBool "JB_WERROR" true)
+            (lib.cmakeBool "JB_TESTS" true)
+            (lib.cmakeBool "JB_EXAMPLES" true)
+            (lib.cmakeBool "JB_TOOLS" true)
+            (lib.cmakeFeature "JB_VULKAN" "ON")
+            (lib.cmakeBool "JB_VK_TEST_PROGRAMS" true)
+            # Header-only, and a program run on the build machine.
+            (lib.cmakeFeature "Vulkan_INCLUDE_DIR" "${pkgs.vulkan-headers}/include")
+            (lib.cmakeFeature "Vulkan_GLSLANG_VALIDATOR_EXECUTABLE" "${pkgs.glslang}/bin/glslang")
+            (lib.cmakeFeature "CMAKE_EXE_LINKER_FLAGS" "-static")
+            (lib.cmakeFeature "CMAKE_CROSSCOMPILING_EMULATOR" emulator)
+            (lib.cmakeFeature "JB_CONFORMANCE_FETCHED" "${conformanceLists pkgs}")
+          ];
+          ninjaFlags = programs;
+          postBuild = ''
+            # PE32+ for x86-64, importing nothing but Windows' own DLLs
+            # (the UCRT's api-ms-win-crt-*).
+            for p in $(find . -name '*.exe' -not -path '*/CMakeFiles/*'); do
+              file $p | grep -q 'PE32+ executable.*x86-64' || { file $p; exit 1; }
+              other=$($OBJDUMP -p $p | sed -n 's/^\s*DLL Name: //p' |
+                grep -viE '^(kernel32|ntdll|advapi32|api-ms-win-crt-[a-z0-9-]+)\.dll$' || true)
+              [ -z "$other" ] || { echo "$p imports $other"; exit 1; }
+            done
+            export HOME=$TMPDIR WINEPREFIX=$TMPDIR/wine WINEDEBUG=-all
+            ${emulator} wineboot --init
+            ctest --show-only=json-v1 > tests.json
+            # Every test runs through Wine or is the build machine's cmake.
+            jq -e --arg emu ${emulator} --arg cmake ${pkgs.cmake}/bin/cmake \
+              '[.tests[] | select(.command[0] != $emu and .command[0] != $cmake) | .name]
+               | if length == 0 then true else error("not run through the emulator: \(.)") end' \
+              tests.json
+            ${noRebless}
+            # The tests whose programs are all built.
+            jq -r '.tests[] | [.name, (.command | map(select(endswith(".exe"))) | join(" "))] | @tsv' \
+              tests.json | while IFS=$'\t' read -r name exes; do
+                [ -n "$exes" ] && [ "$name" != first_light_headless_cli ] || continue
+                for e in $exes; do [ -e "$e" ] || continue 2; done
+                echo "$name"
+              done > run.txt
+            for t in seed_sequence seed_sequence_8t seed_scale8 parity_seed parity_jbc parity_fuzz_all \
+                     parity_fuzz_all_3x gpu_smoke checkpoint first_light first_light_4t jb_bench_check; do
+              grep -qx $t run.txt || { echo "$t is not run"; exit 1; }
+            done
+            echo "under Wine: $(wc -l < run.txt) tests"
+            ctest --output-on-failure -j $NIX_BUILD_CORES -R "^($(paste -sd'|' run.txt))\$"
+          '';
+          installPhase = ''
+            runHook preInstall
+            bash ../tools/windows/package.sh . .. $out
+            cp Testing/Temporary/LastTest.log $out/
+            runHook postInstall
+          '';
+          # The programs are as linked (and the Windows linker strips nothing
+          # the package needs).
+          dontStrip = true;
+          dontFixup = true;
+          meta = {
+            description = "jitterbug's Vulkan test programs for Windows x86-64, and run.ps1";
+            license = lib.licenses.zlib;
+            # The host it is built for; the build machine is x86-64 Linux.
+            platforms = [ "x86_64-windows" ];
+          };
+        };
+      # The package as a zip, with the commit it was built from in
+      # build-info.txt: nix build .#windows-vk-tests gives
+      # result/jitterbug-win/ and result/jitterbug-win.zip, to copy to the
+      # Windows machine (powershell -ExecutionPolicy Bypass -File run.ps1).
+      windowsPackage =
+        pkgs:
+        let
+          commit = self.shortRev or self.dirtyShortRev or "unknown";
+        in
+        pkgs.runCommand "jitterbug-win-${version}"
+          {
+            nativeBuildInputs = [ pkgs.zip ];
+          }
+          ''
+            mkdir -p $out
+            cp -r ${windows pkgs}/jitterbug-win $out/
+            chmod -R u+w $out
+            echo "commit ${commit}" >> $out/jitterbug-win/build-info.txt
+            find $out/jitterbug-win -exec touch -h -d @315532800 {} +
+            (cd $out && find jitterbug-win -print | LC_ALL=C sort | zip -q -X -D -@ jitterbug-win.zip)
+          '';
+
       # The hardware probe for the console (docs/probe.md): the MIPS I
       # build of tools/probe/probe as a PS-X EXE, by its build script, which
       # also checks the EXE's header, the memory map and the instruction set
@@ -915,26 +1046,34 @@
     {
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
 
-      packages = forAllSystems (pkgs: {
-        default = jitterbug pkgs { };
-        # examples/first-light in a browser: index.html, first-light.js and
-        # first-light.wasm, to serve from any static directory.
-        first-light-web = wasm pkgs { tests = false; };
-        # examples/demo in a browser: index.html, demo.js and demo.wasm.
-        demo-web = wasm pkgs {
-          tests = false;
-          page = "demo";
-        };
-        # tools/jb-bench, Release (docs/performance.md).
-        bench = bench pkgs;
-        # The conformance lists, recorded again, with the three that are not
-        # in the repository (tools/conformance-record; NOTICE.md in it).
-        conformance-lists = conformanceLists pkgs;
-        # The hardware probe for the console (tools/probe).
-        probe = probe pkgs;
-        # The source release, jitterbug-VERSION.tar.gz (checks.package).
-        source = sourceTarball pkgs;
-      });
+      packages = forAllSystems (
+        pkgs:
+        {
+          default = jitterbug pkgs { };
+          # examples/first-light in a browser: index.html, first-light.js and
+          # first-light.wasm, to serve from any static directory.
+          first-light-web = wasm pkgs { tests = false; };
+          # examples/demo in a browser: index.html, demo.js and demo.wasm.
+          demo-web = wasm pkgs {
+            tests = false;
+            page = "demo";
+          };
+          # tools/jb-bench, Release (docs/performance.md).
+          bench = bench pkgs;
+          # The conformance lists, recorded again, with the three that are not
+          # in the repository (tools/conformance-record; NOTICE.md in it).
+          conformance-lists = conformanceLists pkgs;
+          # The hardware probe for the console (tools/probe).
+          probe = probe pkgs;
+          # The source release, jitterbug-VERSION.tar.gz (checks.package).
+          source = sourceTarball pkgs;
+        }
+        # The Vulkan test programs for Windows x86-64, and run.ps1
+        # (tools/windows): built on an x86-64 machine.
+        // lib.optionalAttrs pkgs.stdenv.buildPlatform.isx86_64 {
+          windows-vk-tests = windowsPackage pkgs;
+        }
+      );
 
       checks = forAllSystems (
         pkgs:
@@ -978,6 +1117,9 @@
           # The probe's MIPS build (tools/probe), so that it cannot rot: on
           # x86-64, where the cross toolchain is in the binary cache.
           probe = probe pkgs;
+          # The Windows build (tools/windows), its software tests under
+          # Wine.
+          windows = windows pkgs;
         }
       );
 

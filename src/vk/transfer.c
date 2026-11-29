@@ -351,30 +351,47 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
 /* Scanout */
 
 /* A 15-bit frame above 1x, from the scaled plane: output row r is scaled
-   row (y N + r) mod 512N, its w N pixels from x N, wrapping. Read in
-   bands of rows the readback buffer holds. */
+   row (y N + r) mod 512N, its w N pixels from x N, wrapping. Only those
+   pixels are copied, each row's to its place in the frame (two regions
+   where it wraps at the plane's right edge), in bands of the rows the
+   readback buffer holds (at most BAND_ROWS), so the readback buffer
+   holds the band's part of the frame as it is: a pixel's two bytes, low
+   first, as the device keeps them, which is the frame's own layout. At
+   8x, with a 320-pixel display, that is ten round trips of a megabyte
+   rather than thirty of whole 16 KiB rows. */
+enum { BAND_ROWS = 256 };
+
 static int scanout_scaled(jbi_vk *s, int x, int y, int w, int h, uint8_t *frame)
 {
-    uint32_t n = (uint32_t)s->scale, band = rows_fit(n), wpr = JBI_VK_WORDS_W * n;
-    uint32_t pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n, rows = (uint32_t)h * n;
-    uint32_t start = (uint32_t)x * n, width = (uint32_t)w * n, stride = width * 2;
+    VkBufferCopy regions[2 * BAND_ROWS];
+    uint32_t n = (uint32_t)s->scale, pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n;
+    uint32_t rows = (uint32_t)h * n, start = (uint32_t)x * n, width = (uint32_t)w * n;
+    uint32_t stride = width * 2, band = JBI_VK_VRAM_BYTES / stride;
+    uint32_t first = pw - start < width ? pw - start : width; /* before the wrap */
+    VkDeviceSize row = (VkDeviceSize)pw * 2;
 
+    if (band > BAND_ROWS)
+        band = BAND_ROWS;
     for (uint32_t r = 0; r < rows; r += band) {
-        uint32_t count = rows - r < band ? rows - r : band;
-        const uint32_t *got = read_rows(s, JBI_PLANE_SCALED, ((uint32_t)y * n + r) % ph, count);
+        uint32_t count = rows - r < band ? rows - r : band, nr = 0;
 
-        if (got == NULL)
-            return 0;
-        for (uint32_t k = 0; k < count; ++k, got += wpr) {
-            uint8_t *d = frame + (size_t)(r + k) * stride;
+        for (uint32_t k = 0; k < count; ++k) {
+            VkDeviceSize src = (VkDeviceSize)(((uint32_t)y * n + r + k) % ph) * row;
 
-            for (uint32_t i = 0; i < width; ++i) {
-                uint16_t p = pixel(got, (start + i) % pw);
-
-                d[2 * i] = (uint8_t)p;
-                d[2 * i + 1] = (uint8_t)(p >> 8);
+            regions[nr].srcOffset = src + (VkDeviceSize)start * 2;
+            regions[nr].dstOffset = (VkDeviceSize)k * stride;
+            regions[nr].size = (VkDeviceSize)first * 2;
+            ++nr;
+            if (first < width) {
+                regions[nr].srcOffset = src;
+                regions[nr].dstOffset = (VkDeviceSize)k * stride + (VkDeviceSize)first * 2;
+                regions[nr].size = (VkDeviceSize)(width - first) * 2;
+                ++nr;
             }
         }
+        if (!jbi_vk_readback(s, s->hvram.buf, nr, regions, (VkDeviceSize)count * stride))
+            return 0;
+        memcpy(frame + (size_t)r * stride, s->readback.map, (size_t)count * stride);
     }
     return 1;
 }

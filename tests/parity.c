@@ -113,11 +113,18 @@
  * one; config goes back to the stream's own); blocks (above 1x, scaled
  * blocks POKEd with different pixels, the top-left one's mask bit unlike
  * the rest's, read back by store and, marked stale, store_1x: averaging
- * and resolving on blocks that are not one colour). And sets: phase2 (fill,
- * load, store, copy, mask, scanout), phase3 (phase2, tri and config),
- * phase4 (tri, line, rect, tex, cache and phase3), all (phase4 and
- * checkpoint) and vram (phase2, checkpoint, config, stale, raw, rescale
- * and blocks: everything but primitives).
+ * and resolving on blocks that are not one colour); precise (every
+ * triangle, quad and single line given sub-pixel positions with
+ * jbi_gp0_subpixel, used above 1x: the vertex's own, the slack's corners
+ * or anywhere in it, now and then only some vertices', a quarter of the
+ * polygons slivers of doubled area one in 1/256 pixels, rarely one pass
+ * only: precise_positions); preload (the contexts made at 1x, all of VRAM
+ * loaded, then configured at the stream's scale, which fills the scaled
+ * plane from it: texels and CLUTs for a stream that loads nothing). And
+ * sets: phase2 (fill, load, store, copy, mask, scanout), phase3 (phase2,
+ * tri and config), phase4 (tri, line, rect, tex, cache and phase3), all
+ * (phase4 and checkpoint) and vram (phase2, checkpoint, config, stale,
+ * raw, rescale and blocks: everything but primitives).
  *
  * A candidate that leaves primitives undrawn because it does not support
  * them yet (backend_select.h, jbt_unsupported_draws) differs on that
@@ -1041,7 +1048,8 @@ enum {
     F_FILL = 1 << 0, F_LOAD = 1 << 1, F_STORE = 1 << 2, F_COPY = 1 << 3, F_MASK = 1 << 4,
     F_SCANOUT = 1 << 5, F_TRI = 1 << 6, F_LINE = 1 << 7, F_RECT = 1 << 8, F_TEX = 1 << 9,
     F_CACHE = 1 << 10, F_CONFIG = 1 << 11, F_CHECKPOINT = 1 << 12, F_STALE = 1 << 13,
-    F_RAW = 1 << 14, F_RESCALE = 1 << 15, F_BLOCKS = 1 << 16,
+    F_RAW = 1 << 14, F_RESCALE = 1 << 15, F_BLOCKS = 1 << 16, F_PRECISE = 1 << 17,
+    F_PRELOAD = 1 << 18,
     F_PHASE2 = F_FILL | F_LOAD | F_STORE | F_COPY | F_MASK | F_SCANOUT,
     F_PHASE3 = F_PHASE2 | F_TRI | F_CONFIG,
     F_PHASE4 = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
@@ -1057,7 +1065,8 @@ static const struct {
     {"mask", F_MASK}, {"scanout", F_SCANOUT}, {"tri", F_TRI}, {"line", F_LINE},
     {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"config", F_CONFIG},
     {"checkpoint", F_CHECKPOINT}, {"stale", F_STALE}, {"raw", F_RAW},
-    {"rescale", F_RESCALE}, {"blocks", F_BLOCKS}, {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
+    {"rescale", F_RESCALE}, {"blocks", F_BLOCKS}, {"precise", F_PRECISE},
+    {"preload", F_PRELOAD}, {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
     {"phase4", F_PHASE4}, {"all", F_ALL}, {"vram", F_VRAM},
 };
 
@@ -1601,6 +1610,162 @@ static void subpixel_both(Pair *p, const uint32_t *w, int n, const jbi_subpixel 
 }
 
 /*
+ * The precise feature: sub-pixel positions for the scaled pass, given
+ * with jbi_gp0_subpixel (as a precise source gives them: within 288/256
+ * pixel of the vertex, src/core/gp0.c), for every triangle and quad and
+ * every single line (a polyline's are looked up, and the fuzz has no
+ * source). A vertex's position is its own (offset 0), at the slack's
+ * corners, or anywhere within it; most of the time every vertex's is
+ * known, else a random few. A quarter of the polygons are made slivers
+ * of doubled area one in 1/256 pixels (setup.c: the thin triangles whose
+ * scaled values need 128 bits, JBI_RM_WIDE): vertex 2 moved onto the
+ * line through the positions of vertices 0 and 1, at the lattice point
+ * one unit of area off it nearest the projection of where it was (its
+ * command word rewritten to match). Rarely one pass only. Only in streams
+ * with the feature, which draw these from the generator.
+ */
+static int stream_precise;
+
+static int sext11(uint32_t v)
+{
+    int x = (int)(v & 0x7ffu);
+
+    return x >= 1024 ? x - 2048 : x;
+}
+
+static long long gcd_ext(long long a, long long b, long long *x, long long *y)
+{
+    long long x1, y1, g;
+
+    if (b == 0) {
+        *x = a >= 0 ? 1 : -1;
+        *y = 0;
+        return a >= 0 ? a : -a;
+    }
+    g = gcd_ext(b, a % b, &x1, &y1);
+    *x = y1;
+    *y = x1 - (a / b) * y1;
+    return g;
+}
+
+/* floor(n / d) for d > 0, rounded to the nearest with half */
+static long long nearest_div(long long n, long long d)
+{
+    long long q = (2 * n + d) / (2 * d);
+
+    return 2 * n + d < 0 && (2 * n + d) % (2 * d) != 0 ? q - 1 : q;
+}
+
+/* One vertex's offset from 256 times its position: 0, a corner of the
+   slack, or anywhere in it. */
+static int precise_offset(int kind)
+{
+    int r = below(577) - 288;
+
+    return kind == 0 ? 0 : kind == 1 ? (below(2) ? 288 : -288) : r;
+}
+
+/*
+ * Positions for the polygon or single line at w (n words) into sp (kept:
+ * depths, attributes and passes already there), rewriting vertex 2's word
+ * of a sliver. Returns 0 for a polyline, which takes none.
+ */
+static int precise_positions(jbi_subpixel *sp, uint32_t *w, int n)
+{
+    uint32_t cmd = w[0] >> 24;
+    int at[4], verts, i, kind = below(4);
+
+    (void)n;
+    if ((cmd >> 5) == 1) { /* polygon: colour, xy, uv per vertex */
+        int gouraud = (cmd & 0x10) != 0, textured = (cmd & 0x04) != 0;
+
+        verts = (cmd & 0x08) ? 4 : 3;
+        for (i = 0; i < verts; ++i)
+            at[i] = 1 + i * (1 + textured) + (gouraud ? i : 0);
+    } else if ((cmd >> 5) == 2 && !(cmd & 0x08)) { /* single line */
+        verts = 2;
+        at[0] = 1;
+        at[1] = (cmd & 0x10) ? 3 : 2;
+    } else {
+        return 0;
+    }
+    sp->positions = 1;
+    sp->known = below(8) != 0 ? (1u << verts) - 1 : (unsigned)below(1 << verts);
+    for (i = 0; i < verts; ++i) {
+        int ox = precise_offset(kind), oy = precise_offset(kind);
+
+        sp->v[i].x = sext11(w[at[i]]) * 256 + ox;
+        sp->v[i].y = sext11(w[at[i]] >> 16) * 256 + oy;
+    }
+    if (verts >= 3 && below(4) == 0) {
+        /* A sliver: P0 to P1 made primitive (a, b), then P2 = P0 + (c, d)
+           + k (a, b) with a d - b c = +-1. */
+        long long a, b, c, d, x, y, k, px, py;
+        int tries, vx, vy;
+
+        for (tries = 0; tries < 8; ++tries) {
+            a = sp->v[1].x - sp->v[0].x;
+            b = sp->v[1].y - sp->v[0].y;
+            if (gcd_ext(a, b, &x, &y) == 1)
+                break;
+            sp->v[1].x += sp->v[1].x - sext11(w[at[1]]) * 256 < 288 ? 1 : -1;
+        }
+        if (tries < 8 && (a != 0 || b != 0)) {
+            int sign = below(2) ? 1 : -1;
+            long long tx = (long long)sext11(w[at[2]]) * 256, ty = (long long)sext11(w[at[2]] >> 16) * 256;
+
+            c = -y * sign;
+            d = x * sign;
+            k = nearest_div((tx - sp->v[0].x - c) * a + (ty - sp->v[0].y - d) * b, a * a + b * b);
+            px = sp->v[0].x + c + k * a;
+            py = sp->v[0].y + d + k * b;
+            vx = (int)nearest_div(px, 256);
+            vy = (int)nearest_div(py, 256);
+            if (vx >= -1024 && vx <= 1023 && vy >= -1024 && vy <= 1023) {
+                w[at[2]] = xy(vx, vy);
+                sp->v[2].x = (int)px;
+                sp->v[2].y = (int)py;
+                sp->known |= 7u;
+            }
+        }
+    }
+    if (sp->skip == 0) {
+        int one = below(32);
+
+        sp->skip = one == 0 ? JBI_F_NO_1X : one == 1 ? JBI_F_NO_SCALED : 0;
+    }
+    return 1;
+}
+
+/*
+ * The words w[0..n) with the primitives at starts[0..count) (the words
+ * before the first set the drawing state), each primitive given its
+ * positions (precise_positions) and sub-pixel data of its own; sp, if
+ * not NULL, is the last one's (depths and attributes, fuzz_subpixel).
+ */
+static void precise_both(Pair *p, uint32_t *w, int n, const int *starts, int count,
+                         const jbi_subpixel *last)
+{
+    int j;
+
+    if (count > 0 && starts[0] > 0)
+        gp0_both(p, w, starts[0]);
+    for (j = 0; j < count; ++j) {
+        int len = (j + 1 < count ? starts[j + 1] : n) - starts[j];
+        jbi_subpixel q;
+
+        if (last != NULL && j == count - 1)
+            q = *last;
+        else
+            memset(&q, 0, sizeof q);
+        if (precise_positions(&q, w + starts[j], len))
+            subpixel_both(p, w + starts[j], len, &q);
+        else
+            gp0_both(p, w + starts[j], len);
+    }
+}
+
+/*
  * The checkpoint feature: a stream's checkpoint, and the generator's view
  * of the drawing area and offset when it began, which the rollback gives
  * back with the context's drawing registers.
@@ -1972,10 +2137,12 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     int k, total = 0, i;
 
     jbi_config_default(&cfg);
-    cfg.scale = opt.scale;
+    /* preload: made at 1x, VRAM loaded, then configured at the scale */
+    cfg.scale = (features & F_PRELOAD) ? 1 : opt.scale;
     cfg.threads = opt.threads > 0 ? opt.threads : 1;
     cfg.exact_1x = opt.exact_1x;
     stream_tex = (features & F_TEX) != 0;
+    stream_precise = (features & F_PRECISE) != 0;
     stream_rect_tex = stream_tex && (features & F_RECT);
     if (stream_tex) {
         cfg.texture_perspective = 1;
@@ -2013,6 +2180,22 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     stream_clut[2][1] = (int)((seed * 211u + 300u) & (JBI_VRAM_H - 1));
     stream_clut[3][0] = (int)((seed * 13u) & 63u);
     stream_clut[3][1] = (int)((seed * 17u + 100u) & (JBI_VRAM_H - 1));
+    if (features & F_PRELOAD) {
+        /* All of VRAM loaded at 1x (texels and CLUTs to draw with in a
+           stream that loads nothing more), then the stream's scale, which
+           fills the scaled plane from it. */
+        int ret[2];
+
+        for (i = 0; i < JBI_VRAM_W * JBI_VRAM_H; ++i)
+            pixels[i] = load_pixel();
+        set_what(p, "seed %u: preload", seed);
+        for (k = 0; k < 2; ++k)
+            jbi_load(p->ctx[k], 0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels);
+        for (k = 0; k < 2; ++k)
+            ret[k] = jbi_configure(p->ctx[k], opt.scale, -1, cfg.threads);
+        compare_int(p, "jbi_configure's scale", ret[0], ret[1]);
+        observe(p, "the planes after the preload");
+    }
 
     for (p->op = 0; (int)p->op < ops && !p->differs; ++p->op) {
         int pick = below(total), kind = 0, probing;
@@ -2115,7 +2298,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         case F_RECT:
         case F_TEX: {
             jbi_subpixel sp;
-            int prim_at, persp = 0;
+            int prim_at, persp = 0, starts[64], nprims;
 
             if (kind == F_TEX && below(16) == 0) {
                 x = below(2);
@@ -2176,23 +2359,32 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 break;
             default: break;
             }
+            /* (the primitives' first words, for precise streams) */
+            nprims = 0;
             if (kind == F_TRI && below(8) == 0) {
                 /* a burst in the crowd: many queued together, to a tile */
                 int burst = 2 + below(31);
 
-                for (i = 0; i < burst; ++i)
+                for (i = 0; i < burst; ++i) {
+                    starts[nprims++] = n;
                     n += fuzz_tri(w + n, 0, 1);
+                }
             } else if (kind == F_TRI) {
+                starts[nprims++] = n;
                 n += fuzz_tri(w + n, 0, 0);
             } else if ((kind == F_LINE || kind == F_RECT) && below(8) == 0) {
                 /* a burst in the crowd, as for triangles */
                 int burst = 2 + below(23);
 
-                for (i = 0; i < burst; ++i)
+                for (i = 0; i < burst; ++i) {
+                    starts[nprims++] = n;
                     n += kind == F_LINE ? fuzz_line(w + n, 1) : fuzz_rect(w + n, 0, 1);
+                }
             } else if (kind == F_LINE) {
+                starts[nprims++] = n;
                 n += fuzz_line(w + n, 0);
             } else if (kind == F_RECT) {
+                starts[nprims++] = n;
                 n += fuzz_rect(w + n, 0, 0);
             }
             prim_at = n;
@@ -2203,19 +2395,27 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                                                                        : below(2);
 
                 if (tri) {
+                    starts[nprims++] = n;
                     n += fuzz_tri(w + n, 1, 0);
                     persp = fuzz_subpixel(&sp, (w[prim_at] >> 24 & 0x08u) ? 4 : 3);
                 } else if (stream_rect_tex && below(4) == 0) {
                     /* a burst in the crowd, over the hot spot's page */
                     int burst = 2 + below(15);
 
-                    for (i = 0; i < burst; ++i)
+                    for (i = 0; i < burst; ++i) {
+                        starts[nprims++] = n;
                         n += fuzz_rect(w + n, 1, 1);
+                    }
                 } else {
+                    starts[nprims++] = n;
                     n += fuzz_rect(w + n, 1, 0);
                 }
             }
-            if (persp) {
+            if (stream_precise) {
+                set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ..., with positions%s",
+                         p->op, seed, n, w[0], n > 1 ? w[1] : 0u, persp ? " and depths" : "");
+                precise_both(p, w, n, starts, nprims, persp ? &sp : NULL);
+            } else if (persp) {
                 set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ..., with depths %d "
                             "%d %d%s", p->op, seed, n, w[0], n > 1 ? w[1] : 0u, sp.v[0].z,
                          sp.v[1].z, sp.v[2].z, sp.has_pattr ? " and attributes" : "");

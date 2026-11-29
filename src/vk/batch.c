@@ -447,6 +447,18 @@ void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset
 
     atom = s->dev.atom_min > atom ? s->dev.atom_min : atom;
     ++s->sync_checks;
+    /* A batch's mark invalidated while another batch has not been waited
+       for: the case a shared atom would race in. */
+    if (buf == &s->marks && offset >= JBI_VK_BATCH_MARKS)
+        for (int k = 0; k < JBI_VK_BATCHES; ++k) {
+            const jbi_vk_batch *b = &s->batches[k];
+            VkDeviceSize slot = JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)k;
+
+            if (b->value > s->waited && !meets(offset, end, slot, slot + JBI_VK_MARK_SLOT)) {
+                ++s->sync_marks_live;
+                break;
+            }
+        }
     if (offset % atom != 0 || (end % atom != 0 && end != buf->alloc) || end > buf->alloc)
         why = "not whole atoms of the memory";
     for (int k = 0; k < JBI_VK_BATCHES && why == NULL; ++k) {

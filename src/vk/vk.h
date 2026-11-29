@@ -199,6 +199,9 @@ typedef struct jbi_vk_stats {
        and those that were not whole atoms or met what a submission
        still running may write */
     uint64_t sync_checks, sync_faults;
+    /* and of them, batch marks invalidated while another batch was not
+       yet waited for */
+    uint64_t sync_marks_live;
 } jbi_vk_stats;
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
 

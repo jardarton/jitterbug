@@ -185,6 +185,7 @@ struct jbi_vk {
     uint64_t submitted; /* the value the last submission signals */
     uint64_t waited;    /* the highest value a wait has returned for */
     uint64_t sync_checks, sync_faults; /* jbi_vk_options.check_sync (tests) */
+    uint64_t sync_marks_live; /* of them, batch marks invalidated with another batch running */
     jbi_vk_batch batches[JBI_VK_BATCHES];
     int open;           /* the batch commands go to */
     int barrier_due;    /* a command since the last barrier may write */

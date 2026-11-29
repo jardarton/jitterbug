@@ -4053,7 +4053,7 @@ static void test_readback_mark(void)
  */
 static void test_sync_ranges(void)
 {
-    jbi_backend *main_soft = soft, *main_vk = vk;
+    jbi_backend *main_soft = soft, *main_vk = vk; /* NULL after main's */
     jbi_vk_options o = opt;
 
     o.check_sync = 1;
@@ -4103,6 +4103,13 @@ static void test_sync_ranges(void)
                  (unsigned long long)st.sync_faults, (unsigned long long)st.sync_checks);
         printf("%s\n", what);
         if (st.sync_faults != 0 || st.sync_checks < 100)
+            fail(what);
+        /* and the race the slots are for was there to be had: a batch's
+           mark invalidated while another batch still ran */
+        snprintf(what, sizeof what, "sync ranges %dx: %llu batch marks invalidated while another "
+                 "batch ran", n, (unsigned long long)st.sync_marks_live);
+        printf("%s\n", what);
+        if (st.sync_marks_live == 0)
             fail(what);
         vk->destroy(vk);
         soft->destroy(soft);
@@ -4993,6 +5000,9 @@ int main(int argc, char **argv)
         fail("the main backend failed");
     vk->destroy(vk);
     soft->destroy(soft);
+    /* The tests from here make backends of their own. */
+    vk = NULL;
+    soft = NULL;
     PART(test_creation());
     PART(test_creation_faults());
     PART(test_wait_fault());

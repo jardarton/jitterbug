@@ -970,6 +970,7 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     st->serial_dispatches = v->serial_dispatches;
     st->sync_checks = v->sync_checks;
     st->sync_faults = v->sync_faults;
+    st->sync_marks_live = v->sync_marks_live;
     if (!v->failed &&
         v->dev.vk.GetSemaphoreCounterValue(v->dev.device, v->timeline, &done) != VK_SUCCESS)
         done = 0;

@@ -2,8 +2,6 @@
  * The Vulkan backend's public entry point, jb_vulkan (include/jitterbug_vk.h),
  * and its internal form with options (vk.h, jbi_vk_request).
  */
-#include <stdlib.h>
-
 #include <jitterbug_vk.h>
 
 #include "core/config.h"
@@ -13,7 +11,6 @@ void jbi_vk_request(jb_backend_request *req, const jbi_vk_options *opt)
 {
     jbi_vk_options o;
     jbi_create_status status;
-    const char *loader;
 
     if (req == NULL)
         return;
@@ -31,9 +28,8 @@ void jbi_vk_request(jb_backend_request *req, const jbi_vk_options *opt)
 
         o = none;
     }
-    loader = getenv("JB_VULKAN_LOADER");
-    if (o.loader == NULL && loader != NULL && loader[0] != '\0')
-        o.loader = loader;
+    /* o.loader NULL: JB_VULKAN_LOADER, read where the loader is opened
+       (loader.c, in UTF-16 on Windows), or the platform's. */
     req->backend = jbi_vk_factory(req->config, &o, &req->scale, &status);
     req->status = status;
 }

@@ -3,8 +3,10 @@
  * (loader.c): the backend's only platform code.
  *
  *   POSIX    dlopen(RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE), dlsym, dlclose
- *   Windows  LoadLibraryW, the module then pinned (GetModuleHandleExW,
- *            GET_MODULE_HANDLE_EX_FLAG_PIN), GetProcAddress, FreeLibrary
+ *   Windows  LoadLibraryExW, the module then pinned (GetModuleHandleExW,
+ *            GET_MODULE_HANDLE_EX_FLAG_PIN), GetProcAddress, FreeLibrary;
+ *            names and the environment in UTF-16, paths past MAX_PATH as
+ *            \\?\ paths
  *
  * Either way every symbol is resolved up front, none is put in a global
  * namespace, and the library, once opened, stays loaded until the
@@ -18,8 +20,19 @@
 typedef void (*jbi_dynlib_fn)(void);
 
 /* The library by name or path (UTF-8), as the platform searches for it,
-   or NULL if it cannot be opened. */
+   or NULL if it cannot be opened: one a program or its user named. */
 void *jbi_dynlib_open(const char *name);
+
+/* The platform's own library of that name: on Windows from System32
+   alone (LOAD_LIBRARY_SEARCH_SYSTEM32), never the program's or the
+   current directory or PATH, where anyone may have put a vulkan-1.dll;
+   elsewhere as jbi_dynlib_open. */
+void *jbi_dynlib_open_system(const char *name);
+
+/* The library the environment variable `var` names, as jbi_dynlib_open
+   (on Windows read as UTF-16, _wgetenv): 0 if it is unset or empty, else
+   1 with the library or NULL in *lib. */
+int jbi_dynlib_open_env(const char *var, void **lib);
 
 /* The function called name in lib, or NULL. */
 jbi_dynlib_fn jbi_dynlib_symbol(void *lib, const char *name);

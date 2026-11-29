@@ -63,11 +63,6 @@ static PFN_vkGetInstanceProcAddr entry_point(void *lib)
     return (PFN_vkGetInstanceProcAddr)jbi_dynlib_symbol(lib, "vkGetInstanceProcAddr");
 }
 
-static void *open_lib(const char *name)
-{
-    return jbi_dynlib_open(name);
-}
-
 static void close_lib(void *lib)
 {
     jbi_dynlib_close(lib);
@@ -84,23 +79,31 @@ static int open_loader(jbi_vk_device *d, const char *name)
 #else
     const char *const names[] = {"libvulkan.so.1", "libvulkan.so"};
 #endif
+    const char *said = names[0];
     size_t i;
 
+    /* The one named, by the options or JB_VULKAN_LOADER (include/
+       jitterbug_vk.h), as the platform finds a library; else the
+       platform's own by its names (on Windows, System32's alone:
+       dynlib.h), then the build's (CMake JB_VULKAN_LOADER_DEFAULT): where
+       the loader is on no library path, as in a Nix store. */
     if (name != NULL) {
-        d->lib = open_lib(name);
+        d->lib = jbi_dynlib_open(name);
+        said = name;
+    } else if (jbi_dynlib_open_env("JB_VULKAN_LOADER", &d->lib)) {
+        said = getenv("JB_VULKAN_LOADER"); /* for the message alone */
+        if (said == NULL)
+            said = "JB_VULKAN_LOADER's";
     } else {
         for (i = 0; i < sizeof names / sizeof names[0] && d->lib == NULL; ++i)
-            d->lib = open_lib(names[i]);
+            d->lib = jbi_dynlib_open_system(names[i]);
 #ifdef JBI_VK_LOADER_DEFAULT
-        /* The build's own (CMake JB_VULKAN_LOADER_DEFAULT), after the
-           platform's names: where the loader is on no library path, as in
-           a Nix store. */
         if (d->lib == NULL)
-            d->lib = open_lib(JBI_VK_LOADER_DEFAULT);
+            d->lib = jbi_dynlib_open(JBI_VK_LOADER_DEFAULT);
 #endif
     }
     if (d->lib == NULL) {
-        jbi_vk_log(d, "jitterbug: no Vulkan loader (%s)", name != NULL ? name : names[0]);
+        jbi_vk_log(d, "jitterbug: no Vulkan loader (%s)", said);
         return 0;
     }
     d->vk.GetInstanceProcAddr = entry_point(d->lib);

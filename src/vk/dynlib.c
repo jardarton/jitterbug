@@ -9,37 +9,100 @@
 
 #include "vk/dynlib.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
 #include <windows.h>
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800 /* Windows 8, and 7 with KB2533623 */
+#endif
 #else
 #include <dlfcn.h>
 #endif
 
 #ifdef _WIN32
 
-void *jbi_dynlib_open(const char *name)
-{
-    /* The name in UTF-16; longer than any library path in practice. */
-    wchar_t wide[1024];
-    HMODULE lib, pinned;
+/* UTF-16 paths up to Windows' longest (32767 units), with room for the
+   \\?\UNC\ prefix: 64 KiB of stack, only while a context is made. */
+enum { WIDE = 32768 + 8 };
 
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wide,
-                            (int)(sizeof wide / sizeof wide[0])) == 0)
-        return NULL;
-    lib = LoadLibraryW(wide);
+/* lib pinned, kept loaded until the process ends as RTLD_NODELETE keeps
+   it mapped: FreeLibrary then drops the reference alone. The module's
+   handle is its base address, so it names the module. */
+static void *pinned(HMODULE lib)
+{
+    HMODULE pin;
+
     if (lib == NULL)
         return NULL;
-    /* Kept loaded until the process ends, as RTLD_NODELETE keeps it
-       mapped: FreeLibrary then drops the reference alone. The module's
-       handle is its base address, so it names the module. */
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                            (LPCWSTR)(void *)lib, &pinned)) {
+                            (LPCWSTR)(void *)lib, &pin)) {
         FreeLibrary(lib);
         return NULL;
     }
     return (void *)lib;
+}
+
+/* The library at wide (in buf, from buf + 8, so that a prefix fits before
+   it), or NULL: as named, then, for an absolute path too long for the
+   plain functions (MAX_PATH), as a \\?\ path, which takes no / for \. */
+static void *open_wide(wchar_t *buf, DWORD flags)
+{
+    wchar_t *w = buf + 8, *from;
+    size_t n = wcslen(w);
+    HMODULE lib = LoadLibraryExW(w, NULL, flags);
+
+    if (lib != NULL || n < MAX_PATH - 12)
+        return pinned(lib);
+    for (size_t i = 0; i < n; ++i)
+        if (w[i] == L'/')
+            w[i] = L'\\';
+    if (((w[0] >= L'A' && w[0] <= L'Z') || (w[0] >= L'a' && w[0] <= L'z')) && w[1] == L':' &&
+        w[2] == L'\\') {
+        from = w - 4;
+        memcpy(from, L"\\\\?\\", 4 * sizeof *from);
+    } else if (w[0] == L'\\' && w[1] == L'\\' && w[2] != L'?' && w[2] != L'.') {
+        from = w - 6; /* \\server\share as \\?\UNC\server\share */
+        memcpy(from, L"\\\\?\\UNC", 7 * sizeof *from);
+    } else {
+        return NULL;
+    }
+    return pinned(LoadLibraryExW(from, NULL, flags));
+}
+
+static void *open_utf8(const char *name, DWORD flags)
+{
+    wchar_t buf[WIDE];
+
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, buf + 8, WIDE - 8) == 0)
+        return NULL;
+    return open_wide(buf, flags);
+}
+
+void *jbi_dynlib_open(const char *name)
+{
+    return open_utf8(name, 0);
+}
+
+void *jbi_dynlib_open_system(const char *name)
+{
+    return open_utf8(name, LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
+int jbi_dynlib_open_env(const char *var, void **lib)
+{
+    wchar_t wvar[64], buf[WIDE];
+    DWORD n;
+
+    *lib = NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, var, -1, wvar, 64) == 0)
+        return 0;
+    n = GetEnvironmentVariableW(wvar, buf + 8, WIDE - 8);
+    if (n == 0 || n >= WIDE - 8)
+        return n != 0; /* unset or empty; or too long for any path */
+    *lib = open_wide(buf, 0);
+    return 1;
 }
 
 jbi_dynlib_fn jbi_dynlib_symbol(void *lib, const char *name)
@@ -62,6 +125,22 @@ void jbi_dynlib_close(void *lib)
 void *jbi_dynlib_open(const char *name)
 {
     return dlopen(name, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
+}
+
+void *jbi_dynlib_open_system(const char *name)
+{
+    return jbi_dynlib_open(name);
+}
+
+int jbi_dynlib_open_env(const char *var, void **lib)
+{
+    const char *name = getenv(var);
+
+    *lib = NULL;
+    if (name == NULL || name[0] == '\0')
+        return 0;
+    *lib = jbi_dynlib_open(name);
+    return 1;
 }
 
 /* ISO C has no conversion between object and function pointers, so the

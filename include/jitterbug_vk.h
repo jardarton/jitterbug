@@ -55,11 +55,14 @@
  *                         developing jitterbug: without the layer it is
  *                         JB_ERROR_UNSUPPORTED.
  *   JB_VULKAN_LOADER      the Vulkan loader to open instead of the
- *                         platform's, a file name or a path. Without it
- *                         the platform's names are tried, then the one
- *                         the build was given (CMake JB_VULKAN_LOADER_DEFAULT,
- *                         as the flake's packages are, for a loader on no
- *                         library path).
+ *                         platform's, a file name or a path (on Windows
+ *                         read as UTF-16, long paths included). Without
+ *                         it the platform's names are tried (on Windows
+ *                         vulkan-1.dll from System32 alone, never from
+ *                         the program's directory, the current one or
+ *                         PATH), then the one the build was given (CMake
+ *                         JB_VULKAN_LOADER_DEFAULT, as the flake's
+ *                         packages are, for a loader on no library path).
  * Empty is the same as unset.
  *
  * After creation: a device that fails (lost, or out of memory in a

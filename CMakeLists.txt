@@ -388,8 +388,11 @@ if(JB_HAVE_VULKAN)
       target_compile_definitions(${_t} PRIVATE JBI_NO_THREADS)
     endif()
     if(NOT JB_VULKAN_LOADER_DEFAULT STREQUAL "")
+      # A C string: its backslashes (a Windows path) and quotes escaped.
+      string(REPLACE "\\" "\\\\" _jb_vk_loader_c "${JB_VULKAN_LOADER_DEFAULT}")
+      string(REPLACE "\"" "\\\"" _jb_vk_loader_c "${_jb_vk_loader_c}")
       target_compile_definitions(${_t} PRIVATE
-        "JBI_VK_LOADER_DEFAULT=\"${JB_VULKAN_LOADER_DEFAULT}\"")
+        "JBI_VK_LOADER_DEFAULT=\"${_jb_vk_loader_c}\"")
     endif()
   endforeach()
   foreach(_t jb_vk_internal jitterbug_vk_faults)

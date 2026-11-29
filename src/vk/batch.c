@@ -217,6 +217,21 @@ uint64_t jbi_vk_batch_work(const jbi_vk *s)
     return s->batches[s->open].work;
 }
 
+uint32_t jbi_vk_pieces(jbi_vk *s, uint64_t each, uint32_t count)
+{
+    for (;;) {
+        uint64_t used, room;
+
+        if (s->failed)
+            return 0;
+        used = jbi_vk_batch_work(s);
+        room = used < s->batch_work ? (s->batch_work - used) / (each ? each : 1) : 0;
+        if (room > 0 || used == 0)
+            return room == 0 ? 1 : room < count ? (uint32_t)room : count;
+        jbi_vk_submit(s);
+    }
+}
+
 int jbi_vk_reserve_work(jbi_vk *s, size_t bytes, uint64_t work, uint32_t *offset)
 {
     jbi_vk_batch *b = &s->batches[s->open];
@@ -378,6 +393,59 @@ void jbi_vk_emit_load(jbi_vk *s)
 /* ------------------------------------------------------------------------ */
 /* Submission */
 
+/*
+ * Marks. A submission the device dropped without running it still lets
+ * its timeline value be reached: on radv, when amdgpu stops a submission
+ * that ran too long, every later one of the context is dropped while
+ * vkWaitSemaphores and the idle waits succeed (transfer.c, "the mark").
+ * So each batch's command buffer ends with a word of its own written,
+ * the low 32 bits of its timeline value, at JBI_VK_BATCH_MARKS + 4 k in
+ * the readback buffer (vkCmdFillBuffer after the barrier, then made
+ * visible to the host). Once the wait for that value returns, the word
+ * is read: before the batch is used again, and for every batch at
+ * jbi_vk_finish, which is before anything reads results back. A word
+ * without its value means the submission did not run, and the backend
+ * fails as lost (VK_ERROR_DEVICE_LOST). The words are zeroed by the host
+ * at creation, and a batch's values only grow, so a word holds its own
+ * value only once its submission ran.
+ */
+static void record_mark(jbi_vk *s, int k, uint64_t value)
+{
+    VkCommandBuffer c = s->batches[k].cmd;
+    VkMemoryBarrier host;
+
+    barrier(s, c);
+    s->dev.vk.CmdFillBuffer(c, s->readback.buf, JBI_VK_BATCH_MARKS + 4 * (VkDeviceSize)k, 4,
+                            (uint32_t)value);
+    memset(&host, 0, sizeof host);
+    host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                                 1, &host, 0, NULL, 0, NULL);
+}
+
+/* Batch k's mark, once the wait for its value has returned. */
+static void check_mark(jbi_vk *s, int k)
+{
+    jbi_vk_batch *b = &s->batches[k];
+    VkResult r;
+
+    if (s->failed || b->value == 0 || b->checked == b->value)
+        return;
+    r = jbi_vk_buffer_invalidate(&s->dev, &s->readback, JBI_VK_BATCH_MARKS + 4 * (VkDeviceSize)k,
+                                 4);
+    if (r != VK_SUCCESS) {
+        jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
+        return;
+    }
+    if (((const uint32_t *)s->readback.map)[JBI_VK_BATCH_MARKS / 4 + k] != (uint32_t)b->value) {
+        jbi_vk_fail(s, "a submission (it did not run: the device was lost)", VK_ERROR_DEVICE_LOST);
+        return;
+    }
+    b->checked = b->value;
+}
+
 static void wait_for(jbi_vk *s, uint64_t value)
 {
     VkSemaphoreWaitInfo info;
@@ -415,6 +483,7 @@ void jbi_vk_submit(jbi_vk *s)
         return;
     b->recording = 0;
     value = s->submitted + 1;
+    record_mark(s, s->open, value);
     r = JBI_VK_TRY(&s->dev, EndCommandBuffer, b->cmd);
     if (r == VK_SUCCESS)
         r = jbi_vk_buffer_flush(&s->dev, &b->staging, 0, b->used);
@@ -429,7 +498,9 @@ void jbi_vk_submit(jbi_vk *s)
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     info.pNext = &timeline;
-    info.commandBufferCount = 1;
+    /* Tests: a submission dropped, its value signalled with nothing run
+       (jbi_vk_options.drop_submission). */
+    info.commandBufferCount = s->drop_at != 0 && s->submits + 1 == s->drop_at ? 0 : 1;
     info.pCommandBuffers = &b->cmd;
     info.signalSemaphoreCount = 1;
     info.pSignalSemaphores = &s->timeline;
@@ -447,6 +518,7 @@ void jbi_vk_submit(jbi_vk *s)
     s->open = (s->open + 1) % JBI_VK_BATCHES;
     b = &s->batches[s->open];
     wait_for(s, b->value);
+    check_mark(s, s->open);
     if (s->failed)
         return;
     r = JBI_VK_TRY(&s->dev, ResetCommandPool, s->dev.device, b->pool, 0);
@@ -461,4 +533,6 @@ void jbi_vk_finish(jbi_vk *s)
 {
     jbi_vk_submit(s);
     wait_for(s, s->submitted);
+    for (int k = 0; k < JBI_VK_BATCHES; ++k)
+        check_mark(s, k);
 }

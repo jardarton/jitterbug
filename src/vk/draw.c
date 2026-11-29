@@ -663,9 +663,15 @@ static uint32_t rcp(uint32_t n)
  * us at 1x (spans 8 and 1) and 4.5 us scaled. The weights below follow
  * those, rounded up: a full submission (JBI_VK_BATCH_WORK, 2^24) is
  * then about 30 ms of serial drawing there and 90 ms of tiled drawing.
- * Transfers count too, a quarter of a unit a pixel moved (a copy of all of
- * an 8x plane, 33.5 million pixels, took 6 ms there), a serial copy a
- * unit a pixel (transfer.c, copy_plane).
+ * Transfers count too, a unit a pixel moved (JBI_VK_WORK_MOVE: a copy of
+ * all of an 8x plane, 33.5 million pixels, took 6 ms there, a quarter of
+ * that), four a pixel of a serial copy (transfer.c, copy_plane), and are
+ * cut by rows, tiles or bands as drawing is. The largest pieces never cut
+ * are a serial draw's group of eight pixels (8 x 256 x 4 x 8 units for a
+ * perspective-correct one at 8x: 65,536), a tile drawn tiled (a 256 x 256
+ * one at 8x, perspective-correct: 524,288) and a row of a transfer (8192
+ * pixels at 8x, four units each serially: 32,768), all well under a
+ * submission's 2^24.
  */
 enum {
     WORK_SERIAL = 256, /* a pixel drawn serially, against one tiled */
@@ -697,54 +703,83 @@ static uint64_t tiled_work(const jbi_vk *s, int k, uint32_t tiles)
     return ((uint64_t)tiles << (2 * JBI_TILE_SHIFT)) * n * n * w;
 }
 
+/* One serial dispatch of a record staged in its batch: rows y0..y1, and
+   of each the groups of eight pixels from column c0 to before c1. */
+static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int scaled,
+                            uint64_t work, int y0, int y1, int c0, int c1)
+{
+    uint32_t push[10], off;
+
+    if (!jbi_vk_reserve_work(s, (size_t)words * 4, work, &off))
+        return;
+    memcpy(jbi_vk_staged(s, off), rec, (size_t)words * 4);
+    push[0] = off / 4;
+    push[1] = 0;
+    push[2] = 0;
+    push[3] = 1;
+    push[4] = scaled ? (uint32_t)s->scale : 1;
+    push[5] = rcp(push[4]);
+    push[6] = (uint32_t)y0;
+    push[7] = (uint32_t)y1;
+    push[8] = (uint32_t)c0;
+    push[9] = (uint32_t)c1;
+    jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, 1, 1);
+    ++s->serial_dispatches;
+}
+
 /*
  * One record drawn by itself, serially (draw.comp, pc.serial), after
  * everything recorded before it, in the scaled plane if scaled: in
  * dispatches of consecutive rows, top to bottom, as many rows each as fit
  * the open batch's work, a batch being submitted whenever the next row
- * does not fit (one row at least, though, in each). Each is recorded
- * after the one before, the barrier between them (batch.c), so every
- * pixel is drawn after those before it, as in one dispatch; but no
- * submission runs long enough for a driver to stop it (vk_state.h,
- * JBI_VK_BATCH_WORK).
+ * does not fit. A row that alone is more than a submission holds (a wide
+ * perspective-correct triangle at 8x: 8192 pixels of 256 x 4 x 8 units)
+ * is cut into dispatches of its groups of eight pixels, left to right, as
+ * many as fit, one at least: the shader draws a row in those groups from
+ * its left edge rounded down to eight, whose positions do not depend on
+ * the cut, nor do the perspective spans, which start from the row's left
+ * edge whatever group is drawn (groups left of the record's x0 or right
+ * of its x1 write nothing, and are not dispatched). Each dispatch is recorded after the one
+ * before, the barrier between them (batch.c), so every pixel is drawn
+ * after those before it, as in one dispatch; but no submission runs long
+ * enough for a driver to stop it (vk_state.h, JBI_VK_BATCH_WORK). The
+ * least drawn alone is one group of eight pixels.
  */
 static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words, int scaled)
 {
     jbi_rec_draw d;
-    uint64_t row;
-    int y;
+    uint64_t group, row;
+    uint32_t groups;
+    int y, left;
 
     memcpy(&d, rec, sizeof d);
-    /* the most a row costs: its parts of eight from the left edge */
-    row = (uint64_t)((d.x1 - (d.x0 & ~7)) / 8 + 1) * 8 * WORK_SERIAL *
-          (scaled ? WORK_SCALED : 1) * persp_weight(&d, scaled);
+    /* the most a row costs: its groups of eight from the left edge */
+    left = d.x0 & ~7;
+    groups = (uint32_t)((d.x1 - left) / 8 + 1);
+    group = (uint64_t)8 * WORK_SERIAL * (scaled ? WORK_SCALED : 1) * persp_weight(&d, scaled);
+    row = groups * group;
     for (y = d.y0; y <= d.y1 && !s->failed;) {
-        uint64_t used = jbi_vk_batch_work(s), rows;
-        uint32_t push[8], off;
+        uint32_t rows;
 
-        rows = used < s->batch_work ? (s->batch_work - used) / row : 0;
-        if (rows == 0 && used > 0) {
-            jbi_vk_submit(s);
+        if (row <= s->batch_work) {
+            rows = jbi_vk_pieces(s, row, (uint32_t)(d.y1 - y + 1));
+            if (rows == 0)
+                return;
+            serial_dispatch(s, rec, words, scaled, rows * row, y, y + (int)rows - 1, 0,
+                            INT32_MAX);
+            y += (int)rows;
             continue;
         }
-        if (rows == 0)
-            rows = 1;
-        if (rows > (uint64_t)(d.y1 - y + 1))
-            rows = (uint64_t)(d.y1 - y + 1);
-        if (!jbi_vk_reserve_work(s, (size_t)words * 4, rows * row, &off))
-            return;
-        memcpy(jbi_vk_staged(s, off), rec, (size_t)words * 4);
-        push[0] = off / 4;
-        push[1] = 0;
-        push[2] = 0;
-        push[3] = 1;
-        push[4] = scaled ? (uint32_t)s->scale : 1;
-        push[5] = rcp(push[4]);
-        push[6] = (uint32_t)y;
-        push[7] = (uint32_t)(y + (int)rows - 1);
-        jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, 1, 1);
-        ++s->serial_dispatches;
-        y += (int)rows;
+        for (uint32_t g = 0; g < groups && !s->failed;) {
+            uint32_t n = jbi_vk_pieces(s, group, groups - g);
+
+            if (n == 0)
+                return;
+            serial_dispatch(s, rec, words, scaled, n * group, y, y, left + 8 * (int)g,
+                            left + 8 * (int)(g + n));
+            g += n;
+        }
+        ++y;
     }
 }
 
@@ -842,7 +877,7 @@ static uint32_t tile_count(const jbi_tiles *t)
 static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint32_t *count,
                           uint32_t recs, uint32_t *head_at)
 {
-    uint32_t at[TILES], ntiles = 0, pos = 0, push[8], base = s->rec_at[first];
+    uint32_t at[TILES], ntiles = 0, pos = 0, push[10], base = s->rec_at[first];
     uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index;
     uint32_t n = scaled ? (uint32_t)s->scale : 1;
 
@@ -879,6 +914,8 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint3
     push[5] = rcp(n);
     push[6] = 0;
     push[7] = 0;
+    push[8] = 0;
+    push[9] = 0;
     *head_at += ntiles * HEAD_WORDS + pos;
     jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, ntiles, n);
 }

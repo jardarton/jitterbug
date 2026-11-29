@@ -20,13 +20,23 @@ int jbi_vk_plane_fits(const jbi_vk *s, int n)
 
 void jbi_vk_scaled_replicate(jbi_vk *s)
 {
-    uint32_t n = (uint32_t)s->scale, off;
+    uint32_t n = (uint32_t)s->scale, off, push[2];
+    uint64_t row = (uint64_t)JBI_VRAM_W * n * JBI_VK_WORK_MOVE;
 
-    /* work: a quarter of a unit a pixel moved (draw.c, "Work") */
-    if (n < 2 || !jbi_vk_reserve_work(s, 0, (uint64_t)JBI_VRAM_W * JBI_VRAM_H * n * n / 4, &off))
+    /* work: a unit a pixel written (draw.c, "Work"), in bands of rows */
+    if (n < 2)
         return;
-    jbi_vk_dispatch(s, JBI_VK_PIPE_REPLICATE, &n, sizeof n, (JBI_VK_WORDS_W * n + 127) / 128,
-                    JBI_VRAM_H * n);
+    push[0] = n;
+    for (uint32_t y = 0; y < JBI_VRAM_H * n && !s->failed;) {
+        uint32_t rows = jbi_vk_pieces(s, row, JBI_VRAM_H * n - y);
+
+        if (rows == 0 || !jbi_vk_reserve_work(s, 0, rows * row, &off))
+            return;
+        push[1] = y;
+        jbi_vk_dispatch(s, JBI_VK_PIPE_REPLICATE, push, sizeof push,
+                        (JBI_VK_WORDS_W * n + 127) / 128, rows);
+        y += rows;
+    }
 }
 
 /* Lets go of the checkpoint's scaled copy (a new one is made at the next
@@ -101,27 +111,37 @@ int jbi_vk_scaled_set(jbi_vk *s, int scale)
 
 void jbi_vk_scaled_resolve(jbi_vk *s, const jbi_tiles *tiles)
 {
-    uint32_t list[JBI_TILE_ROWS * JBI_TILE_COLS], count = 0, push[7], off;
+    uint32_t list[JBI_TILE_ROWS * JBI_TILE_COLS], count = 0, push[8], off;
+    /* work: a unit a scaled pixel read (draw.c, "Work"), in groups of the
+       tiles a submission holds (each tile its own pixels) */
+    uint64_t tile = ((uint64_t)1 << (2 * JBI_TILE_SHIFT)) * (uint64_t)s->scale * (uint64_t)s->scale *
+                    JBI_VK_WORK_MOVE;
 
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
         for (uint32_t m = tiles->row[r]; m != 0; m &= m - 1)
             list[count++] = (uint32_t)__builtin_ctz(m) | (uint32_t)r << 5;
-    if (count == 0 || s->scale < 2 ||
-        !jbi_vk_reserve_work(s, count * 4,
-                             ((uint64_t)count << (2 * JBI_TILE_SHIFT)) * s->scale * s->scale / 4,
-                             &off))
+    if (s->scale < 2)
         return;
-    memcpy(jbi_vk_staged(s, off), list, count * 4);
-    memset(push, 0, sizeof push);
-    push[0] = (uint32_t)s->scale;
-    push[1] = 0; /* tiles */
-    push[2] = off / 4;
-    jbi_vk_dispatch(s, JBI_VK_PIPE_AVERAGE, push, sizeof push, count, 1);
+    for (uint32_t i = 0; i < count && !s->failed;) {
+        uint32_t n = jbi_vk_pieces(s, tile, count - i);
+
+        if (n == 0 || !jbi_vk_reserve_work(s, n * 4, n * tile, &off))
+            return;
+        memcpy(jbi_vk_staged(s, off), list + i, n * 4);
+        memset(push, 0, sizeof push);
+        push[0] = (uint32_t)s->scale;
+        push[1] = 0; /* tiles */
+        push[2] = off / 4;
+        jbi_vk_dispatch(s, JBI_VK_PIPE_AVERAGE, push, sizeof push, n, 1);
+        i += n;
+    }
 }
 
 void jbi_vk_scaled_store(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
 {
-    uint32_t pitch = (uint32_t)(w + 1) / 2, push[7], off;
+    uint32_t pitch = (uint32_t)(w + 1) / 2, push[8], off;
+    /* work: a unit a scaled pixel read (draw.c, "Work"), in bands of rows */
+    uint64_t row = (uint64_t)w * (uint64_t)s->scale * (uint64_t)s->scale * JBI_VK_WORK_MOVE;
     VkBufferCopy region;
     const uint32_t *got;
 
@@ -129,17 +149,23 @@ void jbi_vk_scaled_store(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
     push[1] = 1; /* a rectangle */
     push[2] = 0;
     push[3] = (uint32_t)x;
-    push[4] = (uint32_t)y;
     push[5] = (uint32_t)w;
-    push[6] = (uint32_t)h;
     region.srcOffset = JBI_VK_SCRATCH_AT;
     region.dstOffset = 0;
     region.size = (VkDeviceSize)pitch * h * 4;
-    if (!jbi_vk_reserve_work(s, 0, (uint64_t)w * h * s->scale * s->scale / 4, &off)) {
-        memset(dst, 0, (size_t)w * h * sizeof *dst);
-        return;
+    for (uint32_t j = 0; j < (uint32_t)h;) {
+        uint32_t rows = jbi_vk_pieces(s, row, (uint32_t)h - j);
+
+        if (rows == 0 || !jbi_vk_reserve_work(s, 0, rows * row, &off)) {
+            memset(dst, 0, (size_t)w * h * sizeof *dst);
+            return;
+        }
+        push[4] = ((uint32_t)y + j) % JBI_VRAM_H;
+        push[6] = rows;
+        push[7] = j * pitch;
+        jbi_vk_dispatch(s, JBI_VK_PIPE_AVERAGE, push, sizeof push, (pitch + 127) / 128, rows);
+        j += rows;
     }
-    jbi_vk_dispatch(s, JBI_VK_PIPE_AVERAGE, push, sizeof push, (pitch + 127) / 128, (uint32_t)h);
     if (!jbi_vk_readback(s, s->pool.buf, 1, &region, region.size)) {
         memset(dst, 0, (size_t)w * h * sizeof *dst);
         return;

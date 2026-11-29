@@ -38,6 +38,9 @@
  *     not the readback buffer's bytes, and the loss reaches the program
  *     as for any lost device: jb_check and jb_end_frame report
  *     JB_ERROR_DEVICE_LOST, logged once, and jb_destroy frees everything;
+ *     and the same for an earlier submission dropped whole (jbi_vk_options.
+ *     drop_submission: the fill's, a frame ended before the read, whose
+ *     own submission runs), which its batch's mark shows (batch.c);
  *   - the loader: JB_VULKAN_LOADER naming one that is not there is
  *     unsupported, and an option naming one overrides it.
  *
@@ -350,7 +353,7 @@ static void test_device_lost(void)
     }
 }
 
-static void test_readback_lost(void)
+static void test_readback_lost(int submission)
 {
     const char *detail = "";
     jb_result r = JB_OK;
@@ -358,27 +361,40 @@ static void test_readback_lost(void)
     uint16_t px = 0x1234;
 
     set_fault(NULL, 0, 0);
-    opt.drop_readbacks = 1;
+    if (submission)
+        opt.drop_submission = 1;
+    else
+        opt.drop_readbacks = 1;
     jb = create(0, &r);
     check("readback not run: created on Vulkan", jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN,
           1);
     if (jb == NULL)
         return;
     check("readback not run: nothing to report before", jb_check(jb, NULL), JB_OK);
-    jb_vram_fill(jb, 0, 0, 16, 16, JB_RGB(0, 255, 0));
+    if (submission) {
+        /* the frame's submission, dropped; the read's runs */
+        jb_begin_frame(jb, JB_RGB(255, 0, 0));
+        jb_vram_fill(jb, 0, 0, 16, 16, JB_RGB(0, 255, 0));
+        jb_end_frame(jb);
+    } else {
+        jb_vram_fill(jb, 0, 0, 16, 16, JB_RGB(0, 255, 0));
+    }
     jb_vram_read(jb, 4, 4, 1, 1, &px);
     check("readback not run: the read gives zeros", px, 0);
     check("readback not run: jb_check says the device is lost", jb_check(jb, &detail),
           JB_ERROR_DEVICE_LOST);
     check("readback not run: with its detail", strstr(detail, "device failed") != NULL, 1);
     check("readback not run: the backend said why",
-          said("its submission did not run: the device was lost"), 1);
+          said(submission ? "a submission (it did not run: the device was lost)"
+                          : "its submission did not run: the device was lost"),
+          1);
     check("readback not run: and at the frame's end", frame(jb, &px), JB_ERROR_DEVICE_LOST);
     check("readback not run: latched with a message once", said("device failed (lost"), 1);
     logged[0] = '\0';
     jb_destroy(jb);
     check("readback not run: every allocation freed", live, 0);
     opt.drop_readbacks = 0;
+    opt.drop_submission = 0;
 }
 
 static void test_driver(void)
@@ -442,7 +458,8 @@ int main(int argc, char **argv)
     test_buffers_refused();
     test_driver();
     test_device_lost();
-    test_readback_lost();
+    test_readback_lost(0);
+    test_readback_lost(1);
     test_loader();
     printf("vk_entry: %d checks, %d failures\n", checks, failures);
     return failures != 0;

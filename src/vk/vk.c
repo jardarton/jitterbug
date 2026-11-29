@@ -19,8 +19,10 @@
  *     PALETTE_SAVE and PALETTE_RESTORE use the second. Only those copies
  *     write it; draw.comp reads a 4- or 8-bit primitive's palette from
  *     the slot its record names (texture.glsl).
- *   - the readback buffer, all of VRAM and a word (transfer.c, "the
- *     mark": a readback that did not run is a lost device), host-visible
+ *   - the readback buffer, all of VRAM, a word (transfer.c, "the mark": a
+ *     readback that did not run is a lost device) and a word a batch
+ *     (batch.c, "Marks": a submission that did not run is one too), the
+ *     words zeroed by the host at creation (marks_zero), host-visible
  *     (cached where there is such memory): store and scanout copy the
  *     rows they need into it
  *     and wait, in bands of rows where a scaled plane's are more than it
@@ -73,7 +75,10 @@
  *     signals the next value; a batch remembers its value, and waiting for
  *     it (vkWaitSemaphores) is how the CPU knows the device is done with
  *     the batch's command buffer, staging and descriptor set, and with the
- *     readback buffer's copy. No fences.
+ *     readback buffer's copy. No fences. A dropped submission reaches its
+ *     value too, so each batch's last command writes its value to its
+ *     mark, which is read after the wait, before the batch is used again
+ *     and before anything is read back (batch.c, "Marks").
  *   - Between commands: every command reads or writes VRAM or the pool,
  *     in the order the backend's operations and the policy's events came.
  *     Before each command but the first a batch records, a global memory
@@ -369,11 +374,11 @@ static void copy_buffer(jbi_vk *s, VkBuffer from, VkBuffer to, uint32_t n,
     VkDeviceSize bytes = 0;
     uint32_t off;
 
-    /* work: a quarter of a unit a pixel (draw.c, "Work"); a checkpoint's
-       8x plane is 64 MiB */
+    /* work: a unit a pixel, two bytes (draw.c, "Work"); a plane is copied
+       in bands (copy_plane) */
     for (uint32_t i = 0; i < n; ++i)
         bytes += regions[i].size;
-    if (!jbi_vk_reserve_work(s, 0, bytes / 8, &off))
+    if (!jbi_vk_reserve_work(s, 0, bytes / 2 * JBI_VK_WORK_MOVE, &off))
         return;
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)
@@ -463,16 +468,29 @@ static void vk_event(void *user, const jbi_policy_event *e)
 /* ------------------------------------------------------------------------ */
 /* Checkpoints ("Checkpoints" above) */
 
-/* A whole plane copied from one buffer to another, bytes long. */
+/* A whole plane copied from one buffer to another, bytes long (a
+   multiple of BAND), in bands of BAND bytes, as many a copy as a
+   submission has room for: an 8x plane is 64 MiB, 2^25 units of work. */
+enum { BAND = 64 << 10 };
+
 static void copy_plane(jbi_vk *s, VkBuffer from, VkBuffer to, VkDeviceSize bytes)
 {
-    VkBufferCopy whole;
+    uint32_t bands = (uint32_t)(bytes / BAND);
 
-    whole.srcOffset = 0;
-    whole.dstOffset = 0;
-    whole.size = bytes;
-    copy_buffer(s, from, to, 1, &whole);
+    for (uint32_t i = 0; i < bands && !s->failed;) {
+        uint32_t n = jbi_vk_pieces(s, (uint64_t)BAND / 2 * JBI_VK_WORK_MOVE, bands - i);
+        VkBufferCopy part;
+
+        if (n == 0)
+            return;
+        part.srcOffset = (VkDeviceSize)i * BAND;
+        part.dstOffset = part.srcOffset;
+        part.size = (VkDeviceSize)n * BAND;
+        copy_buffer(s, from, to, 1, &part);
+        i += n;
+    }
 }
+_Static_assert(JBI_VK_VRAM_BYTES % BAND == 0, "planes are whole bands");
 
 /* A saved plane of bytes, unless there is one: 1 if there is. */
 static int saved_plane(jbi_vk *s, jbi_vk_buffer *b, VkDeviceSize bytes)
@@ -742,6 +760,30 @@ static void clear_all(jbi_vk *s)
     s->copies += 2;
 }
 
+/*
+ * The readback buffer's marks (transfer.c, "the mark"; batch.c, "Marks"),
+ * zeroed by the host before anything runs on the device, and flushed:
+ * new memory may hold anything, the values the first readback and each
+ * batch's first submission write among them (stale, for tests: what
+ * jbi_vk_options.stale_marks puts there first). The device writes them
+ * from then on, each a value only its own command's run writes.
+ */
+static int marks_zero(jbi_vk *s, int stale)
+{
+    uint32_t *m = (uint32_t *)((uint8_t *)s->readback.map + JBI_VK_READBACK_MARK);
+    VkResult r;
+
+    if (stale) {
+        m[0] = 1;
+        for (uint32_t k = 0; k < JBI_VK_BATCHES; ++k)
+            m[1 + k] = k + 1;
+    }
+    memset(m, 0, JBI_VK_READBACK_BYTES - JBI_VK_READBACK_MARK);
+    r = jbi_vk_buffer_flush(&s->dev, &s->readback, JBI_VK_READBACK_MARK,
+                            JBI_VK_READBACK_BYTES - JBI_VK_READBACK_MARK);
+    return r == VK_SUCCESS ? JBI_VK_OK : jbi_vk_result(r);
+}
+
 jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int *scale,
                            int *result)
 {
@@ -775,6 +817,8 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
                                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (r == JBI_VK_OK)
+        r = marks_zero(s, opt != NULL && opt->stale_marks);
     if (r == JBI_VK_OK && cfg->scale > 1 &&
         !jbi_vk_plane_fits(s, cfg->scale > JBI_MAX_SCALE ? JBI_MAX_SCALE : cfg->scale)) {
         /* A device limit, not memory: refused, where configure later
@@ -850,6 +894,9 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         *result = JBI_VK_UNSUPPORTED;
         return NULL;
     }
+    /* Tests: the submission to drop, counted from here. */
+    if (opt != NULL && opt->drop_submission > 0)
+        s->drop_at = s->submits + (uint64_t)opt->drop_submission;
     *result = JBI_VK_OK;
     return &s->base;
 }

@@ -13,8 +13,9 @@
 // the tile, as draw.comp's do.
 //
 // A rectangle (pc.mode 1, a store above 1x): the w x h pixels from
-// (x, y), wrapping at the 1x VRAM's edges, two to a word into scratch,
-// rows (w + 1) / 2 words apart; invocation (k, j) owns word k of row j.
+// (x, y), wrapping at the 1x VRAM's edges, two to a word into scratch
+// from word pc.at, rows (w + 1) / 2 words apart; invocation (k, j) owns
+// word k of row j.
 
 #include "vram.glsl"
 #include "bindings.glsl"
@@ -26,7 +27,8 @@ layout(push_constant) uniform Push {
     uint n;    // the scale, 2 to 8
     uint mode; // 0 tiles, 1 a rectangle
     uint list; // tiles: the list's first word in staging
-    uint x, y, w, h; // a rectangle
+    uint x, y, w, h; // a rectangle (scaled.c cuts a store into bands of its rows)
+    uint at;         // a rectangle: the scratch word of its first row
 } pc;
 
 // The 1x pixel (x, y) from its block.
@@ -77,5 +79,5 @@ void main()
         if (i < pc.w)
             word |= block_mean((pc.x + i) & (VRAM_W - 1u), y) << (16u * hw);
     }
-    scratch_set(j * pitch + k, word);
+    scratch_set(pc.at + j * pitch + k, word);
 }

@@ -13,12 +13,13 @@
 layout(local_size_x = 128) in;
 
 layout(push_constant) uniform Push {
-    uint n; // the scale, 2 to 8
+    uint n;    // the scale, 2 to 8
+    uint row0; // the first scaled row of this dispatch's (scaled.c cuts the plane into bands)
 } pc;
 
 void main()
 {
-    uint k = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    uint k = gl_GlobalInvocationID.x, y = pc.row0 + gl_GlobalInvocationID.y;
     uint wpr = plane_words_w(pc.n);
     if (k >= wpr || y >= VRAM_H * pc.n)
         return;

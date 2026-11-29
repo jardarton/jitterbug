@@ -103,6 +103,16 @@ typedef struct jbi_vk_options {
        had dropped the submission (as amdgpu drops a lost context's): its
        mark is missing, which must fail the backend as lost. */
     int drop_readbacks;
+    /* Tests only: n above 0, the n-th submission after creation signals
+       its timeline value without running its commands, as a submission
+       the device dropped (batch.c, "Marks"): its batch's mark is missing,
+       which must fail the backend as lost. */
+    int drop_submission;
+    /* Tests only: nonzero, the readback buffer's marks hold, before the
+       backend zeroes them, the values the first readback and each batch's
+       first submission write, as memory used before may: a dropped one
+       must still be found. */
+    int stale_marks;
 } jbi_vk_options;
 
 /*

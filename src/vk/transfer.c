@@ -31,6 +31,15 @@ static uint32_t target_rows(const jbi_vk *s, int target)
     return target == JBI_VK_LOAD_RAW_SCALED ? (uint32_t)(JBI_VRAM_H * s->scale) : JBI_VRAM_H;
 }
 
+/* The work of a load's row of w pixels (draw.c, "Work"): each pixel
+   written once, and above 1x N x N times more in the scaled plane. */
+static uint64_t load_row_work(const jbi_vk *s, int target, int w)
+{
+    uint64_t n = (uint64_t)s->scale;
+
+    return (uint64_t)w * JBI_VK_WORK_MOVE * (target == JBI_VK_LOAD_PLANES && n > 1 ? 1 + n * n : 1);
+}
+
 /*
  * The caller's pixels are copied into the open batch's staging before
  * this returns, packed two to a 32-bit word with rows an even number of
@@ -47,13 +56,7 @@ static void stage_load(jbi_vk *s, int target, int x, int y, int w, int h, const 
 
     if (s->failed)
         return;
-    /* work: a quarter of a unit a pixel written (draw.c, "Work"), each
-       one N x N times in the scaled plane besides */
-    if (!jbi_vk_reserve_work(s, (size_t)pitch * h * 2,
-                             (uint64_t)w * h *
-                                 (target == JBI_VK_LOAD_PLANES
-                                      ? 1 + (uint64_t)s->scale * s->scale * (s->scale > 1)
-                                      : 1) / 4,
+    if (!jbi_vk_reserve_work(s, (size_t)pitch * h * 2, load_row_work(s, target, w) * (uint64_t)h,
                              &off))
         return;
     d = jbi_vk_staged(s, off);
@@ -87,13 +90,33 @@ static void stage_load(jbi_vk *s, int target, int x, int y, int w, int h, const 
     l->mask = mask;
 }
 
+/* A load in bands of rows, each as much work as the open batch has room
+   for (one row at least): the rows of a band staged together, which the
+   next band's continue where no submission came between. */
+static void stage_loads(jbi_vk *s, int target, int x, int y, int w, int h, const uint16_t *src,
+                        jbi_mask mask)
+{
+    uint64_t row = load_row_work(s, target, w);
+    uint32_t rows = target_rows(s, target);
+
+    for (int j = 0; j < h;) {
+        uint32_t n = jbi_vk_pieces(s, row, (uint32_t)(h - j));
+
+        if (n == 0)
+            return;
+        stage_load(s, target, x, (int)(((uint32_t)y + (uint32_t)j) % rows), w, (int)n,
+                   src + (size_t)j * w, mask);
+        j += (int)n;
+    }
+}
+
 void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
                     jbi_mask mask)
 {
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_load(&s->policy);
-    stage_load(s, JBI_VK_LOAD_PLANES, x, y, w, h, src, mask);
+    stage_loads(s, JBI_VK_LOAD_PLANES, x, y, w, h, src, mask);
 }
 
 /* POKE (backend.h, write_raw): a load with no mask into one plane alone,
@@ -112,7 +135,7 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
     for (int j = 0; j < h; j += band) {
         int rows = h - j < band ? h - j : band;
 
-        stage_load(s, target, x, y + j, w, rows, src + (size_t)j * w, none);
+        stage_loads(s, target, x, y + j, w, rows, src + (size_t)j * w, none);
     }
 }
 
@@ -141,7 +164,8 @@ int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *re
     uint32_t off, mark;
     VkResult r;
 
-    if (!jbi_vk_reserve_work(s, 0, bytes / 8, &off))
+    /* work: a unit a pixel copied (draw.c, "Work"), at most a megabyte */
+    if (!jbi_vk_reserve_work(s, 0, bytes / 2 * JBI_VK_WORK_MOVE, &off))
         return 0;
     c = jbi_vk_cmd(s);
     if (c == VK_NULL_HANDLE)
@@ -331,9 +355,11 @@ static uint32_t words_of(uint32_t x, uint32_t w, uint32_t wpr)
  * pixels: an invocation rewrites the whole destination word it owns, so a
  * source pixel in it, even one not copied over, would race.
  *
- * Work (draw.c, "Work"): copy.comp a quarter of a unit a pixel;
- * copy_rows.comp, one workgroup waiting on itself row by row, a unit a
- * pixel (4 ns on the integrated Radeon, 0.13 s for a whole 8x plane),
+ * Work (draw.c, "Work"): copy.comp a unit a pixel (JBI_VK_WORK_MOVE),
+ * in dispatches of the rows a submission holds, each its own rows (they
+ * neither read nor write another's words); copy_rows.comp, one workgroup
+ * waiting on itself row by row, four a pixel (JBI_VK_WORK_MOVE_SERIAL;
+ * 4 ns a pixel on the integrated Radeon, 0.13 s for a whole 8x plane),
  * and so it goes in dispatches of the rows a submission holds, in order:
  * rows j0.. of the copy are the copy from rows sy + j0 to dy + j0, after
  * the rows before them as in one dispatch.
@@ -357,30 +383,20 @@ static void copy_plane(jbi_vk *s, int plane, uint32_t n, uint32_t sx, uint32_t s
     push[9] = plane == JBI_PLANE_1X ? 0 : 1;
     push[10] = JBI_VRAM_W * n;
     push[11] = ph;
-    if (!meet) {
-        if (jbi_vk_reserve_work(s, 0, (uint64_t)w * h / 4, &off))
-            jbi_vk_dispatch(s, JBI_VK_PIPE_COPY, push, sizeof push, (dw + 127) / 128, h);
-        return;
-    }
     for (uint32_t j = 0; j < h && !s->failed;) {
-        uint64_t used = jbi_vk_batch_work(s), rows;
+        uint64_t row = (uint64_t)w * (meet ? JBI_VK_WORK_MOVE_SERIAL : JBI_VK_WORK_MOVE);
+        uint32_t rows = jbi_vk_pieces(s, row, h - j);
 
-        rows = used < s->batch_work ? (s->batch_work - used) / (w ? w : 1) : 0;
-        if (rows == 0 && used > 0) {
-            jbi_vk_submit(s);
-            continue;
-        }
-        if (rows == 0)
-            rows = 1;
-        if (rows > h - j)
-            rows = h - j;
-        if (!jbi_vk_reserve_work(s, 0, rows * w, &off))
+        if (rows == 0 || !jbi_vk_reserve_work(s, 0, rows * row, &off))
             return;
         push[1] = (sy + j) % ph;
         push[3] = (dy + j) % ph;
-        push[5] = (uint32_t)rows;
-        jbi_vk_dispatch(s, JBI_VK_PIPE_COPY_ROWS, push, sizeof push, 1, 1);
-        j += (uint32_t)rows;
+        push[5] = rows;
+        if (meet)
+            jbi_vk_dispatch(s, JBI_VK_PIPE_COPY_ROWS, push, sizeof push, 1, 1);
+        else
+            jbi_vk_dispatch(s, JBI_VK_PIPE_COPY, push, sizeof push, (dw + 127) / 128, rows);
+        j += rows;
     }
 }
 

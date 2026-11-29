@@ -42,14 +42,26 @@ enum {
        Every command counts its work (drawing, serial or tiled, copies,
        loads, resolves, the scaled plane made, checkpoints' copies,
        readbacks), and work is cut into submissions of at most this much:
-       a serial draw or copy by rows, a tiled record over too many tiles by
-       tiles (one row, or one tile, at least). On that GPU, two compute
+       a serial draw by rows, and a row too long by its groups of eight
+       pixels, a tiled record over too many tiles by tiles, copies, loads,
+       the scaled plane made and averaged stores by rows, resolves by
+       tiles, a checkpoint's planes by bands of 64 KiB (the largest pieces
+       never cut: draw.c, "Work"). On that GPU, two compute
        units, among the slowest with Vulkan 1.2, a submission is then
        under a tenth of a second (draw.c, "Work"), twenty times under
        Windows' 2 s, for a GPU of half its speed a lane (int64 emulated,
        say) and a few times slower overall. More submissions cost little
        (a frame of heavy at 8x has some fifteen). */
     JBI_VK_BATCH_WORK = 1 << 24,
+    /* The work of a pixel moved by a transfer: written in parallel (a
+       copy, a load into a plane, the scaled plane made, a block averaged,
+       a buffer copied or read back, two bytes a pixel), and a pixel of the
+       serial copy (copy_rows.comp: one workgroup, row by row). Measured
+       on the integrated Radeon at a few times less (0.2 ns and 4 ns a
+       pixel, against 5 ns for a unit of tiled drawing), and so counted
+       with room for a GPU whose memory is slower still. */
+    JBI_VK_WORK_MOVE = 1,
+    JBI_VK_WORK_MOVE_SERIAL = 4,
     /* Primitives the queue policy lets wait (as the software backend's
        queue, so that both see the same flushes). */
     JBI_VK_QUEUE_MAX = 8192,
@@ -68,9 +80,14 @@ enum {
     JBI_VK_WORDS_W = JBI_VRAM_W / 2,
     JBI_VK_VRAM_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2,
     /* The readback buffer: all of VRAM, then the word each readback's
-       command buffer writes after its copy (transfer.c, "the mark"). */
+       command buffer writes after its copy (transfer.c, "the mark"), then
+       a word for each batch, which its command buffer's last command
+       writes, its timeline value (batch.c, "Marks"). The marks are zeroed
+       by the host before the device first runs anything, and never
+       written by it again. */
     JBI_VK_READBACK_MARK = JBI_VK_VRAM_BYTES,
-    JBI_VK_READBACK_BYTES = JBI_VK_VRAM_BYTES + 4,
+    JBI_VK_BATCH_MARKS = JBI_VK_READBACK_MARK + 4,
+    JBI_VK_READBACK_BYTES = JBI_VK_BATCH_MARKS + 4 * JBI_VK_BATCHES,
     /* Scratch (scratch.glsl): a store's averaged pixels, at most all of
        the 1x VRAM, and the serial copy's row, at most a scaled one. It is
        the pool's buffer after its entries, from byte JBI_VK_SCRATCH_AT,
@@ -122,6 +139,7 @@ typedef struct jbi_vk_batch {
     int recording;
     int commands;
     uint64_t work;        /* the drawing recorded, JBI_VK_BATCH_WORK's units */
+    uint64_t checked;     /* the last value whose mark was found (batch.c, "Marks") */
 } jbi_vk_batch;
 
 /* A load recorded but not yet in the command buffer, which the next row
@@ -186,6 +204,7 @@ struct jbi_vk {
     long unsupported;
     int phantom_rects; /* jbi_vk_options' (tests only) */
     int drop_readbacks; /* jbi_vk_options' (tests only) */
+    uint64_t drop_at;   /* jbi_vk_options.drop_submission's count of submits (tests only) */
     uint32_t readbacks; /* readbacks recorded: each one's mark (transfer.c) */
     uint64_t batch_work; /* JBI_VK_BATCH_WORK, or jbi_vk_options' (tests) */
     int failed;
@@ -220,6 +239,15 @@ int jbi_vk_reserve(jbi_vk *s, size_t bytes, uint32_t *offset);
 int jbi_vk_reserve_work(jbi_vk *s, size_t bytes, uint64_t work, uint32_t *offset);
 /* The drawing the open batch holds, in the same units. */
 uint64_t jbi_vk_batch_work(const jbi_vk *s);
+/*
+ * How many of `count` pieces of a command, each doing `each` units of
+ * work, the open batch has room for: as many as fit (at most count), the
+ * batch being submitted first when not one fits and it holds work; one at
+ * least, as a piece is never cut. 0 once the device has failed. For a
+ * command cut into pieces recorded in turn (rows, tiles, bands), each
+ * then reserved with jbi_vk_reserve_work.
+ */
+uint32_t jbi_vk_pieces(jbi_vk *s, uint64_t each, uint32_t count);
 void *jbi_vk_staged(jbi_vk *s, uint32_t offset);
 /* The open batch's command buffer, ready for one more command after the
    pending load and the barrier it needs; NULL once the device failed. */

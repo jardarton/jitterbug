@@ -33,7 +33,12 @@
 // pixels left to right, every pixel written to its plane before the next
 // one is drawn, so that a texel read sees every pixel drawn before it.
 // A primitive's 1x record is drawn so before its scaled one. A dispatch
-// draws the rows pc.row0 to pc.row1, and draw.c the rest in later ones.
+// draws the rows pc.row0 to pc.row1, and draw.c the rest in later ones;
+// of each row only the groups of eight pixels from columns pc.col0 to
+// pc.col1 (multiples of eight), all of them but where draw.c cuts a row
+// too long for one submission into dispatches of its groups, left to
+// right: the groups a row's pixels are drawn in, from its left edge
+// rounded down to eight, are the same either way.
 //
 // Wide values (a triangle's colours and texture coordinates, 32
 // fractional bits, and its perspective planes) only through wide.glsl.
@@ -54,6 +59,8 @@ layout(push_constant) uniform Push {
     uint rcp;    // ceil(2^18 / n), for div_n (scaled.glsl)
     uint row0;   // serial: the rows drawn, row0 to row1 of the record's
     uint row1;   // (draw.c cuts a long draw into dispatches of rows)
+    int col0;    // serial: the groups of eight drawn, from column col0
+    int col1;    // to before col1
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -348,7 +355,7 @@ void draw_serial()
 
         if (!row_extent(base, y, xl, xr))
             continue;
-        for (int x0 = xl & ~7; x0 < xr; x0 += 8) {
+        for (int x0 = max(xl & ~7, pc.col0); x0 < min(xr, pc.col1); x0 += 8) {
             px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
             for (uint i = 0u; i < 4u; ++i) {
                 uint word = plane_word(i);

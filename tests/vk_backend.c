@@ -3664,8 +3664,11 @@ static void scaled_checkpoints(int n, int threads)
  * GPU driver loses the device when one submission runs too long (amdgpu
  * after 10 s), as one serial draw of half of VRAM at 8x did on radv. With
  * a budget of one unit (jbi_vk_options.batch_work) every tiled record has
- * a submission of its own and every row of a serial draw a dispatch and a
- * submission of its own; the pixels must be soft's still, at 1x and 3x,
+ * a submission of its own, and every row of a serial draw, more than the
+ * budget, is cut into its groups of eight pixels, each a dispatch and a
+ * submission of its own, left to right (draw.c, draw_serial; the
+ * perspective-correct ones at a span of 3 at 1x, so that spans and groups
+ * do not line up); the pixels must be soft's still, at 1x and 3x,
  * one thread and four: serial draws reading the pixel left of theirs and
  * the one above (a row's texels from the rows dispatches before it), a
  * 4-bit one over its own CLUT, a rectangle mirroring itself, perspective-
@@ -3758,9 +3761,11 @@ static void test_work_split(void)
             if (a.dispatches - b.dispatches < (uint64_t)(n == 1 ? 300 : 300 * (n + 1)))
                 fail("work split: a copy onto itself not copied a row a dispatch");
         }
-        /* every row its own dispatch: up's 256 rows at 1x, 768 at 3x,
-           twice (affine and perspective), at least */
-        if (after.serial_dispatches - before.serial_dispatches < (uint64_t)(2 * 256 * n) ||
+        /* every group of eight of every row its own dispatch: up's 256
+           rows of 30 groups at 1x, 768 of 90 at 3x, twice (affine and
+           perspective), at least */
+        if (after.serial_dispatches - before.serial_dispatches <
+                (uint64_t)(2 * 256 * n * 30 * n) ||
             after.submits - before.submits < after.serial_dispatches - before.serial_dispatches) {
             snprintf(what, sizeof what,
                      "work split, %dx, %d threads: %llu serial dispatches in %llu submissions", n,
@@ -3830,6 +3835,79 @@ static void test_readback_mark(void)
     b->destroy(b);
     quiet_log = 0;
     checks += 5;
+}
+
+/*
+ * A submission the device dropped (src/vk/batch.c, "Marks";
+ * jbi_vk_options.drop_submission: its value signalled, nothing run),
+ * here the second of two loads, is found by its batch's missing mark even
+ * though the store after it runs, readback and mark: the backend fails as
+ * lost (-4, jbi_backend.lost), and the store gives zeros, not the first
+ * load's pixels. Also over stale marks (jbi_vk_options.
+ * stale_marks: the readback buffer's marks first hold the values the
+ * first readback and each batch's first submission write, as memory used
+ * before may), which the backend must zero before anything runs: the
+ * dropped submission, and a dropped readback (drop_readbacks).
+ */
+static void test_dropped_submission(void)
+{
+    static const struct {
+        int stale, submission, readback;
+        const char *what;
+    } cases[] = {
+        {0, 2, 0, "a dropped submission"},
+        {1, 2, 0, "a dropped submission over stale marks"},
+        {1, 0, 1, "a dropped readback over stale marks"},
+    };
+
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; ++c) {
+        jbi_vk_options o = opt;
+        jbi_config cfg;
+        jbi_backend *b;
+        jbi_vk *v;
+        jbi_vk_stats st;
+        uint16_t px[4] = {0x1234, 0x5678, 0x9abc, 0xdef0}, got[4] = {1, 1, 1, 1};
+        uint16_t px2[4] = {0x1111, 0x2222, 0x3333, 0x4444};
+        char what[160];
+        int scale, result;
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        o.stale_marks = cases[c].stale;
+        o.drop_submission = cases[c].submission;
+        o.drop_readbacks = cases[c].readback;
+        b = jbi_vk_create(&cfg, &o, &scale, &result);
+        if (b == NULL) {
+            snprintf(what, sizeof what, "%s: no backend", cases[c].what);
+            fail(what);
+            continue;
+        }
+        v = jbi_vk_from(b);
+        quiet_log = 1;
+        jbi_vk_stats_get(v, &st);
+        /* The stale marks are those of the first submissions: creation's
+           is batch 0's first, the one dropped batch 2's. */
+        snprintf(what, sizeof what, "%s: creation submitted once", cases[c].what);
+        if (st.submits != 1)
+            fail(what);
+        snprintf(what, sizeof what, "%s: failed before anything was dropped", cases[c].what);
+        if (jbi_vk_failure(v) != 0 || b->lost)
+            fail(what);
+        b->load(b, 10, 10, 4, 1, px, mask_of(0, 0));
+        b->flush(b); /* the first submission after creation */
+        b->load(b, 10, 10, 4, 1, px2, mask_of(0, 0));
+        b->flush(b); /* the second */
+        b->store(b, 10, 10, 4, 1, got);
+        snprintf(what, sizeof what, "%s: not a lost device", cases[c].what);
+        if (!jbi_vk_failed(v) || jbi_vk_failure(v) != -4 || !b->lost)
+            fail(what);
+        snprintf(what, sizeof what, "%s: the store returned pixels", cases[c].what);
+        if (got[0] != 0 || got[1] != 0 || got[2] != 0 || got[3] != 0)
+            fail(what);
+        b->destroy(b);
+        quiet_log = 0;
+        checks += 4;
+    }
 }
 
 /*
@@ -4621,6 +4699,7 @@ int main(int argc, char **argv)
     test_scaled_faults();
     test_checkpoint_device_fault();
     test_readback_mark();
+    test_dropped_submission();
 
     free(buf_a);
     free(buf_b);

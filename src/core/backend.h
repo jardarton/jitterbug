@@ -126,7 +126,17 @@ struct jbi_backend {
     /* The test-only operations below, or NULL for a backend without them.
        The core never calls them. */
     const jbi_backend_test *test;
+
+    /* Which backend this is (JBI_BACKEND_*: the public API's jb_backend),
+       and the device it draws on as its driver names it, or NULL for the
+       CPU; set when it is made, and the name valid while it lives. A
+       backend all zero is a software one. */
+    int kind;
+    const char *device;
 };
+
+/* jbi_backend.kind, as include/jitterbug.h numbers them (JB_BACKEND_*). */
+enum { JBI_BACKEND_SOFTWARE = 0, JBI_BACKEND_VULKAN = 1 };
 
 /*
  * Test-only operations: what the seed traces did to the seed's software

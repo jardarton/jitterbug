@@ -12,7 +12,17 @@
  *     to JB_ERROR_UNSUPPORTED and JB_ERROR_OUT_OF_MEMORY, and logs why: a
  *     scale the backend reports unsupported stays unsupported, and only a
  *     fallback to a lower scale (the software backend without memory) is
- *     out of memory.
+ *     out of memory;
+ *   - the public API's jb_config.backend, a backend library's entry point
+ *     (include/jitterbug.h, jb_backend_fn; the request, core/config.h),
+ *     with entry points of the test's own standing in for jb_vulkan: it
+ *     is called once with the context's configuration and this release's
+ *     version, its answers become jb_create's results (none at all is
+ *     unsupported; another release's refusal is logged as such), a
+ *     configuration jb_create refuses never reaches it, and
+ *     jb_config.backend_fallback gives the software backend for
+ *     unsupported alone, never for out of memory nor for a scale given
+ *     up; jb_backend and jb_backend_name say which backend a context got.
  * It is built from the library's sources, as api_records is, to reach
  * jbi_api_create.
  */
@@ -105,12 +115,15 @@ static jbi_backend *silent_factory(const jbi_config *cfg, void *user, int *scale
     return NULL;
 }
 
-static char logged[256];
+/* Every message since it was last emptied, one a line. */
+static char logged[2048];
 
 static void log_fn(void *user, const char *msg)
 {
+    size_t n = strlen(logged);
+
     (void)user;
-    snprintf(logged, sizeof logged, "%s", msg);
+    snprintf(logged + n, sizeof logged - n, "%s\n", msg);
 }
 
 static void internal(void)
@@ -236,10 +249,236 @@ static void api(void)
     jb_destroy(jb);
 }
 
+/* ------------------------------------------------------------------------ */
+/* jb_config.backend: entry points of the test's own. */
+
+/* What the entry points saw, and what they are to do. */
+static struct {
+    int calls;
+    unsigned version;
+    int scale, threads;
+    int answer;        /* 0: a backend (below); else this status */
+    unsigned release;  /* backend_version to give; 0: JB_VERSION */
+    int only_1x;       /* unsupported above 1x */
+    int give_up_scale; /* a backend at 1x whatever the scale */
+    int vulkan;        /* the backend says it is a Vulkan one */
+} ent;
+
+static void entry_point(jb_backend_request *req)
+{
+    jbi_create_status st = JBI_CREATE_OK;
+    jbi_config one;
+
+    ++ent.calls;
+    ent.version = req->version;
+    ent.scale = req->config->scale;
+    ent.threads = req->config->threads;
+    req->backend_version = ent.release != 0 ? ent.release : JB_VERSION;
+    if (ent.answer != 0 || (ent.only_1x && req->config->scale > 1)) {
+        req->status = ent.answer != 0 ? ent.answer : JBI_CREATE_UNSUPPORTED;
+        return;
+    }
+    one = *req->config;
+    if (ent.give_up_scale)
+        one.scale = 1;
+    req->backend = jbi_soft_factory(&one, NULL, &req->scale, &st);
+    req->status = st;
+    if (req->backend != NULL && ent.vulkan) {
+        req->backend->kind = JBI_BACKEND_VULKAN;
+        req->backend->device = "Phantom GPU 9000";
+    }
+}
+
+/* Says nothing at all. */
+static void mute_entry_point(jb_backend_request *req)
+{
+    (void)req;
+    ++ent.calls;
+}
+
+static void entry_reset(void)
+{
+    memset(&ent, 0, sizeof ent);
+    logged[0] = '\0';
+}
+
+static void entry(void)
+{
+    Probe probe;
+    jb_config c;
+    jb_result r = JB_OK;
+    jb_context *jb;
+    uint16_t px = 0;
+
+    memset(&probe, 0, sizeof probe);
+    memset(&c, 0, sizeof c);
+    c.log = log_fn;
+    c.alloc = count_alloc;
+    c.free = count_free;
+    c.alloc_user = &probe;
+
+    /* Queries without a context; jb_create's default. */
+    check("jb_backend(NULL)", jb_backend(NULL), -1);
+    check("jb_backend_name(NULL)", strcmp(jb_backend_name(NULL), "no context"), 0);
+    jb = jb_create(NULL, &r);
+    check("default: software", jb_backend(jb), JB_BACKEND_SOFTWARE);
+    check("default: named", strcmp(jb_backend_name(jb), "software"), 0);
+    jb_destroy(jb);
+
+    /* An entry point that makes a backend: called once, with this
+       release's version and the context's configuration. */
+    entry_reset();
+    c.backend = entry_point;
+    c.scale = 3;
+    c.threads = 2;
+    jb = jb_create(&c, &r);
+    check("entry: context", jb != NULL, 1);
+    check("entry: result", r, JB_OK);
+    check("entry: one call", ent.calls, 1);
+    check("entry: this release's version", ent.version, JB_VERSION);
+    check("entry: the scale asked", ent.scale, 3);
+    check("entry: the threads asked", ent.threads, 2);
+    check("entry: the backend's kind", jb_backend(jb), JB_BACKEND_SOFTWARE);
+    check("entry: drawing at 3x", jb_set_scale(jb, 3), JB_OK);
+    jb_vram_fill(jb, 16, 16, 16, 16, 0x0000ffu);
+    jb_vram_read(jb, 20, 20, 1, 1, &px);
+    check("entry: draws", px, 0x001f);
+    jb_destroy(jb);
+    check("entry: memory freed", probe.live, 0);
+
+    /* A backend that says it draws on Vulkan, and its device. */
+    entry_reset();
+    ent.vulkan = 1;
+    c.scale = 1;
+    jb = jb_create(&c, &r);
+    check("vulkan kind: context", jb != NULL, 1);
+    check("vulkan kind: jb_backend", jb_backend(jb), JB_BACKEND_VULKAN);
+    check("vulkan kind: named with its device",
+          strcmp(jb_backend_name(jb), "Vulkan: Phantom GPU 9000"), 0);
+    jb_destroy(jb);
+
+    /* Unsupported: no context, no fallback, said why. */
+    entry_reset();
+    ent.answer = JBI_CREATE_UNSUPPORTED;
+    jb = jb_create(&c, &r);
+    check("unsupported: no context", jb == NULL, 1);
+    check("unsupported: JB_ERROR_UNSUPPORTED", r, JB_ERROR_UNSUPPORTED);
+    check("unsupported: one call", ent.calls, 1);
+    check("unsupported: logged", strstr(logged, "cannot run") != NULL, 1);
+    check("unsupported: not as another release", strstr(logged, "release") == NULL, 1);
+    check("unsupported: memory freed", probe.live, 0);
+
+    /* With backend_fallback: the software backend, said so. */
+    entry_reset();
+    ent.answer = JBI_CREATE_UNSUPPORTED;
+    c.backend_fallback = 1;
+    c.scale = 2;
+    jb = jb_create(&c, &r);
+    check("fallback: context", jb != NULL, 1);
+    check("fallback: result", r, JB_OK);
+    check("fallback: one call", ent.calls, 1);
+    check("fallback: software", jb_backend(jb), JB_BACKEND_SOFTWARE);
+    check("fallback: named", strcmp(jb_backend_name(jb), "software"), 0);
+    check("fallback: logged", strstr(logged, "software backend instead") != NULL, 1);
+    check("fallback: at the scale asked", jbi_scale(jb), 2);
+    check("fallback: the software backend",
+          jbi_soft_from(jbi_context_backend(jb)) != NULL, 1);
+    px = 0;
+    jb_vram_fill(jb, 16, 16, 16, 16, 0x00ff00u);
+    jb_vram_read(jb, 20, 20, 1, 1, &px);
+    check("fallback: draws", px, 0x03e0);
+    jb_destroy(jb);
+    check("fallback: memory freed", probe.live, 0);
+
+    /* Unsupported only above 1x: the fallback at 2x, the backend at 1x. */
+    entry_reset();
+    ent.only_1x = 1;
+    ent.vulkan = 1;
+    jb = jb_create(&c, &r);
+    check("fallback above 1x: software", jb_backend(jb), JB_BACKEND_SOFTWARE);
+    jb_destroy(jb);
+    c.scale = 1;
+    jb = jb_create(&c, &r);
+    check("fallback above 1x: the backend at 1x", jb_backend(jb), JB_BACKEND_VULKAN);
+    jb_destroy(jb);
+
+    /* Out of memory: never a fallback. */
+    entry_reset();
+    ent.answer = JBI_CREATE_NO_MEMORY;
+    jb = jb_create(&c, &r);
+    check("no memory: no context", jb == NULL, 1);
+    check("no memory: JB_ERROR_OUT_OF_MEMORY", r, JB_ERROR_OUT_OF_MEMORY);
+    check("no memory: one call", ent.calls, 1);
+    check("no memory: no fallback logged", strstr(logged, "instead") == NULL, 1);
+    check("no memory: memory freed", probe.live, 0);
+
+    /* A scale given up (a backend at 1x without memory for 3x): out of
+       memory, as with soft, and no fallback either. */
+    entry_reset();
+    ent.give_up_scale = 1;
+    c.scale = 3;
+    jb = jb_create(&c, &r);
+    check("scale given up: no context", jb == NULL, 1);
+    check("scale given up: JB_ERROR_OUT_OF_MEMORY", r, JB_ERROR_OUT_OF_MEMORY);
+    check("scale given up: one call", ent.calls, 1);
+    check("scale given up: memory freed", probe.live, 0);
+    c.scale = 1;
+
+    /* Another release's backend library: refused, said so; the fallback
+       still works. */
+    entry_reset();
+    ent.answer = JBI_CREATE_UNSUPPORTED;
+    ent.release = JB_VERSION_NUMBER(0, 9, 7);
+    c.backend_fallback = 0;
+    jb = jb_create(&c, &r);
+    check("other release: JB_ERROR_UNSUPPORTED", r, JB_ERROR_UNSUPPORTED);
+    check("other release: logged",
+          strstr(logged, "jitterbug 0.9.7's, not ") != NULL &&
+              strstr(logged, "must be of this release") != NULL,
+          1);
+    c.backend_fallback = 1;
+    jb = jb_create(&c, &r);
+    check("other release, fallback: software", jb_backend(jb), JB_BACKEND_SOFTWARE);
+    jb_destroy(jb);
+
+    /* An entry point that answers nothing: unsupported, and not taken for
+       another release. */
+    entry_reset();
+    c.backend = mute_entry_point;
+    c.backend_fallback = 0;
+    jb = jb_create(&c, &r);
+    check("mute: JB_ERROR_UNSUPPORTED", r, JB_ERROR_UNSUPPORTED);
+    check("mute: one call", ent.calls, 1);
+    check("mute: not as another release", strstr(logged, "release") == NULL, 1);
+    check("mute: memory freed", probe.live, 0);
+
+    /* What jb_create refuses never reaches the backend, nor falls back. */
+    entry_reset();
+    c.backend = entry_point;
+    c.backend_fallback = 1;
+    c.threads = 99;
+    jb = jb_create(&c, &r);
+    check("bad threads: JB_ERROR_INVALID_ARGUMENT", r, JB_ERROR_INVALID_ARGUMENT);
+    c.threads = 0;
+    c.scale = 9;
+    jb = jb_create(&c, &r);
+    check("scale 9: JB_ERROR_UNSUPPORTED", r, JB_ERROR_UNSUPPORTED);
+    check("refused configurations: not called", ent.calls, 0);
+    c.scale = 0;
+
+    /* backend_fallback alone is the software backend. */
+    c.backend = NULL;
+    jb = jb_create(&c, &r);
+    check("fallback alone: software", jb_backend(jb), JB_BACKEND_SOFTWARE);
+    jb_destroy(jb);
+    check("entry: all memory freed", probe.live, 0);
+}
+
 int main(void)
 {
     internal();
     api();
+    entry();
     printf("backend_factory: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

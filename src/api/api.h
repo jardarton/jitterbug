@@ -128,6 +128,11 @@ struct jbi_api {
     struct jb_ot *frame_ot; /* from the first jb_begin_frame: ot_size + 2
                                buckets (frame.c) */
 
+    /* The backend (jb_backend, jb_backend_name): JB_BACKEND_*, and its
+       name, with the device's (VK_MAX_PHYSICAL_DEVICE_NAME_SIZE, 256). */
+    int backend_kind;
+    char backend_name[272];
+
     jb_log_fn log;
     void *log_user;
     char error[200];
@@ -152,11 +157,13 @@ jb_result jbi_api_take_error(jb_context *jb, const char **detail);
 
 /*
  * jb_create on a given backend (create.c; core/config.h, backend): factory
- * NULL is the software one, which is what jb_create uses. A backend that
- * cannot be made fails the call, never falling back to another:
- * JB_ERROR_UNSUPPORTED when it cannot run here (JBI_CREATE_UNSUPPORTED),
- * JB_ERROR_OUT_OF_MEMORY without memory. Internal until the factory is
- * public; the tests create contexts on other backends with it.
+ * NULL is config->backend's (include/jitterbug.h, jb_config.backend), the
+ * software one when that is NULL too, which is what jb_create uses. A
+ * backend that cannot be made fails the call: JB_ERROR_UNSUPPORTED when
+ * it cannot run here (JBI_CREATE_UNSUPPORTED), JB_ERROR_OUT_OF_MEMORY
+ * without memory; only with config->backend_fallback does an unsupported
+ * one give way to the software backend. The tests create contexts on
+ * backends of their own with it.
  */
 jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory, void *user,
                            jb_result *result);

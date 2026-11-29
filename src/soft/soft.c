@@ -742,6 +742,7 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->test.replicate = test_replicate;
     s->test.persp_spans = test_persp_spans;
     s->base.test = &s->test;
+    s->base.kind = JBI_BACKEND_SOFTWARE;
     s->log = cfg->log;
     s->log_user = cfg->log_user;
     /* Cannot fail: the pool is large enough (soft_state.h). */

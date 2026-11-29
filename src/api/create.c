@@ -94,9 +94,76 @@ static jb_context *create_failed(const jb_config *c, jb_result *result, jb_resul
     return NULL;
 }
 
+/* A message to the log before there is a context (a fallback). */
+static void create_log(const jb_config *c, const char *fmt, ...)
+#ifdef __GNUC__
+    __attribute__((format(printf, 2, 3)))
+#endif
+    ;
+
+static void create_log(const jb_config *c, const char *fmt, ...)
+{
+    char msg[200];
+    va_list ap;
+
+    if (c->log == NULL)
+        return;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    c->log(c->log_user, msg);
+}
+
 jb_context *jb_create(const jb_config *config, jb_result *result)
 {
     return jbi_api_create(config, NULL, NULL, result);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Backends: jb_config.backend, a backend library's entry point, as the
+   context's factory (core/config.h, jb_backend_request). */
+
+_Static_assert((int)JB_BACKEND_SOFTWARE == (int)JBI_BACKEND_SOFTWARE &&
+                   (int)JB_BACKEND_VULKAN == (int)JBI_BACKEND_VULKAN,
+               "jb_backend's numbers are jbi_backend.kind's");
+
+typedef struct {
+    jb_backend_fn entry;
+    jb_backend_request req;
+} entry_call;
+
+static jbi_backend *entry_factory(const jbi_config *cfg, void *user, int *scale,
+                                  jbi_create_status *status)
+{
+    entry_call *e = user;
+    jb_backend_request *req = &e->req;
+
+    req->version = JB_VERSION;
+    req->backend_version = 0;
+    /* An entry point that says nothing has made nothing. */
+    req->status = JBI_CREATE_UNSUPPORTED;
+    req->config = cfg;
+    req->backend = NULL;
+    req->scale = cfg->scale;
+    e->entry(req);
+    if (req->backend == NULL) {
+        *status = req->status == JBI_CREATE_NO_MEMORY ? JBI_CREATE_NO_MEMORY
+                                                       : JBI_CREATE_UNSUPPORTED;
+        return NULL;
+    }
+    *scale = req->scale;
+    *status = JBI_CREATE_OK;
+    return req->backend;
+}
+
+int jb_backend(const jb_context *jb)
+{
+    return jb != NULL ? jb->api->backend_kind : -1;
+}
+
+const char *jb_backend_name(const jb_context *jb)
+{
+    return jb != NULL ? jb->api->backend_name : "no context";
 }
 
 jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory, void *user,
@@ -107,8 +174,11 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     jbi_create_status status;
     jb_context *jb;
     struct jbi_api *a;
+    const jbi_backend *b;
+    entry_call entry;
     int scale;
 
+    memset(&entry, 0, sizeof entry);
     if (config != NULL)
         c = *config;
     else
@@ -156,7 +226,30 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     ic.alloc.user = c.alloc_user;
     ic.backend = factory;
     ic.backend_user = user;
+    if (factory == NULL && c.backend != NULL) {
+        entry.entry = c.backend;
+        ic.backend = entry_factory;
+        ic.backend_user = &entry;
+    }
     jb = jbi_context_create_status(&ic, &status);
+    if (jb == NULL && status == JBI_CREATE_UNSUPPORTED && ic.backend == entry_factory &&
+        entry.req.backend_version != 0 && entry.req.backend_version != JB_VERSION)
+        create_log(&c,
+                   "jb_create: the backend library is jitterbug %u.%u.%u's, not %s's: a backend "
+                   "library (jb_config.backend) must be of this release",
+                   entry.req.backend_version >> 16, entry.req.backend_version >> 8 & 0xffu,
+                   entry.req.backend_version & 0xffu, jb_version_string());
+    /* An unsupported backend gives way to the software one only when the
+       configuration asks; running out of memory never does. */
+    if (jb == NULL && status == JBI_CREATE_UNSUPPORTED && ic.backend != NULL &&
+        c.backend_fallback) {
+        create_log(&c, "jb_create: the backend cannot run on this system at %dx; drawing with "
+                       "the software backend instead (jb_config.backend_fallback)",
+                   scale);
+        ic.backend = NULL;
+        ic.backend_user = NULL;
+        jb = jbi_context_create_status(&ic, &status);
+    }
     /* The factory's reason, as it gave it: unsupported is never taken for
        a lack of memory (core/config.h, jbi_backend_factory). */
     if (jb == NULL && status == JBI_CREATE_UNSUPPORTED)
@@ -191,6 +284,13 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
                              "jb_create: no memory for the GTE's vertex table");
     }
     jb->api = a;
+    b = jbi_context_backend(jb);
+    a->backend_kind = b->kind;
+    if (b->kind == JBI_BACKEND_VULKAN)
+        snprintf(a->backend_name, sizeof a->backend_name, "Vulkan: %s",
+                 b->device != NULL ? b->device : "");
+    else
+        snprintf(a->backend_name, sizeof a->backend_name, "software");
     a->cfg_w = c.width > 0 ? c.width : 320;
     a->cfg_h = c.height > 0 ? c.height : 240;
     a->textures = jbi_textures_create(jb);

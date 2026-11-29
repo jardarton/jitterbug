@@ -41,6 +41,28 @@ struct jbi_config;
 typedef struct jbi_backend *(*jbi_backend_factory)(const struct jbi_config *cfg, void *user,
                                                    int *scale, jbi_create_status *status);
 
+/*
+ * jb_config.backend's request (include/jitterbug.h, jb_backend_fn): what
+ * jb_create asks of a backend library's entry point (such as jb_vulkan,
+ * src/vk/entry.c), and its answer. A backend library is built from the
+ * same sources as the core, but a program may load it beside another
+ * release's core (two shared libraries updated apart), so the first three
+ * members are the same in every release: the entry point sets
+ * backend_version, reads version before anything else, and refuses
+ * another release's request with status JBI_CREATE_UNSUPPORTED, touching
+ * nothing after them. The core fills in every member before the call.
+ */
+struct jb_backend_request {
+    /* The same in every release. */
+    unsigned version;         /* in: the core's JB_VERSION */
+    unsigned backend_version; /* out: the backend library's JB_VERSION */
+    int status;               /* out: jbi_create_status */
+    /* This release's. */
+    const struct jbi_config *config; /* in */
+    struct jbi_backend *backend;     /* out: NULL on failure */
+    int scale;                       /* out: as jbi_backend_factory's *scale */
+};
+
 typedef struct jbi_config {
     /*
      * Internal resolution: 1..JBI_MAX_SCALE renders at that multiple of
@@ -87,9 +109,9 @@ typedef struct jbi_config {
     /*
      * The backend the context draws with: NULL for the software one
      * (src/soft, jbi_soft_factory), else a factory and the user data
-     * passed to it. Internal for now: the tests pick a backend with it
-     * (tests/backend_select.h); the public API always uses the software
-     * one.
+     * passed to it. The public API's jb_config.backend comes here through
+     * a factory of jb_create's (src/api/create.c); the tests pick a
+     * backend with it too (tests/backend_select.h).
      */
     jbi_backend_factory backend;
     void *backend_user;

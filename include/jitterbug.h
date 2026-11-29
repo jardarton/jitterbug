@@ -24,8 +24,9 @@
  *     table of its own, and 2D drawing that clips what the console would
  *     refuse.
  *
- * Sections, in order: Results, Contexts (with the options that can
- * change at run time); the console level: The GPU's ports, VRAM, Drawing
+ * Sections, in order: Results, Contexts (with the backend that draws a
+ * context, and the options that can change at run time); the console
+ * level: The GPU's ports, VRAM, Drawing
  * (with the structs the friendly level's 2D drawing takes too), The
  * ordering table, Geometry (the GTE, its helpers and fixed-point maths),
  * Output (the display as shown), Helpers; then the friendly level, where
@@ -34,6 +35,11 @@
  * texture; texture files), 2D drawing, Sprites and text, Scene geometry
  * (float maths, camera, lights, fog, meshes) and 3D drawing (with mesh
  * files).
+ *
+ * Backends: a context draws with the software backend, on the CPU, unless
+ * it is made with another (jb_config.backend), such as the Vulkan one of
+ * the separate library jitterbug_vk (jitterbug_vk.h). Every backend draws
+ * the same pixels; everything below holds for each.
  *
  * Threads: a context is used from one thread at a time. Different contexts
  * are independent and may be used from different threads at once. A
@@ -133,6 +139,18 @@ typedef void *(*jb_alloc_fn)(void *user, size_t size);
 typedef void (*jb_free_fn)(void *user, void *ptr);
 
 /*
+ * A backend library's entry point, which jb_create calls to make the
+ * backend a context draws with: jb_vulkan, in jitterbug_vk (the header
+ * jitterbug_vk.h, the library jitterbug_vk, CMake's jitterbug::vulkan,
+ * pkg-config's jitterbug_vk). jb_backend_request is the library's own and
+ * is not defined here: a program passes such a function in
+ * jb_config.backend and never calls it, and there is no way to write one.
+ * A backend library and this one must be the same release.
+ */
+typedef struct jb_backend_request jb_backend_request;
+typedef void (*jb_backend_fn)(jb_backend_request *request);
+
+/*
  * How a context is made. All zero means every default, so
  * jb_create(&(jb_config){ .scale = 2 }, NULL) in C99 changes one thing.
  */
@@ -211,8 +229,9 @@ typedef struct jb_config {
     jb_log_fn log;
     void *log_user;
     /* Where every allocation the library makes goes (thread stacks and
-     * the thread library's own memory excepted). Both set, or both NULL
-     * for malloc and free; one without the other is
+     * the thread library's own memory excepted, and on the Vulkan backend
+     * the Vulkan loader's and driver's). Both set, or both NULL for
+     * malloc and free; one without the other is
      * JB_ERROR_INVALID_ARGUMENT. */
     jb_alloc_fn alloc;
     jb_free_fn free;
@@ -254,6 +273,32 @@ typedef struct jb_config {
     /* Not 0: the CLUT cache off from the start (jb_set_clut_cache). 0, the
        default, is the console: the cache on. */
     int clut_cache_off;
+    /*
+     * The backend the context draws with: NULL (the default) for the
+     * software one, on the CPU, which this library has in itself; or a
+     * backend library's entry point (jb_backend_fn), such as jb_vulkan
+     * from jitterbug_vk, for its backend. Every backend draws the same
+     * pixels, at every scale and with every option, and every call
+     * behaves the same on each; jb_backend says which one a context has.
+     * This library never loads a backend library itself: a program that
+     * names one links it.
+     *
+     * A backend that cannot run here (for Vulkan: no Vulkan loader, no
+     * device with what the backend needs, or a jb_config.scale whose
+     * VRAM the device cannot hold) makes jb_create fail with
+     * JB_ERROR_UNSUPPORTED, and one that runs out of memory (the host's
+     * or the device's) with JB_ERROR_OUT_OF_MEMORY; it never falls back
+     * to another backend, unless backend_fallback asks for that.
+     */
+    jb_backend_fn backend;
+    /*
+     * Not 0, with backend set: where that backend cannot run here
+     * (JB_ERROR_UNSUPPORTED, above), the context is made on the software
+     * backend instead, with the same configuration, and the reason goes
+     * to the log. Running out of memory is still JB_ERROR_OUT_OF_MEMORY:
+     * the software backend is not tried. 0 (the default): no fallback.
+     */
+    int backend_fallback;
 } jb_config;
 
 /* jb_config's capacities: the defaults (for 0) and the largest values. */
@@ -271,8 +316,9 @@ enum { JB_GEOMETRY_GTE = 0, JB_GEOMETRY_FLOAT = 1 };
  * A new context, or NULL. config NULL means all defaults. *result (when
  * result isn't NULL) gets JB_OK, or why there is no context:
  * JB_ERROR_INVALID_ARGUMENT or JB_ERROR_UNSUPPORTED for a config field
- * (see jb_config), JB_ERROR_OUT_OF_MEMORY. The detail of a failure goes
- * to config->log.
+ * (see jb_config), JB_ERROR_UNSUPPORTED for a backend that cannot run
+ * here (jb_config.backend), JB_ERROR_OUT_OF_MEMORY. The detail of a
+ * failure goes to config->log.
  *
  * The context starts as the console's GPU does after GP1(00h) (see
  * jb_gp1): VRAM all zero, drawing state reset, display disabled (send
@@ -285,9 +331,33 @@ enum { JB_GEOMETRY_GTE = 0, JB_GEOMETRY_FLOAT = 1 };
  * scale x scale for the scaled VRAM, 245 KB for the table of textures
  * and where they lie in VRAM (jb_texture_create), from the first jb_frame
  * the frame (4 bytes a pixel), and from the first jb_begin_frame the
- * frame's records (jb_config.max_primitives).
+ * frame's records (jb_config.max_primitives). On the Vulkan backend
+ * (jb_config.backend) the two VRAMs and the palettes are in the device's
+ * memory instead of the host's, which holds the backend's own queue of
+ * primitives and, in memory the device can see, 1 MB to read VRAM back
+ * and 6 MB of buffers that commands are staged in.
  */
 JB_API jb_context *jb_create(const jb_config *config, jb_result *result);
+
+/* The backends (jb_config.backend), as jb_backend gives them. */
+enum { JB_BACKEND_SOFTWARE = 0, JB_BACKEND_VULKAN = 1 };
+
+/*
+ * The backend the context draws with: JB_BACKEND_SOFTWARE or
+ * JB_BACKEND_VULKAN, which is how a context made with
+ * jb_config.backend_fallback tells which one it got. -1 for jb NULL. It
+ * never changes during the context's life.
+ */
+JB_API int jb_backend(const jb_context *jb);
+
+/*
+ * The backend as text, for a log or a bug report: "software", or
+ * "Vulkan: " and the device's name as its driver gives it (such as
+ * "Vulkan: AMD Radeon 610M (RADV GFX1036)"). Compare jb_backend, not this.
+ * The text belongs to the context and stays valid until jb_destroy. For
+ * NULL, "no context".
+ */
+JB_API const char *jb_backend_name(const jb_context *jb);
 
 /* Frees the context and everything it holds, after joining its worker
  * threads. Pointers it returned (jb_frame) become invalid. NULL is

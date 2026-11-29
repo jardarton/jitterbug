@@ -245,6 +245,71 @@ if(_jb_vk_tests)
   endif()
 endif()
 
+# The Vulkan backend through the public API alone (api_backend.c), linked
+# as a program links it (jitterbug and jitterbug_vk, shared or static):
+#   api_backend_no_loader  JB_VULKAN_LOADER names a loader that is not
+#                          there: forced, JB_ERROR_UNSUPPORTED; with the
+#                          fallback, the software backend (in every build
+#                          with jitterbug_vk, lavapipe or not)
+#   api_backend_no_driver  a loader with no driver (VK_DRIVER_FILES naming
+#                          none): the same
+#   api_backend_no_device  JB_VULKAN_DEVICE naming a device that is not
+#                          there: the same
+#   api_backend_vulkan     on lavapipe, with validation: forced and with the
+#                          fallback, on Vulkan with the software backend's
+#                          pixels, and every host allocation failing in
+#                          turn out of memory, never a fallback
+# vk_entry: the entry point where the public API cannot make it fail
+# (vk_entry.c): another release's request, device and host memory, a
+# driver that will not start, the loader; built from the library's
+# sources with the fault build of the backend.
+if(TARGET jitterbug_vk)
+  add_executable(test_api_backend api_backend.c)
+  target_link_libraries(test_api_backend PRIVATE jitterbug_vk jb_build_flags)
+  set_target_properties(test_api_backend PROPERTIES
+    C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  if(NOT MSVC)
+    target_compile_options(test_api_backend PRIVATE -pedantic-errors)
+  endif()
+  add_test(NAME api_backend_no_loader COMMAND test_api_backend unavailable "no Vulkan loader")
+  set_tests_properties(api_backend_no_loader PROPERTIES ENVIRONMENT
+    "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/no-such-vulkan/libvulkan.so.1")
+  if(JB_LAVAPIPE_ICD)
+    add_test(NAME api_backend_no_driver
+      COMMAND test_api_backend unavailable "vkCreateInstance failed (-9)")
+    add_test(NAME api_backend_no_device
+      COMMAND test_api_backend unavailable "no suitable Vulkan device matches")
+    add_test(NAME api_backend_vulkan COMMAND test_api_backend vulkan llvmpipe)
+    set(_jb_vk_api_env ${_jb_vk_env})
+    if(_jb_vk_validation)
+      list(APPEND _jb_vk_api_env JB_VULKAN_VALIDATION=1)
+    endif()
+    set_tests_properties(api_backend_vulkan PROPERTIES ENVIRONMENT "${_jb_vk_api_env}")
+    set_tests_properties(api_backend_no_device PROPERTIES ENVIRONMENT
+      "${_jb_vk_env};JB_VULKAN_DEVICE=no such device")
+    set(_jb_vk_no_driver "${CMAKE_CURRENT_BINARY_DIR}/no-such-driver.json")
+    set_tests_properties(api_backend_no_driver PROPERTIES ENVIRONMENT
+      "VK_DRIVER_FILES=${_jb_vk_no_driver};VK_ICD_FILENAMES=${_jb_vk_no_driver};VK_LOADER_LAYERS_DISABLE=~implicit~")
+
+    add_executable(test_vk_entry vk_entry.c ${JB_API_SOURCES})
+    target_include_directories(test_vk_entry PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(test_vk_entry PRIVATE jitterbug_vk_faults jb_internal jb_build_flags)
+    set_target_properties(test_vk_entry PROPERTIES
+      C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME vk_entry COMMAND test_vk_entry ${_jb_vk_validation})
+    set_tests_properties(vk_entry PROPERTIES ENVIRONMENT "${_jb_vk_env}")
+
+    set(_jb_vk_api_tests api_backend_no_driver api_backend_no_device api_backend_vulkan
+      vk_entry)
+    set_tests_properties(${_jb_vk_api_tests} PROPERTIES
+      FAIL_REGULAR_EXPRESSION "Vulkan validation error")
+    if(_jb_vk_env_mod)
+      set_tests_properties(${_jb_vk_api_tests} PROPERTIES ENVIRONMENT_MODIFICATION
+        "${_jb_vk_env_mod}")
+    endif()
+  endif()
+endif()
+
 # The backend a test runs on (backend_select.h): JB_TEST_BACKEND=soft (the
 # default), vk (with the Vulkan backend built in: JB_TEST_VK) or
 # soft-broken-copy (a software backend known to be wrong). The tests built

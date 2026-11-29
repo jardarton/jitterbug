@@ -4,9 +4,10 @@ This guide covers building and installing jitterbug, linking it into your projec
 
 ## Requirements
 
-- **To build the library:** a C11 compiler (gcc or clang on Linux x86-64/arm64, or Emscripten for WebAssembly) and CMake 3.24 or newer.
-- **To call the library:** a C99 or C++11 compiler. The public header [include/jitterbug.h](../include/jitterbug.h) is strict C99 and compiles cleanly as C++.
-- **Optional:** Ninja (faster builds), `pkg-config`, SDL3 (only for the windowed examples), and Nix (provides a pinned development shell with every tool).
+- **To build the library:** a C11 compiler (gcc or clang on Linux x86-64/arm64, MinGW-w64 for the Windows x86-64 cross build, or Emscripten for WebAssembly) and CMake 3.24 or newer.
+- **To call the library:** a C99 or C++11 compiler. The public headers ([include/jitterbug.h](../include/jitterbug.h), and [include/jitterbug_vk.h](../include/jitterbug_vk.h) for the Vulkan backend) are strict C99 and compile cleanly as C++.
+- **Optional (Vulkan backend):** Vulkan headers (`vulkan/vulkan.h`) and `glslang` (`glslangValidator` or `glslang`) at build time to compile the embedded SPIR-V shaders. No Vulkan loader is needed to link `jitterbug_vk`; at run time it opens the system's Vulkan loader dynamically and requires a device with Vulkan 1.2, `shaderInt64`, `timelineSemaphore` and a compute queue.
+- **Optional (other):** Ninja (faster builds), `pkg-config`, SDL3 (only for the windowed examples), and Nix (provides a pinned development shell with every tool).
 
 ## Building and installing
 
@@ -25,12 +26,14 @@ Useful CMake options (defined in [CMakeLists.txt](../CMakeLists.txt)):
 
 | Option | Default | Effect |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` instead of static `libjitterbug.a`. |
+| `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` (and `libjitterbug_vk.so` when Vulkan is enabled) instead of static archives. |
+| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`. Builds the optional Vulkan backend (`jitterbug_vk`) when Vulkan headers and `glslang` are found (`ON` requires them; `OFF` disables it; always disabled under Emscripten). |
+| `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` if the platform's default loader names are not found (overridden at run time by `JB_VULKAN_LOADER`). Used by the Nix flake packages. |
 | `JB_THREADS` | `ON` (`OFF` under Emscripten) | Build the POSIX worker thread pool. `OFF` removes the thread-library dependency. |
 | `JB_TOOLS` | `OFF` | Build and install `jb-tex`, `jb-mesh` and `jb-bench`. |
 | `JB_EXAMPLES` | `OFF` | Build `first-light` and `demo` (headless, plus SDL3 windows if SDL3 is found). |
 | `JB_TESTS` | `ON` (top-level), `OFF` (subproject) | Build and register the CTest suite. |
-| `JB_INSTALL` | `ON` (top-level), `OFF` (subproject) | Install the library, header, CMake config, `jitterbug.pc`, licences and (with `JB_TOOLS`) tools. |
+| `JB_INSTALL` | `ON` (top-level), `OFF` (subproject) | Install the library (and `jitterbug_vk` when built), headers, CMake config, `.pc` files, licences and (with `JB_TOOLS`) tools. |
 
 For the four install destinations (`CMAKE_INSTALL_LIBDIR`, `CMAKE_INSTALL_INCLUDEDIR`, `CMAKE_INSTALL_BINDIR` and `CMAKE_INSTALL_DATADIR`), relative paths always follow `cmake --install --prefix`, and if every absolute destination passes a lexical inside-prefix check against `CMAKE_INSTALL_PREFIX` (a mix of relative and absolute-inside-prefix destinations is allowed), the absolute ones are rewritten relative to the prefix so the install and its CMake package are relocatable. That rewrite is all-or-nothing across those four destinations: if any absolute destination fails the check, none of the absolute destinations is rewritten. Independently, `jitterbug.pc` derives `prefix` from `${pcfiledir}` and expresses eligible library and header paths relative to `${prefix}` when they pass the same check. The containment check rejects `..` in either path rather than resolving it. (Verified by `tests/package/check.cmake` in the `package` flake check.)
 
@@ -53,7 +56,28 @@ target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
 set_target_properties(my_game PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.2.x` satisfies `find_package(jitterbug 0.2)` while `0.1`, `0.3` and `1.0` do not), and the shared library uses soversion `0.2`.
+To use the optional Vulkan backend as well, request the `vulkan` component and link `jitterbug::vulkan` (which brings `jitterbug::jitterbug` with it):
+
+```cmake
+find_package(jitterbug 0.3 REQUIRED COMPONENTS vulkan)
+
+add_executable(my_game main.c)
+target_link_libraries(my_game PRIVATE jitterbug::vulkan)
+```
+
+Or ask for it optionally so your project builds whether or not the install includes `jitterbug_vk`:
+
+```cmake
+find_package(jitterbug 0.3 REQUIRED OPTIONAL_COMPONENTS vulkan)
+if(TARGET jitterbug::vulkan)
+  target_link_libraries(my_game PRIVATE jitterbug::vulkan)
+  target_compile_definitions(my_game PRIVATE MY_HAVE_VULKAN=1)
+else()
+  target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
+endif()
+```
+
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.3.x` satisfies `find_package(jitterbug 0.3)` while `0.2`, `0.4` and `1.0` do not), and the shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.3`.
 
 ### pkg-config
 
@@ -76,6 +100,17 @@ For a static library install (adds `-lm` and the thread library from `Libs.priva
 cc -std=c99 main.c $(pkg-config --cflags --libs --static jitterbug) -o my_game
 ```
 
+To link the Vulkan backend as well, pass `jitterbug_vk` instead of `jitterbug` (`jitterbug_vk.pc` requires the matching version of `jitterbug` and adds `-ldl` for static links):
+
+```sh
+# Shared
+cc -std=c99 main.c $(pkg-config --cflags --libs jitterbug_vk) \
+  -Wl,-rpath,"$(pkg-config --variable=libdir jitterbug_vk)" -o my_game
+
+# Static
+cc -std=c99 main.c $(pkg-config --cflags --libs --static jitterbug_vk) -o my_game
+```
+
 ### CMake `FetchContent` or `add_subdirectory`
 
 Fetch jitterbug directly from CMake with `FetchContent`:
@@ -84,7 +119,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.2.0
+  GIT_TAG v0.3.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -101,15 +136,16 @@ add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
 ```
 
-When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTALL` all default to `OFF`, so only the `jitterbug` library target is built and nothing is added to your install rules.
+When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTALL` all default to `OFF`. If `JB_VULKAN` is `ON` (or `AUTO` and Vulkan headers plus `glslang` are present), the `jitterbug::vulkan` alias is also available and you can link it directly in place of `jitterbug::jitterbug`. Pass `-DJB_VULKAN=OFF` to skip building `jitterbug_vk`.
 
 ### Nix
 
 jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux` and `aarch64-linux`:
 
-- `packages.default` builds and installs the static library, header, CMake package, `jitterbug.pc` and tools (`jb-tex`, `jb-mesh`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.2)` or `pkg-config` (verified by the `package-nix` flake check).
-- `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, Emscripten and Node.
-- `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball.
+- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.3)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
+- **NixOS Vulkan loader note:** on NixOS, `libvulkan.so.1` is typically not on a default library path. The flake's packages are built with `JB_VULKAN_LOADER_DEFAULT` pointing at their pinned `vulkan-loader` in the Nix store, which `jitterbug_vk` tries automatically if the platform's default loader names fail to open — so Nix-built programs find Vulkan without `LD_LIBRARY_PATH` or a wrapper (while `JB_VULKAN_LOADER` still overrides it).
+- `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools`.
+- `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package.
 
 ### WebAssembly (Emscripten)
 
@@ -121,11 +157,64 @@ emcmake cmake -S . -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-wasm
 ```
 
-Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. When using `find_package(jitterbug 0.2)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. When using `find_package(jitterbug 0.3)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+
+## Using the Vulkan backend
+
+Include `<jitterbug_vk.h>` alongside `<jitterbug.h>` and pass `jb_vulkan` in `jb_config.backend`. Always zero the whole `jb_config` struct (`= {0}` or `memset`) before setting fields.
+
+```c
+#include <jitterbug.h>
+#include <jitterbug_vk.h>
+#include <stdio.h>
+
+/* Forced Vulkan: fails with JB_ERROR_UNSUPPORTED if Vulkan cannot run here. */
+jb_result r = JB_OK;
+jb_config forced_cfg = {0};
+forced_cfg.scale = 2;
+forced_cfg.backend = jb_vulkan;
+jb_context *forced = jb_create(&forced_cfg, &r);
+
+/* Vulkan with software fallback: uses software when Vulkan is unsupported,
+   while still failing on JB_ERROR_OUT_OF_MEMORY. */
+jb_config cfg = {0};
+cfg.scale = 2;
+cfg.backend = jb_vulkan;
+cfg.backend_fallback = 1;
+jb_context *jb = jb_create(&cfg, &r);
+if (jb)
+    printf("drawing with %s\n", jb_backend_name(jb));
+```
+
+Because `jitterbug_vk` opens the Vulkan loader at run time rather than linking `libvulkan`, a program linking `jitterbug::vulkan` still starts on systems without Vulkan installed; with `backend_fallback = 1`, `jb_create` transparently returns a software context and logs why Vulkan was skipped. Use `jb_backend(jb)` (`JB_BACKEND_VULKAN` or `JB_BACKEND_SOFTWARE`) to check which backend was chosen, and `jb_backend_name(jb)` for logs and bug reports.
+
+### Checking for device loss
+
+A GPU device can fail after context creation (for example after a driver reset or out-of-memory error in a submission). When that happens, `jitterbug_vk` logs the failure once and latches `JB_ERROR_DEVICE_LOST`: subsequent calls stay harmless (reads return zeros, `jb_frame` returns a black frame), `jb_set_scale` fails with `JB_ERROR_DEVICE_LOST`, and both `jb_check` and `jb_end_frame` report `JB_ERROR_DEVICE_LOST` whenever no other error is latched.
+
+```c
+const char *detail = NULL;
+jb_result err = jb_check(jb, &detail);   /* or check the return value of jb_end_frame(jb) */
+if (err == JB_ERROR_DEVICE_LOST) {
+    fprintf(stderr, "device lost: %s\n", detail);
+    jb_destroy(jb);
+    /* Recreate on Vulkan or fall back to software (cfg.backend = NULL). */
+}
+```
+
+### Vulkan environment variables
+
+Read when a Vulkan context is created (empty is treated as unset):
+
+| Variable | Effect |
+|---|---|
+| `JB_VULKAN_DEVICE` | Override automatic device selection (discrete > integrated > virtual > CPU). A decimal number selects that index in the loader's device list; any other string picks the first device whose name contains it (case-sensitive). Only that device is tried. |
+| `JB_VULKAN_VALIDATION` | Set to `1` to enable `VK_LAYER_KHRONOS_validation` (with synchronisation validation). Messages go to `jb_config.log` (or `stderr` if no log callback is set). Fails with `JB_ERROR_UNSUPPORTED` if the layer is absent. |
+| `JB_VULKAN_LOADER` | Loader filename or path to open instead of the platform default (`libvulkan.so.1`, `libvulkan.1.dylib`, or `vulkan-1.dll` from `System32` on Windows, followed by `JB_VULKAN_LOADER_DEFAULT`). Read as UTF-16 on Windows, with long-path support. |
 
 ## Verifying an install
 
-This minimal C99 program is [tests/package/consumer.c](../tests/package/consumer.c), which `tests/package/check.cmake` builds and runs against every install (static, shared, Nix and wasm32):
+This minimal C99 program is [tests/package/consumer.c](../tests/package/consumer.c), which `tests/package/check.cmake` builds and runs against every install (static, shared, Nix and wasm32), alongside [tests/package/consumer_vk.c](../tests/package/consumer_vk.c) when the `vulkan` component is installed:
 
 ```c
 #include <jitterbug.h>

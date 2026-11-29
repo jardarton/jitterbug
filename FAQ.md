@@ -20,7 +20,7 @@ At 1x with non-console enhancements off, jitterbug reproduces the real-console r
 
 ## What are the runtime switches?
 
-You can toggle seven rendering options on a live context without recreating it: internal resolution (`1x`–`8x`), precise sub-pixel vertices (above 1x), perspective-correct texturing, 4x4 dithering (at 1x), the hardware CLUT cache, 16:9 widescreen (when reserved at context creation) and fixed-point GTE vs deterministic float geometry. All non-console enhancements start off so a fresh context matches the console's look (with the CLUT cache on and dithering off, as after a hardware reset). In 0.2, 15-bit drawing colour, shared 1024x512 VRAM and depth sorting have no switches. See [docs/api.md](docs/api.md).
+You can toggle seven rendering options on a live context without recreating it: internal resolution (`1x`–`8x`), precise sub-pixel vertices (above 1x), perspective-correct texturing, 4x4 dithering (at 1x), the hardware CLUT cache, 16:9 widescreen (when reserved at context creation) and fixed-point GTE vs deterministic float geometry. All non-console enhancements start off so a fresh context matches the console's look (with the CLUT cache on and dithering off, as after a hardware reset). In 0.3, 15-bit drawing colour, shared 1024x512 VRAM and depth sorting have no switches. See [docs/api.md](docs/api.md).
 
 ## Can I use it with SDL, raylib, Godot or a browser canvas?
 
@@ -28,19 +28,19 @@ Yes. `jb_frame` hands back a pointer to tightly packed `R, G, B, A` bytes (`A = 
 
 ## Does it run on a real PlayStation?
 
-No. jitterbug runs on modern CPUs and in WebAssembly; it does not compile to or target PlayStation hardware. A separate backend implementing the low-level calls on real PlayStation hardware via PSn00bSDK is only a future idea in [todo.md](todo.md).
+No. jitterbug runs on modern CPUs, Vulkan 1.2 GPUs and in WebAssembly; it does not compile to or target PlayStation hardware. A separate backend implementing the low-level calls on real PlayStation hardware via PSn00bSDK is only a future idea in [todo.md](todo.md).
 
 ## Is there a Vulkan or GPU backend?
 
-Not in 0.2, which ships only the CPU software backend (1x–8x, multi-threaded on native builds). The core already talks to the renderer through an internal backend boundary (`src/core/backend.h`), and a Vulkan backend supporting scales up to 16x is planned. See [docs/design.md](docs/design.md) and [todo.md](todo.md).
+Yes, since 0.3. The optional Vulkan compute backend lives in a separate library, `jitterbug_vk` ([include/jitterbug_vk.h](include/jitterbug_vk.h)), and draws the exact same pixels as the software backend at 1x–8x with every option — verified on Mesa lavapipe and on AMD (`radv`), NVIDIA and Intel GPUs. It loads the Vulkan loader at run time so programs linking it still start where Vulkan is absent (and can fall back to software with `jb_config.backend_fallback = 1`). In 0.3, its main role is moving drawing off the CPU with identical pixels (multi-threaded software is still usually faster on measured machines); 16x scaling and a zero-copy `VkImage` hand-off are planned after 0.3. See [docs/getting-started.md](docs/getting-started.md), [docs/performance.md](docs/performance.md) and [todo.md](todo.md).
 
 ## Which platforms are supported?
 
-In 0.2, jitterbug is built and tested on Linux x86-64, Linux arm64 (cross-compiled on x86-64 and run under QEMU; the pre-browser `aarch64-linux` check suite has also passed natively in an Apple silicon NixOS virtual machine) and WebAssembly (Emscripten, single-threaded). macOS and Windows have not yet been built or tested — the core is plain C11 and builds without a thread library under `JB_THREADS=OFF`, so adding them requires a Win32 thread shim and MSVC fallbacks for GNU extensions (`__int128` and `__attribute__`). See [docs/determinism.md](docs/determinism.md) and [todo.md](todo.md).
+In 0.3, jitterbug is built and tested on Linux x86-64, Linux arm64 (cross-compiled on x86-64 and run under QEMU; the pre-browser `aarch64-linux` check suite has also passed natively in an Apple silicon NixOS virtual machine) and WebAssembly (Emscripten, single-threaded). Windows x86-64 has a MinGW-w64 cross-compiled test build whose software tests run under Wine and whose Vulkan parity and replay matrix has been verified natively on Windows 10 (NVIDIA and Intel GPUs). Full Windows/MSVC support and macOS are still to come — adding MSVC requires a Win32 thread shim and portable fallbacks for GNU extensions (`__int128` and `__attribute__`). See [docs/determinism.md](docs/determinism.md), [docs/testing.md](docs/testing.md) and [todo.md](todo.md).
 
 ## What are the dependencies?
 
-`libjitterbug` itself has no third-party runtime dependencies: only the C standard library, `-lm` and POSIX threads (or no thread library at all with `-DJB_THREADS=OFF`, which is automatic under Emscripten). Vendored headers under `third_party/` (`stb`, `cgltf`) are used only by the CLI converters, tests and headless examples, not linked into the library; SDL3 is optional and used only for the windowed examples. See [docs/getting-started.md](docs/getting-started.md).
+`libjitterbug` itself has no third-party runtime dependencies: only the C standard library, `-lm` and POSIX threads (or no thread library at all with `-DJB_THREADS=OFF`, which is automatic under Emscripten). The optional Vulkan backend (`libjitterbug_vk`) requires Vulkan headers and `glslang` at build time and opens the platform's Vulkan loader at run time without linking `libvulkan`. Vendored headers under `third_party/` (`stb`, `cgltf`) are used only by the CLI converters, tests and headless examples, not linked into the libraries; SDL3 is optional and used only for the windowed examples. See [docs/getting-started.md](docs/getting-started.md).
 
 ## Why C?
 
@@ -56,7 +56,7 @@ You can supply `jb_texture_desc` and `jb_mesh` structs directly from code, or co
 
 ## Is the API or ABI stable?
 
-Not yet. There is no ABI stability promise before 1.0: CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.2)` matches `0.2.x`, refusing `0.1` and `0.3`) and the shared library uses soversion `0.2`. See [docs/getting-started.md](docs/getting-started.md) and [CHANGELOG.md](CHANGELOG.md).
+Not yet. There is no ABI stability promise before 1.0: CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.3)` matches `0.3.x`, refusing `0.2` and `0.4`) and the shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.3`. See [docs/getting-started.md](docs/getting-started.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Can I use jitterbug commercially?
 

@@ -15,15 +15,15 @@
   <strong><a href="https://jardarton.github.io/jitterbug/">Try the live WebAssembly demo</a></strong> — fly over a sunset archipelago in your browser and toggle every PlayStation GPU artefact live.
 </p>
 
-**jitterbug** is a standalone C99/C11 PlayStation 1 (PS1 / PSX) software renderer for new PS1-style games, homebrew, and native ports or clean-room reimplementations. It is a renderer, not an engine: it renders headlessly to an RGBA8 frame buffer with no GPU or window required, so you bring your own game loop, window, input and audio — or drop it straight into SDL3, raylib, a browser canvas or automated visual tests.
+**jitterbug** is a standalone C99/C11 PlayStation 1 (PS1 / PSX) software renderer — with an optional Vulkan compute backend that draws the exact same pixels — for new PS1-style games, homebrew, and native ports or clean-room reimplementations. It is a renderer, not an engine: it renders headlessly to an RGBA8 frame buffer with no GPU or window required, so you bring your own game loop, window, input and audio — or drop it straight into SDL3, raylib, a browser canvas or automated visual tests.
 
 ## Why jitterbug
 
 - **The console's own rules, not a shader imitation.** Rather than faking the look in floating-point shaders, jitterbug implements the GPU's integer rules: fill convention, 12-bit attribute gradients, 15-bit colour with 4x4 dithering, 4- and 8-bit palette textures, the four semi-transparency blend modes, mask bits, the CLUT cache and back-to-front depth sorting.
-- **Classic artefacts on runtime switches.** Toggle internal resolution (1x–8x), sub-pixel vertices, perspective-correct texturing, 4x4 dithering, the CLUT cache, 16:9 widescreen and fixed-point GTE vs float geometry on the fly without recreating the context (15-bit colour, shared VRAM and depth sorting are part of the renderer in 0.2; [docs/api.md](docs/api.md)).
+- **Classic artefacts on runtime switches.** Toggle internal resolution (1x–8x), sub-pixel vertices, perspective-correct texturing, 4x4 dithering, the CLUT cache, 16:9 widescreen and fixed-point GTE vs float geometry on the fly without recreating the context (15-bit colour, shared VRAM and depth sorting are part of the renderer in 0.3; [docs/api.md](docs/api.md)).
 - **The real VRAM.** Textures, palettes and display buffers share one 1024x512 16-bit VRAM, so palette animation, render-to-texture and VRAM-to-VRAM copies behave as on the console ([docs/design.md](docs/design.md)).
-- **Same pixels everywhere.** An integer-only console path paired with deterministic IEEE 754 maths (`-ffp-contract=off`) produces identical frame hashes across GCC and Clang, x86-64, aarch64 and wasm32, and from 1 to 16 rasterising threads ([docs/determinism.md](docs/determinism.md)).
-- **One C99 header, no dependencies.** Strict C99 and C++11 public header ([include/jitterbug.h](include/jitterbug.h)), C11 core, no third-party runtime dependencies, no global state, and WebAssembly built in.
+- **Same pixels everywhere — CPU or Vulkan.** An integer-only console path paired with deterministic IEEE 754 maths (`-ffp-contract=off`) produces identical frame hashes across GCC and Clang, x86-64, aarch64 and wasm32, and from 1 to 16 rasterising threads. The optional Vulkan backend (`jitterbug_vk`, [include/jitterbug_vk.h](include/jitterbug_vk.h)) reproduces the same pixels byte for byte at 1x–8x, verified on Mesa lavapipe and on AMD (`radv`), NVIDIA and Intel GPUs ([docs/determinism.md](docs/determinism.md)).
+- **One C99 header, no dependencies.** Strict C99 and C++11 public header ([include/jitterbug.h](include/jitterbug.h)), C11 core, no third-party runtime dependencies, no global state, and WebAssembly built in. `libjitterbug` never loads or links Vulkan; `jitterbug_vk` is optional and loads the Vulkan loader at run time so programs still start without Vulkan.
 
 ## Two API levels
 
@@ -76,14 +76,15 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.2.0
+  GIT_TAG v0.3.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
+# Or link jitterbug::vulkan for the optional Vulkan backend (brings jitterbug::jitterbug).
 ```
 
-When built as a subproject, tests, tools, examples and install rules default to `OFF`, so only `jitterbug::jitterbug` is built. For `find_package(jitterbug 0.2)`, `add_subdirectory`, `pkg-config`, Nix and Emscripten (WebAssembly), see [docs/getting-started.md](docs/getting-started.md).
+When built as a subproject, tests, tools, examples and install rules default to `OFF`, so only `jitterbug::jitterbug` (and `jitterbug::vulkan` if Vulkan headers and `glslang` are found) is built. For `find_package(jitterbug 0.3)` (with `COMPONENTS vulkan`), `add_subdirectory`, `pkg-config`, Nix and Emscripten (WebAssembly), see [docs/getting-started.md](docs/getting-started.md).
 
 ## Limitations
 
@@ -91,14 +92,14 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 - **A renderer, not an engine.** No windowing, input, audio, physics or scene graph; it produces an RGBA8 frame buffer for your own loop.
 - **No depth buffer.** Ordering is by back-to-front depth sorting (an ordering table), just as on the console, so intersecting polygons can sort imperfectly.
-- **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.2.
-- **Software backend only in 0.2.** Rendering runs on the CPU at 1x–8x (with worker threads on native builds); a Vulkan backend (up to 16x) is planned.
-- **Linux and WebAssembly only so far.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`) and single-threaded WebAssembly (Emscripten); macOS and Windows are not yet built or tested.
+- **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.3.
+- **Vulkan backend scope in 0.3.** `jitterbug_vk` matches the software backend's pixels at 1x–8x and moves drawing off the CPU, but reads frames back to CPU memory and is not yet faster than multi-threaded software on most workloads ([docs/performance.md](docs/performance.md)). 16x scaling and a zero-copy `VkImage` hand-off are not in 0.3.
+- **Platforms.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`), single-threaded WebAssembly (Emscripten), and Windows x86-64 (MinGW-w64 cross-compiled test suite, run under Wine and natively on NVIDIA and Intel GPUs). Full Windows/MSVC support and macOS are not yet built or tested.
 - **Not a console emulator.** Does not emulate a PlayStation CPU, BIOS, CD-ROM, DMA or GPU timing, and does not run existing PlayStation software — it is a rendering backend you link into your own C/C++ game or native port.
 
 ## Status
 
-**0.2.0** ships the software backend (1x–8x), both API levels, `.jbt`/`.jbm` asset loaders, the `jb-tex`, `jb-mesh` and `jb-bench` tools, and the `first-light` and `demo` examples, with no ABI stability promise before 1.0. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.3.0** ships the software backend (1x–8x), the optional Vulkan compute backend (`jitterbug_vk`, 1x–8x, byte-identical pixels), both API levels, `.jbt`/`.jbm` asset loaders, the `jb-tex`, `jb-mesh` and `jb-bench` tools, and the `first-light` and `demo` examples, with no ABI stability promise before 1.0. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

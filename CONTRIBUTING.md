@@ -8,7 +8,7 @@ jitterbug has a narrow, deliberate goal: render 3D and 2D graphics by the origin
 
 - **The console's evidenced rules first.** At 1x, hardware behaviour comes from real-console dumps first and [psx-spx](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/) second, never from guesswork or emulator source code ([docs/conformance.md](docs/conformance.md)).
 - **Every enhancement behind a switch, defaulting to the console.** All non-console enhancements (`scale > 1`, `precise_vertices`, `perspective_correct`, `widescreen`, `JB_GEOMETRY_FLOAT`) are off by default, the hardware CLUT cache starts on (`clut_cache_off = 0`), and dithering starts off (`jb_set_dither(jb, 0)`) as after a hardware `GP1(00h)` reset, so a fresh context matches the console ([docs/api.md](docs/api.md)). Enhancements must not alter 1x console behaviour when off.
-- **A small, stable C99 API with no global state.** The public interface is one strict C99 / C++11 header ([include/jitterbug.h](include/jitterbug.h)) with opaque contexts, zero writable global state and no third-party runtime dependencies. jitterbug stays a renderer, not an engine or emulator ([docs/design.md](docs/design.md)).
+- **A small, stable C99 API with no global state.** The public interface is strict C99 / C++11 ([include/jitterbug.h](include/jitterbug.h), plus [include/jitterbug_vk.h](include/jitterbug_vk.h) for the optional Vulkan backend) with opaque contexts, zero writable global state and no third-party runtime dependencies. jitterbug stays a renderer, not an engine or emulator ([docs/design.md](docs/design.md)).
 - **Same pixels everywhere.** The software rasteriser (perspective-correct texturing included) and the 1x console path use integer arithmetic only, while the friendly layer and GTE projection recording (`precise_vertices` / `perspective_correct`) use deterministic IEEE 754 maths (`-ffp-contract=off`), so identical calls produce identical pixels across compilers, architectures and thread counts ([docs/determinism.md](docs/determinism.md)).
 - **Original assets only.** Everything authored for this repository is original; no commercial game assets, names or game-specific workarounds belong here.
 
@@ -21,8 +21,8 @@ Before opening an issue, check [FAQ.md](FAQ.md) and [todo.md](todo.md) to see wh
 A useful bug report includes:
 
 - **Version:** `jb_version_string()` (or the release tag / commit; see [CHANGELOG.md](CHANGELOG.md)).
-- **Platform and build:** operating system, CPU architecture, compiler and version, and CMake flags (such as `CMAKE_BUILD_TYPE`, `JB_THREADS`, `JB_SANITIZE` or Emscripten).
-- **Renderer settings:** internal `scale`, active runtime switches (`precise_vertices`, `perspective_correct`, `dither`, `clut_cache`, `widescreen`, `geometry`) and thread count (`threads`).
+- **Platform and build:** operating system, CPU architecture, compiler and version, and CMake flags (such as `CMAKE_BUILD_TYPE`, `JB_THREADS`, `JB_VULKAN`, `JB_SANITIZE` or Emscripten).
+- **Renderer settings:** backend (`jb_backend_name(jb)`), internal `scale`, active runtime switches (`precise_vertices`, `perspective_correct`, `dither`, `clut_cache`, `widescreen`, `geometry`) and thread count (`threads`).
 - **Minimal reproducer:** the smallest C program, asset or GP0/GP1 command list that triggers the problem.
 - **Observed output:** a screenshot, PNG or frame hash alongside what you expected to see.
 - **Hardware evidence (for conformance bugs):** a real-console VRAM dump or log (for example from `ps1-tests` or [docs/probe.md](docs/probe.md)), or the relevant section of [psx-spx](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/).
@@ -49,8 +49,9 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_SANITIZE` | `OFF` | Enable AddressSanitizer, UndefinedBehaviorSanitizer and `float-cast-overflow` (with install rules enabled — `JB_INSTALL=ON` at the root, and `JB_INSTALL=ON` with `JB_TOOLS=ON` for tools — refuses `cmake --install` before copying any files, including when installing a tool directory alone) |
 | `JB_WERROR` | `OFF` | Treat compiler warnings as errors |
 | `JB_THREADS` | `ON` | Enable worker threads for rasterisation (forced `OFF` under Emscripten) |
-| `JB_INSTALL` | `ON` (top-level) | Install the library, public header, CMake package, `jitterbug.pc` and licences |
-| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; builds the internal `jitterbug_vk` library (`src/vk/`, opening `libvulkan` via `dlopen` for Vulkan 1.2 with `shaderInt64` and `timelineSemaphore` on a compute queue; requires Vulkan headers and `glslang` to compile its shaders) and, with `JB_LAVAPIPE_ICD`, its tests on lavapipe |
+| `JB_INSTALL` | `ON` (top-level) | Install `jitterbug` (and `jitterbug_vk` when built), public headers, CMake package (with component `vulkan`), `.pc` files and licences |
+| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; builds the optional `jitterbug_vk` library (`include/jitterbug_vk.h`, `src/vk/`, opening the Vulkan loader at run time for Vulkan 1.2 with `shaderInt64` and `timelineSemaphore` on a compute queue; requires Vulkan headers and `glslang` to compile its shaders) and, with `JB_LAVAPIPE_ICD` or `JB_VK_TEST_DEVICE`, its tests |
+| `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` when the platform's loader names are not found (overridden at run time by `JB_VULKAN_LOADER`; set by the Nix flake packages) |
 | `JB_LAVAPIPE_ICD` | `$ENV{JB_LAVAPIPE_ICD}` | Path to Mesa's lavapipe ICD (`lvp_icd.*.json`) for running the Vulkan tests without a GPU (set in `nix develop`) |
 | `JB_VK_LAYER_PATH` | `$ENV{JB_VK_LAYER_PATH}` | Directory of `VkLayer_khronos_validation.json` for Khronos' validation layer in the Vulkan tests (set in `nix develop`; required when `JB_VULKAN=ON` and `JB_LAVAPIPE_ICD` is set, searched otherwise) |
 | `JB_VK_TEST_DEVICE` | `$ENV{JB_VK_TEST_DEVICE}` | Run the Vulkan tests on the device whose name contains this (or at this index) instead of lavapipe ([docs/testing.md](docs/testing.md#running-the-vulkan-tests-on-a-gpu)) |
@@ -89,7 +90,7 @@ Every change must keep these rules:
 1. **Generic only.** No code, assets, names or data from any specific commercial game. Demo scenes and test assets are original.
 2. **Clean-room hardware implementation.** Code is written from public hardware documentation ([psx-spx](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/)). Never copy code from emulators under copyleft or non-commercial licences (the Mednafen/Beetle core, PCSX-Redux, DuckStation, SwanStation). Their output may be used as a test reference.
 3. **Vendored code.** Third-party code lives under `third_party/<name>/` with its own `LICENSE` file, and that directory's `README.md` records its origin, version, licence and any local changes.
-4. **Public API.** The public API is [include/jitterbug.h](include/jitterbug.h): strict C99 (and valid C++11+), prefix `jb_`, opaque context, no global writable state.
+4. **Public API.** The public API is [include/jitterbug.h](include/jitterbug.h) (and [include/jitterbug_vk.h](include/jitterbug_vk.h) for `jb_vulkan`): strict C99 (and valid C++11+), prefix `jb_`, opaque context, no global writable state.
 5. **Software backend as reference.** The software backend is the reference renderer. Changes to it must keep the conformance and golden-image tests identical, unless the change is a deliberate fix — in which case the tests and goldens are updated in the same commit with their evidence, and an entry is added to [tests/seed/CHANGES.md](tests/seed/CHANGES.md) whenever the seed traces change.
 6. **Integer-only exact path and order of authority.** The exact 1x path uses integer arithmetic only. Never enable `-ffast-math` (the build rejects it). Real-hardware dumps outrank psx-spx, and psx-spx outranks any emulator (see [docs/conformance.md](docs/conformance.md)).
 7. **Pinned shell and full check.** Build inside `nix develop -c ...` and run `nix flake check -L` before committing or opening a pull request.
@@ -100,14 +101,15 @@ Documentation uses British English (colour, rasterise, licence as a noun). The l
 
 ```
 include/jitterbug.h     public C99/C++ API (the API reference)
+include/jitterbug_vk.h  public C99/C++ header for the optional Vulkan backend (jb_vulkan)
 src/core/               context, GP0 state and command decode, backend interface, VRAM layout and placer
 src/raster/             shared per-primitive set-up records, wide-integer and perspective helpers, queue policy
 src/soft/               software backend: 1x and scaled VRAMs, rasterisers, transfers, worker pool, scanout
-src/vk/                 internal Vulkan compute backend (in progress): loader, device, 1x and scaled (2x–8x) VRAMs, transfers, drawing (draw.c, scaled.c, shaders/), checkpoints, scanout
+src/vk/                 Vulkan compute backend (jitterbug_vk): entry.c, dynlib.c, loader, device, 1x and scaled (2x–8x) VRAMs, transfers, drawing (draw.c, scaled.c, shaders/), bounded submissions, checkpoints, scanout
 src/geom/               GTE, deterministic float maths, 3D pipeline, screen-space splitter, scene state
 src/api/                jb_* entry points, 2D/3D friendly layer, bitmap font, .jbt/.jbm loaders
-cmake/                  installed CMake config and pkg-config templates
-tools/                  jb-tex, jb-mesh, jb-bench, plus test/conformance/fuzzing/probe tools
+cmake/                  installed CMake config and pkg-config templates (jitterbug.pc, jitterbug_vk.pc)
+tools/                  jb-tex, jb-mesh, jb-bench, plus test/conformance/fuzzing/probe tools and tools/windows/ (Windows package script and run.ps1)
 examples/               first-light and demo (SDL3, headless, and WebAssembly pages)
 tests/                  unit tests, seed traces, conformance fixtures, GTE cases, file/package tests
 third_party/            vendored code and console test data (cgltf, stb, ps1-tests)

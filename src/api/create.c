@@ -387,17 +387,20 @@ jb_result jb_set_scale(jb_context *jb, int scale)
     /* A failed device first, the scale it has too (jitterbug.h). */
     if (jbi_context_backend(jb)->lost)
         return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
-                            "jb_set_scale: the backend's device failed; still at %dx", old);
+                            "jb_set_scale: the backend's device failed; at %dx", old);
     if (want == old)
         return JB_OK;
     /* With the threads there are (jbi_threads), not those once asked for:
-       a change of scale starts none. */
-    if (jbi_configure(jb, want, DITHER_DEFAULT, jbi_threads(jb)) == want)
+       a change of scale starts none. A device that failed while changing
+       (a submission made the scaled plane, and failed) is that failure,
+       whatever scale it has now. */
+    if (jbi_configure(jb, want, DITHER_DEFAULT, jbi_threads(jb)) == want &&
+        !jbi_context_backend(jb)->lost)
         return JB_OK;
     /* Why the backend kept its scale (core/backend.h). */
     if (jbi_context_backend(jb)->lost)
         return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
-                            "jb_set_scale: the backend's device failed; still at %dx", old);
+                            "jb_set_scale: the backend's device failed; at %dx", jbi_scale(jb));
     if (jbi_context_backend(jb)->refused == JBI_CREATE_UNSUPPORTED)
         return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
                             "jb_set_scale: the device cannot hold the %dx scaled VRAM (the log "

@@ -33,6 +33,8 @@
  *     allocation, and where vkDeviceWaitIdle confirms the loss it destroys
  *     the device's objects, the device and the instance rather than
  *     abandoning them;
+ *   - the device lost while jb_set_scale makes the scaled plane:
+ *     JB_ERROR_DEVICE_LOST from it and from jb_check after it;
  *   - a readback whose submission did not run (jbi_vk_options.
  *     drop_readbacks: as amdgpu drops a lost context's work while every
  *     wait succeeds; src/vk/transfer.c, "the mark"): the read gives zeros,
@@ -400,6 +402,37 @@ static void test_readback_lost(int submission)
     opt.drop_submission = 0;
 }
 
+/* The device lost while jb_set_scale makes the scaled plane (every
+   vkQueueSubmit after creation's failing: at 8x the plane is made in two
+   submissions, scaled.c, and the first fails before jb_set_scale
+   returns): that is JB_ERROR_DEVICE_LOST, not JB_OK at the new scale, and
+   stays so. */
+static void test_scale_lost(void)
+{
+    for (int skip = 1; skip <= 1; ++skip) {
+        char what[160];
+        jb_result r = JB_OK;
+        jb_context *jb;
+
+        set_fault("vkQueueSubmit", skip, VK_LOST);
+        jb = create(0, &r);
+        snprintf(what, sizeof what, "lost in jb_set_scale (submit %d): created", skip + 1);
+        check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+        if (jb == NULL)
+            continue;
+        snprintf(what, sizeof what, "lost in jb_set_scale (submit %d): to 8x", skip + 1);
+        check(what, jb_set_scale(jb, 8), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "lost in jb_set_scale (submit %d): jb_check", skip + 1);
+        check(what, jb_check(jb, NULL), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "lost in jb_set_scale (submit %d): said", skip + 1);
+        check(what, said("jb_set_scale: the backend's device failed"), 1);
+        logged[0] = '\0';
+        jb_destroy(jb);
+        snprintf(what, sizeof what, "lost in jb_set_scale (submit %d): freed", skip + 1);
+        check(what, live, 0);
+    }
+}
+
 static void test_driver(void)
 {
     int results[2] = {VK_INIT_FAILED, VK_INCOMPATIBLE};
@@ -463,6 +496,7 @@ int main(int argc, char **argv)
     test_device_lost();
     test_readback_lost(0);
     test_readback_lost(1);
+    test_scale_lost();
     test_loader();
     printf("vk_entry: %d checks, %d failures\n", checks, failures);
     return failures != 0;

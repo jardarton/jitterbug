@@ -107,7 +107,7 @@ static void send_plain(unsigned type, unsigned seq, const uint8_t *data, unsigne
 {
     static uint8_t f[JBP_HEADER_BYTES + JBP_HELLO_BYTES + JBP_TRAILER_BYTES];
 
-    put_bytes(f, jbp_frame(f, type, seq, data, n));
+    put_bytes(f, (unsigned long)jbp_frame(f, type, seq, data, n));
 }
 
 static void send_ack(unsigned seq)
@@ -139,7 +139,7 @@ static void handle_host_frame(void);
    this frame's seq counts; a NAK must have no payload either. */
 static int send_data(unsigned type, const uint8_t *data, unsigned long n)
 {
-    unsigned long len = jbp_frame(tx, type, s.tx_seq, data, n);
+    unsigned long len = (unsigned long)jbp_frame(tx, type, s.tx_seq, data, n);
     unsigned tries;
 
     for (tries = 0; tries < T_TRIES; ++tries) {
@@ -806,7 +806,7 @@ static void handle_host_frame(void)
     if (rx.seq != s.rx_expect || s.ended || s.error)
         return;
     s.last_good_ms = hal_ms();
-    list_bytes(rx.payload, rx.len);
+    list_bytes(rx.payload, (unsigned long)rx.len);
     s.rx_last = rx.seq;
     s.have_last = 1;
     s.rx_expect = (rx.seq + 1) & 0xffu;

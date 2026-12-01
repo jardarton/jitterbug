@@ -173,7 +173,7 @@ static void put_texels(jb_context *jb, int depth, int px, int py, int x, int y, 
 static void put_palette(jb_context *jb, jbi_rect at, int first, int count,
                         const uint16_t *colors)
 {
-    static const uint16_t zero[256];
+    static const uint16_t zero[256] = {0};
 
     jbi_load(jb, at.x + first, at.y, count, 1, colors != NULL ? colors : zero);
 }

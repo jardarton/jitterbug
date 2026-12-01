@@ -41,7 +41,9 @@ static const char usage[] =
     "for every material. Options apply in order, after what the file says.\n";
 
 static int fail(const char *fmt, ...)
-#ifdef __GNUC__
+#if defined(__MINGW_PRINTF_FORMAT)
+    __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2)))
+#elif defined(__GNUC__)
     __attribute__((format(printf, 1, 2)))
 #endif
     ;

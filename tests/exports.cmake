@@ -67,7 +67,9 @@ else()
   foreach(_l ${_lines})
     if(_l MATCHES "^[0-9a-fA-F]+ [BbDd] (.+)$")
       set(_sym "${CMAKE_MATCH_1}")
-      if(NOT (_sym MATCHES "^_+(odr_)?asan" OR (SANITIZED AND _sym MATCHES "^__const\\.")))
+      if(NOT (_sym MATCHES "^\\.(bss|data)$"
+              OR _sym MATCHES "^_+(odr_)?asan"
+              OR (SANITIZED AND _sym MATCHES "^__const\\.")))
         list(APPEND _data "${_sym}")
       endif()
     elseif(_l MATCHES "^[0-9a-fA-F]+ T (jb_.+)$")

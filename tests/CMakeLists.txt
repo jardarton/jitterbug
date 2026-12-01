@@ -475,8 +475,10 @@ if(JB_THREADS)
   add_executable(test_seed_multi seed_multi.c)
   set_target_properties(test_seed_multi PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-  target_link_libraries(test_seed_multi PRIVATE jb_internal jb_test_backend jb_build_flags
-    Threads::Threads)
+  target_link_libraries(test_seed_multi PRIVATE jb_internal jb_test_backend jb_build_flags)
+  if(NOT WIN32)
+    target_link_libraries(test_seed_multi PRIVATE Threads::Threads)
+  endif()
   add_test(NAME seed_multi COMMAND test_seed_multi ${PROJECT_SOURCE_DIR}/tests/seed)
   list(APPEND _jb_backend_tests seed_multi)
 endif()
@@ -829,8 +831,10 @@ target_link_libraries(test_api_records PRIVATE jb_internal jb_build_flags)
 add_test(NAME api_records COMMAND test_api_records)
 # split_fuzz: the splitter's invariants (src/geom/split.h) on its pieces,
 # sampled exactly, for seeded runs of the shapes that broke earlier
-# designs (split_fuzz.c).
-jb_seed_test(split_fuzz split_fuzz.c)
+# designs (split_fuzz.c). Its oracle uses __int128, so not with MSVC.
+if(NOT MSVC)
+  jb_seed_test(split_fuzz split_fuzz.c)
+endif()
 # The friendly 3D draws:
 #   api_draw3d    jb_draw_mesh against hand-written jb_gte_* and jb_ot code
 #                 (the same frames at 1x to 3x, precise and perspective,
@@ -895,7 +899,7 @@ add_test(NAME api_golden_scale3 COMMAND test_api_golden --scale 3 ${_jb_seed_tra
 # read-only segments, so nm reports every constant (string literals,
 # tables) as data, and "no writable data" cannot be read from the symbols.
 # The native builds check it.
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND NOT MSVC)
   get_target_property(_jb_type jitterbug TYPE)
   add_test(NAME exports COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug> -DTYPE=${_jb_type}
     -DNM=${CMAKE_NM} -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug.h -DSANITIZED=${JB_SANITIZE}
@@ -986,7 +990,8 @@ foreach(_line IN LISTS _gte_lines)
   endif()
   string(APPEND _gte_cut "${_line}\n")
 endforeach()
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/gte-test-all-first-case.txt "${_gte_cut}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gte-test-all-first-case.txt
+  CONTENT "${_gte_cut}" @ONLY NEWLINE_STYLE LF)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_gte_all})
 jb_expect_status(gte_test_all_partial 2 "1 cases, not the 1150 stated"
   COMMAND test_gte_conformance
@@ -2140,7 +2145,8 @@ endif()
 # library does not export jbi_api_create. With JB_VK_TEST_PROGRAMS also
 # without lavapipe, for the examples' programs alone (first-light's: the
 # Windows package, tools/windows).
-if(TARGET jitterbug_vk AND NOT BUILD_SHARED_LIBS AND (_jb_vk_tests OR JB_VK_TEST_PROGRAMS))
+if(TARGET jitterbug_vk AND NOT BUILD_SHARED_LIBS AND NOT MSVC
+    AND (_jb_vk_tests OR JB_VK_TEST_PROGRAMS))
   add_library(jb_vk_force STATIC vk_force.c)
   set_target_properties(jb_vk_force PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -2432,7 +2438,7 @@ if(TARGET jitterbug_vk AND _jb_vk_tests)
   # its context at the run's scale, so every run of a file is played on
   # Vulkan; the examples' are in their own directories
   # (examples/*/CMakeLists.txt, jb_vk_force, above).
-  if(NOT BUILD_SHARED_LIBS)
+  if(TARGET jb_vk_force)
     set(_jb_vk_api)
     foreach(_scene friendly_scene sprite_scene draw3d_scene)
       add_executable(test_${_scene}_vk ${_scene}.c)

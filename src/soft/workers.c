@@ -13,6 +13,11 @@
  * build), the pool is the caller alone: it never grows past one worker,
  * runs every job on the calling thread, reports one CPU, and nothing here
  * includes a thread header or needs a thread library.
+ *
+ * On Windows (_WIN32), threads use Win32 CreateThread, SRWLOCK and
+ * CONDITION_VARIABLE directly so both MinGW-w64 and MSVC build with no
+ * external pthread library. Elsewhere POSIX pthreads and C11 atomics are
+ * used.
  */
 #ifdef JBI_NO_THREADS
 
@@ -64,6 +69,244 @@ void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx)
     fn(ctx, 0);
 }
 
+#elif defined(_WIN32)
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include "soft/workers.h"
+
+enum { SPIN = 4000 };
+
+typedef struct {
+    struct jbi_pool *pool;
+    int index;
+    unsigned start_generation; /* the last job before it started */
+} Worker;
+
+struct jbi_pool {
+    jbi_allocator alloc; /* the pool's own memory */
+    int count;           /* workers, the caller included */
+    HANDLE threads[JBI_POOL_MAX];
+    Worker workers[JBI_POOL_MAX];
+    SRWLOCK lock;
+    CONDITION_VARIABLE wake;
+    CONDITION_VARIABLE done;
+    volatile LONG generation;
+    volatile LONG remaining;
+    volatile LONG stop;
+    int sleeping_caller;
+    void (*job_fn)(void *ctx, int index);
+    void *job_ctx;
+};
+
+#ifdef _MSC_VER
+static inline unsigned w_load_acq(const volatile LONG *p)
+{
+    return (unsigned)ReadAcquire(p);
+}
+
+static inline LONG w_load_rlx(const volatile LONG *p)
+{
+    return ReadNoFence(p);
+}
+
+static inline void w_store_rel(volatile LONG *p, LONG v)
+{
+    WriteRelease(p, v);
+}
+
+static inline void w_store_rlx(volatile LONG *p, LONG v)
+{
+    WriteNoFence(p, v);
+}
+
+static inline LONG w_fetch_add_rel(volatile LONG *p, LONG v)
+{
+    return InterlockedExchangeAdd(p, v);
+}
+
+static inline LONG w_fetch_sub_acqrel(volatile LONG *p, LONG v)
+{
+    return InterlockedExchangeAdd(p, -v);
+}
+#else
+static inline unsigned w_load_acq(const volatile LONG *p)
+{
+    return (unsigned)__atomic_load_n(p, __ATOMIC_ACQUIRE);
+}
+
+static inline LONG w_load_rlx(const volatile LONG *p)
+{
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+}
+
+static inline void w_store_rel(volatile LONG *p, LONG v)
+{
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+}
+
+static inline void w_store_rlx(volatile LONG *p, LONG v)
+{
+    __atomic_store_n(p, v, __ATOMIC_RELAXED);
+}
+
+static inline LONG w_fetch_add_rel(volatile LONG *p, LONG v)
+{
+    return __atomic_fetch_add(p, v, __ATOMIC_RELEASE);
+}
+
+static inline LONG w_fetch_sub_acqrel(volatile LONG *p, LONG v)
+{
+    return __atomic_fetch_sub(p, v, __ATOMIC_ACQ_REL);
+}
+#endif
+
+static void finish_one(jbi_pool *p)
+{
+    if (w_fetch_sub_acqrel(&p->remaining, 1) == 1) {
+        AcquireSRWLockExclusive(&p->lock);
+        if (p->sleeping_caller)
+            WakeConditionVariable(&p->done);
+        ReleaseSRWLockExclusive(&p->lock);
+    }
+}
+
+static DWORD WINAPI worker_main(LPVOID arg)
+{
+    Worker *w = arg;
+    jbi_pool *p = w->pool;
+    unsigned seen = w->start_generation;
+
+    for (;;) {
+        unsigned gen;
+        int spins = 0;
+
+        while ((gen = w_load_acq(&p->generation)) == seen) {
+            if (++spins < SPIN) {
+                YieldProcessor();
+                continue;
+            }
+            AcquireSRWLockExclusive(&p->lock);
+            while (w_load_acq(&p->generation) == seen)
+                SleepConditionVariableSRW(&p->wake, &p->lock, INFINITE, 0);
+            ReleaseSRWLockExclusive(&p->lock);
+        }
+        seen = gen;
+        if (w_load_acq(&p->stop))
+            break;
+        p->job_fn(p->job_ctx, w->index);
+        finish_one(p);
+    }
+    return 0;
+}
+
+int jbi_cpu_count(void)
+{
+    long n = (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+
+    return n < 1 ? 1 : (int)n;
+}
+
+int jbi_pool_can_grow(void)
+{
+    return 1;
+}
+
+jbi_pool *jbi_pool_create(const jbi_allocator *a)
+{
+    jbi_pool *p = jbi_calloc(a, 1, sizeof *p);
+
+    if (p == NULL)
+        return NULL;
+    p->alloc = *a;
+    p->count = 1;
+    InitializeSRWLock(&p->lock);
+    InitializeConditionVariable(&p->wake);
+    InitializeConditionVariable(&p->done);
+    return p;
+}
+
+void jbi_pool_destroy(jbi_pool *p)
+{
+    jbi_allocator alloc;
+    int i;
+
+    if (p == NULL)
+        return;
+    if (p->count > 1) {
+        w_store_rel(&p->stop, 1);
+        AcquireSRWLockExclusive(&p->lock);
+        w_fetch_add_rel(&p->generation, 1);
+        WakeAllConditionVariable(&p->wake);
+        ReleaseSRWLockExclusive(&p->lock);
+        for (i = 1; i < p->count; ++i) {
+            WaitForSingleObject(p->threads[i], INFINITE);
+            CloseHandle(p->threads[i]);
+        }
+    }
+    alloc = p->alloc;
+    jbi_free(&alloc, p);
+}
+
+int jbi_pool_grow(jbi_pool *p, int count)
+{
+    if (count > JBI_POOL_MAX)
+        count = JBI_POOL_MAX;
+    if (count <= p->count)
+        return count < 1 ? 1 : count;
+    for (int i = p->count; i < count; ++i) {
+        Worker *w = &p->workers[i];
+        HANDLE h;
+
+        w->pool = p;
+        w->index = i;
+        w->start_generation = (unsigned)w_load_rlx(&p->generation);
+        h = CreateThread(NULL, 0, worker_main, w, 0, NULL);
+        if (h == NULL) {
+            count = i;
+            break;
+        }
+        p->threads[i] = h;
+        p->count = i + 1;
+    }
+    return p->count < count ? p->count : count;
+}
+
+void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx)
+{
+    int spins = 0;
+
+    if (p->count <= 1) {
+        fn(ctx, 0);
+        return;
+    }
+    p->job_fn = fn;
+    p->job_ctx = ctx;
+    w_store_rlx(&p->remaining, p->count - 1);
+    AcquireSRWLockExclusive(&p->lock);
+    w_fetch_add_rel(&p->generation, 1);
+    WakeAllConditionVariable(&p->wake);
+    ReleaseSRWLockExclusive(&p->lock);
+
+    fn(ctx, 0);
+
+    while ((LONG)w_load_acq(&p->remaining) > 0) {
+        if (++spins < SPIN) {
+            YieldProcessor();
+            continue;
+        }
+        AcquireSRWLockExclusive(&p->lock);
+        p->sleeping_caller = 1;
+        while ((LONG)w_load_acq(&p->remaining) > 0)
+            SleepConditionVariableSRW(&p->done, &p->lock, INFINITE, 0);
+        p->sleeping_caller = 0;
+        ReleaseSRWLockExclusive(&p->lock);
+    }
+}
+
 #else
 
 #define _GNU_SOURCE
@@ -71,11 +314,7 @@ void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx)
 
 #include <pthread.h>
 #include <stdatomic.h>
-#ifdef _WIN32
-#include <windows.h> /* GetActiveProcessorCount; threads are winpthreads' */
-#else
 #include <unistd.h>
-#endif
 
 enum { SPIN = 4000 };
 
@@ -151,11 +390,8 @@ static void *worker_main(void *arg)
 
 int jbi_cpu_count(void)
 {
-#ifdef _WIN32
-    long n = (long)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-#else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
-#endif
+
     return n < 1 ? 1 : (int)n;
 }
 

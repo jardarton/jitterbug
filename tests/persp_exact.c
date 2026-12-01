@@ -40,8 +40,16 @@
 
 typedef int64_t i64;
 typedef uint64_t u64;
-typedef jbi_i128 i128;
-typedef jbi_u128 u128;
+__extension__ typedef __int128 i128;
+__extension__ typedef unsigned __int128 u128;
+
+static i128 from_jbi(jbi_i128 v)
+{
+    jbi_w128 w = jbi_w_words(v);
+    u128 u = (u128)w.hi << 64 | w.lo;
+
+    return u >> 127 ? -(i128)(~u) - 1 : (i128)u;
+}
 
 enum { NATTR = JBI_PERSP_ATTRS };
 
@@ -192,10 +200,10 @@ typedef struct {
     u64 lo, hi;
 } w128;
 
-static w128 w_from(i128 v)
+static w128 w_from(jbi_i128 v)
 {
-    u128 u = (u128)v;
-    w128 r = {(u64)u, (u64)(u >> 64)};
+    jbi_w128 w = jbi_w_words(v);
+    w128 r = {w.lo, w.hi};
     return r;
 }
 
@@ -348,8 +356,8 @@ static struct {
 
 /* The planes at (x, y) against the reference and the barycentric form,
    and the words' evaluator against jbi_persp_at. */
-static void check_point(const jbi_persp *pp, const Tri *t, const i128 *row, int x, int y, int frac,
-                        const long long *out)
+static void check_point(const jbi_persp *pp, const Tri *t, const jbi_i128 *row, int x, int y,
+                        int frac, const long long *out)
 {
     i128 bv[NATTR + 1];
     long long o[NATTR];
@@ -359,7 +367,7 @@ static void check_point(const jbi_persp *pp, const Tri *t, const i128 *row, int 
 
     bary(t, pp->count, pp->xa, pp->ya, x, y, bv);
     for (k = 0; k <= pp->count; ++k) {
-        i128 v = row[k] + pp->gx[k] * (x - pp->xa);
+        i128 v = from_jbi(row[k]) + from_jbi(pp->gx[k]) * (x - pp->xa);
         plane_ok &= v == oracle_plane(t, k, x, y);
         bary_ok &= v == bv[k];
     }
@@ -373,7 +381,7 @@ static void check_point(const jbi_persp *pp, const Tri *t, const i128 *row, int 
 
 /* A covered end point: everything of check_point, then the value against
    the exact one. */
-static void eval_point(const jbi_persp *pp, const Tri *t, const i128 *row, int x, int y,
+static void eval_point(const jbi_persp *pp, const Tri *t, const jbi_i128 *row, int x, int y,
                        long long *out)
 {
     int frac = t->scale == 1 ? 32 : 40, k;
@@ -423,7 +431,7 @@ static void eval_point(const jbi_persp *pp, const Tri *t, const i128 *row, int x
 }
 
 /* persp_span's segments on row y, [xl, xr). */
-static void run_span(const jbi_persp *pp, const Tri *t, const i128 *row, int y, int xl, int xr,
+static void run_span(const jbi_persp *pp, const Tri *t, const jbi_i128 *row, int y, int xl, int xr,
                      int len)
 {
     long long a[NATTR];
@@ -711,7 +719,7 @@ static int sliver(const Tri *t)
 static void draw(const Tri *t, const int *lens, int nlens, int maxrows)
 {
     jbi_persp pp;
-    i128 row[NATTR + 1];
+    jbi_i128 row[NATTR + 1];
     int top = 0, mid = 1, bot = 2, tmp, y, y0, y1, nrows, r, li, frac = t->scale == 1 ? 32 : 40;
     i64 cross;
 
@@ -806,7 +814,8 @@ static void strip_point(const jbi_persp *pp, const Tri *t, int x, int y, long lo
 {
     int frac = t->scale == 1 ? 32 : 40, k, s;
     i64 bias = (i64)1 << (frac - 16);
-    i128 row[NATTR + 1], M;
+    jbi_i128 row[NATTR + 1];
+    i128 M;
     char buf[160];
 
     jbi_persp_row(pp, y, row);
@@ -860,10 +869,10 @@ static void strip_search(const Tri *t, int rows)
     if (!setup(&pp, t))
         return;
     st.strip_tris++;
-    G = pp.gx[0];
+    G = from_jbi(pp.gx[0]);
     /* rows where x's solution is inside the domain: |1 - A - Gy dy| <= |G| 2^24 */
-    A = pp.a[0];
-    Gy = pp.gy[0];
+    A = from_jbi(pp.a[0]);
+    Gy = from_jbi(pp.gy[0]);
     aG = G < 0 ? -G : G;
     if (Gy == 0)
         return;
@@ -887,10 +896,11 @@ static void strip_search(const Tri *t, int rows)
     yhi = (int)hi;
     for (r = 0; r < rows; ++r) {
         int y = pp.ya + (int)rr(ylo, yhi);
-        i128 row[NATTR + 1], R0, off, M;
+        jbi_i128 row[NATTR + 1];
+        i128 R0, off, M;
 
         jbi_persp_row(&pp, y, row);
-        R0 = row[0];
+        R0 = from_jbi(row[0]);
         if (G == 0) {
             if (R0 <= 0 || R0 >= (i128)1 << 30)
                 continue;
@@ -987,14 +997,14 @@ static void strip_tests(int ntris, int rows)
        0. The value is 2^60, so u is 255; shifting first would give the
        bias alone. */
     memset(&pp, 0, sizeof pp);
-    pp.a[0] = (i128)1 << 20;
-    pp.a[1] = (i128)1 << 80;
+    pp.a[0] = jbi_w_shl(jbi_w_from64(1), 20);
+    pp.a[1] = jbi_w_shl(jbi_w_from64(1), 80);
     pp.count = 2;
     pp.hi[0] = 255;
     for (i = 0; i < 2; ++i) {
         int frac = i ? 40 : 32;
         long long o[NATTR];
-        i128 row[NATTR + 1];
+        jbi_i128 row[NATTR + 1];
 
         jbi_persp_row(&pp, 0, row);
         jbi_persp_at(&pp, row, 0, frac, (i64)1 << (frac - 16), on);
@@ -1015,7 +1025,7 @@ static void counterexamples(void)
 {
     static const int scales[] = {2, 3, 4, 8};
     jbi_persp pp;
-    i128 row[NATTR + 1];
+    jbi_i128 row[NATTR + 1];
     long long out[NATTR];
     Tri t;
     int i, n;

@@ -4,11 +4,17 @@
  */
 #include "backend_select.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <stdatomic.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "soft/soft.h"
 
@@ -512,12 +518,21 @@ long jbt_unsupported_draws(jb_context *ctx)
 
 /* The undrawn primitives of every context counted (jbt_note_undrawn), and
    whether the exit handler that fails the process for them is in place. */
+#ifdef _WIN32
+static volatile LONG undrawn_total;
+static volatile LONG undrawn_handler;
+#else
 static atomic_long undrawn_total;
 static atomic_flag undrawn_handler = ATOMIC_FLAG_INIT;
+#endif
 
 static void fail_if_undrawn(void)
 {
+#ifdef _WIN32
+    long n = (long)InterlockedCompareExchange(&undrawn_total, 0, 0);
+#else
     long n = atomic_load(&undrawn_total);
+#endif
 
     if (n == 0)
         return;
@@ -525,7 +540,7 @@ static void fail_if_undrawn(void)
            jbt_backend_name(), n, n == 1 ? "" : "s");
     fflush(stdout);
     fflush(stderr);
-    _exit(1);
+    _Exit(1);
 }
 
 long jbt_note_undrawn(jb_context *ctx)
@@ -534,9 +549,15 @@ long jbt_note_undrawn(jb_context *ctx)
 
     if (n == 0)
         return 0;
+#ifdef _WIN32
+    if (InterlockedExchange(&undrawn_handler, 1) == 0)
+        atexit(fail_if_undrawn);
+    InterlockedExchangeAdd(&undrawn_total, (LONG)n);
+#else
     if (!atomic_flag_test_and_set(&undrawn_handler))
         atexit(fail_if_undrawn);
     atomic_fetch_add(&undrawn_total, n);
+#endif
     printf("FAIL %s did not draw %ld primitive%s it does not support yet\n", jbt_backend_name(),
            n, n == 1 ? "" : "s");
     fflush(stdout);

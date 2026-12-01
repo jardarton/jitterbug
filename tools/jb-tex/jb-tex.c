@@ -27,7 +27,9 @@ static const char usage[] =
     "the semi-transparency bit; 128..255 is opaque.\n";
 
 static int fail(const char *fmt, ...)
-#ifdef __GNUC__
+#if defined(__MINGW_PRINTF_FORMAT)
+    __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2)))
+#elif defined(__GNUC__)
     __attribute__((format(printf, 1, 2)))
 #endif
     ;

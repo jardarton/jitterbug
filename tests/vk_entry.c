@@ -456,27 +456,43 @@ static void test_driver(void)
     }
 }
 
+static void set_env(const char *name, const char *val)
+{
+#ifdef _WIN32
+    _putenv_s(name, val != NULL ? val : "");
+#else
+    if (val != NULL)
+        setenv(name, val, 1);
+    else
+        unsetenv(name);
+#endif
+}
+
 static void test_loader(void)
 {
     jb_result r = JB_OK;
     jb_context *jb;
 
-    setenv("JB_VULKAN_LOADER", "/nonexistent/libvulkan.so.1", 1);
+    set_env("JB_VULKAN_LOADER", "/nonexistent/libvulkan.so.1");
     set_fault(NULL, 0, 0);
     jb = create(0, &r);
     check("JB_VULKAN_LOADER not there: unsupported", r, JB_ERROR_UNSUPPORTED);
     check("JB_VULKAN_LOADER not there: said", strstr(logged, "no Vulkan loader") != NULL, 1);
     jb_destroy(jb);
+#ifdef _WIN32
+    opt.loader = "vulkan-1.dll";
+#else
     opt.loader = "libvulkan.so.1";
+#endif
     jb = create(0, &r);
     check("a loader option over JB_VULKAN_LOADER", jb_backend(jb), JB_BACKEND_VULKAN);
     jb_destroy(jb);
-    setenv("JB_VULKAN_LOADER", "", 1);
+    set_env("JB_VULKAN_LOADER", "");
     opt.loader = NULL;
     jb = create(0, &r);
     check("JB_VULKAN_LOADER empty: the platform's", jb_backend(jb), JB_BACKEND_VULKAN);
     jb_destroy(jb);
-    unsetenv("JB_VULKAN_LOADER");
+    set_env("JB_VULKAN_LOADER", NULL);
 }
 
 int main(int argc, char **argv)

@@ -130,7 +130,16 @@ endforeach()
 # Flags for everything we build ourselves (not for third_party/).
 add_library(jb_build_flags INTERFACE)
 if(MSVC)
-  target_compile_options(jb_build_flags INTERFACE /W4 $<$<BOOL:${JB_WERROR}>:/WX>)
+  target_compile_options(jb_build_flags INTERFACE
+    /W4 $<$<BOOL:${JB_WERROR}>:/WX>
+    # Determinism (docs/determinism.md): IEEE 754 float semantics with no
+    # contraction into fused multiply-adds (/fp:strict disables contraction
+    # on both cl.exe and clang-cl).
+    /fp:strict
+    /D_CRT_SECURE_NO_WARNINGS
+    # C5105: Windows 10 SDK 19041 winbase.h macro under /std:c11.
+    # C5287: MSVC 19.44 warns on (int)enum1 == (int)enum2 in _Static_assert.
+    /wd5105 /wd5287)
 else()
   target_compile_options(jb_build_flags INTERFACE
     -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes
@@ -169,7 +178,7 @@ endif()
 # JB_THREADS=OFF builds the worker pool (src/soft/workers.c) as the calling
 # thread alone, with no thread library: a request for more threads is
 # clamped to one and logged (include/jitterbug.h, jb_config.threads).
-if(JB_THREADS)
+if(JB_THREADS AND NOT WIN32)
   find_package(Threads REQUIRED)
 endif()
 add_library(jb_internal OBJECT
@@ -207,7 +216,9 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(jb_internal PUBLIC m)
 endif()
 if(JB_THREADS)
-  target_link_libraries(jb_internal PUBLIC Threads::Threads)
+  if(NOT WIN32)
+    target_link_libraries(jb_internal PUBLIC Threads::Threads)
+  endif()
 else()
   target_compile_definitions(jb_internal PRIVATE JBI_NO_THREADS)
 endif()
@@ -239,7 +250,7 @@ set(JB_API_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/core/assumptions.c)
 add_library(jitterbug ${JB_API_SOURCES} $<TARGET_OBJECTS:jb_internal>)
 add_library(jitterbug::jitterbug ALIAS jitterbug)
-if(JB_THREADS)
+if(JB_THREADS AND NOT WIN32)
   target_link_libraries(jitterbug PRIVATE Threads::Threads)
 endif()
 # libm is the implementation's, not the header's: private, so a shared
@@ -449,7 +460,7 @@ if(JB_HAVE_VULKAN)
     elseif(UNIX)
       set_target_properties(jitterbug_vk PROPERTIES INSTALL_RPATH "$ORIGIN")
     endif()
-    if(JB_THREADS)
+    if(JB_THREADS AND NOT WIN32)
       target_link_libraries(jitterbug_vk PRIVATE Threads::Threads)
     endif()
     # Everything it calls is in it or in what it links (not on macOS,
@@ -565,7 +576,7 @@ if(JB_INSTALL)
   if(UNIX AND NOT APPLE)
     list(APPEND _jb_private -lm)
   endif()
-  if(JB_THREADS AND CMAKE_THREAD_LIBS_INIT)
+  if(JB_THREADS AND NOT WIN32 AND CMAKE_THREAD_LIBS_INIT)
     list(APPEND _jb_private ${CMAKE_THREAD_LIBS_INIT})
   endif()
   list(JOIN _jb_private " " JB_PC_LIBS_PRIVATE)

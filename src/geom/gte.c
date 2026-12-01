@@ -24,6 +24,8 @@
  */
 #include "geom/gte.h"
 
+#include "core/compiler.h"
+
 #include <stddef.h>
 
 typedef int64_t s64;
@@ -56,7 +58,7 @@ static u32 count_leading(u32 v)
 {
     if (v & 0x80000000u)
         v = ~v;
-    return v != 0 ? (u32)__builtin_clz(v) : 32;
+    return v != 0 ? (u32)jbi_clz32(v) : 32;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -254,7 +256,7 @@ u32 jbi_gte_divide(u32 h, u32 sz, int *overflow)
         return 0x1ffff;
     }
     *overflow = 0;
-    z = (u32)__builtin_clz(sz) - 16;
+    z = (u32)jbi_clz32(sz) - 16;
     n = h << z;
     d = sz << z;
     u = unr_table[(d - 0x7fc0) >> 7] + 0x101u;
@@ -542,7 +544,7 @@ void jbi_gte_command(jbi_gte *g, u32 cmd)
     int i;
 
     if (g->trace != NULL && g->precise != NULL && jbi_precise_enabled(g->precise))
-        g->trace(g->trace_user, cmd, __builtin_return_address(0));
+        g->trace(g->trace_user, cmd, JBI_RETURN_ADDRESS());
     flag = 0;
     switch (cmd & 0x3f) {
     case 0x01: /* RTPS */

@@ -117,11 +117,7 @@ static jb_context *create_failed(const jb_config *c, jb_result *result, jb_resul
 }
 
 /* A message to the log before there is a context (a fallback). */
-static void create_log(const jb_config *c, const char *fmt, ...)
-#ifdef __GNUC__
-    __attribute__((format(printf, 2, 3)))
-#endif
-    ;
+static void create_log(const jb_config *c, const char *fmt, ...) JBI_PRINTF(2, 3);
 
 static void create_log(const jb_config *c, const char *fmt, ...)
 {

@@ -82,7 +82,9 @@
 
 static int failures;
 
-#if defined(__GNUC__)
+#if defined(__MINGW_PRINTF_FORMAT)
+static void fail(const char *fmt, ...) __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2)));
+#elif defined(__GNUC__)
 static void fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #endif
 
@@ -684,7 +686,7 @@ static int lookup_in(const char *dir, const char *name, const char *text, const 
     FILE *f;
 
     snprintf(path, sizeof path, "%s/%s", dir, name);
-    f = fopen(path, "w");
+    f = fopen(path, "wb");
     if (f == NULL || fputs(text, f) == EOF || fclose(f) != 0) {
         printf("ERROR cannot write %s\n", path);
         exit(2);

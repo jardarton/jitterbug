@@ -46,6 +46,8 @@
  */
 #include "soft/raster.h"
 
+#include "core/compiler.h"
+
 #include <stddef.h>
 
 typedef int64_t i64;
@@ -84,13 +86,12 @@ static inline int min31(int c)
 /* For the clamp runs (hrun_wide), which only the CPU runs. */
 static inline i128 floor_div128(i128 n, i128 d) /* d > 0 */
 {
-    i128 q = n / d;
-    return (n % d != 0 && n < 0) ? q - 1 : q;
+    return jbi_w_floordiv(n, d);
 }
 
 static inline i128 ceil_div128(i128 n, i128 d) /* d > 0 */
 {
-    return -floor_div128(-n, d);
+    return jbi_w_ceildiv(n, d);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -99,7 +100,7 @@ static inline i128 ceil_div128(i128 n, i128 d) /* d > 0 */
 /* Row y of the 1x VRAM. */
 #define VROW(vram, y) ((vram) + (size_t)(y) * JBI_VRAM_W)
 
-static inline __attribute__((always_inline)) uint32_t
+static JBI_ALWAYS_INLINE uint32_t
 fetch_1x(const jbi_tex_source *t, const uint16_t *vram, uint32_t u, uint32_t v, const int depth)
 {
     const uint16_t *row = VROW(vram, (t->tpy + (int)v) & (JBI_VRAM_H - 1));
@@ -132,7 +133,7 @@ static inline uint32_t fetch_15_hires(const jbi_tex_source *t, const jbi_hires *
 }
 
 /* u and v in HF fixed point; vram is h->vram. */
-static inline __attribute__((always_inline)) uint32_t
+static JBI_ALWAYS_INLINE uint32_t
 tex_fetch(const jbi_tex_source *t, const jbi_hires *h, const uint16_t *vram, i64 u, i64 v,
           const int depth)
 {
@@ -178,7 +179,7 @@ static inline i64 clamp64(i64 a, i64 lo, i64 hi)
     return a < lo ? lo : a > hi ? hi : a;
 }
 
-static inline __attribute__((always_inline)) void
+static JBI_ALWAYS_INLINE void
 hspan_impl(HSpan *s, const jbi_hires *h, int y, int x0, int x1, const int depth,
            const int gouraud, const int raw, const int semi, const int dither, const int clamp)
 {
@@ -316,7 +317,7 @@ typedef void (*HSpanFn)(HSpan *s, const jbi_hires *h, int y, int x0, int x1);
  * the row, exactly as evaluating them there (persp.h). One copy for every
  * variant (hi_rows passes fn).
  */
-static __attribute__((noinline)) void hpersp_span(HSpan *s, HSpanFn fn, const jbi_hires *h,
+static JBI_NOINLINE void hpersp_span(HSpan *s, HSpanFn fn, const jbi_hires *h,
                                                   const jbi_persp *pp, int y, int xl, int xr)
 {
     jbi_i128 row[JBI_PERSP_ATTRS + 1], pt[JBI_PERSP_ATTRS + 1], end[JBI_PERSP_ATTRS + 1];
@@ -395,7 +396,7 @@ static inline i128 hvalue(int a0, i128 sx, i128 sy, i64 dxq, i64 dyq)
 {
     i128 d = jbi_w_add(jbi_w_mul32(sx, (int32_t)dxq), jbi_w_mul32(sy, (int32_t)dyq));
 
-    return jbi_w_add(jbi_w_sar(d, 8), ((i64)a0 << HF) + HHALF + HBIAS);
+    return jbi_w_add(jbi_w_sar(d, 8), jbi_w_from64(((i64)a0 << HF) + HHALF + HBIAS));
 }
 
 /*
@@ -464,27 +465,29 @@ typedef struct {
 
 static void hrun_wide(HRun *r, i64 lo, i64 hi, int len, i128 a, i128 st)
 {
-    i128 e0, e1;
+    i128 lo128 = jbi_w_from64(lo), hi128 = jbi_w_from64(hi), e0, e1;
 
-    if (st > 0) {
-        e0 = ceil_div128(lo - a, st);
-        e1 = floor_div128(hi - a, st);
+    if (jbi_w_pos(st)) {
+        e0 = ceil_div128(jbi_w_sub(lo128, a), st);
+        e1 = floor_div128(jbi_w_sub(hi128, a), st);
         r->before = lo;
         r->after = hi;
-    } else if (st < 0) {
-        e0 = ceil_div128(a - hi, -st);
-        e1 = floor_div128(a - lo, -st);
+    } else if (jbi_w_neg(st)) {
+        i128 nst = jbi_w_minus(st);
+
+        e0 = ceil_div128(jbi_w_sub(a, hi128), nst);
+        e1 = floor_div128(jbi_w_sub(a, lo128), nst);
         r->before = hi;
         r->after = lo;
     } else {
-        e0 = a >= lo && a <= hi ? 0 : len;
-        e1 = len - 1;
-        r->before = r->after = a < lo ? lo : hi;
+        e0 = jbi_w_from64(jbi_w_ge(a, lo128) && jbi_w_le(a, hi128) ? 0 : len);
+        e1 = jbi_w_from64(len - 1);
+        r->before = r->after = jbi_w_lt(a, lo128) ? lo : hi;
     }
-    r->in0 = (int)(e0 < 0 ? 0 : e0 > len ? len : e0);
-    r->in1 = (int)(e1 < -1 ? -1 : e1 > len - 1 ? len - 1 : e1);
-    r->base = r->in0 <= r->in1 ? (i64)(a + st * r->in0) : 0;
-    r->st = r->in1 > r->in0 ? (i64)st : 0;
+    r->in0 = (int)jbi_w_clamp64(e0, 0, len);
+    r->in1 = (int)jbi_w_clamp64(e1, -1, len - 1);
+    r->base = r->in0 <= r->in1 ? jbi_w_to64(jbi_w_add(a, jbi_w_mul32(st, r->in0))) : 0;
+    r->st = r->in1 > r->in0 ? jbi_w_to64(st) : 0;
 }
 
 /*
@@ -540,21 +543,22 @@ static void hclamp_span(HSpan *s, HSpanFn fn, const jbi_hires *h, int y, int xl,
 
 /* Scaled pixels [xl, xr) of row y of a wide triangle, the values taken at
    (dxq, dyq) from vertex 0 (hi_rows). */
-static __attribute__((noinline)) void hwide_row(const HTri *t, HSpan *s, HSpanFn fn,
+static JBI_NOINLINE void hwide_row(const HTri *t, HSpan *s, HSpanFn fn,
                                                 const jbi_hires *h, int y, int xl, int xr,
                                                 i64 dxq, i64 dyq)
 {
-    i128 a[5] = {0, 0, 0, 0, 0};
+    i128 a[5];
     HRun run[5];
     int k, clamp = 0;
 
+    for (k = 0; k < 5; ++k)
+        a[k] = jbi_w_from64(0);
     for (k = t->first; k < t->first + t->count; ++k) {
-        i128 e;
+        i128 e, lo = jbi_w_from64(s->lo[k]), hi = jbi_w_from64(s->hi[k]);
 
         a[k] = hvalue(t->r->a0[k], t->sx[k], t->sy[k], dxq, dyq);
         e = jbi_w_add(a[k], jbi_w_mul32(t->sx[k], xr - xl - 1));
-        clamp |= jbi_w_lt(a[k], s->lo[k]) || jbi_w_lt(s->hi[k], a[k]) || jbi_w_lt(e, s->lo[k]) ||
-                 jbi_w_lt(s->hi[k], e);
+        clamp |= jbi_w_lt(a[k], lo) || jbi_w_lt(hi, a[k]) || jbi_w_lt(e, lo) || jbi_w_lt(hi, e);
     }
     if (clamp) {
         for (k = t->first; k < t->first + t->count; ++k)
@@ -564,11 +568,11 @@ static __attribute__((noinline)) void hwide_row(const HTri *t, HSpan *s, HSpanFn
     }
     /* In range at both ends, so at every pixel: 64 bits hold them. */
     s->clamp = 0;
-    s->r = (i64)a[0];
-    s->g = (i64)a[1];
-    s->b = (i64)a[2];
-    s->u = (i64)a[3];
-    s->v = (i64)a[4];
+    s->r = jbi_w_to64(a[0]);
+    s->g = jbi_w_to64(a[1]);
+    s->b = jbi_w_to64(a[2]);
+    s->u = jbi_w_to64(a[3]);
+    s->v = jbi_w_to64(a[4]);
     s->drdx = t->step[0];
     s->dgdx = t->step[1];
     s->dbdx = t->step[2];
@@ -579,7 +583,7 @@ static __attribute__((noinline)) void hwide_row(const HTri *t, HSpan *s, HSpanFn
 
 /* Attribute k of a narrow triangle at (dxq, dyq) from vertex 0, and
    whether it or its value `last` pixels on is out of range (clamp). */
-static inline __attribute__((always_inline)) i64 hnarrow(const HTri *t, const HSpan *s, int k,
+static JBI_ALWAYS_INLINE i64 hnarrow(const HTri *t, const HSpan *s, int k,
                                                          i64 dxq, i64 dyq, int last, int *clamp)
 {
     i64 a = hvalue64(t->r->a0[k], t->shx[k], t->slx[k], t->shy[k], t->sly[k], dxq, dyq);
@@ -594,7 +598,7 @@ static inline __attribute__((always_inline)) i64 hnarrow(const HTri *t, const HS
  * function fn. Inlined once per variant (draw_htri), so fn is a direct
  * call.
  */
-static inline __attribute__((always_inline)) void
+static JBI_ALWAYS_INLINE void
 hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpanFn fn)
 {
     const jbi_htri_rec *r = t->r;
@@ -735,9 +739,9 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_rows *rows, const jbi_hir
             t.step[i] = jbi_w_clamp64(t.sx[i], -most, most);
         } else {
             /* Narrow, so the steps fit 64 bits: |g| < 2^30, g 2^28 < 2^58. */
-            i64 sy = (i64)jbi_w_value(r->sy[i]);
+            i64 sy = jbi_w_to64(jbi_w_value(r->sy[i]));
 
-            t.sx64[i] = (i64)jbi_w_value(r->sx[i]);
+            t.sx64[i] = jbi_w_to64(jbi_w_value(r->sx[i]));
             /* the splits hvalue64 takes: s = 256 sh + sl, 0 <= sl < 256 */
             t.shx[i] = jbi_w_floordiv64(t.sx64[i], 256);
             t.slx[i] = t.sx64[i] - 256 * t.shx[i];

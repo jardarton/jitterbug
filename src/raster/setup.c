@@ -419,9 +419,7 @@ static void hgradient(int a0, int a1, int a2, const i64 *X, const i64 *Y, i64 ar
    HF, rounded down: under 2^74 / n, so in 128 bits (CPU only). */
 static jbi_w128 hstep(i64 g, int n)
 {
-    jbi_i128 v = (jbi_i128)g * ((jbi_i128)1 << (HF - GFRAC)), q = v / n;
-
-    return jbi_w_words((v % n != 0 && v < 0) ? q - 1 : q);
+    return jbi_w_words(jbi_w_floordiv(jbi_w_shl(jbi_w_from64(g), HF - GFRAC), jbi_w_from64(n)));
 }
 
 /*

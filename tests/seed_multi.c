@@ -28,8 +28,15 @@
  * and the trace ops below the backend interface (POKE, CAPTURE, VRAM_GET,
  * HIRES_REPLICATE, LOWRES_*) go through its test-only operations.
  */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -245,7 +252,10 @@ static void player_open(Player *p, const char *dir, const char *scene)
     p->pos = 12;
     header = u32(p);
     p->pos = 20;
-    p->pos += (u32(p) + 3) & ~3u;
+    {
+        unsigned n = u32(p);
+        p->pos += (n + 3) & ~3u;
+    }
     scale = i32(p), dither = i32(p), threads = i32(p), exact = i32(p), texmap = i32(p);
     (void)i32(p), (void)i32(p); /* the perspective spans, always the defaults */
     enabled = i32(p);
@@ -461,6 +471,16 @@ static void player_close(Player *p)
     free(p->buf);
 }
 
+#ifdef _WIN32
+static DWORD WINAPI player_run_win(LPVOID arg)
+{
+    Player *p = arg;
+
+    while (player_step(p))
+        ;
+    return 0;
+}
+#else
 static void *player_run(void *arg)
 {
     Player *p = arg;
@@ -469,6 +489,7 @@ static void *player_run(void *arg)
         ;
     return NULL;
 }
+#endif
 
 /* ------------------------------------------------------------------------ */
 
@@ -506,7 +527,6 @@ int main(int argc, char **argv)
     for (k = 0; k < npairs; ++k) {
         const char *one = argc > 2 ? argv[2 + 2 * k] : pairs[k][0];
         const char *two = argc > 2 ? argv[3 + 2 * k] : pairs[k][1];
-        pthread_t ta, tb;
 
         /* (a) one thread, interleaved op by op. */
         player_open(&a, argv[1], one);
@@ -520,13 +540,33 @@ int main(int argc, char **argv)
         /* (b) two threads at once. */
         player_open(&a, argv[1], one);
         player_open(&b, argv[1], two);
-        if (pthread_create(&ta, NULL, player_run, &a) != 0 ||
-            pthread_create(&tb, NULL, player_run, &b) != 0) {
-            fprintf(stderr, "seed_multi: cannot start threads\n");
-            return 2;
+#ifdef _WIN32
+        {
+            HANDLE ta = CreateThread(NULL, 0, player_run_win, &a, 0, NULL);
+            HANDLE tb = CreateThread(NULL, 0, player_run_win, &b, 0, NULL);
+
+            if (ta == NULL || tb == NULL) {
+                fprintf(stderr, "seed_multi: cannot start threads\n");
+                return 2;
+            }
+            WaitForSingleObject(ta, INFINITE);
+            WaitForSingleObject(tb, INFINITE);
+            CloseHandle(ta);
+            CloseHandle(tb);
         }
-        pthread_join(ta, NULL);
-        pthread_join(tb, NULL);
+#else
+        {
+            pthread_t ta, tb;
+
+            if (pthread_create(&ta, NULL, player_run, &a) != 0 ||
+                pthread_create(&tb, NULL, player_run, &b) != 0) {
+                fprintf(stderr, "seed_multi: cannot start threads\n");
+                return 2;
+            }
+            pthread_join(ta, NULL);
+            pthread_join(tb, NULL);
+        }
+#endif
         failures += report("concurrent ", &a) + report("concurrent ", &b);
         player_close(&a);
         player_close(&b);

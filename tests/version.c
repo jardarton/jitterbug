@@ -14,9 +14,12 @@ int main(void)
                (unsigned)JB_VERSION);
         failed = 1;
     }
-    if (JB_VERSION_NUMBER(1, 2, 3) != 0x010203) {
-        printf("JB_VERSION_NUMBER(1, 2, 3) is 0x%06x\n", (unsigned)JB_VERSION_NUMBER(1, 2, 3));
-        failed = 1;
+    {
+        unsigned v = JB_VERSION_NUMBER(1, 2, 3);
+        if (v != 0x010203) {
+            printf("JB_VERSION_NUMBER(1, 2, 3) is 0x%06x\n", v);
+            failed = 1;
+        }
     }
     sprintf(expected, "%d.%d.%d", JB_VERSION_MAJOR, JB_VERSION_MINOR, JB_VERSION_PATCH);
     if (strcmp(jb_version_string(), expected) != 0) {

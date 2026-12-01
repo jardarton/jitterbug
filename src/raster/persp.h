@@ -220,7 +220,7 @@ static inline void jbi_persp_planes(jbi_persp *pp, const jbi_persp_rec *r)
     pp->count = r->count;
     pp->span = r->span;
     for (k = 0; k <= pp->count; ++k) {
-        jbi_i128 a = 0, gx = 0, gy = 0;
+        jbi_i128 a = jbi_w_from64(0), gx = jbi_w_from64(0), gy = jbi_w_from64(0);
 
         for (i = 0; i < 3; ++i) {
             int32_t c = jbi_persp_rec_attr(r, i, k);
@@ -367,7 +367,7 @@ static inline void jbi_persp_rec_at(const jbi_persp_rec *r, int x, int y, int fr
         w[i] = jbi_w_mul64(r->zeta[i], d);
     }
     for (k = 0; k <= r->count; ++k) {
-        v[k] = 0;
+        v[k] = jbi_w_from64(0);
         for (i = 0; i < 3; ++i)
             v[k] = jbi_w_add(v[k], jbi_w_mul32(w[i], jbi_persp_rec_attr(r, i, k)));
     }

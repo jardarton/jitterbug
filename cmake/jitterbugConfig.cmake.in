@@ -14,7 +14,7 @@
 # libm and libdl need no finding.
 set(jitterbug_SHARED @JB_PKG_SHARED@)
 set(jitterbug_THREADS @JB_THREADS@)
-if(NOT jitterbug_SHARED AND jitterbug_THREADS)
+if(NOT jitterbug_SHARED AND jitterbug_THREADS AND NOT WIN32)
   include(CMakeFindDependencyMacro)
   find_dependency(Threads)
 endif()

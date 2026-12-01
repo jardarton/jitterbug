@@ -6,6 +6,7 @@
  */
 #include <string.h>
 
+#include "core/compiler.h"
 #include "vk/vk_state.h"
 
 VkDeviceSize jbi_vk_plane_bytes(int n)
@@ -119,7 +120,7 @@ void jbi_vk_scaled_resolve(jbi_vk *s, const jbi_tiles *tiles)
 
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
         for (uint32_t m = tiles->row[r]; m != 0; m &= m - 1)
-            list[count++] = (uint32_t)__builtin_ctz(m) | (uint32_t)r << 5;
+            list[count++] = (uint32_t)jbi_ctz32(m) | (uint32_t)r << 5;
     if (s->scale < 2)
         return;
     for (uint32_t i = 0; i < count && !s->failed;) {

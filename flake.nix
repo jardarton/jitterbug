@@ -799,38 +799,19 @@
           };
         };
 
-      # Windows x86-64, cross-compiled with MinGW-w64's GCC for the UCRT
-      # (pkgsCross.ucrt64, from the binary cache; winpthreads for the
-      # threads): the programs that test the Vulkan backend on a Windows
-      # machine's own drivers, linked statically (libgcc, winpthreads,
-      # mcfgthread), so that they need nothing but Windows' own DLLs and
-      # vulkan-1.dll, which the backend opens itself (src/vk/dynlib.c).
-      # The flags every build has (-ffp-contract=off), CMake's Release.
-      # postBuild checks the programs' imports, then runs every registered
-      # test whose programs are built, under Wine (CMAKE_CROSSCOMPILING_EMULATOR,
-      # no Vulkan): the seed replays against the stored hashes at every
-      # scale and thread count, parity soft against soft, gpu_smoke,
-      # checkpoint, first-light's and jb-bench's hashes. Left out:
-      # first_light_headless_cli, whose concurrent --record needs rename()
-      # to replace a file, which Windows' does not. $out/jitterbug-win is
-      # the package (tools/windows/package.sh): the programs, their data
-      # and run.ps1, which runs them on a chosen device.
+      # The Windows x86-64 build (MinGW-w64 GCC for the UCRT, statically
+      # linked, native Win32 threads): builds the full test suite, tools,
+      # examples and Vulkan test programs, checks that every executable
+      # imports only Windows' own DLLs, and runs the entire registered
+      # test suite under Wine (CMAKE_CROSSCOMPILING_EMULATOR, no Vulkan).
+      # $out/jitterbug-win is the package (tools/windows/package.sh): the
+      # Vulkan test programs, their data and run.ps1, which runs them on
+      # a chosen device.
       windows =
         pkgs:
         let
           cross = pkgs.pkgsCross.ucrt64;
           emulator = cross.stdenv.hostPlatform.emulator pkgs;
-          programs = [
-            "test_parity"
-            "test_vk_backend"
-            "test_vk_wide"
-            "test_seed_replay"
-            "test_checkpoint"
-            "test_gpu_smoke"
-            "jb-bench"
-            "first-light-headless"
-            "first-light-headless-vk"
-          ];
         in
         cross.stdenv.mkDerivation {
           pname = "jitterbug-windows-vk-tests";
@@ -842,7 +823,6 @@
             pkgs.file
             pkgs.glslang
           ];
-          buildInputs = [ cross.windows.pthreads ];
           cmakeBuildType = "Release";
           cmakeFlags = [
             (lib.cmakeBool "JB_WERROR" true)
@@ -858,7 +838,6 @@
             (lib.cmakeFeature "CMAKE_CROSSCOMPILING_EMULATOR" emulator)
             (lib.cmakeFeature "JB_CONFORMANCE_FETCHED" "${conformanceLists pkgs}")
           ];
-          ninjaFlags = programs;
           postBuild = ''
             # PE32+ for x86-64, importing nothing but Windows' own DLLs
             # (the UCRT's api-ms-win-crt-*).
@@ -877,19 +856,8 @@
                | if length == 0 then true else error("not run through the emulator: \(.)") end' \
               tests.json
             ${noRebless}
-            # The tests whose programs are all built.
-            jq -r '.tests[] | [.name, (.command | map(select(endswith(".exe"))) | join(" "))] | @tsv' \
-              tests.json | while IFS=$'\t' read -r name exes; do
-                [ -n "$exes" ] && [ "$name" != first_light_headless_cli ] || continue
-                for e in $exes; do [ -e "$e" ] || continue 2; done
-                echo "$name"
-              done > run.txt
-            for t in seed_sequence seed_sequence_8t seed_scale8 parity_seed parity_jbc parity_fuzz_all \
-                     parity_fuzz_all_3x gpu_smoke checkpoint first_light first_light_4t jb_bench_check; do
-              grep -qx $t run.txt || { echo "$t is not run"; exit 1; }
-            done
-            echo "under Wine: $(wc -l < run.txt) tests"
-            ctest --output-on-failure -j $NIX_BUILD_CORES -R "^($(paste -sd'|' run.txt))\$"
+            echo "under Wine: $(jq '.tests | length' tests.json) tests"
+            ctest --output-on-failure -j $NIX_BUILD_CORES
           '';
           installPhase = ''
             runHook preInstall

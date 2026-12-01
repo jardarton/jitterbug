@@ -43,7 +43,9 @@ typedef struct trace_prelude {
     uint64_t start_hash_1x, start_hash_scaled;
 } trace_prelude;
 
-#if defined(__GNUC__)
+#if defined(_MSC_VER)
+__declspec(noreturn)
+#elif defined(__GNUC__)
 __attribute__((noreturn))
 #endif
 void trace_die(const trace_reader *r, const char *what);

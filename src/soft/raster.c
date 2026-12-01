@@ -44,6 +44,8 @@
  */
 #include "soft/raster.h"
 
+#include "core/compiler.h"
+
 #include <stddef.h>
 
 typedef int64_t i64;
@@ -78,7 +80,7 @@ static inline int min31(int c)
 #define VROW(vram, y) ((vram) + (size_t)(y) * JBI_VRAM_W)
 
 /* Depth is 4, 8 or 15. u and v are taken modulo 256 before windowing. */
-static inline __attribute__((always_inline)) uint32_t
+static JBI_ALWAYS_INLINE uint32_t
 tex_fetch(const jbi_tex_source *t, const uint16_t *vram, uint32_t u, uint32_t v, const int depth)
 {
     const uint16_t *row;
@@ -129,7 +131,7 @@ typedef struct {
  * variant; every call site passes literals, so each instantiation below is
  * a branch-free loop on them.
  */
-static inline __attribute__((always_inline)) void
+static JBI_ALWAYS_INLINE void
 span_impl(Span *s, int y, int x0, int x1, const int depth, const int gouraud,
           const int raw, const int semi, const int dither)
 {
@@ -258,8 +260,8 @@ static inline int edge_x(int ax, int ay, int bx, int by, int y)
  * along the row, which gives what evaluating them there would, exactly
  * (persp.h). One copy for every variant (tri_rows passes fn).
  */
-static __attribute__((noinline)) void persp_span(Span *s, SpanFn fn, const jbi_persp *pp, int y,
-                                                 int xl, int xr)
+static JBI_NOINLINE void persp_span(Span *s, SpanFn fn, const jbi_persp *pp, int y,
+                                    int xl, int xr)
 {
     jbi_i128 row[JBI_PERSP_ATTRS + 1], pt[JBI_PERSP_ATTRS + 1], end[JBI_PERSP_ATTRS + 1];
     long long a[JBI_PERSP_ATTRS], b[JBI_PERSP_ATTRS];
@@ -315,7 +317,7 @@ typedef struct {
  * Inlined once per variant (draw_tri), so fn is a direct call. The record's
  * bounds clip each row as the clip window does (setup.h).
  */
-static inline __attribute__((always_inline)) void
+static JBI_ALWAYS_INLINE void
 tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
 {
     const jbi_tri_rec *r = t->r;

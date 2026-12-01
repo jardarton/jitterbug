@@ -2469,18 +2469,19 @@ static void count_clamps(const jbi_htri_rec *r, long *below_lo, long *above_hi, 
 
             for (int k = first; k < last; ++k) {
                 jbi_i128 sx = jbi_w_value(r->sx[k]), sy = jbi_w_value(r->sy[k]);
-                jbi_i128 d = sx * dxq + sy * dyq, f = d / 256;
-                jbi_i128 v;
+                jbi_i128 d = jbi_w_add(jbi_w_mul32(sx, (int32_t)dxq),
+                                       jbi_w_mul32(sy, (int32_t)dyq));
+                jbi_i128 f = jbi_w_sar(d, 8);
+                jbi_i128 v = jbi_w_add(f, jbi_w_from64(((int64_t)r->a0[k] << 40) +
+                                                       ((int64_t)1 << 39) + ((int64_t)1 << 20)));
+                jbi_i128 imax = jbi_w_from64(INT64_MAX), imin = jbi_w_from64(INT64_MIN);
 
-                if (d % 256 != 0 && d < 0)
-                    --f;
-                v = f + ((jbi_i128)r->a0[k] << 40) + ((jbi_i128)1 << 39) + ((jbi_i128)1 << 20);
-                *below_lo += v < r->lo[k];
-                *above_hi += v > r->hi[k];
+                *below_lo += jbi_w_lt(v, jbi_w_from64(r->lo[k]));
+                *above_hi += jbi_w_gt(v, jbi_w_from64(r->hi[k]));
                 /* 64-bit products would wrap, or the step itself not fit
                    (soft's narrow form needs none of these, raster_hires.c) */
-                beyond[0] += d >= (jbi_i128)INT64_MAX || d <= (jbi_i128)INT64_MIN;
-                beyond[1] += sx >= (jbi_i128)INT64_MAX || sx <= (jbi_i128)INT64_MIN;
+                beyond[0] += jbi_w_ge(d, imax) || jbi_w_le(d, imin);
+                beyond[1] += jbi_w_ge(sx, imax) || jbi_w_le(sx, imin);
             }
         }
     }
@@ -2574,8 +2575,8 @@ static void test_scaled_bins(void)
                 }
             }
             for (int k = 0; k < JBI_TILE_ROWS; ++k) {
-                marked += __builtin_popcount(t.row[k]);
-                used += __builtin_popcount(seen.row[k]);
+                marked += jbi_popcount32(t.row[k]);
+                used += jbi_popcount32(seen.row[k]);
             }
         }
         for (int i = 0; i < 1500; ++i) {
@@ -2627,8 +2628,8 @@ static void test_scaled_bins(void)
                 }
             }
             for (int k = 0; k < JBI_TILE_ROWS; ++k) {
-                marked += __builtin_popcount(t.row[k]);
-                used += __builtin_popcount(seen.row[k]);
+                marked += jbi_popcount32(t.row[k]);
+                used += jbi_popcount32(seen.row[k]);
             }
         }
         printf("scaled bins %dx: %ld triangles, %ld lines, %ld pixels, every one binned; %ld of "

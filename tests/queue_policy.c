@@ -29,7 +29,13 @@ static int failures;
 static char got[16384]; /* room for several full grids of tiles */
 static size_t got_len;
 
-static void add(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void add(const char *fmt, ...)
+#if defined(__MINGW_PRINTF_FORMAT)
+    __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2)))
+#elif defined(__GNUC__)
+    __attribute__((format(printf, 1, 2)))
+#endif
+    ;
 
 static void add(const char *fmt, ...)
 {

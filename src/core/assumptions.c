@@ -9,8 +9,8 @@
 #include <limits.h>
 #include <stdint.h>
 
-#ifdef __FAST_MATH__
-#error "jitterbug must not be built with -ffast-math: it changes results between compilers"
+#if defined(__FAST_MATH__) || defined(_M_FP_FAST)
+#error "jitterbug must not be built with -ffast-math / /fp:fast: it changes results between compilers"
 #endif
 
 /* The float maths (src/geom/fmath.c) and the float options need float and
@@ -46,8 +46,15 @@ _Static_assert((-1 >> 1) == -1, "right shift of a negative int is arithmetic");
 _Static_assert((-5 >> 1) == -3, "right shift of a negative int rounds down");
 _Static_assert(((int64_t)-1 >> 33) == -1, "right shift of a negative int64_t is arithmetic");
 /* Narrowing keeps the low bits (implementation-defined before C23). */
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4310)
+#endif
 _Static_assert((int16_t)0x18000 == -32768, "conversion to int16_t keeps the low bits");
 _Static_assert((int32_t)0xffffffffu == -1, "conversion to int32_t keeps the low bits");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 /* A translation unit needs a declaration; a constant, so the library keeps
    no writable data. */

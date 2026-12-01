@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "core/compiler.h"
 #include "vk/vk_state.h"
 
 enum {
@@ -861,7 +862,7 @@ static uint32_t tile_count(const jbi_tiles *t)
     uint32_t n = 0;
 
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        n += (uint32_t)__builtin_popcount(t->row[r]);
+        n += (uint32_t)jbi_popcount32(t->row[r]);
     return n;
 }
 
@@ -901,7 +902,7 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint3
             continue;
         for (int r = 0; r < JBI_TILE_ROWS; ++r)
             for (uint32_t m = s->rec_tiles[k].row[r]; m != 0; m &= m - 1) {
-                int t = r * JBI_TILE_COLS + __builtin_ctz(m);
+                int t = r * JBI_TILE_COLS + jbi_ctz32(m);
 
                 if (count[t] != 0) /* not a tile left for another dispatch */
                     index[at[t]++] = s->rec_at[k] - base;
@@ -999,7 +1000,7 @@ static void draw_run(jbi_vk *s, int first, int end)
             work += w;
             for (int r = 0; r < JBI_TILE_ROWS; ++r)
                 for (uint32_t m = s->rec_tiles[last].row[r]; m != 0; m &= m - 1)
-                    ++c[r * JBI_TILE_COLS + __builtin_ctz(m)];
+                    ++c[r * JBI_TILE_COLS + jbi_ctz32(m)];
             ++last;
         }
         if (bins == 0) { /* records that draw no pixel: nothing to dispatch */

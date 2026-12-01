@@ -110,7 +110,9 @@ static int map_scale(int s)
 }
 
 static void fail(Scene *s, const char *fmt, ...)
-#ifdef __GNUC__
+#if defined(__MINGW_PRINTF_FORMAT)
+    __attribute__((format(__MINGW_PRINTF_FORMAT, 2, 3)))
+#elif defined(__GNUC__)
     __attribute__((format(printf, 2, 3)))
 #endif
     ;

@@ -465,8 +465,9 @@ static void face(part *p, int a, int b, int c, int d, int mat, const jb_vec3 *ou
     if (out != NULL)
         n = *out;
     else {
-        n = v3(p->nrm[a].x + p->nrm[b].x + p->nrm[c].x, p->nrm[a].y + p->nrm[b].y + p->nrm[c].y,
-               p->nrm[a].z + p->nrm[b].z + p->nrm[c].z);
+        n = v3((float)(p->nrm[a].x + p->nrm[b].x + p->nrm[c].x),
+               (float)(p->nrm[a].y + p->nrm[b].y + p->nrm[c].y),
+               (float)(p->nrm[a].z + p->nrm[b].z + p->nrm[c].z));
         if (d >= 0)
             n = add(n, v3(p->nrm[d].x, p->nrm[d].y, p->nrm[d].z));
     }
@@ -1100,7 +1101,7 @@ static int make_banner(const char *dir)
     dm_shot shot;
     image one = {0, 0, NULL}, four = {0, 0, NULL}, out;
     const uint8_t *px = NULL;
-    int w, h, x, y, ok, W = 320 * ZOOM, H = BAND_H * ZOOM;
+    int w = 0, h = 0, x, y, ok, W = 320 * ZOOM, H = BAND_H * ZOOM;
     float dx = (float)(CUT_BOTTOM - CUT_TOP), len;
     jb_result r;
 

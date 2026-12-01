@@ -13,8 +13,12 @@
  *     integer SXY, and a slowly moving vertex across frames.
  * Run with -v for the measurements.
  */
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>
+#endif
 
 #include "geom/gte.h"
 #include "geom/precise.h"
@@ -85,7 +89,7 @@ static void load(const State *s)
    centre 256,128), translation t. */
 static void camera(double a, int tx, int ty, int tz)
 {
-    double c = __builtin_cos(a), s = __builtin_sin(a);
+    double c = cos(a), s = sin(a);
     int c12 = (int)(c * 4096.0 + (c < 0 ? -0.5 : 0.5)), s12 = (int)(s * 4096.0 + (s < 0 ? -0.5 : 0.5));
 
     gte_ctc2(xy(c12, 0), JBI_GTE_R11R12);
@@ -223,7 +227,7 @@ static void test_hit_miss_reset(void)
                   v.y >= sy(sxy[i]) * 256 - 256 && v.y < sy(sxy[i]) * 256 + 512,
               "vertex %d at (%d, %d)/256 for key (%d, %d)", i, v.x, v.y, sx(sxy[i]), sy(sxy[i]));
         exact(vx, vy, vz, &ex, &ey);
-        CHECK(__builtin_fabs(v.x / 256.0 - ex) < 0.02 && __builtin_fabs(v.y / 256.0 - ey) < 0.02,
+        CHECK(fabs(v.x / 256.0 - ex) < 0.02 && fabs(v.y / 256.0 - ey) < 0.02,
               "vertex %d at (%.3f, %.3f), exactly (%.3f, %.3f)", i, v.x / 256.0, v.y / 256.0, ex, ey);
     }
     /* Neighbouring keys and junk miss. */
@@ -498,14 +502,14 @@ static void test_accuracy(void)
         exact(x, y, z, &ex, &ey);
         /* Projections the hardware itself gets wrong (a saturated IR, a
            divide overflow near the camera) are no test of the record. */
-        if (__builtin_fabs(sx(s) + 0.5 - ex) > 2 || __builtin_fabs(sy(s) + 0.5 - ey) > 2) {
+        if (fabs(sx(s) + 0.5 - ex) > 2 || fabs(sy(s) + 0.5 - ey) > 2) {
             hw_off++;
             continue;
         }
         n++;
         /* The integer SXY truncates, so its centre is at +0.5. */
-        ei = __builtin_fabs(sx(s) + 0.5 - ex);
-        ep = __builtin_fabs(v.x / 256.0 - ex);
+        ei = fabs(sx(s) + 0.5 - ex);
+        ep = fabs(v.x / 256.0 - ex);
         sum_int += ei;
         sum_prec += ep;
         if (ei > err_int)
@@ -514,8 +518,8 @@ static void test_accuracy(void)
             err_prec = ep;
         inside += v.x >= sx(s) * 256 && v.x < sx(s) * 256 + 256 && v.y >= sy(s) * 256 &&
                   v.y < sy(s) * 256 + 256;
-        within1 += __builtin_fabs(v.x / 256.0 - (sx(s) + 0.5)) <= 1.5 &&
-                   __builtin_fabs(v.y / 256.0 - (sy(s) + 0.5)) <= 1.5;
+        within1 += fabs(v.x / 256.0 - (sx(s) + 0.5)) <= 1.5 &&
+                   fabs(v.y / 256.0 - (sy(s) + 0.5)) <= 1.5;
     }
     jbi_precise_enable(table, 0);
     CHECK(n > 50000, "only %d usable projections", n);
@@ -552,8 +556,8 @@ static void test_slow_motion(void)
         s = gte_mfc2(JBI_GTE_SXY2);
         CHECK(jbi_precise_lookup(table, s, &v), "frame %d: no record", f);
         exact(4012 + f, 0, 0, &ex, &ey);
-        if (__builtin_fabs(v.x / 256.0 - ex) > err_max)
-            err_max = __builtin_fabs(v.x / 256.0 - ex);
+        if (fabs(v.x / 256.0 - ex) > err_max)
+            err_max = fabs(v.x / 256.0 - ex);
         if (f > 0) {
             int d = v.x - last_prec;
 
@@ -579,9 +583,20 @@ static void test_slow_motion(void)
 
 /* The cost of recording, per projected vertex. It counts x86 time-stamp
    cycles, so elsewhere it does nothing. */
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+static unsigned long long rdtsc_now(void)
+{
+#if defined(_MSC_VER)
+    return __rdtsc();
+#else
+    return __builtin_ia32_rdtsc();
+#endif
+}
+#endif
+
 static void bench(void)
 {
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
     unsigned long long t0, t1, t2;
     int i;
 
@@ -591,12 +606,12 @@ static void bench(void)
     set_vertex(1, -300, 10, 200);
     set_vertex(2, 50, -250, 900);
     jbi_precise_enable(table, 0);
-    t0 = __builtin_ia32_rdtsc();
+    t0 = rdtsc_now();
     for (i = 0; i < 1000000; i++) {
         gte_ctc2((unsigned)i & 1023, JBI_GTE_TRX);
         gte_cmd(0x0280030);
     }
-    t1 = __builtin_ia32_rdtsc();
+    t1 = rdtsc_now();
     jbi_precise_enable(table, 1);
     for (i = 0; i < 1000000; i++) {
         if ((i & 1023) == 0)
@@ -604,7 +619,7 @@ static void bench(void)
         gte_ctc2((unsigned)i & 1023, JBI_GTE_TRX);
         gte_cmd(0x0280030);
     }
-    t2 = __builtin_ia32_rdtsc();
+    t2 = rdtsc_now();
     jbi_precise_enable(table, 0);
     printf("RTPT: %.1f cycles off, %.1f cycles with recording (%.1f per vertex)\n",
            (double)(t1 - t0) / 1e6, (double)(t2 - t1) / 1e6, (double)(t2 - t1 - (t1 - t0)) / 3e6);

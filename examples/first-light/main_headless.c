@@ -107,7 +107,7 @@ static unsigned long long fnv1a(unsigned long long h, const uint8_t *p, size_t n
    printed. */
 static int number(const char *opt, const char *s, long lo, long hi, long *out)
 {
-    char *end;
+    char *end = NULL;
     long v;
 
     errno = 0;
@@ -506,7 +506,19 @@ static int expect(const char *path, const char *name, int threads)
 static int replace(const char *tmp, const char *path)
 {
 #ifdef _WIN32
-    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    /* Another concurrent writer/reader may briefly hold path open without
+       FILE_SHARE_DELETE; retry briefly on sharing/access conflicts. */
+    for (int i = 0; i < 100; ++i) {
+        DWORD err;
+
+        if (MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            return 1;
+        err = GetLastError();
+        if (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION)
+            return 0;
+        Sleep(1);
+    }
+    return 0;
 #else
     return rename(tmp, path) == 0; /* POSIX: atomic, replacing path */
 #endif

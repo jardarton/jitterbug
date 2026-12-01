@@ -488,6 +488,9 @@ static void write_raw(const char *path, const uint16_t *pix, size_t n)
 }
 
 /* Whether two paths name the same existing directory. */
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
 static int same_dir(const char *a, const char *b)
 {
     struct stat sa, sb;

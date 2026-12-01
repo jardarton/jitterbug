@@ -1373,7 +1373,7 @@ static void flood_one(void)
     }
     for (i = 0; i < n; ++i)
         push(&sim.to_probe, f[i]);
-    flood.bytes += n;
+    flood.bytes += (unsigned long)n;
 }
 
 static void pump_flood(void)

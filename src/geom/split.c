@@ -4,9 +4,9 @@
 #include <stddef.h>
 #include <string.h>
 
-/* __int128 is a GNU extension (src/soft/raster_hires.c uses it too); this
-   only quiets -Wpedantic about it. */
-__extension__ typedef __int128 i128;
+#include "raster/wide.h"
+
+typedef jbi_i128 i128;
 typedef int64_t i64;
 typedef jbi_split_vertex sv;
 
@@ -15,31 +15,34 @@ enum { ONE = 256, SLACK = 288, LIMIT_LO = -1024, LIMIT_HI = 1023 };
 /* ------------------------------------------------------------------------ */
 /* Arithmetic */
 
+static inline i128 w64(i64 v) { return jbi_w_from64(v); }
+static inline i64 to64(i128 a) { return jbi_w_to64(a); }
+
 static int sign(i128 a)
 {
-    return a > 0 ? 1 : a < 0 ? -1 : 0;
+    return jbi_w_pos(a) ? 1 : jbi_w_neg(a) ? -1 : 0;
 }
 
 /* floor(n / d), d > 0. */
 static i128 floor_div(i128 n, i128 d)
 {
-    i128 q = n / d;
-
-    return q * d > n ? q - 1 : q;
+    return jbi_w_floordiv(n, d);
 }
 
 /* round(n / d), d > 0, halves away from zero: the attributes' rule. */
 static i64 div_round(i128 n, i128 d)
 {
-    if (n >= 0)
-        return (i64)((2 * n + d) / (2 * d));
-    return -(i64)((-2 * n + d) / (2 * d));
+    i128 two_d = jbi_w_shl(d, 1);
+
+    if (!jbi_w_neg(n))
+        return to64(jbi_w_tdiv(jbi_w_add(jbi_w_shl(n, 1), d), two_d));
+    return -to64(jbi_w_tdiv(jbi_w_add(jbi_w_shl(jbi_w_minus(n), 1), d), two_d));
 }
 
 /* round(n / d), d > 0, halves up: the positions' rule. */
 static i128 round_up(i128 n, i128 d)
 {
-    return floor_div(2 * n + d, 2 * d);
+    return floor_div(jbi_w_add(jbi_w_shl(n, 1), d), jbi_w_shl(d, 1));
 }
 
 /* The nearest pixel to a sub-pixel position, halves up, saturated to an
@@ -96,12 +99,12 @@ static pt pos(const sv *v, int f)
 
 static int orient(pt a, pt b, pt c)
 {
-    return sign((i128)(b.x - a.x) * (c.y - a.y) - (i128)(c.x - a.x) * (b.y - a.y));
+    return sign(jbi_w_sub(jbi_w_mul64(b.x - a.x, c.y - a.y), jbi_w_mul64(c.x - a.x, b.y - a.y)));
 }
 
 static i128 magnitude(i128 a)
 {
-    return a < 0 ? -a : a;
+    return jbi_w_neg(a) ? jbi_w_minus(a) : a;
 }
 
 /* Whether an edge line of triangle t (orientation st, not 0) has all of
@@ -295,33 +298,34 @@ static int poly_fits(const sv *v, int n)
    once (split.h): in 128 bits, so any ints. */
 static int mix(int a, int b, i128 num, i128 den)
 {
-    return (int)div_round((i128)a * (den - num) + (i128)b * num, den);
+    return (int)div_round(
+        jbi_w_add(jbi_w_mul32(jbi_w_sub(den, num), a), jbi_w_mul32(num, b)), den);
 }
 
 /* The same with 1/z linear: weights wa and wb (both >= 0, not both 0). */
 static int hyper(int a, int b, i128 wa, i128 wb)
 {
-    return (int)div_round((i128)a * wa + (i128)b * wb, wa + wb);
+    return (int)div_round(jbi_w_add(jbi_w_mul32(wa, a), jbi_w_mul32(wb, b)), jbi_w_add(wa, wb));
 }
 
 /* The attributes a fraction num / den of the way from a to b (split.h,
    Interpolation): exact rationals rounded once, the same from either end. */
 static void interpolate(const sv *a, const sv *b, i128 num, i128 den, sv *o)
 {
-    if (den <= 0) {
-        num = 0;
-        den = 1;
+    if (!jbi_w_pos(den)) {
+        num = w64(0);
+        den = w64(1);
     }
-    num = num < 0 ? 0 : num > den ? den : num;
+    num = jbi_w_neg(num) ? w64(0) : jbi_w_gt(num, den) ? den : num;
     o->r = mix(a->r, b->r, num, den);
     o->g = mix(a->g, b->g, num, den);
     o->b = mix(a->b, b->b, num, den);
     o->u = mix(a->u, b->u, num, den);
     o->v = mix(a->v, b->v, num, den);
     if (a->z > 0 && b->z > 0) {
-        i128 wa = (i128)b->z * (den - num), wb = (i128)a->z * num;
+        i128 wa = jbi_w_mul32(jbi_w_sub(den, num), b->z), wb = jbi_w_mul32(num, a->z);
 
-        o->z = (int)div_round((i128)a->z * b->z * den, wa + wb);
+        o->z = (int)div_round(jbi_w_mul(jbi_w_mul64(a->z, b->z), den), jbi_w_add(wa, wb));
         o->pu = hyper(a->pu, b->pu, wa, wb);
         o->pv = hyper(a->pv, b->pv, wa, wb);
         o->pr = hyper(a->pr, b->pr, wa, wb);
@@ -371,7 +375,7 @@ typedef struct {
 /* > 0 inside side s, 0 on it, < 0 outside. */
 static int side_test(const cv *c, int s, const i64 *rect)
 {
-    i128 v = (s < 2 ? c->xn : c->yn) - (i128)rect[s] * c->d;
+    i128 v = jbi_w_sub(s < 2 ? c->xn : c->yn, jbi_w_mul(w64(rect[s]), c->d));
 
     return s & 1 ? -sign(v) : sign(v);
 }
@@ -383,24 +387,24 @@ static void make_cut(const src *p, int e, int s, cv *o)
 {
     const sv *a = &p->v[e], *b = &p->v[(e + 1) % p->n];
     pt pa = pos(a, p->f), pb = pos(b, p->f);
-    i128 at = p->rect[s], d, num;
+    i128 at = w64(p->rect[s]), d, num;
 
     if (s < 2) {
-        d = (i128)pb.x - pa.x;
-        num = at - pa.x;
-        o->xn = at * d;
-        o->yn = (i128)pa.y * d + ((i128)pb.y - pa.y) * num;
+        d = jbi_w_sub(w64(pb.x), w64(pa.x));
+        num = jbi_w_sub(at, w64(pa.x));
+        o->xn = jbi_w_mul(at, d);
+        o->yn = jbi_w_add(jbi_w_mul(w64(pa.y), d), jbi_w_mul(jbi_w_sub(w64(pb.y), w64(pa.y)), num));
     } else {
-        d = (i128)pb.y - pa.y;
-        num = at - pa.y;
-        o->yn = at * d;
-        o->xn = (i128)pa.x * d + ((i128)pb.x - pa.x) * num;
+        d = jbi_w_sub(w64(pb.y), w64(pa.y));
+        num = jbi_w_sub(at, w64(pa.y));
+        o->yn = jbi_w_mul(at, d);
+        o->xn = jbi_w_add(jbi_w_mul(w64(pa.x), d), jbi_w_mul(jbi_w_sub(w64(pb.x), w64(pa.x)), num));
     }
-    if (d < 0) {
-        d = -d;
-        num = -num;
-        o->xn = -o->xn;
-        o->yn = -o->yn;
+    if (jbi_w_neg(d)) {
+        d = jbi_w_minus(d);
+        num = jbi_w_minus(num);
+        o->xn = jbi_w_minus(o->xn);
+        o->yn = jbi_w_minus(o->yn);
     }
     o->d = d;
     o->a = *a;
@@ -415,7 +419,7 @@ static void make_cut(const src *p, int e, int s, cv *o)
    interpolation of a corner, which is inside the polygon). */
 static i64 near_unit(i128 n, i128 d)
 {
-    return (i64)round_up(n, d);
+    return to64(round_up(n, d));
 }
 
 /* a l0 + b l1 + c l2 over det (barycentric weights, det > 0), rounded
@@ -423,7 +427,9 @@ static i64 near_unit(i128 n, i128 d)
    kept within the corners' values. */
 static int bary(int a, int b, int c, const i128 *l, i128 det)
 {
-    i64 v = div_round((i128)a * l[0] + (i128)b * l[1] + (i128)c * l[2], det);
+    i128 sum = jbi_w_add(jbi_w_add(jbi_w_mul32(l[0], a), jbi_w_mul32(l[1], b)),
+                         jbi_w_mul32(l[2], c));
+    i64 v = div_round(sum, det);
     int lo = a < b ? (a < c ? a : c) : (b < c ? b : c), hi = a > b ? (a > c ? a : c) : (b > c ? b : c);
 
     return v < lo ? lo : v > hi ? hi : (int)v;
@@ -436,9 +442,9 @@ static void make_corner(const src *p, const cv *prev, const cv *cur, int t, int 
     int x_side = t < 2 ? t : s, y_side = t < 2 ? s : t;
     i64 at = p->rect[s], a, b;
 
-    o->xn = p->rect[x_side];
-    o->yn = p->rect[y_side];
-    o->d = 1;
+    o->xn = w64(p->rect[x_side]);
+    o->yn = w64(p->rect[y_side]);
+    o->d = w64(1);
     o->kind = V_CORNER;
     o->side = (signed char)x_side;
     o->side2 = (signed char)y_side;
@@ -453,9 +459,11 @@ static void make_corner(const src *p, const cv *prev, const cv *cur, int t, int 
     }
     o->a = prev->a;
     if (b > a)
-        interpolate(&prev->a, &cur->a, (i128)at - a, (i128)b - a, &o->a);
+        interpolate(&prev->a, &cur->a, jbi_w_sub(w64(at), w64(a)), jbi_w_sub(w64(b), w64(a)),
+                    &o->a);
     else if (b < a)
-        interpolate(&prev->a, &cur->a, (i128)a - at, (i128)a - b, &o->a);
+        interpolate(&prev->a, &cur->a, jbi_w_sub(w64(a), w64(at)), jbi_w_sub(w64(a), w64(b)),
+                    &o->a);
     /* In a triangle the affine attributes are its plane's, exactly: from
        its corners, rounded once. */
     if (p->n == 3) {
@@ -463,22 +471,23 @@ static void make_corner(const src *p, const cv *prev, const cv *cur, int t, int 
         i128 det, l[3];
         int i;
 
-        k.x = (i64)o->xn;
-        k.y = (i64)o->yn;
+        k.x = to64(o->xn);
+        k.y = to64(o->yn);
         for (i = 0; i < 3; ++i)
             q[i] = pos(&p->v[i], p->f);
-        det = (i128)(q[1].x - q[0].x) * (q[2].y - q[0].y) -
-              (i128)(q[2].x - q[0].x) * (q[1].y - q[0].y);
-        if (det != 0) {
+        det = jbi_w_sub(jbi_w_mul64(q[1].x - q[0].x, q[2].y - q[0].y),
+                        jbi_w_mul64(q[2].x - q[0].x, q[1].y - q[0].y));
+        if (!jbi_w_is_zero(det)) {
             for (i = 0; i < 3; ++i) {
                 pt b1 = q[(i + 1) % 3], b2 = q[(i + 2) % 3];
 
-                l[i] = (i128)(b1.x - k.x) * (b2.y - k.y) - (i128)(b2.x - k.x) * (b1.y - k.y);
+                l[i] = jbi_w_sub(jbi_w_mul64(b1.x - k.x, b2.y - k.y),
+                                 jbi_w_mul64(b2.x - k.x, b1.y - k.y));
             }
-            if (det < 0) {
-                det = -det;
+            if (jbi_w_neg(det)) {
+                det = jbi_w_minus(det);
                 for (i = 0; i < 3; ++i)
-                    l[i] = -l[i];
+                    l[i] = jbi_w_minus(l[i]);
             }
             o->a.r = bary(p->v[0].r, p->v[1].r, p->v[2].r, l, det);
             o->a.g = bary(p->v[0].g, p->v[1].g, p->v[2].g, l, det);
@@ -535,9 +544,9 @@ static int clip_poly(const src *p, cv *out)
     for (i = 0; i < p->n; ++i) {
         pt q = pos(&p->v[i], p->f);
 
-        a[i].xn = q.x;
-        a[i].yn = q.y;
-        a[i].d = 1;
+        a[i].xn = w64(q.x);
+        a[i].yn = w64(q.y);
+        a[i].d = w64(1);
         a[i].a = p->v[i];
         a[i].kind = V_ORIG;
         a[i].side = a[i].side2 = -1;
@@ -568,7 +577,7 @@ typedef struct {
 /* a / b < c / d, b and d > 0. */
 static int less(i128 a, i128 b, i128 c, i128 d)
 {
-    return a * d < c * b;
+    return jbi_w_lt(jbi_w_mul(a, d), jbi_w_mul(c, b));
 }
 
 /* Where c lies along its side: num / den. */
@@ -624,16 +633,16 @@ static void round_cuts(ring *r, const unsigned char *kept)
 
             if (pass == 0) {
                 r->inward[i] = 0;
-                r->at[i].x = (i64)(c->xn / c->d);
-                r->at[i].y = (i64)(c->yn / c->d);
+                r->at[i].x = to64(jbi_w_tdiv(c->xn, c->d));
+                r->at[i].y = to64(jbi_w_tdiv(c->yn, c->d));
             }
             if (c->kind != V_CUT || (pass == 1) != (kept[c->e] != 0))
                 continue;
             along(c, s, &num, &den);
             f = floor_div(num, den);
-            g = f * den == num ? f : f + 1;
+            g = jbi_w_eq(jbi_w_mul(f, den), num) ? f : jbi_w_add(f, w64(1));
             if (pass == 0) {
-                set_along(&r->at[i], s, (i64)round_up(num, den));
+                set_along(&r->at[i], s, to64(round_up(num, den)));
                 continue;
             }
             /* Kept: towards the neighbour along the side, if not past it
@@ -646,8 +655,8 @@ static void round_cuts(ring *r, const unsigned char *kept)
                 along(&r->c[nb], s, &nn, &nd);
                 dir = less(num, den, nn, nd) ? 1 : less(nn, nd, num, den) ? -1 : 0;
             }
-            if (dir != 0 && f != g) {
-                i64 want = (i64)(dir > 0 ? g : f), lim = along_at(r->at[nb], s);
+            if (dir != 0 && !jbi_w_eq(f, g)) {
+                i64 want = to64(dir > 0 ? g : f), lim = along_at(r->at[nb], s);
                 const cv *n = &r->c[nb];
 
                 if (n->kind == V_CUT && kept[n->e] && nb > i) {
@@ -655,19 +664,21 @@ static void round_cuts(ring *r, const unsigned char *kept)
 
                     along(n, s, &nn, &nd);
                     nf = floor_div(nn, nd);
-                    lim = (i64)(dir > 0 ? nf : (nf * nd == nn ? nf : nf + 1));
+                    lim = to64(dir > 0 ? nf
+                                       : (jbi_w_eq(jbi_w_mul(nf, nd), nn) ? nf
+                                                                          : jbi_w_add(nf, w64(1))));
                 }
                 if (dir > 0 ? want <= lim : want >= lim) {
                     set_along(&r->at[i], s, want);
                     r->inward[i] = 1;
                     continue;
                 }
-                set_along(&r->at[i], s, (i64)(dir > 0 ? f : g));
+                set_along(&r->at[i], s, to64(dir > 0 ? f : g));
                 continue;
             }
-            set_along(&r->at[i], s, (i64)round_up(num, den));
+            set_along(&r->at[i], s, to64(round_up(num, den)));
             /* An exact cut lies on its edge: an ear needs nothing more. */
-            r->inward[i] = f == g;
+            r->inward[i] = (unsigned char)jbi_w_eq(f, g);
         }
 }
 
@@ -1116,26 +1127,26 @@ typedef struct {
 
 static int poly_sign(const sv *v, int n, int f)
 {
-    i128 s = 0;
+    i128 s = w64(0);
     int i;
 
     for (i = 0; i < n; ++i) {
         pt a = pos(&v[i], f), b = pos(&v[(i + 1) % n], f);
 
-        s += (i128)a.x * b.y - (i128)b.x * a.y;
+        s = jbi_w_add(s, jbi_w_sub(jbi_w_mul64(a.x, b.y), jbi_w_mul64(b.x, a.y)));
     }
     return sign(s);
 }
 
 static i128 poly_area(const sv *v, int n, int f)
 {
-    i128 s = 0;
+    i128 s = w64(0);
     int i;
 
     for (i = 0; i < n; ++i) {
         pt a = pos(&v[i], f), b = pos(&v[(i + 1) % n], f);
 
-        s += (i128)a.x * b.y - (i128)b.x * a.y;
+        s = jbi_w_add(s, jbi_w_sub(jbi_w_mul64(a.x, b.y), jbi_w_mul64(b.x, a.y)));
     }
     return magnitude(s);
 }
@@ -1253,7 +1264,7 @@ static int shape_format(const prim *p, int f, const i64 *rect, shape *out)
     if (p->count == 2 && out[0].ntri > 0 && out[1].ntri > 0 && !sources_overlap(p, 0, 1, f) &&
         shapes_overlap(&out[0], &out[1])) {
         /* Left out: the smaller. */
-        k = poly_area(p->v[0], p->n[0], f) < poly_area(p->v[1], p->n[1], f) ? 0 : 1;
+        k = jbi_w_lt(poly_area(p->v[0], p->n[0], f), poly_area(p->v[1], p->n[1], f)) ? 0 : 1;
         out[k].ntri = -1;
         out[k].nears = 0;
         ++dropped;
@@ -1471,25 +1482,27 @@ static i64 coord(const sv *a, int axis)
    and the attributes the exact values rounded once. */
 static void cut(const sv *a, const sv *b, int axis, i64 at, sv *out)
 {
-    i128 num = (i128)at - coord(a, axis), den = (i128)coord(b, axis) - coord(a, axis);
+    i128 num = jbi_w_sub(w64(at), w64(coord(a, axis)));
+    i128 den = jbi_w_sub(w64(coord(b, axis)), w64(coord(a, axis)));
     i128 other;
 
-    if (den < 0) {
-        num = -num;
-        den = -den;
+    if (jbi_w_neg(den)) {
+        num = jbi_w_minus(num);
+        den = jbi_w_minus(den);
     }
-    num = num < 0 ? 0 : num > den ? den : num;
-    if (den == 0)
-        den = 1;
-    other = (i128)coord(a, !axis) * (den - num) + (i128)coord(b, !axis) * num;
+    num = jbi_w_neg(num) ? w64(0) : jbi_w_gt(num, den) ? den : num;
+    if (jbi_w_is_zero(den))
+        den = w64(1);
+    other = jbi_w_add(jbi_w_mul(w64(coord(a, !axis)), jbi_w_sub(den, num)),
+                      jbi_w_mul(w64(coord(b, !axis)), num));
     *out = *a;
     interpolate(a, b, num, den, out);
     if (axis) {
-        out->qx = (i64)round_up(other, den);
+        out->qx = to64(round_up(other, den));
         out->qy = at;
     } else {
         out->qx = at;
-        out->qy = (i64)round_up(other, den);
+        out->qy = to64(round_up(other, den));
     }
     out->x = q_pixel_round(out->qx);
     out->y = q_pixel_round(out->qy);

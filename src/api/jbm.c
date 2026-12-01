@@ -28,10 +28,16 @@ struct jbi_mesh_block {
     jb_mesh mesh;
 };
 
-/* The arrays' offsets in a block, each aligned for any object. */
+/* The arrays' offsets in a block, each aligned for any object. MSVC's
+   UCRT <stddef.h> omits max_align_t in C mode. */
 static size_t align_up(size_t n)
 {
-    const size_t a = _Alignof(max_align_t);
+    typedef union {
+        long long ll;
+        double d;
+        void *p;
+    } align_t;
+    const size_t a = _Alignof(align_t);
 
     return (n + a - 1) / a * a;
 }

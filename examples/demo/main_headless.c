@@ -143,7 +143,7 @@ static unsigned long long fnv1a(unsigned long long h, const uint8_t *p, size_t n
    printed. */
 static int number(const char *opt, const char *s, long lo, long hi, long *out)
 {
-    char *end;
+    char *end = NULL;
     long v;
 
     errno = 0;

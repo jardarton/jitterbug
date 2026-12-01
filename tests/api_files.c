@@ -268,7 +268,7 @@ static void test_meshes(void)
     /* The file is not needed once loaded. */
     memset(data, 0xAB, size);
     free(data);
-    check("box drawn after its file is gone", box.positions[0].x != (int16_t)0xABAB, 1);
+    check("box drawn after its file is gone", box.positions[0].x != (int16_t)-21589, 1);
 
     path_of(path, sizeof path, "expected/box.jbm");
     check("box from the file", jb_mesh_load(jb, path, &rocks, 1, &box2), JB_OK);
@@ -843,10 +843,18 @@ static void test_texture_refusals(void)
         path_of(path, sizeof path, "expected");
         check("a directory, 1 MB allocator", jb_texture_load(jb, path, &t),
               JB_ERROR_INVALID_ARGUMENT);
+#ifdef _WIN32
+        check("its detail", contains(jb_error_string(jb), "jb_texture_load: cannot open"), 1);
+#else
         check("its detail", contains(jb_error_string(jb), "jb_texture_load: cannot read"), 1);
+#endif
         check("a directory as a mesh", jb_mesh_load(jb, path, NULL, 0, &m),
               JB_ERROR_INVALID_ARGUMENT);
+#ifdef _WIN32
+        check("its detail", contains(jb_error_string(jb), "jb_mesh_load: cannot open"), 1);
+#else
         check("its detail", contains(jb_error_string(jb), "jb_mesh_load: cannot read"), 1);
+#endif
         if (f == NULL || fseek(f, 64L << 20, SEEK_SET) != 0 || fputc(0, f) == EOF ||
             fclose(f) != 0) {
             printf("FAIL cannot write %s\n", big);

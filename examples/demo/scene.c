@@ -145,7 +145,7 @@ static float turns_of(float x, float z)
    than towards the haze's colour. */
 static void fog(dm_scene *s, uint32_t color)
 {
-    jb_set_fog(s->jb, color, FOG_START, s->sw.fog ? FOG_END : 0);
+    jb_set_fog(s->jb, color, (float)FOG_START, s->sw.fog ? (float)FOG_END : 0.0f);
 }
 
 /* A 4-bit texture's mean texel, JB_RGB, read from VRAM through its CLUT,

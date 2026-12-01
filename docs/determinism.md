@@ -73,7 +73,7 @@ The Vulkan compute backend (`jitterbug_vk`, [include/jitterbug_vk.h](../include/
 | `x86-64-v3` | clang, Release, `-march=x86-64-v3` | `qemu-x86_64 -cpu Haswell-v4` | x86-64 | 1–16 |
 | `arm64` | gcc, `aarch64-linux` cross, Release | `qemu-aarch64` | x86-64 | 1–16 |
 | `arm64-clang` | clang, `aarch64-linux` cross, Release | `qemu-aarch64` | x86-64 | 1–16 |
-| `windows` | MinGW-w64 gcc (`ucrt64`), Windows x86-64 cross, Release, static | Wine (66 software tests; native Windows 10 runs also verified) | x86-64 | 1–16 |
+| `windows` | MinGW-w64 gcc (`ucrt64`), Windows x86-64 cross, Release, static, native Win32 threads | Wine (356 tests; native Windows 10 runs also verified) | x86-64 | 1–16 |
 
 `nix flake check` also runs eight other checks:
 
@@ -138,7 +138,7 @@ Cross-compiled for `aarch64-linux` with both gcc and clang and run under `qemu-a
 
 - **Broader arm64 testing:** only the pre-browser `aarch64-linux` check suite and 20 repeated `clang` rebuilds have been run natively, in an Apple silicon NixOS virtual machine (`aarch64-linux`); other arm64 machines have not been tested directly, and routine x86-64 checks still use `qemu-aarch64`.
 - **Big-endian hosts** (refused at compile time).
-- **macOS and MSVC (and the rest of the Windows suite):** Windows x86-64 has a MinGW-w64 UCRT cross build whose software tests reproduce every stored hash both under Wine (`checks.windows`) and natively on Windows 10, alongside the Vulkan matrix above; MSVC, the remaining POSIX-specific tests on Windows, and macOS are not yet built or tested.
+- **macOS:** Windows x86-64 is verified on both MinGW-w64 UCRT (356 tests under Wine in `checks.windows`, plus `packages.windows-vk-tests` / `tools/windows/run.ps1` natively on Windows 10 on NVIDIA and Intel GPUs) and native MSVC 19.44 (`/W4 /WX /fp:strict`, 331/331 tests passing on Windows 10, matching every stored hash); macOS is not yet built or tested.
 - **32-bit targets other than `wasm32`** (`i686`, `armv7`).
 - **Web browsers in hosted CI (and non-Chromium browsers):** `checks.<system>.browser-first-light` and `browser-demo` run `examples/first-light/web/check-browser.mjs` and `examples/demo/web/check-browser.mjs` in headless Chromium inside `nix flake check` (on `x86_64-linux` and `aarch64-linux`), verifying identical hashes, controls and layout, whereas hosted CI runs only the `clang` and `wasm` flake checks (and builds the demo for GitHub Pages on pushes to `main`). Firefox and Safari are not checked automatically, and the optional check expecting 30–70 frames of advance between two samples about a second apart (enabled by any non-empty `JB_CHECK_FPS`, e.g. `JB_CHECK_FPS=1`) is run by hand only.
 - **Multi-threaded WebAssembly** (not built).

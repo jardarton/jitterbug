@@ -310,7 +310,7 @@ static void verify(int op, int rows)
             jbi_w128 e = jbi_w2_add(a, jbi_w2_make(w[2], w[3]));
             jbi_i128 n = jbi_w_add(jbi_w_value(a), jbi_w_value(jbi_w2_make(w[2], w[3])));
 
-            check(eqw(e, w[4], w[5]) && jbi_w_value(jbi_w2_make(w[4], w[5])) == n, op, i,
+            check(eqw(e, w[4], w[5]) && jbi_w_eq(jbi_w_value(jbi_w2_make(w[4], w[5])), n), op, i,
                   "C helpers");
             if (row)
                 check(w[4] == jbt_wide_add[i][4] && w[5] == jbt_wide_add[i][5], op, i, "vector");
@@ -321,7 +321,8 @@ static void verify(int op, int rows)
             jbi_w128 e = jbi_w2_mul32(a, m);
 
             check(eqw(e, w[4], w[5]) &&
-                      jbi_w_value(jbi_w2_make(w[4], w[5])) == jbi_w_mul32(jbi_w_value(a), m),
+                      jbi_w_eq(jbi_w_value(jbi_w2_make(w[4], w[5])),
+                               jbi_w_mul32(jbi_w_value(a), m)),
                   op, i, "C helpers");
             if (row)
                 check(w[4] == jbt_wide_mul32[i][3] && w[5] == jbt_wide_mul32[i][4], op, i,
@@ -331,8 +332,9 @@ static void verify(int op, int rows)
         case OP_MUL64: {
             jbi_w128 e = jbi_w2_mul64(s64(w[0]), s64(w[1]));
 
-            check(eqw(e, w[4], w[5]) && jbi_w_value(jbi_w2_make(w[4], w[5])) ==
-                                            jbi_w_mul64(s64(w[0]), s64(w[1])),
+            check(eqw(e, w[4], w[5]) &&
+                      jbi_w_eq(jbi_w_value(jbi_w2_make(w[4], w[5])),
+                               jbi_w_mul64(s64(w[0]), s64(w[1]))),
                   op, i, "C helpers");
             if (row)
                 check(w[4] == jbt_wide_mul64[i][2] && w[5] == jbt_wide_mul64[i][3], op, i,
@@ -343,7 +345,8 @@ static void verify(int op, int rows)
             int s = (int)w[2];
 
             check(eqw(jbi_w2_shr(a, s), w[4], w[5]) && eqw(jbi_w2_sar(a, s), w[6], w[7]) &&
-                      jbi_w_value(jbi_w2_make(w[6], w[7])) == jbi_w_sar(jbi_w_value(a), s),
+                      jbi_w_eq(jbi_w_value(jbi_w2_make(w[6], w[7])),
+                               jbi_w_sar(jbi_w_value(a), s)),
                   op, i, "C helpers");
             if (row)
                 check(w[4] == jbt_wide_shift[i][3] && w[5] == jbt_wide_shift[i][4] &&

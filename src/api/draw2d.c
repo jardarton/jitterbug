@@ -256,7 +256,7 @@ static jb_result draw_text(jb_context *jb, const char *fn, int x, int y, uint32_
                            int blend, const char *text)
 {
     const jb_texture *font = NULL;
-    jb_texture tex;
+    jb_texture tex = {0};
     jbi_record rec;
     jb_rect check;
     jb_result r;

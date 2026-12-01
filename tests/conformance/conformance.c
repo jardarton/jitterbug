@@ -322,7 +322,7 @@ int main(int argc, char **argv)
     char dump_buf[1024], exclude_buf[1024], probe_buf[1024], table_buf[1024], dir[1024];
     char ref_buf[1024];
     const char *dump = NULL, *exclude = NULL, *ref_file = NULL;
-    jbp_result pr;
+    jbp_result pr = {0};
     int have_probe = 0;
     unsigned char *excluded = NULL;
     unsigned excluded_pixels = 0, excluded_entries = 0;

@@ -2309,7 +2309,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         case F_LINE:
         case F_RECT:
         case F_TEX: {
-            jbi_subpixel sp;
+            jbi_subpixel sp = {0};
             int prim_at, persp = 0, starts[64], nprims;
 
             if (kind == F_TEX && below(16) == 0) {

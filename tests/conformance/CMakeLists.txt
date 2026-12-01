@@ -260,10 +260,12 @@ jb_expect_status(conformance_refuse_unknown_fixture 2 "has no line for no-such-p
   COMMAND ${_jbc_run} --fixtures ${_jbc_dir}/fixtures.txt --fixture no-such-program
     ${_jbc_dir}/triangle.jbc)
 # A table that names a program twice, or is malformed, is no authority.
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/refuse/twice.txt
-  "triangle repo dump 1 0 231 7ac8ae2f252017e3 c5af46d9b0191449\ntriangle repo dump 1 0 231 7ac8ae2f252017e3 c5af46d9b0191449\n")
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/refuse/malformed.txt
-  "triangle repo dump 1 0 231 7ac8ae2f252017e3 c5af46d9b0191449 all.exclude 524288\n")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/refuse/twice.txt
+  CONTENT "triangle repo dump 1 0 231 7ac8ae2f252017e3 c5af46d9b0191449\ntriangle repo dump 1 0 231 7ac8ae2f252017e3 c5af46d9b0191449\n"
+  @ONLY NEWLINE_STYLE LF)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/refuse/malformed.txt
+  CONTENT "triangle repo dump 1 0 231 7ac8ae2f252017e3 c5af46d9b0191449 all.exclude 524288\n"
+  @ONLY NEWLINE_STYLE LF)
 jb_expect_status(conformance_refuse_table_twice 2 "line 2: a second line for triangle"
   COMMAND ${_jbc_run} --fixtures ${CMAKE_CURRENT_BINARY_DIR}/refuse/twice.txt --fixture triangle
     ${_jbc_dir}/triangle.jbc)
@@ -276,11 +278,13 @@ jb_expect_status(conformance_refuse_table_malformed 2 "line 1: malformed"
 # is refused when triangle is asked for.
 file(READ ${_jbc_dir}/fixtures.txt _jbc_table)
 string(REGEX MATCH "\nquad [^\n]*" _jbc_quad "${_jbc_table}")
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/refuse/other-twice.txt "${_jbc_table}${_jbc_quad}\n")
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/refuse/other-malformed.txt
-  "${_jbc_table}other repo dump 1 0 2756 db852b116de72493 efdc1651b890309e x.exclude 64\n")
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/refuse/other-no-refsum.txt
-  "quad repo dump 1 0 316 5aac3474f615c6dd\n%s\n")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/refuse/other-twice.txt
+  CONTENT "${_jbc_table}${_jbc_quad}\n" @ONLY NEWLINE_STYLE LF)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/refuse/other-malformed.txt
+  CONTENT "${_jbc_table}other repo dump 1 0 2756 db852b116de72493 efdc1651b890309e x.exclude 64\n"
+  @ONLY NEWLINE_STYLE LF)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/refuse/other-no-refsum.txt
+  CONTENT "quad repo dump 1 0 316 5aac3474f615c6dd\n%s\n" @ONLY NEWLINE_STYLE LF)
 jb_expect_status(conformance_refuse_table_other_twice 2 "a second line for quad"
   COMMAND ${_jbc_run} --fixtures ${CMAKE_CURRENT_BINARY_DIR}/refuse/other-twice.txt
     --fixture triangle ${_jbc_dir}/triangle.jbc)
@@ -338,9 +342,11 @@ if(NOT JB_CONFORMANCE_FETCHED STREQUAL "")
     COMMAND ${_jbc_run} ${_jbc_rectangles_id} ${_jbc_fake2}/tests/conformance/rectangles.jbc)
 endif()
 # An exclusion file that is not the set its line states.
-file(WRITE ${_jbc_fake}/tests/conformance/lines.exclude "rect 0 0 1024 512 not the documented set\n")
-file(WRITE ${_jbc_fake}/tests/conformance/fixtures-lines.txt
-  "lines repo dump 1 0 4898 0e558ab30b43cb0a bb8d5f99bf4a0d5d lines.exclude 64 8dac3f054012b465\n")
+file(CONFIGURE OUTPUT ${_jbc_fake}/tests/conformance/lines.exclude
+  CONTENT "rect 0 0 1024 512 not the documented set\n" @ONLY NEWLINE_STYLE LF)
+file(CONFIGURE OUTPUT ${_jbc_fake}/tests/conformance/fixtures-lines.txt
+  CONTENT "lines repo dump 1 0 4898 0e558ab30b43cb0a bb8d5f99bf4a0d5d lines.exclude 64 8dac3f054012b465\n"
+  @ONLY NEWLINE_STYLE LF)
 file(MAKE_DIRECTORY ${_jbc_fake}/third_party/ps1-tests/gpu/lines)
 file(COPY_FILE ${_jbc_hw}/lines/vram.png ${_jbc_fake}/third_party/ps1-tests/gpu/lines/vram.png)
 jb_expect_status(conformance_refuse_other_exclusion 2

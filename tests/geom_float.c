@@ -88,11 +88,22 @@ static void compare(const char *fn, float x, float got, long double ref)
 
 static void one(float x)
 {
+#ifdef _WIN32
+    /* MinGW-w64's sinl/cosl/tanl use x87 fsin/fcos/fptan, which lose range
+       reduction past 2^40; UCRT's double sin/cos/tan reduce over the full
+       float range (and on MSVC long double is double). */
+    double dx = (double)x;
+
+    compare("jb_sinf", x, jb_sinf(x), sin(dx));
+    compare("jb_cosf", x, jb_cosf(x), cos(dx));
+    compare("jb_tanf", x, jb_tanf(x), tan(dx));
+#else
     long double lx = (long double)x;
 
     compare("jb_sinf", x, jb_sinf(x), sinl(lx));
     compare("jb_cosf", x, jb_cosf(x), cosl(lx));
     compare("jb_tanf", x, jb_tanf(x), tanl(lx));
+#endif
 }
 
 static uint64_t fnv(uint64_t h, uint32_t v)

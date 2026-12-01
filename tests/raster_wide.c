@@ -13,8 +13,8 @@
 #include "raster/wide.h"
 #include "wide_vectors.h"
 
-typedef jbi_i128 i128;
-typedef jbi_u128 u128;
+__extension__ typedef __int128 i128;
+__extension__ typedef unsigned __int128 u128;
 typedef int64_t i64;
 typedef uint64_t u64;
 
@@ -31,13 +31,30 @@ static void check(int ok, const char *what, long long row)
 
 static i128 val(u64 lo, u64 hi)
 {
-    return jbi_w_value(jbi_w2_make(lo, hi));
+    u128 u = (u128)hi << 64 | lo;
+
+    return u >> 127 ? -(i128)(~u) - 1 : (i128)u;
+}
+
+static jbi_w128 words(i128 a)
+{
+    return jbi_w2_make((u64)(u128)a, (u64)((u128)a >> 64));
+}
+
+static jbi_i128 jval(i128 a)
+{
+    return jbi_w_value(words(a));
 }
 
 static int eqw(jbi_w128 a, i128 b)
 {
-    jbi_w128 w = jbi_w_words(b);
+    jbi_w128 w = words(b);
     return a.lo == w.lo && a.hi == w.hi;
+}
+
+static int eqj(jbi_i128 a, i128 b)
+{
+    return eqw(jbi_w_words(a), b);
 }
 
 static i64 s64(u64 u)
@@ -114,13 +131,12 @@ static void vectors(void)
         i128 a = val(r[0], r[1]), b = val(r[2], r[3]), e = val(r[4], r[5]);
 
         check(ref_add(a, b) == e, "add vector against __int128", (long long)i);
-        check(jbi_w_add(a, b) == e, "jbi_w_add vector", (long long)i);
+        check(eqj(jbi_w_add(jval(a), jval(b)), e), "jbi_w_add vector", (long long)i);
         check(eqw(jbi_w2_join((uint32_t)r[0], (uint32_t)(r[0] >> 32), (uint32_t)r[1],
                               (uint32_t)(r[1] >> 32)),
                   a),
               "jbi_w2_join vector", (long long)i);
-        check(eqw(jbi_w2_add(jbi_w_words(a), jbi_w_words(b)), e), "jbi_w2_add vector",
-              (long long)i);
+        check(eqw(jbi_w2_add(words(a), words(b)), e), "jbi_w2_add vector", (long long)i);
     }
     for (i = 0; i < COUNT(jbt_wide_mul32); ++i) {
         const u64 *r = jbt_wide_mul32[i];
@@ -128,8 +144,8 @@ static void vectors(void)
         int32_t m = (int32_t)s64(r[2]);
 
         check(ref_mul32(a, m) == e, "mul32 vector against __int128", (long long)i);
-        check(jbi_w_mul32(a, m) == e, "jbi_w_mul32 vector", (long long)i);
-        check(eqw(jbi_w2_mul32(jbi_w_words(a), m), e), "jbi_w2_mul32 vector", (long long)i);
+        check(eqj(jbi_w_mul32(jval(a), m), e), "jbi_w_mul32 vector", (long long)i);
+        check(eqw(jbi_w2_mul32(words(a), m), e), "jbi_w2_mul32 vector", (long long)i);
     }
     for (i = 0; i < COUNT(jbt_wide_mul64); ++i) {
         const u64 *r = jbt_wide_mul64[i];
@@ -137,7 +153,7 @@ static void vectors(void)
         i128 e = val(r[2], r[3]);
 
         check((i128)a * b == e, "mul64 vector against __int128", (long long)i);
-        check(jbi_w_mul64(a, b) == e, "jbi_w_mul64 vector", (long long)i);
+        check(eqj(jbi_w_mul64(a, b), e), "jbi_w_mul64 vector", (long long)i);
         check(eqw(jbi_w2_mul64(a, b), e), "jbi_w2_mul64 vector", (long long)i);
     }
     for (i = 0; i < COUNT(jbt_wide_shift); ++i) {
@@ -147,25 +163,25 @@ static void vectors(void)
 
         check((i128)((u128)a >> s) == l, "shr vector against __int128", (long long)i);
         check(ref_sar(a, s) == f, "sar vector against __int128", (long long)i);
-        check(eqw(jbi_w2_shr(jbi_w_words(a), s), l), "jbi_w2_shr vector", (long long)i);
-        check(eqw(jbi_w2_sar(jbi_w_words(a), s), f), "jbi_w2_sar vector", (long long)i);
-        check(jbi_w_sar(a, s) == f, "jbi_w_sar vector", (long long)i);
+        check(eqw(jbi_w2_shr(words(a), s), l), "jbi_w2_shr vector", (long long)i);
+        check(eqw(jbi_w2_sar(words(a), s), f), "jbi_w2_sar vector", (long long)i);
+        check(eqj(jbi_w_sar(jval(a), s), f), "jbi_w_sar vector", (long long)i);
         if (a >= 0)
-            check(jbi_w_shr(a, s) == l, "jbi_w_shr vector", (long long)i);
+            check(eqj(jbi_w_shr(jval(a), s), l), "jbi_w_shr vector", (long long)i);
     }
     for (i = 0; i < COUNT(jbt_wide_bits); ++i) {
         const u64 *r = jbt_wide_bits[i];
         i128 a = val(r[0], r[1]);
-        jbi_w128 w = jbi_w_words(a);
+        jbi_w128 w = words(a);
 
         if (a >= 0) {
             check(ref_bitlen(a) == (int)r[2], "bitlen vector against __int128", (long long)i);
-            check(jbi_w_bitlen(a) == (int)r[2], "jbi_w_bitlen vector", (long long)i);
+            check(jbi_w_bitlen(jval(a)) == (int)r[2], "jbi_w_bitlen vector", (long long)i);
             check(jbi_w2_bitlen(w) == (int)r[2], "jbi_w2_bitlen vector", (long long)i);
         }
         check((a > 0) == (int)r[3] && (a < 0) == (int)r[4], "sign vector against __int128",
               (long long)i);
-        check(jbi_w_pos(a) == (int)r[3], "jbi_w_pos vector", (long long)i);
+        check(jbi_w_pos(jval(a)) == (int)r[3], "jbi_w_pos vector", (long long)i);
         check(jbi_w2_pos(w) == (int)r[3] && jbi_w2_neg(w) == (int)r[4], "jbi_w2_pos, _neg vector",
               (long long)i);
     }
@@ -174,9 +190,8 @@ static void vectors(void)
         i128 a = val(r[0], r[1]), b = val(r[2], r[3]);
 
         check((a < b) == (int)r[4], "lt vector against __int128", (long long)i);
-        check(jbi_w_lt(a, b) == (int)r[4], "jbi_w_lt vector", (long long)i);
-        check(jbi_w2_lt(jbi_w_words(a), jbi_w_words(b)) == (int)r[4], "jbi_w2_lt vector",
-              (long long)i);
+        check(jbi_w_lt(jval(a), jval(b)) == (int)r[4], "jbi_w_lt vector", (long long)i);
+        check(jbi_w2_lt(words(a), words(b)) == (int)r[4], "jbi_w2_lt vector", (long long)i);
     }
     for (i = 0; i < COUNT(jbt_wide_clamp); ++i) {
         const u64 *r = jbt_wide_clamp[i];
@@ -185,9 +200,8 @@ static void vectors(void)
 
         check((a < lo ? lo : a > hi ? hi : (i64)a) == e, "clamp vector against __int128",
               (long long)i);
-        check(jbi_w_clamp64(a, lo, hi) == e, "jbi_w_clamp64 vector", (long long)i);
-        check(jbi_w2_clamp64(jbi_w_words(a), lo, hi) == e, "jbi_w2_clamp64 vector",
-              (long long)i);
+        check(jbi_w_clamp64(jval(a), lo, hi) == e, "jbi_w_clamp64 vector", (long long)i);
+        check(jbi_w2_clamp64(words(a), lo, hi) == e, "jbi_w2_clamp64 vector", (long long)i);
     }
     for (i = 0; i < COUNT(jbt_wide_clz64); ++i) {
         const u64 *r = jbt_wide_clz64[i];
@@ -298,37 +312,66 @@ static void random_inputs(long long n)
         i64 x = s64(word()), y = s64(word()), lo, hi, d;
         int32_t m = (int32_t)(uint32_t)word();
         int s = (int)(next() % 128);
-        jbi_w128 wa = jbi_w_words(a), wb = jbi_w_words(b);
+        jbi_w128 wa = words(a), wb = words(b);
+        jbi_i128 ja = jval(a), jb = jval(b);
         i128 ra = a < 0 ? -(a + 1) : a; /* >= 0 */
+        i128 rb = b < 0 ? -(b + 1) : b; /* >= 0 */
 
-        check(jbi_w_value(wa) == a, "words round trip", t);
+        check(eqj(jbi_w_value(wa), a), "words round trip", t);
         check(eqw(jbi_w2_join((uint32_t)wa.lo, (uint32_t)(wa.lo >> 32), (uint32_t)wa.hi,
                               (uint32_t)(wa.hi >> 32)),
                   a),
               "jbi_w2_join", t);
-        check(jbi_w_add(a, b) == ref_add(a, b), "jbi_w_add", t);
+        check(eqj(jbi_w_add(ja, jb), ref_add(a, b)), "jbi_w_add", t);
         check(eqw(jbi_w2_add(wa, wb), ref_add(a, b)), "jbi_w2_add", t);
-        check(jbi_w_mul32(a, m) == ref_mul32(a, m), "jbi_w_mul32", t);
+        check(eqj(jbi_w_sub(ja, jb), (i128)((u128)a - (u128)b)), "jbi_w_sub", t);
+        check(eqw(jbi_w2_sub(wa, wb), (i128)((u128)a - (u128)b)), "jbi_w2_sub", t);
+        check(eqj(jbi_w_minus(ja), (i128)((u128)0 - (u128)a)), "jbi_w_minus", t);
+        check(eqw(jbi_w2_minus(wa), (i128)((u128)0 - (u128)a)), "jbi_w2_minus", t);
+        check(eqj(jbi_w_mul32(ja, m), ref_mul32(a, m)), "jbi_w_mul32", t);
         check(eqw(jbi_w2_mul32(wa, m), ref_mul32(a, m)), "jbi_w2_mul32", t);
-        check(jbi_w_mul64(x, y) == (i128)x * y, "jbi_w_mul64", t);
+        check(eqj(jbi_w_mul64(x, y), (i128)x * y), "jbi_w_mul64", t);
         check(eqw(jbi_w2_mul64(x, y), (i128)x * y), "jbi_w2_mul64", t);
-        check(jbi_w_shr(ra, s) == (i128)((u128)ra >> s), "jbi_w_shr", t);
+        check(eqj(jbi_w_mul(ja, jb), (i128)((u128)a * (u128)b)), "jbi_w_mul", t);
+        check(eqw(jbi_w2_mul(wa, wb), (i128)((u128)a * (u128)b)), "jbi_w2_mul", t);
+        check(eqj(jbi_w_shl(ja, s), (i128)((u128)a << s)), "jbi_w_shl", t);
+        check(eqw(jbi_w2_shl(wa, s), (i128)((u128)a << s)), "jbi_w2_shl", t);
+        check(eqj(jbi_w_shr(jval(ra), s), (i128)((u128)ra >> s)), "jbi_w_shr", t);
         check(eqw(jbi_w2_shr(wa, s), (i128)((u128)a >> s)), "jbi_w2_shr", t);
-        check(jbi_w_sar(a, s) == ref_sar(a, s), "jbi_w_sar", t);
+        check(eqj(jbi_w_sar(ja, s), ref_sar(a, s)), "jbi_w_sar", t);
         check(eqw(jbi_w2_sar(wa, s), ref_sar(a, s)), "jbi_w2_sar", t);
-        check(jbi_w_bitlen(ra) == ref_bitlen(ra), "jbi_w_bitlen", t);
-        check(jbi_w2_bitlen(jbi_w_words(ra)) == ref_bitlen(ra), "jbi_w2_bitlen", t);
-        check(jbi_w_pos(a) == (a > 0) && jbi_w2_pos(wa) == (a > 0) && jbi_w2_neg(wa) == (a < 0),
+        check(jbi_w_bitlen(jval(ra)) == ref_bitlen(ra), "jbi_w_bitlen", t);
+        check(jbi_w2_bitlen(words(ra)) == ref_bitlen(ra), "jbi_w2_bitlen", t);
+        check(jbi_w_pos(ja) == (a > 0) && jbi_w_neg(ja) == (a < 0) &&
+                  jbi_w2_pos(wa) == (a > 0) && jbi_w2_neg(wa) == (a < 0),
               "signs", t);
-        check(jbi_w_lt(a, b) == (a < b) && jbi_w2_lt(wa, wb) == (a < b), "lt", t);
+        check(jbi_w_lt(ja, jb) == (a < b) && jbi_w2_lt(wa, wb) == (a < b), "lt", t);
+        i128 imin = val(0, (u64)1 << 63);
+        if (b != 0 && !(a == imin && b == -1)) {
+            check(eqj(jbi_w_tdiv(ja, jb), a / b), "jbi_w_tdiv", t);
+            check(eqw(jbi_w2_tdiv(wa, wb), a / b), "jbi_w2_tdiv", t);
+        }
+        if (rb > 0) {
+            i128 q = a / rb;
+            i128 fl = (a % rb != 0 && a < 0) ? q - 1 : q;
+
+            check(eqj(jbi_w_floordiv(ja, jval(rb)), fl), "jbi_w_floordiv", t);
+            check(eqw(jbi_w2_floordiv(wa, words(rb)), fl), "jbi_w2_floordiv", t);
+            if (a != imin) {
+                i128 cl = (a % rb != 0 && a > 0) ? q + 1 : q;
+
+                check(eqj(jbi_w_ceildiv(ja, jval(rb)), cl), "jbi_w_ceildiv", t);
+                check(eqw(jbi_w2_ceildiv(wa, words(rb)), cl), "jbi_w2_ceildiv", t);
+            }
+        }
         lo = x < y ? x : y;
         hi = x < y ? y : x;
         /* values near the range as often as far from it */
         if (t & 1)
             a = (i128)lo + (i128)(i64)(next() % 5) - 2;
-        wa = jbi_w_words(a);
-        check(jbi_w_clamp64(a, lo, hi) == (a < lo ? lo : a > hi ? hi : (i64)a), "jbi_w_clamp64",
-              t);
+        wa = words(a);
+        check(jbi_w_clamp64(jval(a), lo, hi) == (a < lo ? lo : a > hi ? hi : (i64)a),
+              "jbi_w_clamp64", t);
         check(jbi_w2_clamp64(wa, lo, hi) == (a < lo ? lo : a > hi ? hi : (i64)a),
               "jbi_w2_clamp64", t);
         check(jbi_w_clz64((u64)x) == (x ? __builtin_clzll((u64)x) : 64), "jbi_w_clz64", t);

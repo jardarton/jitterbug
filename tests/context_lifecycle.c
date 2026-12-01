@@ -10,11 +10,18 @@
  * Threads are counted in /proc/self/task, so that part needs Linux; without
  * it the test only creates and destroys.
  */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #define _POSIX_C_SOURCE 200809L
 #include <dirent.h>
+#include <time.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
-#include <time.h>
 
 #include "core/context.h"
 
@@ -33,6 +40,9 @@ static void check(const char *what, long long got, long long want)
 /* The process's threads, or -1 if they cannot be counted. */
 static int thread_count(void)
 {
+#ifdef _WIN32
+    return -1;
+#else
     DIR *d = opendir("/proc/self/task");
     struct dirent *e;
     int n = 0;
@@ -43,13 +53,18 @@ static int thread_count(void)
         n += e->d_name[0] != '.';
     closedir(d);
     return n;
+#endif
 }
 
 static void nap(long ms)
 {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
     struct timespec ts = {0, ms * 1000000L};
 
     nanosleep(&ts, NULL);
+#endif
 }
 
 /*

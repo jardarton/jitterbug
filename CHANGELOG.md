@@ -2,6 +2,24 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## 0.3.1 — 2026-12-01
+
+Full Windows x86-64 support (MinGW-w64 UCRT and native MSVC); no public API or ABI changes (soversion `0.3`, `find_package(jitterbug 0.3)`).
+
+### Added
+
+- **Native Win32 thread pool (`src/soft/workers.c`):** replaced pthreads on `_WIN32` with `CreateThread`, `SRWLOCK` and `CONDITION_VARIABLE`, removing the `winpthreads` / `Threads::Threads` dependency on Windows (`CMakeLists.txt`, `cmake/jitterbugConfig.cmake.in`, `flake.nix`).
+- **MSVC portability (`src/core/compiler.h`, `src/raster/wide.h`, `CMakeLists.txt`):**
+  - Portable compiler attribute and bit-scan helpers (`JBI_ALWAYS_INLINE`, `JBI_NOINLINE`, `JBI_RETURN_ADDRESS()`, `jbi_clz32`, `jbi_ctz32`, `jbi_popcount32`), replacing raw GNU extensions across the core, Vulkan backend and tools, and refusing `/fp:fast` (`_M_FP_FAST`) in `src/core/assumptions.c`.
+  - Complete portable two-word 128-bit integer fallback (`jbi_i128` aliasing `jbi_w128` when `__int128` is absent or `JBI_WIDE_WORDS` is defined, with two-word `sub`, `minus`, `mul`, `shl`, `tdiv`, `floordiv` and `ceildiv`) used across `src/raster/setup.c`, `src/raster/persp.h`, `src/soft/raster_hires.c` and `src/geom/split.c`.
+  - MSVC CMake flags (`/W4`, `/fp:strict`, `/D_CRT_SECURE_NO_WARNINGS`, `/wd5105`, `/wd5287`) and UCRT C11 fixes (`max_align_t` in `src/api/jbm.c`, `S_ISDIR` in `tests/seed_replay.c`).
+- **Full Windows test suite:** expanded `checks.windows` to build and run all 356 registered tests under Wine (MinGW-w64 UCRT, zero non-Windows DLL imports), and verified native Windows 10 builds with MSVC 19.44 (`/W4 /WX /fp:strict`, 331/331 tests passing, byte-identical hashes) and NVIDIA GTX 1050 Ti / Intel UHD 630 Vulkan (`tools/windows/run.ps1`, 48/48 steps, 0 TDRs).
+
+### Fixed
+
+- **Sequence-point undefined behaviour in `tests/seed_multi.c`:** separated `u32(p)` from `p->pos += ...` (caught by MSVC's right-to-left evaluation order).
+- **Windows line endings and file replacement in tests/examples:** wrote CMake-generated test fixtures with explicit LF line endings (`file(CONFIGURE ... NEWLINE_STYLE LF)`), opened temporary conformance tables in binary mode (`"wb"`), and retried `MoveFileExA` briefly on sharing conflicts for concurrent `first-light-headless --record` runs.
+
 ## 0.3.0 — 2026-11-29
 
 The optional Vulkan backend: identical pixels on a GPU. The API grows by addition only (two `jb_config` fields at its end, two functions, one result code, one backend enum and a new header for the backend), so code written for 0.2 builds unchanged; programs are rebuilt for the new soversion `0.3` (`find_package(jitterbug 0.3)`).

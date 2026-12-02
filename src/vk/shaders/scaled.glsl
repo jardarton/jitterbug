@@ -87,18 +87,55 @@ int hdither(int x, int y)
     return dither_matrix[(div_n(y) & 3) * 4 + (div_n(x) & 3)];
 }
 
+// floor(num / d) for an int64 num, 0 < d < 2^31 and a quotient within
+// int, with r the remainder, in [0, d), from f, an estimate of num / d
+// within 1 of it: q = floor(f) is the floor or one either side of it, and
+// the exact remainder num - q d (int64) says which, moved into [0, d) by
+// one d at most. No 64-bit division, which the device makes a long
+// sequence of 32-bit steps (wide.glsl's jbi_w_floordiv64), on the scaled
+// pass's per-row path (hedge). The caller's f is from floats of int32
+// factors, each exact (under 2^24), whose products and sums round by at
+// most 2^-24 of themselves and whose quotient by at most 2.5 ULP, under
+// 2.5 2^-23 of itself (Vulkan's precision): with every term at most
+// 2^15 d, f is within 1/64 of num / d. (A loop moving r a d at a time
+// would hold for any f, but on lavapipe a loop per pixel is a hundred
+// times slower, though it never runs more than once; the parity fuzz
+// checks the bound on lavapipe and the GPUs.)
+int floor_div_est(int64_t num, int d, float f, out int64_t r)
+{
+    int q = int(floor(f));
+
+    r = jbi_w_subw64(num, jbi_w_mulw64(jbi_w_from32(q), jbi_w_from32(d)));
+    if (r < jbi_w_from32(0)) {
+        --q;
+        r = jbi_w_addw64(r, jbi_w_from32(d));
+    } else if (r >= jbi_w_from32(d)) {
+        ++q;
+        r = jbi_w_subw64(r, jbi_w_from32(d));
+    }
+    return q;
+}
+
 // ---------------------------------------------------------------------------
 // Triangles
 
 // The first scaled column at or right of the edge a-b on the row at yq
-// (1/256 scaled pixels), ya < yb: the products are under 2^45 (setup.c).
+// (1/256 scaled pixels), ya < yb, ya <= yq <= yb (htri_span's rows):
+// ceil(num / d), num = xa dy + (yq - ya)(xb - xa) and d = 256 dy. The
+// products are under 2^45 (setup.c), so num is int64, but d is under 2^29
+// (dy is at most 513 1/4 1x pixels, 2^20 at 8x in 1/256 scaled pixels)
+// and the quotient a column, between xa / 256 and xb / 256, under 2^15
+// (each term of num under 2^15 d): floor_div_est's.
 int hedge(int xa, int ya, int xb, int yb, int yq)
 {
-    int64_t dy = jbi_w_from32(yb - ya);
-    int64_t num = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(xa), dy),
+    int dy = yb - ya, d = dy * 256;
+    int64_t num = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(xa), jbi_w_from32(dy)),
                                jbi_w_mulw64(jbi_w_from32(yq - ya), jbi_w_from32(xb - xa)));
+    int64_t r;
+    int q = floor_div_est(
+        num, d, (float(xa) * float(dy) + float(yq - ya) * float(xb - xa)) / float(d), r);
 
-    return int(jbi_w_ceildiv64(num, jbi_w_mulw64(dy, jbi_w_from32(256))));
+    return r != jbi_w_from32(0) ? q + 1 : q; // the floor q, and the ceiling
 }
 
 // A scaled triangle's span on row y, [xl, xr) in its bounds; false if
@@ -187,6 +224,10 @@ void apply_htri(uint base, int y, int x0)
 {
     int xl, xr;
 
+    // Pixels x0..x0 + 7 outside the record's columns, which hold every
+    // span: nothing to draw, and no span to find.
+    if (x0 > rec_int(base, 4u) || x0 + 8 <= rec_int(base, 2u))
+        return;
     if (!htri_span(base, y, xl, xr))
         return;
     int lo = max(xl, x0), hi = min(xr, x0 + 8);

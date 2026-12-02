@@ -187,10 +187,14 @@
  * it. The policy hands a DRAW's palette slots of their own until its pool
  * fills (policy.h, "The pool"), so a frame's run of released draws, which
  * at 1x on one thread loads a palette every few primitives, is no longer
- * cut at each load: only where the pool starts again at slot 0 while a
- * record still reads it, or where a draw writes a CLUT still to come. A
- * pending load is recorded before the copy (jbi_vk_cmd), as it came
- * before it.
+ * cut at each load, only at a SNAPSHOT that meets it: one whose slots
+ * overlap pool_lo..pool_hi - 1, which spans every entry from the lowest
+ * slot a held record reads to the end of the highest (so once the pool
+ * has started again at slot 0 under a held record of slot 256, say, a
+ * snapshot into 0 still passes, and the next one into 256 draws the run
+ * first), or one whose CLUT, wrapping at x = 1024, lies in a tile a held
+ * record may write. A pending load is recorded before the copy
+ * (jbi_vk_cmd), as it came before it.
  *
  * Dispatches (jbi_vk_draw_queue). The records, in order, a pass at a
  * time (the 1x pass, then above 1x the scaled pass: each record says

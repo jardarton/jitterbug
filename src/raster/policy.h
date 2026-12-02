@@ -25,7 +25,8 @@
  *                   when nothing was queued (a flush asked for, or a pool
  *                   filled by primitives that draw nothing). Nothing
  *                   queued refers to the pool any more, and the cached
- *                   palette is kept at its start.
+ *                   palette is kept at its start. Never without a queue
+ *                   (mode, below), which has nothing to drain.
  *   SNAPSHOT        copy the n entries of the CLUT at (x, y) out of the 1x
  *                   VRAM, as everything before it has left them, into pool
  *                   slots slot..slot + n - 1. The CLUT wraps at x = 1024:
@@ -63,17 +64,28 @@
  *   - the work it records keeps the events' order wherever they touch the
  *     same memory: a SNAPSHOT or RESOLVE reads VRAM after everything
  *     earlier that writes it and before anything later; and the palette
- *     slots a queued primitive reads are read before a later PALETTE_MOVE,
- *     SNAPSHOT or PALETTE_RESTORE writes them (after a FLUSH or ALONE the
- *     policy reuses every slot but the cached palette's), and a
- *     PALETTE_SAVE reads its slots before any later event writes them.
+ *     slots a queued primitive, or a DRAW the sink holds, reads are read
+ *     before a later PALETTE_MOVE, SNAPSHOT or PALETTE_RESTORE writes them
+ *     (after a FLUSH or ALONE the policy reuses every slot but the cached
+ *     palette's; without a queue it reuses a slot only as "The pool"
+ *     says, which a sink holding DRAWs must check), and a PALETTE_SAVE
+ *     reads its slots before any later event writes them.
  *
  * The pool. The backend owns a palette pool of pool_size entries;
  * jbi_tex_source.clut of a queued primitive points at its slot there. The
- * policy hands out slots in order and reuses the pool after every flush,
- * keeping only the cached palette, moved to the start; a load that does
- * not fit flushes first. The rules of the cache itself (src/soft/soft.c,
- * "The CLUT cache") are kept here.
+ * policy hands out slots in order. With a queue it reuses the pool after
+ * every flush, keeping only the cached palette, moved to the start; a
+ * load that does not fit flushes first. Without one (DRAW) it goes on
+ * through the whole pool, flushes or not, so that each load's palette has
+ * slots of its own for as long as the pool lasts, and only a load that
+ * does not fit starts again at the pool's start (as after a rollback,
+ * whose PALETTE_RESTORE puts the cached palette there): a sink that draws
+ * each DRAW at once can ignore this, and one that holds a run of DRAWs to
+ * draw them together (a GPU backend: src/vk/vk.c) can take a SNAPSHOT
+ * ahead of the run it holds wherever the run writes none of its CLUT's
+ * pixels and reads none of its slots, which is nearly always so. The
+ * rules of the cache itself (src/soft/soft.c, "The CLUT cache") are kept
+ * here.
  *
  * Tiles. Hazards and staleness are tracked in 32x32-pixel tiles of the 1x
  * VRAM, a 32-bit mask of columns per tile row. A primitive's reads are its
@@ -196,7 +208,8 @@ typedef struct jbi_policy {
     int clut_x, clut_y; /* the CLUT it was loaded from */
     int clut_n;         /* entries loaded: 16 or 256 */
     int clut_at;        /* the palette's pool slot */
-    int pool_used;      /* pool entries that queued primitives may refer to */
+    int pool_used;      /* pool entries that queued primitives may refer to;
+                           without a queue, where the next load goes */
 
     /* What a checkpoint restores. */
     struct {

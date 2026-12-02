@@ -14,6 +14,10 @@
  *   alone      self-sampling primitives
  *   stale      stale tiles marked and filled in with exact_1x off
  *   pool       a full palette pool, with and without anything queued
+ *   draw pool  without a queue, slots in turn through the whole pool
+ *              (flushes, transfers, checkpoints and changes of mode
+ *              between), started again only when full, and no slot a
+ *              load wrote reused before then
  *   wrap       a CLUT that wraps at x = 1024
  *   queue      a full queue, and no queue at all
  *   checkpoint the cached palette and stale tiles saved and restored
@@ -404,7 +408,7 @@ static void test_empty(void)
     submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 448));
     expect("empty, no queue: drawn with the palette", "draw@0");
     submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 480));
-    expect("empty, no queue: a load goes to the pool's start", "snap0,480:256@0 draw@0");
+    expect("empty, no queue: a load takes the next slots", "snap0,480:256@16 draw@16");
 }
 
 static void test_kept(void)
@@ -707,6 +711,169 @@ static void test_pool(void)
            "snap0,400:256@0 snap0,401:256@256 move256>0:256 snap0,402:256@256");
 }
 
+/*
+ * Without a queue every primitive is a DRAW, which a sink may hold to draw
+ * a run of them together (src/vk/vk.c), each with the slot it was given:
+ * so each load takes the slots after the last, through flushes and
+ * transfers, and only one that does not fit goes back to the pool's start,
+ * with no event of its own (nothing to drain, no PALETTE_MOVE). Then a
+ * model of the pool over a long random stream: no load writes a slot that
+ * another load wrote since the pool last started again (from 0, and only
+ * when full), across checkpoints, whose rollback puts the cached palette
+ * back at 0 and goes on after it.
+ */
+static int last_slot, last_n;
+
+static void sink_last(void *user, const jbi_policy_event *e)
+{
+    if (e->kind == JBI_POLICY_SNAPSHOT) {
+        last_slot = e->slot;
+        last_n = e->n;
+    }
+    sink(user, e);
+}
+
+static void draw_pool_model(void)
+{
+    static unsigned char used[POOL];
+    jbi_policy pol;
+    unsigned r = 12345;
+    int restarts = 0, start = 0, bad = 0, in_checkpoint = 0;
+
+    if (!jbi_policy_init(&pol, POOL, 1, sink_last, NULL)) {
+        printf("FAIL: a pool of %d refused\n", POOL);
+        exit(1);
+    }
+    pool_now = POOL;
+    jbi_policy_set_mode(&pol, 0, 0, 0);
+    memset(used, 0, sizeof used);
+    for (int i = 0; i < 20000 && !bad; ++i) {
+        int op, depth;
+        jbi_prim p;
+
+        r = r * 1103515245u + 12345u;
+        /* checkpoints begun now and then, rolled back rarely enough for
+           the pool to fill between */
+        op = (int)(r >> 16) % 64;
+        if (op == 5 && (r >> 24) % 64 != 0)
+            op = 6;
+        depth = (r >> 12) & 1 ? 8 : 4;
+        p = sprite(512, 256, 16, 16, depth, 64, 0, 16 * (int)((r >> 8) % 4),
+                   256 + (int)((r >> 20) % 200));
+        if (op == 0)
+            p.row0 = 1, p.row1 = 0; /* draws nothing, loads all the same */
+        last_n = 0;
+        if (op == 1) {
+            jbi_policy_flush(&pol);
+        } else if (op == 2) {
+            jbi_policy_load(&pol);
+        } else if (op == 3) {
+            jbi_policy_clear_cache(&pol);
+        } else if (op == 4 && !in_checkpoint) {
+            jbi_policy_checkpoint_begin(&pol);
+            in_checkpoint = 1;
+        } else if (op == 5 && in_checkpoint) {
+            jbi_policy_checkpoint_rollback(&pol);
+            in_checkpoint = 0;
+            memset(used, 0, sizeof used);
+            if (pol.clut_valid)
+                memset(used, 1, (size_t)pol.clut_n);
+            start = pol.clut_valid ? pol.clut_n : 0;
+        } else {
+            jbi_policy_submit(&pol, &p);
+        }
+        /* the log is not kept: it would fill */
+        got_len = 0;
+        got[0] = '\0';
+        if (last_n == 0)
+            continue;
+        if (last_slot != start) {
+            /* started again: from 0, and only when the load did not fit */
+            if (last_slot != 0 || start + last_n <= POOL)
+                bad = 1;
+            memset(used, 0, sizeof used);
+            ++restarts;
+        }
+        for (int k = last_slot; k < last_slot + last_n && !bad; ++k)
+            bad = used[k];
+        memset(used + last_slot, 1, (size_t)last_n);
+        start = last_slot + last_n;
+    }
+    if (bad || restarts < 3) {
+        ++failures;
+        printf("FAIL draw pool: a slot reused before the pool filled (%d restarts)\n", restarts);
+    }
+}
+
+static void test_draw_pool(void)
+{
+    jbi_policy pol;
+    jbi_prim clipped = sprite(512, 256, 16, 16, 8, 64, 0, 0, 400);
+
+    init(&pol, 0, 0, 0, 1, POOL);
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 400));
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 401));
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 401));
+    expect("draw pool: slots in turn", "snap0,400:16@0 draw@0 snap0,401:256@16 draw@16 draw@16");
+    jbi_policy_flush(&pol);
+    jbi_policy_load(&pol);
+    jbi_policy_copy(&pol, 0, 0, 0, 0, 16, 16);
+    jbi_policy_store(&pol);
+    jbi_policy_scanout(&pol, 0, 0, 320, 240, 0, 1);
+    expect("draw pool: no move at a flush or a transfer", "");
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 401));
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 402));
+    expect("draw pool: the cached palette where it was, the next after it",
+           "draw@16 snap0,402:16@272 draw@272");
+    jbi_policy_clear_cache(&pol);
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 402));
+    expect("draw pool: the same CLUT after clear_cache, new slots", "snap0,402:16@288 draw@288");
+
+    /* A checkpoint: saved where it is, put back at 0, the next load after
+       it there. */
+    jbi_policy_checkpoint_begin(&pol);
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 403));
+    jbi_policy_checkpoint_rollback(&pol);
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 402));
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 403));
+    expect("draw pool: a checkpoint",
+           "save@288:16 snap0,403:256@304 draw@304 restore@0:16 draw@0 snap0,403:256@16 draw@16");
+
+    /* The smallest pool: full, started again at 0 with no event of its
+       own; a load by a primitive that draws nothing takes slots too. */
+    init(&pol, 0, 0, 0, 1, JBI_POLICY_POOL_MIN);
+    for (int i = 0; i < 3; ++i)
+        submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 400 + i));
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 403));
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 404));
+    clipped.row0 = 1;
+    clipped.row1 = 0;
+    jbi_policy_submit(&pol, &clipped);
+    expect("draw pool: 512, full and started again",
+           "snap0,400:256@0 draw@0 snap0,401:256@256 draw@256 snap0,402:256@0 draw@0 "
+           "snap0,403:16@256 draw@256 snap0,404:256@0 draw@0 snap0,400:256@256");
+
+    /* To a queue and back: the queue goes on from where the pool is and
+       keeps its own rules (a flush moves the cached palette to 0); then
+       without one, after the flush set_mode needs, from there. */
+    init(&pol, 0, 0, 0, 1, POOL);
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 400));
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 401));
+    jbi_policy_flush(&pol);
+    jbi_policy_set_mode(&pol, QUEUE, 1, 0);
+    submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 401));
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 402));
+    jbi_policy_flush(&pol);
+    jbi_policy_set_mode(&pol, 0, 0, 0);
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 402));
+    submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 403));
+    expect("draw pool: to a queue and back",
+           "snap0,400:16@0 draw@0 snap0,401:256@16 draw@16 queue@16 snap0,402:16@272 queue@272 "
+           "flush2 move272>0:16 draw@0 snap0,403:16@16 draw@16");
+
+    draw_pool_model();
+}
+
 static void test_wrap(void)
 {
     jbi_policy pol;
@@ -776,6 +943,7 @@ int main(void)
     test_alone();
     test_stale();
     test_pool();
+    test_draw_pool();
     test_wrap();
     test_queue();
     test_checkpoint();

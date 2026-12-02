@@ -208,13 +208,16 @@ int jbi_policy_skips_1x(const jbi_policy *pol)
 }
 
 /* The queue just drawn: its tiles forgotten, and the pool reused but for
-   the cached palette, which moves to the start. */
+   the cached palette, which moves to the start. Without a queue there is
+   nothing to drain, and the pool goes on from where it is (clut_use). */
 static void drained(jbi_policy *pol)
 {
     pol->queued = 0;
     memset(&pol->dirty, 0, sizeof pol->dirty);
     memset(&pol->dirty_1x, 0, sizeof pol->dirty_1x);
     memset(&pol->reads, 0, sizeof pol->reads);
+    if (pol->queue_max == 0)
+        return;
     if (pol->clut_valid && pol->clut_at != 0) {
         jbi_policy_event e = event(JBI_POLICY_PALETTE_MOVE);
 
@@ -314,19 +317,28 @@ static int clut_misses(const jbi_policy *pol, const jbi_prim *p)
            clut_entries(p) > pol->clut_n;
 }
 
-/* The pool slot of the palette p draws with, copied out of the 1x VRAM
-   first when load is set: VRAM there must be as the commands before p
-   left it. */
+/*
+ * The pool slot of the palette p draws with, copied out of the 1x VRAM
+ * first when load is set: VRAM there must be as the commands before p
+ * left it. Each load takes the next slots. Queued, a load that does not
+ * fit flushes first. Drawn at once (no queue), nothing the policy holds
+ * refers to the pool, but a sink that holds DRAWs to draw them together
+ * (policy.h, "The pool") reads each one's slot later: loads go on through
+ * the whole pool, every DRAW's palette in slots of its own, and only one
+ * that does not fit starts again at the pool's start.
+ */
 static int clut_use(jbi_policy *pol, const jbi_prim *p, int load)
 {
     if (load) {
         jbi_policy_event e = event(JBI_POLICY_SNAPSHOT);
         int n = clut_entries(p);
 
-        if (pol->queue_max == 0)
-            pol->pool_used = 0; /* drawn at once: nothing else refers to the pool */
-        else if (pol->pool_used + n > pol->pool_size)
-            jbi_policy_flush(pol);
+        if (pol->pool_used + n > pol->pool_size) {
+            if (pol->queue_max == 0)
+                pol->pool_used = 0;
+            else
+                jbi_policy_flush(pol);
+        }
         /* After a flush at most the cached 256 entries are in use, and the
            pool holds at least two such palettes (JBI_POLICY_POOL_MIN). */
         assert(pol->pool_used + n <= pol->pool_size);

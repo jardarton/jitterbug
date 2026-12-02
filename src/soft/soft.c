@@ -55,7 +55,9 @@
  * filled in) into the backend's palette pool, and every primitive drawn
  * with that palette points at the copy (jbi_tex_source.clut), at any scale
  * and in both passes. The pool is reused after each flush, keeping the
- * cached palette; a load that does not fit flushes first. A primitive with
+ * cached palette; a load that does not fit flushes first. Drawn at once
+ * (one thread at 1x), each load takes the next slots, and the pool starts
+ * again only when full (src/raster/policy.h, "The pool"). A primitive with
  * a cached palette reads no CLUT from VRAM, so its CLUT counts in no tile
  * hazard. With the cache off (set_clut_cache) primitives read their CLUTs
  * from VRAM as they draw, as the seed did.

@@ -207,17 +207,10 @@ int jbi_policy_skips_1x(const jbi_policy *pol)
     return pol->scaled && !pol->exact_1x;
 }
 
-/* The queue just drawn: its tiles forgotten, and the pool reused but for
-   the cached palette, which moves to the start. Without a queue there is
-   nothing to drain, and the pool goes on from where it is (clut_use). */
-static void drained(jbi_policy *pol)
+/* The pool reused but for the cached palette, which moves to the start:
+   nothing queued refers to it any more. */
+static void pool_restart(jbi_policy *pol)
 {
-    pol->queued = 0;
-    memset(&pol->dirty, 0, sizeof pol->dirty);
-    memset(&pol->dirty_1x, 0, sizeof pol->dirty_1x);
-    memset(&pol->reads, 0, sizeof pol->reads);
-    if (pol->queue_max == 0)
-        return;
     if (pol->clut_valid && pol->clut_at != 0) {
         jbi_policy_event e = event(JBI_POLICY_PALETTE_MOVE);
 
@@ -228,6 +221,19 @@ static void drained(jbi_policy *pol)
         pol->clut_at = 0;
     }
     pol->pool_used = pol->clut_valid ? pol->clut_n : 0;
+}
+
+/* The queue just drawn: its tiles forgotten, and the pool restarted.
+   Without a queue there is nothing to drain, and the pool goes on from
+   where it is (clut_use) until a queue begins (jbi_policy_set_mode). */
+static void drained(jbi_policy *pol)
+{
+    pol->queued = 0;
+    memset(&pol->dirty, 0, sizeof pol->dirty);
+    memset(&pol->dirty_1x, 0, sizeof pol->dirty_1x);
+    memset(&pol->reads, 0, sizeof pol->reads);
+    if (pol->queue_max > 0)
+        pool_restart(pol);
 }
 
 void jbi_policy_flush(jbi_policy *pol)
@@ -561,6 +567,12 @@ void jbi_policy_set_mode(jbi_policy *pol, int queue, int split, int scaled)
         memset(&pol->stale, 0, sizeof pol->stale);
         pol->stale_any = 0;
     }
+    /* A queue begins with the pool as a flush leaves it, the cached
+       palette at its start (a PALETTE_MOVE where it is not), as if the
+       DRAWs before had used slot 0 alone: where the pool fills, and so
+       where the queue flushes for it, is the queue's own and no DRAW's. */
+    if (pol->queue_max == 0 && queue > 0)
+        pool_restart(pol);
     pol->queue_max = queue;
     pol->split = split != 0;
     pol->scaled = scaled != 0;

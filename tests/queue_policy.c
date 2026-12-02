@@ -805,6 +805,59 @@ static void draw_pool_model(void)
     }
 }
 
+/*
+ * From no queue to a queue with the pool full: 256 8-bit loads by
+ * primitives that draw nothing (each into slots of its own, the last at
+ * 65280), with or without clear_cache after them, then a queue: a
+ * primitive drawn with the last palette (a hit, or a load after
+ * clear_cache) and a load of another CLUT. The queue must flush where
+ * 0.3.1's did, when every DRAW's palette went to slot 0: so the same
+ * stream after a single load (that state) must give the same events,
+ * and those are 0.3.1's (both queued, nothing flushed until asked). A
+ * flush there would draw the first one early, which a raw read shows.
+ */
+static void to_queue(int clear)
+{
+    static const char *want[2] = {
+        "queue@0 snap0,300:256@256 queue@256 flush2 move256>0:256",
+        "snap0,255:256@0 queue@0 snap0,300:256@256 queue@256 flush2 move256>0:256",
+    };
+    char after[2][512];
+    jbi_policy pol;
+    jbi_prim clipped = sprite(512, 256, 16, 16, 8, 64, 0, 0, 0);
+
+    clipped.row0 = 1;
+    clipped.row1 = 0;
+    for (int run = 0; run < 2; ++run) {
+        init(&pol, 0, 0, 0, 1, POOL);
+        /* run 0: the pool filled; run 1: the last load alone */
+        for (int y = run ? 255 : 0; y < 256; ++y) {
+            clipped.tex.clut_y = y;
+            jbi_policy_submit(&pol, &clipped);
+        }
+        if (clear)
+            jbi_policy_clear_cache(&pol);
+        expect("to a queue: the loads", run ? "snap0,255:256@0" : got);
+        jbi_policy_flush(&pol);
+        jbi_policy_set_mode(&pol, QUEUE, 1, 0);
+        expect(run ? "to a queue: from one load, nothing to move"
+                   : clear ? "to a queue: from a full pool, no palette cached"
+                           : "to a queue: from a full pool, the cached palette moved to 0",
+               run || clear ? "" : "move65280>0:256");
+        submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 255));
+        submit(&pol, sprite(600, 300, 16, 16, 8, 64, 0, 0, 300));
+        jbi_policy_flush(&pol);
+        snprintf(after[run], sizeof after[run], "%s", got);
+        expect(clear ? "to a queue after clear_cache: as 0.3.1" : "to a queue: as 0.3.1",
+               want[clear]);
+    }
+    if (strcmp(after[0], after[1]) != 0) {
+        ++failures;
+        printf("FAIL to a queue: after a full pool \"%s\", after one load \"%s\"\n", after[0],
+               after[1]);
+    }
+}
+
 static void test_draw_pool(void)
 {
     jbi_policy pol;
@@ -853,9 +906,10 @@ static void test_draw_pool(void)
            "snap0,400:256@0 draw@0 snap0,401:256@256 draw@256 snap0,402:256@0 draw@0 "
            "snap0,403:16@256 draw@256 snap0,404:256@0 draw@0 snap0,400:256@256");
 
-    /* To a queue and back: the queue goes on from where the pool is and
-       keeps its own rules (a flush moves the cached palette to 0); then
-       without one, after the flush set_mode needs, from there. */
+    /* To a queue and back: the queue begins with the cached palette moved
+       to slot 0 and the pool after it, as a flush leaves it, and keeps its
+       own rules; then without one, after the flush set_mode needs, the
+       DRAWs go on from there. */
     init(&pol, 0, 0, 0, 1, POOL);
     submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 400));
     submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 0, 401));
@@ -868,9 +922,11 @@ static void test_draw_pool(void)
     submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 402));
     submit(&pol, sprite(512, 256, 16, 16, 4, 64, 0, 0, 403));
     expect("draw pool: to a queue and back",
-           "snap0,400:16@0 draw@0 snap0,401:256@16 draw@16 queue@16 snap0,402:16@272 queue@272 "
-           "flush2 move272>0:16 draw@0 snap0,403:16@16 draw@16");
+           "snap0,400:16@0 draw@0 snap0,401:256@16 draw@16 move16>0:256 queue@0 "
+           "snap0,402:16@256 queue@256 flush2 move256>0:16 draw@0 snap0,403:16@16 draw@16");
 
+    to_queue(0);
+    to_queue(1);
     draw_pool_model();
 }
 

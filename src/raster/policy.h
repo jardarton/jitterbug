@@ -26,7 +26,10 @@
  *                   filled by primitives that draw nothing). Nothing
  *                   queued refers to the pool any more, and the cached
  *                   palette is kept at its start. Never without a queue
- *                   (mode, below), which has nothing to drain.
+ *                   (mode, below), which has nothing to drain, but also
+ *                   when a queue begins (jbi_policy_set_mode from no
+ *                   queue), the DRAWs before it having taken slots
+ *                   anywhere in the pool ("The pool").
  *   SNAPSHOT        copy the n entries of the CLUT at (x, y) out of the 1x
  *                   VRAM, as everything before it has left them, into pool
  *                   slots slot..slot + n - 1. The CLUT wraps at x = 1024:
@@ -83,7 +86,11 @@
  * each DRAW at once can ignore this, and one that holds a run of DRAWs to
  * draw them together (a GPU backend: src/vk/vk.c) can take a SNAPSHOT
  * ahead of the run it holds wherever the run writes none of its CLUT's
- * pixels and reads none of its slots, which is nearly always so. The
+ * pixels and reads none of its slots, which is nearly always so. Where the
+ * pool is in DRAW mode never shows: a queue that begins after it starts
+ * from the pool as a flush leaves it, the cached palette moved to slot 0
+ * (PALETTE_MOVE), so that the queue fills the pool and flushes for it
+ * exactly where it would had every DRAW's palette gone to slot 0. The
  * rules of the cache itself (src/soft/soft.c, "The CLUT cache") are kept
  * here.
  *
@@ -229,7 +236,8 @@ int jbi_policy_init(jbi_policy *pol, int pool_size, int exact_1x, jbi_policy_sin
 
 /* The backend's mode (above), with nothing queued: after jbi_policy_flush,
    or after jbi_policy_configure when scaled changes (nothing may be stale
-   then). queue is 0 or at least 1, and 0 needs !scaled. */
+   then). queue is 0 or at least 1, and 0 needs !scaled. From no queue to
+   a queue it may emit a PALETTE_MOVE ("The pool"). */
 void jbi_policy_set_mode(jbi_policy *pol, int queue, int split, int scaled);
 
 /* A decoded primitive, in command order. */

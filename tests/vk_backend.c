@@ -1928,7 +1928,7 @@ static void pool_filled(int threads)
  *     rectangle: a raw read finds its pixel undrawn, and a POKE there
  *     before the flush is drawn over.
  */
-static void test_released_snapshots(void)
+static void released_snapshots(void)
 {
     uint16_t pal[256], one, before;
     jbi_prim p;
@@ -2000,6 +2000,19 @@ static void test_released_snapshots(void)
     compare_raw(700, 450, pal[5], "a queue after a full pool: the hit drawn over a POKE");
     vk->set_threads(vk, 1);
     soft->set_threads(soft, 1);
+}
+
+/* The random stream left as it was: later parts search it for rare cases
+   (test_scaled_draw's slivers beyond 64 bits, a few thousand tries), and
+   what they reach must not depend on how much of it this part draws
+   (taking it from where this part leaves it, a clang Release build's
+   search at 4x on four threads fell short). */
+static void test_released_snapshots(void)
+{
+    uint64_t kept = rng;
+
+    released_snapshots();
+    rng = kept;
 }
 
 static void test_pool_lifetime(void)

@@ -27,10 +27,18 @@ static const uint32_t spv_average[] = {
 #include "average.spv.inc"
 };
 
-static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, VkPipeline *out)
+/*
+ * The pipeline of one shader. A shader's specialization constant 0 (a
+ * VkBool32) is spec when spec is not NULL, else its default: draw.comp's
+ * FORCE_WIDE, set for jbi_vk_options.force_wide alone.
+ */
+static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, const VkBool32 *spec,
+                         VkPipeline *out)
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
+    VkSpecializationMapEntry entry;
+    VkSpecializationInfo special;
     VkShaderModule m;
     VkResult r;
 
@@ -47,6 +55,16 @@ static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, VkPipeli
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     info.stage.module = m;
     info.stage.pName = "main";
+    if (spec != NULL) {
+        entry.constantID = 0;
+        entry.offset = 0;
+        entry.size = sizeof *spec;
+        special.mapEntryCount = 1;
+        special.pMapEntries = &entry;
+        special.dataSize = sizeof *spec;
+        special.pData = spec;
+        info.stage.pSpecializationInfo = &special;
+    }
     info.layout = s->layout;
     r = JBI_VK_TRY(&s->dev, CreateComputePipelines, s->dev.device, VK_NULL_HANDLE, 1, &info, NULL,
                    out);
@@ -72,8 +90,12 @@ int jbi_vk_pipelines_create(jbi_vk *s)
         [JBI_VK_PIPE_AVERAGE] = {spv_average, sizeof spv_average},
     };
 
+    const VkBool32 force_wide = VK_TRUE;
+
     for (int i = 0; i < JBI_VK_PIPES; ++i) {
-        VkResult r = pipeline(s, shaders[i].code, shaders[i].bytes, &s->pipes[i]);
+        VkResult r = pipeline(s, shaders[i].code, shaders[i].bytes,
+                              i == JBI_VK_PIPE_DRAW && s->force_wide ? &force_wide : NULL,
+                              &s->pipes[i]);
 
         if (r != VK_SUCCESS) {
             jbi_vk_log(&s->dev, "jitterbug: a Vulkan compute pipeline failed (%d)", (int)r);

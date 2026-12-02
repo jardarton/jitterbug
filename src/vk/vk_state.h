@@ -218,6 +218,7 @@ struct jbi_vk {
     jbi_backend_test test;         /* the test-only operations (vk.c) */
     long unsupported;
     int phantom_rects; /* jbi_vk_options' (tests only) */
+    int force_wide;    /* jbi_vk_options' (tests only) */
     int drop_readbacks; /* jbi_vk_options' (tests only) */
     uint64_t drop_at;   /* jbi_vk_options.drop_submission's count of submits (tests only) */
     uint32_t readbacks; /* readbacks recorded: each one's mark (transfer.c) */

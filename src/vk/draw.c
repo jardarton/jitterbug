@@ -107,7 +107,7 @@ _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,
                "draw.comp: the kinds");
 _Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_RAW == 2 && JBI_RM_SEMI == 4 && JBI_RM_DITHER == 8 &&
-                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32,
+                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32 && JBI_RM_WIDE == 64,
                "draw.comp: the mode bits");
 _Static_assert(JBI_REC_NO_CLUT < 0, "texture.glsl: no palette is a negative slot");
 _Static_assert(JBI_PERSP_ATTRS == 5, "texture.glsl: u, v, r, g, b");

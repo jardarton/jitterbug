@@ -74,6 +74,13 @@ layout(push_constant) uniform Push {
 #define RM_DITHER 8u
 #define RM_CHECK_MASK 16u
 #define RM_PERSP 32u
+#define RM_WIDE 64u
+// Tests only (jbi_vk_options.force_wide, shaders.c): every scaled
+// triangle drawn by the 128-bit route, as raster_hires.c's
+// JBI_HIRES_FORCE_WIDE, against which the 64-bit route is checked
+// (scaled.glsl, apply_htri). False in the library's pipelines, which so
+// have no trace of it.
+layout(constant_id = 0) const bool FORCE_WIDE = false;
 // jbi_tri_rec's perspective record (draw.c checks it).
 #define TRI_PERSP 62u
 

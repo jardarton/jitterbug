@@ -2103,6 +2103,12 @@ endif()
 #                              every feature together (all, vram, precise,
 #                              preload) at 2x to 8x, exact_1x on and off,
 #                              one thread and four
+#   parity_fuzz_draw_<N>x_int_vk, parity_vk_wide_<N>x, parity_vk_wide_<N>x_int
+#                              the scaled triangles' 64-bit and 128-bit
+#                              routes at 2x to 8x: drawing streams with
+#                              integer vertices alone, and Vulkan as routed
+#                              against Vulkan with every triangle wide
+#                              (vk-wide), with and without precise vertices
 #   parity_lines_lp256_vk, parity_lines_3x_lp256_vk,
 #   parity_seed_lines_lp256_vk lines on lavapipe's 8-wide vectors (x86-64)
 #   seed_11-hires_skip_1x_vk ... seed_20-hires_threads_vk,
@@ -2346,6 +2352,42 @@ if(TARGET jitterbug_vk AND _jb_vk_tests)
         math(EXPR _jb_vk_seed "${_last} + 1")
       endforeach()
     endforeach()
+  endforeach()
+  # The scaled triangles' two routes on the device (scaled.glsl,
+  # apply_htri: 64 bits for a record that is not JBI_RM_WIDE, 128 for the
+  # rest), as hires_wide checks soft's:
+  #   parity_fuzz_draw_<n>x_int_vk  the drawing streams at 2x to 8x
+  #                       without precise, so with integer vertices
+  #                       alone, every triangle's record narrow (the
+  #                       streams above have precise vertices and
+  #                       slivers, which are wide), soft against Vulkan
+  #   parity_vk_wide_<n>x, parity_vk_wide_<n>x_int   streams of triangles
+  #                       (textured too, perspective-correct among them)
+  #                       at 2x to 8x drawn on Vulkan with every triangle
+  #                       forced through the 128-bit route (vk-wide,
+  #                       backend_select.h: the reference) and as routed
+  #                       (the candidate), with precise vertices and
+  #                       slivers and with integer ones
+  set(_jb_vk_seed 2001)
+  foreach(_n 2 3 4 5 6 7 8)
+    if(_n GREATER 4)
+      set(_seeds 2)
+    else()
+      set(_seeds 4)
+    endif()
+    math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
+    add_test(NAME parity_fuzz_draw_${_n}x_int_vk
+      COMMAND test_parity --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300
+        tri,line,rect,tex,cache,config,mask,preload)
+    add_test(NAME parity_vk_wide_${_n}x
+      COMMAND test_parity --reference vk-wide --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300
+        tri,tex,cache,config,mask,precise,preload)
+    add_test(NAME parity_vk_wide_${_n}x_int
+      COMMAND test_parity --reference vk-wide --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300
+        tri,tex,cache,config,mask,preload)
+    list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_int_vk parity_vk_wide_${_n}x
+      parity_vk_wide_${_n}x_int)
+    math(EXPR _jb_vk_seed "${_last} + 1")
   endforeach()
   # parity_lines_lp256_vk, parity_seed_lines_lp256_vk: lines (the line
   # fuzz at 1x and 3x, and seed scene 07-lines) with lavapipe's vectors set

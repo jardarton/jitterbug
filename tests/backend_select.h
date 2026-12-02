@@ -31,7 +31,12 @@
  *                     counts every rectangle among the primitives it did
  *                     not draw (jbi_vk_options.phantom_rects): the same on
  *                     Vulkan's own count, which nothing else makes
- *                     nonzero.
+ *                     nonzero;
+ *   vk-wide           the Vulkan backend drawing every scaled triangle by
+ *                     its 128-bit route (jbi_vk_options.force_wide), the
+ *                     reference the 64-bit route most take is compared
+ *                     with on the device (parity_vk_wide_*), as
+ *                     hires_wide compares soft's two.
  * Any other name, or a backend that cannot be created (with why:
  * unsupported or out of memory), also fails with exit status 2.
  *

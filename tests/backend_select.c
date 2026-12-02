@@ -366,13 +366,15 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
         *factory = phantom_undrawn_factory;
         return 0;
     }
-    if (strcmp(name, "vk") == 0 || strcmp(name, "vk-phantom-undrawn") == 0) {
+    if (strcmp(name, "vk") == 0 || strcmp(name, "vk-phantom-undrawn") == 0 ||
+        strcmp(name, "vk-wide") == 0) {
 #ifdef JB_TEST_VK
         static const jbi_vk_options phantom = {.phantom_rects = 1};
+        static const jbi_vk_options wide = {.force_wide = 1};
 
         *factory = jbi_vk_factory;
         if (name[2] != '\0')
-            *user = (void *)&phantom;
+            *user = (void *)(name[3] == 'w' ? &wide : &phantom);
         return 0;
 #else
         *why = "this build has no Vulkan backend (jitterbug_vk), so the test cannot run on it";
@@ -380,8 +382,8 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
 #endif
     }
     *why = "unknown backend; the backends are soft, vk, soft-broken-copy, "
-           "soft-drop-last-fill, soft-merged-loads, soft-phantom-undrawn and "
-           "vk-phantom-undrawn";
+           "soft-drop-last-fill, soft-merged-loads, soft-phantom-undrawn, "
+           "vk-phantom-undrawn and vk-wide";
     return -1;
 }
 

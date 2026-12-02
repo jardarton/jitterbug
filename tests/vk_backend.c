@@ -26,7 +26,9 @@
  * cache off), triangles that sample their own pixels are drawn as one
  * thread draws them, released draws with hazards between them are not
  * drawn together, palettes outlive their slots' reuse across batches in
- * flight (and a full pool), and perspective-correct triangles at their
+ * flight (and a full pool), a snapshot waits for a held draw over its
+ * CLUT past x = 1024, a queue begun after a full pool flushes where
+ * 0.3.1's did, and perspective-correct triangles at their
  * extremes (depths, shapes, clipping, spans 1 to 64) are drawn as soft
  * draws them, and so are textured rectangles (every depth, flipped,
  * from u 256, windows, clipped, sampling their own pixels, released
@@ -1908,6 +1910,96 @@ static void pool_filled(int threads)
             fail(what);
         }
     }
+}
+
+/*
+ * Snapshots and released draws at their edges, against soft and against
+ * what 0.3.1 drew:
+ *   - a held fill over entry 16 of an 8-bit CLUT at x = 1008, which lies
+ *     at x = 0 past the wrap, then a load of that CLUT and a rectangle
+ *     drawn with entry 16, on one thread with nothing between: the
+ *     snapshot must wait for the fill (the CLUT's tiles left of x = 1024
+ *     too), so the rectangle has the fill's colour;
+ *   - from one thread to four with the pool full: 256 8-bit loads by
+ *     primitives that draw nothing (the last at slot 65280), then a
+ *     queue: a rectangle drawn with the last palette (a hit) and a load
+ *     of another CLUT. The queue begins with the pool as 0.3.1 left it
+ *     (the cached palette at slot 0), so the load does not flush the
+ *     rectangle: a raw read finds its pixel undrawn, and a POKE there
+ *     before the flush is drawn over.
+ */
+static void test_released_snapshots(void)
+{
+    uint16_t pal[256], one, before;
+    jbi_prim p;
+
+    if (vk->set_threads(vk, 1) != 1 || soft->set_threads(soft, 1) != 1)
+        return;
+    scramble();
+    palette(pal, 256, 900);
+    both_load(1008, 320, 16, 1, pal, mask_of(0, 0));
+    both_load(0, 320, 240, 1, pal + 16, mask_of(0, 0));
+    one = 0x1010; /* 8-bit indices 16, 16 */
+    both_load(0, 260, 1, 1, &one, mask_of(0, 0));
+    vk->clear_cache(vk);
+    soft->clear_cache(soft);
+    vk->flush(vk);
+    soft->flush(soft);
+    both_fill(0, 320, 1, 1, 0x1234); /* entry 16, held on Vulkan */
+    tex_rect(&p, 760, 450, 1, 1, 0, 4, 8, 0, 256, 1008, 320, JBI_F_RAW, 0, 0);
+    both_submit(&p);
+    vk->flush(vk);
+    soft->flush(soft);
+    compare_raw(760, 450, 0x1234, "a load of a CLUT wrapping at x = 1024 after a held fill past it");
+
+    if (vk->set_threads(vk, 4) != 4 || soft->set_threads(soft, 4) != 4) {
+        printf("released snapshots: four threads skipped, this build runs one\n");
+        vk->set_threads(vk, 1);
+        soft->set_threads(soft, 1);
+        return;
+    }
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
+    scramble();
+    for (int y = 0; y < 256; ++y) {
+        palette(pal, 256, 1000 + y);
+        both_load(512, y, 256, 1, pal, mask_of(0, 0));
+    }
+    one = 0x0505; /* index 5 */
+    both_load(0, 260, 1, 1, &one, mask_of(0, 0));
+    /* the pool from its start (pool_filled) */
+    vk->clear_cache(vk);
+    soft->clear_cache(soft);
+    ++checks;
+    if (soft->checkpoint_begin(soft) != 1 || vk->checkpoint_begin(vk) != 1) {
+        fail("released snapshots: checkpoint_begin");
+        return;
+    }
+    soft->checkpoint_rollback(soft);
+    vk->checkpoint_rollback(vk);
+    for (int y = 0; y < 256; ++y) {
+        tex_rect(&p, 700, 450, 1, 1, 0, 4, 8, 0, 256, 512, y, JBI_F_RAW, 0, 0);
+        p.row0 = 1;
+        p.row1 = 0;
+        both_submit(&p);
+    }
+    vk->set_threads(vk, 4);
+    soft->set_threads(soft, 4);
+    soft->test->read_raw(soft, JBI_PLANE_1X, 700, 450, 1, 1, &before);
+    tex_rect(&p, 700, 450, 1, 1, 0, 4, 8, 0, 256, 512, 255, JBI_F_RAW, 0, 0); /* a hit */
+    both_submit(&p);
+    tex_rect(&p, 800, 450, 1, 1, 0, 4, 8, 0, 256, 512, 0, JBI_F_RAW, 0, 0); /* a load */
+    both_submit(&p);
+    compare_raw(700, 450, before, "a queue after a full pool: the hit still queued");
+    one = (uint16_t)(before ^ 0x7fff);
+    soft->test->write_raw(soft, JBI_PLANE_1X, 700, 450, 1, 1, &one);
+    vk->test->write_raw(vk, JBI_PLANE_1X, 700, 450, 1, 1, &one);
+    vk->flush(vk);
+    soft->flush(soft);
+    palette(pal, 256, 1000 + 255);
+    compare_raw(700, 450, pal[5], "a queue after a full pool: the hit drawn over a POKE");
+    vk->set_threads(vk, 1);
+    soft->set_threads(soft, 1);
 }
 
 static void test_pool_lifetime(void)
@@ -5025,6 +5117,7 @@ int main(int argc, char **argv)
     PART(test_self_sampling());
     PART(test_draw_hazards());
     PART(test_pool_lifetime());
+    PART(test_released_snapshots());
     PART(test_persp_extremes());
     PART(test_textured_rects());
     PART(test_scaled_bins());

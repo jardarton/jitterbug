@@ -93,14 +93,15 @@ int hdither(int x, int y)
 // the exact remainder num - q d (int64) says which, moved into [0, d) by
 // one d at most. No 64-bit division, which the device makes a long
 // sequence of 32-bit steps (wide.glsl's jbi_w_floordiv64), on the scaled
-// pass's per-row path (hedge). The caller's f is from floats of int32
-// factors, each exact (under 2^24), whose products and sums round by at
-// most 2^-24 of themselves and whose quotient by at most 2.5 ULP, under
-// 2.5 2^-23 of itself (Vulkan's precision): with every term at most
-// 2^15 d, f is within 1/64 of num / d. (A loop moving r a d at a time
-// would hold for any f, but on lavapipe a loop per pixel is a hundred
-// times slower, though it never runs more than once; the parity fuzz
-// checks the bound on lavapipe and the GPUs.)
+// pass's per-row and per-pixel paths (hedge, hline_nearest,
+// hline_colour). Each caller's f is from floats of int32 factors, each
+// exact (under 2^24), whose products and sums round by at most 2^-24 of
+// themselves and whose quotient by at most 2.5 ULP, under 2.5 2^-23 of
+// itself (Vulkan's precision): with every term at most 2^20 d, f is
+// within 0.44 of num / d (the line colours'; within 1/64 for the
+// others). (A loop moving r a d at a time would hold for any f, but makes
+// lavapipe's line fuzz a hundred times slower, though it never runs more
+// than once; the parity fuzz checks the bound on lavapipe and the GPUs.)
 int floor_div_est(int64_t num, int d, float f, out int64_t r)
 {
     int q = int(floor(f));
@@ -386,8 +387,10 @@ void draw_hrect(uint base, int y, int x0)
 
 // The pixel nearest to c = a + (b - a) num / den (1/256 scaled pixels,
 // num held to [0, den]): an exact half to the larger pixel with half_up,
-// else the smaller (setup.h, jbi_line_nearest). |a|, |b| < 2^22, den <
-// 2^15: the products fit 64 bits.
+// floor((c den + 128 den) / (256 den)), else the smaller, the ceiling of
+// (c den - 128 den) / (256 den) (setup.h, jbi_line_nearest). |a|, |b| <
+// 2^22, den < 2^15: the products fit 64 bits, 256 den 32, and the
+// quotient, a pixel between a / 256 and b / 256, is floor_div_est's.
 int hline_nearest(int a, int b, int num, int den, bool half_up)
 {
     if (den <= 0 || num <= 0) {
@@ -396,26 +399,33 @@ int hline_nearest(int a, int b, int num, int den, bool half_up)
     } else if (num > den) {
         num = den;
     }
-    int64_t d = jbi_w_from32(den);
-    int64_t c = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(a), d),
+    int64_t c = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(a), jbi_w_from32(den)),
                              jbi_w_mulw64(jbi_w_from32(b - a), jbi_w_from32(num)));
-    int64_t d256 = jbi_w_mulw64(d, jbi_w_from32(256)), h = jbi_w_mulw64(d, jbi_w_from32(128));
+    int d256 = den * 256, h = half_up ? den * 128 : -(den * 128);
+    float f = (float(a) * float(den) + float(b - a) * float(num) + float(h)) / float(d256);
+    int64_t r;
+    int q = floor_div_est(jbi_w_addw64(c, jbi_w_from32(h)), d256, f, r);
 
-    return half_up ? int(jbi_w_floordiv64(jbi_w_addw64(c, h), d256))
-                   : int(jbi_w_ceildiv64(jbi_w_subw64(c, h), d256));
+    return !half_up && r != jbi_w_from32(0) ? q + 1 : q; // the floor, or the ceiling
 }
 
 // A line's colour channel at fraction num / den of its way (held to
 // [0, 1]): c0 + 1/2 plus g12 (12 fractional bits a 1x step) times steps
-// times that fraction, rounded down (raster_hires.c, line_colour).
+// times that fraction, rounded down (raster_hires.c, line_colour). g12
+// steps is at most the colours' difference, under 2^20 (setup.c, so g12
+// is an int), and so is the quotient: floor_div_est's.
 int hline_colour(int c0, int64_t g12, int steps, int num, int den)
 {
-    int64_t v = jbi_w_from32((c0 << 12) + 2048);
+    int64_t v = jbi_w_from32((c0 << 12) + 2048), r;
 
-    if (den > 0 && num > 0)
-        v = jbi_w_addw64(v, jbi_w_floordiv64(jbi_w_mulw64(jbi_w_mulw64(g12, jbi_w_from32(steps)),
-                                                          jbi_w_from32(min(num, den))),
-                                             jbi_w_from32(den)));
+    if (den > 0 && num > 0) {
+        int m = min(num, den);
+        float f = float(int(g12)) * float(steps) * float(m) / float(den);
+
+        v = jbi_w_addw64(v, jbi_w_from32(floor_div_est(
+                                jbi_w_mulw64(jbi_w_mulw64(g12, jbi_w_from32(steps)), jbi_w_from32(m)),
+                                den, f, r)));
+    }
     return int(jbi_w_sar64(v, 12));
 }
 

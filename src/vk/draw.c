@@ -844,6 +844,35 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
     }
     tiles_add(&s->queue_writes, &all);
     tiles_add(&s->queue_reads, &reads);
+    if (slot >= 0 && (p->flags & JBI_F_TEXTURED) && (p->depth == 4 || p->depth == 8)) {
+        /* The entries its texels index: 16 or 256 from the slot. */
+        int end = slot + (p->depth == 8 ? 256 : 16);
+
+        if (s->pool_lo == s->pool_hi) {
+            s->pool_lo = slot;
+            s->pool_hi = end;
+        } else {
+            s->pool_lo = slot < s->pool_lo ? slot : s->pool_lo;
+            s->pool_hi = end > s->pool_hi ? end : s->pool_hi;
+        }
+    }
+}
+
+/*
+ * Whether the records held must be drawn before a SNAPSHOT of the n
+ * entries of the CLUT at (x, y), wrapping at x = 1024, into pool slots
+ * slot..slot + n - 1 (vk.c, "Palettes ahead"): one of them may write a
+ * tile of the CLUT, which the copy must see drawn, or reads one of those
+ * entries, which the copy would overwrite first.
+ */
+int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot)
+{
+    jbi_tiles clut = {{0}};
+
+    if (slot < s->pool_hi && slot + n > s->pool_lo)
+        return 1;
+    jbi_tiles_mark(&clut, x, y, n, 1);
+    return tiles_meet(&clut, &s->queue_writes);
 }
 
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
@@ -1057,4 +1086,5 @@ void jbi_vk_queue_drop(jbi_vk *s)
     s->nrecs = 0;
     memset(&s->queue_writes, 0, sizeof s->queue_writes);
     memset(&s->queue_reads, 0, sizeof s->queue_reads);
+    s->pool_lo = s->pool_hi = 0;
 }

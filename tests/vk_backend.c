@@ -1466,8 +1466,9 @@ static void check_pool(int at, const uint16_t *want, int n, const char *what)
 
 /*
  * The policy's palette events on the device, in queued mode (four
- * threads; with one there is no queue and every load snapshots into slot
- * 0): CLUT A, wrapping at x = 1024, snapshotted into slot 0 by one copy;
+ * threads; with one there is no queue, no flush moves a palette and each
+ * load takes the next slots, test_pool_lifetime): CLUT A, wrapping at
+ * x = 1024, snapshotted into slot 0 by one copy;
  * after a flush the cached A stays at 0 and CLUT B goes to slot 16; the
  * next flush moves B to 0 through the scratch area after the pool (two
  * copies).
@@ -1829,19 +1830,86 @@ static void test_draw_hazards(void)
 }
 
 /*
- * Palettes outliving their slots' reuse while batches are in flight: on
- * one thread every load snapshots into slot 0, so each of 300 triangles,
- * each with a CLUT of its own, is drawn before the next one's snapshot
- * overwrites its palette, with loads elsewhere filling the batches'
- * staging between them so that submissions (three in flight) come and
- * go; on four threads the loads flush the queue every three triangles.
- * And on four threads with no transfer between them: 300 one-pixel
- * rectangles, each with an 8-bit CLUT of its own, all queued, so that
- * their palettes fill the pool's 65536 entries to its last slot (65280,
- * read back, all 256 entries, while still queued, and a texel drawn
- * with its entry 255), and the 257th flushes, moves the cached palette
- * to slot 0 and starts again; drawn with the right palettes after that.
+ * Palettes outliving their slots' reuse while batches are in flight: 300
+ * triangles, each with a CLUT of its own, with loads elsewhere filling the
+ * batches' staging every three triangles so that submissions (three in
+ * flight) come and go: on one thread each a DRAW whose palette takes
+ * slots of its own, the snapshots recorded ahead of the released ones
+ * before them and the loads drawing them; on four the loads flush the
+ * queue. And with no transfer between them: 300 one-pixel rectangles,
+ * each with an 8-bit CLUT of its own, so that their palettes fill the
+ * pool's 65536 entries to its last slot (65280), and the 257th starts
+ * again at slot 0. On four threads all queued (the last slot read back,
+ * all 256 entries, while still queued, and a texel drawn with its entry
+ * 255), and the 257th flushes, moves the cached palette to slot 0 and
+ * starts again. On one thread all released and held, every snapshot
+ * recorded ahead of them (a run of released draws is not cut at a load:
+ * a few dispatches for the 300, not one each) until the 257th, whose
+ * slot 0 the first rectangle's dispatch still reads: those are drawn
+ * first, or the first rectangles would draw with the 257th's palette.
+ * Drawn with the right palettes either way.
  */
+static void pool_filled(int threads)
+{
+    uint16_t pal[256], last[256];
+    jbi_vk_stats st0, st1;
+    char what[160];
+    jbi_prim p;
+
+    scramble();
+    both_load(127, 200, 1, 1, (const uint16_t[]){0xffff}, mask_of(0, 0)); /* index 255 */
+    for (int y = 0; y < 300; ++y) {
+        palette(pal, 256, 700 + y);
+        both_load(512, y, 256, 1, pal, mask_of(0, 0));
+        if (y == 255)
+            memcpy(last, pal, sizeof last);
+    }
+    /* No cached palette, and the pool from its start: a rollback puts
+       back none and goes on from slot 0 in either mode. */
+    vk->clear_cache(vk);
+    soft->clear_cache(soft);
+    ++checks;
+    if (soft->checkpoint_begin(soft) != 1 || vk->checkpoint_begin(vk) != 1) {
+        fail("the pool filled: checkpoint_begin");
+        return;
+    }
+    soft->checkpoint_rollback(soft);
+    vk->checkpoint_rollback(vk);
+    jbi_vk_stats_get(jbi_vk_from(vk), &st0);
+    for (int i = 0; i < 300; ++i) {
+        /* one pixel each, apart, its texel any of the page's 8-bit
+           indices, its own CLUT */
+        tex_rect(&p, 600 + 4 * (i % 100), 400 + 4 * (i / 100), 1, 1, i & 255, i >> 2, 8, 0, 0,
+                 512, i, 0, 0, 0);
+        both_submit(&p);
+        if (i == 255 && threads > 1) {
+            /* all of it, and a texel drawn with its last entry (the same
+               CLUT: a cache hit, slot 65280 again); a readback on one
+               thread would draw the released ones */
+            check_pool(65280, last, 256, "the 256th palette in the pool's last slot, queued");
+            tex_rect(&p, 990, 420, 1, 1, 255, 200, 8, 0, 0, 512, i, 0, 0, 0);
+            both_submit(&p);
+        }
+    }
+    vk->flush(vk);
+    soft->flush(soft);
+    jbi_vk_stats_get(jbi_vk_from(vk), &st1);
+    snprintf(what, sizeof what,
+             "300 palettes without transfers, the pool filled and reused, %d thread%s", threads,
+             threads == 1 ? "" : "s");
+    compare_vram(what);
+    if (threads == 1) {
+        check_pool(65280, last, 256, "the 256th palette in the pool's last slot, released");
+        if (st1.dispatches - st0.dispatches > 4) {
+            snprintf(what, sizeof what,
+                     "300 released draws with their own palettes in %llu dispatches: cut at "
+                     "every snapshot",
+                     (unsigned long long)(st1.dispatches - st0.dispatches));
+            fail(what);
+        }
+    }
+}
+
 static void test_pool_lifetime(void)
 {
     uint16_t pal[256];
@@ -1884,40 +1952,10 @@ static void test_pool_lifetime(void)
             fail(what);
         }
     }
-    if (vk->set_threads(vk, 4) == 4 && soft->set_threads(soft, 4) == 4) {
-        uint16_t last[256];
-        jbi_prim p;
-
-        scramble();
-        both_load(127, 200, 1, 1, (const uint16_t[]){0xffff}, mask_of(0, 0)); /* index 255 */
-        for (int y = 0; y < 300; ++y) {
-            palette(pal, 256, 700 + y);
-            both_load(512, y, 256, 1, pal, mask_of(0, 0));
-            if (y == 255)
-                memcpy(last, pal, sizeof last);
-        }
-        vk->clear_cache(vk);
-        soft->clear_cache(soft);
-        vk->flush(vk);
-        soft->flush(soft);
-        for (int i = 0; i < 300; ++i) {
-            /* one pixel each, apart, its texel any of the page's 8-bit
-               indices, its own CLUT */
-            tex_rect(&p, 600 + 4 * (i % 100), 400 + 4 * (i / 100), 1, 1, i & 255, i >> 2, 8, 0,
-                     0, 512, i, 0, 0, 0);
-            both_submit(&p);
-            if (i == 255) {
-                /* all of it, and a texel drawn with its last entry (the
-                   same CLUT: a cache hit, slot 65280 again) */
-                check_pool(65280, last, 256, "the 256th palette in the pool's last slot, queued");
-                tex_rect(&p, 990, 420, 1, 1, 255, 200, 8, 0, 0, 512, i, 0, 0, 0);
-                both_submit(&p);
-            }
-        }
-        vk->flush(vk);
-        soft->flush(soft);
-        compare_vram("300 palettes queued without transfers, the pool filled and reused");
-    }
+    if (vk->set_threads(vk, 1) == 1 && soft->set_threads(soft, 1) == 1)
+        pool_filled(1);
+    if (vk->set_threads(vk, 4) == 4 && soft->set_threads(soft, 4) == 4)
+        pool_filled(4);
     vk->set_threads(vk, 1);
     soft->set_threads(soft, 1);
 }
@@ -3234,8 +3272,8 @@ static void random_work(int n)
  *   - palettes: a CLUT snapshotted just before begin, after a triangle
  *     over it (released or queued, so the snapshot copies its pixels),
  *     and then overwritten in VRAM; after begin grown from 16 entries to
- *     256 and a new CLUT loaded after clear_cache (on one thread into the
- *     very slot the saved palette came from). After rollback the pool's
+ *     256 and a new CLUT loaded after clear_cache (each into slots after
+ *     the saved palette's). After rollback the pool's
  *     slot 0 holds the 16 entries saved, a 4-bit triangle draws with them
  *     (a hit) and an 8-bit one loads 256 from the restored VRAM. Then a
  *     checkpoint begun with no cached palette: none after rollback;
@@ -3246,9 +3284,10 @@ static void random_work(int n)
  *   - batches in flight: whole-VRAM loads just before begin (the saved
  *     plane must have them) and more than three batches' worth between
  *     begin and rollback (submissions counted);
- *   - the pool rolled over across begin: 200 palettes queued before it
- *     (with four threads; at once on one, all in slot 0), 300 after,
- *     filling the pool and flushing inside the checkpoint; after rollback
+ *   - the pool rolled over across begin: 200 palettes before it (queued
+ *     with four threads, released on one), 300 after, filling the pool
+ *     inside the checkpoint (with four threads, flushing; on one, started
+ *     again at slot 0, over the saved palette's slot); after rollback
  *     the palette cached at begin is the one a hit draws with.
  */
 static void test_checkpoints(void)

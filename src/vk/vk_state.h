@@ -200,7 +200,10 @@ struct jbi_vk {
        whether it is drawn serially (draw.c, rec_flags), and the tiles all
        of them write and read (vk.c, "Textures"). released: they are
        released work (DRAW events), drawn before anything else is
-       recorded; else they are the policy's queue, drawn at its FLUSH. */
+       recorded but a SNAPSHOT they allow ahead of them (vk.c, "Palettes
+       ahead"); else they are the policy's queue, drawn at its FLUSH.
+       pool_lo..pool_hi - 1: the pool entries the records' palettes may
+       take (none when equal). */
     uint32_t *recs;
     uint32_t *rec_at;    /* JBI_VK_RECS + 1 */
     jbi_tiles *rec_tiles; /* JBI_VK_RECS */
@@ -208,6 +211,7 @@ struct jbi_vk {
     jbi_tiles queue_writes, queue_reads; /* the records' tiles together (draw.c) */
     int nrecs;
     int released;
+    int pool_lo, pool_hi;
 
     int threads, dither;
     int persp_span, persp_span_1x; /* jbi_config's, after their defaults */
@@ -304,6 +308,11 @@ void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot);
 int jbi_vk_draws(const jbi_prim *p);
 /* Draws every record in the queue, in order, and empties it. */
 void jbi_vk_draw_queue(jbi_vk *s);
+/* Whether the records held must be drawn before a SNAPSHOT of the CLUT
+   of n entries at (x, y) into pool slots slot..slot + n - 1: one may
+   write a tile of the CLUT, or read one of those entries (vk.c, "Palettes
+   ahead"). */
+int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot);
 /* Empties the queue, released records too, drawing nothing (at a
    rollback, which puts back every pixel they could draw). */
 void jbi_vk_queue_drop(jbi_vk *s);

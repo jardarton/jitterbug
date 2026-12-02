@@ -109,12 +109,14 @@
  *     the policy gave it (jbi_rec_draw.clut), and its dispatch is recorded
  *     before any event that may write that slot again: a queued one's at
  *     the FLUSH that ends its queue, before the PALETTE_MOVE or SNAPSHOT
- *     after it; a released one (DRAW, whose palettes all go to slot 0)
- *     before anything else is recorded, the next SNAPSHOT's copy
- *     included. So pool entries stay valid until their readers finish
- *     without the CPU keeping or waiting for anything, across the batches
- *     in flight too: one buffer, written only by commands on one queue,
- *     each after the barrier.
+ *     after it; a released one (DRAW, whose palettes take slots in turn
+ *     through the whole pool, policy.h, "The pool") before anything else
+ *     is recorded, but for a SNAPSHOT into slots no released record reads
+ *     ("Palettes ahead", under Drawing), which therefore writes none that
+ *     an unrecorded dispatch needs. So pool entries stay valid until their
+ *     readers finish without the CPU keeping or waiting for anything,
+ *     across the batches in flight too: one buffer, written only by
+ *     commands on one queue, each after the barrier.
  *
  * Teardown. Destroying a buffer, its memory, a command pool, a descriptor
  * pool or a pipeline is valid only once the device has finished every
@@ -172,6 +174,23 @@
  * drawing at once leaves them; a POKE (write_raw) lands after them, as it
  * must. At most JBI_VK_QUEUE_MAX records wait: the policy's queue flushes
  * there, and released ones are drawn at that count.
+ *
+ * Palettes ahead. The one command that may be recorded before the
+ * released records is a SNAPSHOT that cannot tell the difference
+ * (snapshot, jbi_vk_queue_meets_snapshot): no released record may write a
+ * tile of its CLUT (by the records' bins), so the copy reads the CLUT as
+ * the released draws leave it, and none reads a pool entry it writes (the
+ * records' palettes span pool_lo..pool_hi - 1), so none sees its palette
+ * replaced. Otherwise the run is drawn first, as for any command. A
+ * SNAPSHOT writes only the pool, which no raw read or comparison sees, so
+ * the released work is still all drawn before anything that can observe
+ * it. The policy hands a DRAW's palette slots of their own until its pool
+ * fills (policy.h, "The pool"), so a frame's run of released draws, which
+ * at 1x on one thread loads a palette every few primitives, is no longer
+ * cut at each load: only where the pool starts again at slot 0 while a
+ * record still reads it, or where a draw writes a CLUT still to come. A
+ * pending load is recorded before the copy (jbi_vk_cmd), as it came
+ * before it.
  *
  * Dispatches (jbi_vk_draw_queue). The records, in order, a pass at a
  * time (the 1x pass, then above 1x the scaled pass: each record says
@@ -402,11 +421,14 @@ static void pool_copy(jbi_vk *s, int from, int to, int n)
 
 /* The CLUT's n entries out of VRAM into slot..slot + n - 1, wrapping at
    x = 1024 after `first` (a vkCmdCopyBuffer region may start at any
-   byte). */
+   byte); ahead of the released records where they allow it ("Palettes
+   ahead"), which stay released, to be drawn before the next command
+   (or by a submission the copy makes, in the next batch). */
 static void snapshot(jbi_vk *s, const jbi_policy_event *e)
 {
     VkBufferCopy r[2];
     VkDeviceSize row = (VkDeviceSize)e->y * JBI_VRAM_W * 2;
+    int ahead = s->released && !jbi_vk_queue_meets_snapshot(s, e->x, e->y, e->n, e->slot);
 
     r[0].srcOffset = row + (VkDeviceSize)e->x * 2;
     r[0].dstOffset = (VkDeviceSize)e->slot * 2;
@@ -414,7 +436,11 @@ static void snapshot(jbi_vk *s, const jbi_policy_event *e)
     r[1].srcOffset = row;
     r[1].dstOffset = (VkDeviceSize)(e->slot + e->first) * 2;
     r[1].size = (VkDeviceSize)(e->n - e->first) * 2;
+    if (ahead)
+        s->released = 0; /* not drawn first by jbi_vk_reserve_work */
     copy_buffer(s, s->vram.buf, s->pool.buf, e->n > e->first ? 2 : 1, r);
+    if (ahead)
+        s->released = s->nrecs > 0;
 }
 
 static void vk_event(void *user, const jbi_policy_event *e)
@@ -438,8 +464,9 @@ static void vk_event(void *user, const jbi_policy_event *e)
         break;
     case JBI_POLICY_DRAW:
         /* Released at once, drawn before anything else is recorded
-           (batch.c), with the DRAWs after it in one dispatch where their
-           tiles allow (draw.c). */
+           (batch.c) but a SNAPSHOT they allow ahead ("Palettes ahead"),
+           with the DRAWs after it in one dispatch where their tiles allow
+           (draw.c). */
         jbi_vk_queue_add(s, e->prim, e->slot, 1);
         s->released = s->nrecs > 0;
         if (s->nrecs == JBI_VK_QUEUE_MAX)

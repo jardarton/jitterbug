@@ -200,11 +200,10 @@ void persp_at(uint p, int frac, int x, int y, out int64_t res[5])
             q = persp_quot(persp_norm(n, s), mn, r);
         }
         // lo << frac and hi << frac (under 2^48), and q << (frac - 22)
-        // plus the bias (under 2^51)
-        res[k] = jbi_w2_clamp64(
-            jbi_w2_from64(jbi_w_addw64(jbi_w_from_u64(jbi_w_shl64(uint64_t(q), frac - 22)),
-                                       jbi_w_from32(1 << (frac - 16)))),
-            jbi_w_join64(0u, uint(lo) << uint(frac - 32)),
-            jbi_w_join64(0u, uint(hi) << uint(frac - 32)));
+        // plus the bias (under 2^51): all int64, so held in 64 bits
+        res[k] = clamp(jbi_w_addw64(jbi_w_from_u64(jbi_w_shl64(uint64_t(q), frac - 22)),
+                                    jbi_w_from32(1 << (frac - 16))),
+                       jbi_w_join64(0u, uint(lo) << uint(frac - 32)),
+                       jbi_w_join64(0u, uint(hi) << uint(frac - 32)));
     }
 }

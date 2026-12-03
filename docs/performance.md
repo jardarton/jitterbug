@@ -1,13 +1,13 @@
 # Performance
 
-Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as single-threaded `wasm32` under Node) and the 0.3 Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; the [Vulkan backend](#vulkan-backend) section adds measurements of `main` at `e158784` (the 0.3.2 code) against 0.3.1 on AMD `radv` alongside the 0.3.0 Windows NVIDIA GTX 1050 Ti figures.
+Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as single-threaded `wasm32` under Node) and the 0.3 Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; the [Vulkan backend](#vulkan-backend) section adds measurements of `main` at `e158784` (the 0.3.2 code) against 0.3.1 on AMD `radv` and 0.3.2 (`47e9c5a`) against 0.3.1 (`2997ae0`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti.
 
 > **Note (0.2.0):** the desktop tables below were measured on 0.1.0 and the laptop tables on a pre-0.1 build; neither has been re-measured for 0.2.0. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged.
 
 ## What is measured
 
 - **Whole frame cost:** elapsed time from the first call of a frame (`jb_gte_begin_frame`) until `jb_frame` returns the RGBA8 pixels — including the caller's GTE traffic, culling, ordering-table sorting and `jb_prim_*` calls. `jb_frame`'s own share (scanout and BGR555-to-RGBA8 conversion after workers finish) is timed separately.
-- **Sampling and table format:** each `jb-bench` run plays 10 untimed warm-up frames followed by 120 timed frames in a fixed deterministic order (`frame k = (37k + 11) mod 360`), stopping early after 10 s once at least 30 frames have completed. The historical software tables below report `median (p10-p90) fps` from a single run; the [Vulkan backend](#vulkan-backend) tables report medians in ms per frame (from three interleaved rounds on Linux `radv`, and from a single run on 0.3.0 Windows).
+- **Sampling and table format:** each `jb-bench` run plays 10 untimed warm-up frames followed by 120 timed frames in a fixed deterministic order (`frame k = (37k + 11) mod 360`), stopping early after 10 s once at least 30 frames have completed. The historical software tables below report `median (p10-p90) fps` from a single run; the [Vulkan backend](#vulkan-backend) tables report medians in ms per frame (from three interleaved rounds on Linux `radv`, and from `tools/windows/run.ps1`'s `jb-bench` steps on Windows 10 GTX 1050 Ti: `--frames 60 --warmup 5 --max-time 2`, single runs for software and 0.3.2, and the mean of two runs for 0.3.1).
 - **Threads:** `1`, `2`, `4`, `8`, and `auto` (`threads = 0`, one per logical CPU up to 16). Threads are not pinned.
 - **Options:** `off` is the console look (integer path); `on` enables both `precise_vertices` and `perspective_correct`.
 - **Clock:** `CLOCK_MONOTONIC` on POSIX (`QueryPerformanceCounter` on Windows, `performance.now()` under Emscripten).
@@ -244,7 +244,7 @@ Measured with `demo-headless` (CMake Release, Clang) over the full 2,768-frame a
 
 ## Vulkan backend
 
-On one thread (`threads = 1`), the 0.3.2 Vulkan changes speed up Vulkan frame times against 0.3.1 by 2.1x–8.1x with options off and 3.8x–17.0x with `precise_vertices` and `perspective_correct` on, measured on the Ryzen 7 7700X's integrated Radeon 610M (`radv`) below. At `auto` threads, 0.3.1 was already faster at 1x because it queued primitives rather than splitting on every CLUT snapshot (`heavy` 1x options off: `11.80` → `1.45` ms on 1 thread vs `6.14` → `1.47` ms on `auto`; options on: `100.03` → `5.90` ms on 1 thread vs `32.08` → `5.99` ms on `auto`). Multi-threaded software across all CPU cores is still faster on the measured machines, while Vulkan beats single-threaded software on `fill` (all scales, options off) and `first-light` (1x–2x, options off) on the integrated GPU and moves rasterisation off the CPU.
+On one thread (`threads = 1`), the 0.3.2 Vulkan changes speed up Vulkan frame times against 0.3.1 by 2.1x–8.1x with options off and 3.8x–17.0x with `precise_vertices` and `perspective_correct` on when measured on the Ryzen 7 7700X's integrated Radeon 610M (`radv`), and by about 1.3x–2.2x at 8x on a discrete Windows 10 NVIDIA GeForce GTX 1050 Ti (`heavy` 1x on 1 thread also drops from `32.08` to `5.04` ms off and `75.55` to `8.01` ms on). At `auto` threads, 0.3.1 was already faster at 1x because it queued primitives rather than splitting on every CLUT snapshot (on `radv`, `heavy` 1x options off: `11.80` → `1.45` ms on 1 thread vs `6.14` → `1.47` ms on `auto`; options on: `100.03` → `5.90` ms on 1 thread vs `32.08` → `5.99` ms on `auto`). On the integrated Radeon 610M, multi-threaded software across 16 logical CPUs is still faster on every row, while Vulkan beats single-threaded software on `fill` (all scales, options off) and `first-light` (1x–2x, options off) and moves rasterisation off the CPU. On the discrete GTX 1050 Ti, Vulkan 0.3.2 beats all 12 CPU threads on `fill` with options on at 4x (`14.24` vs `16.07` ms) and 8x (`52.96` vs `62.94` ms) and is much faster than one CPU thread on fill-heavy work (`fill` on 8x: `52.96` vs `377.61` ms), while `heavy` remains about level with one CPU thread and 3–5x slower than 12 threads.
 
 ### Linux desktop (AMD Ryzen 7 7700X + Radeon 610M iGPU, `radv`, `main` at `e158784`)
 
@@ -307,49 +307,62 @@ Median Vulkan `jb_create` time (ms):
 
 0.3.2 (`main` at `e158784`) builds every draw pipeline the scale needs at `jb_create` / `jb_set_scale` (two at 1x, four above 1x), so cold-cache creation at 4x is slower than 0.3.1's single pipeline, warm-cache creation is unchanged, and there is no compile pause at a first scaled or perspective draw.
 
-### Windows PC (Intel Core i7-8750H + NVIDIA GeForce GTX 1050 Ti) — measured on 0.3.0
+### Windows 10 laptop (Intel Core i7-8750H + NVIDIA GeForce GTX 1050 Ti, 0.3.2 at `47e9c5a`)
 
-> **Note:** these Windows GTX 1050 Ti figures were measured on 0.3.0 (commit `eb75596`) before the 0.3.2 Vulkan performance work and have not been re-measured.
+- **Machine & driver:** Windows 10 laptop, Intel Core i7-8750H (12 logical CPUs) + NVIDIA GeForce GTX 1050 Ti, driver `32.0.15.8278` (Intel UHD Graphics 630 also present; not benchmarked).
+- **Build & method:** 0.3.2 Windows test package (commit `47e9c5a`; MinGW-w64 GCC 16.2.0, UCRT, static, Release) compared against Vulkan 0.3.1 (commit `2997ae0`) on the same GPU in the same session on 2026-12-03, using `tools/windows/run.ps1`'s `jb-bench` steps (`--scales 1,2,4,8 --threads 1,0 --options off,on --frames 60 --warmup 5 --max-time 2`, median ms per frame). The software (`soft`) and Vulkan 0.3.2 columns are from one run; the Vulkan 0.3.1 column is the mean of two runs taken on the same GPU before and after 0.3.2. Measured on mains power while the laptop charged from 12%, which may have limited performance. `jb-bench --backend vk --check` passed on this GPU.
+- **Noise at 1x and threads:** on Windows, numbers under about 3 ms at 1x are noisy (for example, Vulkan 0.3.2 `first-light` off at 1x is `0.46` ms on 1 thread vs `2.94` ms on `auto`, and `first-light` on at 1x is `5.05` ms vs `3.19` ms at 2x), so do not draw conclusions from those rows. On 0.3.1 at `heavy` 1x, `threads = auto` (shown in parentheses) was much faster than `threads = 1` because 1x single-threaded CLUT snapshots split dispatches. Above 1x, Vulkan 0.3.2 `1t` and `auto` track closely.
 
-- **Machine & driver:** Windows 10, Intel Core i7-8750H (12 logical CPUs) + NVIDIA GeForce GTX 1050 Ti, driver `32.0.15.8278`.
-- **Build:** Windows x86-64 cross build (MinGW-w64 GCC for UCRT, Release, static, 0.3.0 commit `eb75596`), run via `tools/windows/run.ps1`.
-- **Notes:** options off (console), median ms per frame; `soft 12 threads` is `threads = 0` (`auto`). Vulkan timings are the same for 1 and `auto` threads within noise except where noted (on 0.3.0 at 1x, `threads = 1` used the immediate released-run mode where every CLUT snapshot split dispatches, while `auto` queued primitives).
+#### Options off (console), median ms/frame
 
-| Workload | Scale | Soft 1 thread | Soft 12 threads | Vulkan GTX 1050 Ti (0.3.0) |
-|---|---:|---:|---:|---:|
-| `first-light` | 1x | 0.69 | 0.24 | 0.95 (2.58 with `threads = auto`) |
-| `first-light` | 2x | 2.27 | 0.77 | 2.28 |
-| `first-light` | 4x | 6.83 | 2.26 | 6.22 |
-| `first-light` | 8x | 24.90 | 8.90 | 21.07 |
-| `heavy` | 1x | 2.46 | 1.73 | 28.13 (1 thread) / 3.86 (`auto`) |
-| `heavy` | 2x | 8.32 | 3.40 | 13.02 |
-| `heavy` | 4x | 21.60 | 6.65 | 26.87 |
-| `heavy` | 8x | 69.88 | 20.91 | 76.92 |
-| `fill` | 1x | 3.05 | 0.85 | 4.58 (1 thread) / 0.73 (`auto`) |
-| `fill` | 2x | 10.29 | 2.77 | 3.89 |
-| `fill` | 4x | 31.15 | 7.53 | 10.55 |
-| `fill` | 8x | 113.76 | 32.39 | 41.19 |
+| Workload | Scale | soft 1t | soft auto (12) | Vulkan 0.3.1 (1t) | Vulkan 0.3.2 (1t) | Vulkan 0.3.2 (auto) |
+|---|---:|---:|---:|---:|---:|---:|
+| `heavy` | 1x | 2.20 | 1.60 | 32.08 (4.77 auto) | 5.04 | 4.12 |
+| `heavy` | 2x | 8.30 | 2.79 | 15.42 | 13.58 | 12.17 |
+| `heavy` | 4x | 21.89 | 6.06 | 31.96 | 22.80 | 20.50 |
+| `heavy` | 8x | 71.03 | 18.87 | 86.20 | 64.04 | 59.23 |
+| `first-light` | 1x | 0.69 | 0.27 | 2.43 | 0.46 | 2.94 |
+| `first-light` | 2x | 2.25 | 0.72 | 2.60 | 2.59 | 3.15 |
+| `first-light` | 4x | 7.06 | 2.36 | 7.86 | 5.94 | 7.78 |
+| `first-light` | 8x | 25.91 | 10.40 | 25.74 | 19.49 | 18.33 |
+| `fill` | 1x | 2.88 | 0.73 | 1.21 | 3.76 | 3.47 |
+| `fill` | 2x | 10.32 | 1.97 | 4.53 | 3.53 | 4.15 |
+| `fill` | 4x | 31.68 | 8.94 | 13.72 | 10.11 | 9.31 |
+| `fill` | 8x | 114.78 | 24.98 | 49.59 | 33.36 | 35.31 |
 
-With `options on` (precise vertices + perspective-correct) at 8x (0.3.0, not re-measured):
+#### Options on (`precise_vertices` + `perspective_correct`), median ms/frame
 
-- `first-light`: soft 62.51 ms (1 thread) / 14.45 ms (12 threads), Vulkan 35.25 ms.
-- `heavy`: soft 139.07 ms (1 thread) / 34.08 ms (12 threads), Vulkan 268.85 ms.
-- `fill`: soft 384.49 ms (1 thread) / 76.57 ms (12 threads), Vulkan 104.92 ms.
+| Workload | Scale | soft 1t | soft auto (12) | Vulkan 0.3.1 (1t) | Vulkan 0.3.2 (1t) | Vulkan 0.3.2 (auto) |
+|---|---:|---:|---:|---:|---:|---:|
+| `heavy` | 1x | 5.10 | 2.43 | 75.55 (11.00 auto) | 8.01 | 8.94 |
+| `heavy` | 2x | 13.87 | 3.82 | 23.19 | 17.20 | 17.44 |
+| `heavy` | 4x | 40.41 | 9.04 | 76.26 | 45.12 | 45.37 |
+| `heavy` | 8x | 139.26 | 28.50 | 282.76 | 143.32 | 144.35 |
+| `first-light` | 1x | 1.84 | 0.50 | 2.31 | 5.05 | 5.34 |
+| `first-light` | 2x | 4.60 | 1.00 | 4.93 | 3.19 | 3.14 |
+| `first-light` | 4x | 16.64 | 3.46 | 13.47 | 7.57 | 7.72 |
+| `first-light` | 8x | 62.63 | 14.93 | 42.52 | 24.62 | 24.57 |
+| `fill` | 1x | 11.07 | 2.08 | 3.89 | 2.37 | 1.87 |
+| `fill` | 2x | 27.24 | 4.84 | 9.52 | 5.43 | 5.43 |
+| `fill` | 4x | 97.94 | 16.07 | 31.22 | 14.24 | 13.73 |
+| `fill` | 8x | 377.61 | 62.94 | 118.91 | 52.96 | 54.23 |
+
+Earlier 0.3.0 figures measured on this laptop (commit `eb75596`, same driver) are superseded by the same-session 0.3.1 vs 0.3.2 comparison above.
 
 ### Why Vulkan is not faster yet
 
-0.3.2 removed the earlier shader and batching bottlenecks (1x single-threaded CLUT snapshot dispatch splits, 128-bit arithmetic for ordinary scaled triangles, 64-bit integer divisions in scaled edges/lines and perspective texturing, monolithic draw shader register pressure, per-snapshot copies, and unconditional banded scanout read-backs — scanout now normally takes one read-back a frame, falling back to bands only if read-back buffer growth is refused). Profiling on the Ryzen 7 7700X + Radeon 610M (`radv`) shows where time goes now:
+0.3.2 removed the earlier shader and batching bottlenecks (1x single-threaded CLUT snapshot dispatch splits, 128-bit arithmetic for ordinary scaled triangles, 64-bit integer divisions in scaled edges/lines and perspective texturing, monolithic draw shader register pressure, per-snapshot copies, and unconditional banded scanout read-backs — scanout now normally takes one read-back a frame, falling back to bands only if read-back buffer growth is refused). Profiling on the Ryzen 7 7700X + Radeon 610M (`radv`) and the 0.3.2 comparison on the discrete GTX 1050 Ti show where time goes now:
 
-- **GPU-bound on this machine:** the CPU waits on the GPU for 93–99% of a frame, while CPU recording and set-up take 0.03–3.9 ms/frame. Multi-threaded software across 16 logical CPUs on the Ryzen 7 7700X is still faster than the integrated Radeon 610M.
-- **Synchronous read-back with no frame overlap yet:** `jb_frame` still reads pixels back to CPU memory and waits for the GPU before returning. Overlapping frames via asynchronous read-back (for example, an opt-in `jb_frame_submit` / `jb_frame_get` API) could save at most the GPU's idle time per frame: on `heavy` with options off, about 1.2 / 1.4 / 1.6 / 4.3 ms at 1x / 2x / 4x / 8x (≤ 8% at 2x and above), and ≤ 4% with options on.
+- **Discrete GPU vs integrated GPU:** on the Ryzen 7 7700X + integrated Radeon 610M (`radv`), the CPU waits on the GPU for 93–99% of a frame (CPU recording and set-up take 0.03–3.9 ms/frame), and multi-threaded software across 16 logical CPUs is still faster on every row. On the discrete GTX 1050 Ti, Vulkan 0.3.2 beats all 12 CPU threads on `fill` with options on at 4x (`14.24` vs `16.07` ms; `13.73` ms on `auto`) and 8x (`52.96` vs `62.94` ms; `54.23` ms on `auto`) and is much faster than one CPU thread on fill-heavy work (`fill` on 8x: `52.96` vs `377.61` ms). On `heavy` (about 1,700 primitives a frame, about 87 pixels per triangle), however, it is about level with one CPU thread (`64.04` vs `71.03` ms off, `143.32` vs `139.26` ms on at 8x) and 3–5x slower than 12 threads (`18.87` ms off, `28.50` ms on at 8x). Gains over 0.3.1 on this GPU are smaller than on `radv`: about 1.3–2.2x at 8x (`1.32`–`1.49x` with options off, `1.73`–`2.25x` with options on).
+- **Per-tile serial ordering and coarse binning:** the gap on `heavy` persists on a discrete GPU, so the cause is per-tile serial ordering and coarse binning rather than GPU size. On `heavy` at 8x, records are visited per pixel about 38x more often than pixels are covered (measured on `radv`, where the busiest single tile was off the critical path while coarse 32x32 binning still forces every pixel in a tile to inspect records that miss it).
+- **Synchronous read-back with no frame overlap yet:** `jb_frame` still reads pixels back to CPU memory and waits for the GPU before returning. Overlapping frames via asynchronous read-back (for example, an opt-in `jb_frame_submit` / `jb_frame_get` API) could save at most the GPU's idle time per frame: on `radv` `heavy` with options off, about 1.2 / 1.4 / 1.6 / 4.3 ms at 1x / 2x / 4x / 8x (≤ 8% at 2x and above), and ≤ 4% with options on.
 - **No zero-copy `VkImage` hand-off yet:** frames are still read back to CPU memory and widened to RGBA8 on the CPU rather than handed straight to a Vulkan host renderer.
-- **Tile binning granularity (unmeasured):** per-tile serial ordering itself was not a measured limiter on `radv` (the busiest tile was off the critical path), whereas on `heavy` at 8x, records are visited per pixel roughly 38x more often than pixels are covered, so finer tile binning might help (not yet measured).
 - **Serial self-sampling draws:** primitives that sample their own destination tiles still run on a single GPU lane to preserve exact pixel order.
 
 Remaining planned Vulkan performance work (see [todo.md](../todo.md)):
 
-1. Overlap frames / asynchronous read-back behind an opt-in API (such as `jb_frame_submit` / `jb_frame_get`).
-2. Finer tile binning (unmeasured).
+1. Finer tile binning (sending primitives only to the sub-tile blocks they cover — the measured gap on scenes with many small primitives).
+2. Overlap frames / asynchronous read-back behind an opt-in API (such as `jb_frame_submit` / `jb_frame_get`).
 3. Expose a zero-copy `VkImage` hand-off for Vulkan host renderers.
 
 ## Summary and limits
@@ -361,4 +374,4 @@ The first three bullets summarise the historical software tables (0.1.0 desktop 
 - **60 fps envelope (16.7 ms budget, `heavy`, options off, historical software tables):**
   - Desktop (0.1.0): 4x on 1 thread (10.8 ms), 8x on 4+ threads (11.2 ms on 4); wasm32 under Node holds 1x–3x (9.0 ms at 3x).
   - Laptop (pre-0.1): 3x on 1 thread (14.7 ms), 4x on 2+ threads (13.7 ms on 2, 7.8 ms on 4), 6x on 4–8 threads (16.0 / 13.9 ms), while 8x peaks at 42 fps (23.8 ms); wasm32 under Node holds 1x and 2x (12.3 ms at 2x), not 3x (21.3 ms).
-- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, plus the desktop `radv` comparison of 0.3.1 against `main` at `e158784`) and one Windows 10 PC (0.3.0 software and NVIDIA GTX 1050 Ti figures, not re-measured for 0.3.2) — with no arm64 hardware, no macOS machine and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included; the 0.1.0 desktop software `jb-bench` runs were taken while the machine carried other background work (load average ~3–5 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.
+- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, plus the desktop `radv` comparison of 0.3.1 against `main` at `e158784`) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12%) — with no arm64 hardware, no macOS machine and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included; the 0.1.0 desktop software `jb-bench` runs were taken while the machine carried other background work (load average ~3–5 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.

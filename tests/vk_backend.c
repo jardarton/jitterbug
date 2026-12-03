@@ -43,7 +43,8 @@
  * correct, and by one without it where none is, through every route to a
  * dispatch (released runs, queued chunks, serial and ALONE draws, tiles
  * drawn apart, checkpoints, both passes, forced wide:
- * test_persp_pipelines);
+ * test_persp_pipelines), and only the perspective pass's dispatch of a
+ * 2x chunk given the perspective pipeline;
  * checkpoints roll back to the VRAM and cached palette of their begin,
  * with work held at begin drawn and at rollback dropped, palettes
  * snapshotted, grown and replaced around begin, transfers, repeated
@@ -3912,6 +3913,75 @@ static void pipeline_mixes(int n, int threads, const char *how)
 }
 
 /*
+ * The pipeline is the pass's own choice (draw.c, dispatch_pass): at 2x
+ * with exact_1x on, one perspective-correct triangle (its page apart from
+ * it, so not drawn serially) is two records in one chunk, its 1x one
+ * affine (the 1x pass beside a scaled one is never perspective-correct)
+ * and its scaled one perspective-correct, so of the chunk's two
+ * dispatches exactly one, the scaled pass's, has the perspective code.
+ * Drawn as soft draws it.
+ */
+static void pass_local_pipelines(void)
+{
+    jbi_backend *main_soft = soft, *main_vk = vk;
+    int v[6] = {300, 100, 420, 130, 330, 190}, uv[6] = {0, 0, 255, 20, 30, 255};
+    int scale, result, z[3] = {200, 3000, 60000};
+    jbi_vk_stats st0, st1;
+    jbi_config cfg;
+    jbi_htri_rec h;
+    jbi_pass ps;
+    jbi_prim p, q;
+    char what[160];
+
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    cfg.scale = 2;
+    cfg.exact_1x = 1;
+    soft = jbi_soft_create(&cfg, &scale);
+    vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+    if (soft == NULL || vk == NULL || !both_scale(2, 1)) {
+        fail("pass-local pipelines: no backends at 2x");
+    } else {
+        tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_PERSP);
+        for (int k = 0; k < 3; ++k)
+            p.u.tri.z[k] = z[k];
+        memset(&ps, 0, sizeof ps);
+        ps.scale = 2;
+        ps.persp = 1;
+        ps.persp_span = JBI_PERSP_SPAN;
+        q = p;
+        q.tex.clut = NULL;
+        ++checks;
+        if (!jbi_rec_htri(&h, &q, &ps) || !(h.d.mode & JBI_RM_PERSP))
+            fail("pass-local pipelines: the scaled record is not perspective-correct");
+        scramble();
+        compare_flushed("pass-local pipelines: before");
+        jbi_vk_stats_get(jbi_vk_from(vk), &st0);
+        both_submit(&p);
+        compare_flushed("pass-local pipelines: one perspective-correct triangle at 2x");
+        jbi_vk_stats_get(jbi_vk_from(vk), &st1);
+        ++checks;
+        if (st1.persp_dispatches - st0.persp_dispatches != 1 ||
+            st1.serial_dispatches != st0.serial_dispatches ||
+            st1.dispatches - st0.dispatches < 2) {
+            snprintf(what, sizeof what,
+                     "pass-local pipelines: %llu of %llu dispatches (%llu serial) with "
+                     "perspective code, want 1 of 2",
+                     (unsigned long long)(st1.persp_dispatches - st0.persp_dispatches),
+                     (unsigned long long)(st1.dispatches - st0.dispatches),
+                     (unsigned long long)(st1.serial_dispatches - st0.serial_dispatches));
+            fail(what);
+        }
+    }
+    if (vk != NULL)
+        vk->destroy(vk);
+    if (soft != NULL)
+        soft->destroy(soft);
+    soft = main_soft;
+    vk = main_vk;
+}
+
+/*
  * Each dispatch of draw.comp gets the pipeline its records need: the
  * mixes (pipeline_mixes) on one thread and four: at 1x, 2x, 3x and 8x
  * with the default batches; at 1x, 2x and 3x with a small one
@@ -3923,6 +3993,8 @@ static void pipeline_mixes(int n, int threads, const char *how)
  * without their perspective flags, the mixes differ in the plane of the
  * perspective pass (1x at 1x, scaled above), so a perspective-correct
  * record drawn by a pipeline without that code is a difference from soft.
+ * Then pass_local_pipelines: the perspective pipeline for a 2x chunk's
+ * scaled pass only.
  */
 static void test_persp_pipelines(void)
 {
@@ -3961,6 +4033,7 @@ static void test_persp_pipelines(void)
     }
     soft = main_soft;
     vk = main_vk;
+    pass_local_pipelines();
     /* The power: perspective flags change the mixes' pixels. */
     for (size_t i = 0; i < sizeof scales / sizeof scales[0]; ++i) {
         jbi_config cfg;

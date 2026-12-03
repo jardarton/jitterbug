@@ -186,8 +186,10 @@ void persp_at(uint p, int frac, int x, int y, out int64_t res[5])
         a2 = persp_attr(p, 2, k + 1);
         lo = min(min(a0, a1), a2);
         hi = max(max(a0, a1), a2);
-        n = jbi_w2_add(jbi_w2_add(jbi_w2_mul32(w[0], a0), jbi_w2_mul32(w[1], a1)),
-                       jbi_w2_mul32(w[2], a2));
+        // a_ik in 0..255: unsigned products (modulo 2^128, as mul32's are,
+        // without its negative factor's fix-up)
+        n = jbi_w2_add(jbi_w2_add(jbi_w2_mulu32(w[0], uint(a0)), jbi_w2_mulu32(w[1], uint(a1))),
+                       jbi_w2_mulu32(w[2], uint(a2)));
         if (mpos && jbi_w2_pos(n)) {
             // N' >= 2^40 exactly when N_k >= 2^(40 + s), tested before any
             // shift.

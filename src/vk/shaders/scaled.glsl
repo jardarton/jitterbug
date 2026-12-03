@@ -235,9 +235,10 @@ int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
 // bits for the rest, or for every affine one with FORCE_WIDE (draw.comp;
 // the tests' check of the 64-bit route). A record's route is the same in
 // every invocation of the dispatch. Perspective (JBI_RM_PERSP, its set-up
-// done): per segment (persp_segment at 40 bits), not held again, by
-// neither route; a textured triangle without depths, or whose perspective
-// set-up failed, is affine and routed as any other.
+// done; only in a pipeline with PERSP, draw.comp): per segment
+// (persp_segment at 40 bits), not held again, by neither route; a
+// textured triangle without depths, or whose perspective set-up failed,
+// is affine and routed as any other.
 void apply_htri(uint base, int y, int x0)
 {
     int xl, xr;
@@ -255,7 +256,7 @@ void apply_htri(uint base, int y, int x0)
     int n = int(pc.n);
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     bool textured = staging[base + REC_DEPTH] != 0u;
-    bool gouraud = (mode & RM_GOURAUD) != 0u, persp = (mode & RM_PERSP) != 0u;
+    bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
     bool wide = !persp && (FORCE_WIDE || (mode & RM_WIDE) != 0u);
     int semi_mode = rec_int(base, 7u), next = lo;
     jbi_w128 v[5], st[5];

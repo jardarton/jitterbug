@@ -198,8 +198,13 @@
  *
  * Dispatches (jbi_vk_draw_queue). The records, in order, a pass at a
  * time (the 1x pass, then above 1x the scaled pass: each record says
- * which it is drawn in, draw.c), in dispatches of
- * draw.comp, each taking as many as fit JBI_VK_CHUNK bytes of staging
+ * which it is drawn in, draw.c), in dispatches of draw.comp, each with
+ * one of its four pipelines (its pass's, with the perspective-correct
+ * code where a record given it is a perspective-correct triangle, and
+ * without it, a fifth of the size or less and four to six times the
+ * waves at once, where none is: draw.c, "Pipelines"; shaders.c makes
+ * three of them when first used), each taking as many records as fit
+ * JBI_VK_CHUNK bytes of staging
  * with room for every tile's header: at least one (any one record does,
  * covering every tile), so neither a long queue, nor a tile listing
  * thousands of records, nor a triangle over all 512 tiles is ever too
@@ -240,7 +245,9 @@
  * is drawn, on any number of threads, after everything recorded before.
  * Perspective-correct triangles (JBI_RM_PERSP) are evaluated from their
  * record's jbi_persp_rec at each segment's ends, as soft's persp_span
- * does at 1x, with the configuration's persp_span_1x. Textured rectangles
+ * does at 1x, with the configuration's persp_span_1x. That code is most
+ * of draw.comp, so it is only in the pipelines of dispatches that hold
+ * such a triangle (draw.c, "Pipelines"). Textured rectangles
  * (rect_line.glsl) step their texels from the top-left corner, by -1 where
  * flipped, as soft's draw_rect does; their tiles are their bounds.
  *
@@ -1000,6 +1007,7 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     st->dispatches = v->dispatches;
     st->copies = v->copies;
     st->serial_dispatches = v->serial_dispatches;
+    st->persp_dispatches = v->persp_dispatches;
     st->sync_checks = v->sync_checks;
     st->sync_faults = v->sync_faults;
     st->sync_marks_live = v->sync_marks_live;

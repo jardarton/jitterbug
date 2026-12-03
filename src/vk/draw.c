@@ -705,6 +705,39 @@ static uint64_t tiled_work(const jbi_vk *s, int k, uint32_t tiles)
     return ((uint64_t)tiles << (2 * JBI_TILE_SHIFT)) * n * n * w;
 }
 
+/*
+ * Pipelines (draw.comp, PERSP and SCALED; shaders.c). Each pass has two:
+ * one with the perspective-correct code and one without, which is a
+ * fifth of the size or less and runs four to six times the waves at once
+ * (radv's statistics on the integrated Radeon: 40 or 64 registers a lane
+ * against 256), but draws a JBI_RM_PERSP triangle wrongly (as an affine
+ * one). So every dispatch
+ * of draw.comp takes its pipeline from the records it is given, by
+ * rec_persp: the one without only when none of them is a perspective-
+ * correct triangle. Both kinds of dispatch come through here, a serial
+ * one (serial_dispatch: its one record) and a tiled one (dispatch_pass:
+ * every record of its pass among those staged, whichever tiles it draws),
+ * so every route to the device does: a queued chunk at a FLUSH (and so at
+ * a checkpoint's begin, configure and every hazard), a released run, a
+ * record whose tiles are drawn apart (draw_tiles_apart), and a primitive
+ * drawn alone or serially in its place, in either pass, with FORCE_WIDE
+ * or without (it is the same in all four, shaders.c). vk_backend draws
+ * mixes of both kinds in each of those against soft.
+ */
+
+/* Whether a record is a perspective-correct triangle: its kind first, as
+   the words after it differ by kind (a fill's word 1 is its x). */
+static int rec_persp(const uint32_t *rec)
+{
+    return rec[0] == JBI_PRIM_TRI && (rec[1] & JBI_RM_PERSP) != 0;
+}
+
+static int draw_pipe(jbi_vk *s, int scaled, int persp)
+{
+    s->persp_dispatches += persp != 0;
+    return JBI_VK_PIPE_DRAW_1X + 2 * (scaled != 0) + (persp != 0);
+}
+
 /* One serial dispatch of a record staged in its batch: rows y0..y1, and
    of each the groups of eight pixels from column c0 to before c1. */
 static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int scaled,
@@ -725,7 +758,7 @@ static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int 
     push[7] = (uint32_t)y1;
     push[8] = (uint32_t)c0;
     push[9] = (uint32_t)c1;
-    jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, 1, 1);
+    jbi_vk_dispatch(s, draw_pipe(s, scaled, rec_persp(rec)), push, sizeof push, 1, 1);
     ++s->serial_dispatches;
 }
 
@@ -911,6 +944,7 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint3
     uint32_t at[TILES], ntiles = 0, pos = 0, push[10], base = s->rec_at[first];
     uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index;
     uint32_t n = scaled ? (uint32_t)s->scale : 1;
+    int persp = 0;
 
     for (int i = 0; i < TILES; ++i)
         ntiles += count[i] != 0;
@@ -929,6 +963,7 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint3
     for (int k = first; k < end; ++k) {
         if (((s->rec_flags[k] & REC_SCALED) != 0) != scaled)
             continue;
+        persp |= rec_persp(s->recs + s->rec_at[k]);
         for (int r = 0; r < JBI_TILE_ROWS; ++r)
             for (uint32_t m = s->rec_tiles[k].row[r]; m != 0; m &= m - 1) {
                 int t = r * JBI_TILE_COLS + jbi_ctz32(m);
@@ -948,7 +983,7 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, const uint3
     push[8] = 0;
     push[9] = 0;
     *head_at += ntiles * HEAD_WORDS + pos;
-    jbi_vk_dispatch(s, JBI_VK_PIPE_DRAW, push, sizeof push, ntiles, n);
+    jbi_vk_dispatch(s, draw_pipe(s, scaled, persp), push, sizeof push, ntiles, n);
 }
 
 /*

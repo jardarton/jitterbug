@@ -115,9 +115,15 @@ _Static_assert(JBI_VK_SCRATCH_AT / 4 == 33024 && JBI_VK_SCRATCH_AT % 4 == 0,
                "scratch.glsl: SCRATCH_WORD");
 _Static_assert(JBI_VK_BINDINGS <= 4, "Vulkan's maxPerStageDescriptorStorageBuffers minimum");
 
-/* The pipelines (shaders.c). */
+/* The pipelines (shaders.c). draw.comp's four, each a pass (the 1x one,
+   or the scaled one) with or without the perspective-correct code
+   (draw.comp, PERSP and SCALED), in the order jbi_vk_draw_pipe counts
+   them. */
 enum {
-    JBI_VK_PIPE_DRAW,
+    JBI_VK_PIPE_DRAW_1X,
+    JBI_VK_PIPE_DRAW_1X_PERSP,
+    JBI_VK_PIPE_DRAW_SCALED,
+    JBI_VK_PIPE_DRAW_SCALED_PERSP,
     JBI_VK_PIPE_LOAD,
     JBI_VK_PIPE_COPY,
     JBI_VK_PIPE_COPY_ROWS,
@@ -226,6 +232,7 @@ struct jbi_vk {
     int failed;
     uint64_t dispatches, copies, submits, staged;
     uint64_t serial_dispatches; /* draw.c, draw_serial: of dispatches */
+    uint64_t persp_dispatches;  /* draw.c, "Pipelines": of dispatches */
     VkResult fail_result; /* the first failure's (jbi_vk_fail) */
 };
 
@@ -287,8 +294,13 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r);
 void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset,
                        VkDeviceSize size);
 
-/* shaders.c: the pipelines, created on the backend's layout. */
+/* shaders.c: the pipelines, created on the backend's layout: every one
+   but three of draw.comp's at creation (JBI_VK_OK or why not), those
+   three when first used (shaders.c, "When each pipeline is made"). */
 int jbi_vk_pipelines_create(jbi_vk *s);
+/* Pipeline i, made now if it has not been; VK_NULL_HANDLE once the
+   device has failed, including when making it failed (jbi_vk_fail). */
+VkPipeline jbi_vk_pipeline(jbi_vk *s, int i);
 void jbi_vk_pipelines_destroy(jbi_vk *s);
 
 /* draw.c: the queue of records (vk.c, "Drawing"). */

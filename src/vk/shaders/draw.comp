@@ -1,7 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // The queue's records (src/vk/draw.c), in queue order, one pass's a
-// dispatch: at 1x (pc.n 1) fills (jbi_fill_rec), triangles (jbi_tri_rec),
+// dispatch, each pass with a pipeline of its own (SCALED, PERSP below):
+// at 1x (pc.n 1) fills (jbi_fill_rec), triangles (jbi_tri_rec),
 // untextured and textured, and lines and rectangles (rect_line.glsl) in
 // the 1x plane; scaled (pc.n above 1) triangles, rectangles, lines and
 // fills (jbi_htri_rec, jbi_rect_rec, jbi_hline_rec, jbi_fill_rec at scale
@@ -82,6 +83,20 @@ layout(push_constant) uniform Push {
 // neither route either way. False in the library's pipelines, which so
 // have no trace of it.
 layout(constant_id = 0) const bool FORCE_WIDE = false;
+// The pipeline's variant (shaders.c, draw.c's draw_pipe): SCALED, the
+// pass it draws, the scaled plane (pc.n the scale) or the 1x one (pc.n 1);
+// PERSP, whether it draws perspective-correct triangles (JBI_RM_PERSP).
+// Without PERSP the perspective code (persp_segment, texture.glsl's
+// persp_at: most of the shader's size and registers) is compiled out, and
+// a JBI_RM_PERSP record would be drawn as an affine one, wrongly, so
+// draw.c binds such a pipeline only to a dispatch none of whose records
+// is perspective-correct; each pass's code is compiled out of the other
+// pass's pipelines. A specialisation, not a branch on the record, because
+// a driver gives the whole shader the registers its largest path needs,
+// so dispatches without a perspective record would otherwise run at a
+// quarter of the waves or less. shaders.c sets both for every pipeline.
+layout(constant_id = 1) const bool PERSP = true;
+layout(constant_id = 2) const bool SCALED = false;
 // jbi_tri_rec's perspective record (draw.c checks it).
 #define TRI_PERSP 62u
 
@@ -89,11 +104,11 @@ layout(constant_id = 0) const bool FORCE_WIDE = false;
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
 
 // The eight pixels being drawn, from px_at, the word of the first, in the
-// plane of the pass (px_scaled); serial: each pixel changed goes to that
+// plane of the pass (SCALED); serial: each pixel changed goes to that
 // plane at once (above).
 uint px[8];
 uint px_at;
-bool px_serial, px_scaled;
+bool px_serial;
 
 int rec_int(uint base, uint w)
 {
@@ -158,7 +173,7 @@ void put(uint i, uint p)
     if (px_serial) {
         uint w = px[i & ~1u] | px[i | 1u] << 16;
 
-        if (px_scaled)
+        if (SCALED)
             hvram[px_at + (i >> 1u)] = w;
         else
             vram[px_at + (i >> 1u)] = w;
@@ -168,7 +183,7 @@ void put(uint i, uint p)
 // Word k of the pixels being drawn, from their plane.
 uint plane_word(uint k)
 {
-    return px_scaled ? hvram[px_at + k] : vram[px_at + k];
+    return SCALED ? hvram[px_at + k] : vram[px_at + k];
 }
 
 #include "rect_line.glsl"
@@ -238,7 +253,7 @@ void apply_tri(uint base, int y, int x0)
 
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     bool textured = staging[base + REC_DEPTH] != 0u;
-    bool gouraud = (mode & RM_GOURAUD) != 0u, persp = (mode & RM_PERSP) != 0u;
+    bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
     int semi_mode = rec_int(base, 7u), next = lo;
     int64_t v[5], step[5];
 
@@ -325,7 +340,7 @@ void apply(uint base, int y, int x0)
 {
     uint kind = staging[base];
 
-    if (px_scaled) {
+    if (SCALED) {
         apply_scaled(base, kind, y, x0);
         return;
     }
@@ -343,7 +358,7 @@ void apply(uint base, int y, int x0)
 bool row_extent(uint base, int y, out int xl, out int xr)
 {
     if (staging[base] == KIND_TRI)
-        return px_scaled ? htri_span(base, y, xl, xr) : tri_span(base, y, xl, xr);
+        return SCALED ? htri_span(base, y, xl, xr) : tri_span(base, y, xl, xr);
     xl = rec_int(base, 2u);
     xr = rec_int(base, 4u) + 1;
     return y >= rec_int(base, 3u) && y <= rec_int(base, 5u);
@@ -380,7 +395,6 @@ void main()
 {
     uint lid = gl_LocalInvocationID.x;
 
-    px_scaled = pc.n > 1u;
     if (pc.serial != 0u) {
         if (lid == 0u && gl_WorkGroupID.x == 0u)
             draw_serial();
@@ -411,7 +425,7 @@ void main()
 
             if (w == words[i])
                 continue;
-            if (px_scaled)
+            if (SCALED)
                 hvram[px_at + i] = w;
             else
                 vram[px_at + i] = w;

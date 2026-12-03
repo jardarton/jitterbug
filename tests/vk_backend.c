@@ -64,7 +64,10 @@
  * 24-bit scanout, LOWRES_RESOLVE, VRAM_GET, set_exact_1x and configure,
  * carried by a copy), HIRES_REPLICATE, checkpoints (both planes and the
  * marks put back, then at another scale), and configure from scale to
- * scale; without memory for the scaled plane at 8x creation falls back to
+ * scale; scanout at every scale from 1x to 8x, 15- and 24-bit, wrapping
+ * at both edges, odd sizes, widescreen, one readback a frame, and in bands
+ * where the readback buffer may not grow;
+ * without memory for the scaled plane at 8x creation falls back to
  * 1x, configure keeps the old scale and picture, and a checkpoint is not
  * begun; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
@@ -5376,8 +5379,31 @@ static void test_readback_mark(void)
     if (st1.submits != st0.submits)
         fail("readback mark: submitted after the device was lost");
     b->destroy(b);
+    /* A scanout packed on the device at 2x: its dispatch dropped with its
+       mark, a lost device and a black frame. */
+    cfg.scale = 2;
+    b = jbi_vk_create(&cfg, &o, &scale, &result);
+    if (b == NULL || scale != 2) {
+        fail("readback mark: no 2x backend");
+    } else {
+        int fw, fh, fs;
+
+        v = jbi_vk_from(b);
+        b->fill(b, 0, 0, 64, 64, 0x1234);
+        memset(frame_b, 0xa5, 640 * 480 * 2);
+        (void)b->scanout(b, 0, 0, 320, 240, 0, 1, frame_b, &fw, &fh, &fs);
+        if (!jbi_vk_failed(v) || jbi_vk_failure(v) != -4)
+            fail("readback mark: a scanout that did not run is not a lost device");
+        for (int i = 0; i < 640 * 480 * 2; ++i)
+            if (frame_b[i] != 0) {
+                fail("readback mark: a scanout that did not run returned pixels");
+                break;
+            }
+    }
+    if (b != NULL)
+        b->destroy(b);
     quiet_log = 0;
-    checks += 5;
+    checks += 7;
 }
 
 /*
@@ -5547,6 +5573,113 @@ static void test_dropped_submission(void)
  * the same at 3x with exact_1x off, where its 1x pass is skipped and the
  * scaled pass reads the 1x pixels as they were.
  */
+/*
+ * Scanout at every scale from 1x to 8x (src/vk/transfer.c, "Scanout": the
+ * frame packed on the device and read back at once, the readback buffer
+ * grown to hold it), 15- and 24-bit, with both planes scrambled: areas
+ * wrapping at the right edge, at the bottom, at both, from the last
+ * pixel, at odd places and of odd sizes (rows of an odd number of bytes,
+ * rounded up to words in the readback buffer), one pixel, widescreen
+ * (16:9 at 240 and 480 lines), all of VRAM, all of it wrapping, and
+ * beyond the limits. A 15-bit frame is one readback at every scale.
+ */
+static const int scan_areas[][4] = {
+    {0, 0, 320, 240},  {1000, 500, 100, 30}, {1023, 511, 640, 480}, {1, 3, 317, 239},
+    {1019, 2, 333, 7}, {7, 509, 255, 9},     {5, 3, 1, 1},          {0, 0, 427, 240},
+    {100, 20, 853, 480}, {0, 0, 1024, 512},  {513, 257, 1024, 512}, {3, 0, 2000, 600},
+};
+enum { SCAN_AREAS = sizeof scan_areas / sizeof scan_areas[0] };
+
+static void scan_areas_compare(int n, const char *how)
+{
+    char what[160];
+
+    for (int rgb24 = 0; rgb24 < 2; ++rgb24)
+        for (int i = 0; i < SCAN_AREAS; ++i) {
+            const int *a = scan_areas[i];
+
+            snprintf(what, sizeof what, "%dx scanout%s, area %d", n, how, i);
+            compare_scanout(a[0], a[1], a[2], a[3], rgb24, 1, what);
+        }
+}
+
+static void test_scanout_scales(void)
+{
+    for (int n = 1; n <= JBI_MAX_SCALE; ++n) {
+        jbi_vk_stats st0, st1;
+        char what[160];
+
+        both_configure(n, 1, "scanout scales");
+        scramble();
+        if (n > 1)
+            scramble_scaled(n);
+        st0 = stats_now();
+        compare_scanout(1019, 509, 333, 241, 0, 1, "scanout scales: one frame");
+        st1 = stats_now();
+        ++checks;
+        if (st1.readbacks - st0.readbacks != 1) {
+            snprintf(what, sizeof what, "%dx: a 15-bit frame in %llu readbacks, want 1", n,
+                     (unsigned long long)(st1.readbacks - st0.readbacks));
+            fail(what);
+        }
+        scan_areas_compare(n, "");
+    }
+    both_configure(1, 1, "scanout scales: back to 1x");
+}
+
+/*
+ * Scanout in bands, as where there is no memory for a frame's readback:
+ * a backend whose readback buffer keeps its first megabyte
+ * (jbi_vk_options.readback_fixed) and whose submissions hold 2^16 units
+ * of work (a few 8x rows), at 3x and 8x, so that a large frame takes many
+ * readbacks of many dispatches each; the frames are soft's.
+ */
+static void test_scanout_bands(void)
+{
+    jbi_backend *main_soft = soft, *main_vk = vk; /* NULL after main's */
+    jbi_vk_options o = opt;
+
+    o.readback_fixed = 1;
+    o.batch_work = 1 << 16;
+    for (int n = 3; n <= 8; n += 5) {
+        jbi_vk_stats st0, st1;
+        jbi_config cfg;
+        int scale, result;
+        char what[160];
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.scale = n;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &o, &scale, &result);
+        if (soft == NULL || vk == NULL || scale != n) {
+            fail("scanout bands: no backends");
+        } else {
+            scramble();
+            scramble_scaled(n);
+            st0 = stats_now();
+            compare_scanout(0, 0, 1024, 512, 0, 1, "scanout bands: all of VRAM");
+            st1 = stats_now();
+            ++checks;
+            /* rows of 2048 n bytes, 512 / n of them a megabyte */
+            if (st1.readbacks - st0.readbacks != (uint64_t)((512 * n + 512 / n - 1) / (512 / n)) ||
+                st1.submits - st0.submits < st1.readbacks - st0.readbacks + 1) {
+                snprintf(what, sizeof what, "%dx scanout bands: %llu readbacks in %llu "
+                         "submissions", n, (unsigned long long)(st1.readbacks - st0.readbacks),
+                         (unsigned long long)(st1.submits - st0.submits));
+                fail(what);
+            }
+            scan_areas_compare(n, " in bands");
+        }
+        if (soft != NULL)
+            soft->destroy(soft);
+        if (vk != NULL)
+            vk->destroy(vk);
+        soft = main_soft;
+        vk = main_vk;
+    }
+}
+
 static void test_held_self_sampling(void)
 {
     static const struct {
@@ -6337,6 +6470,7 @@ int main(int argc, char **argv)
     PART(test_scaled_stale());
     PART(test_checkpoints());
     PART(test_scaled());
+    PART(test_scanout_scales());
     PART(test_held_self_sampling());
     PART(test_work_split());
     PART(test_ran(expect));
@@ -6357,6 +6491,7 @@ int main(int argc, char **argv)
     PART(test_readback_mark());
     PART(test_dropped_submission());
     PART(test_sync_ranges());
+    PART(test_scanout_bands());
 
     free(buf_a);
     free(buf_b);

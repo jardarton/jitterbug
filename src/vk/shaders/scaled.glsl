@@ -94,14 +94,21 @@ int hdither(int x, int y)
 // one d at most. No 64-bit division, which the device makes a long
 // sequence of 32-bit steps (wide.glsl's jbi_w_floordiv64), on the scaled
 // pass's per-row and per-pixel paths (hedge, hline_nearest,
-// hline_colour). Each caller's f is from floats of int32 factors, each
-// exact (under 2^24), whose products and sums round by at most 2^-24 of
-// themselves and whose quotient by at most 2.5 ULP, under 2.5 2^-23 of
-// itself (Vulkan's precision): with every term at most 2^20 d, f is
-// within 0.44 of num / d (the line colours'; within 1/64 for the
-// others). (A loop moving r a d at a time would hold for any f, but makes
-// lavapipe's line fuzz a hundred times slower, though it never runs more
-// than once; the parity fuzz checks the bound on lavapipe and the GPUs.)
+// hline_colour).
+//
+// Each caller's f is a precise float, so the device evaluates it as
+// written (SPIR-V NoContraction on every multiply, add and divide that
+// makes it: no fused or rearranged steps), from int32 factors exact as
+// floats (under 2^24). Vulkan fixes no rounding mode without float
+// controls, which these shaders do not ask for, so each multiply and add
+// is taken within 1 ULP of its value (under 2^-23 of it, rounded to
+// nearest or not), and the division within 2.5 ULP (Vulkan's precision
+// for OpFDiv). Every value on the way is an integer, or a quotient of
+// integers with a divisor under 2^29, so normal or zero, and flushing
+// denormals changes nothing. Each caller bounds its own estimate's error
+// (all under 0.3) from its operands' ranges at 8x. (A loop moving r a d
+// at a time would hold for any f, but makes lavapipe's line fuzz a
+// hundred times slower, though it never runs more than once.)
 int floor_div_est(int64_t num, int d, float f, out int64_t r)
 {
     int q = int(floor(f));
@@ -122,19 +129,25 @@ int floor_div_est(int64_t num, int d, float f, out int64_t r)
 
 // The first scaled column at or right of the edge a-b on the row at yq
 // (1/256 scaled pixels), ya < yb, ya <= yq <= yb (htri_span's rows):
-// ceil(num / d), num = xa dy + (yq - ya)(xb - xa) and d = 256 dy. The
-// products are under 2^45 (setup.c), so num is int64, but d is under 2^29
-// (dy is at most 513 1/4 1x pixels, 2^20 at 8x in 1/256 scaled pixels)
-// and the quotient a column, between xa / 256 and xb / 256, under 2^15
-// (each term of num under 2^15 d): floor_div_est's.
+// ceil(num / d), num = xa dy + (yq - ya)(xb - xa) and d = 256 dy, by
+// floor_div_est. At 8x a vertex is within 2048 1/8 1x pixels of the
+// origin (an 11-bit coordinate and offset, and a precise position's 288 /
+// 256 slack), |X| <= 4,196,608, and dy is at most 513 1/4 1x pixels,
+// 1,051,136: just over 2^20, so d <= 269,090,816 < 2^29 and |num| <
+// 4.42e12, int64. The quotient is a column, between xa / 256 and xb / 256,
+// at most 16,393 in magnitude, and |yq - ya| <= dy with |xb - xa| / 256 <=
+// 8,202 (1025 1/4 1x pixels). So, in units of the quotient, the products'
+// roundings are under (16,393 + 8,202) 2^-23, the sum's under 16,393
+// 2^-23 and the division's under 2.5 ULP of 16,393, 2.5 2^-9: the
+// estimate is within 0.010 of num / d.
 int hedge(int xa, int ya, int xb, int yb, int yq)
 {
     int dy = yb - ya, d = dy * 256;
     int64_t num = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(xa), jbi_w_from32(dy)),
                                jbi_w_mulw64(jbi_w_from32(yq - ya), jbi_w_from32(xb - xa)));
+    precise float f = (float(xa) * float(dy) + float(yq - ya) * float(xb - xa)) / float(d);
     int64_t r;
-    int q = floor_div_est(
-        num, d, (float(xa) * float(dy) + float(yq - ya) * float(xb - xa)) / float(d), r);
+    int q = floor_div_est(num, d, f, r);
 
     return r != jbi_w_from32(0) ? q + 1 : q; // the floor q, and the ceiling
 }
@@ -388,9 +401,14 @@ void draw_hrect(uint base, int y, int x0)
 // The pixel nearest to c = a + (b - a) num / den (1/256 scaled pixels,
 // num held to [0, den]): an exact half to the larger pixel with half_up,
 // floor((c den + 128 den) / (256 den)), else the smaller, the ceiling of
-// (c den - 128 den) / (256 den) (setup.h, jbi_line_nearest). |a|, |b| <
-// 2^22, den < 2^15: the products fit 64 bits, 256 den 32, and the
-// quotient, a pixel between a / 256 and b / 256, is floor_div_est's.
+// (c den - 128 den) / (256 den) (setup.h, jbi_line_nearest), by
+// floor_div_est. At 8x |a|, |b| <= 4,196,608 (hedge's bound for a precise
+// vertex), |b - a| / 256 <= 8,202 and den < 2^15: the products fit 64
+// bits and 256 den 32 bits. The quotient, a pixel between a / 256 and
+// b / 256 less or plus a half, is at most 16,394 in magnitude, and so
+// is the first sum's; in units of it the products' roundings are under
+// (16,393 + 8,202) 2^-23, the two sums' under 2 16,394 2^-23 and the
+// division's under 2.5 2^-9: the estimate is within 0.012 of the quotient.
 int hline_nearest(int a, int b, int num, int den, bool half_up)
 {
     if (den <= 0 || num <= 0) {
@@ -402,7 +420,7 @@ int hline_nearest(int a, int b, int num, int den, bool half_up)
     int64_t c = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(a), jbi_w_from32(den)),
                              jbi_w_mulw64(jbi_w_from32(b - a), jbi_w_from32(num)));
     int d256 = den * 256, h = half_up ? den * 128 : -(den * 128);
-    float f = (float(a) * float(den) + float(b - a) * float(num) + float(h)) / float(d256);
+    precise float f = (float(a) * float(den) + float(b - a) * float(num) + float(h)) / float(d256);
     int64_t r;
     int q = floor_div_est(jbi_w_addw64(c, jbi_w_from32(h)), d256, f, r);
 
@@ -411,16 +429,20 @@ int hline_nearest(int a, int b, int num, int den, bool half_up)
 
 // A line's colour channel at fraction num / den of its way (held to
 // [0, 1]): c0 + 1/2 plus g12 (12 fractional bits a 1x step) times steps
-// times that fraction, rounded down (raster_hires.c, line_colour). g12
-// steps is at most the colours' difference, under 2^20 (setup.c, so g12
-// is an int), and so is the quotient: floor_div_est's.
+// times that fraction, rounded down (raster_hires.c, line_colour), by
+// floor_div_est. g12 = (c1 - c0) 2^12 / steps truncated (setup.c), so
+// |g12 steps| <= 255 2^12 = 1,044,480 < 2^24: an int, and their product
+// an exact float. Only the multiply by m (<= den < 2^15) rounds before the
+// division, by under 1,044,480 2^-23 in units of the quotient (at most
+// 1,044,480 too), and the division by under 2.5 ULP of it, 2.5 2^-4: the
+// estimate is within 0.281 of the quotient.
 int hline_colour(int c0, int64_t g12, int steps, int num, int den)
 {
     int64_t v = jbi_w_from32((c0 << 12) + 2048), r;
 
     if (den > 0 && num > 0) {
         int m = min(num, den);
-        float f = float(int(g12)) * float(steps) * float(m) / float(den);
+        precise float f = float(int(g12)) * float(steps) * float(m) / float(den);
 
         v = jbi_w_addw64(v, jbi_w_from32(floor_div_est(
                                 jbi_w_mulw64(jbi_w_mulw64(g12, jbi_w_from32(steps)), jbi_w_from32(m)),

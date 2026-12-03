@@ -209,7 +209,7 @@ jbi_w128 rec_w128(uint base, uint w)
 // evaluates is in [xl, xr), so its value is the wide route's, and so is
 // each pixel's after it, the value plus sx modulo 2^64. tests/hires_wide.c
 // compares the two routes in software, and parity_vk_wide_* (the wide
-// route forced, FORCE_WIDE) on the device.
+// route forced for affine triangles, FORCE_WIDE) on the device.
 int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
 {
     int64_t shx = jbi_w_sar64(sx, 8), shy = jbi_w_sar64(sy, 8);
@@ -228,12 +228,15 @@ int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
 // vertex 0 (setup.h); a pixel further on adds sx, exactly (floor((d +
 // 256 sx) / 256) = floor(d / 256) + sx), and each pixel's value is held
 // to [lo_k, hi_k]. Two routes, as raster_hires.c's, which give the same
-// values: in 64 bits (hvalue64) for a record that is not JBI_RM_WIDE,
-// every integer-vertex triangle and every precise one but slivers, and in
-// 128 bits for the rest, or for every one with FORCE_WIDE (draw.comp; the
-// tests' check of the 64-bit route). A record's route is the same in
-// every invocation of the dispatch. Perspective: per segment
-// (persp_segment at 40 bits), not held again.
+// values: in 64 bits (hvalue64) for a record that is not JBI_RM_WIDE
+// (setup.c: each interpolated attribute's gradients under 2^18 a 1x pixel
+// in magnitude, which every integer-vertex triangle's are), and in 128
+// bits for the rest, or for every affine one with FORCE_WIDE (draw.comp;
+// the tests' check of the 64-bit route). A record's route is the same in
+// every invocation of the dispatch. Perspective (JBI_RM_PERSP, its set-up
+// done): per segment (persp_segment at 40 bits), not held again, by
+// neither route; a textured triangle without depths, or whose perspective
+// set-up failed, is affine and routed as any other.
 void apply_htri(uint base, int y, int x0)
 {
     int xl, xr;

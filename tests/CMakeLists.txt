@@ -2358,15 +2358,16 @@ if(TARGET jitterbug_vk AND _jb_vk_tests)
   # rest), as hires_wide checks soft's:
   #   parity_fuzz_draw_<n>x_int_vk  the drawing streams at 2x to 8x
   #                       without precise, so with integer vertices
-  #                       alone, every triangle's record narrow (the
-  #                       streams above have precise vertices and
-  #                       slivers, which are wide), soft against Vulkan
+  #                       alone, every affine triangle's record narrow
+  #                       (the streams above have precise vertices, and
+  #                       slivers whose gradients reach 2^18 a 1x pixel,
+  #                       which are wide), soft against Vulkan
   #   parity_vk_wide_<n>x, parity_vk_wide_<n>x_int   streams of triangles
   #                       (textured too, perspective-correct among them)
-  #                       at 2x to 8x drawn on Vulkan with every triangle
-  #                       forced through the 128-bit route (vk-wide,
-  #                       backend_select.h: the reference) and as routed
-  #                       (the candidate), with precise vertices and
+  #                       at 2x to 8x drawn on Vulkan with every affine
+  #                       triangle forced through the 128-bit route
+  #                       (vk-wide, backend_select.h: the reference) and as
+  #                       routed (the candidate), with precise vertices and
   #                       slivers and with integer ones
   set(_jb_vk_seed 2001)
   foreach(_n 2 3 4 5 6 7 8)

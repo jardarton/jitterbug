@@ -97,6 +97,7 @@
 static jbi_backend *soft, *vk;
 static jbi_vk_options opt;
 static long failures, checks, validation_errors, abandoned, not_begun, not_rolled_back;
+static long lost_batches, lost_readbacks; /* which mark found a submission not run */
 static int quiet_log;
 
 static void on_log(void *user, const char *message)
@@ -110,6 +111,10 @@ static void on_log(void *user, const char *message)
         ++not_begun;
     if (strstr(message, "the checkpoint was not rolled back") != NULL)
         ++not_rolled_back;
+    if (strstr(message, "a submission (it did not run") != NULL)
+        ++lost_batches;
+    if (strstr(message, "a readback (its submission did not run") != NULL)
+        ++lost_readbacks;
     if (!quiet_log)
         printf("log: %s\n", message);
 }
@@ -2075,7 +2080,7 @@ static int pool_from_start(const char *what)
  * `threads` threads, each case drawn into its own box or read from the
  * pool, all compared with soft at the end:
  *   - a run of an 8-bit CLUT at x = 1008 and a 4-bit one at x = 1020
- *     (both wrapping at x = 1024) and one inside;
+ *     (both wrapping at x = 1024) and one inside, in one dispatch;
  *   - a run held across a load over its CLUT (by a primitive that draws
  *     nothing, so no draw or flush records it), the load still pending
  *     when the next snapshot of that CLUT (the cache cleared) comes, or
@@ -2091,6 +2096,7 @@ static int pool_from_start(const char *what)
 static void snapshot_runs(int n, int threads)
 {
     uint16_t pal[256], old[256], tex[128 * 256];
+    jbi_vk_stats st0, st1;
     char what[160];
 
     if (!both_scale(n, threads)) {
@@ -2116,13 +2122,24 @@ static void snapshot_runs(int n, int threads)
     both_load(512, 312, 256, 1, pal, mask_of(0, 0));
     if (!pool_from_start("snapshot runs"))
         return;
+    st0 = stats_now();
     clut_tri(8, 600, 0, 1008, 310);
     clut_tri(4, 680, 0, 1020, 311);
     clut_tri(8, 760, 0, 512, 312);
 
-    /* held across a pending load over its CLUT */
+    /* held across a pending load over its CLUT; the load records the
+       three before it, in one dispatch */
     palette(old, 256, 33);
     both_load(512, 320, 256, 1, old, mask_of(0, 0));
+    st1 = stats_now();
+    ++checks;
+    if (st1.snapshots - st0.snapshots != 3 || st1.snapshot_dispatches - st0.snapshot_dispatches != 1) {
+        snprintf(what, sizeof what, "%dx, %d threads: the wrapping run, %llu snapshots in %llu "
+                 "dispatches, want 3 in 1", n, threads,
+                 (unsigned long long)(st1.snapshots - st0.snapshots),
+                 (unsigned long long)(st1.snapshot_dispatches - st0.snapshot_dispatches));
+        fail(what);
+    }
     if (!pool_from_start("snapshot runs: a load"))
         return;
     clut_nothing(8, 512, 320); /* slot 0, held */
@@ -2191,12 +2208,13 @@ static void snapshot_runs(int n, int threads)
  * palette, which a hit then draws with too. With a queue (four threads)
  * the full pool moves the cached 256th palette to slot 0 (PALETTE_MOVE,
  * reading slot 65280, which the run writes) and the 257th goes to slot
- * 256. The 256 recorded in one dispatch either way.
+ * 256. The 256 recorded in one dispatch either way, and the 257th in
+ * another by the time of the flush.
  */
 static void snapshot_overlap(int threads)
 {
     uint16_t pal[256], last[256], next_pal[256], one = 0xfefe; /* indices 254, at (0, 300) */
-    jbi_vk_stats st0, st1;
+    jbi_vk_stats st0, st1, st2;
     char what[160];
     jbi_prim p;
 
@@ -2234,6 +2252,14 @@ static void snapshot_overlap(int threads)
     }
     compare_flushed(what);
     compare_raw(702, 400, next_pal[254], what);
+    st2 = stats_now();
+    ++checks;
+    if (st2.snapshot_dispatches - st0.snapshot_dispatches != 2) {
+        snprintf(what, sizeof what, "snapshot overlap, %d threads: %llu snapshot dispatches after "
+                 "the flush, want 2", threads,
+                 (unsigned long long)(st2.snapshot_dispatches - st0.snapshot_dispatches));
+        fail(what);
+    }
     ++checks;
     if (st1.snapshots - st0.snapshots != 257 || st1.snapshot_dispatches - st0.snapshot_dispatches != 1) {
         snprintf(what, sizeof what,
@@ -5558,22 +5584,6 @@ static void test_dropped_submission(void)
 }
 
 /*
- * A self-sampling primitive the policy holds queued is not drawn before
- * the queue is (backend.h, "Released work"), and is drawn in both passes,
- * its whole 1x pass before its scaled pass (policy.h, ALONE). Above 1x on
- * one thread the queue is not split, so a raw 4-bit triangle over (4, 0)
- * .. (16, 4), whose texels are the 1x pixels it writes (u = 4x from the
- * texture page at (0, 0): pixel (x, y) reads word (x, y)), is QUEUEd, not
- * ALONE, after a fill also held. Before a flush both raw planes are as
- * before it on both backends; a POKE then changes one of its texels, and
- * the flush draws it with the POKEd one, its scaled pass reading the 1x
- * pixels its 1x pass wrote (4- and 8-bit texels come from the 1x plane).
- * With four threads the policy draws it ALONE at once, on both, at 1x
- * and at 3x (where draw.c draws its two passes serially in turn). Then
- * the same at 3x with exact_1x off, where its 1x pass is skipped and the
- * scaled pass reads the 1x pixels as they were.
- */
-/*
  * Scanout at every scale from 1x to 8x (src/vk/transfer.c, "Scanout": the
  * frame packed on the device and read back at once, the readback buffer
  * grown to hold it), 15- and 24-bit, with both planes scrambled: areas
@@ -5581,7 +5591,8 @@ static void test_dropped_submission(void)
  * pixel, at odd places and of odd sizes (rows of an odd number of bytes,
  * rounded up to words in the readback buffer), one pixel, widescreen
  * (16:9 at 240 and 480 lines), all of VRAM, all of it wrapping, and
- * beyond the limits. A 15-bit frame is one readback at every scale.
+ * beyond the limits. A 15-bit frame is one readback at every scale; the
+ * readback buffer, grown to 64 MB at 8x, is a megabyte again at 1x.
  */
 static const int scan_areas[][4] = {
     {0, 0, 320, 240},  {1000, 500, 100, 30}, {1023, 511, 640, 480}, {1, 3, 317, 239},
@@ -5624,7 +5635,14 @@ static void test_scanout_scales(void)
         }
         scan_areas_compare(n, "");
     }
+    /* grown for 8x's frames, and back to a megabyte when the scale drops */
+    ++checks;
+    if (jbi_vk_readback_bytes(jbi_vk_from(vk)) < (uint64_t)64 << 20)
+        fail("scanout scales: the readback buffer not grown for an 8x frame of all of VRAM");
     both_configure(1, 1, "scanout scales: back to 1x");
+    ++checks;
+    if (jbi_vk_readback_bytes(jbi_vk_from(vk)) != (uint64_t)1 << 20)
+        fail("scanout scales: the readback buffer not back to a megabyte at 1x");
 }
 
 /*
@@ -5680,6 +5698,22 @@ static void test_scanout_bands(void)
     }
 }
 
+/*
+ * A self-sampling primitive the policy holds queued is not drawn before
+ * the queue is (backend.h, "Released work"), and is drawn in both passes,
+ * its whole 1x pass before its scaled pass (policy.h, ALONE). Above 1x on
+ * one thread the queue is not split, so a raw 4-bit triangle over (4, 0)
+ * .. (16, 4), whose texels are the 1x pixels it writes (u = 4x from the
+ * texture page at (0, 0): pixel (x, y) reads word (x, y)), is QUEUEd, not
+ * ALONE, after a fill also held. Before a flush both raw planes are as
+ * before it on both backends; a POKE then changes one of its texels, and
+ * the flush draws it with the POKEd one, its scaled pass reading the 1x
+ * pixels its 1x pass wrote (4- and 8-bit texels come from the 1x plane).
+ * With four threads the policy draws it ALONE at once, on both, at 1x
+ * and at 3x (where draw.c draws its two passes serially in turn). Then
+ * the same at 3x with exact_1x off, where its 1x pass is skipped and the
+ * scaled pass reads the 1x pixels as they were.
+ */
 static void test_held_self_sampling(void)
 {
     static const struct {
@@ -6044,6 +6078,185 @@ static int holds(jbi_backend *b, const uint16_t *want)
 
     b->store(b, 0, 0, 2, 2, got);
     return memcmp(got, want, sizeof got) == 0;
+}
+
+/* A Vulkan backend at scale n with options o; NULL unless it is at n. */
+static jbi_backend *readback_backend(int n, const jbi_vk_options *o)
+{
+    jbi_config cfg;
+    jbi_backend *b;
+    int scale, result;
+
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    cfg.scale = n;
+    b = jbi_vk_create(&cfg, o, &scale, &result);
+    if (b != NULL && scale != n) {
+        b->destroy(b);
+        b = NULL;
+    }
+    return b;
+}
+
+/* Whether all of a frame's bytes are 0. */
+static int black(const uint8_t *frame, size_t bytes)
+{
+    for (size_t i = 0; i < bytes; ++i)
+        if (frame[i] != 0)
+            return 0;
+    return 1;
+}
+
+/*
+ * The readback buffer's faults (src/vk/transfer.c, "Scanout"), at 2x:
+ *   - no memory to grow it (vkAllocateMemory failing after creation's):
+ *     a 640 x 480 frame (2.4 MB) goes in bands of the megabyte there is,
+ *     three readbacks, soft's pixels, the backend working on; the refused
+ *     3 MB is not asked for again by a frame that rounds to it, nor by a
+ *     larger one;
+ *   - a failed backend (a readback dropped, so lost): a frame that would
+ *     grow it allocates nothing and keeps the buffer, and so the
+ *     descriptor set that names it;
+ *   - a submission dropped in the middle of a frame cut into many by a
+ *     small work budget, the frame's last submission and its readback
+ *     mark still run: the dropped one's batch mark is missing, so the
+ *     backend is lost and the frame black.
+ */
+static void test_readback_faults(void)
+{
+    jbi_backend *main_soft = soft, *main_vk = vk, *b; /* NULL after main's */
+    jbi_vk_options o = opt;
+    jbi_vk_stats st0, st1;
+    jbi_vk_fault f;
+    jbi_config cfg;
+    int scale, allocs, fw, fh, fs;
+    char what[200];
+
+    quiet_log = 1;
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    cfg.scale = 2;
+    /* creation's allocations at 2x, counted by a fault that never fails */
+    f.call = "vkAllocateMemory";
+    f.skip = 1 << 30;
+    f.result = VK_OOM;
+    o.faults = &f;
+    o.nfaults = 1;
+    b = readback_backend(2, &o);
+    if (b == NULL) {
+        fail("readback faults: no backend");
+        quiet_log = 0;
+        return;
+    }
+    allocs = jbi_vk_fault_calls(jbi_vk_from(b), 0);
+    b->destroy(b);
+
+    /* no memory to grow it */
+    f.skip = allocs;
+    vk = readback_backend(2, &o);
+    soft = jbi_soft_create(&cfg, &scale);
+    if (vk == NULL || soft == NULL || scale != 2) {
+        fail("readback faults: no backends without memory");
+    } else {
+        jbi_vk *v = jbi_vk_from(vk);
+
+        scramble();
+        scramble_scaled(2);
+        st0 = stats_now();
+        compare_scanout(0, 0, 640, 480, 0, 1, "readback faults: a frame without memory to grow");
+        st1 = stats_now();
+        ++checks;
+        if (st1.readbacks - st0.readbacks != 3 || jbi_vk_failed(v) ||
+            jbi_vk_readback_bytes(v) != (uint64_t)1 << 20 ||
+            jbi_vk_fault_calls(v, 0) != allocs + 1) {
+            snprintf(what, sizeof what, "readback faults: without memory, %llu readbacks, "
+                     "failed %d, a buffer of %llu, %d allocations after creation's",
+                     (unsigned long long)(st1.readbacks - st0.readbacks), jbi_vk_failed(v),
+                     (unsigned long long)jbi_vk_readback_bytes(v),
+                     jbi_vk_fault_calls(v, 0) - allocs);
+            fail(what);
+        }
+        compare_scanout(0, 0, 600, 480, 0, 1, "readback faults: a frame rounding to the refused");
+        compare_scanout(0, 0, 1024, 512, 0, 1, "readback faults: a frame larger than the refused");
+        ++checks;
+        if (jbi_vk_fault_calls(v, 0) != allocs + 1 || jbi_vk_failed(v))
+            fail("readback faults: a refused size asked for again");
+    }
+    if (soft != NULL)
+        soft->destroy(soft);
+    if (vk != NULL)
+        vk->destroy(vk);
+    soft = main_soft;
+    vk = main_vk;
+
+    /* a failed backend */
+    o = opt;
+    f.skip = 1 << 30;
+    o.faults = &f;
+    o.nfaults = 1;
+    o.drop_readbacks = 1;
+    b = readback_backend(2, &o);
+    if (b == NULL) {
+        fail("readback faults: no backend to fail");
+    } else {
+        jbi_vk *v = jbi_vk_from(b);
+        int calls;
+
+        b->fill(b, 0, 0, 64, 64, 0x1234);
+        (void)b->scanout(b, 0, 0, 320, 240, 0, 1, frame_b, &fw, &fh, &fs);
+        calls = jbi_vk_fault_calls(v, 0);
+        (void)b->scanout(b, 0, 0, 1024, 512, 0, 1, frame_b, &fw, &fh, &fs);
+        ++checks;
+        if (!jbi_vk_failed(v) || jbi_vk_fault_calls(v, 0) != calls ||
+            jbi_vk_readback_bytes(v) != (uint64_t)1 << 20 || !black(frame_b, 2048u * 1024 * 2)) {
+            snprintf(what, sizeof what, "readback faults: a frame on a failed backend made %d "
+                     "allocations, a buffer of %llu", jbi_vk_fault_calls(v, 0) - calls,
+                     (unsigned long long)jbi_vk_readback_bytes(v));
+            fail(what);
+        }
+        b->destroy(b);
+    }
+
+    /* a submission dropped inside a frame: the frame's submissions counted
+       on a twin, then the last but one dropped */
+    o = opt;
+    o.batch_work = 1 << 13;
+    for (int k = 0; k < 2; ++k) {
+        static int frame_submits;
+        long batches = lost_batches, readbacks = lost_readbacks;
+        uint8_t *frame = k == 0 ? frame_a : frame_b;
+        jbi_vk_stats c, e;
+
+        if (k == 1)
+            o.drop_submission = frame_submits - 1;
+        b = readback_backend(2, &o);
+        if (b == NULL) {
+            fail("readback faults: no backend to drop a submission of");
+            break;
+        }
+        jbi_vk_stats_get(jbi_vk_from(b), &c);
+        b->fill(b, 0, 0, 320, 240, 0x1234);
+        b->flush(b);
+        memset(frame, 0xa5, 640 * 480 * 2);
+        (void)b->scanout(b, 0, 0, 320, 240, 0, 1, frame, &fw, &fh, &fs);
+        jbi_vk_stats_get(jbi_vk_from(b), &e);
+        ++checks;
+        if (k == 0) {
+            frame_submits = (int)(e.submits - c.submits);
+            if (frame_submits < 8 || black(frame, 640 * 480 * 2) || jbi_vk_failed(jbi_vk_from(b)))
+                fail("readback faults: the twin's frame");
+        } else if (jbi_vk_failure(jbi_vk_from(b)) != -4 || !black(frame, 640 * 480 * 2) ||
+                   lost_batches != batches + 1 || lost_readbacks != readbacks) {
+            snprintf(what, sizeof what, "readback faults: submission %d of %d dropped: failure "
+                     "%d, frame black %d, %ld batch marks and %ld readback marks missing",
+                     frame_submits - 1, frame_submits, jbi_vk_failure(jbi_vk_from(b)),
+                     black(frame, 640 * 480 * 2), lost_batches - batches,
+                     lost_readbacks - readbacks);
+            fail(what);
+        }
+        b->destroy(b);
+    }
+    quiet_log = 0;
 }
 
 /*
@@ -6492,6 +6705,7 @@ int main(int argc, char **argv)
     PART(test_dropped_submission());
     PART(test_sync_ranges());
     PART(test_scanout_bands());
+    PART(test_readback_faults());
 
     free(buf_a);
     free(buf_b);

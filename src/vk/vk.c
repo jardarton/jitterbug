@@ -1056,6 +1056,22 @@ const char *jbi_vk_device_name(const jbi_vk *v)
     return v->dev.props.deviceName;
 }
 
+uint64_t jbi_vk_readback_bytes(const jbi_vk *v)
+{
+    return v->readback.size;
+}
+
+int jbi_vk_fault_calls(const jbi_vk *v, int i)
+{
+#ifdef JBI_VK_FAULT_HOOK
+    return i >= 0 && i < v->dev.nfaults ? v->dev.fault_calls[i] : -1;
+#else
+    (void)v;
+    (void)i;
+    return -1;
+#endif
+}
+
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
 {
     uint64_t done = 0;

@@ -225,6 +225,13 @@ typedef struct jbi_vk_stats {
 } jbi_vk_stats;
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
 
+/* The readback buffer's size in bytes (src/vk/transfer.c, "Scanout"). */
+uint64_t jbi_vk_readback_bytes(const jbi_vk *v);
+/* How many times the call of fault i (jbi_vk_options.faults) has been
+   made, failed or not, counting from creation; -1 in a build without the
+   fault hook or for no such fault. */
+int jbi_vk_fault_calls(const jbi_vk *v, int i);
+
 /* The 1x tiles (src/raster/policy.h) the queue bins a triangle's record
    into (src/vk/draw.c), added to *out: every pixel the record
    covers must be in one of them. For tests (tests/vk_backend.c). */

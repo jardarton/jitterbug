@@ -463,11 +463,13 @@ static void pool_copy(jbi_vk *s, int from, int to, int n)
 /*
  * The CLUT's n entries out of VRAM into slot..slot + n - 1, wrapping at
  * x = 1024 after `first` ("Palettes"): held with the snapshots before it
- * where it joins them, else after recording those; ahead of the released
+ * where it joins them, else after recording those. Ahead of the released
  * records where they allow it ("Palettes ahead"), which stay released, to
- * be drawn before the next command (or by a submission the reservation
- * makes, in the next batch: the held snapshots go into the batch whose
- * staging holds them first).
+ * be drawn before the next command; a submission the reservation makes
+ * then leaves them held (released is clear meanwhile), and they are drawn
+ * in the next batch, after this snapshot, while the snapshots held before
+ * it go into the batch whose staging holds them. Otherwise the reservation
+ * draws them first, as for any command.
  */
 static void snapshot(jbi_vk *s, const jbi_policy_event *e)
 {

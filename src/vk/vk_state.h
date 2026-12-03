@@ -122,6 +122,7 @@ _Static_assert((int)JBI_VK_SCRATCH_BYTES >= JBI_VRAM_W * JBI_MAX_SCALE * 4,
 _Static_assert(JBI_VK_SCRATCH_AT / 4 == 33024 && JBI_VK_SCRATCH_AT % 4 == 0,
                "scratch.glsl: SCRATCH_WORD");
 _Static_assert(JBI_VK_BINDINGS <= 4, "Vulkan's maxPerStageDescriptorStorageBuffers minimum");
+_Static_assert(JBI_VK_SNAPS_MAX <= 4096, "a run's dispatch: loader.c checks maxComputeWorkGroupCount[0]");
 
 /* The pipelines (shaders.c). draw.comp's four, each a pass (the 1x one,
    or the scaled one) with or without the perspective-correct code
@@ -299,8 +300,9 @@ uint64_t jbi_vk_batch_work(const jbi_vk *s);
  */
 uint32_t jbi_vk_pieces(jbi_vk *s, uint64_t each, uint32_t count);
 void *jbi_vk_staged(jbi_vk *s, uint32_t offset);
-/* The open batch's command buffer, ready for one more command after the
-   pending load and the barrier it needs; NULL once the device failed. */
+/* The open batch's command buffer, ready for one more command after what
+   is held (the snapshots, then the pending load: vk.c, "Palettes") and
+   the barrier it needs; NULL once the device failed. */
 VkCommandBuffer jbi_vk_cmd(jbi_vk *s);
 /* A dispatch of pipeline pipe with push constants, groups x by y. */
 void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, uint32_t gx,

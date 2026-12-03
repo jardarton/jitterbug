@@ -486,7 +486,8 @@ static void verify(int op, int rows)
  *     greatest m, and with quotients exactly integers (every one of which
  *     needs the correction), one below and one above, at random m;
  *   - persp_step, trunc(n / d), at every d from 1 to 64, for n of either
- *     sign at the largest magnitudes (2^48 - 1, 255 2^40) and exactly at
+ *     sign at the largest magnitudes (2^48 - 1, 255 2^40), at the largest
+ *     internal low part (d = 64, |n| = 65 2^24 - 1 and - 64), and exactly at
  *     multiples of d, one below and one above (the low part's quotient
  *     exactly an integer, which needs its correction), at random;
  *   - divide.glsl's floor_div_est (persp_recip's correction, and the
@@ -633,6 +634,18 @@ static void build_persp_divisions(int op)
         for (size_t i = 0; i < COUNT(big); ++i) {
             step_case(big[i], d);
             step_case(-big[i], d);
+        }
+        if (d == 64) {
+            /* a = 64, b near 2^24: the high quotient one short, so x
+               = 2^24 (a - qa d) + b is its largest, 65 2^24 - 1, and the
+               low correction made there (65 2^24 - 64 = 64 (2^24 + 2^18 -
+               1), an exact quotient) */
+            static const i64 top[] = {65 * ((i64)1 << 24) - 1, 65 * ((i64)1 << 24) - 64};
+
+            for (size_t i = 0; i < COUNT(top); ++i) {
+                step_case(top[i], d);
+                step_case(-top[i], d);
+            }
         }
         for (int i = 0; i < 24; ++i) {
             i64 k = (i64)below_u((((u64)1 << 48) - 2) / (u64)d) + 1, n = k * d;

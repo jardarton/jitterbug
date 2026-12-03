@@ -217,8 +217,25 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // xr - 1 for the last; with A and B the exact values there, each value is
 // A + (x - s0) trunc((B - A) / (e - s0)), which v[] gets (r, g, b, u, v)
 // with the steps, and *next the first pixel of the next segment.
+//
+// The exact values are the costly part (persp_at: three 64x64-bit
+// products, 128-bit sums and five 64-bit divisions), so a segment's B is
+// kept for the next one's A, as soft's persp_span keeps it (a = b): on
+// return ends[] holds B and held says whether it is the next segment's A.
+// It is when this segment is not the row's last (s1 < xr): then e = s1,
+// and the next segment starts at s1 too (s0 + span, still a multiple of
+// span from xl), so its A is persp_at at the same column of the same row
+// of the same record, a function of nothing else (no state, no rounding
+// mode: integers only), and the value kept is the one it would compute,
+// bit for bit. The last segment's e is xr - 1, which no segment starts at,
+// and no segment follows it. The caller starts each row's group of pixels
+// with held false, so the first segment it meets, which x may enter
+// partway, has its A evaluated; every later one is entered at its start
+// (x == next == s0), and only its B is new: a group of eight pixels at a
+// span of 4 (the 1x default) evaluates at most four values, not six, and
+// at a span of 8 (scaled) at most three, not four.
 void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
-                   inout int64_t step[5], out int next)
+                   inout int64_t step[5], out int next, inout bool held, inout int64_t ends[5])
 {
     int span = rec_int(p, PERSP_SPAN);
     int s0 = xl + ((x - xl) / span) * span;
@@ -226,9 +243,22 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     int e = s1 < xr ? s1 : xr - 1;
     int64_t a[5], b[5];
 
-    persp_at(p, frac, s0, y, a);
-    if (e > s0)
-        persp_at(p, frac, e, y, b);
+    // persp_at at s0 unless held (then the last segment's B, at its e =
+    // s0), then at e unless e = s0; one call in a loop, not two, so that
+    // the device's code holds one copy of it.
+    if (held)
+        a = ends;
+    for (int at = held ? 1 : 0; at < (e > s0 ? 2 : 1); ++at) {
+        int64_t q[5];
+
+        persp_at(p, frac, at == 0 ? s0 : e, y, q);
+        if (at == 0)
+            a = q;
+        else
+            b = q;
+    }
+    if (e <= s0)
+        b = a;
     for (int k = 0; k < 5; ++k) {
         // persp_at's order is u, v, r, g, b; v[]'s r, g, b, u, v.
         int j = k < 2 ? k + 3 : k - 2;
@@ -237,6 +267,8 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
                          : jbi_w_from32(0);
         v[j] = jbi_w_addw64(a[k], jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
     }
+    ends = b;
+    held = s1 < xr;
     next = s1;
 }
 
@@ -254,8 +286,9 @@ void apply_tri(uint base, int y, int x0)
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     bool textured = staging[base + REC_DEPTH] != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
+    bool held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
-    int64_t v[5], step[5];
+    int64_t v[5], step[5], ends[5];
 
     // Affine: attribute k (r, g, b where Gouraud, u, v where textured) at
     // (lo, y), start + dx (lo - ax) + dy (y - ay), then dx a pixel (exact,
@@ -276,7 +309,7 @@ void apply_tri(uint base, int y, int x0)
     }
     for (int x = lo; x < hi; ++x) {
         if (persp && x == next)
-            persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next);
+            persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next, held, ends);
 
         uint i = uint(x - x0), dst = px[i];
 

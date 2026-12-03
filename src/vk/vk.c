@@ -245,11 +245,13 @@
  * is drawn, on any number of threads, after everything recorded before.
  * Perspective-correct triangles (JBI_RM_PERSP) are evaluated from their
  * record's jbi_persp_rec at each segment's ends, as soft's persp_span
- * does at 1x, with the configuration's persp_span_1x. That code is most
- * of draw.comp, so it is only in the pipelines of dispatches that hold
- * such a triangle (draw.c, "Pipelines"). Textured rectangles
- * (rect_line.glsl) step their texels from the top-left corner, by -1 where
- * flipped, as soft's draw_rect does; their tiles are their bounds.
+ * does at 1x, with the configuration's persp_span_1x, each end once in
+ * a group of eight pixels: a segment's end is the next one's start
+ * (draw.comp, persp_segment). That code is most of draw.comp, so it is
+ * only in the pipelines of dispatches that hold such a triangle (draw.c,
+ * "Pipelines"). Textured rectangles (rect_line.glsl) step their texels
+ * from the top-left corner, by -1 where flipped, as soft's draw_rect
+ * does; their tiles are their bounds.
  *
  * The scaled plane
  * ----------------

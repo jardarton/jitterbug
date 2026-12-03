@@ -257,11 +257,12 @@ void apply_htri(uint base, int y, int x0)
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     bool textured = staging[base + REC_DEPTH] != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
-    bool wide = !persp && (FORCE_WIDE || (mode & RM_WIDE) != 0u);
+    bool wide = !persp && (FORCE_WIDE || (mode & RM_WIDE) != 0u), held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
     jbi_w128 v[5], st[5];
-    // 64 bits: perspective's values and steps, or a narrow triangle's
-    int64_t pv[5], pst[5], e[5];
+    // 64 bits: perspective's values and steps, or a narrow triangle's; and
+    // perspective's last exact values (persp_segment)
+    int64_t pv[5], pst[5], e[5], ends[5];
 
     for (uint k = 0u; k < 5u; ++k) {
         v[k] = jbi_w2_from64(jbi_w_from32(0));
@@ -296,7 +297,7 @@ void apply_htri(uint base, int y, int x0)
     }
     for (int x = lo; x < hi; ++x) {
         if (persp && x == next)
-            persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next);
+            persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends);
         for (uint k = 0u; k < 5u; ++k) {
             int64_t a = rec_wide(base, HT_LO + 2u * k), b = rec_wide(base, HT_HI + 2u * k);
 

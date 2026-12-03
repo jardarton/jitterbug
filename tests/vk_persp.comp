@@ -80,7 +80,9 @@ void main()
         c[b + 38u] = r;
         c[b + 39u] = persp_quot(uint64_t(c[b + 1u]) << 32 | uint64_t(c[b]), c[b + 2u], r);
     } else if (pc.op == 3u) {
-        put64(b + 38u, persp_step(jbi_w_join64(c[b], c[b + 1u]), int(c[b + 2u])));
+        int d = int(c[b + 2u]);
+
+        put64(b + 38u, persp_step(jbi_w_join64(c[b], c[b + 1u]), d, persp_step_rcp(d)));
     } else {
         int64_t r;
 

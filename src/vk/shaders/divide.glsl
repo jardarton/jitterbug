@@ -3,9 +3,12 @@
 // for tests/vk_persp.comp, which runs floor_div_est at its edges. Included
 // after wide.glsl.
 
-// floor(num / d) for an int64 num, 0 < d < 2^31 and a quotient within
-// int, with r the remainder, in [0, d), from f, an estimate of num / d
-// within 1 of it: q = floor(f) is the floor or one either side of it, and
+// floor(num / d) for an int64 num, 0 < d < 2^31, with r the remainder, in
+// [0, d), from f, an estimate of num / d within 1 of it, where both the
+// quotient and floor(f) are within int (the one-unit bound alone is not
+// enough: a quotient of INT_MAX with f = 2^31 meets it, and f's conversion
+// is then undefined; every caller's quotient and estimate are far inside
+// int): q = floor(f) is the floor or one either side of it, and
 // the exact remainder num - q d (int64) says which, moved into [0, d) by
 // one d at most. No 64-bit division, which the device makes a long
 // sequence of 32-bit steps (wide.glsl's jbi_w_floordiv64), on the scaled

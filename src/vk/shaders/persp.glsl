@@ -67,14 +67,19 @@ uint64_t persp_norm(jbi_w128 a, int s)
 // of m, under 2^31, is at most 2^-23 m), and the division adds e2, |e2|
 // <= 2.5 2^-23, so f = (2^62 / m) (1 + e2) / (1 + e1), within 3.5 2^-23
 // (1 + 2^-22) of 2^62 / m in proportion. 2^62 / m <= 2^32, so f is within
-// 1793 of it, and so of K / m (1 / m nearer still). Held below 2^32 (the
-// largest float under it, 2^32 - 256) so that the conversion is defined,
-// which only brings it nearer to K / m (under 2^32), q1 = floor(f) is
-// within 1794 of K / m. The remainder R = K - q1 m is then exact in int64:
-// q1 m < 2^63, and |R| < 1794 m < 2^42. g estimates R / m: float(R) is R
-// (1 + e3), |e3| <= 2^-23, so g is R / m times (1 + e3)(1 + e2) / (1 +
-// e1), within 4.6 2^-23 of it in proportion, and as |R / m| < 1794, within
-// 0.001 of it, and floor_div_est (m < 2^31, the quotient under 1794 in
+// 1792.001 of it, and |f - K / m| <= |f - 2^62 / m| + 1 / m < 1793. f is
+// held to 2^32 - 256 at most (the largest float under 2^32), so that the
+// conversion is defined: f may be 2^32 itself (at m = 2^30, say), and
+// held it may be further from K / m than f was, but never by more than
+// 1793: where it is held f is above 2^32 - 256, and K / m, under 2^32,
+// is either above 2^32 - 256 too, so within 256 of the held value, or
+// below it, and the held value then lies between K / m and f. So q1, the
+// held f's floor, is within 1794 of K / m. The remainder R = K - q1 m
+// is then exact in int64: q1 m < 2^63, and |R| < 1794 m < 2^42. g
+// estimates R / m: float(R) is R (1 + e3), |e3| <= 2^-23, so g is R / m
+// times (1 + e3)(1 + e2) / (1 + e1), within 4.6 2^-23 of it in
+// proportion, and as |R / m| < 1794, within 0.001 of it, and
+// floor_div_est (m < 2^31, the quotient and floor(g) under 1795 in
 // magnitude) gives floor(R / m) from it: r = q1 + floor(R / m), exactly.
 // Every float on the way is an integer, or a quotient of integers with a
 // divisor under 2^31 (at least 2^-31 if not zero), so normal, and
@@ -96,9 +101,11 @@ uint persp_recip(uint m)
 // m, 0 < t <= 1, so
 //   n r / 2^40 = n 2^22 / m - n t / 2^40,
 // at most n 2^22 / m and more than it less 1 (n < 2^40, t <= 1), and its
-// floor q0 is the quotient q or q - 1 (q - 1 exactly where n 2^22 / m is
-// a positive integer, which t > 0 makes n r / 2^40 fall short of). The exact
-// remainder n 2^22 - q0 m, in [0, 2m), says which. n r is under 2^72: n =
+// floor q0 is the quotient q or q - 1: q - 1 always when n 2^22 / m is a
+// positive integer, which t > 0 makes n r / 2^40 fall short of, and at
+// other n too, wherever n t / 2^40 passes the quotient's fraction (m =
+// 2^30, n = 2^39 + 1, for one). The exact remainder n 2^22 - q0 m, in [0,
+// 2m), says which, whatever the case. n r is under 2^72: n =
 // 2^32 nh + nl, and floor(n r / 2^40) = (nh r + floor(nl r / 2^32)) >> 8,
 // both products of 32 bits (nh < 2^8), their sum under 2^41.
 uint persp_quot(uint64_t n, uint m, uint r)
@@ -111,11 +118,18 @@ uint persp_quot(uint64_t n, uint m, uint r)
     return rem >= uint64_t(m) ? q0 + 1u : q0;
 }
 
+// c = floor((2^32 - 1) / d), 1 <= d <= 64, for persp_step: a 32-bit
+// division, which persp_segment makes once a segment, for all five of its
+// attributes.
+uint persp_step_rcp(int d)
+{
+    return 0xffffffffu / uint(d);
+}
+
 // trunc(n / d) for |n| < 2^48 and 1 <= d <= 64 (draw.comp's persp_segment:
 // the difference of two values held to [0, 255 2^40], over a segment's
-// length, at most its span), from c = floor((2^32 - 1) / d), a 32-bit
-// division (the same in each of a segment's five calls, so made once): no
-// 64-bit one. trunc(n / d) is floor(|n| / d) with n's sign. As persp_quot's
+// length, at most its span), from c = persp_step_rcp(d): no 64-bit
+// division. trunc(n / d) is floor(|n| / d) with n's sign. As persp_quot's
 // r, c = 2^32 / d - t with 0 < t <= 1, so for 0 < x < 2^32
 //   floor(x c / 2^32) = floor(x / d - x t / 2^32)
 // is floor(x / d) or one less (x t / 2^32 in (0, 1)). |n| = 2^24 a + b (a,
@@ -124,10 +138,10 @@ uint persp_quot(uint64_t n, uint m, uint r)
 // 2^31, so floor(|n| / d) = 2^24 qa + floor(x / d), and floor(x c / 2^32)
 // is floor(x / d) or one less, which the exact remainder x - qb d, in [0,
 // 2d), says.
-int64_t persp_step(int64_t n, int d)
+int64_t persp_step(int64_t n, int d, uint c)
 {
     uint64_t an = uint64_t(n < jbi_w_from32(0) ? -n : n);
-    uint ud = uint(d), c = 0xffffffffu / ud;
+    uint ud = uint(d);
     uint a = uint(an >> 24), b = uint(an) & 0xffffffu, qa, qb, lo;
 
     umulExtended(a, c, qa, lo);

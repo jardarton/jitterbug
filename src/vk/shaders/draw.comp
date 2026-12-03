@@ -228,7 +228,8 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // xr - 1 for the last; with A and B the exact values there, each value is
 // A + (x - s0) trunc((B - A) / (e - s0)), which v[] gets (r, g, b, u, v)
 // with the steps (persp_step, from the reciprocal of e - s0, one 32-bit
-// division), and *next the first pixel of the next segment.
+// division, persp_step_rcp), and *next the first pixel of the next
+// segment.
 //
 // The exact values are the costly part (persp_at: three 64x64-bit
 // products, 128-bit sums and five quotients), so a segment's B is
@@ -237,9 +238,10 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // It is when this segment is not the row's last (s1 < xr): then e = s1,
 // and the next segment starts at s1 too (s0 + span, still a multiple of
 // span from xl), so its A is persp_at at the same column of the same row
-// of the same record, a function of nothing else (no state, no rounding
-// mode: integers only), and the value kept is the one it would compute,
-// bit for bit. The last segment (s1 = xr) ends at e = xr - 1, which may
+// of the same record, a function of nothing else (no state; its float
+// estimates may round differently from device to device, but each is
+// corrected to the exact integer, persp.glsl), and the value kept is the
+// one it would compute, bit for bit. The last segment (s1 = xr) ends at e = xr - 1, which may
 // be its own start (a final segment of one pixel, B then A), and no
 // segment follows it, so held is false and what ends[] keeps is never
 // read. The caller starts each row's group of pixels
@@ -276,15 +278,15 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     // e - s0 is at most the span, 64 (JBI_PERSP_SPAN_MAX), and B - A under
     // 2^48 in magnitude (both in [0, 255 2^frac]): persp_step's bounds. A
     // segment of one pixel (e = s0, B = A) divides 0 by 1, for steps of 0;
-    // so every attribute divides by the same length, unconditionally, and
-    // the device makes persp_step's 32-bit division once.
+    // so every attribute divides by the same length, from one reciprocal.
     int len = max(e - s0, 1);
+    uint c = persp_step_rcp(len);
 
     for (int k = 0; k < 5; ++k) {
         // persp_at's order is u, v, r, g, b; v[]'s r, g, b, u, v.
         int j = k < 2 ? k + 3 : k - 2;
 
-        step[j] = persp_step(jbi_w_subw64(b[k], a[k]), len);
+        step[j] = persp_step(jbi_w_subw64(b[k], a[k]), len, c);
         v[j] = jbi_w_addw64(a[k], jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
     }
     ends = b;

@@ -32,7 +32,7 @@ No. jitterbug runs on modern CPUs, Vulkan 1.2 GPUs and in WebAssembly; it does n
 
 ## Is there a Vulkan or GPU backend?
 
-Yes, since 0.3. The optional Vulkan compute backend lives in a separate library, `jitterbug_vk` ([include/jitterbug_vk.h](include/jitterbug_vk.h)), and draws the exact same pixels as the software backend at 1x–8x with every option — verified on Mesa lavapipe and on AMD (`radv`), NVIDIA and Intel GPUs. It loads the Vulkan loader at run time so programs linking it still start where Vulkan is absent (and can fall back to software with `jb_config.backend_fallback = 1`). In 0.3, its main role is moving drawing off the CPU with identical pixels (multi-threaded software is still usually faster on measured machines); 16x scaling and a zero-copy `VkImage` hand-off are planned after 0.3. See [docs/getting-started.md](docs/getting-started.md), [docs/performance.md](docs/performance.md) and [todo.md](todo.md).
+Yes, since 0.3. The optional Vulkan compute backend lives in a separate library, `jitterbug_vk` ([include/jitterbug_vk.h](include/jitterbug_vk.h)), and draws the exact same pixels as the software backend at 1x–8x with every option — verified for 0.3.2 on Mesa lavapipe and AMD Linux (`radv`), and on 0.3.0 Windows NVIDIA and Intel GPUs. It loads the Vulkan loader at run time so programs linking it still start where Vulkan is absent (and can fall back to software with `jb_config.backend_fallback = 1`). In 0.3, its main role is moving drawing off the CPU with identical pixels (multi-threaded software is still usually faster on measured machines); 16x scaling and a zero-copy `VkImage` hand-off are planned after 0.3. See [docs/getting-started.md](docs/getting-started.md), [docs/performance.md](docs/performance.md) and [todo.md](todo.md).
 
 ## Which platforms are supported?
 
@@ -40,7 +40,7 @@ In 0.3, jitterbug is built and tested on Linux x86-64, Linux arm64 (cross-compil
 
 ## What are the dependencies?
 
-`libjitterbug` itself has no third-party runtime dependencies: only the C standard library, `-lm` and POSIX threads (or no thread library at all with `-DJB_THREADS=OFF`, which is automatic under Emscripten). The optional Vulkan backend (`libjitterbug_vk`) requires Vulkan headers and `glslang` at build time and opens the platform's Vulkan loader at run time without linking `libvulkan`. Vendored headers under `third_party/` (`stb`, `cgltf`) are used only by the CLI converters, tests and headless examples, not linked into the libraries; SDL3 is optional and used only for the windowed examples. See [docs/getting-started.md](docs/getting-started.md).
+`libjitterbug` itself has no third-party runtime dependencies: only the C standard library, `-lm` (on Unix) and the platform's threads — native Win32 primitives (`CreateThread`, `SRWLOCK`, `CONDITION_VARIABLE`) on Windows, or POSIX pthreads with C11 atomics elsewhere (or no thread library at all with `-DJB_THREADS=OFF`, which is automatic under Emscripten). The optional Vulkan backend (`libjitterbug_vk`) requires Vulkan headers and `glslang` at build time and opens the platform's Vulkan loader at run time without linking `libvulkan`. Vendored headers under `third_party/` (`stb`, `cgltf`) are used only by the CLI converters, tests and headless examples, not linked into the libraries; SDL3 is optional and used only for the windowed examples. See [docs/getting-started.md](docs/getting-started.md).
 
 ## Why C?
 

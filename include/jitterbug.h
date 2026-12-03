@@ -66,7 +66,7 @@ extern "C" {
 /* The version. The build reads it from here. No ABI promise before 1.0. */
 #define JB_VERSION_MAJOR 0
 #define JB_VERSION_MINOR 3
-#define JB_VERSION_PATCH 1
+#define JB_VERSION_PATCH 2
 
 #define JB_VERSION_NUMBER(major, minor, patch) (((major) << 16) | ((minor) << 8) | (patch))
 #define JB_VERSION JB_VERSION_NUMBER(JB_VERSION_MAJOR, JB_VERSION_MINOR, JB_VERSION_PATCH)
@@ -355,9 +355,15 @@ enum { JB_GEOMETRY_GTE = 0, JB_GEOMETRY_FLOAT = 1 };
  * (jb_config.backend) the two VRAMs and the palettes are in the device's
  * memory instead of the host's, which holds the backend's own queue of
  * primitives and, in memory the device can see, a buffer to read VRAM
- * back (1 MB, grown to hold a frame at the internal resolution when one
- * needs more, up to 64 MB at 8x, and back to 1 MB when the scale drops)
- * and 6 MB of buffers that commands are staged in.
+ * back (1 MB at first — enough for 1x and 24-bit frames, which read the
+ * 1x plane — grown on demand to hold a scaled 15-bit frame, rounded up to
+ * whole MB up to 64 MB at 8x, for normally one read-back a frame; if
+ * growth is refused, the old buffer stays and the frame is read in bands
+ * without retrying that rounded size or larger until a scale change
+ * succeeds; a scale drop attempts to replace a grown buffer with a 1 MB
+ * one and keeps the grown buffer if that allocation fails; a failed
+ * device leaves the buffer alone) and 6 MB of buffers that commands are
+ * staged in.
  */
 JB_API jb_context *jb_create(const jb_config *config, jb_result *result);
 

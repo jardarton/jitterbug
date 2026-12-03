@@ -1,0 +1,54 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// CLUT snapshots (src/raster/policy.h, SNAPSHOT; src/vk/vk.c, "Palettes"):
+// a run of them held by the backend, one workgroup each, each copying the
+// n entries of the CLUT at (x, y) out of the 1x plane into palette pool
+// entries slot..slot + n - 1, the first `first` from (x, y) and the rest
+// from (0, y): the CLUT wraps at x = 1024, as src/soft/soft.c's snapshot
+// copies it.
+//
+// A snapshot's entries are 4 words of staging from word pc.at + 4 k for
+// workgroup k: slot, n, x | y << 16, first. Pool entries are 16-bit, two
+// a word (entry e in half e & 1 of word e / 2, as texture.glsl reads
+// them); each invocation owns whole pool words of its snapshot, keeping
+// the other half of a word it shares with an entry outside the snapshot.
+// No two snapshots of a dispatch write the same pool word (vk.c holds
+// them so), and none writes what any reads (VRAM), so the workgroups'
+// order is free.
+
+#include "vram.glsl"
+#include "bindings.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(set = 0, binding = 1, std430) buffer Pool { uint pool[]; };
+
+layout(push_constant) uniform Push {
+    uint at;    // staging word of the first snapshot's entries
+    uint count; // snapshots, one a workgroup
+} pc;
+
+void main()
+{
+    uint k = gl_WorkGroupID.x;
+    if (k >= pc.count)
+        return;
+    uint e = pc.at + 4u * k;
+    uint slot = staging[e], n = staging[e + 1u], xy = staging[e + 2u], first = staging[e + 3u];
+    uint x = xy & 0xffffu, row = (xy >> 16) * WORDS_W;
+    uint w1 = (slot + n - 1u) >> 1;
+
+    for (uint w = (slot >> 1) + gl_LocalInvocationID.x; w <= w1; w += 128u) {
+        uint word = pool[w], out_word = word;
+
+        for (uint hw = 0u; hw < 2u; ++hw) {
+            uint entry = 2u * w + hw;
+            if (entry < slot || entry >= slot + n)
+                continue;
+            uint i = entry - slot, px = i < first ? x + i : i - first;
+            out_word = with_half(out_word, hw, half_of(vram[row + (px >> 1)], px & 1u));
+        }
+        if (out_word != word)
+            pool[w] = out_word;
+    }
+}

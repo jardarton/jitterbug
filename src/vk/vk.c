@@ -14,11 +14,12 @@
  *     device-local ("The scaled plane").
  *   - the palette pool: the queue policy's slots (JBI_VK_POOL 16-bit
  *     entries) and two areas of 256 entries beyond them, device-local.
- *     SNAPSHOT copies a CLUT out of VRAM into its slot, PALETTE_MOVE goes
+ *     SNAPSHOT copies a CLUT out of VRAM into its slot (snapshot.comp,
+ *     consecutive ones in one dispatch: "Palettes"), PALETTE_MOVE goes
  *     through the first area (a copy may not overlap itself), and
- *     PALETTE_SAVE and PALETTE_RESTORE use the second. Only those copies
- *     write it; draw.comp reads a 4- or 8-bit primitive's palette from
- *     the slot its record names (texture.glsl).
+ *     PALETTE_SAVE and PALETTE_RESTORE use the second. Only those write
+ *     it; draw.comp reads a 4- or 8-bit primitive's palette from the slot
+ *     its record names (texture.glsl).
  *   - the marks, host-visible: a word (transfer.c, "the mark": a readback
  *     that did not run is a lost device) and a word a batch (batch.c,
  *     "Marks": a submission that did not run is one too), each in a slot
@@ -71,6 +72,25 @@
  * the same staging) extends it. A 512-row upload becomes one dispatch a
  * plane.
  *
+ * Palettes. A SNAPSHOT is held too, its CLUT's place, its slot and its
+ * entries in four words of staging, not recorded, and the next SNAPSHOT
+ * joins it (snapshot, below), so that a run of them is one dispatch of
+ * snapshot.comp, a workgroup each, with one barrier before it, where each
+ * would have been a copy behind a barrier of its own (a frame of the
+ * benchmark's heavy workload has about a thousand). One joins the run
+ * only where its pool words miss every word the run's snapshots span
+ * (their order within a dispatch is free, so none may write what another
+ * does: one that would goes after them, as do all at JBI_VK_SNAPS_MAX)
+ * and its entries follow theirs in the same staging. The run is recorded
+ * before any other command (jbi_vk_cmd, and the submission that ends its
+ * batch), so the snapshots run after everything recorded before the first
+ * of them and before everything after the last, exactly where each would
+ * have been recorded alone: they read only VRAM and write only the pool,
+ * so nothing among them sees another. A pending load is recorded before a
+ * SNAPSHOT is held (it came first, and may write the CLUT), so a load
+ * pending with a run came after it, and the run is recorded first. A
+ * rollback drops a held run as it drops the pending load (Checkpoints).
+ *
  * Synchronisation
  * ---------------
  *   - Completion: one timeline semaphore per backend. Every submission
@@ -101,11 +121,12 @@
  *   - Within the serial copy (copy_rows.comp), one workgroup orders its
  *     rows with memoryBarrierBuffer and barrier on coherent VRAM.
  *   - The policy's palette-slot lifetime rule (policy.h, "The sink"): a
- *     slot is written (SNAPSHOT, PALETTE_MOVE, PALETTE_RESTORE) by a copy
- *     recorded in event order, so after every dispatch recorded earlier
- *     that reads it, with the barrier between them ordering the write after
- *     those reads; a PALETTE_SAVE reads its slots before anything later
- *     writes them for the same reason. A primitive's record names the slot
+ *     slot is written (SNAPSHOT, PALETTE_MOVE, PALETTE_RESTORE) by a
+ *     command recorded in event order (a SNAPSHOT's with the run it is
+ *     held in, before any later command: "Palettes"), so after every
+ *     dispatch recorded earlier that reads it, with the barrier between
+ *     them ordering the write after those reads; a PALETTE_SAVE reads its
+ *     slots before anything later writes them for the same reason. A primitive's record names the slot
  *     the policy gave it (jbi_rec_draw.clut), and its dispatch is recorded
  *     before any event that may write that slot again: a queued one's at
  *     the FLUSH that ends its queue, before the PALETTE_MOVE or SNAPSHOT
@@ -176,8 +197,10 @@
  * there, and released ones are drawn at that count.
  *
  * Palettes ahead. The one command that may be recorded before the
- * released records is a SNAPSHOT that cannot tell the difference
- * (snapshot, jbi_vk_queue_meets_snapshot): no released record may write a
+ * released records is a SNAPSHOT that cannot tell the difference (held,
+ * with the run it joins: "Palettes"; snapshot,
+ * jbi_vk_queue_meets_snapshot), as its run is recorded before any other
+ * command, the released draws' included: no released record may write a
  * tile of its CLUT (by the records' bins), so the copy reads the CLUT as
  * the released draws leave it, and none reads a pool entry it writes (the
  * records' palettes span pool_lo..pool_hi - 1), so none sees its palette
@@ -194,7 +217,7 @@
  * snapshot into 0 still passes, and the next one into 256 draws the run
  * first), or one whose CLUT, wrapping at x = 1024, lies in a tile a held
  * record may write. A pending load is recorded before the copy
- * (jbi_vk_cmd), as it came before it.
+ * (snapshot), as it came before it.
  *
  * Dispatches (jbi_vk_draw_queue). The records, in order, a pass at a
  * time (the 1x pass, then above 1x the scaled pass: each record says
@@ -359,17 +382,20 @@
  *     records the drawing) and then saves the cached palette (PALETTE_SAVE,
  *     pool slot to the saved area, after every SNAPSHOT before it); then
  *     VRAM is copied into the saved plane. That copy, like every command,
- *     comes after the released draws and the pending load (jbi_vk_reserve,
- *     jbi_vk_cmd), so the saved plane holds all the work before begin,
- *     queued and released, and nothing after it.
+ *     comes after the released draws, the held snapshots and the pending
+ *     load (jbi_vk_reserve, jbi_vk_cmd), so the saved plane holds all the
+ *     work before begin, queued and released, and nothing after it, and
+ *     no snapshot is held from before begin.
  *   - rollback: what the backend still holds is all from after begin, and
  *     every pixel it could draw is overwritten below, so it is dropped,
- *     not drawn: the records, queued or released (jbi_vk_queue_drop), and
- *     the pending load. (The software backend draws its queue there and
- *     puts the tiles back over it, which leaves the same VRAM.) Then the
- *     policy's rollback (its flush finds nothing to draw; the cached
- *     palette back to slot 0 by PALETTE_RESTORE), and the saved plane
- *     copied back over VRAM.
+ *     not drawn: the records, queued or released (jbi_vk_queue_drop), the
+ *     pending load and the held snapshots (which write only pool slots
+ *     that the policy reads again only once it has snapshotted them anew
+ *     or put the cached palette back). (The software backend draws its
+ *     queue there and puts the tiles back over it, which leaves the same
+ *     VRAM.) Then the policy's rollback (its flush finds nothing to draw;
+ *     the cached palette back to slot 0 by PALETTE_RESTORE), and the
+ *     saved plane copied back over VRAM.
  * Nothing goes through the CPU, and there is no wait or readback of the
  * checkpoint's own: the copies are recorded like any other command, so
  * only the batches' usual backpressure (opening a batch waits for the
@@ -432,26 +458,53 @@ static void pool_copy(jbi_vk *s, int from, int to, int n)
     copy_buffer(s, s->pool.buf, s->pool.buf, 1, &r);
 }
 
-/* The CLUT's n entries out of VRAM into slot..slot + n - 1, wrapping at
-   x = 1024 after `first` (a vkCmdCopyBuffer region may start at any
-   byte); ahead of the released records where they allow it ("Palettes
-   ahead"), which stay released, to be drawn before the next command
-   (or by a submission the copy makes, in the next batch). */
+/*
+ * The CLUT's n entries out of VRAM into slot..slot + n - 1, wrapping at
+ * x = 1024 after `first` ("Palettes"): held with the snapshots before it
+ * where it joins them, else after recording those; ahead of the released
+ * records where they allow it ("Palettes ahead"), which stay released, to
+ * be drawn before the next command (or by a submission the reservation
+ * makes, in the next batch: the held snapshots go into the batch whose
+ * staging holds them first).
+ */
 static void snapshot(jbi_vk *s, const jbi_policy_event *e)
 {
-    VkBufferCopy r[2];
-    VkDeviceSize row = (VkDeviceSize)e->y * JBI_VRAM_W * 2;
+    jbi_vk_snaps *h = &s->snaps;
+    uint32_t lo = (uint32_t)e->slot >> 1, hi = ((uint32_t)(e->slot + e->n) + 1) >> 1, off, *d;
     int ahead = s->released && !jbi_vk_queue_meets_snapshot(s, e->x, e->y, e->n, e->slot);
 
-    r[0].srcOffset = row + (VkDeviceSize)e->x * 2;
-    r[0].dstOffset = (VkDeviceSize)e->slot * 2;
-    r[0].size = (VkDeviceSize)e->first * 2;
-    r[1].srcOffset = row;
-    r[1].dstOffset = (VkDeviceSize)(e->slot + e->first) * 2;
-    r[1].size = (VkDeviceSize)(e->n - e->first) * 2;
+    /* A pending load came before it, and may write its CLUT. */
+    if (s->load.active)
+        jbi_vk_emit_load(s);
     if (ahead)
         s->released = 0; /* not drawn first by jbi_vk_reserve_work */
-    copy_buffer(s, s->vram.buf, s->pool.buf, e->n > e->first ? 2 : 1, r);
+    /* work: a unit an entry (draw.c, "Work") */
+    if (jbi_vk_reserve_work(s, JBI_VK_SNAP_WORDS * 4, (uint64_t)e->n * JBI_VK_WORK_MOVE, &off)) {
+        /* One held with others must write no pool word they write (the
+           span of theirs, lo..hi - 1), as a dispatch's workgroups write in
+           any order, and its entry must follow theirs in the same staging;
+           else they go first. */
+        if (h->count > 0 && (h->count == JBI_VK_SNAPS_MAX || (lo < h->hi && hi > h->lo) ||
+                             off / 4 != h->at + (uint32_t)h->count * JBI_VK_SNAP_WORDS))
+            jbi_vk_emit_snapshots(s);
+        if (!s->failed) {
+            d = jbi_vk_staged(s, off);
+            d[0] = (uint32_t)e->slot;
+            d[1] = (uint32_t)e->n;
+            d[2] = (uint32_t)e->x | (uint32_t)e->y << 16;
+            d[3] = (uint32_t)e->first;
+            if (h->count == 0) {
+                h->at = off / 4;
+                h->lo = lo;
+                h->hi = hi;
+            } else {
+                h->lo = lo < h->lo ? lo : h->lo;
+                h->hi = hi > h->hi ? hi : h->hi;
+            }
+            ++h->count;
+            ++s->snapshots;
+        }
+    }
     if (ahead)
         s->released = s->nrecs > 0;
 }
@@ -580,6 +633,7 @@ static void vk_checkpoint_rollback(jbi_backend *b)
 
     jbi_vk_queue_drop(s);
     s->load.active = 0;
+    s->snaps.count = 0;
     jbi_policy_checkpoint_rollback(&s->policy);
     copy_plane(s, s->saved.buf, s->vram.buf, JBI_VK_VRAM_BYTES);
     if (s->scale > 1)
@@ -1010,6 +1064,8 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     st->copies = v->copies;
     st->serial_dispatches = v->serial_dispatches;
     st->persp_dispatches = v->persp_dispatches;
+    st->snapshots = v->snapshots;
+    st->snapshot_dispatches = v->snapshot_dispatches;
     st->sync_checks = v->sync_checks;
     st->sync_faults = v->sync_faults;
     st->sync_marks_live = v->sync_marks_live;

@@ -81,6 +81,13 @@ enum {
     JBI_VK_VRAM_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2,
     /* The readback buffer: all of VRAM. */
     JBI_VK_READBACK_BYTES = JBI_VK_VRAM_BYTES,
+    /* Snapshots held in one run (vk.c, "Palettes"), at most: a run's
+       slots never share a pool word, so the pool's 65536 entries hold no
+       more than 4096 runs of 16, and one dispatch has a workgroup each,
+       under Vulkan's least maxComputeWorkGroupCount (65535). Each is
+       SNAP_WORDS words of staging. */
+    JBI_VK_SNAPS_MAX = 4096,
+    JBI_VK_SNAP_WORDS = 4,
     /* The marks buffer (host-visible): the word each readback's command
        buffer writes after its copy (transfer.c, "the mark"), and a word
        for each batch, which its command buffer's last command writes, its
@@ -129,6 +136,7 @@ enum {
     JBI_VK_PIPE_COPY_ROWS,
     JBI_VK_PIPE_REPLICATE,
     JBI_VK_PIPE_AVERAGE,
+    JBI_VK_PIPE_SNAPSHOT,
     JBI_VK_PIPES,
 };
 
@@ -165,6 +173,16 @@ typedef struct jbi_vk_load {
     jbi_mask mask;
 } jbi_vk_load;
 
+/* CLUT snapshots held, not yet in the command buffer, which the next
+   snapshot may join (vk.c, "Palettes"): count of them, their entries
+   (JBI_VK_SNAP_WORDS words each) from word `at` of the open batch's
+   staging, and the pool words they write, lo..hi - 1. */
+typedef struct jbi_vk_snaps {
+    int count;
+    uint32_t at;
+    uint32_t lo, hi;
+} jbi_vk_snaps;
+
 struct jbi_vk {
     jbi_backend base; /* first: the interface */
     jbi_allocator alloc;
@@ -196,6 +214,7 @@ struct jbi_vk {
     int open;           /* the batch commands go to */
     int barrier_due;    /* a command since the last barrier may write */
     jbi_vk_load load;
+    jbi_vk_snaps snaps;
 
     jbi_policy policy;
     /* The primitives to draw (vk.c, "Drawing"), in order: their records,
@@ -233,6 +252,7 @@ struct jbi_vk {
     uint64_t dispatches, copies, submits, staged;
     uint64_t serial_dispatches; /* draw.c, draw_serial: of dispatches */
     uint64_t persp_dispatches;  /* draw.c, "Pipelines": of dispatches */
+    uint64_t snapshots, snapshot_dispatches; /* vk.c, "Palettes": the second of dispatches */
     VkResult fail_result; /* the first failure's (jbi_vk_fail) */
 };
 
@@ -280,6 +300,9 @@ void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, 
                      uint32_t gy);
 /* Records the pending load (vk.c, "Loads"), if there is one. */
 void jbi_vk_emit_load(jbi_vk *s);
+/* Records the snapshots held (vk.c, "Palettes"), if there are any, in one
+   dispatch. */
+void jbi_vk_emit_snapshots(jbi_vk *s);
 /* Points every batch's descriptor set at the buffers (bindings.glsl);
    only while no batch is in flight (at creation, after jbi_vk_finish). */
 void jbi_vk_batches_bind(jbi_vk *s);

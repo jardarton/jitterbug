@@ -205,6 +205,9 @@ typedef struct jbi_vk_stats {
     /* of dispatches, draw.comp's with the perspective-correct code (draw.c,
        "Pipelines"): those given a perspective-correct triangle */
     uint64_t persp_dispatches;
+    /* CLUT snapshots recorded, and the dispatches that recorded them (of
+       dispatches: src/vk/vk.c, "Palettes") */
+    uint64_t snapshots, snapshot_dispatches;
     /* jbi_vk_options.check_sync: ranges flushed or invalidated, checked,
        and those that were not whole atoms or met what a submission
        still running may write */

@@ -291,7 +291,10 @@ static void barrier(jbi_vk *s, VkCommandBuffer c)
     s->dev.vk.CmdPipelineBarrier(c, stages, stages, 0, 1, &m, 0, NULL, 0, NULL);
 }
 
-VkCommandBuffer jbi_vk_cmd(jbi_vk *s)
+/* The open batch's command buffer, begun if it was not, ready for one
+   more command after the barrier it needs; what is held (the snapshots,
+   the pending load) is not recorded first. NULL once the device failed. */
+static VkCommandBuffer command(jbi_vk *s)
 {
     jbi_vk_batch *b = &s->batches[s->open];
 
@@ -316,13 +319,25 @@ VkCommandBuffer jbi_vk_cmd(jbi_vk *s)
            through every command submitted before it on the queue. */
         s->barrier_due = s->submitted > 0;
     }
-    if (s->load.active)
-        jbi_vk_emit_load(s); /* itself a command, recorded first */
     if (s->barrier_due)
         barrier(s, b->cmd);
     s->barrier_due = 1; /* every command writes VRAM or the pool */
     ++b->commands;
     return b->cmd;
+}
+
+VkCommandBuffer jbi_vk_cmd(jbi_vk *s)
+{
+    if (s->failed)
+        return VK_NULL_HANDLE;
+    /* What is held, each itself a command, recorded first in the order it
+       came: the snapshots, then the pending load, as a load held with
+       snapshots always came after them (vk.c, "Palettes"). */
+    if (s->snaps.count > 0)
+        jbi_vk_emit_snapshots(s);
+    if (s->load.active)
+        jbi_vk_emit_load(s);
+    return command(s);
 }
 
 void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, uint32_t gx,
@@ -336,6 +351,33 @@ void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, 
     s->dev.vk.CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
     s->dev.vk.CmdDispatch(c, gx, gy, 1);
     ++s->dispatches;
+}
+
+/*
+ * The snapshots held (vk.c, "Palettes"), in one dispatch of snapshot.comp,
+ * a workgroup each, their entries in the open batch's staging from word
+ * snaps.at; their staging and work were reserved as each came. Recorded
+ * by command, not jbi_vk_cmd: a pending load came after them, so it must
+ * not be recorded first.
+ */
+void jbi_vk_emit_snapshots(jbi_vk *s)
+{
+    uint32_t push[2];
+    VkCommandBuffer c;
+
+    if (s->snaps.count == 0)
+        return;
+    push[0] = s->snaps.at;
+    push[1] = (uint32_t)s->snaps.count;
+    s->snaps.count = 0;
+    c = command(s);
+    if (c == VK_NULL_HANDLE)
+        return;
+    s->dev.vk.CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipes[JBI_VK_PIPE_SNAPSHOT]);
+    s->dev.vk.CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
+    s->dev.vk.CmdDispatch(c, push[1], 1, 1);
+    ++s->dispatches;
+    ++s->snapshot_dispatches;
 }
 
 /* The words a row of w pixels from x touches in a plane row of wpr
@@ -542,7 +584,10 @@ void jbi_vk_submit(jbi_vk *s)
     if (s->failed)
         return;
     b = &s->batches[s->open]; /* which drawing may have submitted */
-    jbi_vk_emit_load(s); /* which begins the batch if nothing else did */
+    /* What is held, in its order (jbi_vk_cmd); either begins the batch if
+       nothing else did. */
+    jbi_vk_emit_snapshots(s);
+    jbi_vk_emit_load(s);
     if (s->failed || !b->recording)
         return;
     b->recording = 0;

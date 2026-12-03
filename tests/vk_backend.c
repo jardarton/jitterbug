@@ -1483,7 +1483,7 @@ static void check_pool(int at, const uint16_t *want, int n, const char *what)
  * The policy's palette events on the device, in queued mode (four
  * threads; with one there is no queue, no flush moves a palette and each
  * load takes the next slots, test_pool_lifetime): CLUT A, wrapping at
- * x = 1024, snapshotted into slot 0 by one copy;
+ * x = 1024, snapshotted into slot 0 by one dispatch;
  * after a flush the cached A stays at 0 and CLUT B goes to slot 16; the
  * next flush moves B to 0 through the scratch area after the pool (two
  * copies).
@@ -1515,8 +1515,12 @@ static void test_palettes(void)
     submit_clut(1020, 300);
     vk->flush(vk);
     jbi_vk_stats_get(v, &st1);
-    if (st1.copies - st0.copies != 1) {
-        snprintf(msg, sizeof msg, "CLUT A: %llu copies, want 1 snapshot",
+    if (st1.snapshots - st0.snapshots != 1 || st1.snapshot_dispatches - st0.snapshot_dispatches != 1 ||
+        st1.copies != st0.copies) {
+        snprintf(msg, sizeof msg, "CLUT A: %llu snapshots in %llu dispatches and %llu copies, "
+                 "want 1 in 1 and none",
+                 (unsigned long long)(st1.snapshots - st0.snapshots),
+                 (unsigned long long)(st1.snapshot_dispatches - st0.snapshot_dispatches),
                  (unsigned long long)(st1.copies - st0.copies));
         fail(msg);
     }

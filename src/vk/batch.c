@@ -328,12 +328,11 @@ VkCommandBuffer jbi_vk_cmd(jbi_vk *s)
 void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, uint32_t gx,
                      uint32_t gy)
 {
-    VkPipeline p = jbi_vk_pipeline(s, pipe); /* made first if it has not been */
-    VkCommandBuffer c = p != VK_NULL_HANDLE ? jbi_vk_cmd(s) : VK_NULL_HANDLE;
+    VkCommandBuffer c = jbi_vk_cmd(s);
 
     if (c == VK_NULL_HANDLE || gx == 0 || gy == 0)
         return;
-    s->dev.vk.CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+    s->dev.vk.CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipes[pipe]);
     s->dev.vk.CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
     s->dev.vk.CmdDispatch(c, gx, gy, 1);
     ++s->dispatches;

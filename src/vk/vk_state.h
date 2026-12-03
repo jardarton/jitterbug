@@ -294,13 +294,13 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r);
 void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset,
                        VkDeviceSize size);
 
-/* shaders.c: the pipelines, created on the backend's layout: every one
-   but three of draw.comp's at creation (JBI_VK_OK or why not), those
-   three when first used (shaders.c, "When each pipeline is made"). */
-int jbi_vk_pipelines_create(jbi_vk *s);
-/* Pipeline i, made now if it has not been; VK_NULL_HANDLE once the
-   device has failed, including when making it failed (jbi_vk_fail). */
-VkPipeline jbi_vk_pipeline(jbi_vk *s, int i);
+/* shaders.c: the pipelines, created on the backend's layout (shaders.c,
+   "When each pipeline is made"): at creation every one but the scaled
+   pass's two, and those too with scaled (JBI_VK_OK or why not, logged);
+   the scaled pass's two, those not made yet, before a change to a scale
+   above 1x (the same). Kept until jbi_vk_pipelines_destroy. */
+int jbi_vk_pipelines_create(jbi_vk *s, int scaled);
+int jbi_vk_pipelines_scaled(jbi_vk *s);
 void jbi_vk_pipelines_destroy(jbi_vk *s);
 
 /* draw.c: the queue of records (vk.c, "Drawing"). */

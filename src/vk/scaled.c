@@ -73,6 +73,17 @@ int jbi_vk_scaled_set(jbi_vk *s, int scale)
                    scale, (unsigned)s->dev.props.limits.maxStorageBufferRange, old);
         return old;
     }
+    /* The scaled pass's pipelines, made the first time a scale above 1x
+       comes (shaders.c, "When each pipeline is made"), before anything
+       changes: a driver that cannot make them refuses the scale as one
+       without memory for its plane does, below. */
+    r = scale > 1 ? jbi_vk_pipelines_scaled(s) : JBI_VK_OK;
+    if (r != JBI_VK_OK) {
+        s->base.refused = r == JBI_VK_NO_MEMORY ? JBI_CREATE_NO_MEMORY : JBI_CREATE_UNSUPPORTED;
+        jbi_vk_log(&s->dev, "jitterbug: no %dx drawing pipelines (%s); drawing at %dx", scale,
+                   r == JBI_VK_NO_MEMORY ? "no memory" : "the Vulkan driver refused them", old);
+        return old;
+    }
     /* Buffers in use by work in flight (the resolves just recorded, the
        checkpoint's copies) are let go, and the descriptor sets that name
        them rewritten, only once it has finished. On a device that has

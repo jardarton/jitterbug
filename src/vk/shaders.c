@@ -36,10 +36,10 @@ typedef struct {
  * The pipeline of one shader. draw.comp's specialisation constants are
  * *spec when spec is not NULL (every other shader has none): FORCE_WIDE,
  * set for jbi_vk_options.force_wide alone, PERSP and SCALED, its variant
- * (draw.comp).
+ * (draw.comp). *call: the Vulkan call that failed, if one did.
  */
 static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, const draw_spec *spec,
-                         VkPipeline *out)
+                         VkPipeline *out, const char **call)
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
@@ -52,9 +52,11 @@ static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, const dr
     module.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     module.codeSize = bytes;
     module.pCode = code;
+    *call = "vkCreateShaderModule";
     r = JBI_VK_TRY(&s->dev, CreateShaderModule, s->dev.device, &module, NULL, &m);
     if (r != VK_SUCCESS)
         return r;
+    *call = "vkCreateComputePipelines";
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -82,7 +84,8 @@ static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, const dr
     return r;
 }
 
-static VkResult make(jbi_vk *s, int i)
+/* Pipeline i, if it is not made yet: JBI_VK_OK or why not (logged). */
+static int make(jbi_vk *s, int i)
 {
     /* On the stack: a static table of pointers (or a switch the compiler
        makes one of) would be relocated data, which the library keeps
@@ -102,13 +105,21 @@ static VkResult make(jbi_vk *s, int i)
         [JBI_VK_PIPE_AVERAGE] = {spv_average, sizeof spv_average},
     };
     int draw = i - JBI_VK_PIPE_DRAW_1X;
+    const char *call = "";
     draw_spec spec;
+    VkResult r;
 
+    if (s->pipes[i] != VK_NULL_HANDLE)
+        return JBI_VK_OK;
     spec.force_wide = s->force_wide ? VK_TRUE : VK_FALSE;
     spec.persp = (draw & 1) ? VK_TRUE : VK_FALSE;
     spec.scaled = (draw & 2) ? VK_TRUE : VK_FALSE;
-    return pipeline(s, shaders[i].code, shaders[i].bytes, draw >= 0 && draw < 4 ? &spec : NULL,
-                    &s->pipes[i]);
+    r = pipeline(s, shaders[i].code, shaders[i].bytes, draw >= 0 && draw < 4 ? &spec : NULL,
+                 &s->pipes[i], &call);
+    if (r == VK_SUCCESS)
+        return JBI_VK_OK;
+    jbi_vk_log(&s->dev, "jitterbug: %s failed for a Vulkan compute pipeline (%d)", call, (int)r);
+    return jbi_vk_result(r);
 }
 
 /*
@@ -116,47 +127,38 @@ static VkResult make(jbi_vk *s, int i)
  * of SPIR-V), and a driver turns all of it into its own code for each
  * variant before it drops what the variant's constants rule out: about
  * 0.2 s a variant on the integrated Radeon (radv, its shader cache cold;
- * a few milliseconds from the cache) and 0.1 s on lavapipe, against 0.6
- * and 0.35 s for the one pipeline of both passes and every kind there was
- * before. So creation makes every pipeline but three of draw.comp's: the
- * 1x pass's without perspective, the one every configuration draws with
- * (fills, at every scale), and the small shaders, so that a device that
- * cannot compile draw.comp fails jb_create (JBI_VK_UNSUPPORTED, or
- * JBI_VK_NO_MEMORY, which backend_fallback can act on) as before. The 1x
- * pass's with perspective (used only at 1x, pass_1x) and the scaled
- * pass's two (above 1x) are made by the first dispatch that needs them
- * (jbi_vk_pipeline), the same SPIR-V with other constants; should that
- * fail, the backend stops as at any failed call while drawing
- * (jbi_vk_fail: JB_ERROR_DEVICE_LOST from jb_check, the call and its
- * result in the log), and what it would have drawn is not drawn.
+ * a few milliseconds from the cache) and 0.1 s on lavapipe. All the
+ * pipelines a scale can draw with are made before anything draws at it,
+ * so that no draw waits for one (a stall a game would see mid-frame) and
+ * none can fail once a context is made at its scale: creation makes the
+ * small shaders and the 1x pass's two, and above 1x the scaled pass's two
+ * as well (jbi_vk_pipelines_create: a failure is jb_create's, out of
+ * memory or unsupported, as for any of creation's calls), and a change
+ * of scale makes the scaled pass's two if they are not made yet, before
+ * it changes anything (jbi_vk_pipelines_scaled, from scaled.c: a failure
+ * is a scale refused, the old scale and picture kept, as for its plane).
+ * Each is kept until the backend goes (at 1x again too), with its
+ * FORCE_WIDE where the options ask (tests).
  */
-int jbi_vk_pipelines_create(jbi_vk *s)
+int jbi_vk_pipelines_create(jbi_vk *s, int scaled)
 {
     for (int i = 0; i < JBI_VK_PIPES; ++i) {
-        VkResult r;
+        int r;
 
-        if (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_SCALED ||
-            i == JBI_VK_PIPE_DRAW_SCALED_PERSP)
-            continue; /* when first used */
+        if (!scaled && (i == JBI_VK_PIPE_DRAW_SCALED || i == JBI_VK_PIPE_DRAW_SCALED_PERSP))
+            continue; /* by a change of scale, if one comes */
         r = make(s, i);
-        if (r != VK_SUCCESS) {
-            jbi_vk_log(&s->dev, "jitterbug: a Vulkan compute pipeline failed (%d)", (int)r);
-            return jbi_vk_result(r);
-        }
+        if (r != JBI_VK_OK)
+            return r;
     }
     return JBI_VK_OK;
 }
 
-VkPipeline jbi_vk_pipeline(jbi_vk *s, int i)
+int jbi_vk_pipelines_scaled(jbi_vk *s)
 {
-    VkResult r;
+    int r = make(s, JBI_VK_PIPE_DRAW_SCALED);
 
-    if (s->pipes[i] != VK_NULL_HANDLE || s->failed)
-        return s->pipes[i];
-    r = make(s, i);
-    if (r != VK_SUCCESS)
-        jbi_vk_fail(s, "vkCreateComputePipelines", r);
-    return s->pipes[i];
+    return r == JBI_VK_OK ? make(s, JBI_VK_PIPE_DRAW_SCALED_PERSP) : r;
 }
 
 void jbi_vk_pipelines_destroy(jbi_vk *s)

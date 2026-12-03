@@ -44,6 +44,17 @@
  *     and the same for an earlier submission dropped whole (jbi_vk_options.
  *     drop_submission: the fill's, a frame ended before the read, whose
  *     own submission runs), which its batch's mark shows (batch.c);
+ *   - the drawing pipelines (src/vk/shaders.c, "When each pipeline is
+ *     made"): each pipeline jb_create makes failing in turn
+ *     (vkCreateComputePipelines out of host memory) is
+ *     JB_ERROR_OUT_OF_MEMORY from it, two more of them at 2x (the scaled
+ *     pass's) than at 1x; a shader module refused (vkCreateShaderModule,
+ *     VK_ERROR_UNKNOWN) at 2x is JB_ERROR_UNSUPPORTED forced, the
+ *     software backend with the fallback, and logged by its call; and the
+ *     scaled pass's made by jb_set_scale failing (out of memory, or
+ *     refused) is that jb_set_scale's JB_ERROR_OUT_OF_MEMORY or
+ *     JB_ERROR_UNSUPPORTED, with nothing submitted for it, the context
+ *     still at 1x, drawing, never a lost device;
  *   - the loader: JB_VULKAN_LOADER naming one that is not there is
  *     unsupported, and an option naming one overrides it.
  *
@@ -59,6 +70,7 @@
 #include <jitterbug_vk.h>
 
 #include "core/config.h"
+#include "core/context.h"
 #include "vk/vk.h"
 
 enum {
@@ -433,6 +445,84 @@ static void test_scale_lost(void)
     }
 }
 
+/* The submissions the context's Vulkan backend has made. */
+static unsigned long long submits(jb_context *jb)
+{
+    jbi_vk *v = jbi_vk_from(jbi_context_backend(jb));
+    jbi_vk_stats st;
+
+    if (v == NULL)
+        return 0;
+    jbi_vk_stats_get(v, &st);
+    return (unsigned long long)st.submits;
+}
+
+static void test_pipelines(void)
+{
+    static const struct {
+        const char *call;
+        int result;
+        jb_result want;
+    } fails[2] = {
+        {"vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY},
+        {"vkCreateShaderModule", VK_UNKNOWN, JB_ERROR_UNSUPPORTED},
+    };
+    int n1 = in_turn("vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY), n2;
+    char what[200];
+
+    create_scale = 2;
+    n2 = in_turn("vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY);
+    printf("pipelines: %d made by jb_create at 1x, %d at 2x\n", n1, n2);
+    check("pipelines: jb_create makes the scaled pass's two more at 2x", n2, n1 + 2);
+    for (int fallback = 0; fallback <= 1; ++fallback) {
+        jb_result r = JB_OK;
+        jb_context *jb;
+
+        set_fault("vkCreateShaderModule", n1, VK_UNKNOWN);
+        jb = create(fallback, &r);
+        snprintf(what, sizeof what, "pipelines: a module refused at 2x (fallback %d)", fallback);
+        check(what, fallback ? jb != NULL && jb_backend(jb) == JB_BACKEND_SOFTWARE : r,
+              fallback ? 1 : JB_ERROR_UNSUPPORTED);
+        check("pipelines: the refused call logged", said("vkCreateShaderModule failed") > 0, 1);
+        jb_destroy(jb);
+    }
+    create_scale = 1;
+    for (int i = 0; i < 2; ++i) {
+        jb_result r = JB_OK;
+        jb_context *jb;
+        unsigned long long before;
+        uint16_t px = 0;
+
+        set_fault(fails[i].call, n1, fails[i].result);
+        jb = create(0, &r);
+        snprintf(what, sizeof what, "pipelines: %s failing after creation's: created",
+                 fails[i].call);
+        check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+        if (jb == NULL)
+            continue;
+        frame(jb, &px);
+        before = submits(jb);
+        snprintf(what, sizeof what, "pipelines: %s failing: jb_set_scale refused", fails[i].call);
+        check(what, jb_set_scale(jb, 2), fails[i].want);
+        snprintf(what, sizeof what, "pipelines: %s failing: nothing submitted for it",
+                 fails[i].call);
+        check(what, (long)(submits(jb) - before), 0);
+        snprintf(what, sizeof what, "pipelines: %s failing: still at 1x", fails[i].call);
+        check(what, jbi_scale(jb), 1);
+        snprintf(what, sizeof what, "pipelines: %s failing: jb_check has the refusal",
+                 fails[i].call);
+        check(what, jb_check(jb, NULL), fails[i].want);
+        snprintf(what, sizeof what, "pipelines: %s failing: the next frame drawn", fails[i].call);
+        px = 0;
+        check(what, frame(jb, &px) == JB_OK && px == JB_RGB_TO_15(JB_RGB(0, 255, 0)), 1);
+        snprintf(what, sizeof what, "pipelines: %s failing: no device lost", fails[i].call);
+        check(what, jb_check(jb, NULL) == JB_OK && said("device failed") == 0, 1);
+        logged[0] = '\0';
+        jb_destroy(jb);
+    }
+    check("pipelines: all freed", live, 0);
+}
+
 static void test_driver(void)
 {
     int results[2] = {VK_INIT_FAILED, VK_INCOMPATIBLE};
@@ -513,6 +603,7 @@ int main(int argc, char **argv)
     test_readback_lost(0);
     test_readback_lost(1);
     test_scale_lost();
+    test_pipelines();
     test_loader();
     printf("vk_entry: %d checks, %d failures\n", checks, failures);
     return failures != 0;

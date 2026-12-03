@@ -43,8 +43,7 @@
  * correct, and by one without it where none is, through every route to a
  * dispatch (released runs, queued chunks, serial and ALONE draws, tiles
  * drawn apart, checkpoints, both passes, forced wide:
- * test_persp_pipelines), and a pipeline made when first used failing the
- * backend cleanly (test_pipeline_faults);
+ * test_persp_pipelines);
  * checkpoints roll back to the VRAM and cached palette of their begin,
  * with work held at begin drawn and at rollback dropped, palettes
  * snapshotted, grown and replaced around begin, transfers, repeated
@@ -5754,81 +5753,6 @@ static jb_context *faulty_context(const char *call, int skip, int vk_result)
 }
 
 /*
- * The pipelines made when first used (shaders.c, "When each pipeline is
- * made"): creation makes some of them (counted here as the creations that
- * fail while vkCreateComputePipelines fails at each call in turn); with
- * the first call after those failing, creation succeeds, and the first
- * dispatch that needs another pipeline (a perspective-correct triangle at
- * 1x, a fill at 2x: its scaled pass) fails the backend as any failed call
- * while drawing does, with that call's result, drawing nothing; destroy
- * is clean. Without a failure the same draws succeed.
- */
-static void test_pipeline_faults(void)
-{
-    static const uint16_t zero[4] = {0, 0, 0, 0};
-    int made = -1, result;
-    char msg[200];
-
-    quiet_log = 1;
-    for (int skip = 0; skip < 16 && made < 0; ++skip) {
-        jbi_backend *b = create_faulty("vkCreateComputePipelines", skip, VK_OOM, &result);
-
-        if (b != NULL) {
-            made = skip;
-            b->destroy(b);
-        } else if (result != JBI_VK_NO_MEMORY) {
-            snprintf(msg, sizeof msg, "pipelines: creation's pipeline %d failing: result %d", skip,
-                     result);
-            fail(msg);
-        }
-    }
-    ++checks;
-    if (made < 1 || made > 12) {
-        snprintf(msg, sizeof msg, "pipelines: creation makes %d", made);
-        fail(msg);
-        quiet_log = 0;
-        return;
-    }
-    for (int k = 0; k < 4; ++k) {
-        int faulty = k < 2, scaled = k % 2;
-        jbi_backend *b = faulty ? create_faulty("vkCreateComputePipelines", made, VK_OOM, &result)
-                                : create_faults(NULL, 0, &result);
-        jbi_vk *v = jbi_vk_from(b);
-        jbi_prim p;
-
-        ++checks;
-        if (b == NULL) {
-            fail("pipelines: no backend with the first lazy pipeline failing");
-            continue;
-        }
-        if (scaled && b->configure(b, 2, -1, 1) != 2) {
-            fail("pipelines: not at 2x");
-            b->destroy(b);
-            continue;
-        }
-        if (scaled) {
-            b->fill(b, 0, 0, 2, 2, 0x1234);
-        } else {
-            page_tri(&p, 300, 200, 40, 1, 0, 0, 1023);
-            b->submit(b, &p);
-            b->fill(b, 0, 0, 2, 2, 0x1234);
-        }
-        b->flush(b);
-        if (faulty && (!jbi_vk_failed(v) || jbi_vk_failure(v) != VK_OOM || !holds(b, zero))) {
-            snprintf(msg, sizeof msg,
-                     "pipelines: a lazy %s pipeline failing: failed %d, result %d, pixels %s",
-                     scaled ? "scaled" : "perspective", jbi_vk_failed(v), jbi_vk_failure(v),
-                     holds(b, zero) ? "none" : "drawn");
-            fail(msg);
-        }
-        if (!faulty && (jbi_vk_failed(v) || holds(b, zero)))
-            fail("pipelines: the lazy pipelines' draws failed without a fault");
-        b->destroy(b);
-    }
-    quiet_log = 0;
-}
-
-/*
  * Checkpoints on a device that fails, through a context, so that what the
  * context records is checked too: the device lost at the first command
  * buffer begun after creation's (vkBeginCommandBuffer), which the save's
@@ -6127,7 +6051,6 @@ int main(int argc, char **argv)
     PART(test_teardown_faults());
     PART(test_checkpoint_fault());
     PART(test_scaled_faults());
-    PART(test_pipeline_faults());
     PART(test_checkpoint_device_fault());
     PART(test_readback_mark());
     PART(test_dropped_submission());

@@ -203,8 +203,8 @@
  * code where a record given it is a perspective-correct triangle, and
  * without it, a fifth of the size or less and four to six times the
  * waves at once, where none is: draw.c, "Pipelines"; shaders.c makes
- * three of them when first used), each taking as many records as fit
- * JBI_VK_CHUNK bytes of staging
+ * those of a scale before anything draws at it), each taking as many
+ * records as fit JBI_VK_CHUNK bytes of staging
  * with room for every tile's header: at least one (any one record does,
  * covering every tile), so neither a long queue, nor a tile listing
  * thousands of records, nor a triangle over all 512 tiles is ever too
@@ -886,7 +886,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     if (r == JBI_VK_OK)
         r = jbi_vk_batches_create(s);
     if (r == JBI_VK_OK)
-        r = jbi_vk_pipelines_create(s);
+        r = jbi_vk_pipelines_create(s, cfg->scale > 1);
     if (r != JBI_VK_OK) {
         release(s);
         *result = r;

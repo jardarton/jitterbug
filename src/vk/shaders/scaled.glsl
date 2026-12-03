@@ -186,6 +186,51 @@ int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
                         jbi_w_addw64(at0, jbi_w_from32(low)));
 }
 
+// Scaled pixel x of row y, px[x - x0], drawn by the triangle at word base
+// (its mode, its flags gouraud and textured, its semi-transparency mode
+// and mask bit) with values e[] (r, g, b, u, v at 40 bits, held to their
+// ranges): textured, modulated, dithered, mask checked and blended.
+void htri_pixel(uint base, int x, int y, int x0, int64_t e[5], uint mode, bool gouraud,
+                bool textured, int semi_mode, uint set_mask)
+{
+    uint i = uint(x - x0), dst = px[i];
+
+    if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
+        return;
+    int n = int(pc.n), ch[3];
+    uint texel = 0u, stp = 0u;
+    bool keep = false;
+    int d = hdither(x, y);
+
+    for (uint k = 0u; k < 3u; ++k)
+        ch[k] = gouraud ? hf_int(e[k]) : rec_int(base, 9u + k); // flat r, g, b
+    if (textured) {
+        texel = tex_fetch_hi(base, uint(hf_int(e[3])), uint(hf_int(e[4])), hf_sub(e[3], n),
+                             hf_sub(e[4], n));
+        keep = texel == 0u; // transparent
+        stp = texel & 0x8000u;
+        for (uint k = 0u; k < 3u; ++k) {
+            int t = int((texel >> (5u * k)) & 31u);
+
+            if ((mode & RM_RAW) != 0u)
+                ch[k] = t;
+            else if ((mode & RM_DITHER) != 0u)
+                ch[k] = clamp(((t * ch[k]) >> 4) + d, 0, 255) >> 3;
+            else
+                ch[k] = min((t * ch[k]) >> 7, 31);
+        }
+    } else {
+        for (uint k = 0u; k < 3u; ++k)
+            ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
+    }
+    if (!keep) {
+        uint out_px = (mode & RM_SEMI) != 0u && (!textured || stp != 0u)
+                          ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+                          : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
+        put(i, (out_px | stp | set_mask) & 0xffffu);
+    }
+}
+
 // The scaled triangle at word base on row y, over px (pixels x0..x0 + 7).
 // Affine: attribute k at its first covered pixel lo is, before its clamp,
 // a0 2^40 + 2^39 + 2^20 + floor((sx dxq + sy dyq) / 256), with (dxq,
@@ -200,9 +245,9 @@ int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
 // the tests' check of the 64-bit route). A record's route is the same in
 // every invocation of the dispatch. Perspective (JBI_RM_PERSP, its set-up
 // done; only in a pipeline with PERSP, draw.comp): per segment
-// (persp_segment at 40 bits), not held again, by neither route; a
-// textured triangle without depths, or whose perspective set-up failed,
-// is affine and routed as any other.
+// (persp_segment at 40 bits), not held again, by neither route, in a
+// loop of its own (below); a textured triangle without depths, or whose
+// perspective set-up failed, is affine and routed as any other.
 void apply_htri(uint base, int y, int x0)
 {
     int xl, xr;
@@ -221,92 +266,66 @@ void apply_htri(uint base, int y, int x0)
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     bool textured = staging[base + REC_DEPTH] != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
-    bool wide = !persp && (FORCE_WIDE || (mode & RM_WIDE) != 0u), held = false;
-    int semi_mode = rec_int(base, 7u), next = lo;
+    bool wide = !persp && (FORCE_WIDE || (mode & RM_WIDE) != 0u);
+    int semi_mode = rec_int(base, 7u);
+    // 64 bits: perspective's values and steps, or a narrow triangle's
+    int64_t pv[5], pst[5], e[5];
+
+    for (uint k = 0u; k < 5u; ++k) {
+        pv[k] = jbi_w_from32(0);
+        pst[k] = pv[k];
+    }
+    // Perspective: a loop of its own, so that the affine routes' values,
+    // 128-bit ones among them, are not live across persp_segment, which
+    // the device would otherwise give registers for at once.
+    if (persp) {
+        int next = lo;
+        bool held = false;
+        int64_t ends[5]; // the last exact values (persp_segment)
+
+        for (int x = lo; x < hi; ++x) {
+            if (x == next)
+                persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends);
+            htri_pixel(base, x, y, x0, pv, mode, gouraud, textured, semi_mode, set_mask);
+            for (uint k = 0u; k < 5u; ++k)
+                pv[k] = jbi_w_addw64(pv[k], pst[k]);
+        }
+        return;
+    }
+
     jbi_w128 v[5], st[5];
-    // 64 bits: perspective's values and steps, or a narrow triangle's; and
-    // perspective's last exact values (persp_segment)
-    int64_t pv[5], pst[5], e[5], ends[5];
+    int dxq = lo * 256 + 128 - 128 * n - rec_int(base, HT_AX);
+    int dyq = y * 256 + 128 - 128 * n - rec_int(base, HT_AY);
 
     for (uint k = 0u; k < 5u; ++k) {
         v[k] = jbi_w2_from64(jbi_w_from32(0));
         st[k] = v[k];
-        pv[k] = jbi_w_from32(0);
-        pst[k] = pv[k];
-    }
-    if (!persp) {
-        int dxq = lo * 256 + 128 - 128 * n - rec_int(base, HT_AX);
-        int dyq = y * 256 + 128 - 128 * n - rec_int(base, HT_AY);
+        if (!(k < 3u ? gouraud : textured))
+            continue;
+        // a0 2^40 + 2^39 (half a unit) + 2^20 (HBIAS)
+        int64_t at0 = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(rec_int(base, HT_A0 + k)),
+                                                jbi_w_join64(0u, 256u)),
+                                   jbi_w_join64(1u << 20, 128u));
 
-        for (uint k = 0u; k < 5u; ++k) {
-            if (!(k < 3u ? gouraud : textured))
-                continue;
-            // a0 2^40 + 2^39 (half a unit) + 2^20 (HBIAS)
-            int64_t at0 = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(rec_int(base, HT_A0 + k)),
-                                                    jbi_w_join64(0u, 256u)),
-                                       jbi_w_join64(1u << 20, 128u));
-
-            if (!wide) {
-                pst[k] = rec_wide(base, HT_SX + 4u * k);
-                pv[k] = hvalue64(at0, pst[k], rec_wide(base, HT_SY + 4u * k), dxq, dyq);
-                continue;
-            }
-            st[k] = rec_w128(base, HT_SX + 4u * k);
-            v[k] = jbi_w2_add(
-                jbi_w2_sar(jbi_w2_add(jbi_w2_mul32(st[k], dxq),
-                                      jbi_w2_mul32(rec_w128(base, HT_SY + 4u * k), dyq)),
-                           8),
-                jbi_w2_from64(at0));
+        if (!wide) {
+            pst[k] = rec_wide(base, HT_SX + 4u * k);
+            pv[k] = hvalue64(at0, pst[k], rec_wide(base, HT_SY + 4u * k), dxq, dyq);
+            continue;
         }
+        st[k] = rec_w128(base, HT_SX + 4u * k);
+        v[k] = jbi_w2_add(jbi_w2_sar(jbi_w2_add(jbi_w2_mul32(st[k], dxq),
+                                                jbi_w2_mul32(rec_w128(base, HT_SY + 4u * k), dyq)),
+                                     8),
+                          jbi_w2_from64(at0));
     }
     for (int x = lo; x < hi; ++x) {
-        if (persp && x == next)
-            persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends);
         for (uint k = 0u; k < 5u; ++k) {
             int64_t a = rec_wide(base, HT_LO + 2u * k), b = rec_wide(base, HT_HI + 2u * k);
 
             // held to [a, b] (a <= b): the 64-bit value, or the 128-bit one
-            e[k] = persp  ? pv[k]
-                   : wide ? jbi_w2_clamp64(v[k], a, b)
-                          : (pv[k] < a ? a : pv[k] > b ? b : pv[k]);
+            e[k] = wide ? jbi_w2_clamp64(v[k], a, b) : (pv[k] < a ? a : pv[k] > b ? b : pv[k]);
         }
-
-        uint i = uint(x - x0), dst = px[i];
-
-        if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
-            int ch[3];
-            uint texel = 0u, stp = 0u;
-            bool keep = false;
-            int d = hdither(x, y);
-
-            for (uint k = 0u; k < 3u; ++k)
-                ch[k] = gouraud ? hf_int(e[k]) : rec_int(base, 9u + k); // flat r, g, b
-            if (textured) {
-                texel = tex_fetch_hi(base, uint(hf_int(e[3])), uint(hf_int(e[4])),
-                                     hf_sub(e[3], n), hf_sub(e[4], n));
-                keep = texel == 0u; // transparent
-                stp = texel & 0x8000u;
-                for (uint k = 0u; k < 3u; ++k) {
-                    int t = int((texel >> (5u * k)) & 31u);
-
-                    if ((mode & RM_RAW) != 0u)
-                        ch[k] = t;
-                    else if ((mode & RM_DITHER) != 0u)
-                        ch[k] = clamp(((t * ch[k]) >> 4) + d, 0, 255) >> 3;
-                    else
-                        ch[k] = min((t * ch[k]) >> 7, 31);
-                }
-            } else {
-                for (uint k = 0u; k < 3u; ++k)
-                    ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
-            }
-            if (!keep) {
-                uint out_px = (mode & RM_SEMI) != 0u && (!textured || stp != 0u)
-                                  ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
-                                  : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
-                put(i, (out_px | stp | set_mask) & 0xffffu);
-            }
-        }
+        htri_pixel(base, x, y, x0, e, mode, gouraud, textured, semi_mode, set_mask);
         for (uint k = 0u; k < 5u; ++k) {
             if (wide)
                 v[k] = jbi_w2_add(v[k], st[k]);

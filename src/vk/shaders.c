@@ -29,6 +29,9 @@ static const uint32_t spv_average[] = {
 static const uint32_t spv_snapshot[] = {
 #include "snapshot.spv.inc"
 };
+static const uint32_t spv_scanout[] = {
+#include "scanout.spv.inc"
+};
 
 /* draw.comp's specialisation constants (its constant_ids 0 to 2). */
 typedef struct {
@@ -107,6 +110,7 @@ static int make(jbi_vk *s, int i)
         [JBI_VK_PIPE_REPLICATE] = {spv_replicate, sizeof spv_replicate},
         [JBI_VK_PIPE_AVERAGE] = {spv_average, sizeof spv_average},
         [JBI_VK_PIPE_SNAPSHOT] = {spv_snapshot, sizeof spv_snapshot},
+        [JBI_VK_PIPE_SCANOUT] = {spv_scanout, sizeof spv_scanout},
     };
     int draw = i - JBI_VK_PIPE_DRAW_1X;
     const char *call = "";

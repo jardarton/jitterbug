@@ -69,11 +69,12 @@ static VkResult descriptors(jbi_vk *s)
     VkDescriptorPoolCreateInfo info;
     VkResult r;
 
+    /* a set for each batch, and the scanout's */
     size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    size.descriptorCount = JBI_VK_BINDINGS * JBI_VK_BATCHES;
+    size.descriptorCount = JBI_VK_BINDINGS * (JBI_VK_BATCHES + 1);
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    info.maxSets = JBI_VK_BATCHES;
+    info.maxSets = JBI_VK_BATCHES + 1;
     info.poolSizeCount = 1;
     info.pPoolSizes = &size;
     r = JBI_VK_TRY(&s->dev, CreateDescriptorPool, s->dev.device, &info, NULL, &s->descriptors);
@@ -124,31 +125,44 @@ static VkResult batch_create(jbi_vk *s, jbi_vk_batch *b)
     return JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set, &b->set);
 }
 
+/* A descriptor set pointed at the buffers (bindings.glsl), with `third`
+   at binding 2: a batch's staging, or for the scanout's set the readback
+   buffer (transfer.c, "Scanout"). */
+static void bind_set(jbi_vk *s, VkDescriptorSet set, VkBuffer third)
+{
+    VkDescriptorBufferInfo bufs[JBI_VK_BINDINGS];
+    VkWriteDescriptorSet write;
+
+    bufs[0].buffer = s->vram.buf;
+    bufs[1].buffer = s->pool.buf;
+    bufs[2].buffer = third;
+    /* At 1x no shader reaches the scaled plane's binding, which must
+       still name a buffer: VRAM's again. */
+    bufs[3].buffer = s->hvram.buf != VK_NULL_HANDLE ? s->hvram.buf : s->vram.buf;
+    for (int i = 0; i < JBI_VK_BINDINGS; ++i) {
+        bufs[i].offset = 0;
+        bufs[i].range = VK_WHOLE_SIZE;
+    }
+    memset(&write, 0, sizeof write);
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = set;
+    write.dstBinding = 0;
+    write.descriptorCount = JBI_VK_BINDINGS;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo = bufs;
+    s->dev.vk.UpdateDescriptorSets(s->dev.device, 1, &write, 0, NULL);
+}
+
+void jbi_vk_readback_bind(jbi_vk *s)
+{
+    bind_set(s, s->readback_set, s->readback.buf);
+}
+
 void jbi_vk_batches_bind(jbi_vk *s)
 {
-    for (int k = 0; k < JBI_VK_BATCHES; ++k) {
-        VkDescriptorBufferInfo bufs[JBI_VK_BINDINGS];
-        VkWriteDescriptorSet write;
-
-        bufs[0].buffer = s->vram.buf;
-        bufs[1].buffer = s->pool.buf;
-        bufs[2].buffer = s->batches[k].staging.buf;
-        /* At 1x no shader reaches the scaled plane's binding, which must
-           still name a buffer: VRAM's again. */
-        bufs[3].buffer = s->hvram.buf != VK_NULL_HANDLE ? s->hvram.buf : s->vram.buf;
-        for (int i = 0; i < JBI_VK_BINDINGS; ++i) {
-            bufs[i].offset = 0;
-            bufs[i].range = VK_WHOLE_SIZE;
-        }
-        memset(&write, 0, sizeof write);
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = s->batches[k].set;
-        write.dstBinding = 0;
-        write.descriptorCount = JBI_VK_BINDINGS;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write.pBufferInfo = bufs;
-        s->dev.vk.UpdateDescriptorSets(s->dev.device, 1, &write, 0, NULL);
-    }
+    for (int k = 0; k < JBI_VK_BATCHES; ++k)
+        bind_set(s, s->batches[k].set, s->batches[k].staging.buf);
+    jbi_vk_readback_bind(s);
 }
 
 int jbi_vk_batches_create(jbi_vk *s)
@@ -174,6 +188,16 @@ int jbi_vk_batches_create(jbi_vk *s)
         r = descriptors(s);
     for (int i = 0; i < JBI_VK_BATCHES && r == VK_SUCCESS; ++i)
         r = batch_create(s, &s->batches[i]);
+    if (r == VK_SUCCESS) {
+        VkDescriptorSetAllocateInfo set;
+
+        memset(&set, 0, sizeof set);
+        set.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        set.descriptorPool = s->descriptors;
+        set.descriptorSetCount = 1;
+        set.pSetLayouts = &s->set_layout;
+        r = JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set, &s->readback_set);
+    }
     if (r != VK_SUCCESS) {
         jbi_vk_log(&s->dev, "jitterbug: no Vulkan command buffers or staging (%d)", (int)r);
         return jbi_vk_result(r);

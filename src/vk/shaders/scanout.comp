@@ -1,0 +1,70 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Scanout (backend.h, scanout; src/vk/transfer.c, "Scanout"): rows of the
+// displayed rectangle packed into the readback buffer, which the scanout's
+// descriptor set binds at 2 in the staging's place, row r from word
+// pc.dst + r pc.pitch, its bytes in the frame's layout:
+//   - 15-bit (pc.bytes 0): pc.width pixels of plane row (pc.y + r) mod ph
+//     from pixel pc.x, wrapping at the plane's right edge, each two bytes,
+//     low first: two a word, the first in the low half;
+//   - 24-bit (pc.bytes 1, the 1x plane): pc.width bytes of 1x row
+//     (pc.y + r) mod 512 from byte pc.x (twice the display area's x),
+//     wrapping at the row's 2048 bytes, as the display fetch reads them
+//     (src/soft/scanout.c): four a word, the first in the low byte.
+// A row's last word is zero past its pixels or bytes. Invocation (j, r)
+// owns word j of row r, which it writes once; the planes are only read.
+
+#include "vram.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Vram { uint vram[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Readback { uint readback[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Hvram { uint hvram[]; };
+
+layout(push_constant) uniform Push {
+    uint bytes;  // 0 15-bit pixels, 1 24-bit bytes
+    uint plane;  // 0 the 1x plane, 1 the scaled one (15-bit)
+    uint x;      // a row's first pixel (15-bit) or byte (24-bit)
+    uint y;      // the plane row of the dispatch's row 0
+    uint width;  // pixels (15-bit) or bytes (24-bit) a row
+    uint rows;   // rows of this dispatch
+    uint dst;    // readback word of its row 0
+    uint pitch;  // readback words from one row to the next
+    uint pw, ph; // the plane's size in pixels
+} pc;
+
+void main()
+{
+    uint j = gl_GlobalInvocationID.x, r = gl_GlobalInvocationID.y;
+    if (j >= pc.pitch || r >= pc.rows)
+        return;
+    uint row = pc.y + r; // pc.y < ph, r < rows <= ph
+    if (row >= pc.ph)
+        row -= pc.ph;
+    uint base = row * (pc.pw >> 1), word = 0u;
+
+    if (pc.bytes == 0u) {
+        for (uint k = 0u; k < 2u; ++k) {
+            uint i = 2u * j + k;
+            if (i >= pc.width)
+                break;
+            uint c = pc.x + i; // pc.x < pw, i < width <= pw
+            if (c >= pc.pw)
+                c -= pc.pw;
+            uint src = pc.plane == 0u ? vram[base + (c >> 1)] : hvram[base + (c >> 1)];
+            word |= half_of(src, c & 1u) << (16u * k);
+        }
+    } else {
+        for (uint k = 0u; k < 4u; ++k) {
+            uint i = 4u * j + k;
+            if (i >= pc.width)
+                break;
+            uint a = pc.x + i; // pc.x < 2 pw, i < width <= 2 pw
+            if (a >= 2u * pc.pw)
+                a -= 2u * pc.pw;
+            word |= ((vram[base + (a >> 2)] >> ((a & 3u) * 8u)) & 0xffu) << (8u * k);
+        }
+    }
+    readback[pc.dst + r * pc.pitch + j] = word;
+}

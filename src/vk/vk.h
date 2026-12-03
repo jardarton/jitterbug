@@ -127,6 +127,11 @@ typedef struct jbi_vk_options {
        and meeting nothing a submission not yet waited for may write
        (jbi_vk_stats.sync_faults, logged). */
     int check_sync;
+    /* Tests only: nonzero, the readback buffer keeps its first size (all
+       of the 1x VRAM) and never grows to hold a frame, so that a large
+       scanout goes in bands of rows, a readback each (src/vk/transfer.c,
+       "Scanout"), as where there is no memory for more. */
+    int readback_fixed;
 } jbi_vk_options;
 
 /*
@@ -208,6 +213,8 @@ typedef struct jbi_vk_stats {
     /* CLUT snapshots recorded, and the dispatches that recorded them (of
        dispatches: src/vk/vk.c, "Palettes") */
     uint64_t snapshots, snapshot_dispatches;
+    /* readbacks, each a wait for the device (src/vk/transfer.c) */
+    uint64_t readbacks;
     /* jbi_vk_options.check_sync: ranges flushed or invalidated, checked,
        and those that were not whole atoms or met what a submission
        still running may write */

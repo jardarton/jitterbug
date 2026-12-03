@@ -79,7 +79,8 @@ enum {
        read_rows). */
     JBI_VK_WORDS_W = JBI_VRAM_W / 2,
     JBI_VK_VRAM_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2,
-    /* The readback buffer: all of VRAM. */
+    /* The readback buffer at its smallest: all of VRAM. It grows to hold
+       a whole scaled frame where memory allows (transfer.c, "Scanout"). */
     JBI_VK_READBACK_BYTES = JBI_VK_VRAM_BYTES,
     /* Snapshots held in one run (vk.c, "Palettes"), at most: a run's
        slots never share a pool word, so the pool's 65536 entries hold no
@@ -137,6 +138,7 @@ enum {
     JBI_VK_PIPE_REPLICATE,
     JBI_VK_PIPE_AVERAGE,
     JBI_VK_PIPE_SNAPSHOT,
+    JBI_VK_PIPE_SCANOUT,
     JBI_VK_PIPES,
 };
 
@@ -190,7 +192,7 @@ struct jbi_vk {
 
     jbi_vk_buffer vram;     /* device-local, JBI_VK_VRAM_BYTES */
     jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries, then scratch */
-    jbi_vk_buffer readback; /* host-visible, JBI_VK_VRAM_BYTES */
+    jbi_vk_buffer readback; /* host-visible, JBI_VK_READBACK_BYTES or a frame's (transfer.c) */
     jbi_vk_buffer marks;    /* host-visible, JBI_VK_MARKS_BYTES */
     jbi_vk_buffer saved;    /* device-local, JBI_VK_VRAM_BYTES: a checkpoint's (vk.c) */
     /* The scaled plane (scaled.c): device-local, jbi_vk_plane_bytes(scale)
@@ -203,6 +205,9 @@ struct jbi_vk {
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout layout;
     VkDescriptorPool descriptors;
+    /* The scanout's descriptor set: the batches' bindings with the
+       readback buffer in the staging's place (transfer.c, "Scanout"). */
+    VkDescriptorSet readback_set;
     VkPipeline pipes[JBI_VK_PIPES];
 
     VkSemaphore timeline;
@@ -245,6 +250,8 @@ struct jbi_vk {
     int phantom_rects; /* jbi_vk_options' (tests only) */
     int force_wide;    /* jbi_vk_options' (tests only) */
     int drop_readbacks; /* jbi_vk_options' (tests only) */
+    int readback_fixed; /* jbi_vk_options' (tests only) */
+    VkDeviceSize readback_refused; /* the least size the readback buffer was refused (transfer.c) */
     uint64_t drop_at;   /* jbi_vk_options.drop_submission's count of submits (tests only) */
     uint32_t readbacks; /* readbacks recorded: each one's mark (transfer.c) */
     uint64_t batch_work; /* JBI_VK_BATCH_WORK, or jbi_vk_options' (tests) */
@@ -303,9 +310,14 @@ void jbi_vk_emit_load(jbi_vk *s);
 /* Records the snapshots held (vk.c, "Palettes"), if there are any, in one
    dispatch. */
 void jbi_vk_emit_snapshots(jbi_vk *s);
-/* Points every batch's descriptor set at the buffers (bindings.glsl);
-   only while no batch is in flight (at creation, after jbi_vk_finish). */
+/* Points every batch's descriptor set, and the scanout's, at the buffers
+   (bindings.glsl); only while no batch is in flight (at creation, after
+   jbi_vk_finish). */
 void jbi_vk_batches_bind(jbi_vk *s);
+/* Points the scanout's descriptor set at the buffers: only while no
+   submission that may use it is in flight (every one that does is waited
+   for at once: transfer.c, "Scanout"). */
+void jbi_vk_readback_bind(jbi_vk *s);
 /* Submits the open batch, if it has commands; no wait. */
 void jbi_vk_submit(jbi_vk *s);
 /* Submits and waits for everything submitted. */
@@ -370,6 +382,9 @@ int jbi_vk_op_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int
    visible to the host. Returns 1, or 0 once the device failed. Waits. */
 int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *regions,
                     VkDeviceSize bytes);
+/* The readback buffer at its first size (JBI_VK_READBACK_BYTES), made at
+   creation: JBI_VK_OK or why not. */
+int jbi_vk_readback_create(jbi_vk *s);
 
 /* scaled.c: the scaled plane (vk.c, "The scaled plane"). */
 /* Its bytes at scale n (2 to 8). */

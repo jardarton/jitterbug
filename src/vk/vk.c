@@ -25,12 +25,12 @@
  *     "Marks": a submission that did not run is one too), each in a slot
  *     of 256 bytes, whole atoms of its own (vk_state.h), zeroed by the
  *     host at creation (marks_zero).
- *   - the readback buffer, all of VRAM, host-visible
- *     (cached where there is such memory): store and scanout copy the
- *     rows they need into it
- *     and wait, in bands of rows where a scaled plane's are more than it
- *     holds (transfer.c, read_rows); a scaled scanout copies only the
- *     pixels it shows, row by row into the frame's layout (scanout_scaled).
+ *   - the readback buffer, all of VRAM at first, host-visible (cached
+ *     where there is such memory): a store copies the rows it needs into
+ *     it and waits, in bands of rows where a scaled plane's are more than
+ *     it holds (transfer.c, read_rows); a scanout's dispatch packs the
+ *     pixels it shows into it, in the frame's layout, and it grows to
+ *     hold a whole frame where memory allows (transfer.c, "Scanout").
  *   - scratch, 1 MiB after the pool's entries in its buffer: the serial
  *     copy's row, a scaled store's averaged pixels (scratch.glsl). In the
  *     pool's buffer so that the backend binds four storage buffers, the
@@ -97,7 +97,7 @@
  *     signals the next value; a batch remembers its value, and waiting for
  *     it (vkWaitSemaphores) is how the CPU knows the device is done with
  *     the batch's command buffer, staging and descriptor set, and with the
- *     readback buffer's copy. No fences. A dropped submission reaches its
+ *     readback buffer's contents. No fences. A dropped submission reaches its
  *     value too, so each batch's last command writes its value to its
  *     mark, which is read after the wait, before the batch is used again
  *     and before anything is read back (batch.c, "Marks").
@@ -116,8 +116,9 @@
  *     around them the same way.
  *   - Host access: the CPU's writes to staging reach the device through
  *     the queue submission (which makes earlier host writes available and
- *     visible to it); the readback copy is followed by a transfer-to-host
- *     barrier, and the CPU reads after waiting for the batch's value.
+ *     visible to it); a readback's copy (or a scanout's dispatches) is
+ *     followed by a barrier to the host, and the CPU reads after waiting
+ *     for the batch's value.
  *   - Within the serial copy (copy_rows.comp), one workgroup orders its
  *     rows with memoryBarrierBuffer and barrier on coherent VRAM.
  *   - The policy's palette-slot lifetime rule (policy.h, "The sink"): a
@@ -317,9 +318,10 @@
  * each 1x pixel's block on the device (average.comp into scratch, then
  * read back), as jbi_soft_hires_average: each component (sum + N^2 / 2)
  * / N^2, the mask bit of the block's top-left pixel. store_1x reads the
- * 1x plane. A 15-bit scanout above 1x reads the scaled rows it shows, in
- * bands the readback buffer holds; a 24-bit one reads the 1x rows and
- * repeats each byte triple N times, each row N times, on the CPU.
+ * 1x plane. A 15-bit scanout above 1x packs the scaled pixels it shows
+ * on the device and reads them back at once; a 24-bit one packs the 1x
+ * rows' bytes it shows, and the CPU repeats each byte triple N times,
+ * each row N times (transfer.c, "Scanout").
  *
  * Stale tiles (exact_1x off above 1x) are the policy's: it marks the 1x
  * tiles of primitives drawn into the scaled plane only (fills are drawn
@@ -898,6 +900,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->phantom_rects = opt != NULL && opt->phantom_rects;
     s->force_wide = opt != NULL && opt->force_wide;
     s->drop_readbacks = opt != NULL && opt->drop_readbacks;
+    s->readback_fixed = opt != NULL && opt->readback_fixed;
     s->batch_work = opt != NULL && opt->batch_work > 0 ? (uint64_t)opt->batch_work
                                                        : (uint64_t)JBI_VK_BATCH_WORK;
     r = jbi_vk_queue_alloc(s);
@@ -918,10 +921,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         r = jbi_vk_buffer_create(&s->dev, &s->pool, JBI_VK_POOL_BYTES, plane, 0,
                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (r == JBI_VK_OK)
-        r = jbi_vk_buffer_create(&s->dev, &s->readback, JBI_VK_READBACK_BYTES,
-                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-                                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        r = jbi_vk_readback_create(s);
     if (r == JBI_VK_OK)
         r = jbi_vk_buffer_create(&s->dev, &s->marks, JBI_VK_MARKS_BYTES,
                                  VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -1066,6 +1066,7 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     st->persp_dispatches = v->persp_dispatches;
     st->snapshots = v->snapshots;
     st->snapshot_dispatches = v->snapshot_dispatches;
+    st->readbacks = v->readbacks;
     st->sync_checks = v->sync_checks;
     st->sync_faults = v->sync_faults;
     st->sync_marks_live = v->sync_marks_live;

@@ -4,8 +4,9 @@
  * queued through the queue policy (and drawn with the other primitives,
  * draw.c, into both planes above 1x), loads staged and drawn by load.comp
  * into both planes, copies in each plane by copy.comp or, where source and
- * destination share words, copy_rows.comp, stores and scanouts read back
- * whole plane rows (a store above 1x, averaged on the device: scaled.c).
+ * destination share words, copy_rows.comp, stores read back whole plane
+ * rows (a store above 1x, averaged on the device: scaled.c), and scanouts
+ * packed on the device (scanout.comp) and read back at once.
  */
 #include <string.h>
 
@@ -150,45 +151,37 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
  * vkDeviceWaitIdle return VK_SUCCESS, and only the next vkQueueSubmit
  * says VK_ERROR_DEVICE_LOST. A readback would then hand back whatever the
  * readback buffer held. So each readback's command buffer writes a word
- * of its own after the copy, the count of readbacks so far, at
+ * of its own after what it writes into the readback buffer (a copy, or
+ * the scanout's dispatches), the count of readbacks so far, at
  * JBI_VK_READBACK_MARK in the marks buffer (vkCmdFillBuffer, a transfer
- * write the host barrier covers like the copy's); a readback whose word
- * is not there after the wait did not run, and the backend fails as lost
- * (VK_ERROR_DEVICE_LOST) before anything reads its pixels. Both are
- * invalidated (where the memory is not coherent) only after the wait for
- * everything submitted, the batch marks checked (batch.c, jbi_vk_finish):
- * the readback buffer's pixels for the bytes read, the mark for its own
- * slot.
+ * write the host barrier covers like the copy's and the shader's); a
+ * readback whose word is not there after the wait did not run, and the
+ * backend fails as lost (VK_ERROR_DEVICE_LOST) before anything reads its
+ * pixels. (A scanout's dispatches may span submissions, the work budget
+ * cutting them: each earlier one's batch mark is checked by the same
+ * wait.) Both are invalidated (where the memory is not coherent) only
+ * after the wait for everything submitted, the batch marks checked
+ * (batch.c, jbi_vk_finish): the readback buffer's pixels for the bytes
+ * read, the mark for its own slot.
  */
-int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *regions,
-                    VkDeviceSize bytes)
+static int readback_wait(jbi_vk *s, VkCommandBuffer c, VkDeviceSize bytes)
 {
     VkMemoryBarrier host;
-    VkCommandBuffer c;
-    uint32_t off, mark;
+    uint32_t mark = ++s->readbacks;
     VkResult r;
 
-    /* work: a unit a pixel copied (draw.c, "Work"), at most a megabyte */
-    if (!jbi_vk_reserve_work(s, 0, bytes / 2 * JBI_VK_WORK_MOVE, &off))
-        return 0;
-    c = jbi_vk_cmd(s);
-    if (c == VK_NULL_HANDLE)
-        return 0;
-    mark = ++s->readbacks;
     s->batches[s->open].reads_back = 1;
-    if (!s->drop_readbacks) {
-        s->dev.vk.CmdCopyBuffer(c, from, s->readback.buf, n, regions);
+    if (!s->drop_readbacks)
         s->dev.vk.CmdFillBuffer(c, s->marks.buf, JBI_VK_READBACK_MARK, 4, mark);
-    }
-    ++s->copies;
-    /* The copy's writes, visible to the host once the wait below sees the
-       batch finished. */
+    /* The readback's writes, visible to the host once the wait below sees
+       the batch finished. */
     memset(&host, 0, sizeof host);
     host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
-                                 1, &host, 0, NULL, 0, NULL);
+    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
     jbi_vk_finish(s);
     if (s->failed)
         return 0;
@@ -201,6 +194,24 @@ int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *re
         jbi_vk_fail(s, "a readback (its submission did not run: the device was lost)",
                     VK_ERROR_DEVICE_LOST);
     return !s->failed;
+}
+
+int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *regions,
+                    VkDeviceSize bytes)
+{
+    VkCommandBuffer c;
+    uint32_t off;
+
+    /* work: a unit a pixel copied (draw.c, "Work"), at most a megabyte */
+    if (!jbi_vk_reserve_work(s, 0, bytes / 2 * JBI_VK_WORK_MOVE, &off))
+        return 0;
+    c = jbi_vk_cmd(s);
+    if (c == VK_NULL_HANDLE)
+        return 0;
+    if (!s->drop_readbacks)
+        s->dev.vk.CmdCopyBuffer(c, from, s->readback.buf, n, regions);
+    ++s->copies;
+    return readback_wait(s, c, bytes);
 }
 
 /* A plane's scale (1 for the 1x plane) and buffer. */
@@ -429,103 +440,217 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
 /* ------------------------------------------------------------------------ */
 /* Scanout */
 
-/* A 15-bit frame above 1x, from the scaled plane: output row r is scaled
-   row (y N + r) mod 512N, its w N pixels from x N, wrapping. Only those
-   pixels are copied, each row's to its place in the frame (two regions
-   where it wraps at the plane's right edge), in bands of the rows the
-   readback buffer holds (at most BAND_ROWS), so the readback buffer
-   holds the band's part of the frame as it is: a pixel's two bytes, low
-   first, as the device keeps them, which is the frame's own layout. At
-   8x, with a 320-pixel display, that is ten round trips of a megabyte
-   rather than thirty of whole 16 KiB rows. */
-enum { BAND_ROWS = 256 };
+/*
+ * Scanout. A frame is packed on the device and read back at once: one
+ * readback a frame, at any scale, in either mode, where the readback
+ * buffer holds the frame. scanout.comp writes the displayed rectangle's
+ * pixels into the readback buffer, row after row, each row `pitch` words
+ * apart (its bytes rounded up to a word): a 15-bit row the w N pixels
+ * from x N of plane row (y N + r) mod 512N, wrapping at the plane's
+ * right edge (the scaled plane above 1x, the 1x plane at 1x), a pixel's
+ * two bytes low first, which is the frame's own layout; a 24-bit row the
+ * 3w bytes of 1x row (y + r) mod 512 from the byte address of x,
+ * wrapping at the row's 2048 bytes, as the display fetch reads them. The
+ * CPU copies the rows into the frame (one copy where no row was rounded
+ * up), and in 24-bit mode above 1x repeats each byte triple N times and
+ * each row N times, as soft does.
+ *
+ * The readback buffer is 1 MiB at first, and grows to hold a frame the
+ * first time one needs more (rounded up to whole MiB: a 320 x 240 one at
+ * 8x is 9.4 MiB, the most, 1024 x 512 at 8x, 64 MiB). Without memory for
+ * that (or with jbi_vk_options.readback_fixed) the old buffer stays, and
+ * the frame goes in bands of the rows it holds, a readback each; a size
+ * refused is not asked for again. It changes only between readbacks,
+ * which each wait for the device, so nothing in flight uses the old one
+ * or the scanout's descriptor set that names it (vk_state.h,
+ * readback_set: the batches' bindings with it in the staging's place),
+ * which is bound only for the scanout's dispatches, each batch's own set
+ * bound again after them.
+ *
+ * Work (draw.c, "Work"): a unit a pixel written (a 24-bit row's bytes
+ * counted as pixels, two bytes each), the rows in dispatches of as many as
+ * the open batch has room for, one at least: a whole 8x frame is 2^25
+ * units, two submissions' worth. Each dispatch writes its own rows; all of
+ * them come before the one readback's mark and wait (readback_wait).
+ */
+enum { READBACK_USAGE = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT };
 
-static int scanout_scaled(jbi_vk *s, int x, int y, int w, int h, uint8_t *frame)
+/* The readback buffer made to hold bytes where it can be (above): 1 if it
+   holds them. */
+static int readback_hold(jbi_vk *s, VkDeviceSize bytes)
 {
-    VkBufferCopy regions[2 * BAND_ROWS];
-    uint32_t n = (uint32_t)s->scale, pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n;
-    uint32_t rows = (uint32_t)h * n, start = (uint32_t)x * n, width = (uint32_t)w * n;
-    uint32_t stride = width * 2, band = JBI_VK_VRAM_BYTES / stride;
-    uint32_t first = pw - start < width ? pw - start : width; /* before the wrap */
-    VkDeviceSize row = (VkDeviceSize)pw * 2;
+    jbi_vk_buffer fresh;
+    VkDeviceSize size;
 
-    if (band > BAND_ROWS)
-        band = BAND_ROWS;
+    if (bytes <= s->readback.size)
+        return 1;
+    if (s->readback_fixed || (s->readback_refused != 0 && bytes >= s->readback_refused))
+        return 0;
+    size = (bytes + JBI_VK_VRAM_BYTES - 1) / JBI_VK_VRAM_BYTES * JBI_VK_VRAM_BYTES;
+    if (jbi_vk_buffer_create(&s->dev, &fresh, size, READBACK_USAGE,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != JBI_VK_OK) {
+        s->readback_refused = bytes;
+        return 0;
+    }
+    jbi_vk_buffer_destroy(&s->dev, &s->readback);
+    s->readback = fresh;
+    jbi_vk_readback_bind(s);
+    return 1;
+}
+
+int jbi_vk_readback_create(jbi_vk *s)
+{
+    return jbi_vk_buffer_create(&s->dev, &s->readback, JBI_VK_READBACK_BYTES, READBACK_USAGE,
+                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                                VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+}
+
+/* A dispatch of scanout.comp, groups x by y, through the scanout's
+   descriptor set; the batch's own bound again after it. */
+static void scanout_dispatch(jbi_vk *s, const uint32_t *push, uint32_t push_size, uint32_t gx,
+                             uint32_t gy)
+{
+    VkCommandBuffer c = jbi_vk_cmd(s);
+    const jbi_vk_fns *vk = &s->dev.vk;
+
+    if (c == VK_NULL_HANDLE)
+        return;
+    s->batches[s->open].reads_back = 1;
+    vk->CmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->layout, 0, 1,
+                              &s->readback_set, 0, NULL);
+    vk->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipes[JBI_VK_PIPE_SCANOUT]);
+    vk->CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
+    /* Tests: as if dropped (jbi_vk_options.drop_readbacks), so its mark
+       is missing too (readback_wait). */
+    if (!s->drop_readbacks)
+        vk->CmdDispatch(c, gx, gy, 1);
+    vk->CmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->layout, 0, 1,
+                              &s->batches[s->open].set, 0, NULL);
+    ++s->dispatches;
+}
+
+/* A frame's packed rows (above): `rows` of `pitch` words each, of `width`
+   pixels (15-bit) or bytes (24-bit) from (x, y) in the plane, wrapping,
+   each row `work` units. Calls out(user, r, count, from) for each pass's
+   rows r..r + count - 1, which lie from `from`, as many as the readback
+   buffer holds; 0 once the device failed. Waits. */
+typedef void (*rows_out)(void *user, uint32_t r, uint32_t count, const uint8_t *from);
+
+static int pack(jbi_vk *s, int bytes, int plane, uint32_t x, uint32_t y, uint32_t width,
+                uint32_t rows, uint32_t pitch, uint64_t work, rows_out out, void *user)
+{
+    uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n, push[10], band, off;
+    VkDeviceSize row = (VkDeviceSize)pitch * 4;
+
+    (void)readback_hold(s, row * rows);
+    band = (uint32_t)(s->readback.size / row);
+    push[0] = (uint32_t)bytes;
+    push[1] = plane == JBI_PLANE_1X ? 0 : 1;
+    push[2] = x;
+    push[4] = width;
+    push[7] = pitch;
+    push[8] = JBI_VRAM_W * n;
+    push[9] = ph;
     for (uint32_t r = 0; r < rows; r += band) {
-        uint32_t count = rows - r < band ? rows - r : band, nr = 0;
+        uint32_t count = rows - r < band ? rows - r : band;
 
-        for (uint32_t k = 0; k < count; ++k) {
-            VkDeviceSize src = (VkDeviceSize)(((uint32_t)y * n + r + k) % ph) * row;
+        for (uint32_t j = 0; j < count;) {
+            uint32_t k = jbi_vk_pieces(s, work, count - j);
 
-            regions[nr].srcOffset = src + (VkDeviceSize)start * 2;
-            regions[nr].dstOffset = (VkDeviceSize)k * stride;
-            regions[nr].size = (VkDeviceSize)first * 2;
-            ++nr;
-            if (first < width) {
-                regions[nr].srcOffset = src;
-                regions[nr].dstOffset = (VkDeviceSize)k * stride + (VkDeviceSize)first * 2;
-                regions[nr].size = (VkDeviceSize)(width - first) * 2;
-                ++nr;
-            }
+            if (k == 0 || !jbi_vk_reserve_work(s, 0, k * work, &off))
+                return 0;
+            push[3] = (y + r + j) % ph;
+            push[5] = k;
+            push[6] = j * pitch;
+            scanout_dispatch(s, push, sizeof push, (pitch + 127) / 128, k);
+            j += k;
         }
-        if (!jbi_vk_readback(s, s->hvram.buf, nr, regions, (VkDeviceSize)count * stride))
+        if (s->failed || !readback_wait(s, s->batches[s->open].cmd, row * count))
             return 0;
-        memcpy(frame + (size_t)r * stride, s->readback.map, (size_t)count * stride);
+        out(user, r, count, s->readback.map);
     }
     return 1;
 }
 
+/* Where a pass's rows go in the frame. */
+typedef struct {
+    uint8_t *frame;
+    size_t stride; /* the frame's row, in bytes */
+    uint32_t pitch; /* the readback buffer's, in words */
+    uint32_t n, w;  /* the scale; 24-bit: the display pixels a row */
+} frame_rows;
+
+/* 15-bit rows, as they are. */
+static void out_15(void *user, uint32_t r, uint32_t count, const uint8_t *from)
+{
+    const frame_rows *f = user;
+    uint8_t *d = f->frame + r * f->stride;
+
+    if (f->pitch * 4 == f->stride) {
+        memcpy(d, from, count * f->stride);
+        return;
+    }
+    for (uint32_t k = 0; k < count; ++k, d += f->stride, from += f->pitch * 4)
+        memcpy(d, from, f->stride);
+}
+
+/* 24-bit 1x rows: above 1x each display pixel's three bytes N times, and
+   each row N times. */
+static void out_24(void *user, uint32_t r, uint32_t count, const uint8_t *from)
+{
+    const frame_rows *f = user;
+
+    for (uint32_t k = 0; k < count; ++k, from += f->pitch * 4) {
+        uint8_t *d = f->frame + (size_t)(r + k) * f->n * f->stride;
+
+        if (f->n == 1) {
+            memcpy(d, from, f->stride);
+            continue;
+        }
+        for (uint32_t i = 0; i < f->w; ++i)
+            for (uint32_t m = 0; m < f->n; ++m)
+                memcpy(d + ((size_t)i * f->n + m) * 3, from + (size_t)i * 3, 3);
+        for (uint32_t m = 1; m < f->n; ++m)
+            memcpy(d + (size_t)m * f->stride, d, f->stride);
+    }
+}
+
 /* As src/soft/scanout.c: the default area and limits shared with it
    (jbi_display_area); a 15-bit frame from the scaled plane above 1x, a
-   24-bit one (and any at 1x) from the 1x rows the area covers, each pixel
-   repeated N x N; the frame formatted on the CPU. */
+   24-bit one (and any at 1x) from the 1x plane, packed on the device
+   (above). */
 int jbi_vk_op_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_mode,
                       int enabled, void *pixels, int *width, int *height, int *stride_out)
 {
     jbi_vk *s = (jbi_vk *)b;
-    uint8_t *frame = pixels;
-    const uint32_t *rows = NULL;
-    int w, h, rgb24, stride, n = s->scale, x = x0 & (JBI_VRAM_W - 1), y = y0 & (JBI_VRAM_H - 1);
-    int ok = 0;
+    frame_rows f;
+    int w, h, rgb24, stride, n = s->scale, ok = 0;
+    uint32_t x = (uint32_t)x0 & (JBI_VRAM_W - 1), y = (uint32_t)y0 & (JBI_VRAM_H - 1);
 
     jbi_display_area(w0, h0, rgb24_mode, &w, &h, &rgb24);
     stride = (rgb24 ? w * 3 : w * 2) * n;
     jbi_policy_scanout(&s->policy, x0, y0, w, h, rgb24, enabled);
-    if (enabled && n > 1 && !rgb24) {
-        ok = scanout_scaled(s, x, y, w, h, frame);
+    f.frame = pixels;
+    f.stride = (size_t)stride;
+    f.n = (uint32_t)n;
+    f.w = (uint32_t)w;
+    if (enabled && !rgb24) {
+        uint32_t wn = (uint32_t)(w * n);
+
+        f.pitch = (wn + 1) / 2;
+        ok = pack(s, 0, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, x * (uint32_t)n,
+                  y * (uint32_t)n, wn, (uint32_t)(h * n), f.pitch, wn * JBI_VK_WORK_MOVE, out_15,
+                  &f);
     } else if (enabled) {
-        rows = read_rows(s, JBI_PLANE_1X, (uint32_t)y, (uint32_t)h);
-        ok = rows != NULL;
+        uint32_t bytes = (uint32_t)w * 3;
+
+        f.pitch = (bytes + 3) / 4;
+        ok = pack(s, 1, JBI_PLANE_1X, x * 2, y, bytes, (uint32_t)h, f.pitch,
+                  (bytes + 1) / 2 * JBI_VK_WORK_MOVE, out_24, &f);
     }
-    if (!ok) {
-        memset(frame, 0, (size_t)stride * h * n); /* display off: black */
-    } else if (rows != NULL) {
-        for (int row = 0; row < h; ++row, rows += JBI_VK_WORDS_W) {
-            uint8_t *d = frame + (size_t)row * n * stride;
-
-            if (rgb24) {
-                /* The row's bytes as the display fetch sees them: each
-                   pixel low byte first, from the byte address of x; above
-                   1x each display pixel's three bytes N times. */
-                for (int i = 0; i < w * 3; ++i) {
-                    uint32_t at = (uint32_t)(x * 2 + i) & (JBI_VRAM_W * 2 - 1);
-                    uint8_t c = (uint8_t)(pixel(rows, at >> 1) >> ((at & 1) * 8));
-
-                    for (int k = 0; k < n; ++k)
-                        d[(i / 3 * n + k) * 3 + i % 3] = c;
-                }
-            } else {
-                for (int i = 0; i < w; ++i) {
-                    uint16_t p = pixel(rows, (uint32_t)(x + i) & (JBI_VRAM_W - 1));
-
-                    d[2 * i] = (uint8_t)p;
-                    d[2 * i + 1] = (uint8_t)(p >> 8);
-                }
-            }
-            for (int k = 1; k < n; ++k)
-                memcpy(d + (size_t)k * stride, d, (size_t)stride);
-        }
-    }
+    if (!ok)
+        memset(pixels, 0, (size_t)stride * h * n); /* display off: black */
     *width = w * n;
     *height = h * n;
     *stride_out = stride;

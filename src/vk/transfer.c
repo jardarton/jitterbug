@@ -460,12 +460,15 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
  * 8x is 9.4 MiB, the most, 1024 x 512 at 8x, 64 MiB). Without memory for
  * that (or with jbi_vk_options.readback_fixed) the old buffer stays, and
  * the frame goes in bands of the rows it holds, a readback each; a size
- * refused is not asked for again. It changes only between readbacks,
- * which each wait for the device, so nothing in flight uses the old one
- * or the scanout's descriptor set that names it (vk_state.h,
- * readback_set: the batches' bindings with it in the staging's place),
- * which is bound only for the scanout's dispatches, each batch's own set
- * bound again after them.
+ * refused (rounded up) is not asked for again, nor any larger. It
+ * changes only between readbacks, which each wait for the device, so
+ * nothing in flight uses the old one or the scanout's descriptor set that
+ * names it (vk_state.h, readback_set: the batches' bindings with it in the
+ * staging's place), which is bound only for the scanout's dispatches,
+ * each batch's own set bound again after them.
+ * Once the device has failed it never changes: a failure may come while
+ * an earlier submission that writes it still runs (one that failed to
+ * submit, after one that did), and nothing is waited for then.
  *
  * Work (draw.c, "Work"): a unit a pixel written (a 24-bit row's bytes
  * counted as pixels, two bytes each), the rows in dispatches of as many as
@@ -476,21 +479,21 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
 enum { READBACK_USAGE = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT };
 
 /* The readback buffer made to hold bytes where it can be (above): 1 if it
-   holds them. */
+   holds them. Never on a failed device. */
 static int readback_hold(jbi_vk *s, VkDeviceSize bytes)
 {
+    VkDeviceSize size = (bytes + JBI_VK_VRAM_BYTES - 1) / JBI_VK_VRAM_BYTES * JBI_VK_VRAM_BYTES;
     jbi_vk_buffer fresh;
-    VkDeviceSize size;
 
     if (bytes <= s->readback.size)
         return 1;
-    if (s->readback_fixed || (s->readback_refused != 0 && bytes >= s->readback_refused))
+    if (s->failed || s->readback_fixed ||
+        (s->readback_refused != 0 && size >= s->readback_refused))
         return 0;
-    size = (bytes + JBI_VK_VRAM_BYTES - 1) / JBI_VK_VRAM_BYTES * JBI_VK_VRAM_BYTES;
     if (jbi_vk_buffer_create(&s->dev, &fresh, size, READBACK_USAGE,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
                              VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != JBI_VK_OK) {
-        s->readback_refused = bytes;
+        s->readback_refused = size;
         return 0;
     }
     jbi_vk_buffer_destroy(&s->dev, &s->readback);
@@ -543,6 +546,8 @@ static int pack(jbi_vk *s, int bytes, int plane, uint32_t x, uint32_t y, uint32_
     uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n, push[10], band, off;
     VkDeviceSize row = (VkDeviceSize)pitch * 4;
 
+    if (s->failed)
+        return 0;
     (void)readback_hold(s, row * rows);
     band = (uint32_t)(s->readback.size / row);
     push[0] = (uint32_t)bytes;

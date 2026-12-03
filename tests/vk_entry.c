@@ -47,8 +47,9 @@
  *   - the drawing pipelines (src/vk/shaders.c, "When each pipeline is
  *     made"): each pipeline jb_create makes failing in turn
  *     (vkCreateComputePipelines out of host memory) is
- *     JB_ERROR_OUT_OF_MEMORY from it, two more of them at 2x (the scaled
- *     pass's) than at 1x; a shader module refused (vkCreateShaderModule,
+ *     JB_ERROR_OUT_OF_MEMORY from it, nine at 1x (all but the scaled
+ *     pass's two, the snapshot and scanout shaders' among them) and two
+ *     more at 2x; a shader module refused (vkCreateShaderModule,
  *     VK_ERROR_UNKNOWN) at 2x is JB_ERROR_UNSUPPORTED forced, the
  *     software backend with the fallback, and logged by its call; and the
  *     scaled pass's made by jb_set_scale failing (out of memory, or
@@ -473,6 +474,9 @@ static void test_pipelines(void)
     create_scale = 2;
     n2 = in_turn("vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY);
     printf("pipelines: %d made by jb_create at 1x, %d at 2x\n", n1, n2);
+    /* at 1x: the 1x pass's two draw pipelines, load, copy, copy_rows,
+       replicate, average, snapshot (CLUT snapshots' runs) and scanout */
+    check("pipelines: jb_create makes every pipeline but the scaled pass's two at 1x", n1, 9);
     check("pipelines: jb_create makes the scaled pass's two more at 2x", n2, n1 + 2);
     for (int fallback = 0; fallback <= 1; ++fallback) {
         jb_result r = JB_OK;

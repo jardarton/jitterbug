@@ -227,8 +227,10 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // span from xl), so its A is persp_at at the same column of the same row
 // of the same record, a function of nothing else (no state, no rounding
 // mode: integers only), and the value kept is the one it would compute,
-// bit for bit. The last segment's e is xr - 1, which no segment starts at,
-// and no segment follows it. The caller starts each row's group of pixels
+// bit for bit. The last segment (s1 = xr) ends at e = xr - 1, which may
+// be its own start (a final segment of one pixel, B then A), and no
+// segment follows it, so held is false and what ends[] keeps is never
+// read. The caller starts each row's group of pixels
 // with held false, so the first segment it meets, which x may enter
 // partway, has its A evaluated; every later one is entered at its start
 // (x == next == s0), and only its B is new: a group of eight pixels at a

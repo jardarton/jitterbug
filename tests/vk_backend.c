@@ -28,7 +28,10 @@
  * drawn together, palettes outlive their slots' reuse across batches in
  * flight (and a full pool), a snapshot waits for a held draw over its
  * CLUT past x = 1024, a queue begun after a full pool flushes where
- * 0.3.1's did, and perspective-correct triangles at their
+ * 0.3.1's did, snapshots held in runs keep their order (wrapping, across
+ * a pending load over their CLUT, cut by a draw over the next one, a
+ * rollback with a run held, slots meeting a held one's, at 1x to 3x on one
+ * thread and four), and perspective-correct triangles at their
  * extremes (depths, shapes, clipping, spans 1 to 64) are drawn as soft
  * draws them, and so are textured rectangles (every depth, flipped,
  * from u 256, windows, clipped, sampling their own pixels, released
@@ -2030,6 +2033,227 @@ static void test_released_snapshots(void)
 
     released_snapshots();
     rng = kept;
+}
+
+static int both_begin(const char *what);
+static void both_rollback(void);
+static void compare_flushed(const char *what);
+
+/* A 4- or 8-bit triangle naming the CLUT at (cx, cy) that draws nothing
+   (no rows): it loads its palette all the same, and no draw follows. */
+static void clut_nothing(int depth, int cx, int cy)
+{
+    int v[6] = {0, 0, 0, 0, 0, 0};
+    jbi_prim p;
+
+    tex_prim(&p, v, v, depth, 0, 0, cx, cy, 0);
+    p.row0 = 1;
+    p.row1 = 0;
+    both_submit(&p);
+}
+
+/* No palette cached and the pool from its start, in either mode (a
+   rollback puts back none and goes on from slot 0: pool_filled). */
+static int pool_from_start(const char *what)
+{
+    vk->clear_cache(vk);
+    soft->clear_cache(soft);
+    if (!both_begin(what))
+        return 0;
+    both_rollback();
+    return 1;
+}
+
+/*
+ * Snapshots held in runs (src/vk/vk.c, "Palettes": recorded together in
+ * one dispatch, after everything before the first and before everything
+ * after the last) at their edges, at scale n (exact_1x off above 1x, so
+ * that a CLUT drawn over is stale and resolved before its snapshot) on
+ * `threads` threads, each case drawn into its own box or read from the
+ * pool, all compared with soft at the end:
+ *   - a run of an 8-bit CLUT at x = 1008 and a 4-bit one at x = 1020
+ *     (both wrapping at x = 1024) and one inside;
+ *   - a run held across a load over its CLUT (by a primitive that draws
+ *     nothing, so no draw or flush records it), the load still pending
+ *     when the next snapshot of that CLUT (the cache cleared) comes, or
+ *     a read of the pool: the held one has the old entries, the next the
+ *     load's;
+ *   - a run cut by a triangle (held on one thread at 1x, queued else)
+ *     over the next CLUT, drawn before that snapshot and after the run;
+ *   - a checkpoint rolled back with a run held (and a draw released or
+ *     queued), the cached palette put back over the pool's start: a hit
+ *     on it after the rollback draws the palette saved at begin, which
+ *     its CLUT no longer holds, and a miss snapshots again.
+ */
+static void snapshot_runs(int n, int threads)
+{
+    uint16_t pal[256], old[256], tex[128 * 256];
+    char what[160];
+
+    if (!both_scale(n, threads)) {
+        printf("snapshot runs: %dx on %d threads skipped, this build runs one\n", n, threads);
+        return;
+    }
+    soft->set_exact_1x(soft, n == 1);
+    vk->set_exact_1x(vk, n == 1);
+    scramble();
+    for (int i = 0; i < 128 * 256; ++i)
+        tex[i] = (uint16_t)next();
+    both_load(0, 0, 128, 256, tex, mask_of(0, 0)); /* 8-bit indices, page (0, 0) */
+    both_fill(512, 0, 512, 256, 0x0000);
+
+    /* wrapping, in one run */
+    palette(pal, 256, 30);
+    both_load(1008, 310, 16, 1, pal, mask_of(0, 0));
+    both_load(0, 310, 240, 1, pal + 16, mask_of(0, 0));
+    palette(pal, 16, 31);
+    both_load(1020, 311, 4, 1, pal, mask_of(0, 0));
+    both_load(0, 311, 12, 1, pal + 4, mask_of(0, 0));
+    palette(pal, 256, 32);
+    both_load(512, 312, 256, 1, pal, mask_of(0, 0));
+    if (!pool_from_start("snapshot runs"))
+        return;
+    clut_tri(8, 600, 0, 1008, 310);
+    clut_tri(4, 680, 0, 1020, 311);
+    clut_tri(8, 760, 0, 512, 312);
+
+    /* held across a pending load over its CLUT */
+    palette(old, 256, 33);
+    both_load(512, 320, 256, 1, old, mask_of(0, 0));
+    if (!pool_from_start("snapshot runs: a load"))
+        return;
+    clut_nothing(8, 512, 320); /* slot 0, held */
+    palette(pal, 256, 34);
+    both_load(512, 320, 256, 1, pal, mask_of(0, 0)); /* pending */
+    vk->clear_cache(vk);
+    soft->clear_cache(soft);
+    clut_tri(8, 840, 0, 512, 320); /* slot 256, after the load */
+    snprintf(what, sizeof what, "%dx, %d threads: a held snapshot before a load over its CLUT",
+             n, threads);
+    check_pool(0, old, 256, what);
+    snprintf(what, sizeof what, "%dx, %d threads: the snapshot after that load", n, threads);
+    check_pool(256, pal, 256, what);
+    /* and both still held when another command comes (a read of the
+       pool): the snapshot first */
+    palette(old, 256, 40);
+    both_load(512, 321, 256, 1, old, mask_of(0, 0));
+    if (!pool_from_start("snapshot runs: a load and a read"))
+        return;
+    clut_nothing(8, 512, 321);
+    palette(pal, 256, 41);
+    both_load(512, 321, 256, 1, pal, mask_of(0, 0));
+    snprintf(what, sizeof what, "%dx, %d threads: a held snapshot read with a load over its "
+             "CLUT pending", n, threads);
+    check_pool(0, old, 256, what);
+
+    /* cut by a triangle over the next CLUT */
+    palette(pal, 256, 35);
+    both_load(512, 330, 256, 1, pal, mask_of(0, 0));
+    palette(pal, 256, 36);
+    both_load(512, 331, 256, 1, pal, mask_of(0, 0));
+    clut_tri(8, 600, 60, 512, 330);
+    both_flat_tri(500, 300, 120, 248, 8, 128, 0, 0); /* over (512.., 331) */
+    clut_tri(8, 680, 60, 512, 331);
+
+    /* rolled back with a run held */
+    palette(old, 256, 37);
+    both_load(512, 340, 256, 1, old, mask_of(0, 0));
+    clut_tri(8, 760, 60, 512, 340); /* cached */
+    palette(pal, 256, 38);
+    both_load(512, 340, 256, 1, pal, mask_of(0, 0)); /* the cache keeps the old */
+    palette(pal, 256, 39);
+    both_load(512, 341, 256, 1, pal, mask_of(0, 0));
+    if (!both_begin("snapshot runs: rolled back"))
+        return;
+    clut_nothing(8, 512, 341);
+    clut_nothing(4, 1020, 311);
+    clut_tri(8, 840, 60, 512, 312);
+    both_rollback();
+    clut_tri(8, 600, 120, 512, 340); /* a hit: the old entries, saved at begin */
+    clut_tri(8, 680, 120, 512, 341); /* a miss */
+
+    snprintf(what, sizeof what, "snapshot runs at their edges, %dx, %d thread%s", n, threads,
+             threads == 1 ? "" : "s");
+    compare_flushed(what);
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+}
+
+/*
+ * A run's slots meeting a held snapshot's: 256 8-bit CLUTs loaded by
+ * primitives that draw nothing fill the pool from its start (slots 0 to
+ * 65280), all held in one run, and the 257th, by a one-pixel rectangle,
+ * goes to slot 0 again on one thread at 1x (the pool goes on, policy.h,
+ * "The pool"): the run is recorded first, so slot 0 ends with the 257th
+ * palette, which a hit then draws with too. With a queue (four threads)
+ * the full pool moves the cached 256th palette to slot 0 (PALETTE_MOVE,
+ * reading slot 65280, which the run writes) and the 257th goes to slot
+ * 256. The 256 recorded in one dispatch either way.
+ */
+static void snapshot_overlap(int threads)
+{
+    uint16_t pal[256], last[256], next_pal[256], one = 0xfefe; /* indices 254, at (0, 300) */
+    jbi_vk_stats st0, st1;
+    char what[160];
+    jbi_prim p;
+
+    if (!both_scale(1, threads)) {
+        printf("snapshot overlap: %d threads skipped, this build runs one\n", threads);
+        return;
+    }
+    scramble();
+    both_load(0, 300, 1, 1, &one, mask_of(0, 0));
+    for (int y = 0; y < 257; ++y) {
+        palette(pal, 256, 400 + y);
+        both_load(512, y, 256, 1, pal, mask_of(0, 0));
+        if (y == 255)
+            memcpy(last, pal, sizeof last);
+        if (y == 256)
+            memcpy(next_pal, pal, sizeof next_pal);
+    }
+    if (!pool_from_start("snapshot overlap"))
+        return;
+    st0 = stats_now();
+    for (int y = 0; y < 256; ++y)
+        clut_nothing(8, 512, y);
+    tex_rect(&p, 700, 400, 1, 1, 0, 44, 8, 0, 256, 512, 256, JBI_F_RAW, 0, 0); /* the 257th */
+    both_submit(&p);
+    tex_rect(&p, 702, 400, 1, 1, 0, 44, 8, 0, 256, 512, 256, JBI_F_RAW, 0, 0); /* a hit */
+    both_submit(&p);
+    st1 = stats_now();
+    snprintf(what, sizeof what, "snapshot overlap, %d thread%s", threads, threads == 1 ? "" : "s");
+    if (threads == 1) {
+        check_pool(0, next_pal, 256, what);
+        check_pool(65280, last, 256, what);
+    } else {
+        check_pool(0, last, 256, what);
+        check_pool(256, next_pal, 256, what);
+    }
+    compare_flushed(what);
+    compare_raw(702, 400, next_pal[254], what);
+    ++checks;
+    if (st1.snapshots - st0.snapshots != 257 || st1.snapshot_dispatches - st0.snapshot_dispatches != 1) {
+        snprintf(what, sizeof what,
+                 "snapshot overlap, %d threads: %llu snapshots in %llu dispatches before the "
+                 "last, want 257 in 1",
+                 threads, (unsigned long long)(st1.snapshots - st0.snapshots),
+                 (unsigned long long)(st1.snapshot_dispatches - st0.snapshot_dispatches));
+        fail(what);
+    }
+}
+
+static void test_snapshot_runs(void)
+{
+    uint64_t kept = rng;
+
+    snapshot_runs(1, 1);
+    snapshot_runs(1, 4);
+    snapshot_runs(2, 1);
+    snapshot_runs(3, 4);
+    snapshot_overlap(1);
+    snapshot_overlap(4);
+    both_scale(1, 1);
+    rng = kept; /* as test_released_snapshots */
 }
 
 static void test_pool_lifetime(void)
@@ -6101,6 +6325,7 @@ int main(int argc, char **argv)
     PART(test_draw_hazards());
     PART(test_pool_lifetime());
     PART(test_released_snapshots());
+    PART(test_snapshot_runs());
     PART(test_persp_extremes());
     PART(test_textured_rects());
     PART(test_scaled_bins());

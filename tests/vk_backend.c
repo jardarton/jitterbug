@@ -2865,6 +2865,17 @@ static void scaled_persp(int n, int threads)
  *     route is asserted. Channels 255, 255, 0 for negative gradients; the
  *     vertices moved a little in x so that every one covers samples; at
  *     2x, 3x, 5x and 8x.
+ *   - A pixel only the 128-bit route gets right: red 0, 0, 255 at
+ *     (257, 256), (131328, 65792), (131330, 65793) (1/256 pixels), a wide
+ *     record; at 3x pixel (1539, 771) is d19f (red 31), d180 (red 0) by
+ *     the 64-bit route.
+ *   - floor_div_est's corrections, each needed by one pixel: at 8x the
+ *     triangle (256000, 1023), (257024, 66559), (255999, 66559) has an
+ *     edge whose estimate is a column high (r < 0), without whose
+ *     correction pixel (8000, 32) is lost; at 3x the line from (2, 172) to
+ *     (940, -63), its positions' y 44153 and -16249, has one a pixel low
+ *     with r exactly d (r >= d), and pixel (1414, 163) must stay undrawn
+ *     (drawn without the correction, or with r > d for r >= d).
  *   - The column exit (scaled.glsl, apply_htri): a triangle through
  *     clip windows of eight 1x pixels from a multiple of 8, so its spans
  *     are exactly an invocation's eight-pixel parts, the first to the
@@ -2960,7 +2971,12 @@ static void scaled_route_tris(int n)
 
         route_tri(&p, q, red, 0, 0, 1023, 511);
         ++checks;
-        if (!jbi_rec_htri(&rec, &p, &ps) || ((rec.d.mode & JBI_RM_WIDE) != 0) != (shift == 2)) {
+        if (!jbi_rec_htri(&rec, &p, &ps)) {
+            snprintf(what, sizeof what, "%dx: cutoff triangle %d has no scaled record", n, c);
+            fail(what);
+            continue;
+        }
+        if (((rec.d.mode & JBI_RM_WIDE) != 0) != (shift == 2)) {
             snprintf(what, sizeof what,
                      "%dx: cutoff triangle %d (third vertex %d/256 on, %s gradients) not routed "
                      "%s",
@@ -3026,6 +3042,78 @@ static void scaled_route_tris(int n)
         }
     }
     snprintf(what, sizeof what, "%dx: spans from an eight-pixel part's first pixel to the last", n);
+    compare_flushed(what);
+}
+
+/* Soft's scaled pixel (x, y). */
+static uint16_t route_pixel(int x, int y)
+{
+    uint16_t px;
+
+    soft->test->read_raw(soft, 1, x, y, 1, 1, &px);
+    return px;
+}
+
+/* The wide-only pixel (at 3x) and floor_div_est's correction arms (r < 0
+   at 8x, r >= d at 3x), each by its pixel on soft, then soft's planes
+   against Vulkan's (test_scaled_routes' notes). */
+static void scaled_route_pixels(int n)
+{
+    char what[200];
+    jbi_pass ps;
+    jbi_prim p;
+
+    memset(&ps, 0, sizeof ps);
+    ps.scale = n;
+    route_clear();
+    if (n == 3) {
+        static const long long q[6] = {257, 256, 131328, 65792, 131330, 65793};
+        static const int red[3] = {0, 0, 255};
+        jbi_htri_rec rec;
+        uint16_t px;
+
+        route_tri(&p, q, red, 0, 0, 1023, 511);
+        ++checks;
+        if (!jbi_rec_htri(&rec, &p, &ps) || !(rec.d.mode & JBI_RM_WIDE))
+            fail("3x: the wide-only triangle's record is not wide");
+        both_submit(&p);
+        soft->flush(soft);
+        px = route_pixel(1539, 771);
+        ++checks;
+        if (px != 0xd19f) {
+            snprintf(what, sizeof what, "3x: the wide-only triangle's pixel (1539, 771) is %04x "
+                     "on soft, want d19f", px);
+            fail(what);
+        }
+        /* r >= d: the line's minor position at a pixel whose estimate is
+           one low, with r exactly d */
+        line_prim(&p, 2, 172, 940, -63, 0, 0, 1023, 511);
+        p.flags = JBI_F_GOURAUD;
+        p.dither = 0;
+        p.check_mask = 0;
+        p.set_mask = 0x8000;
+        p.u.line.qy[0] = 44153;
+        p.u.line.qy[1] = -16249;
+        both_submit(&p);
+        soft->flush(soft);
+        ++checks;
+        if (route_pixel(1414, 163) & 0x8000)
+            fail("3x: the line from (2, 172) to (940, -63) draws pixel (1414, 163) on soft");
+    } else if (n == 8) {
+        /* r < 0: an edge's column estimate one high */
+        static const long long q[6] = {256000, 1023, 257024, 66559, 255999, 66559};
+        static const int red[3] = {0, 128, 255};
+
+        route_tri(&p, q, red, 0, 0, 1023, 511);
+        both_submit(&p);
+        soft->flush(soft);
+        ++checks;
+        if (!(route_pixel(8000, 32) & 0x8000))
+            fail("8x: the triangle at (256000, 1023) leaves pixel (8000, 32) undrawn on soft");
+    } else {
+        return;
+    }
+    snprintf(what, sizeof what, "%dx: the wide-only pixel and floor_div_est's corrections", n);
     compare_flushed(what);
 }
 
@@ -3123,12 +3211,14 @@ static void test_scaled_routes(void)
             continue;
         }
         scaled_route_tris(scales[i]);
+        scaled_route_pixels(scales[i]);
         if (scales[i] == 3)
             scaled_route_lines();
     }
     both_scale(1, 1);
     printf("scaled routes: %ld cutoff triangles narrow and %ld wide at 2x, 3x, 5x and 8x, "
-           "spans over whole invocations and part ends, %ld lines at exact quotients\n",
+           "spans over whole invocations and part ends, %ld lines at exact quotients, the "
+           "wide-only pixel and both corrections' pixels\n",
            route_counts[0], route_counts[1], route_counts[2]);
 }
 

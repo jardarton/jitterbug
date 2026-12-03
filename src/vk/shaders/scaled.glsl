@@ -130,16 +130,17 @@ int floor_div_est(int64_t num, int d, float f, out int64_t r)
 // The first scaled column at or right of the edge a-b on the row at yq
 // (1/256 scaled pixels), ya < yb, ya <= yq <= yb (htri_span's rows):
 // ceil(num / d), num = xa dy + (yq - ya)(xb - xa) and d = 256 dy, by
-// floor_div_est. At 8x a vertex is within 2048 1/8 1x pixels of the
-// origin (an 11-bit coordinate and offset, and a precise position's 288 /
-// 256 slack), |X| <= 4,196,608, and dy is at most 513 1/4 1x pixels,
+// floor_div_est. At 8x a vertex is within 2049 1/8 1x pixels of the
+// origin (an 11-bit coordinate and offset, 2048, and a precise position's
+// 288 / 256 slack), |X| <= 4,196,608, and dy is at most 513 1/4 1x pixels,
 // 1,051,136: just over 2^20, so d <= 269,090,816 < 2^29 and |num| <
 // 4.42e12, int64. The quotient is a column, between xa / 256 and xb / 256,
 // at most 16,393 in magnitude, and |yq - ya| <= dy with |xb - xa| / 256 <=
 // 8,202 (1025 1/4 1x pixels). So, in units of the quotient, the products'
-// roundings are under (16,393 + 8,202) 2^-23, the sum's under 16,393
-// 2^-23 and the division's under 2.5 ULP of 16,393, 2.5 2^-9: the
-// estimate is within 0.010 of num / d.
+// roundings are under (16,393 + 8,202) 2^-23, under 0.003; the sum, of
+// those rounded products, is within 16,393 + 0.003 of zero and rounds by
+// under 16,394 2^-23; and the division by under 2.5 ULP of a quotient
+// under 2^15, 2.5 2^-9: the estimate is within 0.010 of num / d.
 int hedge(int xa, int ya, int xb, int yb, int yq)
 {
     int dy = yb - ya, d = dy * 256;

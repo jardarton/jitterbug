@@ -1,0 +1,91 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// vk_wide's second shader (tests/vk_wide.c): src/vk/shaders/persp.glsl,
+// the perspective-correct values and the exact divisions under them, on
+// the device, operation pc.op on pc.count cases of CASE_WORDS 32-bit words
+// each (vk_wide.c's PERSP_* layouts):
+//   0 persp_at: a jbi_persp_rec in words 0-33, x, y and frac in 34-36;
+//     the five values to words 38-47;
+//   1 persp_recip: m in word 0; r to word 38;
+//   2 persp_quot: n in words 0-1, m in word 2; persp_recip(m) to word 38
+//     and the quotient to word 39;
+//   3 persp_step: n in words 0-1, d in word 2; the quotient to words 38-39;
+//   4 persp_recip for every m in [pc.from, pc.from + 64 pc.per groups),
+//     pc.per a invocation, each checked by its exact remainder: word 0
+//     counts those wrong (atomically), word 1 holds the least of them;
+//   5 divide.glsl's floor_div_est: num in words 0-1, d in word 2, the
+//     estimate f's bits in word 3; the quotient to word 38, the remainder
+//     to words 39-40.
+
+#include "wide.glsl"
+#include "divide.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0, std430) buffer Cases { uint c[]; };
+
+layout(push_constant) uniform Push {
+    uint op, count, from, per;
+} pc;
+
+#define CASE_WORDS 48u
+
+uint persp_word(uint p, uint w)
+{
+    return c[p + w];
+}
+
+#include "persp.glsl"
+
+void put64(uint at, int64_t v)
+{
+    c[at] = uint(uint64_t(v));
+    c[at + 1u] = uint(uint64_t(v) >> 32);
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+
+    if (pc.op == 4u) {
+        int64_t big = jbi_w_join64(0xffffffffu, 0x3fffffffu); // 2^62 - 1
+
+        for (uint k = 0u; k < pc.per; ++k) {
+            uint m = pc.from + i * pc.per + k;
+            uint r = persp_recip(m);
+            int64_t rem = jbi_w_subw64(big, jbi_w_from_u64(uint64_t(r) * uint64_t(m)));
+
+            if (rem < jbi_w_from32(0) || rem >= jbi_w_from32(int(m))) {
+                atomicAdd(c[0], 1u);
+                atomicMin(c[1], m);
+            }
+        }
+        return;
+    }
+    if (i >= pc.count)
+        return;
+    uint b = i * CASE_WORDS;
+
+    if (pc.op == 0u) {
+        int64_t res[5];
+
+        persp_at(b, int(c[b + 36u]), int(c[b + 34u]), int(c[b + 35u]), res);
+        for (uint k = 0u; k < 5u; ++k)
+            put64(b + 38u + 2u * k, res[k]);
+    } else if (pc.op == 1u) {
+        c[b + 38u] = persp_recip(c[b]);
+    } else if (pc.op == 2u) {
+        uint r = persp_recip(c[b + 2u]);
+
+        c[b + 38u] = r;
+        c[b + 39u] = persp_quot(uint64_t(c[b + 1u]) << 32 | uint64_t(c[b]), c[b + 2u], r);
+    } else if (pc.op == 3u) {
+        put64(b + 38u, persp_step(jbi_w_join64(c[b], c[b + 1u]), int(c[b + 2u])));
+    } else {
+        int64_t r;
+
+        c[b + 38u] = uint(floor_div_est(jbi_w_join64(c[b], c[b + 1u]), int(c[b + 2u]),
+                                        uintBitsToFloat(c[b + 3u]), r));
+        put64(b + 39u, r);
+    }
+}

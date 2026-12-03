@@ -4512,6 +4512,172 @@ static void test_persp_segments(void)
     vk = main_vk;
 }
 
+/*
+ * The perspective-correct values' divisions (src/vk/shaders/persp.glsl:
+ * estimates and exact corrections, with no 64-bit division) at the edges
+ * a pixel can show, against soft, at 1x and every scale from 2x to 8x, at
+ * spans of 1 and the default (4 at 1x, 8 scaled), and of 64 at 1x and 8x
+ * (backends of their own, as test_persp_segments'), 15-bit texels raw,
+ * each texel its u, so that a pixel shows its u's integer part. Each case
+ * is a whole triangle in vertex units, the pass's positions the scale
+ * times them; the pixel it is built for is asserted on soft, then both
+ * planes compared:
+ *   - u exactly k - 2^-16 at the first pixel of a row (an exact point at
+ *     any span), which the bias, 2^-16, takes exactly to k: on the left
+ *     edge halfway between vertex 0 (u k, depth 1) and 1 (u k - 1, depth
+ *     65535), where u is k - 1 / (1 + 65535); M is 2^34 n^2 times the third
+ *     depth, and persp.h's step 4 divides exactly, q = k 2^22 - 64 with no
+ *     remainder, the case persp_quot's correction (and its >=) is there
+ *     for: one short, the pixel shows k - 1. Beside it depths 65534 (u
+ *     just below, so k - 1) and 65536 (just above, k), and each with the
+ *     vertices in the other order (the area's other sign);
+ *   - persp.h's two failures of 0.1's double evaluator
+ *     (tests/persp_exact.c's counterexamples): the exact value 121 at
+ *     (132, 126) of (0, 0), (242, 231), (583, 0), drawn at every scale (at
+ *     the scale times that pixel), and the scaled sliver whose middle
+ *     vertex, covered, is exactly 255, where W came out 0, from 2x;
+ *   - the largest steps persp_step divides: u from 0 to 255 and from 255 to
+ *     0 across rows of 100 pixels, depths 2^31 - 1 against 1, so that each
+ *     segment's ends are up to 255 2^frac apart, at segment lengths up to 64.
+ * persp_at's quotients one off show in a pixel only where the bias is used
+ * up exactly, the first case; tests/vk_wide.c checks every quotient's
+ * value at its bounds' edges.
+ */
+static void persp_div_tri(jbi_prim *p, const int *v, int u0, int u1, int u2, const int *z)
+{
+    static const int uv[6] = {0, 0, 0, 0, 0, 0};
+
+    tex_prim(p, v, uv, 15, 512, 0, 0, 0, JBI_F_RAW | JBI_F_PERSP);
+    for (int k = 0; k < 3; ++k) {
+        p->u.tri.z[k] = z[k];
+        p->u.tri.pattr[k][0] = (uint8_t)(k == 0 ? u0 : k == 1 ? u1 : u2);
+        p->u.tri.pattr[k][1] = 0;
+        p->u.tri.v[k].u = p->u.tri.pattr[k][0];
+    }
+}
+
+/* Soft's pixel (x, y) of the pass at scale n is the texel of u. */
+static void persp_div_pixel(int n, int x, int y, int u, const char *what)
+{
+    char msg[200];
+    uint16_t px;
+
+    soft->test->read_raw(soft, n == 1 ? JBI_PLANE_1X : JBI_PLANE_SCALED, x, y, 1, 1, &px);
+    ++checks;
+    if (px != (0x8000 | u)) {
+        snprintf(msg, sizeof msg, "%s: soft's pixel (%d, %d) at %dx is %04x, want u %d", what, x,
+                 y, n, px, u);
+        fail(msg);
+    }
+}
+
+static void test_persp_divisions(void)
+{
+    static const int spans[] = {1, 0, 64};
+    jbi_backend *main_soft = soft, *main_vk = vk;
+    uint16_t texels[256];
+    long drawn = 0;
+
+    for (int u = 0; u < 256; ++u)
+        texels[u] = (uint16_t)(0x8000 | u);
+    for (int s = 0; s < 3; ++s) {
+        jbi_config cfg;
+        int scale, result;
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.persp_span = cfg.persp_span_1x = spans[s];
+        cfg.exact_1x = 1;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        if (soft == NULL || vk == NULL) {
+            fail("perspective divisions: no backends");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            break;
+        }
+        for (int n = 1; n <= 8; ++n) {
+            char what[160];
+            jbi_prim p;
+
+            if (spans[s] == 64 && n != 1 && n != 8)
+                continue;
+            if (!both_scale(n, 1)) {
+                fail("perspective divisions: configure");
+                continue;
+            }
+            route_clear();
+            both_load(512, 0, 256, 1, texels, mask_of(0, 0));
+            /* u at k - 2^-16 (and just below and above), k = 100 */
+            for (int c = 0; c < 6; ++c) {
+                static const int z1s[3] = {65535, 65534, 65536};
+                int x = 700 + 10 * c, y = 300, z[3] = {1, z1s[c % 3], 300};
+                int v[6] = {x, y, x, y + 2, x + 4, y + 1};
+
+                if (c >= 3) { /* vertices 0 and 1 the other way round */
+                    int t[6] = {x, y + 2, x, y, x + 4, y + 1}, zt = z[0];
+
+                    memcpy(v, t, sizeof t);
+                    z[0] = z[1];
+                    z[1] = zt;
+                    persp_div_tri(&p, v, 99, 100, 100, z);
+                } else {
+                    persp_div_tri(&p, v, 100, 99, 100, z);
+                }
+                both_submit(&p);
+                soft->flush(soft);
+                snprintf(what, sizeof what, "u at 100 - 1/%d, span %d", 1 + z1s[c % 3], spans[s]);
+                persp_div_pixel(n, n * x, n * (y + 1), c % 3 == 1 ? 99 : 100, what);
+            }
+            /* 121 at (132, 126) */
+            {
+                static const int v[6] = {0, 260, 242, 491, 583, 260};
+                static const int z[3] = {0x7fffffff, 0x7fffffff, 1};
+
+                persp_div_tri(&p, v, 1, 221, 204, z);
+                both_submit(&p);
+                soft->flush(soft);
+                snprintf(what, sizeof what, "u exactly 121, span %d", spans[s]);
+                persp_div_pixel(n, n * 132, n * (260 + 126), 121, what);
+            }
+            /* the scaled sliver: its middle vertex 255 */
+            if (n > 1) {
+                static const long long q[6] = {6001, 696, 256000, 125696, 256002, 125697};
+                static const int v[6] = {0, 0, 0, 0, 0, 0}, z[3] = {1, 0x7fffffff, 1};
+
+                persp_div_tri(&p, v, 0, 255, 0, z);
+                for (int k = 0; k < 3; ++k)
+                    tri_at(&p, k, q[2 * k], q[2 * k + 1]);
+                tri_rows(&p);
+                both_submit(&p);
+                soft->flush(soft);
+                snprintf(what, sizeof what, "the sliver's vertex 255, span %d", spans[s]);
+                persp_div_pixel(n, n * 1000, n * 491, 255, what);
+            }
+            /* the largest steps */
+            for (int c = 0; c < 2; ++c) {
+                int v[6] = {20, 20 + 40 * c, 20, 50 + 40 * c, 120, 35 + 40 * c};
+                static const int z[3] = {0x7fffffff, 0x7fffffff, 1};
+
+                persp_div_tri(&p, v, c ? 255 : 0, c ? 255 : 0, c ? 0 : 255, z);
+                both_submit(&p);
+            }
+            snprintf(what, sizeof what, "perspective divisions' edges, span %d, %dx", spans[s], n);
+            compare_flushed(what);
+            ++drawn;
+        }
+        vk->destroy(vk);
+        soft->destroy(soft);
+    }
+    soft = main_soft;
+    vk = main_vk;
+    printf("perspective divisions: %ld scale and span pairs, u at the bias's edge, 121, the "
+           "sliver's 255, the largest steps\n",
+           drawn);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Checkpoints */
 
@@ -6679,6 +6845,7 @@ int main(int argc, char **argv)
     PART(test_scaled_routes());
     PART(test_scaled_spans());
     PART(test_persp_segments());
+    PART(test_persp_divisions());
     PART(test_persp_pipelines());
     PART(test_scaled_stale());
     PART(test_checkpoints());

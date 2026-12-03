@@ -14,16 +14,24 @@
  * --validation runs with Khronos' validation layer and fails on any
  * error it reports. Exit status 0 when every case matches.
  */
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/prim.h"
+#include "raster/persp.h"
 #include "raster/wide.h"
 #include "vk/vk.h"
 #include "wide_vectors.h"
 
 static const uint32_t spirv[] = {
 #include "vk_wide.spv.inc"
+};
+
+static const uint32_t spirv_persp[] = {
+#include "vk_persp.spv.inc"
 };
 
 typedef uint64_t u64;
@@ -464,6 +472,472 @@ static void verify(int op, int rows)
     }
 }
 
+/* ------------------------------------------------------------------------ */
+/*
+ * The perspective-correct values and their divisions (src/vk/shaders/
+ * persp.glsl, through vk_persp.comp) against src/raster/persp.h and exact
+ * C division:
+ *   - persp_recip, floor((2^62 - 1) / m), at m = 2^30 (the quotient one
+ *     below 2^32, and 2^62 / m an integer), 2^31 - 1 (a prime that divides
+ *     2^62 - 1: the quotient exactly an integer), their neighbours and at
+ *     random, then at every m in [2^30, 2^31), each checked by its exact
+ *     remainder on the device (seconds on lavapipe);
+ *   - persp_quot, floor(n 2^22 / m), at the largest n and the least and
+ *     greatest m, and with quotients exactly integers (every one of which
+ *     needs the correction), one below and one above, at random m;
+ *   - persp_step, trunc(n / d), at every d from 1 to 64, for n of either
+ *     sign at the largest magnitudes (2^48 - 1, 255 2^40) and exactly at
+ *     multiples of d, one below and one above (the low part's quotient
+ *     exactly an integer, which needs its correction), at random;
+ *   - divide.glsl's floor_div_est (persp_recip's correction, and the
+ *     scaled pass's) given estimates at the edges of what it takes, within
+ *     1 of the quotient: num / d exactly an integer j, with f j, the float
+ *     just below j (the remainder then exactly d: its >=), and those
+ *     nearest j - 1 and j + 1; num / d just below j (num = j d - 1) with f
+ *     j (the remainder -1) and above; d from 1 to 2^31 - 1, num of either
+ *     sign, which persp_recip's own estimates, within 0.001, may never
+ *     need on a given device (only m = 2^31 - 1 divides 2^62 - 1);
+ *   - persp_at, all five values at once, against jbi_persp_rec_at: persp.h's
+ *     two failures of 0.1's double evaluator (tests/persp_exact.c's
+ *     counterexamples: the exact value 121 at 1x, and the scaled sliver
+ *     whose W came out 0, at 2x to 8x), the strip witness outside a
+ *     triangle where M = 2^20 (s < 0) and N has 121 bits, and random
+ *     triangles (general, slivers, small, maximal) at 1x to 8x with depths
+ *     at their extremes, at their vertices (exact integers, which need
+ *     persp_quot's correction), inside and around them and far outside.
+ * Every value is the exact one, so a quotient one off anywhere fails.
+ */
+
+enum { PERSP_AT, PERSP_RECIP, PERSP_QUOT, PERSP_STEP, PERSP_SWEEP, PERSP_EST };
+enum { PERSP_WORDS = 48, PERSP_MAX = 16384 };
+
+static uint32_t pcases[PERSP_MAX][PERSP_WORDS];
+static int npcases;
+
+static const char *const persp_names[] = {"persp_at",   "persp_recip", "persp_quot",
+                                          "persp_step", "sweep",       "floor_div_est"};
+
+static uint32_t *add_pcase(void)
+{
+    uint32_t *c = pcases[npcases++];
+
+    memset(c, 0, sizeof pcases[0]);
+    return c;
+}
+
+static void put_u64(uint32_t *w, u64 v)
+{
+    w[0] = (uint32_t)v;
+    w[1] = (uint32_t)(v >> 32);
+}
+
+static u64 get_u64(const uint32_t *w)
+{
+    return (u64)w[1] << 32 | w[0];
+}
+
+static void pcheck(int ok, int op, int i, const char *what)
+{
+    ++checks;
+    if (!ok && ++failures <= 30) {
+        const uint32_t *c = pcases[i];
+
+        printf("FAIL %s case %d (%s): in %08x %08x %08x %08x, device %08x %08x %08x %08x\n",
+               persp_names[op], i, what, c[0], c[1], c[2], c[3], c[38], c[39], c[40], c[41]);
+    }
+}
+
+static u64 below_u(u64 n)
+{
+    return next() % n;
+}
+
+/* The inverse of a modulo odd m. */
+static u64 inverse_mod(u64 a, u64 m)
+{
+    i64 t = 0, nt = 1, r = (i64)m, nr = (i64)(a % m);
+
+    while (nr != 0) {
+        i64 q = r / nr, x;
+
+        x = t - q * nt, t = nt, nt = x;
+        x = r - q * nr, r = nr, nr = x;
+    }
+    return (u64)(t < 0 ? t + (i64)m : t);
+}
+
+static void quot_case(u64 n, uint32_t m)
+{
+    uint32_t *c = add_pcase();
+
+    put_u64(c, n);
+    c[2] = m;
+}
+
+static void step_case(i64 n, int d)
+{
+    uint32_t *c = add_pcase();
+
+    put_u64(c, (u64)n);
+    c[2] = (uint32_t)d;
+}
+
+static void build_persp_divisions(int op)
+{
+    static const uint32_t ms[] = {1u << 30, (1u << 30) + 1, (1u << 30) + 2, 0x7fffffffu,
+                                  0x7ffffffeu, 0x7ffffffdu, 0x55555555u, 0x60000000u};
+    const u64 nmax = ((u64)1 << 40) - 1;
+
+    npcases = 0;
+    if (op == PERSP_RECIP) {
+        for (size_t i = 0; i < COUNT(ms); ++i)
+            add_pcase()[0] = ms[i];
+        while (npcases < 4096)
+            add_pcase()[0] = (1u << 30) + (uint32_t)below_u(1u << 30);
+        return;
+    }
+    if (op == PERSP_QUOT) {
+        for (size_t i = 0; i < COUNT(ms); ++i) {
+            quot_case(0, ms[i]);
+            quot_case(1, ms[i]);
+            quot_case(nmax, ms[i]);
+            quot_case(nmax - 1, ms[i]);
+            quot_case(((u64)1 << 39), ms[i]);
+        }
+        /* m = 2^30: n 2^22 / m = n / 256, an integer at multiples of 256
+           and one below at 255 past them */
+        for (int i = 0; i < 64; ++i) {
+            u64 n = (below_u(nmax >> 8) << 8);
+
+            quot_case(n, 1u << 30);
+            quot_case(n + 255, 1u << 30);
+            quot_case(n + 256, 1u << 30);
+        }
+        /* odd m: n 2^22 = q m exactly (n = j m), q m - 1 and q m + 1 */
+        while (npcases < 6000) {
+            uint32_t m = ((1u << 30) + (uint32_t)below_u(1u << 30)) | 1u;
+            u64 inv = inverse_mod((u64)1 << 22, m), top = nmax / m;
+            u64 j = below_u(top) + 1, lo = m - inv, hi = inv;
+
+            quot_case(j * m, m);
+            quot_case(lo + below_u(top) * m, m); /* n 2^22 = -1 modulo m */
+            quot_case(hi + below_u(top) * m, m); /* +1 */
+            quot_case(1 + below_u(nmax), m);
+        }
+        return;
+    }
+    for (int d = 1; d <= 64; ++d) {
+        static const i64 big[] = {((i64)1 << 48) - 1, 255 * ((i64)1 << 40), ((i64)1 << 24) - 1,
+                                  (i64)1 << 24, 1, 0};
+
+        for (size_t i = 0; i < COUNT(big); ++i) {
+            step_case(big[i], d);
+            step_case(-big[i], d);
+        }
+        for (int i = 0; i < 24; ++i) {
+            i64 k = (i64)below_u((((u64)1 << 48) - 2) / (u64)d) + 1, n = k * d;
+            /* the high part's remainder d - 1, the low part's as large as
+               it gets: (d - 1) 2^24 + 2^24 - 1 */
+            i64 hi = ((i64)below_u(((u64)1 << 24) / (u64)d) * d + d - 1);
+
+            if (hi >= (i64)1 << 24)
+                hi -= d;
+            step_case(n, d);
+            step_case(-n, d);
+            step_case(n - 1, d);
+            step_case(1 - n, d);
+            step_case(n + 1 < ((i64)1 << 48) ? n + 1 : n - 2, d);
+            step_case(hi * ((i64)1 << 24) + ((i64)1 << 24) - 1, d);
+            step_case(-(hi * ((i64)1 << 24) + ((i64)1 << 24) - 1), d);
+            step_case((i64)(next() >> 16) * (next() & 1 ? 1 : -1), d);
+        }
+    }
+}
+
+static uint32_t float_bits(float f)
+{
+    uint32_t u;
+
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+static void est_case(i64 num, int32_t d, float f)
+{
+    uint32_t *c = add_pcase();
+
+    put_u64(c, (u64)num);
+    c[2] = (uint32_t)d;
+    c[3] = float_bits(f);
+}
+
+static void build_est(void)
+{
+    npcases = 0;
+    while (npcases < 8000) {
+        int32_t d = (int32_t)(next() % 4 == 0 ? 0x7fffffffu - (uint32_t)below_u(3)
+                              : next() % 3 == 0 ? 1 + below_u(64)
+                                                : 1 + below_u(0x7fffffffu));
+        /* the quotient, an integer exact as a float, of either sign */
+        i64 j = (i64)below_u((u64)1 << (1 + next() % 20)) * (next() & 1 ? 1 : -1);
+        float fj = (float)j;
+
+        est_case(j * d, d, fj);
+        est_case(j * d, d, nextafterf(fj, -INFINITY));         /* remainder d */
+        est_case(j * d, d, nextafterf(fj - 1.0f, INFINITY));   /* near j - 1 */
+        est_case(j * d, d, nextafterf(fj + 1.0f, -INFINITY));  /* near j + 1 */
+        est_case(j * d - 1, d, fj);                            /* remainder -1 */
+        est_case(j * d - 1, d, nextafterf(fj - 1.0f, INFINITY));
+        est_case(j * d + d - 1, d, fj + 0.5f);
+        est_case(j * d + d - 1, d, nextafterf(fj + 1.0f, -INFINITY));
+    }
+}
+
+static void verify_persp_divisions(int op)
+{
+    for (int i = 0; i < npcases; ++i) {
+        const uint32_t *c = pcases[i];
+
+        if (op == PERSP_EST) {
+            i64 num = s64(get_u64(c)), d = (int32_t)c[2], q = jbi_w_floordiv64(num, d);
+
+            pcheck((i64)(int32_t)c[38] == q && s64(get_u64(c + 39)) == num - q * d, op, i,
+                   "exact");
+        } else if (op == PERSP_RECIP) {
+            pcheck(c[38] == (uint32_t)((((u64)1 << 62) - 1) / c[0]), op, i, "exact");
+        } else if (op == PERSP_QUOT) {
+            u64 n = get_u64(c);
+
+            pcheck(c[38] == (uint32_t)((((u64)1 << 62) - 1) / c[2]) &&
+                       c[39] == (uint32_t)((n << 22) / c[2]),
+                   op, i, "exact");
+        } else {
+            pcheck(s64(get_u64(c + 38)) == s64(get_u64(c)) / (i64)c[2], op, i, "exact");
+        }
+    }
+}
+
+/* A perspective case: the record of triangle (X, Y) (1/256 pixel of the
+   pass) with depths z and attributes pa (u, v, r, g, b of each vertex),
+   at point (x, y) of a pass with frac fractional bits; 0 if its area is
+   zero. */
+static int at_case(const i64 *X, const i64 *Y, const int *z, uint8_t pa[3][5], int gouraud,
+                   int x, int y, int frac)
+{
+    jbi_prim p;
+    jbi_persp_rec r;
+    uint32_t *c;
+
+    memset(&p, 0, sizeof p);
+    for (int i = 0; i < 3; ++i) {
+        p.u.tri.z[i] = z[i];
+        memcpy(p.u.tri.pattr[i], pa[i], 5);
+    }
+    if (!jbi_persp_rec_setup(&r, &p, X, Y, gouraud, 4))
+        return 0;
+    c = add_pcase();
+    memcpy(c, &r, sizeof r);
+    c[34] = (uint32_t)x;
+    c[35] = (uint32_t)y;
+    c[36] = (uint32_t)frac;
+    return 1;
+}
+
+static int pick_depth(void)
+{
+    static const int ext[] = {1, 2, 3, 255, 65535, 65536, 1 << 30, INT_MAX - 1, INT_MAX};
+
+    switch (next() % 4) {
+    case 0: return ext[next() % COUNT(ext)];
+    case 1: return 1 + (int)below_u(65535);
+    case 2: return 1 + (int)(next() >> (33 + next() % 31));
+    default: return 1 + (int)below_u(INT_MAX);
+    }
+}
+
+static long at_specials;
+
+static void build_persp_at(void)
+{
+    npcases = 0;
+    /* At 1x, pixel (132, 126) has the exact value 121 (u), which 0.1's
+       double code gave as 121 - 2^-16 */
+    {
+        static const i64 X[3] = {0, 242 * 256, 583 * 256}, Y[3] = {0, 231 * 256, 0};
+        static const int z[3] = {INT_MAX, INT_MAX, 1};
+        uint8_t pa[3][5] = {{1}, {221}, {204}};
+
+        at_case(X, Y, z, pa, 0, 132, 126, 32);
+    }
+    /* Scaled, the middle vertex covered with the exact value 255, where
+       0.1's double code had W = 0 */
+    for (int n = 2; n <= 8; ++n) {
+        i64 X[3] = {6001ll * n, 256000ll * n, 256002ll * n};
+        i64 Y[3] = {696ll * n, 125696ll * n, 125697ll * n};
+        static const int z[3] = {1, INT_MAX, 1};
+        uint8_t pa[3][5] = {{0}, {255}, {0}};
+
+        at_case(X, Y, z, pa, 0, 1000 * n, 491 * n, 40);
+    }
+    /* The strip witness: M = 2^20 (s = -10) outside the triangle, N_u of
+       121 bits, so u saturates */
+    {
+        static const i64 X[3] = {0, 262144 * 2, 0}, Y[3] = {0, 0, 2};
+        static const int z[3] = {2147483520, 2147483522, 2147483521};
+        uint8_t pa[3][5] = {{0}, {0}, {255}};
+
+        at_case(X, Y, z, pa, 0, 1024, 16777215, 40);
+    }
+    at_specials = npcases;
+    while (npcases < PERSP_MAX - 16) {
+        int n = 1 + (int)(next() % 8), kind = (int)(next() % 4), vx[3], vy[3], z[3];
+        int frac = n == 1 ? 32 : 40, gouraud = (int)(next() & 1);
+        uint8_t pa[3][5];
+        i64 X[3], Y[3];
+
+        /* integer vertices in -2048..2046, at most 1023 by 511 apart */
+        vx[0] = (int)below_u(4095) - 2048;
+        vy[0] = (int)below_u(4095) - 2048;
+        for (int i = 1; i < 3; ++i) {
+            int rx = kind == 2 ? 3 : 1023, ry = kind == 2 ? 3 : 511;
+
+            vx[i] = vx[0] + (int)below_u(2 * rx + 1) - rx;
+            vy[i] = vy[0] + (int)below_u(2 * ry + 1) - ry;
+            if (kind == 3) { /* the greatest extents */
+                vx[i] = vx[0] + (i == 1 ? 1023 : (int)below_u(1024));
+                vy[i] = vy[0] + (i == 2 ? 511 : (int)below_u(512));
+            }
+        }
+        if (kind == 1) { /* a sliver: the third vertex near the first two's line */
+            vx[2] = vx[0] + (vx[1] - vx[0]) / 2 + (int)below_u(3) - 1;
+            vy[2] = vy[0] + (vy[1] - vy[0]) / 2 + (int)below_u(3) - 1;
+        }
+        for (int i = 0; i < 3; ++i) {
+            /* scaled: a precise position within 288 of the pixel */
+            int sx = n == 1 ? 0 : (int)below_u(577) - 288, sy = n == 1 ? 0 : (int)below_u(577) - 288;
+
+            if (vx[i] < -2048 || vx[i] > 2046 || vy[i] < -2048 || vy[i] > 2046)
+                vx[i] = vx[0], vy[i] = vy[0];
+            X[i] = ((i64)vx[i] * 256 + sx) * n;
+            Y[i] = ((i64)vy[i] * 256 + sy) * n;
+            z[i] = pick_depth();
+            for (int k = 0; k < 5; ++k)
+                pa[i][k] = (uint8_t)(next() & 1 ? 255 * (next() & 1) : next() & 255);
+        }
+        for (int j = 0; j < 8; ++j) {
+            int x, y, v = (int)(next() % 3);
+
+            switch (j) {
+            case 0: /* a vertex, at 1x its exact value */
+                x = (int)jbi_persp_floor256(X[v]);
+                y = (int)jbi_persp_floor256(Y[v]);
+                break;
+            case 1: /* far outside, within 2^24 pixels */
+                x = (int)jbi_persp_floor256(X[0]) + (int)below_u(1 << 25) - (1 << 24);
+                y = (int)jbi_persp_floor256(Y[0]) + (int)below_u(1 << 25) - (1 << 24);
+                break;
+            default: { /* in and about the triangle */
+                i64 x0 = X[0], x1 = X[0], y0 = Y[0], y1 = Y[0];
+
+                for (int i = 1; i < 3; ++i) {
+                    x0 = X[i] < x0 ? X[i] : x0, x1 = X[i] > x1 ? X[i] : x1;
+                    y0 = Y[i] < y0 ? Y[i] : y0, y1 = Y[i] > y1 ? Y[i] : y1;
+                }
+                x = (int)jbi_persp_floor256(x0) - 2 +
+                    (int)below_u((u64)(jbi_persp_floor256(x1) - jbi_persp_floor256(x0)) + 5);
+                y = (int)jbi_persp_floor256(y0) - 2 +
+                    (int)below_u((u64)(jbi_persp_floor256(y1) - jbi_persp_floor256(y0)) + 5);
+                break;
+            }
+            }
+            if (!at_case(X, Y, z, pa, gouraud, x, y, frac))
+                break;
+        }
+    }
+}
+
+static void verify_persp_at(void)
+{
+    for (int i = 0; i < npcases; ++i) {
+        const uint32_t *c = pcases[i];
+        jbi_persp_rec r;
+        long long out[JBI_PERSP_ATTRS] = {0, 0, 0, 0, 0};
+        int frac = (int)c[36], ok = 1;
+
+        memcpy(&r, c, sizeof r);
+        jbi_persp_rec_at(&r, (int)c[34], (int)c[35], frac, (i64)1 << (frac - 16), out);
+        for (int k = 0; k < JBI_PERSP_ATTRS; ++k)
+            ok &= (long long)s64(get_u64(c + 38 + 2 * k)) == (k < r.count ? out[k] : 0);
+        if (i == 0) /* 121 + 2^-16 */
+            ok &= out[0] == (121ll << 32) + 65536;
+        else if (i < at_specials - 1) /* 255 */
+            ok &= out[0] == 255ll << 40;
+        else if (i == at_specials - 1) /* u saturates, v is 0 */
+            ok &= out[0] == 255ll << 40 && out[1] == 0;
+        pcheck(ok, PERSP_AT, i, i < at_specials ? "special" : "random");
+    }
+}
+
+/* persp_recip at every m in [2^30, 2^31), checked on the device. */
+static void persp_sweep(jbi_vk *v)
+{
+    enum { PER = 256, GROUPS = 4096, SPAN = 64 * PER * GROUPS }; /* 2^26 m a run */
+    uint32_t wrong = 0, least = UINT32_MAX;
+    long runs = 0;
+
+    for (u64 from = (u64)1 << 30; from < (u64)1 << 31; from += SPAN) {
+        uint32_t push[4] = {PERSP_SWEEP, 0, (uint32_t)from, PER}, out[2] = {0, UINT32_MAX};
+
+        if (!jbi_vk_run_compute(v, spirv_persp, sizeof spirv_persp, out, sizeof out, push,
+                                sizeof push, GROUPS)) {
+            printf("FAIL: the shader did not run for persp_recip's sweep\n");
+            ++failures;
+            return;
+        }
+        wrong += out[0];
+        least = out[1] < least ? out[1] : least;
+        ++runs;
+    }
+    ++checks;
+    if (wrong != 0) {
+        ++failures;
+        printf("FAIL persp_recip: %u of every m wrong, the least %08x\n", wrong, least);
+    }
+    printf("%-13s %ld m, every one in [2^30, 2^31), %u wrong\n", "recip sweep", runs * SPAN,
+           wrong);
+}
+
+static void run_persp(jbi_vk *v)
+{
+    for (int op = PERSP_AT; op <= PERSP_EST; ++op) {
+        uint32_t push[4];
+
+        if (op == PERSP_SWEEP)
+            continue;
+        if (op == PERSP_AT)
+            build_persp_at();
+        else if (op == PERSP_EST)
+            build_est();
+        else
+            build_persp_divisions(op);
+        push[0] = (uint32_t)op;
+        push[1] = (uint32_t)npcases;
+        push[2] = push[3] = 0;
+        if (!jbi_vk_run_compute(v, spirv_persp, sizeof spirv_persp, pcases,
+                                (size_t)npcases * sizeof pcases[0], push, sizeof push,
+                                (uint32_t)(npcases + 63) / 64)) {
+            printf("FAIL: the shader did not run for %s\n", persp_names[op]);
+            ++failures;
+            continue;
+        }
+        if (op == PERSP_AT)
+            verify_persp_at();
+        else
+            verify_persp_divisions(op);
+        printf("%-13s %5d cases\n", persp_names[op], npcases);
+    }
+}
+
 int main(int argc, char **argv)
 {
     jbi_config cfg;
@@ -511,6 +985,8 @@ int main(int argc, char **argv)
         verify(op, rows);
         printf("%-7s %5d vectors, %5d random\n", op_names[op], rows, ncases - rows);
     }
+    run_persp(v);
+    persp_sweep(v);
     b->destroy(b);
     if (validation_errors > 0) {
         printf("FAIL: %ld validation errors\n", (long)validation_errors);

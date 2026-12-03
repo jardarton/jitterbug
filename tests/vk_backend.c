@@ -32,13 +32,16 @@
  * extremes (depths, shapes, clipping, spans 1 to 64) are drawn as soft
  * draws them, and so are textured rectangles (every depth, flipped,
  * from u 256, windows, clipped, sampling their own pixels, released
- * ones with hazards between them); checkpoints roll back to the VRAM and
- * cached palette of their begin, with work held at begin drawn and at
- * rollback dropped, palettes snapshotted, grown and replaced around begin,
- * transfers, repeated cycles, batches in flight and the pool rolled over
- * inside one, and a begin without memory or on a failed device fails
- * cleanly, and a rollback on one says it did not restore; nothing at 1x is
- * counted as not drawn; at 2x, 3x, 4x, 5x and 8x, on one thread and four,
+ * ones with hazards between them), and scaled triangles at the 64-bit
+ * route's gradient cutoff, spans filling an invocation's pixels and lines
+ * at exact colour quotients and exact halves (test_scaled_routes);
+ * checkpoints roll back to the VRAM and cached palette of their begin,
+ * with work held at begin drawn and at rollback dropped, palettes
+ * snapshotted, grown and replaced around begin, transfers, repeated
+ * cycles, batches in flight and the pool rolled over inside one, and a
+ * begin without memory or on a failed device fails cleanly, and a
+ * rollback on one says it did not restore; nothing at 1x is counted as
+ * not drawn; at 2x, 3x, 4x, 5x and 8x, on one thread and four,
  * both raw planes equal soft's after loads (odd x and widths, every mask
  * over blocks whose mask bits differ pixel by pixel, neighbours sharing
  * words, which at odd scales share scaled words too, rows one at a time),
@@ -2847,6 +2850,289 @@ static void scaled_persp(int n, int threads)
 }
 
 /*
+ * The scaled pass's divisions and triangle routes at their edges, which
+ * random streams may never hit: small deterministic draws, each checked
+ * against soft (both planes, everything flushed), each asserting the case
+ * it was built for, and each covering scaled pixels (set_mask over a
+ * cleared plane shows which). Vulkan with every triangle forced wide
+ * (parity_vk_wide_*) shares the span set-up and the column exit with
+ * routed Vulkan, so only soft can catch a fault common to both.
+ *   - The gradient cutoff (setup.c: JBI_RM_WIDE from 2^18 a 1x pixel):
+ *     (0, 0), (1023, 1), (1022, 1) with one channel 0, 0, 255 has gy =
+ *     1023 255 = 260,865, just under; the third vertex 1/256 pixel
+ *     towards the second makes it 261,888, still under (the 64-bit route),
+ *     and 2/256 makes it 262,919, over (the 128-bit route). The record's
+ *     route is asserted. Channels 255, 255, 0 for negative gradients; the
+ *     vertices moved a little in x so that every one covers samples; at
+ *     2x, 3x, 5x and 8x.
+ *   - The column exit (scaled.glsl, apply_htri): a triangle through
+ *     clip windows of eight 1x pixels from a multiple of 8, so its spans
+ *     are exactly an invocation's eight-pixel parts, the first to the
+ *     last, and windows a 1x pixel either way of that; at 3x and 5x also
+ *     windows whose record starts on a part's last pixel and ends on a
+ *     part's first (at 2x and 8x its columns, multiples of n, cannot);
+ *     both ends of each covered.
+ *   - Lines at 3x (floor_div_est's quotients): a horizontal line 1020
+ *     pixels long, red 0 to 255, undithered, whose colour quotient at
+ *     ms + 2971 is exactly 1,013,760 (248 2^12 - 2048: red 31 there, 30
+ *     with one less), and its reverse (exact at ms + 91); a vertical
+ *     line 510 long, exact at ms + 1486, and its reverse (ms + 46). Each
+ *     half a pixel off in its minor coordinate, so that every pixel's
+ *     position is an exact half: the larger row along x, the smaller
+ *     column along y. Soft's pixels on both sides of each transition are
+ *     asserted, then Vulkan's against them.
+ */
+static uint16_t route_rows[8 * JBI_VRAM_W * 24];
+
+/* Scaled pixels of the w x h 1x rectangle at (x, y) with set_mask's bit
+   in soft's scaled plane, n the scale; *first and *last whether its
+   first and last scaled columns have one. */
+static long route_covered(int n, int x, int y, int w, int h, int *first, int *last)
+{
+    long count = 0;
+    int sw = w * n, sh = h * n;
+
+    *first = *last = 0;
+    if ((size_t)sw * (size_t)sh > sizeof route_rows / sizeof route_rows[0])
+        return -1;
+    soft->test->read_raw(soft, 1, x * n, y * n, sw, sh, route_rows);
+    for (int r = 0; r < sh; ++r)
+        for (int c = 0; c < sw; ++c)
+            if (route_rows[(size_t)r * sw + c] & 0x8000) {
+                ++count;
+                *first |= c == 0;
+                *last |= c == sw - 1;
+            }
+    return count;
+}
+
+/* An untextured Gouraud triangle at sub-pixel positions q (1/256 1x
+   pixels), red at its vertices r, green and blue fixed, undithered,
+   opaque, set_mask on, in the clip window. */
+static void route_tri(jbi_prim *p, const long long *q, const int *r, int cx0, int cy0, int cx1,
+                      int cy1)
+{
+    memset(p, 0, sizeof *p);
+    p->kind = JBI_PRIM_TRI;
+    p->flags = JBI_F_GOURAUD;
+    p->set_mask = 0x8000;
+    p->clip_x0 = (int16_t)cx0;
+    p->clip_y0 = (int16_t)cy0;
+    p->clip_x1 = (int16_t)cx1;
+    p->clip_y1 = (int16_t)cy1;
+    for (int k = 0; k < 3; ++k) {
+        tri_at(p, k, q[2 * k], q[2 * k + 1]);
+        p->u.tri.v[k].r = r[k];
+        p->u.tri.v[k].g = 96;
+        p->u.tri.v[k].b = 160;
+    }
+    tri_rows(p);
+}
+
+static void route_clear(void)
+{
+    both_fill(0, 0, 512, 511, 0);
+    both_fill(512, 0, 512, 511, 0);
+    both_fill(0, 511, 512, 1, 0);
+    both_fill(512, 511, 512, 1, 0);
+}
+
+static long route_counts[3]; /* narrow and wide cutoff triangles, lines */
+
+static void scaled_route_tris(int n)
+{
+    char what[200];
+    jbi_pass ps;
+
+    memset(&ps, 0, sizeof ps);
+    ps.scale = n;
+    route_clear();
+    /* the cutoff */
+    for (int c = 0; c < 6; ++c) {
+        int shift = c % 3, neg = c / 3, y = 4 + 4 * c, first, last;
+        long long dx = 37; /* a little off the pixel grid, in x */
+        long long q[6] = {dx, y * 256LL, 1023 * 256LL + dx, (y + 1) * 256LL,
+                          1022 * 256LL + shift + dx, (y + 1) * 256LL};
+        int red[3] = {neg ? 255 : 0, neg ? 255 : 0, neg ? 0 : 255};
+        jbi_htri_rec rec;
+        jbi_prim p;
+        long cov;
+
+        route_tri(&p, q, red, 0, 0, 1023, 511);
+        ++checks;
+        if (!jbi_rec_htri(&rec, &p, &ps) || ((rec.d.mode & JBI_RM_WIDE) != 0) != (shift == 2)) {
+            snprintf(what, sizeof what,
+                     "%dx: cutoff triangle %d (third vertex %d/256 on, %s gradients) not routed "
+                     "%s",
+                     n, c, shift, neg ? "negative" : "positive", shift == 2 ? "wide" : "narrow");
+            fail(what);
+        }
+        ++route_counts[(rec.d.mode & JBI_RM_WIDE) != 0];
+        both_submit(&p);
+        soft->flush(soft);
+        cov = route_covered(n, 0, y - 1, 1024, 3, &first, &last);
+        ++checks;
+        if (cov <= 0) {
+            snprintf(what, sizeof what, "%dx: cutoff triangle %d covers no scaled pixel", n, c);
+            fail(what);
+        }
+    }
+    snprintf(what, sizeof what, "%dx: triangles at the 64-bit route's gradient cutoff", n);
+    compare_flushed(what);
+    /* the column exit: eight 1x pixels from 8k, and one either way; and,
+       at a scale where the record's columns can start on a part's last
+       pixel (1x column a with a n = 7 mod 8) and end on a part's first
+       (1x column b with (b + 1) n - 1 = 0 mod 8), such a window */
+    route_clear();
+    {
+        int lo = -1, hi = -1;
+
+        for (int a = 0; a < 8; ++a) {
+            lo = (a * n) % 8 == 7 ? a : lo;
+            hi = ((a + 1) * n - 1) % 8 == 0 ? a : hi;
+        }
+        for (int c = 0; c < 8; ++c) {
+            int k = 8 + 13 * c, x0 = 8 * k + c % 3 - 1, x1 = x0 + 7, y = 40 + 12 * c;
+            int first, last;
+            long long q[6];
+            int red[3] = {c % 2 ? 255 : 0, 128, c % 2 ? 0 : 255};
+            jbi_prim p;
+            long cov;
+
+            if (c >= 6) {
+                if (lo < 0 || hi < 0)
+                    break;
+                x0 = 8 * k + lo;
+                x1 = 8 * k + 8 + hi; /* a part's first pixel, 9 to 16 1x pixels on */
+            }
+            q[0] = (x0 - 30) * 256LL + 77;
+            q[1] = y * 256LL - 300;
+            q[2] = (x0 + 40) * 256LL + 11;
+            q[3] = (y + 2) * 256LL + 90;
+            q[4] = (x0 - 10) * 256LL;
+            q[5] = (y + 9) * 256LL + 200;
+            route_tri(&p, q, red, x0, y, x1, y + 4);
+            both_submit(&p);
+            soft->flush(soft);
+            cov = route_covered(n, x0, y, x1 - x0 + 1, 5, &first, &last);
+            ++checks;
+            if (cov <= 0 || !first || !last) {
+                snprintf(what, sizeof what,
+                         "%dx: window at 1x columns %d to %d: %ld scaled pixels, first column %s, "
+                         "last %s",
+                         n, x0, x1, cov, first ? "covered" : "not", last ? "covered" : "not");
+                fail(what);
+            }
+        }
+    }
+    snprintf(what, sizeof what, "%dx: spans from an eight-pixel part's first pixel to the last", n);
+    compare_flushed(what);
+}
+
+/* Red (5 bits) of the pixel with set_mask's bit at major pixel m of a
+   scaled line along `major` near minor pixel `minor`, in soft's scaled
+   plane; -1 if none. */
+static int route_red(int major, int m, int minor)
+{
+    for (int k = minor - 4; k <= minor + 4; ++k) {
+        uint16_t px;
+
+        soft->test->read_raw(soft, 1, major == 0 ? m : k, major == 0 ? k : m, 1, 1, &px);
+        if (px & 0x8000)
+            return px & 31;
+    }
+    return -1;
+}
+
+static void scaled_route_lines(void)
+{
+    static const struct {
+        int x0, y0, x1, y1, at; /* at: the exact quotient's major offset from ms */
+    } lines[] = {
+        {2, 100, 1022, 100, 2971}, /* along x */
+        {1022, 104, 2, 104, 91},   /* along x, reversed */
+        {300, 1, 300, 511, 1486},  /* along y */
+        {310, 511, 310, 1, 46},    /* along y, reversed */
+    };
+    const int n = 3;
+    char what[200];
+    jbi_pass ps;
+
+    memset(&ps, 0, sizeof ps);
+    ps.scale = n;
+    route_clear();
+    for (size_t i = 0; i < sizeof lines / sizeof lines[0]; ++i) {
+        int along_y = lines[i].x0 == lines[i].x1, minor = along_y ? 0 : 1;
+        jbi_hline_rec rec;
+        jbi_prim p;
+
+        line_prim(&p, lines[i].x0, lines[i].y0, lines[i].x1, lines[i].y1, 0, 0, 1023, 511);
+        p.flags = JBI_F_GOURAUD;
+        p.dither = 0;
+        p.check_mask = 0;
+        p.set_mask = 0x8000;
+        p.u.line.v[0].r = 0;
+        p.u.line.v[1].r = 255;
+        for (int k = 0; k < 2; ++k) {
+            p.u.line.v[k].g = p.u.line.v[k].b = 0;
+            if (along_y)
+                p.u.line.qx[k] += 128;
+            else
+                p.u.line.qy[k] += 128;
+        }
+        ++checks;
+        if (!jbi_rec_hline(&rec, &p, &ps) || rec.major != (along_y ? 1 : 0) ||
+            rec.swapped != (int)(i & 1) || rec.p0[minor] % 256 != 128 ||
+            rec.p0[minor] != rec.p1[minor]) {
+            snprintf(what, sizeof what, "3x: line %zu not set up as built (every position a half)",
+                     i);
+            fail(what);
+            continue;
+        }
+        both_submit(&p);
+        soft->flush(soft);
+        {
+            int m = rec.ms + lines[i].at, step = rec.swapped ? 1 : -1;
+            int near = rec.p0[minor] / 256;
+            int here = route_red(rec.major, m, near), before = route_red(rec.major, m + step, near);
+
+            ++checks;
+            ++route_counts[2];
+            if (here != 31 || before != 30) {
+                snprintf(what, sizeof what,
+                         "3x: line %zu: red %d at its exact quotient (ms + %d), %d beside it; "
+                         "want 31 and 30",
+                         i, here, lines[i].at, before);
+                fail(what);
+            }
+        }
+    }
+    compare_flushed("3x: lines at exact colour quotients and exact halves");
+}
+
+static void test_scaled_routes(void)
+{
+    static const int scales[] = {2, 3, 5, 8};
+
+    route_counts[0] = route_counts[1] = route_counts[2] = 0;
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    for (size_t i = 0; i < sizeof scales / sizeof scales[0]; ++i) {
+        if (!both_scale(scales[i], 1)) {
+            fail("scaled routes: configure");
+            continue;
+        }
+        scaled_route_tris(scales[i]);
+        if (scales[i] == 3)
+            scaled_route_lines();
+    }
+    both_scale(1, 1);
+    printf("scaled routes: %ld cutoff triangles narrow and %ld wide at 2x, 3x, 5x and 8x, "
+           "spans over whole invocations and part ends, %ld lines at exact quotients\n",
+           route_counts[0], route_counts[1], route_counts[2]);
+}
+
+/*
  * The scaled pass drawn as soft draws it, at scales 2, 3, 4, 5 and 8, on
  * one thread (the policy's queue, unsplit: a self-sampling primitive
  * queued and drawn serially in its place) and on four (split: ALONE),
@@ -5135,6 +5421,7 @@ int main(int argc, char **argv)
     PART(test_textured_rects());
     PART(test_scaled_bins());
     PART(test_scaled_draw());
+    PART(test_scaled_routes());
     PART(test_scaled_spans());
     PART(test_scaled_stale());
     PART(test_checkpoints());

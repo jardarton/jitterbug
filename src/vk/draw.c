@@ -92,7 +92,7 @@ WORD(jbi_rect_rec, u, 24);
 WORD(jbi_rect_rec, v, 25);
 WORD(jbi_rect_rec, du, 26);
 WORD(jbi_rect_rec, dv, 27);
-/* draw.comp's TRI_PERSP, and texture.glsl's PERSP_* from there */
+/* draw.comp's TRI_PERSP, and persp.glsl's PERSP_* from there */
 WORD(jbi_tri_rec, persp, 62);
 WORD(jbi_persp_rec, zeta, 0);
 WORD(jbi_persp_rec, d0, 6);
@@ -110,7 +110,7 @@ _Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_RAW == 2 && JBI_RM_SEMI == 4 && JBI
                    JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32 && JBI_RM_WIDE == 64,
                "draw.comp: the mode bits");
 _Static_assert(JBI_REC_NO_CLUT < 0, "texture.glsl: no palette is a negative slot");
-_Static_assert(JBI_PERSP_ATTRS == 5, "texture.glsl: u, v, r, g, b");
+_Static_assert(JBI_PERSP_ATTRS == 5, "persp.glsl: u, v, r, g, b");
 _Static_assert(sizeof(jbi_tri_rec) % 4 == 0 && sizeof(jbi_fill_rec) % 4 == 0 &&
                    sizeof(jbi_line_rec) % 4 == 0 && sizeof(jbi_rect_rec) % 4 == 0,
                "whole words");

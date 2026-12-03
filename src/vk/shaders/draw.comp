@@ -42,12 +42,23 @@
 // rounded down to eight, are the same either way.
 //
 // Wide values (a triangle's colours and texture coordinates, 32
-// fractional bits, and its perspective planes) only through wide.glsl.
+// fractional bits, and its perspective planes) only through wide.glsl;
+// no 64-bit division (divide.glsl's floor_div_est, persp.glsl), which a
+// device makes a long run of 32-bit steps.
 
 #include "wide.glsl"
 #include "vram.glsl"
 #include "bindings.glsl"
 #include "texture.glsl"
+#include "divide.glsl"
+
+// Word w of the perspective record at word p of staging, for persp.glsl.
+uint persp_word(uint p, uint w)
+{
+    return staging[p + w];
+}
+
+#include "persp.glsl"
 
 layout(local_size_x = 128) in;
 
@@ -86,7 +97,7 @@ layout(constant_id = 0) const bool FORCE_WIDE = false;
 // The pipeline's variant (shaders.c, draw.c's draw_pipe): SCALED, the
 // pass it draws, the scaled plane (pc.n the scale) or the 1x one (pc.n 1);
 // PERSP, whether it draws perspective-correct triangles (JBI_RM_PERSP).
-// Without PERSP the perspective code (persp_segment, texture.glsl's
+// Without PERSP the perspective code (persp_segment, persp.glsl's
 // persp_at: most of the shader's size and registers) is compiled out, and
 // a JBI_RM_PERSP record would be drawn as an affine one, wrongly, so
 // draw.c binds such a pipeline only to a dispatch none of whose records
@@ -216,10 +227,11 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // from xl; x's segment starts at s0, and its other end e is s0 + span, or
 // xr - 1 for the last; with A and B the exact values there, each value is
 // A + (x - s0) trunc((B - A) / (e - s0)), which v[] gets (r, g, b, u, v)
-// with the steps, and *next the first pixel of the next segment.
+// with the steps (persp_step, from the reciprocal of e - s0, one 32-bit
+// division), and *next the first pixel of the next segment.
 //
 // The exact values are the costly part (persp_at: three 64x64-bit
-// products, 128-bit sums and five 64-bit divisions), so a segment's B is
+// products, 128-bit sums and five quotients), so a segment's B is
 // kept for the next one's A, as soft's persp_span keeps it (a = b): on
 // return ends[] holds B and held says whether it is the next segment's A.
 // It is when this segment is not the row's last (s1 < xr): then e = s1,
@@ -261,12 +273,18 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     }
     if (e <= s0)
         b = a;
+    // e - s0 is at most the span, 64 (JBI_PERSP_SPAN_MAX), and B - A under
+    // 2^48 in magnitude (both in [0, 255 2^frac]): persp_step's bounds. A
+    // segment of one pixel (e = s0, B = A) divides 0 by 1, for steps of 0;
+    // so every attribute divides by the same length, unconditionally, and
+    // the device makes persp_step's 32-bit division once.
+    int len = max(e - s0, 1);
+
     for (int k = 0; k < 5; ++k) {
         // persp_at's order is u, v, r, g, b; v[]'s r, g, b, u, v.
         int j = k < 2 ? k + 3 : k - 2;
 
-        step[j] = e > s0 ? jbi_w_tdiv64(jbi_w_subw64(b[k], a[k]), jbi_w_from32(e - s0))
-                         : jbi_w_from32(0);
+        step[j] = persp_step(jbi_w_subw64(b[k], a[k]), len);
         v[j] = jbi_w_addw64(a[k], jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
     }
     ends = b;

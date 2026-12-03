@@ -1,7 +1,8 @@
 // The scaled pass for draw.comp, which includes this after its record
-// readers, floor_div, blend, the dither matrix, its pixel buffer px with
-// put(), and persp_segment: triangles (jbi_htri_rec), rectangles
-// (jbi_rect_rec at scale n), lines (jbi_hline_rec) and fills
+// readers, floor_div, divide.glsl's floor_div_est, blend, the dither
+// matrix, its pixel buffer px with put(), and persp_segment: triangles
+// (jbi_htri_rec), rectangles (jbi_rect_rec at scale n), lines
+// (jbi_hline_rec) and fills
 // (jbi_fill_rec) drawn into the scaled plane (bindings.glsl's hvram,
 // vram.glsl's layout: 512 n words a row), each pixel by setup.h's closed
 // forms ("Triangles scaled", "Perspective-correct triangles",
@@ -85,43 +86,6 @@ int div_n(int v)
 int hdither(int x, int y)
 {
     return dither_matrix[(div_n(y) & 3) * 4 + (div_n(x) & 3)];
-}
-
-// floor(num / d) for an int64 num, 0 < d < 2^31 and a quotient within
-// int, with r the remainder, in [0, d), from f, an estimate of num / d
-// within 1 of it: q = floor(f) is the floor or one either side of it, and
-// the exact remainder num - q d (int64) says which, moved into [0, d) by
-// one d at most. No 64-bit division, which the device makes a long
-// sequence of 32-bit steps (wide.glsl's jbi_w_floordiv64), on the scaled
-// pass's per-row and per-pixel paths (hedge, hline_nearest,
-// hline_colour).
-//
-// Each caller's f is a precise float, so the device evaluates it as
-// written (SPIR-V NoContraction on every multiply, add and divide that
-// makes it: no fused or rearranged steps), from int32 factors exact as
-// floats (under 2^24). Vulkan fixes no rounding mode without float
-// controls, which these shaders do not ask for, so each multiply and add
-// is taken within 1 ULP of its value (under 2^-23 of it, rounded to
-// nearest or not), and the division within 2.5 ULP (Vulkan's precision
-// for OpFDiv). Every value on the way is an integer, or a quotient of
-// integers with a divisor under 2^29, so normal or zero, and flushing
-// denormals changes nothing. Each caller bounds its own estimate's error
-// (all under 0.3) from its operands' ranges at 8x. (A loop moving r a d
-// at a time would hold for any f, but makes lavapipe's line fuzz a
-// hundred times slower, though it never runs more than once.)
-int floor_div_est(int64_t num, int d, float f, out int64_t r)
-{
-    int q = int(floor(f));
-
-    r = jbi_w_subw64(num, jbi_w_mulw64(jbi_w_from32(q), jbi_w_from32(d)));
-    if (r < jbi_w_from32(0)) {
-        --q;
-        r = jbi_w_addw64(r, jbi_w_from32(d));
-    } else if (r >= jbi_w_from32(d)) {
-        ++q;
-        r = jbi_w_subw64(r, jbi_w_from32(d));
-    }
-    return q;
 }
 
 // ---------------------------------------------------------------------------

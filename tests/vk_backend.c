@@ -35,6 +35,16 @@
  * ones with hazards between them), and scaled triangles at the 64-bit
  * route's gradient cutoff, spans filling an invocation's pixels and lines
  * at exact colour quotients and exact halves (test_scaled_routes);
+ * perspective-correct segments, whose ends are each evaluated once, at
+ * every place a segment can start or end in a group of eight pixels and
+ * through clip windows, at 1x to 8x, with precise vertices and without
+ * (test_persp_segments); each dispatch drawn by a pipeline with the
+ * perspective-correct code where one of its records is perspective-
+ * correct, and by one without it where none is, through every route to a
+ * dispatch (released runs, queued chunks, serial and ALONE draws, tiles
+ * drawn apart, checkpoints, both passes, forced wide:
+ * test_persp_pipelines), and a pipeline made when first used failing the
+ * backend cleanly (test_pipeline_faults);
  * checkpoints roll back to the VRAM and cached palette of their begin,
  * with work held at begin drawn and at rollback dropped, palettes
  * snapshotted, grown and replaced around begin, transfers, repeated
@@ -3666,6 +3676,514 @@ static void test_scaled_spans(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Pipelines and perspective segments */
+
+static int both_begin(const char *what);
+static void both_rollback(void);
+
+/*
+ * A textured triangle about (x, y), r 1x pixels across, from the 15- or
+ * 4-bit page at (768, 256) (its CLUT at (768, 500)), which the mixes
+ * below never draw over: perspective-correct with persp, its depths far
+ * apart so that its texels and colours are far from an affine
+ * triangle's, Gouraud or not; with precise its vertices at random
+ * sub-pixel positions (which the scaled pass draws), else on whole
+ * pixels; clipped to the window cx0..cx1 (whole VRAM: 0, 1023).
+ */
+static void page_tri(jbi_prim *p, int x, int y, int r, int persp, int precise, int cx0, int cx1)
+{
+    static const int zs[][3] = {{200, 3000, 60000}, {65535, 300, 1}, {1, 40, 9000}};
+    const int *z = zs[below(3)];
+    int v[6], uv[6];
+
+    for (int k = 0; k < 3; ++k) {
+        v[2 * k] = x + below(2 * r + 1) - r;
+        v[2 * k + 1] = y + below(r + 1) - r / 2;
+        uv[2 * k] = below(256);
+        uv[2 * k + 1] = below(256);
+    }
+    tex_prim(p, v, uv, below(2) ? 15 : 4, 768, 256, 768, 500,
+             (persp ? JBI_F_PERSP : 0) | (below(2) ? JBI_F_GOURAUD : 0));
+    p->dither = (uint8_t)below(2);
+    for (int k = 0; k < 3; ++k) {
+        jbi_vertex *q = &p->u.tri.v[k];
+
+        q->r = below(256);
+        q->g = below(256);
+        q->b = below(256);
+        p->u.tri.z[k] = z[k];
+        p->u.tri.pattr[k][2] = (uint8_t)q->r;
+        p->u.tri.pattr[k][3] = (uint8_t)q->g;
+        p->u.tri.pattr[k][4] = (uint8_t)q->b;
+        if (precise)
+            tri_at(p, k, (long long)q->x * 256 + below(577) - 288,
+                   (long long)q->y * 256 + below(577) - 288);
+    }
+    p->clip_x0 = (int16_t)cx0;
+    p->clip_x1 = (int16_t)cx1;
+    tri_rows(p);
+}
+
+/* A mix's primitives (a fill as JBI_PRIM_FILL with u.fill), so that one
+   mix can be drawn on more than one pair of backends. */
+static jbi_prim mix[64];
+static int mix_n;
+
+static void mix_add(const jbi_prim *p)
+{
+    if (mix_n < (int)(sizeof mix / sizeof mix[0]))
+        mix[mix_n++] = *p;
+}
+
+/*
+ * A mix about (x, y), each kind of record in one dispatch's tiles: an
+ * affine textured triangle first, then lines, untextured triangles and
+ * rectangles, a fill, and (with persp) a perspective-correct triangle
+ * between them, never first or last, then another affine textured one;
+ * with self also two triangles that sample their own pixels (their page
+ * at (0, 0) over them: drawn serially), small, as a serial draw at 8x is
+ * slow, the first perspective-correct with persp.
+ */
+static void make_mix(int x, int y, int persp, int self, int precise)
+{
+    jbi_prim p;
+    int v[6];
+
+    mix_n = 0;
+    page_tri(&p, x, y, 24, 0, precise, 0, 1023);
+    mix_add(&p);
+    for (int i = 0; i < 6; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            v[2 * k] = x + below(64) - 32;
+            v[2 * k + 1] = y + below(48) - 24;
+        }
+        if (i % 3 == 0)
+            line_prim(&p, v[0], v[1], v[2], v[3], 0, 0, 1023, 511);
+        else if (i % 3 == 1)
+            tri_prim(&p, v, 0, 0, 1023, 511);
+        else
+            rect_prim(&p, v[0], v[1], 1 + below(24), 1 + below(16), 0, 0, 1023, 511);
+        mix_add(&p);
+        if (i == 2) {
+            memset(&p, 0, sizeof p);
+            p.kind = JBI_PRIM_FILL;
+            p.u.fill.x = x - 8;
+            p.u.fill.y = y + 30;
+            p.u.fill.w = 40;
+            p.u.fill.h = 3;
+            p.u.fill.color = (uint16_t)next();
+            mix_add(&p);
+        }
+        if (persp && (i == 1 || i == 4)) {
+            page_tri(&p, x, y, 28, 1, precise, 0, 1023);
+            mix_add(&p);
+        }
+    }
+    page_tri(&p, x, y, 24, 0, precise, 0, 1023);
+    mix_add(&p);
+    if (!self)
+        return;
+    for (int k = 0; k < 2; ++k) {
+        int sx = 40 + 40 * k + below(8), sy = 40 + below(8);
+        int sv[6] = {sx, sy, sx + 12, sy + 2, sx + 3, sy + 10};
+        int suv[6] = {sx - 6, sy, sx + 6, sy - 3, sx, sy + 8};
+
+        tex_prim(&p, sv, suv, 15, 0, 0, 0, 0, k == 0 && persp ? JBI_F_PERSP : 0);
+        for (int j = 0; j < 3; ++j)
+            p.u.tri.z[j] = (int[]){100, 4000, 30}[j];
+        mix_add(&p);
+    }
+}
+
+static void mix_draw(jbi_backend *a, jbi_backend *b, int strip_persp)
+{
+    for (int i = 0; i < mix_n; ++i) {
+        jbi_prim p = mix[i];
+
+        if (strip_persp)
+            p.flags &= (uint8_t)~JBI_F_PERSP;
+        for (int k = 0; k < 2; ++k) {
+            jbi_backend *t = k == 0 ? a : b;
+
+            if (t == NULL)
+                continue;
+            if (p.kind == JBI_PRIM_FILL)
+                t->fill(t, p.u.fill.x, p.u.fill.y, p.u.fill.w, p.u.fill.h, p.u.fill.color);
+            else
+                t->submit(t, &p);
+        }
+    }
+}
+
+/* The pixels by which two backends' raw planes differ. */
+static long planes_differ(jbi_backend *a, jbi_backend *b, int plane)
+{
+    int w, h, band;
+    long d = 0;
+
+    if (!a->test->plane_size(a, plane, &w, &h))
+        return 0;
+    band = JBI_VRAM_W * JBI_VRAM_H / w;
+    for (int y = 0; y < h; y += band) {
+        int rows = h - y < band ? h - y : band;
+
+        a->test->read_raw(a, plane, 0, y, w, rows, buf_a);
+        b->test->read_raw(b, plane, 0, y, w, rows, buf_b);
+        for (size_t i = 0; i < (size_t)w * rows; ++i)
+            d += buf_a[i] != buf_b[i];
+    }
+    return d;
+}
+
+/*
+ * The mixes on one pair of backends (with o's options) at scale n on
+ * `threads` threads, against soft, through every route by which records
+ * reach a dispatch (draw.c, "Pipelines"): on one thread at 1x released
+ * runs (DRAW: drawn together at the next command) and self-sampling ones
+ * drawn alone at once; queued (four threads, or above 1x one) FLUSH's
+ * chunks, ALONE (four threads) or a queued serial record in its place
+ * (above 1x, one thread); with a small batch_work many chunks of a few
+ * records, records over too many tiles drawn tiles apart, and serial rows
+ * cut by their groups of eight; at a checkpoint's begin (its FLUSH) and
+ * after its rollback; above 1x the 1x pass (never perspective there) and
+ * the scaled pass in dispatches of their own. First mixes with no
+ * perspective-correct triangle, which no dispatch may give a pipeline
+ * with the perspective code (jbi_vk_stats.persp_dispatches, or the
+ * pipelines without it would be made for nothing), then mixes with them,
+ * which must be drawn as soft draws them.
+ */
+static void pipeline_mixes(int n, int threads, const char *how)
+{
+    jbi_vk_stats st0, st1;
+    char what[200];
+    int precise = n > 1 && below(2);
+
+    if (!both_scale(1, threads))
+        return;
+    scramble();
+    if (n > 1 && !both_scale(n, threads))
+        return;
+    jbi_vk_stats_get(jbi_vk_from(vk), &st0);
+    for (int r = 0; r < 3; ++r) {
+        make_mix(100 + 160 * r, 120 + 40 * r, 0, 1, precise);
+        mix_draw(soft, vk, 0);
+    }
+    snprintf(what, sizeof what, "pipelines, %s, %dx, %d thread%s: no perspective", how, n,
+             threads, threads == 1 ? "" : "s");
+    compare_flushed(what);
+    jbi_vk_stats_get(jbi_vk_from(vk), &st1);
+    ++checks;
+    if (st1.persp_dispatches != st0.persp_dispatches) {
+        snprintf(what, sizeof what, "pipelines, %s, %dx: %llu dispatches with perspective code "
+                 "for no perspective-correct record", how, n,
+                 (unsigned long long)(st1.persp_dispatches - st0.persp_dispatches));
+        fail(what);
+    }
+    for (int r = 0; r < 4; ++r) {
+        make_mix(80 + 150 * r, 100 + 30 * r, 1, r % 2 == 0, precise);
+        mix_draw(soft, vk, 0);
+    }
+    snprintf(what, sizeof what, "pipelines, %s, %dx, %d thread%s, precise %d: mixed", how, n,
+             threads, threads == 1 ? "" : "s", precise);
+    compare_flushed(what);
+    st0 = st1;
+    jbi_vk_stats_get(jbi_vk_from(vk), &st1);
+    ++checks;
+    if (st1.persp_dispatches == st0.persp_dispatches)
+        fail("pipelines: perspective-correct records drawn with no perspective pipeline");
+    /* held at begin (flushed into the saved state), drawn and dropped
+       inside, then drawn after the rollback */
+    make_mix(300, 200, 1, 1, precise);
+    mix_draw(soft, vk, 0);
+    if (both_begin("pipelines")) {
+        make_mix(500, 150, 1, 1, precise);
+        mix_draw(soft, vk, 0);
+        snprintf(what, sizeof what, "pipelines, %s, %dx, %d thread%s: in a checkpoint", how, n,
+                 threads, threads == 1 ? "" : "s");
+        compare_flushed(what);
+        make_mix(200, 300, 1, 0, precise);
+        mix_draw(soft, vk, 0);
+        both_rollback();
+    }
+    make_mix(400, 260, 1, 1, precise);
+    mix_draw(soft, vk, 0);
+    snprintf(what, sizeof what, "pipelines, %s, %dx, %d thread%s: after a rollback", how, n,
+             threads, threads == 1 ? "" : "s");
+    compare_flushed(what);
+}
+
+/*
+ * Each dispatch of draw.comp gets the pipeline its records need: the
+ * mixes (pipeline_mixes) on one thread and four: at 1x, 2x, 3x and 8x
+ * with the default batches; at 1x, 2x and 3x with a small one
+ * (batch_work 40,000: a perspective-correct triangle over two tiles is
+ * drawn tiles apart; thousands of submissions at 8x, slow under
+ * validation); and with every affine scaled triangle forced wide
+ * (vk-wide's pipelines, at 2x and 8x, and at 1x, where it changes
+ * nothing). That the test can tell: drawn on two soft backends with and
+ * without their perspective flags, the mixes differ in the plane of the
+ * perspective pass (1x at 1x, scaled above), so a perspective-correct
+ * record drawn by a pipeline without that code is a difference from soft.
+ */
+static void test_persp_pipelines(void)
+{
+    static const int scales[] = {1, 2, 3, 8};
+    jbi_backend *main_soft = soft, *main_vk = vk;
+
+    for (int kind = 0; kind < 3; ++kind) {
+        static const char *const hows[] = {"default batches", "small batches", "forced wide"};
+        jbi_vk_options o = opt;
+        jbi_config cfg;
+        int scale, result;
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        o.batch_work = kind == 1 ? 40000 : 0;
+        o.force_wide = kind == 2;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &o, &scale, &result);
+        if (soft == NULL || vk == NULL) {
+            fail("pipelines: no backends");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            break;
+        }
+        for (size_t i = 0; i < sizeof scales / sizeof scales[0]; ++i)
+            for (int threads = 1; threads <= 4; threads += 3)
+                if ((kind != 1 || scales[i] <= 3) && (kind != 2 || scales[i] != 3))
+                    pipeline_mixes(scales[i], threads, hows[kind]);
+        ++checks;
+        if (jbi_vk_failed(jbi_vk_from(vk)))
+            fail("pipelines: the backend failed");
+        vk->destroy(vk);
+        soft->destroy(soft);
+    }
+    soft = main_soft;
+    vk = main_vk;
+    /* The power: perspective flags change the mixes' pixels. */
+    for (size_t i = 0; i < sizeof scales / sizeof scales[0]; ++i) {
+        jbi_config cfg;
+        jbi_backend *a, *b;
+        int scale, n = scales[i];
+        long d;
+        char what[160];
+
+        jbi_config_default(&cfg);
+        cfg.scale = n;
+        a = jbi_soft_create(&cfg, &scale);
+        b = jbi_soft_create(&cfg, &scale);
+        if (a == NULL || b == NULL) {
+            fail("pipelines: no soft backends");
+            if (a != NULL)
+                a->destroy(a);
+            if (b != NULL)
+                b->destroy(b);
+            continue;
+        }
+        for (int k = 0; k < 2; ++k) { /* both pages: a texel 0 draws nothing */
+            jbi_backend *t = k == 0 ? a : b;
+
+            for (int j = 0; j < 256 * 256; ++j)
+                pixels[j] = (uint16_t)(j * 0x9e37u + (j >> 7) * 0x79b9u + 1u);
+            t->load(t, 768, 256, 256, 256, pixels, mask_of(0, 0));
+            t->load(t, 0, 0, 256, 256, pixels, mask_of(0, 0));
+        }
+        make_mix(300, 200, 1, 1, n > 1);
+        mix_draw(a, NULL, 0);
+        mix_draw(b, NULL, 1);
+        a->flush(a);
+        b->flush(b);
+        d = planes_differ(a, b, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X);
+        ++checks;
+        if (d < 50) {
+            snprintf(what, sizeof what,
+                     "pipelines, %dx: the mix drawn affine differs by %ld pixels only", n, d);
+            fail(what);
+        }
+        a->destroy(a);
+        b->destroy(b);
+    }
+}
+
+/* What the perspective segment rows of a set of triangles meet
+   (persp_cases). */
+typedef struct {
+    long rows, inside, at_group, partial, one, clipped;
+} seg_cases;
+
+/* The first scaled column at or right of the edge a-b on the row at yq
+   (1/256 scaled pixels), setup.h's rule, written out again. */
+static int hedge_col(long long xa, long long ya, long long xb, long long yb, long long yq)
+{
+    long long n = xa * (yb - ya) + (yq - ya) * (xb - xa), d = (yb - ya) * 256;
+    long long q = n / d;
+
+    return (int)(q * d < n ? q + 1 : q); /* ceil, d > 0 */
+}
+
+/*
+ * Tallies, for p's perspective-correct record in the pass of scale n with
+ * segments of span pixels, the cases of draw.comp's persp_segment that its
+ * rows' spans [xl, xr) (in the record's bounds) give, per group of eight
+ * pixels an invocation draws: a segment starting inside a group (its A is
+ * the last one's B, kept), one starting on a group's first pixel (a new
+ * group: evaluated afresh), a group entered partway into a segment, a
+ * last segment of one pixel after another (e = s0: B is A), and rows cut
+ * by the record's bounds (a clip window).
+ */
+static void persp_cases(const jbi_prim *p, int n, int span, seg_cases *c)
+{
+    jbi_pass ps;
+    int x0, x1, y0, y1;
+    jbi_tri_rec r;
+    jbi_htri_rec h;
+    jbi_prim q = *p;
+
+    memset(&ps, 0, sizeof ps);
+    ps.scale = n;
+    ps.persp = 1;
+    ps.persp_span = span;
+    q.tex.clut = NULL;
+    if (n == 1 ? !jbi_rec_tri(&r, &q, &ps) : !jbi_rec_htri(&h, &q, &ps))
+        return;
+    if (!((n == 1 ? r.d.mode : h.d.mode) & JBI_RM_PERSP))
+        return; /* its perspective set-up failed: affine */
+    x0 = n == 1 ? r.d.x0 : h.d.x0;
+    x1 = n == 1 ? r.d.x1 : h.d.x1;
+    y0 = n == 1 ? r.d.y0 : h.d.y0;
+    y1 = n == 1 ? r.d.y1 : h.d.y1;
+    for (int y = y0; y <= y1; ++y) {
+        int a, b, xl, xr, last;
+
+        if (n == 1) {
+            a = edge_col(r.tx, r.ty, r.bx, r.by, y);
+            b = y < r.my ? edge_col(r.tx, r.ty, r.mx, r.my, y)
+                         : edge_col(r.mx, r.my, r.bx, r.by, y);
+            xl = r.cross < 0 ? b : a;
+            xr = r.cross < 0 ? a : b;
+        } else {
+            long long yq = (long long)y * 256;
+
+            a = hedge_col(h.tx, h.ty, h.bx, h.by, yq);
+            b = yq < h.my ? hedge_col(h.tx, h.ty, h.mx, h.my, yq)
+                          : hedge_col(h.mx, h.my, h.bx, h.by, yq);
+            xl = h.cross < 0 ? b : a;
+            xr = h.cross < 0 ? a : b;
+        }
+        c->clipped += (xl < x0 && xr > x0) || (xr > x1 + 1 && xl <= x1);
+        xl = xl < x0 ? x0 : xl;
+        xr = xr > x1 + 1 ? x1 + 1 : xr;
+        if (xl >= xr)
+            continue;
+        ++c->rows;
+        last = xl + (xr - 1 - xl) / span * span;
+        for (int s = xl + span; s < xr; s += span) {
+            c->inside += (s & 7) != 0;
+            c->at_group += (s & 7) == 0;
+        }
+        for (int g = (xl + 8) & ~7; g < xr; g += 8)
+            c->partial += (g - xl) % span != 0;
+        c->one += last > xl && last == xr - 1;
+    }
+}
+
+/*
+ * Perspective-correct segments where a value is reused (draw.comp,
+ * persp_segment: each segment's end the next one's start), against soft,
+ * at 1x and at 2x, 3x, 5x and 8x, with segments of 1, 3, 4 and 8 pixels
+ * (backends of their own, the same span in both passes), on four threads
+ * (queued and tiled: their page apart from them), with precise vertices
+ * (sub-pixel) and without above 1x (1x draws whole pixels either way):
+ * wide triangles with slanted edges over many rows, so that their spans'
+ * ends fall at every column of a group of eight, a few of them through
+ * clip windows whose edges cut their rows. persp_cases counts, on the
+ * CPU, that the rows drawn hold every case: segments starting inside a
+ * group and on its first pixel, groups entered partway into a segment
+ * (but at a span of 1), last segments of one pixel, and clipped rows.
+ */
+static void test_persp_segments(void)
+{
+    static const int spans[] = {1, 3, 4, 8}, scales[] = {1, 2, 3, 5, 8};
+    jbi_backend *main_soft = soft, *main_vk = vk;
+
+    for (int s = 0; s < 4; ++s) {
+        jbi_config cfg;
+        int scale, result, span = spans[s];
+
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.persp_span = cfg.persp_span_1x = span;
+        cfg.exact_1x = 1;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        if (soft == NULL || vk == NULL) {
+            fail("perspective segments: no backends");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            break;
+        }
+        for (size_t i = 0; i < sizeof scales / sizeof scales[0]; ++i)
+            for (int precise = 0; precise <= (scales[i] > 1); ++precise) {
+                int n = scales[i];
+                seg_cases c;
+                char what[200];
+                jbi_prim p;
+
+                if (!both_scale(1, 4))
+                    continue;
+                scramble();
+                if (n > 1 && !both_scale(n, 4))
+                    continue;
+                memset(&c, 0, sizeof c);
+                /* half as large from 5x: tiled, but a whole 8x plane
+                   compared each time */
+                for (int k = 0; k < 8; ++k) {
+                    int r = n >= 5 ? 40 : 70, x = 100 + 140 * (k % 4), y = 100 + 200 * (k / 4);
+                    int lo = 1023, hi = 0;
+
+                    page_tri(&p, x, y, r, 1, precise, 0, 1023);
+                    /* wide: across twice as far as down */
+                    p.u.tri.v[1].x = x + r + below(r / 2);
+                    p.u.tri.qx[1] = p.u.tri.v[1].x * 256 + (precise ? below(577) - 288 : 0);
+                    p.u.tri.v[1].x = (int)round_div(p.u.tri.qx[1], 256);
+                    for (int j = 0; j < 3; ++j) {
+                        lo = p.u.tri.v[j].x < lo ? p.u.tri.v[j].x : lo;
+                        hi = p.u.tri.v[j].x > hi ? p.u.tri.v[j].x : hi;
+                    }
+                    if (k % 4 == 3) { /* a window cutting both ends of its rows */
+                        p.clip_x0 = (int16_t)(lo + (hi - lo) / 4 + below(8));
+                        p.clip_x1 = (int16_t)(hi - (hi - lo) / 4 - below(8));
+                    }
+                    tri_rows(&p);
+                    persp_cases(&p, n, span, &c);
+                    both_submit(&p);
+                }
+                snprintf(what, sizeof what, "perspective segments, span %d, %dx, precise %d", span,
+                         n, precise);
+                compare_flushed(what);
+                ++checks;
+                if (c.rows < 100 || c.inside == 0 || c.at_group == 0 ||
+                    (span > 1 && c.partial == 0) || c.one == 0 || c.clipped == 0) {
+                    snprintf(what, sizeof what,
+                             "perspective segments, span %d, %dx: %ld rows, %ld starts inside a "
+                             "group, %ld at its first pixel, %ld groups entered partway, %ld "
+                             "one-pixel last segments, %ld clipped rows",
+                             span, n, c.rows, c.inside, c.at_group, c.partial, c.one, c.clipped);
+                    fail(what);
+                }
+            }
+        vk->destroy(vk);
+        soft->destroy(soft);
+    }
+    soft = main_soft;
+    vk = main_vk;
+}
+
+/* ------------------------------------------------------------------------ */
 /* Checkpoints */
 
 static int both_begin(const char *what)
@@ -5236,6 +5754,81 @@ static jb_context *faulty_context(const char *call, int skip, int vk_result)
 }
 
 /*
+ * The pipelines made when first used (shaders.c, "When each pipeline is
+ * made"): creation makes some of them (counted here as the creations that
+ * fail while vkCreateComputePipelines fails at each call in turn); with
+ * the first call after those failing, creation succeeds, and the first
+ * dispatch that needs another pipeline (a perspective-correct triangle at
+ * 1x, a fill at 2x: its scaled pass) fails the backend as any failed call
+ * while drawing does, with that call's result, drawing nothing; destroy
+ * is clean. Without a failure the same draws succeed.
+ */
+static void test_pipeline_faults(void)
+{
+    static const uint16_t zero[4] = {0, 0, 0, 0};
+    int made = -1, result;
+    char msg[200];
+
+    quiet_log = 1;
+    for (int skip = 0; skip < 16 && made < 0; ++skip) {
+        jbi_backend *b = create_faulty("vkCreateComputePipelines", skip, VK_OOM, &result);
+
+        if (b != NULL) {
+            made = skip;
+            b->destroy(b);
+        } else if (result != JBI_VK_NO_MEMORY) {
+            snprintf(msg, sizeof msg, "pipelines: creation's pipeline %d failing: result %d", skip,
+                     result);
+            fail(msg);
+        }
+    }
+    ++checks;
+    if (made < 1 || made > 12) {
+        snprintf(msg, sizeof msg, "pipelines: creation makes %d", made);
+        fail(msg);
+        quiet_log = 0;
+        return;
+    }
+    for (int k = 0; k < 4; ++k) {
+        int faulty = k < 2, scaled = k % 2;
+        jbi_backend *b = faulty ? create_faulty("vkCreateComputePipelines", made, VK_OOM, &result)
+                                : create_faults(NULL, 0, &result);
+        jbi_vk *v = jbi_vk_from(b);
+        jbi_prim p;
+
+        ++checks;
+        if (b == NULL) {
+            fail("pipelines: no backend with the first lazy pipeline failing");
+            continue;
+        }
+        if (scaled && b->configure(b, 2, -1, 1) != 2) {
+            fail("pipelines: not at 2x");
+            b->destroy(b);
+            continue;
+        }
+        if (scaled) {
+            b->fill(b, 0, 0, 2, 2, 0x1234);
+        } else {
+            page_tri(&p, 300, 200, 40, 1, 0, 0, 1023);
+            b->submit(b, &p);
+            b->fill(b, 0, 0, 2, 2, 0x1234);
+        }
+        b->flush(b);
+        if (faulty && (!jbi_vk_failed(v) || jbi_vk_failure(v) != VK_OOM || !holds(b, zero))) {
+            snprintf(msg, sizeof msg,
+                     "pipelines: a lazy %s pipeline failing: failed %d, result %d, pixels %s",
+                     scaled ? "scaled" : "perspective", jbi_vk_failed(v), jbi_vk_failure(v),
+                     holds(b, zero) ? "none" : "drawn");
+            fail(msg);
+        }
+        if (!faulty && (jbi_vk_failed(v) || holds(b, zero)))
+            fail("pipelines: the lazy pipelines' draws failed without a fault");
+        b->destroy(b);
+    }
+    quiet_log = 0;
+}
+
+/*
  * Checkpoints on a device that fails, through a context, so that what the
  * context records is checked too: the device lost at the first command
  * buffer begun after creation's (vkBeginCommandBuffer), which the save's
@@ -5513,6 +6106,8 @@ int main(int argc, char **argv)
     PART(test_scaled_draw());
     PART(test_scaled_routes());
     PART(test_scaled_spans());
+    PART(test_persp_segments());
+    PART(test_persp_pipelines());
     PART(test_scaled_stale());
     PART(test_checkpoints());
     PART(test_scaled());
@@ -5532,6 +6127,7 @@ int main(int argc, char **argv)
     PART(test_teardown_faults());
     PART(test_checkpoint_fault());
     PART(test_scaled_faults());
+    PART(test_pipeline_faults());
     PART(test_checkpoint_device_fault());
     PART(test_readback_mark());
     PART(test_dropped_submission());

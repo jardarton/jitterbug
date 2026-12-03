@@ -460,12 +460,15 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
  * 8x is 9.4 MiB, the most, 1024 x 512 at 8x, 64 MiB). Without memory for
  * that (or with jbi_vk_options.readback_fixed) the old buffer stays, and
  * the frame goes in bands of the rows it holds, a readback each; a size
- * refused (rounded up) is not asked for again, nor any larger. It
- * changes only between readbacks, which each wait for the device, so
- * nothing in flight uses the old one or the scanout's descriptor set that
- * names it (vk_state.h, readback_set: the batches' bindings with it in the
- * staging's place), which is bound only for the scanout's dispatches,
- * each batch's own set bound again after them.
+ * refused (rounded up) is not asked for again, nor any larger, until the
+ * scale changes. When the scale drops, a grown buffer is replaced by one
+ * of 1 MiB again (jbi_vk_readback_rescale, from scaled.c, where the
+ * device has finished everything), which the next scanout that needs
+ * more grows again. It changes only between readbacks, which each wait
+ * for the device, so nothing in flight uses the old one or the scanout's
+ * descriptor set that names it (vk_state.h, readback_set: the batches'
+ * bindings with it in the staging's place), which is bound only for the
+ * scanout's dispatches, each batch's own set bound again after them.
  * Once the device has failed it never changes: a failure may come while
  * an earlier submission that writes it still runs (one that failed to
  * submit, after one that did), and nothing is waited for then.
@@ -507,6 +510,22 @@ int jbi_vk_readback_create(jbi_vk *s)
     return jbi_vk_buffer_create(&s->dev, &s->readback, JBI_VK_READBACK_BYTES, READBACK_USAGE,
                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
                                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+}
+
+void jbi_vk_readback_rescale(jbi_vk *s, int down)
+{
+    jbi_vk_buffer fresh;
+
+    s->readback_refused = 0;
+    if (!down || s->readback.size <= JBI_VK_READBACK_BYTES)
+        return;
+    memset(&fresh, 0, sizeof fresh);
+    if (jbi_vk_buffer_create(&s->dev, &fresh, JBI_VK_READBACK_BYTES, READBACK_USAGE,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != JBI_VK_OK)
+        return; /* the grown one kept */
+    jbi_vk_buffer_destroy(&s->dev, &s->readback);
+    s->readback = fresh;
 }
 
 /* A dispatch of scanout.comp, groups x by y, through the scanout's

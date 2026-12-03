@@ -387,6 +387,12 @@ int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *re
 /* The readback buffer at its first size (JBI_VK_READBACK_BYTES), made at
    creation: JBI_VK_OK or why not. */
 int jbi_vk_readback_create(jbi_vk *s);
+/* At a change of scale, with nothing in flight (after jbi_vk_finish) and
+   the scanout's descriptor set bound again after it: a refused size may
+   be asked for again, and when the scale went down a grown readback
+   buffer is replaced by one of JBI_VK_READBACK_BYTES (kept where there is
+   no memory for that). */
+void jbi_vk_readback_rescale(jbi_vk *s, int down);
 
 /* scaled.c: the scaled plane (vk.c, "The scaled plane"). */
 /* Its bytes at scale n (2 to 8). */

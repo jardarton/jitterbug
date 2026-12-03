@@ -116,6 +116,9 @@ int jbi_vk_scaled_set(jbi_vk *s, int scale)
     drop(s, 0);
     s->hvram = fresh;
     s->scale = scale;
+    /* The readback buffer to its first size when the scale went down
+       (transfer.c, "Scanout"), bound with the rest. */
+    jbi_vk_readback_rescale(s, scale < old);
     jbi_vk_batches_bind(s);
     jbi_vk_scaled_replicate(s);
     return scale;

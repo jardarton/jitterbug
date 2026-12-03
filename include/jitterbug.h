@@ -354,7 +354,9 @@ enum { JB_GEOMETRY_GTE = 0, JB_GEOMETRY_FLOAT = 1 };
  * frame's records (jb_config.max_primitives). On the Vulkan backend
  * (jb_config.backend) the two VRAMs and the palettes are in the device's
  * memory instead of the host's, which holds the backend's own queue of
- * primitives and, in memory the device can see, 1 MB to read VRAM back
+ * primitives and, in memory the device can see, a buffer to read VRAM
+ * back (1 MB, grown to hold a frame at the internal resolution when one
+ * needs more, up to 64 MB at 8x, and back to 1 MB when the scale drops)
  * and 6 MB of buffers that commands are staged in.
  */
 JB_API jb_context *jb_create(const jb_config *config, jb_result *result);

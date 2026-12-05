@@ -2,7 +2,10 @@
  * (tests/package/check.cmake): a context asked for on Vulkan with the
  * fallback, which must be on the backend named on the command line
  * ("vulkan" or "software": what the environment allows), and one forced
- * on Vulkan, which must be made exactly when Vulkan can be had; then a
+ * on Vulkan, which must be made exactly when Vulkan can be had; the
+ * devices listed (jb_vulkan_devices: some, one preferred, or none with
+ * JB_ERROR_UNSUPPORTED) and the context's (jb_vulkan_context_device: the
+ * one it is on, or JB_ERROR_UNSUPPORTED on the software backend); then a
  * fill and one pixel read back on the first. Strict C99, and C++ through
  * consumer_vk.cpp.
  *
@@ -50,6 +53,27 @@ int main(int argc, char **argv)
         return 1;
     }
     jb_destroy(forced);
+    /* The devices, and the context's: some (one preferred) and the one it
+       is on with Vulkan; none and none without (no loader, or the
+       WebAssembly stub). */
+    {
+        jb_vulkan_device list[8], dev;
+        jb_result lr = JB_OK, cr;
+        int n = jb_vulkan_devices(list, 8, &lr), preferred = 0, i;
+
+        for (i = 0; i < n && i < 8; ++i)
+            preferred += list[i].preferred != 0;
+        cr = jb_vulkan_context_device(jb, &dev);
+        if (want == JB_BACKEND_VULKAN
+                ? lr != JB_OK || n < 1 || preferred != 1 || cr != JB_OK ||
+                      strstr(jb_backend_name(jb), dev.name) == NULL
+                : lr != JB_ERROR_UNSUPPORTED || n != 0 || cr != JB_ERROR_UNSUPPORTED) {
+            printf("devices: %d (%s), %d preferred; the context's: %s\n", n,
+                   jb_result_string(lr), preferred, jb_result_string(cr));
+            jb_destroy(jb);
+            return 1;
+        }
+    }
     if (jb_vram_fill(jb, 0, 0, 16, 1, JB_RGB(255, 0, 0)) != JB_OK ||
         jb_vram_read(jb, 3, 0, 1, 1, &pixel) != JB_OK || pixel != 0x001f) {
         printf("pixel 0x%04x, expected 0x001f: %s\n", (unsigned)pixel, jb_error_string(jb));

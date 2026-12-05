@@ -1,6 +1,6 @@
 # first-light
 
-A compact example built on jitterbug's friendly API ([include/jitterbug.h](../../include/jitterbug.h)): a lit, textured cube spinning over a checkered floor and shadow, an orbiting glowing star on a ring of additive lines, a starry sky and a status panel. All art is generated in code (`scene.c`, 292 lines), and motion uses only `jb_sinf` and `jb_cosf`, so its frames hash identically across every tested native and WebAssembly build ([expected.txt](expected.txt); see [docs/determinism.md](../../docs/determinism.md)).
+A compact example built on jitterbug's friendly API ([include/jitterbug.h](../../include/jitterbug.h)): a lit, textured cube spinning over a checkered floor and shadow, an orbiting glowing star on a ring of additive lines, a starry sky and a status panel. All art is generated in code (`scene.c`, 304 lines), and motion uses only `jb_sinf` and `jb_cosf`, so its frames hash identically across every tested native and WebAssembly build ([expected.txt](expected.txt); see [docs/determinism.md](../../docs/determinism.md)).
 
 An equivalent console-level version (manual GTE calls, custom ordering table, `jb_prim_*` and manual VRAM layout, 877 lines) is kept as a test in `tests/console_scene/`.
 

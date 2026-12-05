@@ -254,6 +254,15 @@ jb_result fl_scene_set_switches(fl_scene *s, const fl_switches *sw)
 
 jb_result fl_scene_init(fl_scene *s, const fl_switches *sw, int threads)
 {
+    jb_config c;
+
+    memset(&c, 0, sizeof c);
+    c.threads = threads;
+    return fl_scene_init_config(s, sw, &c);
+}
+
+jb_result fl_scene_init_config(fl_scene *s, const fl_switches *sw, const jb_config *config)
+{
     /* A warm key light from above, left and in front, 1.6 times full (the
        GTE has the headroom); a blue rim light from the right, behind; a
        dim blue ambient. The console version's projection distance, 256. */
@@ -264,8 +273,11 @@ jb_result fl_scene_init(fl_scene *s, const fl_switches *sw, int threads)
     jb_result r;
 
     memset(s, 0, sizeof *s);
-    memset(&c, 0, sizeof c);
-    c.scale = sw->scale, c.threads = threads, c.log = sw->log, c.log_user = sw->log_user;
+    if (config != NULL)
+        c = *config;
+    else
+        memset(&c, 0, sizeof c);
+    c.scale = sw->scale, c.log = sw->log, c.log_user = sw->log_user;
     c.widescreen = 1; /* buffers with room for 16:9, switched at run time */
     if ((s->jb = jb_create(&c, &r)) == NULL)
         return r;

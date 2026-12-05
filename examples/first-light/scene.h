@@ -56,6 +56,12 @@ typedef struct fl_scene {
    on failure there is nothing to free. */
 jb_result fl_scene_init(fl_scene *s, const fl_switches *sw, int threads);
 
+/* fl_scene_init with the rest of the context's jb_config from config
+   (NULL for every default): its threads, backend, backend_device and
+   backend_fallback, say. scale, the log and widescreen still come from
+   sw and the scene, as there. */
+jb_result fl_scene_init_config(fl_scene *s, const fl_switches *sw, const jb_config *config);
+
 /* Applies new switches; they take effect with the next frame drawn. */
 jb_result fl_scene_set_switches(fl_scene *s, const fl_switches *sw);
 

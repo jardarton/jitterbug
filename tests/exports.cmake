@@ -4,7 +4,7 @@
 #   [-DABSENT=<symbol>;...]   symbols it must not define
 #   [-DSANITIZED=ON]          the sanitizer build (below)
 # and for the Vulkan backend's library, jitterbug_vk:
-#   -DHEADER=<include/jitterbug_vk.h> -DMACRO=JB_VK_API -DMIN=1
+#   -DHEADER=<include/jitterbug_vk.h> -DMACRO=JB_VK_API -DMIN=3
 #
 # The functions the header declares with MACRO (JB_API) are the API, at
 # least MIN of them. A shared library must export exactly those (its

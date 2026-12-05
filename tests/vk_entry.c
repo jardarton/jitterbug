@@ -57,7 +57,14 @@
  *     JB_ERROR_UNSUPPORTED, with nothing submitted for it, the context
  *     still at 1x, drawing, never a lost device;
  *   - the loader: JB_VULKAN_LOADER naming one that is not there is
- *     unsupported, and an option naming one overrides it.
+ *     unsupported, and an option naming one overrides it;
+ *   - jb_vulkan_devices (jbi_vk_list with the faults): host memory running
+ *     out in the enumeration (vkEnumeratePhysicalDevices, its count or its
+ *     list), the instance (vkCreateInstance) or the loader's version
+ *     (vkEnumerateInstanceVersion) is 0 with JB_ERROR_OUT_OF_MEMORY; a
+ *     refused enumeration, a driver that will not start or no loader 0
+ *     with JB_ERROR_UNSUPPORTED; and a lost device still says which it
+ *     was (jb_vulkan_context_device).
  *
  *   test_vk_entry [--validation]
  */
@@ -357,6 +364,16 @@ static void test_device_lost(void)
         check(what, jb_set_scale(jb, 1), JB_ERROR_DEVICE_LOST);
         snprintf(what, sizeof what, "%s lost: still on Vulkan", calls[i]);
         check(what, jb_backend(jb), JB_BACKEND_VULKAN);
+        {
+            jb_vulkan_device dev;
+
+            memset(&dev, 0, sizeof dev);
+            snprintf(what, sizeof what, "%s lost: its device still said", calls[i]);
+            check(what,
+                  jb_vulkan_context_device(jb, &dev) == JB_OK && dev.usable &&
+                      strstr(jb_backend_name(jb), dev.name) != NULL,
+                  1);
+        }
         snprintf(what, sizeof what, "%s lost: latched with a message once", calls[i]);
         check(what, said("device failed (lost"), 1);
         logged[0] = '\0';
@@ -589,6 +606,53 @@ static void test_loader(void)
     set_env("JB_VULKAN_LOADER", NULL);
 }
 
+/* jb_vulkan_devices' failures (jbi_vk_list with faults): out of memory in
+   the enumeration (either call) is JB_ERROR_OUT_OF_MEMORY, a refusal of it
+   or of the instance JB_ERROR_UNSUPPORTED, each 0; the loader not there
+   too; and with nothing failed the list of the tests' device. */
+static void test_devices(void)
+{
+    static const struct {
+        const char *call;
+        int skip, result;
+        jb_result want;
+    } cases[] = {
+        {"vkEnumeratePhysicalDevices", 0, VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY},
+        {"vkEnumeratePhysicalDevices", 1, VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY},
+        {"vkEnumeratePhysicalDevices", 0, VK_INIT_FAILED, JB_ERROR_UNSUPPORTED},
+        {"vkCreateInstance", 0, VK_INCOMPATIBLE, JB_ERROR_UNSUPPORTED},
+        {"vkCreateInstance", 0, VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY},
+        {"vkEnumerateInstanceVersion", 0, VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY},
+    };
+    jb_vulkan_device dev[4];
+    jb_result r = JB_OK;
+    char what[160];
+    int n, all;
+
+    set_fault(NULL, 0, 0);
+    all = jbi_vk_list(&opt, dev, 4, &r);
+    check("devices: listed", r == JB_OK && all >= 1, 1);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        set_fault(cases[i].call, cases[i].skip, cases[i].result);
+        r = JB_OK;
+        n = jbi_vk_list(&opt, dev, 4, &r);
+        snprintf(what, sizeof what, "devices, %s failing (%d) after %d: none", cases[i].call,
+                 cases[i].result, cases[i].skip);
+        check(what, n, 0);
+        snprintf(what, sizeof what, "devices, %s failing (%d) after %d: why", cases[i].call,
+                 cases[i].result, cases[i].skip);
+        check(what, r, cases[i].want);
+    }
+    set_fault(NULL, 0, 0);
+    opt.loader = "/nonexistent/libvulkan.so.1";
+    n = jbi_vk_list(&opt, NULL, 0, &r);
+    check("devices, no loader: none", n, 0);
+    check("devices, no loader: unsupported", r, JB_ERROR_UNSUPPORTED);
+    opt.loader = NULL;
+    n = jbi_vk_list(&opt, NULL, 0, &r);
+    check("devices: counted again", n == all && r == JB_OK, 1);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; ++i) {
@@ -609,6 +673,7 @@ int main(int argc, char **argv)
     test_scale_lost();
     test_pipelines();
     test_loader();
+    test_devices();
     printf("vk_entry: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

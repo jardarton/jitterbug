@@ -26,6 +26,16 @@ static const uint32_t words[] = {
 // jb_config.backend takes a backend's entry point by its type.
 static_assert(std::is_same<decltype(&jb_vulkan), jb_backend_fn>::value,
               "jb_vulkan is a jb_backend_fn");
+static_assert(std::is_same<decltype(&jb_vulkan_devices),
+                           int (*)(jb_vulkan_device *, int, jb_result *)>::value,
+              "jb_vulkan_devices");
+static_assert(std::is_same<decltype(&jb_vulkan_context_device),
+                           jb_result (*)(const jb_context *, jb_vulkan_device *)>::value,
+              "jb_vulkan_context_device");
+static_assert(sizeof(jb_vulkan_device().name) == 256 && sizeof(jb_vulkan_device().id) == 33,
+              "jb_vulkan_device holds a name and an id");
+static_assert(std::is_same<decltype(jb_config().backend_device), const char *>::value,
+              "jb_config.backend_device");
 
 int main()
 {

@@ -4,16 +4,37 @@
  * jb_backend_name; include/jitterbug_vk.h, jb_vulkan), linked as a program
  * links it (jitterbug and jitterbug_vk, shared or static). Strict C99.
  *
- *   test_api_backend unavailable TEXT
+ *   test_api_backend unavailable TEXT [none|COUNT]
  *     Vulkan cannot be had here (the test's environment sees to that: a
  *     loader that is not there, a loader with no driver, a device asked for
- *     that is not there), and TEXT is part of what the backend logs about
- *     it. Forced (backend_fallback 0), at 1x and 2x, jb_create fails with
- *     JB_ERROR_UNSUPPORTED, saying TEXT and that the backend cannot run,
- *     with every allocation freed; with backend_fallback it gives a
- *     context on the software backend that says so (jb_backend,
- *     jb_backend_name, the log), draws what a software context draws, and
- *     keeps its backend through jb_set_scale.
+ *     that is not there; or the build: the WebAssembly stub), and TEXT is
+ *     part of what the backend logs about it. Forced (backend_fallback 0),
+ *     at 1x and 2x, jb_create fails with JB_ERROR_UNSUPPORTED, saying TEXT
+ *     and that the backend cannot run, with every allocation freed; with
+ *     backend_fallback it gives a context on the software backend that
+ *     says so (jb_backend, jb_backend_name, the log; and
+ *     jb_vulkan_context_device, JB_ERROR_UNSUPPORTED), draws what a
+ *     software context draws, and keeps its backend through jb_set_scale.
+ *     With none, jb_vulkan_devices finds no Vulkan (0, JB_ERROR_UNSUPPORTED);
+ *     with COUNT, that many devices (JB_OK).
+ *
+ *   test_api_backend devices DEVICE [env]
+ *     Vulkan works here, on a device whose name contains DEVICE (or, where
+ *     none has it, the first usable one). jb_vulkan_devices lists every
+ *     device consistently (index, name, an id of 32 lowercase hexadecimal
+ *     digits, a type, usable or what it lacks, max_scale 8, one preferred:
+ *     the first usable of the best type), counts them with capacity 0 and
+ *     fills only capacity entries. jb_config.backend_device names that
+ *     device by id (in either case), by index and by name, and the context,
+ *     forced and with the fallback, is on it, as jb_vulkan_context_device
+ *     says; an id no device has (all digits too), an id with a digit more,
+ *     an index and a name there are none of are JB_ERROR_UNSUPPORTED and,
+ *     with the fallback, the software backend. NULL and "" name none: the
+ *     preferred device (where JB_VULKAN_DEVICE is unset). Every host
+ *     allocation of jb_create by id failing in turn is
+ *     JB_ERROR_OUT_OF_MEMORY. With env, JB_VULKAN_DEVICE names a device
+ *     that is not there: the field wins over it, and NULL or "" are
+ *     JB_ERROR_UNSUPPORTED.
  *
  *   test_api_backend vulkan DEVICE
  *     Vulkan works here, on a device whose name contains DEVICE. Forced
@@ -31,7 +52,8 @@
  *     test's environment sees to that: tests/vk_fake_loader.c as
  *     JB_VULKAN_LOADER, with JB_FAKE_VULKAN=storage=5242880): forced, 1x
  *     and 2x are made on Vulkan and 3x is JB_ERROR_UNSUPPORTED, saying
- *     why, and with the fallback 3x is the software backend; a Vulkan
+ *     why, and with the fallback 3x is the software backend; the devices
+ *     listed, and the context's, say max_scale 2; a Vulkan
  *     context at 2x asked for 3x or 4x is refused with JB_ERROR_UNSUPPORTED
  *     and keeps its scale, its frame and its VRAM as they were (still the
  *     software backend's at 2x), and is then set to 1x.
@@ -102,6 +124,9 @@ static void budget_free(void *user, void *p)
     free(p);
 }
 
+/* The device config() names (jb_config.backend_device), NULL for none. */
+static const char *named;
+
 static jb_config config(int scale, int forced)
 {
     jb_config c;
@@ -113,6 +138,7 @@ static jb_config config(int scale, int forced)
     c.free = budget_free;
     c.backend = jb_vulkan;
     c.backend_fallback = !forced;
+    c.backend_device = named;
     return c;
 }
 
@@ -235,13 +261,64 @@ static int has(const char *text)
     return strstr(logged, text) != NULL;
 }
 
+/* jb_vulkan_context_device where there is no Vulkan context: jb NULL, a
+   software context (soft), and device NULL. */
+static void no_context_device(const char *what, jb_context *soft)
+{
+    jb_vulkan_device d;
+    char name[160];
+
+    snprintf(name, sizeof name, "%s: jb_vulkan_context_device(NULL): unsupported", what);
+    check(name, jb_vulkan_context_device(NULL, &d), JB_ERROR_UNSUPPORTED);
+    snprintf(name, sizeof name, "%s: jb_vulkan_context_device, software: unsupported", what);
+    check(name, jb_vulkan_context_device(soft, &d), JB_ERROR_UNSUPPORTED);
+    snprintf(name, sizeof name, "%s: jb_vulkan_context_device, device NULL: invalid", what);
+    check(name, jb_vulkan_context_device(soft, NULL), JB_ERROR_INVALID_ARGUMENT);
+}
+
+/* jb_vulkan_devices' arguments: capacity negative, or above 0 with
+   devices NULL, are invalid; and result may be NULL. */
+static void devices_arguments(void)
+{
+    jb_vulkan_device d[1];
+    jb_result r = JB_OK;
+
+    check("devices, capacity -1: none", jb_vulkan_devices(d, -1, &r), 0);
+    check("devices, capacity -1: invalid", r, JB_ERROR_INVALID_ARGUMENT);
+    check("devices, NULL with capacity 1: none", jb_vulkan_devices(NULL, 1, &r), 0);
+    check("devices, NULL with capacity 1: invalid", r, JB_ERROR_INVALID_ARGUMENT);
+    (void)jb_vulkan_devices(NULL, 0, NULL);
+}
+
+/*
+ * Where Vulkan cannot be had, the list: "none" for no Vulkan at all (no
+ * loader, no instance, the WebAssembly stub: 0 with JB_ERROR_UNSUPPORTED),
+ * or a number, the devices there are (JB_OK).
+ */
+static void devices_unavailable(const char *want)
+{
+    jb_vulkan_device d[4];
+    jb_result r = JB_OK;
+    int n, none = strcmp(want, "none") == 0;
+
+    n = jb_vulkan_devices(NULL, 0, &r);
+    check("devices counted", n, none ? 0 : atoi(want));
+    check("devices counted: why", r, none ? JB_ERROR_UNSUPPORTED : JB_OK);
+    n = jb_vulkan_devices(d, 4, &r);
+    check("devices listed", n, none ? 0 : atoi(want));
+    check("devices listed: why", r, none ? JB_ERROR_UNSUPPORTED : JB_OK);
+    devices_arguments();
+}
+
 /* ------------------------------------------------------------------------ */
 
-static void unavailable(const char *why)
+static void unavailable(const char *why, const char *devices)
 {
     char what[120];
     int scales[2] = {1, 2};
 
+    if (devices != NULL)
+        devices_unavailable(devices);
     for (int i = 0; i < 2; ++i) {
         int s = scales[i];
         jb_config c = config(s, 1);
@@ -279,6 +356,8 @@ static void unavailable(const char *why)
         check(what, jb_backend(jb), JB_BACKEND_SOFTWARE);
         snprintf(what, sizeof what, "%dx fallback: named", s);
         check(what, strcmp(jb_backend_name(jb), "software"), 0);
+        snprintf(what, sizeof what, "%dx fallback", s);
+        no_context_device(what, jb);
         got = scene(jb);
         snprintf(what, sizeof what, "%dx fallback: the software backend's pixels", s);
         check(what, got != 0 && got == want, 1);
@@ -291,6 +370,8 @@ static void unavailable(const char *why)
         check(what, mem.live, 0);
     }
 }
+
+static void alloc_in_turn(long made);
 
 static void vulkan(const char *device)
 {
@@ -345,9 +426,18 @@ static void vulkan(const char *device)
         }
     }
 
-    /* Every host allocation failing in turn: out of memory, forced or
-       not, until there is a Vulkan context. */
-    printf("jb_create on Vulkan: %ld host allocations\n", made);
+    alloc_in_turn(made);
+}
+
+/* Every host allocation of jb_create at 1x (made of them, with config()'s
+   named device) failing in turn: out of memory, forced or not, until there
+   is a Vulkan context; never a fallback, and every allocation freed. */
+static void alloc_in_turn(long made)
+{
+    char what[400];
+
+    printf("jb_create on Vulkan%s%s: %ld host allocations\n", named != NULL ? ", device " : "",
+           named != NULL ? named : "", made);
     check("allocations counted", made > 0, 1);
     quiet = 1;
     for (int forced = 1; forced >= 0; --forced) {
@@ -391,6 +481,270 @@ static void vulkan(const char *device)
     quiet = 0;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Devices */
+
+enum { MAX_DEVICES = 16 };
+
+/* jb_vulkan's preference among types, lower first (jitterbug_vk.h). */
+static int type_rank(int type)
+{
+    switch (type) {
+    case JB_VULKAN_TYPE_DISCRETE: return 0;
+    case JB_VULKAN_TYPE_INTEGRATED: return 1;
+    case JB_VULKAN_TYPE_VIRTUAL: return 2;
+    case JB_VULKAN_TYPE_CPU: return 3;
+    default: return 4;
+    }
+}
+
+static int same_device(const jb_vulkan_device *a, const jb_vulkan_device *b)
+{
+    return strcmp(a->name, b->name) == 0 && strcmp(a->id, b->id) == 0 && a->index == b->index &&
+           a->type == b->type && a->vendor_id == b->vendor_id && a->device_id == b->device_id &&
+           a->usable == b->usable && strcmp(a->unusable, b->unusable) == 0 &&
+           a->max_scale == b->max_scale && a->preferred == b->preferred;
+}
+
+static int lowercase_hex(const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; ++i)
+        if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')))
+            return 0;
+    return s[n] == '\0';
+}
+
+/* The devices there are, all of them in list[], checked; their number. */
+static int list_devices(jb_vulkan_device *list)
+{
+    jb_vulkan_device few[2];
+    jb_result r = JB_OK;
+    int n, m, preferred = -1, best = -1;
+
+    n = jb_vulkan_devices(NULL, 0, &r);
+    check("devices counted: JB_OK", r, JB_OK);
+    check("devices counted: some", n >= 1, 1);
+    if (n < 1)
+        return 0;
+    check("devices: no more than the test holds", n <= MAX_DEVICES, 1);
+    memset(list, 0x55, sizeof *list * MAX_DEVICES);
+    m = jb_vulkan_devices(list, MAX_DEVICES, &r);
+    check("devices listed: JB_OK", r, JB_OK);
+    check("devices listed: as many as counted", m, n);
+    n = n < MAX_DEVICES ? n : MAX_DEVICES;
+    for (int i = 0; i < n; ++i) {
+        const jb_vulkan_device *d = &list[i];
+        char what[400];
+
+        printf("device %d: %s, id %s, type %d, %04x:%04x, %s%s%s, max scale %d%s\n", d->index,
+               d->name, d->id, d->type, (unsigned)d->vendor_id, (unsigned)d->device_id,
+               d->usable ? "usable" : "lacks ", d->unusable, "", d->max_scale,
+               d->preferred ? ", preferred" : "");
+        snprintf(what, sizeof what, "device %d: its index", i);
+        check(what, d->index, i);
+        snprintf(what, sizeof what, "device %d: named", i);
+        check(what, d->name[0] != '\0' && memchr(d->name, '\0', sizeof d->name) != NULL, 1);
+        snprintf(what, sizeof what, "device %d: a type", i);
+        check(what, d->type >= JB_VULKAN_TYPE_OTHER && d->type <= JB_VULKAN_TYPE_CPU, 1);
+        snprintf(what, sizeof what, "device %d: usable or why not", i);
+        check(what, d->unusable != NULL && (d->usable != 0) == (d->unusable[0] == '\0'), 1);
+        snprintf(what, sizeof what, "device %d: max_scale", i);
+        check(what, d->max_scale, d->usable ? 8 : 0);
+        snprintf(what, sizeof what, "device %d: an id of 32 lowercase hexadecimal digits", i);
+        check(what, lowercase_hex(d->id, 32) || (!d->usable && d->id[0] == '\0'), 1);
+        for (int j = 0; j < i; ++j) {
+            snprintf(what, sizeof what, "devices %d and %d: ids differ", j, i);
+            check(what, d->id[0] != '\0' && strcmp(d->id, list[j].id) == 0, 0);
+        }
+        if (d->preferred) {
+            snprintf(what, sizeof what, "device %d: preferred alone", i);
+            check(what, preferred, -1);
+            preferred = i;
+        }
+        if (d->usable && (best < 0 || type_rank(d->type) < type_rank(list[best].type)))
+            best = i;
+    }
+    check("devices: the preferred one is the first usable of the best type", preferred, best);
+
+    /* Fewer than there are: the first ones, the same, and the count. */
+    memset(few, 0x55, sizeof few);
+    m = jb_vulkan_devices(few, 1, &r);
+    check("devices, capacity 1: all counted", m == n && r == JB_OK, 1);
+    check("devices, capacity 1: the first", same_device(&few[0], &list[0]), 1);
+    check("devices, capacity 1: no more written",
+          few[1].index == 0x55555555 && few[1].max_scale == 0x55555555, 1);
+    few[0].index = 0x12345;
+    m = jb_vulkan_devices(few, 0, &r);
+    check("devices, capacity 0: counted", m == n && r == JB_OK, 1);
+    check("devices, capacity 0: nothing written", few[0].index, 0x12345);
+    devices_arguments();
+    return n;
+}
+
+/*
+ * A context with config()'s named device, forced and with the fallback:
+ * on Vulkan on device want (its index, and the description the list gave
+ * it), or for want -1 none (JB_ERROR_UNSUPPORTED, saying that no device
+ * matches; the software backend with the fallback). Every allocation
+ * freed each time.
+ */
+static void on_device(const char *how, const jb_vulkan_device *list, int want)
+{
+    char what[400];
+
+    for (int forced = 1; forced >= 0; --forced) {
+        jb_config c = config(1, forced);
+        jb_result r = JB_OK;
+        jb_context *jb;
+        jb_vulkan_device got;
+        const char *mode = forced ? "forced" : "fallback";
+
+        logged[0] = '\0';
+        jb = jb_create(&c, &r);
+        if (want < 0) {
+            snprintf(what, sizeof what, "%s, %s: %s", how, mode,
+                     forced ? "unsupported" : "the software backend");
+            check(what, forced ? jb == NULL && r == JB_ERROR_UNSUPPORTED
+                               : jb != NULL && jb_backend(jb) == JB_BACKEND_SOFTWARE,
+                  1);
+            snprintf(what, sizeof what, "%s, %s: no device matches, said", how, mode);
+            check(what, has("no suitable Vulkan device matches"), 1);
+            if (jb != NULL) {
+                snprintf(what, sizeof what, "%s, %s", how, mode);
+                no_context_device(what, jb);
+            }
+        } else {
+            snprintf(what, sizeof what, "%s, %s: on Vulkan", how, mode);
+            check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+            memset(&got, 0, sizeof got);
+            snprintf(what, sizeof what, "%s, %s: its device said", how, mode);
+            check(what, jb_vulkan_context_device(jb, &got), jb != NULL ? JB_OK
+                                                                       : JB_ERROR_UNSUPPORTED);
+            snprintf(what, sizeof what, "%s, %s: device %d (%s), as listed (got %d, %s)", how,
+                     mode, want, list[want].name, got.index, got.id);
+            check(what, same_device(&got, &list[want]), 1);
+            snprintf(what, sizeof what, "%s, %s: device NULL", how, mode);
+            check(what, jb_vulkan_context_device(jb, NULL), JB_ERROR_INVALID_ARGUMENT);
+            snprintf(what, sizeof what, "%s, %s: named so", how, mode);
+            check(what, jb != NULL && strstr(jb_backend_name(jb), list[want].name) != NULL, 1);
+        }
+        jb_destroy(jb);
+        snprintf(what, sizeof what, "%s, %s: memory freed", how, mode);
+        check(what, mem.live, 0);
+    }
+}
+
+/* The first device whose name contains part, or -1 (the name rule). */
+static int by_name(const jb_vulkan_device *list, int n, const char *part)
+{
+    for (int i = 0; i < n; ++i)
+        if (strstr(list[i].name, part) != NULL)
+            return i;
+    return -1;
+}
+
+static int has_id(const jb_vulkan_device *list, int n, const char *id)
+{
+    for (int i = 0; i < n; ++i)
+        if (strcmp(list[i].id, id) == 0)
+            return 1;
+    return 0;
+}
+
+/*
+ * The devices on the tests' device (DEVICE, part of its name; or any,
+ * when none has it): the list, and contexts on a device chosen by
+ * jb_config.backend_device in every form it takes. With env, the test's
+ * environment sets JB_VULKAN_DEVICE to a device that is not there, which
+ * the field must win over.
+ */
+static void devices(const char *device, int env)
+{
+    static jb_vulkan_device list[MAX_DEVICES];
+    const char *var = getenv("JB_VULKAN_DEVICE");
+    char text[64], id_upper[33], id_long[40];
+    int n = list_devices(list), target = -1, k;
+    long made;
+
+    if (n == 0)
+        return;
+    for (int i = 0; i < n && target < 0; ++i)
+        if (list[i].usable && strstr(list[i].name, device) != NULL)
+            target = i;
+    for (int i = 0; i < n && target < 0; ++i)
+        if (list[i].usable)
+            target = i;
+    check("devices: a usable one", target >= 0, 1);
+    if (target < 0)
+        return;
+    printf("choosing device %d (%s)%s\n", target, list[target].name,
+           env ? ", JB_VULKAN_DEVICE naming none" : "");
+
+    /* By id, either case; by index; by name. */
+    named = list[target].id;
+    on_device("by id", list, target);
+    for (k = 0; k < 32; ++k)
+        id_upper[k] = list[target].id[k] >= 'a' ? (char)(list[target].id[k] - 'a' + 'A')
+                                                : list[target].id[k];
+    id_upper[32] = '\0';
+    named = id_upper;
+    on_device("by id in capitals", list, target);
+    snprintf(text, sizeof text, "%d", target);
+    named = text;
+    on_device("by index", list, target);
+    named = list[target].name;
+    k = by_name(list, n, list[target].name);
+    on_device("by name", list, list[k].usable ? k : -1);
+
+    /* None of them: an id no device has (all digits, which is not an
+       index), one digit more than an id (a part of a name), an index and
+       a name there are none of. */
+    named = "0123456789abcdef0123456789abcdef";
+    if (!has_id(list, n, named))
+        on_device("an id no device has", list, -1);
+    named = "00000000000000000000000000000000";
+    if (!has_id(list, n, named))
+        on_device("an id of digits alone", list, -1);
+    snprintf(id_long, sizeof id_long, "%s0", list[target].id);
+    named = id_long;
+    on_device("an id and a digit more", list, -1);
+    named = "999";
+    on_device("an index there is none at", list, -1);
+    named = "no such device";
+    on_device("a name no device has", list, -1);
+
+    /* None named (NULL or ""): JB_VULKAN_DEVICE, then the preferred one. */
+    for (k = 0; k < 2; ++k) {
+        named = k == 0 ? NULL : "";
+        snprintf(text, sizeof text, "none named (%s)", k == 0 ? "NULL" : "\"\"");
+        if (env) {
+            on_device(text, list, -1);
+        } else if (var == NULL || var[0] == '\0') {
+            int preferred = -1;
+
+            for (int i = 0; i < n; ++i)
+                if (list[i].preferred)
+                    preferred = i;
+            on_device(text, list, preferred);
+        }
+    }
+
+    /* The allocator still has every allocation with a device named. */
+    named = list[target].id;
+    {
+        jb_config c = config(1, 1);
+        jb_context *jb;
+
+        mem.made = 0;
+        jb = jb_create(&c, NULL);
+        made = mem.made;
+        check("by id: a context to count allocations of", jb != NULL, 1);
+        jb_destroy(jb);
+    }
+    alloc_in_turn(made);
+    named = NULL;
+}
+
 static void limit(void)
 {
     char what[120];
@@ -427,6 +781,16 @@ static void limit(void)
     check("2x: on Vulkan", jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
     if (jb == NULL)
         return;
+    {
+        jb_vulkan_device list[MAX_DEVICES], dev;
+        int n = jb_vulkan_devices(list, MAX_DEVICES, NULL), all2 = n > 0;
+
+        for (int i = 0; i < n && i < MAX_DEVICES; ++i)
+            all2 &= !list[i].usable || list[i].max_scale == 2;
+        check("listed: each usable device holds 2x at most", all2, 1);
+        check("the context's device holds 2x at most",
+              jb_vulkan_context_device(jb, &dev) == JB_OK && dev.max_scale == 2, 1);
+    }
     before = scene(jb);
     check("2x: the software backend's pixels", before != 0 && before == want, 1);
     for (int s = 3; s <= 4; ++s) {
@@ -458,12 +822,16 @@ int main(int argc, char **argv)
         printf("api_backend limit: %d checks, %d failures\n", checks, failures);
         return failures != 0;
     }
-    if (argc == 3 && strcmp(argv[1], "unavailable") == 0) {
-        unavailable(argv[2]);
+    if ((argc == 3 || argc == 4) && strcmp(argv[1], "unavailable") == 0) {
+        unavailable(argv[2], argc == 4 ? argv[3] : NULL);
     } else if (argc == 3 && strcmp(argv[1], "vulkan") == 0) {
         vulkan(argv[2]);
+    } else if ((argc == 3 || (argc == 4 && strcmp(argv[3], "env") == 0)) &&
+               strcmp(argv[1], "devices") == 0) {
+        devices(argv[2], argc == 4);
     } else {
-        fprintf(stderr, "usage: test_api_backend unavailable TEXT | vulkan DEVICE | limit\n");
+        fprintf(stderr, "usage: test_api_backend unavailable TEXT [none|COUNT] | vulkan DEVICE | "
+                        "devices DEVICE [env] | limit\n");
         return 2;
     }
     printf("api_backend %s: %d checks, %d failures\n", argv[1], checks, failures);

@@ -269,8 +269,10 @@ endif()
 # as a program links it (jitterbug and jitterbug_vk, shared or static):
 #   api_backend_no_loader  JB_VULKAN_LOADER names a loader that is not
 #                          there: forced, JB_ERROR_UNSUPPORTED; with the
-#                          fallback, the software backend (in every build
-#                          with jitterbug_vk, lavapipe or not)
+#                          fallback, the software backend (in every native
+#                          build with jitterbug_vk, lavapipe or not); and
+#                          jb_vulkan_devices finds no Vulkan
+#   api_backend_stub       the same for the WebAssembly stub, under Node
 #   api_backend_no_driver  a loader with no driver (VK_DRIVER_FILES naming
 #                          none): the same
 #   api_backend_no_device  JB_VULKAN_DEVICE naming a device that is not
@@ -292,21 +294,41 @@ if(TARGET jitterbug_vk)
   if(NOT MSVC)
     target_compile_options(test_api_backend PRIVATE -pedantic-errors)
   endif()
-  add_test(NAME api_backend_no_loader COMMAND test_api_backend unavailable "no Vulkan loader")
-  set_tests_properties(api_backend_no_loader PROPERTIES ENVIRONMENT
-    "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/no-such-vulkan/libvulkan.so.1")
-  # On the Vulkan tests' device (lavapipe, or JB_VK_TEST_DEVICE's).
+  if(JB_VULKAN_STUB)
+    # The WebAssembly stub (CMakeLists.txt): under Node, jb_vulkan forced
+    # is JB_ERROR_UNSUPPORTED, the fallback the software backend with its
+    # pixels, and jb_vulkan_devices finds no Vulkan.
+    add_test(NAME api_backend_stub
+      COMMAND test_api_backend unavailable "no Vulkan in a WebAssembly build" none)
+  else()
+    add_test(NAME api_backend_no_loader
+      COMMAND test_api_backend unavailable "no Vulkan loader" none)
+    set_tests_properties(api_backend_no_loader PROPERTIES ENVIRONMENT
+      "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/no-such-vulkan/libvulkan.so.1")
+  endif()
+  # On the Vulkan tests' device (lavapipe, or JB_VK_TEST_DEVICE's):
+  #   api_backend_devices      the list and jb_config.backend_device
+  #                            (by id, index and name; ones that are not
+  #                            there), jb_vulkan_context_device
+  #   api_backend_devices_env  the same with JB_VULKAN_DEVICE naming no
+  #                            device: the field wins over it
   if(_jb_vk_tests)
     add_test(NAME api_backend_no_driver
-      COMMAND test_api_backend unavailable "no Vulkan driver the loader can use")
+      COMMAND test_api_backend unavailable "no Vulkan driver the loader can use" none)
     add_test(NAME api_backend_no_device
       COMMAND test_api_backend unavailable "no suitable Vulkan device matches")
     add_test(NAME api_backend_vulkan COMMAND test_api_backend vulkan "${_jb_vk_api_name}")
+    add_test(NAME api_backend_devices COMMAND test_api_backend devices "${_jb_vk_api_name}")
+    add_test(NAME api_backend_devices_env
+      COMMAND test_api_backend devices "${_jb_vk_api_name}" env)
     set(_jb_vk_api_env ${_jb_vk_env})
     if(_jb_vk_validation)
       list(APPEND _jb_vk_api_env JB_VULKAN_VALIDATION=1)
     endif()
-    set_tests_properties(api_backend_vulkan PROPERTIES ENVIRONMENT "${_jb_vk_api_env}")
+    set_tests_properties(api_backend_vulkan api_backend_devices PROPERTIES
+      ENVIRONMENT "${_jb_vk_api_env}")
+    set_tests_properties(api_backend_devices_env PROPERTIES ENVIRONMENT
+      "${_jb_vk_api_env};JB_VULKAN_DEVICE=no such device")
     set_tests_properties(api_backend_no_device PROPERTIES ENVIRONMENT
       "${_jb_vk_env};JB_VULKAN_DEVICE=no such device")
     set(_jb_vk_no_driver "${CMAKE_CURRENT_BINARY_DIR}/no-such-driver.json")
@@ -337,7 +359,7 @@ if(TARGET jitterbug_vk)
         PREFIX "lib" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
       set(_jb_fake "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/libjb_vk_fake_loader.so")
       add_test(NAME api_backend_no_devices
-        COMMAND test_api_backend unavailable "jitterbug: no Vulkan device")
+        COMMAND test_api_backend unavailable "jitterbug: no Vulkan device" 0)
       add_test(NAME api_backend_no_int64 COMMAND test_api_backend unavailable "lacks shaderInt64")
       add_test(NAME api_backend_limit COMMAND test_api_backend limit)
       set_tests_properties(api_backend_no_devices PROPERTIES ENVIRONMENT
@@ -349,7 +371,7 @@ if(TARGET jitterbug_vk)
       set(_jb_vk_fake_tests api_backend_no_devices api_backend_no_int64 api_backend_limit)
     endif()
     set(_jb_vk_api_tests api_backend_no_driver api_backend_no_device api_backend_vulkan
-      vk_entry ${_jb_vk_fake_tests})
+      api_backend_devices api_backend_devices_env vk_entry ${_jb_vk_fake_tests})
     set_tests_properties(${_jb_vk_api_tests} PROPERTIES
       FAIL_REGULAR_EXPRESSION "Vulkan validation error")
     if(_jb_vk_env_mod)
@@ -373,7 +395,7 @@ set_target_properties(jb_test_backend PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(jb_test_backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(jb_test_backend PUBLIC jb_internal PRIVATE jb_build_flags)
-if(TARGET jitterbug_vk)
+if(JB_HAVE_VULKAN)
   target_compile_definitions(jb_test_backend PRIVATE JB_TEST_VK)
   target_link_libraries(jb_test_backend PUBLIC jb_vk_internal)
 endif()
@@ -905,15 +927,16 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
   add_test(NAME exports COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug> -DTYPE=${_jb_type}
     -DNM=${CMAKE_NM} -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug.h -DSANITIZED=${JB_SANITIZE}
     -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
-  # jitterbug_vk exports jb_vulkan alone (include/jitterbug_vk.h) and holds
-  # no writable data either: its function tables are each backend's own.
+  # jitterbug_vk exports the functions of include/jitterbug_vk.h alone
+  # (jb_vulkan, jb_vulkan_devices, jb_vulkan_context_device) and holds no
+  # writable data either: its function tables are each backend's own.
   # And it has no fault hook (jbi_vk_faulted), which only
   # jitterbug_vk_faults, the tests' build, has.
   if(TARGET jitterbug_vk)
     get_target_property(_jb_vk_type jitterbug_vk TYPE)
     add_test(NAME exports_vk COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
       -DTYPE=${_jb_vk_type} -DNM=${CMAKE_NM}
-      -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug_vk.h -DMACRO=JB_VK_API -DMIN=1
+      -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug_vk.h -DMACRO=JB_VK_API -DMIN=3
       -DABSENT=jbi_vk_faulted -DSANITIZED=${JB_SANITIZE}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   endif()
@@ -2005,7 +2028,7 @@ if(JB_THREADS)
     COMMAND test_parity --backend soft-drop-last-fill --threads 4 --require-threads 4
       fuzz 1 1 1 fill)
 endif()
-if(NOT TARGET jitterbug_vk)
+if(NOT JB_HAVE_VULKAN)
   jb_expect_status(parity_vk_missing 2 "backend vk: this build has no Vulkan backend"
     COMMAND test_parity --backend vk fuzz 1 1 1 phase2)
   jb_expect_status(backend_vk_missing 2 "JB_TEST_BACKEND=vk: this build has no Vulkan backend"
@@ -2152,7 +2175,7 @@ endif()
 # library does not export jbi_api_create. With JB_VK_TEST_PROGRAMS also
 # without lavapipe, for the examples' programs alone (first-light's: the
 # Windows package, tools/windows).
-if(TARGET jitterbug_vk AND NOT BUILD_SHARED_LIBS AND NOT MSVC
+if(JB_HAVE_VULKAN AND NOT BUILD_SHARED_LIBS AND NOT MSVC
     AND (_jb_vk_tests OR JB_VK_TEST_PROGRAMS))
   add_library(jb_vk_force STATIC vk_force.c)
   set_target_properties(jb_vk_force PROPERTIES
@@ -2162,7 +2185,7 @@ if(TARGET jitterbug_vk AND NOT BUILD_SHARED_LIBS AND NOT MSVC
   target_link_libraries(jb_vk_force PRIVATE jb_build_flags PUBLIC jitterbug jitterbug_vk)
   target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create -Wl,--wrap=jb_destroy)
 endif()
-if(TARGET jitterbug_vk AND _jb_vk_tests)
+if(JB_HAVE_VULKAN AND _jb_vk_tests)
   set(_jb_vk_phase2 parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
     parity_jbc_phase2_vk)
   set(_jb_vk_phase3 parity_fuzz_phase3_vk parity_fuzz_phase3_4t_vk parity_seed_phase3_vk

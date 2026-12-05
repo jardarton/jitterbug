@@ -267,7 +267,8 @@
  * and draw.c applies the same rule to a run of released DRAWs, which the
  * software backend draws one at a time and this one together: a record
  * that would meet the run's tiles so has the run drawn first, by the
- * policy's own read tiles (jbi_policy_read_tiles) and the record's bins.
+ * policy's own read tiles (jbi_policy_read_tiles) and the 1x tiles the
+ * record may write (its bins only split the dispatch, draw.c).
  * A primitive that reads tiles it writes itself must be drawn as one
  * thread draws it, so the policy's ALONE, and a released DRAW that does,
  * are drawn by one invocation, serially (draw.comp, pc.serial): rows top

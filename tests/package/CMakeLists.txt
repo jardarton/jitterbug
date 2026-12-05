@@ -1,12 +1,12 @@
 # A project that uses jitterbug (check.cmake), as a user's would:
-#   find_package(jitterbug 0.3)  by default, from CMAKE_PREFIX_PATH
+#   find_package(jitterbug 0.4)  by default, from CMAKE_PREFIX_PATH
 #   JB_SOURCE_DIR=<source tree>  through add_subdirectory instead
 # It builds consumer.c as C99, and as C++ when there is a C++ compiler.
 # JB_CONSUMER_VULKAN=ON: consumer_vk.c too, on the Vulkan backend
 # (jitterbug::vulkan: the package's component "vulkan", or the subproject's
 # target), which must be there; OFF: it must not be (the component is not
 # found, the target not made), and the rest works without it.
-# JB_CONSUMER_CORE_ONLY=ON: find_package(jitterbug 0.3 REQUIRED) alone and
+# JB_CONSUMER_CORE_ONLY=ON: find_package(jitterbug 0.4 REQUIRED) alone and
 # consumer.c, which must work whatever state the Vulkan backend's files
 # are in (check.cmake breaks them), its targets not read.
 cmake_minimum_required(VERSION 3.24)
@@ -16,7 +16,7 @@ set(JB_SOURCE_DIR "" CACHE PATH "jitterbug's source tree, for add_subdirectory")
 option(JB_CONSUMER_VULKAN "Build consumer_vk against jitterbug::vulkan" OFF)
 option(JB_CONSUMER_CORE_ONLY "Look up the core alone" OFF)
 if(JB_CONSUMER_CORE_ONLY)
-  find_package(jitterbug 0.3 REQUIRED)
+  find_package(jitterbug 0.4 REQUIRED)
   if(TARGET jitterbug::vulkan)
     message(FATAL_ERROR "find_package(jitterbug) without the component read its targets")
   endif()
@@ -34,7 +34,7 @@ elseif(JB_SOURCE_DIR)
     message(FATAL_ERROR "jitterbug as a subproject has JB_INSTALL on")
   endif()
 else()
-  # The version rule (SameMinorVersion): 0.2, 0.4 and 1.0 are not 0.3. A
+  # The version rule (SameMinorVersion): 0.3, 0.5 and 1.0 are not 0.4. A
   # refused version resets jitterbug_DIR, so one given is put back before
   # every lookup.
   set(_jb_dir "${jitterbug_DIR}")
@@ -43,7 +43,7 @@ else()
       set(jitterbug_DIR "${_jb_dir}" CACHE PATH "" FORCE)
     endif()
   endmacro()
-  foreach(_v 0.2 0.4 1.0)
+  foreach(_v 0.3 0.5 1.0)
     _jb_restore_dir()
     find_package(jitterbug ${_v} QUIET)
     if(jitterbug_FOUND)
@@ -52,22 +52,22 @@ else()
   endforeach()
   # A component there is no such thing as is refused.
   _jb_restore_dir()
-  find_package(jitterbug 0.3 QUIET COMPONENTS no_such_component)
+  find_package(jitterbug 0.4 QUIET COMPONENTS no_such_component)
   if(jitterbug_FOUND)
     message(FATAL_ERROR "find_package(jitterbug COMPONENTS no_such_component) succeeded")
   endif()
   _jb_restore_dir()
   if(JB_CONSUMER_VULKAN)
-    find_package(jitterbug 0.3 REQUIRED COMPONENTS vulkan)
+    find_package(jitterbug 0.4 REQUIRED COMPONENTS vulkan)
   else()
     # Without the backend: the component is not found, and asked for as
     # optional it is simply absent.
-    find_package(jitterbug 0.3 QUIET COMPONENTS vulkan)
+    find_package(jitterbug 0.4 QUIET COMPONENTS vulkan)
     if(jitterbug_FOUND OR jitterbug_vulkan_FOUND)
       message(FATAL_ERROR "find_package(jitterbug COMPONENTS vulkan) found the backend")
     endif()
     _jb_restore_dir()
-    find_package(jitterbug 0.3 REQUIRED OPTIONAL_COMPONENTS vulkan)
+    find_package(jitterbug 0.4 REQUIRED OPTIONAL_COMPONENTS vulkan)
   endif()
   message(STATUS "jitterbug ${jitterbug_VERSION} from ${jitterbug_DIR}")
 endif()

@@ -690,6 +690,8 @@ if(JB_EXAMPLES)
   add_subdirectory(examples/first-light)
   add_subdirectory(examples/demo)
   add_subdirectory(examples/header-images)
+  # first-light's scene in a raylib window, when raylib and raygui are found.
+  add_subdirectory(examples/raylib-settings)
 endif()
 
 # Tools: jb-bench (tools/jb-bench), and jb-tex and jb-mesh above.

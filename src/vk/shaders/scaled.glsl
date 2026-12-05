@@ -277,18 +277,21 @@ void apply_htri(uint base, int y, int x0)
     }
     // Perspective: a loop of its own, so that the affine routes' values,
     // 128-bit ones among them, are not live across persp_segment, which
-    // the device would otherwise give registers for at once.
+    // the device would otherwise give registers for at once; and a
+    // segment at a time, so that a wave's lanes call persp_segment
+    // together (draw.comp, apply_tri).
     if (persp) {
         int next = lo;
         bool held = false;
         int64_t ends[5]; // the last exact values (persp_segment)
 
-        for (int x = lo; x < hi; ++x) {
-            if (x == next)
-                persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends);
-            htri_pixel(base, x, y, x0, pv, mode, gouraud, textured, semi_mode, set_mask);
-            for (uint k = 0u; k < 5u; ++k)
-                pv[k] = jbi_w_addw64(pv[k], pst[k]);
+        for (int x = lo; x < hi;) {
+            persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends);
+            for (int stop = min(next, hi); x < stop; ++x) {
+                htri_pixel(base, x, y, x0, pv, mode, gouraud, textured, semi_mode, set_mask);
+                for (uint k = 0u; k < 5u; ++k)
+                    pv[k] = jbi_w_addw64(pv[k], pst[k]);
+            }
         }
         return;
     }

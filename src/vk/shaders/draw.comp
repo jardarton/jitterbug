@@ -332,47 +332,54 @@ void apply_tri(uint base, int y, int x0)
                              jbi_w_from32(y - rec_int(base, 53u))));
         }
     }
-    for (int x = lo; x < hi; ++x) {
-        if (persp && x == next)
+    // A segment at a time where perspective-correct, the whole of [lo, hi)
+    // in one pass where affine: persp_segment comes at the top of a pass,
+    // so the lanes of a wave call it together, once a segment, wherever
+    // their rows' segments start among their eight pixels (rows start
+    // them at different columns), rather than each at its own column.
+    // Each lane's values are the same either way.
+    for (int x = lo; x < hi;) {
+        if (persp)
             persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next, held, ends);
+        for (int stop = persp ? min(next, hi) : hi; x < stop; ++x) {
+            uint i = uint(x - x0), dst = px[i];
 
-        uint i = uint(x - x0), dst = px[i];
+            if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
+                int ch[3];
+                uint texel = 0u, stp = 0u;
+                bool keep = false;
+                int d = dither_matrix[(y & 3) * 4 + (x & 3)];
 
-        if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
-            int ch[3];
-            uint texel = 0u, stp = 0u;
-            bool keep = false;
-            int d = dither_matrix[(y & 3) * 4 + (x & 3)];
-
-            for (uint k = 0u; k < 3u; ++k)
-                ch[k] = gouraud ? jbi_w_hi32(v[k]) : rec_int(base, 9u + k); // flat r, g, b
-            if (textured) {
-                texel = tex_fetch(base, uint(jbi_w_hi32(v[3])), uint(jbi_w_hi32(v[4])));
-                keep = texel == 0u; // transparent
-                stp = texel & 0x8000u;
-                for (uint k = 0u; k < 3u; ++k) {
-                    int t = int((texel >> (5u * k)) & 31u);
-
-                    if ((mode & RM_RAW) != 0u)
-                        ch[k] = t;
-                    else if ((mode & RM_DITHER) != 0u)
-                        ch[k] = clamp(((t * ch[k]) >> 4) + d, 0, 255) >> 3;
-                    else
-                        ch[k] = min((t * ch[k]) >> 7, 31);
-                }
-            } else {
                 for (uint k = 0u; k < 3u; ++k)
-                    ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
+                    ch[k] = gouraud ? jbi_w_hi32(v[k]) : rec_int(base, 9u + k); // flat r, g, b
+                if (textured) {
+                    texel = tex_fetch(base, uint(jbi_w_hi32(v[3])), uint(jbi_w_hi32(v[4])));
+                    keep = texel == 0u; // transparent
+                    stp = texel & 0x8000u;
+                    for (uint k = 0u; k < 3u; ++k) {
+                        int t = int((texel >> (5u * k)) & 31u);
+
+                        if ((mode & RM_RAW) != 0u)
+                            ch[k] = t;
+                        else if ((mode & RM_DITHER) != 0u)
+                            ch[k] = clamp(((t * ch[k]) >> 4) + d, 0, 255) >> 3;
+                        else
+                            ch[k] = min((t * ch[k]) >> 7, 31);
+                    }
+                } else {
+                    for (uint k = 0u; k < 3u; ++k)
+                        ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
+                }
+                if (!keep) {
+                    uint out_px = (mode & RM_SEMI) != 0u && (!textured || stp != 0u)
+                                      ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+                                      : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
+                    put(i, (out_px | stp | set_mask) & 0xffffu);
+                }
             }
-            if (!keep) {
-                uint out_px = (mode & RM_SEMI) != 0u && (!textured || stp != 0u)
-                                  ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
-                                  : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
-                put(i, (out_px | stp | set_mask) & 0xffffu);
-            }
+            for (uint k = 0u; k < 5u; ++k)
+                v[k] = jbi_w_addw64(v[k], step[k]);
         }
-        for (uint k = 0u; k < 5u; ++k)
-            v[k] = jbi_w_addw64(v[k], step[k]);
     }
 }
 

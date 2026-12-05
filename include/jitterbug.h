@@ -321,10 +321,12 @@ typedef struct jb_config {
     int backend_fallback;
     /*
      * For a backend with several devices, which one: NULL or "" (the
-     * default) for the backend's own choice. For Vulkan (jitterbug_vk.h,
-     * "Choosing the device"): a device's id from jb_vulkan_devices (a
-     * saved preference, at best), or its index or a part of its name, as
-     * JB_VULKAN_DEVICE takes them; it wins over JB_VULKAN_DEVICE. A device
+     * default) for the backend's own choice, which on Vulkan is
+     * JB_VULKAN_DEVICE where that is set and not empty, and the automatic
+     * ranking only without it. For Vulkan (jitterbug_vk.h, "Choosing the
+     * device"): a device's id from jb_vulkan_devices (a saved preference,
+     * at best), or its index or a part of its name, as JB_VULKAN_DEVICE
+     * takes them; it wins over JB_VULKAN_DEVICE. A device
      * it names that is not there, an id two devices share, or a device
      * that lacks what the backend needs, makes jb_create fail with
      * JB_ERROR_UNSUPPORTED, so backend_fallback applies. The software

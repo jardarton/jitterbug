@@ -67,8 +67,10 @@
  * device keeps its deviceUUID across driver updates or other changes to
  * the system, and the device may be gone. A program with a saved id that
  * no longer finds a device (jb_create JB_ERROR_UNSUPPORTED, or no row of
- * jb_vulkan_devices with that id) goes back to the automatic choice
- * (backend_device NULL), or keeps the id and sets backend_fallback to be
+ * jb_vulkan_devices with that id) drops it: backend_device NULL or "",
+ * which is the automatic choice (the ranking) when JB_VULKAN_DEVICE is
+ * unset or empty too (a user's JB_VULKAN_DEVICE otherwise takes over); or
+ * it keeps the id and sets backend_fallback to be
  * given the software backend instead.
  *
  *     jb_vulkan_device gpus[8];
@@ -175,9 +177,9 @@ enum {
  *   usable     not 0 when the device meets what the backend requires
  *              (above: Vulkan 1.2, shaderInt64, timelineSemaphore, a
  *              compute queue, the limits Vulkan guarantees), as far as
- *              its driver reports them. No device is made and no memory
- *              taken to find out, so jb_create may still fail on it (out
- *              of memory, a driver that will not start).
+ *              its driver reports them. No device is made and no device
+ *              memory taken to find out, so jb_create may still fail on
+ *              it (out of memory, a driver that will not start).
  *   unusable   "" when usable; else a short constant text saying what it
  *              lacks ("shaderInt64", "Vulkan 1.2"), as the log says it.
  *   max_scale  the largest jb_config.scale, 1 to 8, whose scaled VRAM its
@@ -219,7 +221,8 @@ typedef struct jb_vulkan_device {
  *
  * It opens the Vulkan loader (JB_VULKAN_LOADER as a context does) and an
  * instance of its own, without validation (JB_VULKAN_VALIDATION is not
- * read), makes no device and allocates no device memory; before it
+ * read) and makes no device, so no device memory is allocated (a little
+ * host memory is, as scratch for what the drivers report); before it
  * returns it destroys the instance and releases its reference to the
  * loader. A call takes as long as the loader and drivers take to start,
  * so a program calls it when it shows its settings, not every frame.
@@ -233,8 +236,10 @@ JB_VK_API int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_resu
  * The device a context draws on, in *device, as jb_vulkan_devices gives it
  * (usable, and its index as when the context was made; preferred when it
  * is the device the automatic choice would have made, and 0 too when that
- * could not be told: a device named by backend_device is opened without
- * every other device being examined, and examining one ran out of memory).
+ * could not be told: for a device named by backend_device or
+ * JB_VULKAN_DEVICE the other devices are examined afterwards without
+ * allocating anything, and one that would need memory to examine leaves
+ * it untold).
  * JB_OK; JB_ERROR_UNSUPPORTED for a context that is not on Vulkan (made on
  * the software backend, or given it by backend_fallback), one whose
  * jitterbug is of another release, and jb NULL; JB_ERROR_INVALID_ARGUMENT

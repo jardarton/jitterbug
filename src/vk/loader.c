@@ -385,14 +385,19 @@ static int type_rank(VkPhysicalDeviceType t)
  * Whether phys, whose properties are props, has what the backend needs,
  * and its compute queue family (one without graphics if there is one: it
  * may run beside a renderer's graphics work). why says what is missing.
+ * Nothing is allocated for a device of up to LOCAL_FAMILIES queue
+ * families; one with more takes its list from alloc, and with alloc NULL
+ * (nothing to be allocated) or no memory sets *oom: not told.
  */
+enum { LOCAL_FAMILIES = 32 };
+
 static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevice phys,
                     const VkPhysicalDeviceProperties *props, uint32_t *family, const char **why,
                     int *oom)
 {
     VkPhysicalDeviceVulkan12Features f12;
     VkPhysicalDeviceFeatures2 f;
-    VkQueueFamilyProperties *families;
+    VkQueueFamilyProperties local[LOCAL_FAMILIES], *families;
     uint32_t n = 0, i, best = UINT32_MAX;
 
     if (props->apiVersion < VK_API_VERSION_1_2) {
@@ -436,7 +441,11 @@ static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
         *why = "a queue";
         return 0;
     }
-    families = jbi_calloc(alloc, n, sizeof *families);
+    /* On the stack for every device there is (a handful of families);
+       from alloc beyond that, and with alloc NULL not at all. */
+    families = n <= LOCAL_FAMILIES ? local
+               : alloc != NULL     ? jbi_calloc(alloc, n, sizeof *families)
+                                   : NULL;
     if (families == NULL) {
         *oom = 1;
         return 0;
@@ -450,7 +459,8 @@ static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
              !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)))
             best = i;
     }
-    jbi_free(alloc, families);
+    if (families != local)
+        jbi_free(alloc, families);
     if (best == UINT32_MAX) {
         *why = "a compute queue";
         return 0;
@@ -491,7 +501,8 @@ static void identify(jbi_vk_device *d, VkPhysicalDevice phys, uint32_t index, jb
 }
 
 /* An identified device probed for what the backend needs (suitable): why
-   and family filled in. JBI_VK_OK, or JBI_VK_NO_MEMORY. */
+   and family filled in. JBI_VK_OK, or JBI_VK_NO_MEMORY when it could not
+   be told (no memory, or alloc NULL and memory needed). */
 static int probe(jbi_vk_device *d, const jbi_allocator *alloc, jbi_vk_desc *desc)
 {
     int oom = 0;
@@ -572,6 +583,11 @@ static int enumerate(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDev
         if (list == NULL)
             return JBI_VK_NO_MEMORY;
         vr = JBI_VK_TRY(d, EnumeratePhysicalDevices, d->instance, &count, list);
+        if (vr == VK_SUCCESS && count == 0) {
+            /* Gone between the count and the fill: none, nothing kept. */
+            jbi_free(alloc, list);
+            return JBI_VK_OK;
+        }
         if (vr == VK_SUCCESS) {
             *devs = list;
             *n = count;
@@ -590,22 +606,29 @@ static int enumerate(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDev
  * The ranking (the automatic choice): every device identified, probed and
  * handed to each (NULL for none), *preferred the index of the first
  * suitable one of the best type_rank, or -1, described in *best. With log,
- * each unsuitable one is logged. A probe out of memory ends it with
- * JBI_VK_NO_MEMORY: the ranking cannot be told without every device.
+ * each unsuitable one is logged. A probe that cannot tell (out of memory,
+ * or with alloc NULL a device that would need memory: suitable) ends it
+ * with JBI_VK_NO_MEMORY: the ranking cannot be told without every device.
+ * known, when not NULL, is a device already probed, whose description is
+ * taken as it is.
  */
 static int rank(jbi_vk_device *d, const jbi_allocator *alloc, const VkPhysicalDevice *devs,
                 uint32_t n, int log, void (*each)(void *user, const jbi_vk_desc *desc), void *user,
-                int *preferred, jbi_vk_desc *best)
+                const jbi_vk_desc *known, int *preferred, jbi_vk_desc *best)
 {
     jbi_vk_desc cur;
     int best_rank = 0;
 
     *preferred = -1;
     for (uint32_t i = 0; i < n; ++i) {
-        identify(d, devs[i], i, &cur);
-        if (probe(d, alloc, &cur) != JBI_VK_OK) {
-            *preferred = -1;
-            return JBI_VK_NO_MEMORY;
+        if (known != NULL && known->index == i) {
+            cur = *known;
+        } else {
+            identify(d, devs[i], i, &cur);
+            if (probe(d, alloc, &cur) != JBI_VK_OK) {
+                *preferred = -1;
+                return JBI_VK_NO_MEMORY;
+            }
         }
         if (each != NULL)
             each(user, &cur);
@@ -674,12 +697,16 @@ static int select_named(jbi_vk_device *d, const jbi_allocator *alloc, const VkPh
  * choice (choose_device) and jb_vulkan_devices' list (jbi_vk_devices)
  * both come from here. *count gets how many devices there are. With want,
  * the device it names is resolved first (select_named), and only then the
- * ranking made, for *preferred alone and at best: if it cannot be made
- * (out of memory probing another device), *preferred is -1 and the
- * selection stands. Without want, the ranking chooses (rank, every
- * device handed to each and every unsuitable one logged), and out of
- * memory in it is JBI_VK_NO_MEMORY. *chosen is the device to open, or -1,
- * described in *desc.
+ * ranking made, for *preferred alone and at best: with the named device's
+ * description as select_named made it (no second probe) and nothing
+ * allocated (alloc NULL), so that it takes nothing from the caller's
+ * allocator that the required work could need; if it cannot be made (a
+ * device whose probe would need memory), *preferred is -1 and the
+ * selection stands. A selection thus allocates no more than the automatic
+ * choice of the same device. Without want, the ranking chooses (rank,
+ * every device handed to each and every unsuitable one logged), and out
+ * of memory in it is JBI_VK_NO_MEMORY. *chosen is the device to open, or
+ * -1, described in *desc.
  */
 static int survey(jbi_vk_device *d, const jbi_allocator *alloc, const char *want,
                   void (*each)(void *user, const jbi_vk_desc *desc), void *user,
@@ -694,17 +721,21 @@ static int survey(jbi_vk_device *d, const jbi_allocator *alloc, const char *want
     *preferred = -1;
     *chosen = -1;
     r = enumerate(d, alloc, &devs, &n);
-    if (r != JBI_VK_OK || n == 0)
+    if (r != JBI_VK_OK)
         return r;
+    if (n == 0) {
+        jbi_free(alloc, devs); /* NULL from enumerate; freed all the same */
+        return JBI_VK_OK;
+    }
     if (want != NULL) {
         r = select_named(d, alloc, devs, n, want, desc);
         if (r == JBI_VK_OK) {
             *chosen = (int)desc->index;
-            if (rank(d, alloc, devs, n, 0, NULL, NULL, preferred, &best) != JBI_VK_OK)
+            if (rank(d, NULL, devs, n, 0, NULL, NULL, desc, preferred, &best) != JBI_VK_OK)
                 *preferred = -1;
         }
     } else {
-        r = rank(d, alloc, devs, n, 1, each, user, preferred, &best);
+        r = rank(d, alloc, devs, n, 1, each, user, NULL, preferred, &best);
         if (r == JBI_VK_OK && *preferred >= 0) {
             *chosen = *preferred;
             *desc = best;

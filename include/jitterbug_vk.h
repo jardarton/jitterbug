@@ -26,7 +26,12 @@
  * libvulkan.1.dylib, vulkan-1.dll) when a context is made, so a program
  * linking it starts on a system without Vulkan, where jb_vulkan fails
  * with JB_ERROR_UNSUPPORTED and backend_fallback gives the software
- * backend.
+ * backend. A WebAssembly build (emscripten) has no Vulkan at all, and
+ * there this library is a stub with the same header, target, package
+ * component and functions: jb_vulkan always fails with
+ * JB_ERROR_UNSUPPORTED, jb_vulkan_devices finds no Vulkan and
+ * jb_vulkan_context_device no context on it, so one program links it on
+ * every platform and backend_fallback does the rest.
  *
  * What it needs: a device with Vulkan 1.2, shaderInt64 and
  * timelineSemaphore, and a compute queue; and above 1x, storage buffers

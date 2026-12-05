@@ -294,8 +294,20 @@ target_link_options(jitterbug PRIVATE $<TARGET_PROPERTY:jb_build_flags,INTERFACE
 # time (src/vk/loader.h), so it needs the Vulkan headers to build but no
 # loader to link, and glslang to compile its shaders, which it embeds.
 # JB_VULKAN=AUTO builds it when both are found; ON requires them.
+#
+# Under emscripten there is no Vulkan to open, and JB_VULKAN (AUTO or ON)
+# builds jitterbug_vk as a stub of the same name, header, target
+# (jitterbug::vulkan), install and package component, exporting the same
+# functions (src/vk/stub.c): jb_vulkan always fails with
+# JB_ERROR_UNSUPPORTED, so a program links jitterbug::vulkan everywhere
+# and relies on jb_config.backend_fallback. JB_HAVE_VULKAN is the real
+# backend alone; JB_VULKAN_STUB the stub.
 set(JB_HAVE_VULKAN OFF)
-if(NOT JB_VULKAN STREQUAL "OFF")
+set(JB_VULKAN_STUB OFF)
+if(EMSCRIPTEN AND NOT JB_VULKAN STREQUAL "OFF")
+  set(JB_VULKAN_STUB ON)
+  message(STATUS "Vulkan backend: a stub under emscripten (jb_vulkan is JB_ERROR_UNSUPPORTED)")
+elseif(NOT JB_VULKAN STREQUAL "OFF")
   find_package(Vulkan QUIET COMPONENTS glslangValidator)
   if(NOT Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
     find_program(Vulkan_GLSLANG_VALIDATOR_EXECUTABLE NAMES glslangValidator glslang)
@@ -306,9 +318,6 @@ if(NOT JB_VULKAN STREQUAL "OFF")
   endif()
   if(NOT Vulkan_GLSLANG_VALIDATOR_EXECUTABLE)
     list(APPEND _jb_vk_missing "glslang (glslangValidator)")
-  endif()
-  if(EMSCRIPTEN)
-    list(APPEND _jb_vk_missing "a native build (not emscripten)")
   endif()
   if(_jb_vk_missing STREQUAL "")
     set(JB_HAVE_VULKAN ON)
@@ -474,6 +483,23 @@ if(JB_HAVE_VULKAN)
   if(WIN32 AND _jb_vk_type STREQUAL "SHARED_LIBRARY")
     target_compile_definitions(jitterbug_vk INTERFACE JB_VK_SHARED)
   endif()
+elseif(JB_VULKAN_STUB)
+  # The stub (above): one source, no Vulkan headers, nothing opened.
+  add_library(jitterbug_vk src/vk/stub.c)
+  add_library(jitterbug::vulkan ALIAS jitterbug_vk)
+  set_target_properties(jitterbug_vk PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+    C_VISIBILITY_PRESET hidden)
+  target_include_directories(jitterbug_vk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(jitterbug_vk PUBLIC jitterbug)
+  target_compile_options(jitterbug_vk PRIVATE
+    $<TARGET_PROPERTY:jb_build_flags,INTERFACE_COMPILE_OPTIONS>)
+  target_link_options(jitterbug_vk PRIVATE
+    $<TARGET_PROPERTY:jb_build_flags,INTERFACE_LINK_OPTIONS>)
+endif()
+if(TARGET jitterbug_vk)
   set_target_properties(jitterbug_vk PROPERTIES
     EXPORT_NAME vulkan
     DEFINE_SYMBOL JB_VK_BUILD_SHARED
@@ -590,12 +616,14 @@ if(JB_INSTALL)
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/jitterbug.pc DESTINATION ${_jb_pc_dir})
   # jitterbug_vk.pc: the same directories; jitterbug of this very release
   # (Requires), and for a static library the dynamic loader's library
-  # (dlopen) besides.
+  # (dlopen) besides, which the stub does not open.
   if(TARGET jitterbug_vk)
     set(_jb_vk_private "")
-    foreach(_lib ${CMAKE_DL_LIBS})
-      list(APPEND _jb_vk_private -l${_lib})
-    endforeach()
+    if(JB_HAVE_VULKAN)
+      foreach(_lib ${CMAKE_DL_LIBS})
+        list(APPEND _jb_vk_private -l${_lib})
+      endforeach()
+    endif()
     list(JOIN _jb_vk_private " " JB_VK_PC_LIBS_PRIVATE)
     set(JB_VK_PC_CFLAGS "")
     if(WIN32 AND JB_PKG_SHARED)

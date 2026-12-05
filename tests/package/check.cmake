@@ -33,7 +33,9 @@
 # directory>, on lavapipe (Vulkan); with -DLOADER_DEFAULT=ON as well
 # (the install was built with JB_VULKAN_LOADER_DEFAULT naming the loader,
 # as the flake's packages are) it runs there with no library path, so the
-# loader must be found through that default. Without it (JB_VULKAN=OFF), none of
+# loader must be found through that default. With TOOLCHAIN (emscripten)
+# it is the stub (CMakeLists.txt, JB_VULKAN_STUB), installed the same way
+# and run as with no Vulkan loader. Without it (JB_VULKAN=OFF), none of
 # that may be installed and the component is not found. And the installed
 # libraries are checked as tests/package/libdeps.cmake checks them:
 # jitterbug never depends on Vulkan, nor jitterbug_vk on libvulkan.
@@ -249,9 +251,12 @@ endif()
 # dynamic loader's library (dlopen) too.
 if(VULKAN)
   file(READ ${_cmakedir}/jitterbugVulkanTargets.cmake _text)
-  if(SHARED AND NOT _text MATCHES "INTERFACE_LINK_LIBRARIES \"jitterbug::jitterbug\"\n")
-    message(FATAL_ERROR "jitterbugVulkanTargets.cmake: the shared library links more than jitterbug")
-  elseif(NOT SHARED AND NOT _text MATCHES "INTERFACE_LINK_LIBRARIES \"jitterbug::jitterbug;\\\\?\\$<LINK_ONLY:dl>\"")
+  # The WebAssembly stub (TOOLCHAIN) opens nothing: jitterbug alone.
+  if((SHARED OR TOOLCHAIN)
+      AND NOT _text MATCHES "INTERFACE_LINK_LIBRARIES \"jitterbug::jitterbug\"\n")
+    message(FATAL_ERROR "jitterbugVulkanTargets.cmake: the library links more than jitterbug")
+  elseif(NOT SHARED AND NOT TOOLCHAIN
+      AND NOT _text MATCHES "INTERFACE_LINK_LIBRARIES \"jitterbug::jitterbug;\\\\?\\$<LINK_ONLY:dl>\"")
     message(FATAL_ERROR "jitterbugVulkanTargets.cmake: the static library does not bring "
       "jitterbug and libdl")
   endif()

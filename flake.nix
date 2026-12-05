@@ -263,7 +263,9 @@
       # read-only, so each
       # build starts from a writable copy of it in $TMPDIR (its prebuilt
       # libraries are reused, and what is missing for these flags, such as
-      # the optimised libc, is compiled there, offline).
+      # the optimised libc, is compiled there, offline). JB_VULKAN=ON builds
+      # jitterbug_vk as the WebAssembly stub (CMakeLists.txt), which the
+      # tests' api_backend_stub runs.
       #   tests = true:  the library, its tests and the examples (first-light
       #                  and the demo, their pages' modules too), run under
       #                  Node by ctest (checks.wasm)
@@ -297,7 +299,7 @@
             emcmake cmake -S . -B build -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
               -DJB_WERROR=ON \
-              -DJB_VULKAN=OFF \
+              -DJB_VULKAN=ON \
               -DJB_TESTS=${if tests then "ON" else "OFF"} \
               -DJB_EXAMPLES=ON \
               -DJB_TOOLS=${if tests then "ON" else "OFF"} \
@@ -610,10 +612,11 @@
       # are left out, as the status says; no lavapipe: the Vulkan tests
       # that need a device are left out); then installed, static and shared
       # (also with absolute library and header directories in the prefix),
-      # with the Vulkan backend and without, and for wasm32, into a prefix
-      # that is then moved, and the consumers built against each through
-      # find_package, pkg-config (not wasm) and add_subdirectory, and run,
-      # the Vulkan one with no loader and on lavapipe.
+      # with the Vulkan backend and without, and for wasm32 (with the Vulkan
+      # backend's stub), into a prefix that is then moved, and the consumers
+      # built against each through find_package, pkg-config (not wasm) and
+      # add_subdirectory, and run, the Vulkan one with no loader (the stub
+      # on wasm32) and on lavapipe.
       packageCheck =
         pkgs:
         pkgs.clangStdenv.mkDerivation {
@@ -659,7 +662,7 @@
             export EM_CACHE=$TMPDIR/emscripten-cache
             cp -r ${pkgs.emscripten}/share/emscripten/cache $EM_CACHE
             chmod -R u+w $EM_CACHE
-            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-wasm -DGENERATOR=Ninja \
+            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-wasm -DGENERATOR=Ninja -DVULKAN=ON \
               -DTOOLCHAIN=${pkgs.emscripten}/share/emscripten/cmake/Modules/Platform/Emscripten.cmake \
               -DEMULATOR=${pkgs.nodejs}/bin/node -P tests/package/check.cmake
             runHook postBuild

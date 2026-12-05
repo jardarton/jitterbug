@@ -244,6 +244,7 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     ic.alloc.user = c.alloc_user;
     ic.backend = factory;
     ic.backend_user = user;
+    ic.backend_device = c.backend_device; /* read by the backend in jb_create alone */
     if (factory == NULL && c.backend != NULL) {
         entry.entry = c.backend;
         ic.backend = entry_factory;

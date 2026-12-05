@@ -319,6 +319,19 @@ typedef struct jb_config {
      * the software backend is not tried. 0 (the default): no fallback.
      */
     int backend_fallback;
+    /*
+     * For a backend with several devices, which one: NULL or "" (the
+     * default) for the backend's own choice. For Vulkan (jitterbug_vk.h,
+     * "Choosing the device"): a device's id from jb_vulkan_devices, which
+     * finds the same GPU however the Vulkan loader orders them, or its
+     * index or a part of its name, as JB_VULKAN_DEVICE takes them; it wins
+     * over JB_VULKAN_DEVICE. A device it names that is not there, or that
+     * lacks what the backend needs, makes jb_create fail with
+     * JB_ERROR_UNSUPPORTED, so backend_fallback applies. The software
+     * backend ignores it. Read only during jb_create: the string need not
+     * outlive the call.
+     */
+    const char *backend_device;
 } jb_config;
 
 /* jb_config's capacities: the defaults (for 0) and the largest values. */

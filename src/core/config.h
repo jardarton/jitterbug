@@ -121,6 +121,11 @@ typedef struct jbi_config {
      */
     jbi_backend_factory backend;
     void *backend_user;
+    /* jb_config.backend_device: for a backend with several devices, which
+       one (src/vk/vk.h, "Choosing the device"); NULL or "" for its own
+       choice. Read only while the backend is made; the software backend
+       ignores it. */
+    const char *backend_device;
 } jbi_config;
 
 /* The defaults: scale 1, dither -1, 1 thread, exact_1x 0, affine

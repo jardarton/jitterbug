@@ -183,9 +183,9 @@
  * event comes, so that a later configuration (dithering) cannot change it,
  * and is kept on the CPU in event order with the 32x32-pixel tiles it may
  * write: a fill's rectangle, wrapping; for a triangle, the reach of its
- * spans on each tile row within its bounds (draw.c, jbi_vk_tri_tiles),
+ * spans on each tile row within its bounds (draw.c, rec_blocks),
  * outside which it covers no pixel; for a line, exactly the tiles holding
- * a pixel it draws (jbi_vk_line_tiles: per tile column or row along its
+ * a pixel it draws (rec_blocks: per tile column or row along its
  * major axis, the minor coordinates between those at its ends there); for
  * a rectangle, its bounds. A primitive whose record draws nothing (setup.h) is not kept.
  * QUEUE adds a record and FLUSH draws them all. DRAW adds one and releases it: released
@@ -345,7 +345,8 @@
  * and jbi_fill_rec at scale n, jbi_hline_rec), each with a flag of its
  * pass, in one queue. Scaled records are binned into the same 32x32 1x
  * tiles, by the 1x pixels holding the scaled pixels they may write
- * (jbi_vk_htri_tiles, jbi_vk_hline_tiles, a rectangle's bounds, a fill's
+ * (draw.c, rec_blocks: a triangle's spans, a line's pixels, a rectangle's
+ * bounds, a fill's
  * rectangle, wrapping). A run of records is drawn a chunk at a time, the
  * chunk's records staged once, its 1x records in one dispatch and its
  * scaled ones in another, n workgroups of 128 a tile at scale n (the

@@ -12,13 +12,16 @@
  * thread counts it reports equal soft's; configure to 3x and back keeps
  * VRAM; untextured triangles are drawn as soft draws them (crowded
  * in one tile, more than a dispatch or the queue holds, over every tile,
- * clipped), the tiles they are binned into hold every pixel they cover;
+ * clipped), the tiles they are counted in and the bins they are drawn in
+ * hold every pixel they cover;
  * lines and untextured rectangles are drawn as soft draws them (mixed
  * with triangles and fills in one tile, more than a dispatch or the queue
  * holds, over every tile, at and beyond VRAM's edges, clipped, flat lines
- * dithered and rectangles never), and a line's tiles are exactly those it
- * draws in; the change from drawing at once to a queue keeps released
- * draws, POKEs and queued ones in order, dithering switched off for the
+ * dithered and rectangles never), and a line's tiles and bins are exactly
+ * those it draws in (and every record kind's, at every scale, hold every
+ * pixel it writes, bins of every side from 4 to 128 pixels); the change
+ * from drawing at once to a queue keeps released draws, POKEs and queued
+ * ones in order, dithering switched off for the
  * backend stays off for what was drawn then; textured triangles' CLUT
  * snapshots come in command order (kept across loads over their CLUT,
  * loaded by primitives that draw nothing, after a triangle over the CLUT,
@@ -660,6 +663,139 @@ static void random_tris(int n, int x, int y, int w, int h)
     }
 }
 
+/*
+ * A record's blocks (src/vk/draw.c, rec_blocks) against the pixels it
+ * writes, found by brute force: its 1x tiles (jbi_vk_rec_tiles, which the
+ * hazards count) and, with bins, its bins (jbi_vk_rec_bins) of every side
+ * a jbi_vk_bins holds at its scale, 4 to 128 pixels of its plane (draw.c
+ * draws 32), every pixel written lying in one of each. cover_start for a
+ * record (rec of the pass at scale n: 1 the 1x pass), cover_row for each
+ * run of pixels of a row it writes, cover_end to count the blocks marked
+ * that hold none (and, exact, fail on any).
+ */
+enum { COVER_SHIFT_LO = 2, COVER_SHIFT_HI = 7, COVER_BINS = COVER_SHIFT_HI - COVER_SHIFT_LO + 1 };
+static struct cover {
+    int n, first, bins; /* the scale; the least shift held, if bins */
+    const char *what;
+    jbi_tiles tiles, tiles_seen;
+    jbi_vk_bins bin[COVER_BINS], seen[COVER_BINS];
+    long missed, pixels, marked, empty;
+} cover;
+
+/* An empty set, clearing only the rows marked. */
+static void bins_reset(jbi_vk_bins *b, int n, int shift)
+{
+    for (int r = b->y0; r <= b->y1; ++r)
+        memset(b->row[r], 0, sizeof b->row[r]);
+    b->n = n;
+    b->shift = shift;
+    b->y0 = JBI_VK_BIN_ROWS;
+    b->y1 = -1;
+}
+
+static void cover_start(const void *rec, int n, int bins, const char *what)
+{
+    int first = COVER_SHIFT_LO;
+
+    while ((JBI_VRAM_W * n) >> first > JBI_VK_BIN_COLS ||
+           (JBI_VRAM_H * n) >> first > JBI_VK_BIN_ROWS)
+        ++first;
+    cover.n = n;
+    cover.first = first;
+    cover.bins = bins;
+    cover.what = what;
+    memset(&cover.tiles, 0, sizeof cover.tiles);
+    memset(&cover.tiles_seen, 0, sizeof cover.tiles_seen);
+    jbi_vk_rec_tiles(rec, n, &cover.tiles);
+    for (int s = first; bins && s <= COVER_SHIFT_HI; ++s) {
+        bins_reset(&cover.bin[s - COVER_SHIFT_LO], n, s);
+        bins_reset(&cover.seen[s - COVER_SHIFT_LO], n, s);
+        jbi_vk_rec_bins(rec, &cover.bin[s - COVER_SHIFT_LO]);
+    }
+}
+
+static void cover_miss(const char *grid, int x, int y)
+{
+    char msg[300];
+
+    if (++cover.missed <= 10) {
+        snprintf(msg, sizeof msg, "%dx: %s: pixel (%d, %d) written, its %s not marked", cover.n,
+                 cover.what, x, y, grid);
+        fail(msg);
+    }
+}
+
+/* The pixels x0..x1 of row y of the record's plane, written. */
+static void cover_row(int y, int x0, int x1)
+{
+    int n = cover.n, r = (y / n) >> JBI_TILE_SHIFT;
+
+    if (x0 > x1)
+        return;
+    cover.pixels += x1 - x0 + 1;
+    for (int c = (x0 / n) >> JBI_TILE_SHIFT; c <= (x1 / n) >> JBI_TILE_SHIFT; ++c) {
+        cover.tiles_seen.row[r] |= 1u << c;
+        if (!(cover.tiles.row[r] >> c & 1u))
+            cover_miss("tile", c * n << JBI_TILE_SHIFT > x0 ? c * n << JBI_TILE_SHIFT : x0, y);
+    }
+    for (int s = cover.first; cover.bins && s <= COVER_SHIFT_HI; ++s) {
+        jbi_vk_bins *b = &cover.bin[s - COVER_SHIFT_LO], *seen = &cover.seen[s - COVER_SHIFT_LO];
+        int br = y >> s;
+
+        seen->y0 = br < seen->y0 ? br : seen->y0;
+        seen->y1 = br > seen->y1 ? br : seen->y1;
+        for (int c = x0 >> s; c <= x1 >> s; ++c) {
+            seen->row[br][c >> 5] |= 1u << (c & 31);
+            if (!(b->row[br][c >> 5] >> (c & 31) & 1u)) {
+                char grid[40];
+
+                snprintf(grid, sizeof grid, "bin of %d", 1 << s);
+                cover_miss(grid, c << s > x0 ? c << s : x0, y);
+            }
+        }
+    }
+}
+
+/* The blocks marked that hold no pixel written, counted; with exact,
+   each a failure. */
+static void cover_end(int exact)
+{
+    long extra = 0, marked = 0;
+    char msg[300];
+
+    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
+        marked += jbi_popcount32(cover.tiles.row[r]);
+        extra += jbi_popcount32(cover.tiles.row[r] & ~cover.tiles_seen.row[r]);
+    }
+    for (int s = cover.first; cover.bins && s <= COVER_SHIFT_HI; ++s) {
+        const jbi_vk_bins *b = &cover.bin[s - COVER_SHIFT_LO];
+        const jbi_vk_bins *seen = &cover.seen[s - COVER_SHIFT_LO];
+
+        for (int r = b->y0; r <= b->y1; ++r)
+            for (int w = 0; w < JBI_VK_BIN_WORDS; ++w) {
+                marked += jbi_popcount32(b->row[r][w]);
+                extra += jbi_popcount32(b->row[r][w] & ~seen->row[r][w]);
+            }
+    }
+    cover.marked += marked;
+    cover.empty += extra;
+    if (exact && extra > 0 && ++cover.missed <= 10) {
+        snprintf(msg, sizeof msg, "%dx: %s: %ld blocks marked hold no pixel drawn", cover.n,
+                 cover.what, extra);
+        fail(msg);
+    }
+}
+
+/* The totals, cleared. */
+static void cover_totals(long *missed, long *drawn, long *marked, long *empty)
+{
+    *missed = cover.missed;
+    *drawn = cover.pixels;
+    *marked = cover.marked;
+    *empty = cover.empty;
+    cover.missed = cover.pixels = cover.marked = cover.empty = 0;
+}
+
 /* The first column at or right of the edge a-b on row y (setup.h's
    rule, written out again here). */
 static int edge_col(int ax, int ay, int bx, int by, int y)
@@ -671,22 +807,23 @@ static int edge_col(int ax, int ay, int bx, int by, int y)
 }
 
 /*
- * The tiles the queue bins a triangle into hold every pixel it covers:
- * for many random triangles (small, large, huge, thin, clipped by random
- * windows, beyond VRAM's edges), each row's span by setup.h's rule, in
- * the record's bounds, lies in tiles jbi_vk_tri_tiles marked. CPU only.
+ * The tiles a triangle is counted in and the bins it is drawn in hold
+ * every pixel it covers: for many random triangles (small, large, huge,
+ * thin, clipped by random windows, beyond VRAM's edges), each row's span
+ * by setup.h's rule, in the record's bounds, lies in tiles
+ * jbi_vk_rec_tiles marked, and for every eighth in bins jbi_vk_rec_bins
+ * marked of every side from 4 to 128. CPU only.
  */
 static void test_bins(void)
 {
     static const int spreads[] = {4, 40, 300, 1100};
-    long tris = 0, rows = 0, missed = 0;
-    char msg[200];
+    long tris = 0, rows = 0, missed, drawn, marked, empty;
+    char what[160];
 
     for (int i = 0; i < 200000; ++i) {
         int sp = spreads[below(4)], cx = below(1400) - 200, cy = below(800) - 150, v[6];
         int x0 = below(1024), y0 = below(512), x1, y1;
         jbi_tri_rec r;
-        jbi_tiles t;
         jbi_pass ps;
         jbi_prim p;
 
@@ -709,8 +846,9 @@ static void test_bins(void)
         if (!jbi_rec_tri(&r, &p, &ps))
             continue;
         ++tris;
-        memset(&t, 0, sizeof t);
-        jbi_vk_tri_tiles(&r, &t);
+        snprintf(what, sizeof what, "triangle (%d, %d) (%d, %d) (%d, %d) in (%d, %d)-(%d, %d)",
+                 v[0], v[1], v[2], v[3], v[4], v[5], x0, y0, x1, y1);
+        cover_start(&r, 1, i % 8 == 0, what);
         for (int y = r.d.y0; y <= r.d.y1; ++y) {
             int xl = edge_col(r.tx, r.ty, r.bx, r.by, y);
             int xr = y < r.my ? edge_col(r.tx, r.ty, r.mx, r.my, y)
@@ -724,17 +862,14 @@ static void test_bins(void)
             xl = xl < r.d.x0 ? r.d.x0 : xl;
             xr = xr > r.d.x1 + 1 ? r.d.x1 + 1 : xr;
             ++rows;
-            for (int c = xl >> 5; xl < xr && c <= (xr - 1) >> 5; ++c)
-                if (!(t.row[y >> 5] & 1u << c) && ++missed <= 5) {
-                    snprintf(msg, sizeof msg,
-                             "triangle (%d, %d) (%d, %d) (%d, %d): row %d covers tile column %d, "
-                             "not binned",
-                             v[0], v[1], v[2], v[3], v[4], v[5], y, c);
-                    fail(msg);
-                }
+            cover_row(y, xl, xr - 1);
         }
+        cover_end(0);
     }
-    printf("bins: %ld triangles, %ld rows, every covered tile binned\n", tris, rows);
+    cover_totals(&missed, &drawn, &marked, &empty);
+    printf("bins: %ld triangles, %ld rows, %ld pixels, every one in its tiles and bins; %ld of "
+           "%ld blocks marked hold none\n",
+           tris, rows, drawn, empty, marked);
     checks += 1;
     if (missed > 0 || tris < 10000)
         fail("triangles' bins");
@@ -1062,22 +1197,22 @@ static void random_line_ends(int *v)
 }
 
 /*
- * The tiles the queue bins a line into are exactly those holding a pixel
- * it draws: for many random lines (every shape above, clipped by random
- * windows, beyond VRAM's edges, too long to draw), each step's pixel by
- * setup.h's rule (written out again here), where it is in the record's
- * bounds, lies in a tile jbi_vk_line_tiles marked, and every tile marked
- * holds one. CPU only.
+ * The tiles a line is counted in and the bins it is drawn in are exactly
+ * those holding a pixel it draws: for many random lines (every shape
+ * above, clipped by random windows, beyond VRAM's edges, too long to
+ * draw), each step's pixel by setup.h's rule (written out again here),
+ * where it is in the record's bounds, lies in a tile jbi_vk_rec_tiles
+ * marked and (every fourth line) a bin jbi_vk_rec_bins marked of every
+ * side from 4 to 128, and every tile and bin marked holds one. CPU only.
  */
 static void test_line_bins(void)
 {
-    long lines = 0, pixels_drawn = 0, missed = 0, extra = 0;
-    char msg[200];
+    long lines = 0, missed, drawn, marked, empty;
+    char what[160];
 
     for (int i = 0; i < 200000; ++i) {
         int v[4], x0 = below(1024), y0 = below(512), x1, y1;
         jbi_line_rec r;
-        jbi_tiles t, want;
         jbi_pass ps;
         jbi_prim p;
 
@@ -1097,9 +1232,9 @@ static void test_line_bins(void)
         if (!jbi_rec_line(&r, &p, &ps))
             continue;
         ++lines;
-        memset(&t, 0, sizeof t);
-        memset(&want, 0, sizeof want);
-        jbi_vk_line_tiles(&r, &t);
+        snprintf(what, sizeof what, "line (%d, %d) (%d, %d) in (%d, %d)-(%d, %d)", v[0], v[1],
+                 v[2], v[3], x0, y0, x1, y1);
+        cover_start(&r, 1, i % 4 == 0, what);
         for (int k = 0; k <= r.steps; ++k) {
             int px, py;
 
@@ -1115,29 +1250,15 @@ static void test_line_bins(void)
             }
             if (px < r.d.x0 || px > r.d.x1 || py < r.d.y0 || py > r.d.y1)
                 continue;
-            ++pixels_drawn;
-            want.row[py >> 5] |= 1u << (px >> 5);
-            if (!(t.row[py >> 5] & 1u << (px >> 5)) && ++missed <= 5) {
-                snprintf(msg, sizeof msg,
-                         "line (%d, %d) (%d, %d) in (%d, %d)-(%d, %d): pixel (%d, %d) not binned",
-                         v[0], v[1], v[2], v[3], x0, y0, x1, y1, px, py);
-                fail(msg);
-            }
+            cover_row(py, px, px);
         }
-        for (int row = 0; row < JBI_TILE_ROWS; ++row)
-            if ((t.row[row] & ~want.row[row]) != 0 && ++extra <= 5) {
-                snprintf(msg, sizeof msg,
-                         "line (%d, %d) (%d, %d) in (%d, %d)-(%d, %d): tile row %d binned "
-                         "%08x, drawn %08x",
-                         v[0], v[1], v[2], v[3], x0, y0, x1, y1, row, t.row[row],
-                         want.row[row]);
-                fail(msg);
-            }
+        cover_end(1);
     }
-    printf("line bins: %ld lines, %ld pixels, exactly the tiles drawn binned\n", lines,
-           pixels_drawn);
+    cover_totals(&missed, &drawn, &marked, &empty);
+    printf("line bins: %ld lines, %ld pixels, exactly the tiles and bins drawn marked\n", lines,
+           drawn);
     checks += 1;
-    if (missed > 0 || extra > 0 || lines < 50000)
+    if (missed > 0 || empty > 0 || lines < 50000)
         fail("lines' bins");
 }
 
@@ -2901,22 +3022,24 @@ static void count_clamps(const jbi_htri_rec *r, long *below_lo, long *above_hi, 
 }
 
 /*
- * The tiles a scaled record is binned into hold every scaled pixel it
- * draws, at every scale from 2 to 8, CPU only: triangles with sub-pixel
- * vertices (anywhere in the precise slack, slivers of doubled area one,
- * at and beyond VRAM's edges, clipped by random windows), every covered
- * pixel of every row by setup.h's rule written out again; lines with
- * sub-pixel ends, every pixel drawn (setup.h, "Lines scaled"). The tiles
- * marked with no pixel are counted (triangles are binned by each tile
- * row's span extremes, lines by each tile column's minor extremes, so
+ * The tiles a scaled record is counted in and the bins it is drawn in
+ * hold every scaled pixel it draws, at every scale from 2 to 8, CPU only:
+ * triangles with sub-pixel vertices (anywhere in the precise slack,
+ * slivers of doubled area one, at and beyond VRAM's edges, clipped by
+ * random windows), every covered pixel of every row by setup.h's rule
+ * written out again; lines with sub-pixel ends, every pixel drawn
+ * (setup.h, "Lines scaled"). Bins of every side jbi_vk_bins holds at the
+ * scale, to 128 (from 8 at 2x, 16 at 3x and 4x, 32 above). The blocks
+ * marked with no pixel are counted (triangles are binned by each block
+ * row's span extremes, lines by each block column's minor extremes, so
  * both may mark a few).
  */
 static void test_scaled_bins(void)
 {
-    char msg[200];
+    char what[200];
 
     for (int n = 2; n <= JBI_MAX_SCALE; ++n) {
-        long tris = 0, pixels_seen = 0, missed = 0, marked = 0, used = 0, lines = 0;
+        long tris = 0, lines = 0, missed, drawn, marked, empty;
         jbi_pass ps;
 
         memset(&ps, 0, sizeof ps);
@@ -2925,7 +3048,6 @@ static void test_scaled_bins(void)
             static const int spreads[] = {3, 40, 200, 3, 40, 200, 3, 1000};
             int sp = spreads[below(8)], cx = below(1300) - 150, cy = below(700) - 100;
             jbi_htri_rec r;
-            jbi_tiles t, seen;
             jbi_prim p;
 
             scaled_prim(&p, 0, 0);
@@ -2945,9 +3067,9 @@ static void test_scaled_bins(void)
             if (!jbi_rec_htri(&r, &p, &ps))
                 continue;
             ++tris;
-            memset(&t, 0, sizeof t);
-            memset(&seen, 0, sizeof seen);
-            jbi_vk_htri_tiles(&r, &t);
+            snprintf(what, sizeof what, "triangle (%d, %d) (%d, %d) (%d, %d)", p.u.tri.qx[0],
+                     p.u.tri.qy[0], p.u.tri.qx[1], p.u.tri.qy[1], p.u.tri.qx[2], p.u.tri.qy[2]);
+            cover_start(&r, n, 1, what);
             for (int y = r.d.y0; y <= r.d.y1; ++y) {
                 long long yq = (long long)y * 256;
                 long long ndl = (long long)r.tx * (r.by - r.ty) + (yq - r.ty) * (r.bx - r.tx);
@@ -2972,29 +3094,12 @@ static void test_scaled_bins(void)
                 }
                 xl = xl < r.d.x0 ? r.d.x0 : xl;
                 xr = xr > r.d.x1 + 1 ? r.d.x1 + 1 : xr;
-                for (int x = xl; x < xr; ++x) {
-                    int tc = (x / n) >> 5, tr = (y / n) >> 5;
-
-                    ++pixels_seen;
-                    seen.row[tr] |= 1u << tc;
-                    if (!(t.row[tr] & 1u << tc) && ++missed <= 5) {
-                        snprintf(msg, sizeof msg,
-                                 "%dx: triangle (%d, %d) (%d, %d) (%d, %d): scaled pixel (%d, %d) "
-                                 "in tile (%d, %d), not binned",
-                                 n, p.u.tri.qx[0], p.u.tri.qy[0], p.u.tri.qx[1], p.u.tri.qy[1],
-                                 p.u.tri.qx[2], p.u.tri.qy[2], x, y, tc, tr);
-                        fail(msg);
-                    }
-                }
+                cover_row(y, xl, xr - 1);
             }
-            for (int k = 0; k < JBI_TILE_ROWS; ++k) {
-                marked += jbi_popcount32(t.row[k]);
-                used += jbi_popcount32(seen.row[k]);
-            }
+            cover_end(0);
         }
         for (int i = 0; i < 1500; ++i) {
             jbi_hline_rec l;
-            jbi_tiles t, seen;
             jbi_prim p;
             int v[4];
 
@@ -3013,44 +3118,123 @@ static void test_scaled_bins(void)
             if (!jbi_rec_hline(&l, &p, &ps))
                 continue;
             ++lines;
-            memset(&t, 0, sizeof t);
-            memset(&seen, 0, sizeof seen);
-            jbi_vk_hline_tiles(&l, &t);
+            snprintf(what, sizeof what, "line (%d, %d) (%d, %d)", p.u.line.qx[0], p.u.line.qy[0],
+                     p.u.line.qx[1], p.u.line.qy[1]);
+            cover_start(&l, n, 1, what);
             for (int m = l.ms; m <= l.me; ++m) {
                 int minor = l.major ^ 1;
                 int lo = jbi_line_nearest(l.p0[minor], l.p1[minor], 2 * (int64_t)(m - l.ms) - (n - 1),
                                           2 * (int64_t)l.len, l.major == 0);
 
                 for (int k = lo; k < lo + n; ++k) {
-                    int x = l.major == 0 ? m : k, y = l.major == 0 ? k : m, tc, tr;
+                    int x = l.major == 0 ? m : k, y = l.major == 0 ? k : m;
 
-                    if (x < l.d.x0 || x > l.d.x1 || y < l.d.y0 || y > l.d.y1)
-                        continue;
-                    tc = (x / n) >> 5;
-                    tr = (y / n) >> 5;
-                    ++pixels_seen;
-                    seen.row[tr] |= 1u << tc;
-                    if (!(t.row[tr] & 1u << tc) && ++missed <= 10) {
-                        snprintf(msg, sizeof msg,
-                                 "%dx: line (%d, %d) (%d, %d): scaled pixel (%d, %d) in tile "
-                                 "(%d, %d), not binned",
-                                 n, p.u.line.qx[0], p.u.line.qy[0], p.u.line.qx[1],
-                                 p.u.line.qy[1], x, y, tc, tr);
-                        fail(msg);
-                    }
+                    if (x >= l.d.x0 && x <= l.d.x1 && y >= l.d.y0 && y <= l.d.y1)
+                        cover_row(y, x, x);
                 }
             }
-            for (int k = 0; k < JBI_TILE_ROWS; ++k) {
-                marked += jbi_popcount32(t.row[k]);
-                used += jbi_popcount32(seen.row[k]);
-            }
+            cover_end(0);
         }
-        printf("scaled bins %dx: %ld triangles, %ld lines, %ld pixels, every one binned; %ld of "
-               "%ld tiles marked hold none\n",
-               n, tris, lines, pixels_seen, marked - used, marked);
+        cover_totals(&missed, &drawn, &marked, &empty);
+        printf("scaled bins %dx: %ld triangles, %ld lines, %ld pixels, every one in its tiles "
+               "and bins; %ld of %ld blocks marked hold none\n",
+               n, tris, lines, drawn, empty, marked);
         ++checks;
         if (missed > 0 || tris < 700 || lines < 300)
             fail("scaled bins");
+    }
+}
+
+/*
+ * The same for rectangles and fills, in the 1x pass and the scaled pass
+ * at every scale from 2 to 8, CPU only: rectangles of every size at and
+ * beyond VRAM's edges, clipped by random windows, writing every pixel of
+ * their bounds; fills of every size to all of VRAM, wrapping at both
+ * edges, writing each 1x pixel's n x n pixels of the pass. Their blocks
+ * are exactly those holding a pixel written.
+ */
+static void test_rect_fill_bins(void)
+{
+    char what[200];
+
+    for (int n = 1; n <= JBI_MAX_SCALE; ++n) {
+        long rects = 0, fills = 0, missed, drawn, marked, empty;
+        jbi_pass ps;
+
+        memset(&ps, 0, sizeof ps);
+        ps.scale = n;
+        for (int i = 0; i < 300; ++i) {
+            static const int sizes[] = {1, 8, 40, 300, 1100};
+            jbi_rect_rec r;
+            jbi_prim p;
+
+            memset(&p, 0, sizeof p);
+            p.kind = JBI_PRIM_RECT;
+            p.u.rect.w = 1 + below(sizes[below(5)]);
+            p.u.rect.h = 1 + below(sizes[below(4)]);
+            p.u.rect.x = below(1024 + p.u.rect.w) - p.u.rect.w;
+            p.u.rect.y = below(512 + p.u.rect.h) - p.u.rect.h;
+            p.u.rect.r = p.u.rect.g = p.u.rect.b = 100;
+            p.clip_x1 = 1023;
+            p.clip_y1 = 511;
+            if (below(2)) {
+                p.clip_x0 = (int16_t)below(1024);
+                p.clip_y0 = (int16_t)below(512);
+                p.clip_x1 = (int16_t)(p.clip_x0 + below(1024 - p.clip_x0));
+                p.clip_y1 = (int16_t)(p.clip_y0 + below(512 - p.clip_y0));
+            }
+            p.row0 = (int16_t)(p.u.rect.y < 0 ? 0 : p.u.rect.y);
+            p.row1 = (int16_t)(p.u.rect.y + p.u.rect.h - 1 > 511 ? 511
+                                                                 : p.u.rect.y + p.u.rect.h - 1);
+            if (!jbi_rec_rect(&r, &p, &ps))
+                continue;
+            ++rects;
+            snprintf(what, sizeof what, "rectangle %d x %d at (%d, %d) in (%d, %d)-(%d, %d)",
+                     p.u.rect.w, p.u.rect.h, p.u.rect.x, p.u.rect.y, p.clip_x0, p.clip_y0,
+                     p.clip_x1, p.clip_y1);
+            cover_start(&r, n, 1, what);
+            for (int y = r.d.y0; y <= r.d.y1; ++y)
+                cover_row(y, r.d.x0, r.d.x1);
+            cover_end(1);
+        }
+        for (int i = 0; i < 300; ++i) {
+            static const int sizes[] = {1, 16, 200, 1024, 1100};
+            jbi_fill_rec f;
+            jbi_prim p;
+            int w, h;
+
+            memset(&p, 0, sizeof p);
+            p.kind = JBI_PRIM_FILL;
+            p.u.fill.x = below(1024);
+            p.u.fill.y = below(512);
+            p.u.fill.w = below(sizes[below(5)] + 1);
+            p.u.fill.h = below(sizes[below(5)] / 2 + 1);
+            p.u.fill.color = 0x1234;
+            jbi_rec_fill(&f, &p, &ps);
+            ++fills;
+            snprintf(what, sizeof what, "fill %d x %d at (%d, %d)", f.w, f.h, f.x, f.y);
+            cover_start(&f, n, 1, what);
+            w = f.w > JBI_VRAM_W ? JBI_VRAM_W : f.w;
+            h = f.h > JBI_VRAM_H ? JBI_VRAM_H : f.h;
+            for (int j = 0; w > 0 && j < h; ++j) {
+                int y = (f.y + j) & (JBI_VRAM_H - 1), a = f.x & (JBI_VRAM_W - 1);
+                int b = a + w - 1; /* a to b, 1x, wrapping past 1023 */
+
+                for (int k = 0; k < n; ++k) {
+                    cover_row(y * n + k, a * n, (b < JBI_VRAM_W ? b + 1 : JBI_VRAM_W) * n - 1);
+                    if (b >= JBI_VRAM_W)
+                        cover_row(y * n + k, 0, (b - JBI_VRAM_W + 1) * n - 1);
+                }
+            }
+            cover_end(1);
+        }
+        cover_totals(&missed, &drawn, &marked, &empty);
+        printf("rectangle and fill bins %dx: %ld rectangles, %ld fills, %ld pixels, exactly "
+               "their tiles and bins marked\n",
+               n, rects, fills, drawn);
+        ++checks;
+        if (missed > 0 || empty > 0 || rects < 100 || fills < 300)
+            fail("rectangles' and fills' bins");
     }
 }
 
@@ -6841,6 +7025,7 @@ int main(int argc, char **argv)
     PART(test_persp_extremes());
     PART(test_textured_rects());
     PART(test_scaled_bins());
+    PART(test_rect_fill_bins());
     PART(test_scaled_draw());
     PART(test_scaled_routes());
     PART(test_scaled_spans());

@@ -196,7 +196,75 @@ int jbi_vk_draws(const jbi_prim *p)
 }
 
 /* ------------------------------------------------------------------------ */
-/* The tiles a triangle may write */
+/* Blocks: the tiles and the bins a record may write */
+
+/*
+ * A record is counted in two grids of square blocks of its pass's plane
+ * (the 1x plane, or the scaled plane at scale n, whose pixel (x, y) lies
+ * in 1x pixel (x / n, y / n)): the 1x tiles (src/raster/policy.h), 32 n
+ * of its pixels a side, which every hazard counts (the policy's, and
+ * jbi_vk_queue_add's), and bins, 1 << shift a side (vk.h,
+ * jbi_vk_bins), which would say which pixels' invocations evaluate it.
+ * Both must hold every pixel it can write. The functions below find a
+ * record's blocks of any side, from the extremes of what it writes over
+ * each block row or column, so each argument holds whatever the side. A
+ * block missing is a pixel bug; an extra block only costs time.
+ */
+typedef struct blocks {
+    int side;          /* a block's side, in the pass's pixels */
+    jbi_tiles *tiles;  /* the 1x tiles (side 32 n), or */
+    jbi_vk_bins *bins; /* bins (side 1 << bins->shift) */
+} blocks;
+
+/* Bins bx0..bx1 of rows by0..by1 marked. */
+static void bins_set(jbi_vk_bins *b, int bx0, int by0, int bx1, int by1)
+{
+    for (int r = by0; r <= by1; ++r)
+        for (int w = bx0 >> 5; w <= bx1 >> 5; ++w) {
+            int lo = w == bx0 >> 5 ? bx0 & 31 : 0, hi = w == bx1 >> 5 ? bx1 & 31 : 31;
+
+            b->row[r][w] |= (hi == 31 ? ~0u : (1u << (hi + 1)) - 1) & ~((1u << lo) - 1);
+        }
+    b->y0 = by0 < b->y0 ? by0 : b->y0;
+    b->y1 = by1 > b->y1 ? by1 : b->y1;
+}
+
+/* Marks the blocks holding pixels x0..x1 of rows y0..y1 of the pass's
+   plane (x0 <= x1, y0 <= y1, all in the plane). */
+static void blocks_mark(const blocks *o, int x0, int y0, int x1, int y1)
+{
+    int bx0 = x0 / o->side, by0 = y0 / o->side, bx1 = x1 / o->side, by1 = y1 / o->side;
+
+    if (o->tiles != NULL)
+        jbi_tiles_mark(o->tiles, bx0 << JBI_TILE_SHIFT, by0 << JBI_TILE_SHIFT,
+                       (bx1 - bx0 + 1) << JBI_TILE_SHIFT, (by1 - by0 + 1) << JBI_TILE_SHIFT);
+    else
+        bins_set(o->bins, bx0, by0, bx1, by1);
+}
+
+/* A fill's, in 1x pixels that may wrap at the VRAM edges (as
+   jbi_tiles_mark takes them), in the pass at scale n: each 1x pixel's
+   n x n pixels of the pass. Nothing for an empty one. */
+static void blocks_fill(const blocks *o, int n, int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0)
+        return;
+    if (w >= JBI_VRAM_W)
+        x = 0, w = JBI_VRAM_W;
+    if (h >= JBI_VRAM_H)
+        y = 0, h = JBI_VRAM_H;
+    x &= JBI_VRAM_W - 1;
+    y &= JBI_VRAM_H - 1;
+    if (x + w > JBI_VRAM_W) {
+        blocks_fill(o, n, 0, y, x + w - JBI_VRAM_W, h);
+        w = JBI_VRAM_W - x;
+    }
+    if (y + h > JBI_VRAM_H) {
+        blocks_fill(o, n, x, 0, w, y + h - JBI_VRAM_H);
+        h = JBI_VRAM_H - y;
+    }
+    blocks_mark(o, x * n, y * n, (x + w) * n - 1, (y + h) * n - 1);
+}
 
 static int floor_div(int n, int d) /* d > 0 */
 {
@@ -227,22 +295,25 @@ static void row_span(const jbi_tri_rec *t, int y, int *l, int *r)
 }
 
 /*
- * The tiles of each tile row that the triangle's spans can reach. On the
- * rows ya..yb a tile row has of the record's, the spans' left ends are
+ * The blocks of each block row that a triangle's spans can reach. On the
+ * rows ya..yb a block row has of the record's, the spans' left ends are
  * one edge's columns and their right ends another's (the long edge, or
  * the short edge top-mid on rows above my and mid-bot from my on). An
  * edge's column, ceil of a linear function of y, is monotonic in y, so
  * over rows one edge serves it is least and greatest at their first and
  * last; those are among ya, yb, my - 1 and my. So the least left end and
  * the greatest right end over the four (those in ya..yb) bound every
- * span: no pixel the triangle covers lies outside the tiles marked, which
- * are those of [least left, greatest right) within the bounds
- * (vk_backend checks it against every row of many triangles).
+ * span, whichever rows ya..yb are: no pixel the triangle covers lies
+ * outside the blocks marked, which are those of [least left, greatest
+ * right) within the bounds, on the block row (vk_backend checks it
+ * against every row of many triangles, tiles and bins of every side).
  */
-void jbi_vk_tri_tiles(const jbi_tri_rec *t, jbi_tiles *out)
+static void tri_blocks(const jbi_tri_rec *t, const blocks *o)
 {
-    for (int row = t->d.y0 >> JBI_TILE_SHIFT; row <= t->d.y1 >> JBI_TILE_SHIFT; ++row) {
-        int ya = row << JBI_TILE_SHIFT, yb = ya + (1 << JBI_TILE_SHIFT) - 1;
+    int side = o->side;
+
+    for (int row = t->d.y0 / side; row <= t->d.y1 / side; ++row) {
+        int ya = row * side, yb = ya + side - 1;
         int ys[4], lo = t->d.x1 + 1, hi = t->d.x0;
 
         ya = ya < t->d.y0 ? t->d.y0 : ya;
@@ -263,12 +334,9 @@ void jbi_vk_tri_tiles(const jbi_tri_rec *t, jbi_tiles *out)
         lo = lo < t->d.x0 ? t->d.x0 : lo;
         hi = hi > t->d.x1 + 1 ? t->d.x1 + 1 : hi;
         if (lo < hi)
-            jbi_tiles_mark(out, lo, ya, hi - lo, 1);
+            blocks_mark(o, lo, ya, hi - 1, yb);
     }
 }
-
-/* ------------------------------------------------------------------------ */
-/* The tiles a line may write */
 
 /* The minor offset at step i (num = i d), as setup.h and the software
    backend (src/soft/raster.c, line_minor) round it: steps > 0. */
@@ -289,24 +357,26 @@ static int line_at(const jbi_line_rec *l, int m)
 }
 
 /*
- * Exactly the tiles holding a pixel the line draws. A line has one pixel
+ * Exactly the blocks holding a pixel the line draws. A line has one pixel
  * per major coordinate (x along x, y along y) in [ax, ax + sgn steps],
  * and its minor coordinate moves monotonically and by at most one a step
- * (|minor difference| <= steps). So for each tile column (tile row along
- * y) the line crosses within the record's bounds, its pixels there take
- * every minor coordinate between those at the first and the last major
- * coordinate in it; the pixels drawn, those of them inside the bounds'
- * minor range, take every coordinate of that range's overlap, and the
- * tiles marked are those of the overlap, no more and no fewer
- * (vk_backend checks both against every pixel of many lines).
+ * (|minor difference| <= steps). So for each block column (block row
+ * along y) the line crosses within the record's bounds, its pixels there
+ * take every minor coordinate between those at the first and the last
+ * major coordinate in it; the pixels drawn, those of them inside the
+ * bounds' minor range, take every coordinate of that range's overlap,
+ * and the blocks marked are those of the overlap, no more and no fewer,
+ * whatever the side (vk_backend checks both against every pixel of many
+ * lines).
  */
-void jbi_vk_line_tiles(const jbi_line_rec *l, jbi_tiles *out)
+static void line_blocks(const jbi_line_rec *l, const blocks *o)
 {
+    int side = o->side;
     int lo0 = l->x_major ? l->d.x0 : l->d.y0, hi0 = l->x_major ? l->d.x1 : l->d.y1;
     int mlo = l->x_major ? l->d.y0 : l->d.x0, mhi = l->x_major ? l->d.y1 : l->d.x1;
 
-    for (int t = lo0 >> JBI_TILE_SHIFT; t <= hi0 >> JBI_TILE_SHIFT; ++t) {
-        int a = t << JBI_TILE_SHIFT, b = a + (1 << JBI_TILE_SHIFT) - 1, ma, mb, lo, hi;
+    for (int t = lo0 / side; t <= hi0 / side; ++t) {
+        int a = t * side, b = a + side - 1, ma, mb, lo, hi;
 
         a = a < lo0 ? lo0 : a;
         b = b > hi0 ? hi0 : b;
@@ -319,21 +389,17 @@ void jbi_vk_line_tiles(const jbi_line_rec *l, jbi_tiles *out)
         if (lo > hi)
             continue;
         if (l->x_major)
-            jbi_tiles_mark(out, a, lo, b - a + 1, hi - lo + 1);
+            blocks_mark(o, a, lo, b, hi);
         else
-            jbi_tiles_mark(out, lo, a, hi - lo + 1, b - a + 1);
+            blocks_mark(o, lo, a, hi, b);
     }
 }
 
-/* ------------------------------------------------------------------------ */
-/* The tiles a scaled record may write */
-
 /*
  * The scaled pass (setup.h: jbi_htri_rec, jbi_rect_rec at scale n,
- * jbi_hline_rec) draws into the scaled plane, whose pixel (x, y) lies in
- * 1x pixel (x / n, y / n); its records are binned into the same 1x tiles
- * as the 1x pass's (each n 32 by n 32 scaled pixels), by the 1x pixels
- * holding the scaled pixels they may write.
+ * jbi_hline_rec) draws into the scaled plane: its records' blocks are
+ * those of the scaled pixels they may write, a 1x tile of it the 32 n by
+ * 32 n scaled pixels of 32 x 32 1x ones.
  */
 
 /* The first scaled column at or right of the edge a-b on the row at yq
@@ -359,24 +425,23 @@ static void hrow_span(const jbi_htri_rec *t, int y, int *l, int *r)
 }
 
 /*
- * As jbi_vk_tri_tiles, on scaled rows: on the scaled rows ya..yb a tile
- * row of n 32 scaled rows has of the record's, each span end is one
- * edge's column, ceil of a linear function of the row, so monotonic over
- * the rows one edge serves; the short edge top-mid serves the rows with
- * 256 y < my, below ym = ceil(my / 256), and mid-bot the rest. So the
- * least left end and the greatest right end over ya, yb, ym - 1 and ym
- * (those in ya..yb) bound every span, and the 1x tiles marked are those
- * of the 1x columns holding [least left, greatest right) within the
- * bounds, on the tile row (vk_backend checks it against every row of
- * many triangles at every scale).
+ * As tri_blocks, on scaled rows: on the scaled rows ya..yb a block row
+ * has of the record's, each span end is one edge's column, ceil of a
+ * linear function of the row, so monotonic over the rows one edge
+ * serves; the short edge top-mid serves the rows with 256 y < my, below
+ * ym = ceil(my / 256), and mid-bot the rest. So the least left end and
+ * the greatest right end over ya, yb, ym - 1 and ym (those in ya..yb)
+ * bound every span, and the blocks marked are those of [least left,
+ * greatest right) within the bounds, on the block row (vk_backend checks
+ * it against every row of many triangles at every scale, tiles and bins).
  */
-void jbi_vk_htri_tiles(const jbi_htri_rec *t, jbi_tiles *out)
+static void htri_blocks(const jbi_htri_rec *t, const blocks *o)
 {
-    int n = t->n, rows = n << JBI_TILE_SHIFT;
+    int side = o->side;
     int ym = (int)jbi_w_ceildiv64(t->my, 256);
 
-    for (int row = t->d.y0 / rows; row <= t->d.y1 / rows; ++row) {
-        int ya = row * rows, yb = ya + rows - 1;
+    for (int row = t->d.y0 / side; row <= t->d.y1 / side; ++row) {
+        int ya = row * side, yb = ya + side - 1;
         int ys[4], lo = t->d.x1 + 1, hi = t->d.x0;
 
         ya = ya < t->d.y0 ? t->d.y0 : ya;
@@ -397,7 +462,7 @@ void jbi_vk_htri_tiles(const jbi_htri_rec *t, jbi_tiles *out)
         lo = lo < t->d.x0 ? t->d.x0 : lo;
         hi = hi > t->d.x1 + 1 ? t->d.x1 + 1 : hi;
         if (lo < hi)
-            jbi_tiles_mark(out, lo / n, ya / n, (hi - 1) / n - lo / n + 1, yb / n - ya / n + 1);
+            blocks_mark(o, lo, ya, hi - 1, yb);
     }
 }
 
@@ -414,21 +479,21 @@ static int hline_lo(const jbi_hline_rec *l, int m)
 /*
  * A scaled line draws, at each major pixel m in [ms, me], the n minor
  * pixels from hline_lo(m), which is monotonic in m (the nearest pixel to
- * a point moving along the line). So over the major pixels a tile column
- * (tile row along y) holds within the bounds, its minor pixels lie
- * between the least and the greatest of hline_lo at the first and the
- * last of them, plus n - 1: the tiles marked are those of that range
- * within the bounds' minor range (vk_backend checks every pixel of many
- * lines at every scale against them).
+ * a point moving along the line). So over the major pixels a block
+ * column (block row along y) holds within the bounds, its minor pixels
+ * lie between the least and the greatest of hline_lo at the first and
+ * the last of them, plus n - 1: the blocks marked are those of that
+ * range within the bounds' minor range (vk_backend checks every pixel of
+ * many lines at every scale against them, tiles and bins).
  */
-void jbi_vk_hline_tiles(const jbi_hline_rec *l, jbi_tiles *out)
+static void hline_blocks(const jbi_hline_rec *l, const blocks *o)
 {
-    int n = l->n, cols = n << JBI_TILE_SHIFT;
+    int n = l->n, side = o->side;
     int lo0 = l->major == 0 ? l->d.x0 : l->d.y0, hi0 = l->major == 0 ? l->d.x1 : l->d.y1;
     int mlo = l->major == 0 ? l->d.y0 : l->d.x0, mhi = l->major == 0 ? l->d.y1 : l->d.x1;
 
-    for (int t = lo0 / cols; t <= hi0 / cols; ++t) {
-        int a = t * cols, b = a + cols - 1, ma, mb, lo, hi;
+    for (int t = lo0 / side; t <= hi0 / side; ++t) {
+        int a = t * side, b = a + side - 1, ma, mb, lo, hi;
 
         a = a < lo0 ? lo0 : a;
         b = b > hi0 ? hi0 : b;
@@ -441,39 +506,97 @@ void jbi_vk_hline_tiles(const jbi_hline_rec *l, jbi_tiles *out)
         if (lo > hi)
             continue;
         if (l->major == 0)
-            jbi_tiles_mark(out, a / n, lo / n, b / n - a / n + 1, hi / n - lo / n + 1);
+            blocks_mark(o, a, lo, b, hi);
         else
-            jbi_tiles_mark(out, lo / n, a / n, hi / n - lo / n + 1, b / n - a / n + 1);
+            blocks_mark(o, lo, a, hi, b);
     }
+}
+
+/*
+ * The blocks of the record at rec, of the pass at scale n (1: the 1x
+ * pass's kinds, else the scaled pass's): a fill's rectangle, wrapping
+ * (in either pass, its 1x pixels' pixels of the pass); a rectangle's
+ * bounds, every pixel of which it may write (a textured one keeps texel
+ * 0's pixels, but the bounds still hold them); triangles and lines above.
+ */
+static void rec_blocks(const uint32_t *rec, int n, const blocks *o)
+{
+    if (rec[0] == JBI_PRIM_FILL) {
+        jbi_fill_rec f;
+
+        memcpy(&f, rec, sizeof f);
+        blocks_fill(o, n, f.x, f.y, f.w, f.h);
+    } else if (rec[0] == JBI_PRIM_RECT) {
+        jbi_rect_rec r;
+
+        memcpy(&r, rec, sizeof r);
+        blocks_mark(o, r.d.x0, r.d.y0, r.d.x1, r.d.y1);
+    } else if (rec[0] == JBI_PRIM_LINE && n == 1) {
+        jbi_line_rec l;
+
+        memcpy(&l, rec, sizeof l);
+        line_blocks(&l, o);
+    } else if (rec[0] == JBI_PRIM_LINE) {
+        jbi_hline_rec l;
+
+        memcpy(&l, rec, sizeof l);
+        hline_blocks(&l, o);
+    } else if (n == 1) {
+        jbi_tri_rec t;
+
+        memcpy(&t, rec, sizeof t);
+        tri_blocks(&t, o);
+    } else {
+        jbi_htri_rec t;
+
+        memcpy(&t, rec, sizeof t);
+        htri_blocks(&t, o);
+    }
+}
+
+void jbi_vk_rec_tiles(const void *rec, int n, jbi_tiles *out)
+{
+    blocks o = {n << JBI_TILE_SHIFT, out, NULL};
+
+    rec_blocks(rec, n, &o);
+}
+
+void jbi_vk_rec_bins(const void *rec, jbi_vk_bins *out)
+{
+    blocks o = {1 << out->shift, NULL, out};
+
+    rec_blocks(rec, out->n, &o);
+}
+
+void jbi_vk_bins_init(jbi_vk_bins *b, int n, int shift)
+{
+    memset(b, 0, sizeof *b);
+    b->n = n;
+    b->shift = shift;
+    b->y0 = JBI_VK_BIN_ROWS;
+    b->y1 = -1;
 }
 
 /* ------------------------------------------------------------------------ */
 /* The queue */
 
-
-/* A line's record at `at` and its tiles; its words, 0 if it draws
-   nothing. */
-static uint32_t add_line(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jbi_pass *ps)
+/* A line's record at `at`; its words, 0 if it draws nothing. */
+static uint32_t add_line(uint32_t *at, const jbi_prim *p, const jbi_pass *ps)
 {
     jbi_line_rec r;
 
     if (!jbi_rec_line(&r, p, ps))
         return 0;
     memcpy(at, &r, sizeof r);
-    jbi_vk_line_tiles(&r, t);
     return LINE_WORDS;
 }
 
-/* A rectangle's: its bounds, every pixel of which it may write (a
-   textured one keeps texel 0's pixels, but the bounds still hold
-   them), in 1x pixels at either scale. A textured one's palette is the
-   pool slot `slot`, as a triangle's (record_1x). */
-static uint32_t add_rect(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jbi_pass *ps,
-                         int slot)
+/* A rectangle's, at either scale. A textured one's palette is the pool
+   slot `slot`, as a triangle's (record_1x). */
+static uint32_t add_rect(uint32_t *at, const jbi_prim *p, const jbi_pass *ps, int slot)
 {
     jbi_rect_rec r;
     jbi_prim q = *p;
-    int n = ps->scale;
 
     q.tex.clut = NULL; /* no pointer into a pool on the CPU */
     if (!jbi_rec_rect(&r, &q, ps))
@@ -481,8 +604,6 @@ static uint32_t add_rect(uint32_t *at, jbi_tiles *t, const jbi_prim *p, const jb
     if (r.d.depth != 0)
         r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
     memcpy(at, &r, sizeof r);
-    jbi_tiles_mark(t, r.d.x0 / n, r.d.y0 / n, r.d.x1 / n - r.d.x0 / n + 1,
-                   r.d.y1 / n - r.d.y0 / n + 1);
     return RECT_WORDS;
 }
 
@@ -529,15 +650,13 @@ static void pass_scaled(const jbi_vk *s, jbi_pass *ps)
 }
 
 /*
- * p's 1x record into rec (TRI_WORDS words at most), with the tiles it may
- * write (added to *writes). slot is the pool slot of its palette, the
- * policy's (QUEUE, ALONE, DRAW), or -1 for none: the record names it
- * (jbi_rec_draw.clut) where the software backend's names its place in its
- * own pool. Returns the record's words, 0 if it draws nothing at 1x
- * (setup.h).
+ * p's 1x record into rec (TRI_WORDS words at most). slot is the pool slot
+ * of its palette, the policy's (QUEUE, ALONE, DRAW), or -1 for none: the
+ * record names it (jbi_rec_draw.clut) where the software backend's names
+ * its place in its own pool. Returns the record's words, 0 if it draws
+ * nothing at 1x (setup.h).
  */
-static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
-                          jbi_tiles *writes)
+static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec)
 {
     jbi_pass ps;
 
@@ -547,13 +666,12 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
 
         jbi_rec_fill(&f, p, &ps);
         memcpy(rec, &f, sizeof f);
-        jbi_tiles_mark(writes, f.x, f.y, f.w, f.h);
         return FILL_WORDS;
     }
     if (p->kind == JBI_PRIM_LINE) /* never textured: it reads nothing */
-        return add_line(rec, writes, p, &ps);
+        return add_line(rec, p, &ps);
     if (p->kind == JBI_PRIM_RECT)
-        return add_rect(rec, writes, p, &ps, slot);
+        return add_rect(rec, p, &ps, slot);
     if (jbi_vk_draws(p)) {
         jbi_tri_rec r;
         jbi_prim q = *p;
@@ -564,16 +682,13 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         memcpy(rec, &r, sizeof r);
-        jbi_vk_tri_tiles(&r, writes);
         return TRI_WORDS;
     }
     return 0;
 }
 
-/* The same in the scaled pass (HTRI_WORDS words at most), above 1x; a
-   fill's 1x tiles are those of its 1x pass. */
-static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
-                              jbi_tiles *writes)
+/* The same in the scaled pass (HTRI_WORDS words at most), above 1x. */
+static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec)
 {
     jbi_pass ps;
 
@@ -583,7 +698,6 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
 
         jbi_rec_fill(&f, p, &ps);
         memcpy(rec, &f, sizeof f);
-        jbi_tiles_mark(writes, f.x, f.y, f.w, f.h);
         return FILL_WORDS;
     }
     if (p->kind == JBI_PRIM_LINE) {
@@ -592,11 +706,10 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         if (!jbi_rec_hline(&r, p, &ps))
             return 0;
         memcpy(rec, &r, sizeof r);
-        jbi_vk_hline_tiles(&r, writes);
         return HLINE_WORDS;
     }
     if (p->kind == JBI_PRIM_RECT)
-        return add_rect(rec, writes, p, &ps, slot);
+        return add_rect(rec, p, &ps, slot);
     if (p->kind == JBI_PRIM_TRI) {
         jbi_htri_rec r;
         jbi_prim q = *p;
@@ -607,7 +720,6 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         memcpy(rec, &r, sizeof r);
-        jbi_vk_htri_tiles(&r, writes);
         return HTRI_WORDS;
     }
     return 0;
@@ -617,9 +729,11 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
  * p's records, those of the passes it is drawn in: at 1x its 1x one;
  * above 1x its 1x one (unless the 1x plane takes only fills: the policy's
  * stale tiles, policy.h) and its scaled one. Each into rec[i], words[i]
- * words (0: none) and the tiles it may write, writes[i]; the 1x one first.
- * *reads: the tiles p reads (its texels, and a CLUT it reads from VRAM, as
- * the policy counts them; the same tiles of the 1x VRAM hold both planes'
+ * words (0: none) and the 1x tiles it may write, writes[i] (its blocks:
+ * a scaled one's by the 1x pixels holding its scaled ones, a fill's in
+ * either pass those of its 1x rectangle); the 1x one first. *reads: the
+ * tiles p reads (its texels, and a CLUT it reads from VRAM, as the
+ * policy counts them; the same tiles of the 1x VRAM hold both planes'
  * texels). Returns how many there are.
  */
 static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t (*rec)[HTRI_WORDS],
@@ -631,9 +745,12 @@ static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t (*rec)
     memset(reads, 0, sizeof *reads);
     words[0] = words[1] = 0;
     if (s->scale == 1 || p->kind == JBI_PRIM_FILL || !jbi_policy_skips_1x(&s->policy))
-        words[0] = record_1x(s, p, slot, rec[0], &writes[0]);
+        words[0] = record_1x(s, p, slot, rec[0]);
     if (s->scale > 1)
-        words[1] = record_scaled(s, p, slot, rec[1], &writes[1]);
+        words[1] = record_scaled(s, p, slot, rec[1]);
+    for (int i = 0; i < 2; ++i)
+        if (words[i] != 0)
+            jbi_vk_rec_tiles(rec[i], i ? s->scale : 1, &writes[i]);
     n = (words[0] != 0) + (words[1] != 0);
     /* Textured, its texels, and a 4- or 8-bit one without a slot its CLUT
        in VRAM. Lines and fills read nothing. */

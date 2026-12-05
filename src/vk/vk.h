@@ -258,25 +258,44 @@ uint64_t jbi_vk_readback_bytes(const jbi_vk *v);
    fault hook or for no such fault. */
 int jbi_vk_fault_calls(const jbi_vk *v, int i);
 
-/* The 1x tiles (src/raster/policy.h) the queue bins a triangle's record
-   into (src/vk/draw.c), added to *out: every pixel the record
-   covers must be in one of them. For tests (tests/vk_backend.c). */
-struct jbi_tri_rec;
+/*
+ * Bins: squares of a plane's pixels, 1 << shift a side. A set of them in
+ * the plane at scale n (1 the 1x plane, else the scaled one, 1024 n x
+ * 512 n pixels): bit c of row[r][w] is the bin at column 32 w + c, row
+ * r; (1024 n) >> shift columns and
+ * (512 n) >> shift rows, at most JBI_VK_BIN_COLS and JBI_VK_BIN_ROWS. A
+ * bin's id is row << 8 | column. Every bin marked is in rows y0..y1
+ * (none when y0 > y1).
+ */
+enum {
+    JBI_VK_BIN_COLS = 256,
+    JBI_VK_BIN_ROWS = 128,
+    JBI_VK_BIN_WORDS = JBI_VK_BIN_COLS / 32,
+    JBI_VK_BINS = JBI_VK_BIN_COLS * JBI_VK_BIN_ROWS, /* ids 0..JBI_VK_BINS - 1 */
+};
+typedef struct jbi_vk_bins {
+    int n, shift;
+    int y0, y1;
+    uint32_t row[JBI_VK_BIN_ROWS][JBI_VK_BIN_WORDS];
+} jbi_vk_bins;
+
+/* An empty set of bins of 1 << shift pixels a side in the plane at scale
+   n, whose columns and rows must fit. */
+void jbi_vk_bins_init(jbi_vk_bins *b, int n, int shift);
+
+/* The 1x tiles (src/raster/policy.h) the queue counts a record as
+   writing (src/vk/draw.c), for its hazards and the dispatches' lists,
+   added to *out, and its bins, added to *out at its scale and shift.
+   rec is a record of the pass at scale n: n 1 the 1x pass's
+   (jbi_fill_rec, jbi_tri_rec, jbi_line_rec, jbi_rect_rec), above 1 the
+   scaled pass's (jbi_fill_rec, jbi_htri_rec, jbi_hline_rec, jbi_rect_rec
+   at scale n). Every pixel the record can write must lie in one of them
+   (scaled pixels by the 1x pixel holding them, for tiles); a line's are
+   exactly those holding a pixel it draws. For tests
+   (tests/vk_backend.c). */
 struct jbi_tiles;
-void jbi_vk_tri_tiles(const struct jbi_tri_rec *r, struct jbi_tiles *out);
-
-/* The same for a line's record: exactly the tiles holding a pixel it
-   draws, no more. For tests. */
-struct jbi_line_rec;
-void jbi_vk_line_tiles(const struct jbi_line_rec *r, struct jbi_tiles *out);
-
-/* The same in the scaled pass, by the 1x pixels holding each scaled
-   pixel: a triangle's (every scaled pixel it covers must be in one of
-   them) and a line's (every scaled pixel it draws). For tests. */
-struct jbi_htri_rec;
-struct jbi_hline_rec;
-void jbi_vk_htri_tiles(const struct jbi_htri_rec *r, struct jbi_tiles *out);
-void jbi_vk_hline_tiles(const struct jbi_hline_rec *r, struct jbi_tiles *out);
+void jbi_vk_rec_tiles(const void *rec, int n, struct jbi_tiles *out);
+void jbi_vk_rec_bins(const void *rec, jbi_vk_bins *out);
 
 /*
  * Runs a compute shader on the backend's device, after everything

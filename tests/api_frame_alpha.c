@@ -32,7 +32,15 @@
  *               colour's) and 0 elsewhere, and 255 everywhere once
  *               switched to opaque; and a sprite drawn without the mask
  *               setting, whose texels with bit 15 alone give A 255, the
- *               transparent texel (0x0000) and texels without the bit 0
+ *               transparent texel (0x0000) and texels without the bit 0;
+ *               the setting turned off before jb_end_frame, A 0 everywhere
+ *               (the records are drawn then); text drawn with
+ *               jb_draw_text_blended without the setting, A 255 on its
+ *               pixels (its palette entry has bit 15); at 1x and 3x a
+ *               16:9 frame 427 wide, whose last columns jb_begin_frame
+ *               clears with flat rectangles, three frames in a row with a
+ *               masked rectangle over them in the first and away from them
+ *               in the third (the same buffer): A 0 there again
  */
 #include "api_test.h"
 
@@ -320,7 +328,10 @@ static void console(void)
  * pixel n x n times, but in the triangle's box, whose sloped edges the
  * scaled picture draws finer: there A is 255 exactly on the scaled
  * triangle's pixels (those not the fill's colour). R, G, B are the opaque
- * frame's.
+ * frame's. The rest repeats 1x because of how this scene is made, not as
+ * a rule (include/jitterbug.h, jb_frame): its loads and fills write whole
+ * blocks, its textures come from such loads, one texel a pixel, and its
+ * copies and mask check meet only whole blocks.
  */
 static void scaled(int n)
 {
@@ -486,10 +497,105 @@ static void friendly(int scale)
         snprintf(what, sizeof what, "%dx, frame %d: something drawn, not all", scale, k);
         check(what, drawn > 10000 * scale * scale && drawn < w * h / 2, 1);
     }
+    /* The setting turned off before jb_end_frame: the records are drawn
+       then, with the state of that moment, so without the bit. */
+    check("jb_begin_frame", jb_begin_frame(jb, CLEAR), JB_OK);
+    foreground(jb, 2);
+    check("jb_set_mask(jb, 0, 0) before the end", jb_set_mask(jb, 0, 0), JB_OK);
+    check("jb_end_frame", jb_end_frame(jb), JB_OK);
+    f = jb_frame(jb, &w, &h);
+    snprintf(what, sizeof what, "%dx: the setting off at jb_end_frame: A 0 everywhere", scale);
+    check(what, f != NULL && all_alpha(f, w, h, 0, 0), 1);
     check("opaque", jb_set_frame_alpha(jb, JB_FRAME_ALPHA_OPAQUE), JB_OK);
     f = jb_frame(jb, &w, &h);
     snprintf(what, sizeof what, "%dx: opaque, A 255 everywhere", scale);
     check(what, f != NULL && all_alpha(f, w, h, 255, 0), 1);
+    jb_destroy(jb);
+}
+
+/*
+ * Widescreen at 427 pixels (not a multiple of 16): jb_begin_frame clears
+ * the columns past the last 16-pixel boundary with flat rectangles, the
+ * mask settings off for them. A masked rectangle over the last columns in
+ * the first frame; the third, on the same buffer again, draws it far from
+ * them, and they are cleared to A 0.
+ */
+static void friendly_widescreen(int scale)
+{
+    static const int xs[3] = {400, 200, 10};
+    jb_config c;
+    jb_context *jb;
+    const uint8_t *f;
+    uint8_t clear[3];
+    int w, h, k, x, y, bad;
+    char what[96];
+
+    memset(&c, 0, sizeof c);
+    c.scale = scale;
+    c.widescreen = 1;
+    c.frame_alpha = JB_FRAME_ALPHA_MASK;
+    jb = must_create(&c);
+    clear[0] = (uint8_t)widen5((CLEAR & 0xff) >> 3);
+    clear[1] = (uint8_t)widen5((CLEAR >> 8 & 0xff) >> 3);
+    clear[2] = (uint8_t)widen5((CLEAR >> 16 & 0xff) >> 3);
+    check("jb_set_mask(jb, 1, 0)", jb_set_mask(jb, 1, 0), JB_OK);
+    for (k = 0; k < 3; ++k) {
+        jb_rect r = solid(xs[k], 20, 27, 40, JB_RGB(255, 128, 0));
+
+        check("jb_begin_frame", jb_begin_frame(jb, CLEAR), JB_OK);
+        check("rect", jb_draw_rect(jb, &r), JB_OK);
+        check("jb_end_frame", jb_end_frame(jb), JB_OK);
+        f = jb_frame(jb, &w, &h);
+        snprintf(what, sizeof what, "%dx widescreen, frame %d: size", scale, k);
+        check(what, f != NULL && w == 427 * scale && h == 240 * scale, 1);
+        if (f == NULL || w != 427 * scale)
+            break;
+        bad = 0;
+        for (y = 0; y < h; ++y)
+            for (x = 0; x < w; ++x) {
+                const uint8_t *q = f + ((size_t)y * w + x) * 4;
+                int in = x >= xs[k] * scale && x < (xs[k] + 27) * scale && y >= 20 * scale &&
+                         y < 60 * scale;
+                int is_clear = q[0] == clear[0] && q[1] == clear[1] && q[2] == clear[2];
+
+                bad += q[3] != (in ? 255 : 0) || is_clear == in;
+            }
+        snprintf(what, sizeof what,
+                 "%dx widescreen, frame %d: A 255 and the rect's colour exactly on the rect", scale,
+                 k);
+        check(what, bad, 0);
+    }
+    jb_destroy(jb);
+}
+
+/* Text drawn with jb_draw_text_blended, the mask setting off: its palette
+   entry has bit 15, so its pixels have A 255 all the same. */
+static void friendly_text_blended(int scale)
+{
+    jb_context *jb = make(scale, JB_FRAME_ALPHA_MASK, NULL, NULL);
+    const uint8_t *f;
+    uint8_t clear[3];
+    int w, h, i, bad = 0, drawn = 0;
+    char what[96];
+
+    clear[0] = (uint8_t)widen5((CLEAR & 0xff) >> 3);
+    clear[1] = (uint8_t)widen5((CLEAR >> 8 & 0xff) >> 3);
+    clear[2] = (uint8_t)widen5((CLEAR >> 16 & 0xff) >> 3);
+    check("jb_begin_frame", jb_begin_frame(jb, CLEAR), JB_OK);
+    check("jb_draw_text_blended",
+          jb_draw_text_blended(jb, 20, 20, JB_RGB(255, 255, 255), JB_BLEND_ADD, "BLEND"), JB_OK);
+    check("jb_end_frame", jb_end_frame(jb), JB_OK);
+    f = jb_frame(jb, &w, &h);
+    check("frame", f != NULL, 1);
+    for (i = 0; f != NULL && i < w * h; ++i) {
+        int is_clear = f[4 * i] == clear[0] && f[4 * i + 1] == clear[1] &&
+                       f[4 * i + 2] == clear[2];
+
+        drawn += !is_clear;
+        bad += f[4 * i + 3] != (is_clear ? 0 : 255);
+    }
+    snprintf(what, sizeof what, "%dx: blended text, A 255 exactly on its pixels", scale);
+    check(what, bad == 0 && drawn > 0, 1);
     jb_destroy(jb);
 }
 
@@ -551,5 +657,9 @@ int main(void)
     friendly(8);
     friendly_texels(1);
     friendly_texels(3);
+    friendly_widescreen(1);
+    friendly_widescreen(3);
+    friendly_text_blended(1);
+    friendly_text_blended(2);
     return finish("api_frame_alpha");
 }

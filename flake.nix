@@ -188,8 +188,11 @@
           buildInputs = [
             pkgs.vulkan-headers
             pkgs.vulkan-loader
-            # The examples' windows (built, not run, by the checks).
+            # The examples' windows (built, not run, by the checks; the
+            # raylib one's --self-test runs, without a window).
             pkgs.sdl3
+            pkgs.raylib
+            pkgs.raygui
           ];
           cmakeFlags = [
             (lib.cmakeBool "JB_WERROR" true)
@@ -720,6 +723,55 @@
           };
         };
 
+      # examples/raylib-settings, the program alone (bin/raylib-settings):
+      # first-light in a raylib window with a settings menu. Its
+      # --self-test runs as it builds, on lavapipe. Running the window
+      # needs the system's OpenGL driver (on NixOS, /run/opengl-driver).
+      raylibSettings =
+        pkgs:
+        pkgs.clangStdenv.mkDerivation {
+          pname = "raylib-settings";
+          inherit version src;
+          nativeBuildInputs = [
+            pkgs.cmake
+            pkgs.ninja
+            pkgs.glslang
+          ];
+          buildInputs = [
+            pkgs.vulkan-headers
+            pkgs.vulkan-loader
+            pkgs.raylib
+            pkgs.raygui
+          ];
+          cmakeFlags = [
+            (lib.cmakeBool "JB_WERROR" true)
+            (lib.cmakeBool "JB_TESTS" false)
+            (lib.cmakeBool "JB_INSTALL" false)
+            (lib.cmakeBool "JB_EXAMPLES" true)
+            (lib.cmakeFeature "JB_VULKAN" "ON")
+            (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" "${pkgs.vulkan-loader}/lib/libvulkan.so.1")
+          ];
+          ninjaFlags = [ "raylib-settings" ];
+          doCheck = true;
+          checkPhase = ''
+            runHook preCheck
+            HOME=$TMPDIR VK_DRIVER_FILES=${lavapipeIcd pkgs} \
+              examples/raylib-settings/raylib-settings --self-test
+            runHook postCheck
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 examples/raylib-settings/raylib-settings $out/bin/raylib-settings
+            runHook postInstall
+          '';
+          meta = {
+            description = "jitterbug in a raylib window, with a settings menu";
+            license = lib.licenses.zlib;
+            platforms = supportedSystems;
+            mainProgram = "raylib-settings";
+          };
+        };
+
       # An example's web page (packages.first-light-web, packages.demo-web)
       # in headless Chromium, served on loopback: every run of its
       # expected.txt, its keys and its layout (examples/PAGE/web/check-browser.mjs).
@@ -1029,6 +1081,9 @@
             tests = false;
             page = "demo";
           };
+          # examples/raylib-settings (checks.clang and the others build it
+          # too, and run its --self-test).
+          raylib-settings = raylibSettings pkgs;
           # tools/jb-bench, Release (docs/performance.md).
           bench = bench pkgs;
           # The conformance lists, recorded again, with the three that are not
@@ -1106,6 +1161,9 @@
             pkgs.gdb
             pkgs.python3
             pkgs.sdl3
+            # examples/raylib-settings: raylib, and raygui (header-only).
+            pkgs.raylib
+            pkgs.raygui
             # The web builds (examples/first-light/web, examples/demo/web)
             # and their tests.
             pkgs.emscripten

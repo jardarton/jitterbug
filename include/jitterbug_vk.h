@@ -45,15 +45,31 @@
  * loader's order among equals (the device jb_vulkan_devices marks
  * preferred). A program can name another in jb_config.backend_device, and
  * a user in JB_VULKAN_DEVICE (below); the field wins over the variable.
- * Either takes 32 hexadecimal digits as a device's id (jb_vulkan_device,
- * in either case), a decimal number as its index in the loader's list,
- * and anything else as a part of its name (case-sensitive; the first
- * device whose name contains it). A device named is the only one tried:
- * missing, or without what is needed, is JB_ERROR_UNSUPPORTED, and
- * backend_fallback then gives the software backend. Each context opens
- * its own Vulkan instance and device, so contexts stay independent
+ * Either is read, a selector, in this order:
+ *   - exactly 32 hexadecimal digits, in any case: a device's id
+ *     (jb_vulkan_device.id), even when they are all decimal digits; an id
+ *     that two devices in the list both have is ambiguous, and
+ *     JB_ERROR_UNSUPPORTED (the log says so): name the device by its
+ *     index instead;
+ *   - else decimal digits alone: its index in the loader's list (digits
+ *     alone are always an index, never a part of a name);
+ *   - else a part of its name, case-sensitive: the first device in the
+ *     list whose name contains it.
+ * The device named is found by that alone, and is then the only one
+ * tried: none, an ambiguous id, or a device without what is needed is
+ * JB_ERROR_UNSUPPORTED, and backend_fallback then gives the software
+ * backend. Nothing about another device can fail a selection. Each context
+ * opens its own Vulkan instance and device, so contexts stay independent
  * (Threads, jitterbug.h). jb_vulkan_context_device says which device a
  * context is on.
+ *
+ * An id is a preference to save, at best: Vulkan does not promise that a
+ * device keeps its deviceUUID across driver updates or other changes to
+ * the system, and the device may be gone. A program with a saved id that
+ * no longer finds a device (jb_create JB_ERROR_UNSUPPORTED, or no row of
+ * jb_vulkan_devices with that id) goes back to the automatic choice
+ * (backend_device NULL), or keeps the id and sets backend_fallback to be
+ * given the software backend instead.
  *
  *     jb_vulkan_device gpus[8];
  *     int n = jb_vulkan_devices(gpus, 8, NULL), i;
@@ -141,23 +157,27 @@ enum {
  *
  *   name       as its driver names it ("AMD Radeon 610M (RADV GFX1036)"),
  *              the name in jb_backend_name after "Vulkan: ".
- *   id         its deviceUUID as 32 lowercase hexadecimal digits: the same
- *              for the same device from one run to the next however the
- *              loader orders the devices, so a program can keep it (a
- *              setting) and give it to jb_config.backend_device later.
- *              "" for a device older than Vulkan 1.1, which has none (and
- *              is not usable).
+ *   id         its deviceUUID as 32 lowercase hexadecimal digits, which
+ *              does not depend on the loader's order: a preference a
+ *              program can keep (a setting) and give to
+ *              jb_config.backend_device later, at best ("An id is a
+ *              preference to save", above: it may change or be gone, and
+ *              two rows may share one, which then names neither). "" for a
+ *              device older than Vulkan 1.1, which has none (and is not
+ *              usable).
  *   index      its place in the loader's list, from 0: what
- *              JB_VULKAN_DEVICE and jb_config.backend_device take as a
- *              number. It may change when devices or drivers do.
+ *              JB_VULKAN_DEVICE and jb_config.backend_device take as
+ *              digits. It may change when devices or drivers do.
  *   type       JB_VULKAN_TYPE_*.
  *   vendor_id, device_id
  *              the PCI vendor and device ids the driver reports (0x1002
  *              AMD, 0x10de NVIDIA, 0x8086 Intel), or the driver's own.
- *   usable     not 0 when the device has what the backend needs (above:
- *              Vulkan 1.2, shaderInt64, timelineSemaphore, a compute
- *              queue, the limits Vulkan guarantees); a context can be made
- *              on it.
+ *   usable     not 0 when the device meets what the backend requires
+ *              (above: Vulkan 1.2, shaderInt64, timelineSemaphore, a
+ *              compute queue, the limits Vulkan guarantees), as far as
+ *              its driver reports them. No device is made and no memory
+ *              taken to find out, so jb_create may still fail on it (out
+ *              of memory, a driver that will not start).
  *   unusable   "" when usable; else a short constant text saying what it
  *              lacks ("shaderInt64", "Vulkan 1.2"), as the log says it.
  *   max_scale  the largest jb_config.scale, 1 to 8, whose scaled VRAM its
@@ -184,34 +204,44 @@ typedef struct jb_vulkan_device {
 
 /*
  * The Vulkan devices this system has, in the loader's order, for a
- * program to show or to choose from (jb_config.backend_device). Fills
+ * program to show or to choose from (jb_config.backend_device): a probe
+ * of what each device reports, not a trial (usable, above). Fills
  * devices[0] to devices[min(count, capacity) - 1] and returns count, how
  * many there are, which may be more than capacity: devices NULL with
- * capacity 0 only counts them. *result (when result is not NULL) gets
- * JB_OK, even with no device; or, returning 0, JB_ERROR_UNSUPPORTED for no
- * Vulkan loader or no instance (no driver the loader can use, a loader
- * older than Vulkan 1.2), JB_ERROR_OUT_OF_MEMORY, or
- * JB_ERROR_INVALID_ARGUMENT for capacity negative, or above 0 with devices
- * NULL. On failure the entries are left in no particular state.
+ * capacity 0 only counts them. The list is whole or not given: one that
+ * grows while it is read is read again, a few times. *result (when result
+ * is not NULL) gets JB_OK, even with no device; or, returning 0,
+ * JB_ERROR_UNSUPPORTED for no Vulkan loader or no instance (no driver the
+ * loader can use, a loader older than Vulkan 1.2) or a list that never
+ * stopped changing, JB_ERROR_OUT_OF_MEMORY, or JB_ERROR_INVALID_ARGUMENT
+ * for capacity negative, or above 0 with devices NULL. On failure the
+ * entries are left in no particular state.
  *
  * It opens the Vulkan loader (JB_VULKAN_LOADER as a context does) and an
- * instance of its own, and closes them again before it returns: a call
- * takes as long as the loader and drivers take to start, so a program
- * calls it when it shows its settings, not every frame. Memory comes from
- * the C library (malloc), the loader's and the drivers' their own; nothing
- * is logged. Like everything here it keeps no state, and it may be called
- * from any thread.
+ * instance of its own, without validation (JB_VULKAN_VALIDATION is not
+ * read), makes no device and allocates no device memory; before it
+ * returns it destroys the instance and releases its reference to the
+ * loader. A call takes as long as the loader and drivers take to start,
+ * so a program calls it when it shows its settings, not every frame.
+ * Memory comes from the C library (malloc), the loader's and the drivers'
+ * their own; nothing is logged. Like everything here it keeps no state,
+ * and it may be called from any thread.
  */
 JB_VK_API int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result);
 
 /*
  * The device a context draws on, in *device, as jb_vulkan_devices gives it
- * (usable, its index and preferred as when the context was made). JB_OK;
- * JB_ERROR_UNSUPPORTED for a context that is not on Vulkan (made on the
- * software backend, or given it by backend_fallback), for one made by
- * another copy or release of this library, and for jb NULL;
- * JB_ERROR_INVALID_ARGUMENT for device NULL. It makes no Vulkan call, so
- * it answers after the device has failed too (jb_check).
+ * (usable, and its index as when the context was made; preferred when it
+ * is the device the automatic choice would have made, and 0 too when that
+ * could not be told: a device named by backend_device is opened without
+ * every other device being examined, and examining one ran out of memory).
+ * JB_OK; JB_ERROR_UNSUPPORTED for a context that is not on Vulkan (made on
+ * the software backend, or given it by backend_fallback), one whose
+ * jitterbug is of another release, and jb NULL; JB_ERROR_INVALID_ARGUMENT
+ * for device NULL. jb must come from the jitterbug this library is linked
+ * with: a context from another copy of the library is undefined
+ * behaviour. It makes no Vulkan call, so it answers after the device has
+ * failed too (jb_check).
  */
 JB_VK_API jb_result jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *device);
 

@@ -91,12 +91,12 @@ int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result
 
 /*
  * A context is told to be on this library's backend without reading
- * another release's structs: jb_backend, the core's own function, first;
- * then the core's release, which must be this one's (jb_version: the core
- * this library is linked with, which made the context), for only then is
- * jb_context laid out as core/context.h says; then the backend's destroy,
- * which is this library's own only in a backend this library made
- * (jbi_vk_from).
+ * another release's structs: first the core's release, which must be
+ * this one's (jb_version: the core this library is linked with, which
+ * must be the one that made the context, jitterbug_vk.h), for only then
+ * is jb_context laid out as core/context.h says and jb_backend of this
+ * release; then jb_backend; then the backend's destroy, which is this
+ * library's own only in a backend this library made (jbi_vk_from).
  */
 jb_result jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *device)
 {
@@ -105,7 +105,7 @@ jb_result jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *devic
 
     if (device == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
-    if (jb == NULL || jb_backend(jb) != JB_BACKEND_VULKAN || jb_version() != JB_VERSION)
+    if (jb == NULL || jb_version() != JB_VERSION || jb_backend(jb) != JB_BACKEND_VULKAN)
         return JB_ERROR_UNSUPPORTED;
     v = jbi_vk_from(jb->backend);
     if (v == NULL)

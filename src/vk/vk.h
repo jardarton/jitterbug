@@ -27,9 +27,11 @@
  * jb_vulkan_devices gives it, in either case), a decimal number is an
  * index in the loader's list of devices, anything else a part of the
  * device's name (case-sensitive; the first device whose name contains
- * it). A forced device is the only one tried: if it is missing or lacks
- * what is needed, creation fails with JBI_VK_UNSUPPORTED. One survey of
- * the devices (loader.c, survey) makes both this choice and
+ * it). A forced device is found by that identity alone, before any
+ * device is probed, and is then the only one tried: if it is missing, an
+ * id two devices share, or it lacks what is needed, creation fails with
+ * JBI_VK_UNSUPPORTED, and nothing about another device can fail it. One
+ * survey of the devices (loader.c, survey) makes both this choice and
  * jb_vulkan_devices' list.
  */
 #ifndef JBI_VK_VK_H

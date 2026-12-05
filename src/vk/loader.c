@@ -340,8 +340,10 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
 
 #define JBI_VK_INSTANCE_(name)                                                                 \
     d->vk.name = (PFN_vk##name)d->vk.GetInstanceProcAddr(d->instance, "vk" #name);              \
-    if (d->vk.name == NULL)                                                                    \
-        return JBI_VK_UNSUPPORTED;
+    if (d->vk.name == NULL) {                                                                  \
+        jbi_vk_log(d, "jitterbug: the Vulkan instance has no vk" #name);                       \
+        return JBI_VK_UNSUPPORTED;                                                             \
+    }
     JBI_VK_INSTANCE_FNS(JBI_VK_INSTANCE_)
 #undef JBI_VK_INSTANCE_
 
@@ -457,21 +459,20 @@ static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
     return 1;
 }
 
-/* Device `index`, phys, described (loader.h, jbi_vk_desc): JBI_VK_OK, or
-   JBI_VK_NO_MEMORY. */
-static int describe(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevice phys,
-                    uint32_t index, jbi_vk_desc *out)
+/* Device `index`, phys, identified: its properties and id, with nothing
+   probed or allocated (why NULL and family 0 until probe). */
+static void identify(jbi_vk_device *d, VkPhysicalDevice phys, uint32_t index, jbi_vk_desc *out)
 {
     static const char hex[] = "0123456789abcdef";
-    int oom = 0;
 
     memset(out, 0, sizeof *out);
     out->phys = phys;
     out->index = index;
     d->vk.GetPhysicalDeviceProperties(phys, &out->props);
-    /* The id, from Vulkan 1.1's VkPhysicalDeviceIDProperties: the same
-       device has the same deviceUUID however the loader orders the
-       devices, and from one run of a program to the next. */
+    /* The id, from Vulkan 1.1's VkPhysicalDeviceIDProperties. Vulkan does
+       not promise that a deviceUUID lasts beyond the driver and the system
+       as they are, nor that two entries never share one (the same GPU
+       through two drivers): a saved preference at best (matches). */
     if (out->props.apiVersion >= VK_API_VERSION_1_1) {
         VkPhysicalDeviceIDProperties ids;
         VkPhysicalDeviceProperties2 p2;
@@ -487,9 +488,19 @@ static int describe(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
             out->id[2 * k + 1] = hex[ids.deviceUUID[k] & 15];
         }
     }
-    out->why = NULL;
-    if (!suitable(d, alloc, phys, &out->props, &out->family, &out->why, &oom) && oom)
+}
+
+/* An identified device probed for what the backend needs (suitable): why
+   and family filled in. JBI_VK_OK, or JBI_VK_NO_MEMORY. */
+static int probe(jbi_vk_device *d, const jbi_allocator *alloc, jbi_vk_desc *desc)
+{
+    int oom = 0;
+
+    desc->why = NULL;
+    if (!suitable(d, alloc, desc->phys, &desc->props, &desc->family, &desc->why, &oom) && oom) {
+        desc->why = NULL;
         return JBI_VK_NO_MEMORY;
+    }
     return JBI_VK_OK;
 }
 
@@ -508,9 +519,11 @@ static int is_id(const char *want)
 
 /*
  * Whether want (jbi_vk_options.device, jb_config.backend_device or
- * JB_VULKAN_DEVICE: vk.h, "Choosing the device") names the device: an id
- * that device's (in either case), a decimal number its index, anything
- * else a part of its name.
+ * JB_VULKAN_DEVICE: vk.h, "Choosing the device") names the device, by its
+ * identity alone: JBI_VK_ID_CHARS hexadecimal digits are an id, that
+ * device's in either case (an id first, so that one of decimal digits
+ * alone is never an index); else decimal digits alone are its index; else
+ * want is a part of its name, case-sensitive.
  */
 static int matches(const char *want, const jbi_vk_desc *desc)
 {
@@ -532,79 +545,175 @@ static int matches(const char *want, const jbi_vk_desc *desc)
     return strstr(desc->props.deviceName, want) != NULL;
 }
 
+enum { ENUMERATE_TRIES = 4 };
+
 /*
- * Every device the instance has, in the loader's order, described and
- * handed to each (NULL for none): *count gets how many, *preferred the
- * index of the one the backend prefers (a suitable one of the best
- * type_rank, the first among equals) or -1. *chosen gets the one to open:
- * with want, the first device it names, suitable or not (a device named
- * is the only one tried), else the preferred one; -1 for none, and its
- * description in *desc. Each unsuitable device that could have been
- * chosen (every one without want, the one named with it) is logged.
- * This is the one place the rules for choosing a device are applied:
- * jb_vulkan's choice (choose_device) and jb_vulkan_devices' list
- * (jbi_vk_devices) both come from it.
+ * The instance's devices in *devs (*n of them; NULL for none), to be
+ * freed with alloc. A list that grows between the count and the fill
+ * (VK_INCOMPLETE: a device appeared) is asked for again, up to
+ * ENUMERATE_TRIES times, and never taken short: one that never settles is
+ * JBI_VK_UNSUPPORTED, logged.
+ */
+static int enumerate(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevice **devs,
+                     uint32_t *n)
+{
+    *devs = NULL;
+    *n = 0;
+    for (int tries = 0; tries < ENUMERATE_TRIES; ++tries) {
+        uint32_t count = 0;
+        VkPhysicalDevice *list;
+        VkResult vr = JBI_VK_TRY(d, EnumeratePhysicalDevices, d->instance, &count, NULL);
+
+        if (vr != VK_SUCCESS)
+            return jbi_vk_result(vr);
+        if (count == 0)
+            return JBI_VK_OK;
+        list = jbi_calloc(alloc, count, sizeof *list);
+        if (list == NULL)
+            return JBI_VK_NO_MEMORY;
+        vr = JBI_VK_TRY(d, EnumeratePhysicalDevices, d->instance, &count, list);
+        if (vr == VK_SUCCESS) {
+            *devs = list;
+            *n = count;
+            return JBI_VK_OK;
+        }
+        jbi_free(alloc, list);
+        if (vr != VK_INCOMPLETE)
+            return jbi_vk_result(vr);
+    }
+    jbi_vk_log(d, "jitterbug: the list of Vulkan devices kept changing (VK_INCOMPLETE %d times)",
+               ENUMERATE_TRIES);
+    return JBI_VK_UNSUPPORTED;
+}
+
+/*
+ * The ranking (the automatic choice): every device identified, probed and
+ * handed to each (NULL for none), *preferred the index of the first
+ * suitable one of the best type_rank, or -1, described in *best. With log,
+ * each unsuitable one is logged. A probe out of memory ends it with
+ * JBI_VK_NO_MEMORY: the ranking cannot be told without every device.
+ */
+static int rank(jbi_vk_device *d, const jbi_allocator *alloc, const VkPhysicalDevice *devs,
+                uint32_t n, int log, void (*each)(void *user, const jbi_vk_desc *desc), void *user,
+                int *preferred, jbi_vk_desc *best)
+{
+    jbi_vk_desc cur;
+    int best_rank = 0;
+
+    *preferred = -1;
+    for (uint32_t i = 0; i < n; ++i) {
+        identify(d, devs[i], i, &cur);
+        if (probe(d, alloc, &cur) != JBI_VK_OK) {
+            *preferred = -1;
+            return JBI_VK_NO_MEMORY;
+        }
+        if (each != NULL)
+            each(user, &cur);
+        if (cur.why != NULL && log)
+            jbi_vk_log(d, "jitterbug: Vulkan device %u (%s) lacks %s", i, cur.props.deviceName,
+                       cur.why);
+        if (cur.why == NULL && (*preferred < 0 || type_rank(cur.props.deviceType) < best_rank)) {
+            *preferred = (int)i;
+            best_rank = type_rank(cur.props.deviceType);
+            *best = cur;
+        }
+    }
+    return JBI_VK_OK;
+}
+
+/*
+ * The device want names, by identity alone before anything is probed:
+ * the first device it matches (matches), then probed itself. None,
+ * an id two devices have, or the one named unsuitable are
+ * JBI_VK_UNSUPPORTED, logged; out of memory probing the device named is
+ * JBI_VK_NO_MEMORY. No other device is probed, so nothing about another
+ * device can fail a selection.
+ */
+static int select_named(jbi_vk_device *d, const jbi_allocator *alloc, const VkPhysicalDevice *devs,
+                        uint32_t n, const char *want, jbi_vk_desc *desc)
+{
+    jbi_vk_desc cur;
+    int found = -1, r;
+
+    for (uint32_t i = 0; i < n; ++i) {
+        identify(d, devs[i], i, &cur);
+        if (!matches(want, &cur))
+            continue;
+        if (found >= 0) {
+            /* Only an id can match twice and matter: an index matches once,
+               and a name takes the first. */
+            if (!is_id(want))
+                continue;
+            jbi_vk_log(d, "jitterbug: the Vulkan device id %s is ambiguous: devices %d (%s) and "
+                          "%u (%s) both have it; name the device by its index instead",
+                       want, found, desc->props.deviceName, i, cur.props.deviceName);
+            return JBI_VK_UNSUPPORTED;
+        }
+        found = (int)i;
+        *desc = cur;
+    }
+    if (found < 0) {
+        jbi_vk_log(d, "jitterbug: no suitable Vulkan device matches \"%s\" (no device has that "
+                      "id, index or name)", want);
+        return JBI_VK_UNSUPPORTED;
+    }
+    r = probe(d, alloc, desc);
+    if (r != JBI_VK_OK)
+        return r;
+    if (desc->why != NULL) {
+        jbi_vk_log(d, "jitterbug: Vulkan device %d (%s) lacks %s", found, desc->props.deviceName,
+                   desc->why);
+        jbi_vk_log(d, "jitterbug: no suitable Vulkan device matches \"%s\"", want);
+        return JBI_VK_UNSUPPORTED;
+    }
+    return JBI_VK_OK;
+}
+
+/*
+ * The one place the rules for choosing a device are applied: jb_vulkan's
+ * choice (choose_device) and jb_vulkan_devices' list (jbi_vk_devices)
+ * both come from here. *count gets how many devices there are. With want,
+ * the device it names is resolved first (select_named), and only then the
+ * ranking made, for *preferred alone and at best: if it cannot be made
+ * (out of memory probing another device), *preferred is -1 and the
+ * selection stands. Without want, the ranking chooses (rank, every
+ * device handed to each and every unsuitable one logged), and out of
+ * memory in it is JBI_VK_NO_MEMORY. *chosen is the device to open, or -1,
+ * described in *desc.
  */
 static int survey(jbi_vk_device *d, const jbi_allocator *alloc, const char *want,
                   void (*each)(void *user, const jbi_vk_desc *desc), void *user,
                   uint32_t *count, int *preferred, int *chosen, jbi_vk_desc *desc)
 {
     VkPhysicalDevice *devs;
-    jbi_vk_desc cur, best;
-    uint32_t n = 0, i;
-    int best_rank = 0, r = JBI_VK_OK;
-    VkResult vr;
+    jbi_vk_desc best;
+    uint32_t n;
+    int r;
 
     *count = 0;
     *preferred = -1;
     *chosen = -1;
-    vr = JBI_VK_TRY(d, EnumeratePhysicalDevices, d->instance, &n, NULL);
-    if (vr != VK_SUCCESS)
-        return jbi_vk_result(vr);
-    if (n == 0)
-        return JBI_VK_OK;
-    devs = jbi_calloc(alloc, n, sizeof *devs);
-    if (devs == NULL)
-        return JBI_VK_NO_MEMORY;
-    vr = JBI_VK_TRY(d, EnumeratePhysicalDevices, d->instance, &n, devs);
-    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) {
-        jbi_free(alloc, devs);
-        return jbi_vk_result(vr);
-    }
-    memset(&best, 0, sizeof best);
-    for (i = 0; i < n; ++i) {
-        int named;
-
-        r = describe(d, alloc, devs[i], i, &cur);
-        if (r != JBI_VK_OK)
-            break;
-        if (each != NULL)
-            each(user, &cur);
-        named = want != NULL && *chosen < 0 && matches(want, &cur);
-        if (cur.why != NULL && (want == NULL || named))
-            jbi_vk_log(d, "jitterbug: Vulkan device %u (%s) lacks %s", i, cur.props.deviceName,
-                       cur.why);
-        if (named) {
-            *chosen = (int)i;
-            *desc = cur;
+    r = enumerate(d, alloc, &devs, &n);
+    if (r != JBI_VK_OK || n == 0)
+        return r;
+    if (want != NULL) {
+        r = select_named(d, alloc, devs, n, want, desc);
+        if (r == JBI_VK_OK) {
+            *chosen = (int)desc->index;
+            if (rank(d, alloc, devs, n, 0, NULL, NULL, preferred, &best) != JBI_VK_OK)
+                *preferred = -1;
         }
-        if (cur.why == NULL && (*preferred < 0 || type_rank(cur.props.deviceType) < best_rank)) {
-            *preferred = (int)i;
-            best_rank = type_rank(cur.props.deviceType);
-            best = cur;
+    } else {
+        r = rank(d, alloc, devs, n, 1, each, user, preferred, &best);
+        if (r == JBI_VK_OK && *preferred >= 0) {
+            *chosen = *preferred;
+            *desc = best;
         }
     }
     jbi_free(alloc, devs);
-    if (r != JBI_VK_OK) {
-        *preferred = *chosen = -1;
-        return r;
-    }
-    *count = n;
-    if (want == NULL && *preferred >= 0) {
-        *chosen = *preferred;
-        *desc = best;
-    }
-    return JBI_VK_OK;
+    if (r == JBI_VK_OK)
+        *count = n;
+    return r;
 }
 
 static int choose_device(jbi_vk_device *d, const jbi_allocator *alloc, const char *want)
@@ -620,12 +729,9 @@ static int choose_device(jbi_vk_device *d, const jbi_allocator *alloc, const cha
         jbi_vk_log(d, "jitterbug: no Vulkan device");
         return JBI_VK_UNSUPPORTED;
     }
-    if (chosen < 0 || desc.why != NULL) {
-        if (want != NULL)
-            jbi_vk_log(d, "jitterbug: no suitable Vulkan device matches \"%s\"", want);
-        else
-            jbi_vk_log(d, "jitterbug: no Vulkan device with Vulkan 1.2, shaderInt64, "
-                          "timelineSemaphore and a compute queue");
+    if (chosen < 0) {
+        jbi_vk_log(d, "jitterbug: no Vulkan device with Vulkan 1.2, shaderInt64, "
+                      "timelineSemaphore and a compute queue");
         return JBI_VK_UNSUPPORTED;
     }
     d->phys = desc.phys;
@@ -633,7 +739,8 @@ static int choose_device(jbi_vk_device *d, const jbi_allocator *alloc, const cha
     d->props = desc.props;
     memcpy(d->id, desc.id, sizeof d->id);
     d->index = desc.index;
-    d->preferred = chosen == preferred;
+    /* Not preferred when the ranking could not be made (survey). */
+    d->preferred = preferred >= 0 && chosen == preferred;
     d->vk.GetPhysicalDeviceMemoryProperties(d->phys, &d->mem);
     return JBI_VK_OK;
 }
@@ -778,11 +885,22 @@ void jbi_vk_device_abandon(jbi_vk_device *d)
 
 void jbi_vk_device_close(jbi_vk_device *d)
 {
-    if (d->device != VK_NULL_HANDLE)
+    /* A loader or driver that made an object but gives no function to
+       destroy it (its table filled only up to the missing one: create_
+       instance, create_device) leaves it, leaked, and the instance under
+       a device left too: never a call through NULL. */
+    int leave = 0;
+
+    if (d->device != VK_NULL_HANDLE && d->vk.DestroyDevice != NULL)
         d->vk.DestroyDevice(d->device, NULL);
-    if (d->messenger != VK_NULL_HANDLE)
+    else if (d->device != VK_NULL_HANDLE)
+        leave = 1;
+    if (d->messenger != VK_NULL_HANDLE && d->vk.DestroyDebugUtilsMessengerEXT != NULL)
         d->vk.DestroyDebugUtilsMessengerEXT(d->instance, d->messenger, NULL);
-    if (d->instance != VK_NULL_HANDLE)
+    if (d->instance != VK_NULL_HANDLE && (leave || d->vk.DestroyInstance == NULL))
+        jbi_vk_log(d, "jitterbug: the Vulkan %s has no function to destroy it; left as it is "
+                      "(leaked)", leave ? "device" : "instance");
+    else if (d->instance != VK_NULL_HANDLE)
         d->vk.DestroyInstance(d->instance, NULL);
     if (d->lib != NULL)
         close_lib(d->lib);

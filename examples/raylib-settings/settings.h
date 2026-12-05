@@ -1,16 +1,23 @@
 /*
  * raylib-settings: the settings a menu changes, and how they reach the
  * context, without any platform code (main.c draws the menu, selftest.c
- * goes through it without a window).
+ * tests this layer without a window).
  *
  * What a jb_set_* call changes on a running context is changed with it:
  * the scale, the threads and the drawing switches (fl_scene_set_switches).
  * The backend and the Vulkan device are fixed when a context is made, so
  * changing either makes a new context, with the same switches; the scene
  * follows from its frame number alone (first-light's scene.h), so the
- * picture carries on where it was. A Vulkan context is made with
- * jb_config.backend_fallback: where it cannot be made, the software
- * backend draws instead, and rs_app.message says why.
+ * picture carries on where it was. A new context replaces the old one
+ * only once it has drawn and read back a frame; until then, and when it
+ * cannot, the old one goes on drawing.
+ *
+ * The device asked for is never swapped for another. A Vulkan context is
+ * made with jb_config.backend_fallback, so where the device cannot be
+ * used (no Vulkan, a device that is gone or lacks what is needed) the
+ * software backend draws instead, the selection stays as it was, and
+ * rs_app.fallback says why; so it does when a device fails while drawing
+ * (JB_ERROR_DEVICE_LOST). rs_retry makes the same selection again.
  */
 #ifndef RAYLIB_SETTINGS_H
 #define RAYLIB_SETTINGS_H
@@ -20,63 +27,103 @@
 #include "scene.h"
 
 enum { RS_SOFTWARE = 0, RS_VULKAN = 1 };
-enum { RS_MAX_DEVICES = 8, RS_MAX_THREADS = 16 };
+enum { RS_MAX_DEVICES = 16, RS_MAX_THREADS = 16, RS_MAX_SCALE = 8 };
 
 /* What the menu holds. */
 typedef struct rs_settings {
     int backend;     /* RS_SOFTWARE or RS_VULKAN */
     char device[33]; /* a jb_vulkan_device.id, or "" for Vulkan's own choice */
-    int threads;     /* jb_config.threads: 0 for one per CPU */
-    fl_switches sw;  /* the scale and the drawing switches (log: rs_start's) */
+    int threads;     /* jb_config.threads asked for: 0 for one per CPU */
+    fl_switches sw;  /* the scale and the drawing switches (log: the layer's) */
 } rs_settings;
 
 /* The settings of a fresh console-like context: software, every switch as
    the console has it, a thread per CPU. */
 void rs_settings_console(rs_settings *s);
 
+/* Where a selection stands in the device list (rs_device_state). */
+enum {
+    RS_DEVICE_NONE,     /* software: no device */
+    RS_DEVICE_AUTO,     /* Vulkan's own choice (jb_config.backend_device NULL) */
+    RS_DEVICE_USABLE,   /* a device listed, usable */
+    RS_DEVICE_UNUSABLE, /* a device listed, without what the backend needs */
+    RS_DEVICE_MISSING   /* an id the list does not have (gone, or not listed) */
+};
+
 typedef struct rs_app {
-    fl_scene scenes[2]; /* two, so a new context is made before the old goes */
-    fl_scene *scene;    /* the one drawing, one of scenes[] */
-    rs_settings now;    /* the settings the context has (backend: as asked) */
-    int on_vulkan;      /* the context is on Vulkan (not given the fallback) */
-    jb_vulkan_device on;    /* its device, when on_vulkan */
-    /* The devices, from rs_list_devices: device_count of them in devices[]
-       (more there may be beyond RS_MAX_DEVICES), and jb_vulkan_devices'
-       result (JB_ERROR_UNSUPPORTED: no Vulkan here). */
+    /* Two scenes, so a new context is made, and draws, before the old one
+       goes. They stay at these addresses for the context's life: a scene's
+       meshes point at its own textures and vertices (fl_scene), so a
+       scene is never copied or moved, and rs_app is not either. */
+    fl_scene scenes[2];
+    fl_scene *scene; /* the one drawing, one of scenes[] */
+    /* The settings: backend and device as selected, the threads and
+       switches as the context has them. */
+    rs_settings now;
+    int on_vulkan;       /* the context is on Vulkan */
+    jb_vulkan_device on; /* its device (jb_vulkan_context_device), when on_vulkan */
+    unsigned frame;      /* the scene frame last drawn (a new context draws it) */
+    /* The devices, from rs_list_devices: device_count of them in devices[],
+       of device_total there are, and jb_vulkan_devices' result
+       (JB_ERROR_UNSUPPORTED: no Vulkan here). */
     jb_vulkan_device devices[RS_MAX_DEVICES];
-    int device_count;
+    int device_count, device_total;
     jb_result devices_result;
-    /* For the user: the last change's outcome where it is not the one
-       asked for (a fallback, a refusal), "" otherwise; and the context's
-       last two messages since one was last made (jb_config.log): with a
-       fallback, the reason and then the fallback itself. */
+    /* For the user, each "" when there is nothing to say:
+         fallback  why the context is on software while Vulkan is selected
+                   (for as long as it is);
+         message   why the last change did not take, or not all of it;
+         frame_error  why the last frame could not be drawn or read. */
+    char fallback[512];
     char message[512];
-    char log[2][256];
-    int log_stderr; /* the messages go to stderr as well (not 0) */
+    char frame_error[256];
+    /* The context's messages while a context is made (jb_config.log),
+       joined, for fallback and message; capturing while that is so. */
+    char create_log[512];
+    int capturing;
+    /* A lost device whose software stand-in could not be made: nothing is
+       drawn until rs_apply or rs_retry makes a context (no retry by
+       itself, frame after frame). */
+    int stalled;
+    int log_stderr; /* every message to stderr as well (not 0) */
 } rs_app;
 
-/* Makes the first context, with want. JB_OK, or why not (nothing to free
-   then). */
+/* Makes the first context, with want, and draws frame 0 on it. JB_OK, or
+   why not (a->message; nothing to free then). */
 jb_result rs_start(rs_app *a, const rs_settings *want);
 
 /* Lists the Vulkan devices again (jb_vulkan_devices: as long as the
-   drivers take to start, so when the menu opens, not every frame). */
+   drivers take to start, so when the menu opens or asks, not every
+   frame). The selection is left as it is. */
 void rs_list_devices(rs_app *a);
 
-/* The device want would be on, from the list: its id, or for "" the
-   preferred one. NULL for software, or one the list does not have. */
-const jb_vulkan_device *rs_want_device(const rs_app *a, const rs_settings *want);
+/* Where want's selection stands, RS_DEVICE_*, and in *device (when not
+   NULL) its entry in the list, or NULL. */
+int rs_device_state(const rs_app *a, const rs_settings *want, const jb_vulkan_device **device);
 
-/* The largest scale want can have: the device's max_scale on Vulkan (the
-   context's own device once it is on it), else 8. */
+/* The largest scale want can have: on Vulkan the device's max_scale (the
+   context's own device once it is on it, else the listed one, else 8:
+   what jb_create then gives is capped again); on software 8. */
 int rs_max_scale(const rs_app *a, const rs_settings *want);
 
-/* Changes the context to want: the jb_set_* calls where they do it, a new
-   context where the backend or the device changes (the scale first capped
-   by rs_max_scale). a->now then says what the context has: want, or the
-   settings it kept where a change was refused (a->message says why, and
-   so does the result). */
+/* Changes the context to want: the scale and threads clamped to their
+   ranges (rs_max_scale), then the jb_set_* calls where they do it, or a
+   new context where the backend or the device changes. a->now then says
+   what the context has: want, or the settings it kept where a change was
+   refused (a->message says why, and so does the result). */
 jb_result rs_apply(rs_app *a, const rs_settings *want);
+
+/* Makes the selection again (a->now), as a new context: after a fallback,
+   a lost device, or a device listed again. */
+jb_result rs_retry(rs_app *a);
+
+/* Draws scene frame `frame` and reads it back: *pixels (jb_frame's, valid
+   until the next call here or rs_apply, rs_retry or rs_stop), *w x *h.
+   JB_OK; or, with *pixels NULL and a->frame_error saying why, a frame that
+   failed, which the caller does not show. A device that fails here
+   (JB_ERROR_DEVICE_LOST) is replaced by a software context with the same
+   settings, a->fallback saying so, which draws the frame instead. */
+jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, int *w, int *h);
 
 void rs_stop(rs_app *a);
 

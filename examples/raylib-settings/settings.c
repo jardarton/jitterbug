@@ -7,23 +7,27 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The context's messages: the last two kept, and on stderr when the
-   program asks. */
+/* The contexts' messages: on stderr when the program asks, and while a
+   context is made, joined into create_log, which is what fallback and
+   message quote. The validation layer's warnings (JB_VULKAN_VALIDATION,
+   for developing jitterbug, as the tests run) are not reasons and are
+   left out of it. */
 static void rs_log(void *user, const char *message)
 {
     rs_app *a = user;
+    size_t n = strlen(a->create_log);
 
     if (a->log_stderr)
         fprintf(stderr, "raylib-settings: %s\n", message);
-    memcpy(a->log[0], a->log[1], sizeof a->log[0]);
-    snprintf(a->log[1], sizeof a->log[1], "%s", message);
+    if (!a->capturing || strstr(message, "validation warning") != NULL)
+        return;
+    if (n + 4 < sizeof a->create_log)
+        snprintf(a->create_log + n, sizeof a->create_log - n, "%s%s", n ? " / " : "", message);
 }
 
-/* The reason a context was refused or given the fallback, as the log
-   gave it: the message before the last (the last says what was done). */
-static const char *reason(const rs_app *a)
+static const char *create_log(const rs_app *a)
 {
-    return a->log[0][0] ? a->log[0] : a->log[1][0] ? a->log[1] : "no detail";
+    return a->create_log[0] ? a->create_log : "no detail";
 }
 
 static int same_switches(const fl_switches *a, const fl_switches *b)
@@ -47,74 +51,136 @@ void rs_list_devices(rs_app *a)
 {
     int n = jb_vulkan_devices(a->devices, RS_MAX_DEVICES, &a->devices_result);
 
+    a->device_total = n;
     a->device_count = n < RS_MAX_DEVICES ? n : RS_MAX_DEVICES;
 }
 
-const jb_vulkan_device *rs_want_device(const rs_app *a, const rs_settings *want)
+int rs_device_state(const rs_app *a, const rs_settings *want, const jb_vulkan_device **device)
 {
     int i;
 
+    if (device != NULL)
+        *device = NULL;
     if (want->backend != RS_VULKAN)
-        return NULL;
+        return RS_DEVICE_NONE;
+    if (want->device[0] == 0)
+        return RS_DEVICE_AUTO;
     for (i = 0; i < a->device_count; ++i)
-        if (want->device[0] ? strcmp(a->devices[i].id, want->device) == 0
-                            : a->devices[i].preferred)
-            return &a->devices[i];
-    return NULL;
+        if (strcmp(a->devices[i].id, want->device) == 0) {
+            if (device != NULL)
+                *device = &a->devices[i];
+            return a->devices[i].usable ? RS_DEVICE_USABLE : RS_DEVICE_UNUSABLE;
+        }
+    return RS_DEVICE_MISSING;
 }
 
 int rs_max_scale(const rs_app *a, const rs_settings *want)
 {
     const jb_vulkan_device *d;
+    int i;
 
     if (want->backend != RS_VULKAN)
-        return 8;
-    /* Already on the device want names: the context knows its own. */
+        return RS_MAX_SCALE;
+    /* On the selection already: the context knows its own device. */
     if (a->on_vulkan && a->now.backend == RS_VULKAN && strcmp(a->now.device, want->device) == 0)
         return a->on.max_scale;
-    d = rs_want_device(a, want);
-    return d != NULL && d->usable ? d->max_scale : 8; /* otherwise the fallback's */
+    if (rs_device_state(a, want, &d) == RS_DEVICE_AUTO)
+        for (i = 0; i < a->device_count; ++i)
+            if (a->devices[i].preferred)
+                d = &a->devices[i]; /* likely, not certain (JB_VULKAN_DEVICE) */
+    return d != NULL && d->usable ? d->max_scale : RS_MAX_SCALE;
 }
 
-/* A new context with want, in the slot the scene is not in; the old one
-   goes once the new one is made. */
-static jb_result recreate(rs_app *a, const rs_settings *want)
+static void clamp(const rs_app *a, rs_settings *s)
+{
+    int cap = rs_max_scale(a, s);
+
+    s->threads = s->threads < 0 ? 0 : s->threads > RS_MAX_THREADS ? RS_MAX_THREADS : s->threads;
+    s->sw.scale = s->sw.scale < 1 ? 1 : s->sw.scale > cap ? cap : s->sw.scale;
+}
+
+/*
+ * A new context with want, in the slot the scene is not in. It is made at
+ * 1x, so the scale cannot decide which backend it gets, then given want's
+ * switches, the scale capped by the device it is on, then it draws and
+ * reads back the current frame. Only then does it replace the old one;
+ * on any failure it is freed and the old one goes on as it was, a->message
+ * saying why. software_why: make a software context whatever want's
+ * backend, and that is the fallback's reason (a lost device).
+ */
+static jb_result recreate(rs_app *a, const rs_settings *want, const char *software_why)
 {
     fl_scene *next = a->scene == &a->scenes[0] ? &a->scenes[1] : &a->scenes[0];
     rs_settings s = *want;
+    fl_switches first;
+    jb_vulkan_device dev;
     jb_config c;
     jb_result r;
-    int cap = rs_max_scale(a, want);
+    int vulkan = s.backend == RS_VULKAN && software_why == NULL, on_vulkan, cap;
+    char note[160] = "";
 
-    if (a->scene == NULL)
-        next = &a->scenes[0];
-    if (s.sw.scale > cap)
-        s.sw.scale = cap;
+    clamp(a, &s);
     memset(&c, 0, sizeof c);
     c.threads = s.threads;
-    if (s.backend == RS_VULKAN) {
+    if (vulkan) {
         c.backend = jb_vulkan;
         c.backend_fallback = 1;
         c.backend_device = s.device[0] ? s.device : NULL;
     }
-    a->log[0][0] = a->log[1][0] = 0;
-    if ((r = fl_scene_init_config(next, &s.sw, &c)) != JB_OK) {
-        snprintf(a->message, sizeof a->message, "cannot make the context (%s): %s",
-                 jb_result_string(r), a->log[1][0] ? a->log[1] : "no detail");
+    first = s.sw;
+    first.scale = 1;
+    a->create_log[0] = 0;
+    a->capturing = 1;
+    if ((r = fl_scene_init_config(next, &first, &c)) != JB_OK) {
+        a->capturing = 0;
+        snprintf(a->message, sizeof a->message, "cannot make the context (%s): %.400s",
+                 jb_result_string(r), create_log(a));
         return r;
     }
+    memset(&dev, 0, sizeof dev);
+    on_vulkan = jb_backend(next->jb) == JB_BACKEND_VULKAN &&
+                jb_vulkan_context_device(next->jb, &dev) == JB_OK;
+    cap = on_vulkan ? dev.max_scale : RS_MAX_SCALE;
+    if (s.sw.scale > cap) {
+        snprintf(note, sizeof note, "%dx is this device's largest scale", cap);
+        s.sw.scale = cap;
+    }
+    if ((r = fl_scene_set_switches(next, &s.sw)) != JB_OK) {
+        snprintf(note, sizeof note, "%dx refused (%s), drawing at 1x", s.sw.scale,
+                 jb_error_string(next->jb));
+        s.sw.scale = 1;
+        r = fl_scene_set_switches(next, &s.sw);
+    }
+    if (r == JB_OK)
+        r = fl_scene_draw(next, a->frame);
+    if (r == JB_OK && fl_scene_frame(next, NULL, NULL) == NULL)
+        r = JB_ERROR_OUT_OF_MEMORY;
+    a->capturing = 0;
+    if (r != JB_OK) {
+        snprintf(a->message, sizeof a->message,
+                 "the new context could not draw (%s: %s); the old one goes on",
+                 jb_result_string(r), jb_error_string(next->jb));
+        fl_scene_free(next);
+        return r;
+    }
+
+    /* Its first frame is drawn: it replaces the old one. */
     if (a->scene != NULL)
         fl_scene_free(a->scene);
     a->scene = next;
     a->now = s;
-    a->on_vulkan = jb_backend(next->jb) == JB_BACKEND_VULKAN;
-    if (!a->on_vulkan || jb_vulkan_context_device(next->jb, &a->on) != JB_OK)
-        memset(&a->on, 0, sizeof a->on), a->on_vulkan = 0;
-    if (s.backend == RS_VULKAN && !a->on_vulkan)
-        snprintf(a->message, sizeof a->message, "Vulkan unavailable, drawing in software: %s",
-                 reason(a));
-    else if (s.sw.scale != want->sw.scale)
-        snprintf(a->message, sizeof a->message, "scale %dx is this device's largest", cap);
+    a->on_vulkan = on_vulkan;
+    a->on = dev;
+    a->stalled = 0;
+    a->frame_error[0] = 0;
+    if (software_why != NULL)
+        snprintf(a->fallback, sizeof a->fallback, "%s", software_why);
+    else if (vulkan && !on_vulkan)
+        snprintf(a->fallback, sizeof a->fallback, "Vulkan not used, drawing in software: %.400s",
+                 create_log(a));
+    else
+        a->fallback[0] = 0;
+    snprintf(a->message, sizeof a->message, "%s", note);
     return JB_OK;
 }
 
@@ -127,7 +193,12 @@ jb_result rs_start(rs_app *a, const rs_settings *want)
     a->log_stderr = log_stderr;
     rs_list_devices(a);
     s.sw.log = rs_log, s.sw.log_user = a;
-    return recreate(a, &s);
+    return recreate(a, &s, NULL);
+}
+
+jb_result rs_retry(rs_app *a)
+{
+    return recreate(a, &a->now, NULL);
 }
 
 jb_result rs_apply(rs_app *a, const rs_settings *want)
@@ -137,10 +208,9 @@ jb_result rs_apply(rs_app *a, const rs_settings *want)
 
     s.sw.log = rs_log, s.sw.log_user = a;
     if (s.backend != a->now.backend ||
-        (s.backend == RS_VULKAN && strcmp(s.device, a->now.device) != 0)) {
-        a->message[0] = 0;
-        return recreate(a, &s);
-    }
+        (s.backend == RS_VULKAN && strcmp(s.device, a->now.device) != 0))
+        return recreate(a, &s, NULL);
+    clamp(a, &s);
     if (s.threads == a->now.threads && same_switches(&s.sw, &a->now.sw))
         return JB_OK;
     a->message[0] = 0;
@@ -153,15 +223,59 @@ jb_result rs_apply(rs_app *a, const rs_settings *want)
         a->now.threads = s.threads;
     }
     if (!same_switches(&s.sw, &a->now.sw)) {
-        /* All or nothing: on a refusal (a scale the device cannot hold)
-           the switches go back to what the context had. */
+        /* fl_scene_set_switches stops at the first refusal (the scale, the
+           widescreen display, the geometry path, in that order; the rest
+           cannot fail), so those before it may have changed: all of them
+           are set back to what the context had, which it took before. */
         if ((r = fl_scene_set_switches(a->scene, &s.sw)) != JB_OK) {
-            snprintf(a->message, sizeof a->message, "%s", jb_error_string(a->scene->jb));
-            fl_scene_set_switches(a->scene, &a->now.sw);
+            char why[256];
+
+            snprintf(why, sizeof why, "%s", jb_error_string(a->scene->jb));
+            snprintf(a->message, sizeof a->message, "%s", why);
+            if (fl_scene_set_switches(a->scene, &a->now.sw) != JB_OK)
+                snprintf(a->message, sizeof a->message, "%s; the old switches too: %s", why,
+                         jb_error_string(a->scene->jb));
             return r;
         }
         a->now.sw = s.sw;
     }
+    return JB_OK;
+}
+
+jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, int *w, int *h)
+{
+    jb_result r;
+
+    *pixels = NULL, *w = *h = 0;
+    if (a->stalled)
+        return JB_ERROR_DEVICE_LOST;
+    r = fl_scene_draw(a->scene, frame);
+    a->frame = frame;
+    if (r == JB_ERROR_DEVICE_LOST && a->on_vulkan) {
+        char why[512];
+
+        snprintf(why, sizeof why,
+                 "%.256s failed while drawing (device lost): drawing in software; "
+                 "Retry tries it again", a->on.name);
+        if (recreate(a, &a->now, why) != JB_OK) {
+            snprintf(a->frame_error, sizeof a->frame_error,
+                     "device lost, and no software context instead: %.200s", a->message);
+            a->stalled = 1;
+            return r;
+        }
+        r = JB_OK; /* recreate drew this frame on the new context */
+    }
+    if (r != JB_OK) {
+        snprintf(a->frame_error, sizeof a->frame_error, "frame %u: %s", frame,
+                 jb_error_string(a->scene->jb));
+        return r;
+    }
+    if ((*pixels = fl_scene_frame(a->scene, w, h)) == NULL) {
+        snprintf(a->frame_error, sizeof a->frame_error, "frame %u not read back: %s", frame,
+                 jb_error_string(a->scene->jb));
+        return JB_ERROR_OUT_OF_MEMORY;
+    }
+    a->frame_error[0] = 0;
     return JB_OK;
 }
 

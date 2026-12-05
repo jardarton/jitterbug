@@ -1128,6 +1128,12 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
 
     b->n = rec_scale(s, k);
     b->shift = jbi_vk_bin_shift(b->n);
+    if (b->n == 1 && b->shift == JBI_TILE_SHIFT) { /* the bins are its tiles, found */
+        for (int r = 0; r < JBI_TILE_ROWS; ++r)
+            for (uint32_t m32 = s->rec_tiles[k].row[r]; m32 != 0; m32 &= m32 - 1)
+                out[m++] = (uint16_t)(r << 8 | jbi_ctz32(m32));
+        return m;
+    }
     jbi_vk_rec_bins(s->recs + s->rec_at[k], b);
     for (int r = b->y0; r <= b->y1; ++r)
         for (int w = 0; w < JBI_VK_BIN_WORDS; ++w) {

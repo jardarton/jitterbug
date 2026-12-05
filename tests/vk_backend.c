@@ -47,7 +47,7 @@
  * (test_persp_segments); each dispatch drawn by a pipeline with the
  * perspective-correct code where one of its records is perspective-
  * correct, and by one without it where none is, through every route to a
- * dispatch (released runs, queued chunks, serial and ALONE draws, tiles
+ * dispatch (released runs, queued chunks, serial and ALONE draws, bins
  * drawn apart, checkpoints, both passes, forced wide:
  * test_persp_pipelines), and only the perspective pass's dispatch of a
  * 2x chunk given the perspective pipeline;
@@ -69,7 +69,9 @@
  * marks put back, then at another scale), and configure from scale to
  * scale; scanout at every scale from 1x to 8x, 15- and 24-bit, wrapping
  * at both edges, odd sizes, widescreen, one readback a frame, and in bands
- * where the readback buffer may not grow;
+ * where the readback buffer may not grow; at 8x a chunk's staging at its
+ * worst (records on every bin, chunks of a primitive or two) and records
+ * with many submissions' work drawn bins apart;
  * without memory for the scaled plane at 8x creation falls back to
  * 1x, configure keeps the old scale and picture, and a checkpoint is not
  * begun; the device really ran the work (submissions, dispatches
@@ -4284,7 +4286,7 @@ static long planes_differ(jbi_backend *a, jbi_backend *b, int plane)
  * drawn alone at once; queued (four threads, or above 1x one) FLUSH's
  * chunks, ALONE (four threads) or a queued serial record in its place
  * (above 1x, one thread); with a small batch_work many chunks of a few
- * records, records over too many tiles drawn tiles apart, and serial rows
+ * records, records over too many bins drawn bins apart, and serial rows
  * cut by their groups of eight; at a checkpoint's begin (its FLUSH) and
  * after its rollback; above 1x the 1x pass (never perspective there) and
  * the scaled pass in dispatches of their own. First mixes with no
@@ -4426,8 +4428,8 @@ static void pass_local_pipelines(void)
  * Each dispatch of draw.comp gets the pipeline its records need: the
  * mixes (pipeline_mixes) on one thread and four: at 1x, 2x, 3x and 8x
  * with the default batches; at 1x, 2x and 3x with a small one
- * (batch_work 40,000: a perspective-correct triangle over two tiles is
- * drawn tiles apart; thousands of submissions at 8x, slow under
+ * (batch_work 40,000: a perspective-correct triangle over two bins is
+ * drawn bins apart; thousands of submissions at 8x, slow under
  * validation); and with every affine scaled triangle forced wide
  * (vk-wide's pipelines, at 2x and 8x, and at 1x, where it changes
  * nothing). That the test can tell: drawn on two soft backends with and
@@ -5526,6 +5528,104 @@ static void scaled_checkpoints(int n, int threads)
 }
 
 /*
+ * The worst cases of a chunk's staging and of the work model, at 8x
+ * against soft (src/vk/draw.c, draw_run and draw_bins_apart; the chunk's
+ * static assertion that one primitive's records on every bin fit), with
+ * exact_1x on so that every primitive has a record in each pass, on one
+ * thread (the policy's queue above 1x):
+ *   - with a budget no record reaches (jbi_vk_options.batch_work), fills
+ *     of all of VRAM but a row, each one record on every 1x tile and one
+ *     on every one of the 8x plane's 32,768 bins (half a chunk's staging
+ *     in all, its headers most of it), between triangles over half of
+ *     VRAM: chunks end after a primitive or two, every bin's header and
+ *     list growing to the most a chunk holds;
+ *   - with the library's own budget (JBI_VK_BATCH_WORK), a perspective-
+ *     correct triangle over half of VRAM (its texture page and CLUT apart
+ *     from it, so drawn tiled), its scaled record about eight times the
+ *     work a submission holds, drawn in dispatches of as many of its bins
+ *     as one does (draw_bins_apart), and a fill of all of VRAM, 2^25
+ *     units, drawn so too.
+ * The dispatches made are counted: at least one a primitive in the
+ * first, at least the number of submissions the work needs in the second.
+ */
+static void test_bins_worst(void)
+{
+    jbi_backend *main_soft = soft, *main_vk = vk;
+
+    for (int k = 0; k < 2; ++k) {
+        jbi_vk_options o = opt;
+        jbi_vk_stats a, b;
+        jbi_config cfg;
+        jbi_prim p;
+        int scale = 0, result;
+        char what[160];
+
+        o.batch_work = k == 0 ? (long long)1 << 40 : 0;
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        cfg.scale = 8;
+        cfg.threads = 1;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = soft != NULL && scale == 8 ? jbi_vk_create(&cfg, &o, &scale, &result) : NULL;
+        if (soft == NULL || vk == NULL || scale != 8) {
+            fail("worst bins: no backends at 8x");
+            if (soft != NULL)
+                soft->destroy(soft);
+            if (vk != NULL)
+                vk->destroy(vk);
+            soft = main_soft;
+            vk = main_vk;
+            continue;
+        }
+        soft->set_exact_1x(soft, 1);
+        vk->set_exact_1x(vk, 1);
+        scramble();
+        compare_flushed("worst bins: loaded");
+        a = stats_now();
+        if (k == 0) {
+            static const int halves[2][6] = {{0, 0, 1023, 0, 0, 511}, {1023, 0, 1023, 511, 0, 511}};
+
+            for (int i = 0; i < 6; ++i) {
+                both_fill(0, i, 1023, 511, (uint16_t)next());
+                tri_prim(&p, halves[i & 1], 0, 0, 1023, 511);
+                p.flags = JBI_F_GOURAUD | (i & 2 ? JBI_F_SEMI : 0);
+                p.semi_mode = (uint8_t)(i % 4);
+                both_submit(&p);
+                random_tris(20, below(900), below(400), 100, 100);
+            }
+            snprintf(what, sizeof what, "worst bins: fills and triangles over VRAM in chunks");
+        } else {
+            /* 4-bit, the page at (960, 0), its CLUT at (960, 300); the
+               triangle left of x = 960 */
+            int v[6] = {0, 0, 959, 0, 0, 511}, uv[6] = {0, 0, 255, 0, 0, 255};
+
+            tex_prim(&p, v, uv, 4, 960, 0, 960, 300, JBI_F_GOURAUD | JBI_F_PERSP);
+            p.clip_x1 = 959;
+            p.dither = 1;
+            p.u.tri.z[0] = 1;
+            p.u.tri.z[1] = 40000;
+            p.u.tri.z[2] = 300;
+            both_submit(&p);
+            both_fill(0, 0, 1023, 511, 0x1234);
+            snprintf(what, sizeof what, "worst bins: a perspective-correct triangle over half "
+                                        "of VRAM and a fill of all, bins apart");
+        }
+        compare_flushed(what);
+        b = stats_now();
+        ++checks;
+        printf("%s: %llu dispatches, %llu submissions\n", what,
+               (unsigned long long)(b.dispatches - a.dispatches),
+               (unsigned long long)(b.submits - a.submits));
+        if (b.dispatches - a.dispatches < (k == 0 ? 12u : 10u))
+            fail("worst bins: drawn in too few dispatches");
+        soft->destroy(soft);
+        vk->destroy(vk);
+        soft = main_soft;
+        vk = main_vk;
+    }
+}
+
+/*
  * Drawing cut into submissions (src/vk/vk_state.h, JBI_VK_BATCH_WORK): a
  * GPU driver loses the device when one submission runs too long (amdgpu
  * after 10 s), as one serial draw of half of VRAM at 8x did on radv. With
@@ -5539,8 +5639,8 @@ static void scaled_checkpoints(int n, int threads)
  * the one above (a row's texels from the rows dispatches before it), a
  * 4-bit one over its own CLUT, a rectangle mirroring itself, perspective-
  * correct ones over themselves, and tiled triangles and lines over them;
- * then a triangle over hundreds of tiles, each tile a dispatch of its own
- * (draw.c, draw_tiles_apart), a copy onto itself, a dispatch a row
+ * then a triangle over hundreds of bins, each bin a dispatch of its own
+ * (draw.c, draw_bins_apart), a copy onto itself, a dispatch a row
  * (transfer.c, copy_plane), each read row by row from what the rows
  * before it wrote, and a copy apart, a row a dispatch too; at 3x a load
  * into both planes and an averaged store a row a dispatch, stale tiles
@@ -5625,11 +5725,11 @@ static void test_work_split(void)
             jbi_vk_stats a, b;
 
             a = stats_now();
-            both_flat_tri(0, 0, 511, 200, 30, 90, JBI_F_GOURAUD, 1); /* 136 tiles at least */
-            compare_flushed("work split: a triangle over many tiles");
+            both_flat_tri(0, 0, 511, 200, 30, 90, JBI_F_GOURAUD, 1); /* 136 bins at least */
+            compare_flushed("work split: a triangle over many bins");
             b = stats_now();
             if (b.dispatches - a.dispatches < 136)
-                fail("work split: a triangle over many tiles not drawn a tile at a time");
+                fail("work split: a triangle over many bins not drawn a bin at a time");
             both_copy(0, 0, 3, 2, 200, 100, mask_of(0, 0)); /* onto itself: row by row */
             compare_flushed("work split: a copy onto itself, a row at a time");
             a = stats_now();
@@ -7038,6 +7138,7 @@ int main(int argc, char **argv)
     PART(test_scanout_scales());
     PART(test_held_self_sampling());
     PART(test_work_split());
+    PART(test_bins_worst());
     PART(test_ran(expect));
     if (jbi_vk_from(vk) != NULL && jbi_vk_failure(jbi_vk_from(vk)) != 0)
         fail("the main backend failed");

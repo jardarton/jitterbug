@@ -259,10 +259,11 @@ uint64_t jbi_vk_readback_bytes(const jbi_vk *v);
 int jbi_vk_fault_calls(const jbi_vk *v, int i);
 
 /*
- * Bins: squares of a plane's pixels, 1 << shift a side. A set of them in
- * the plane at scale n (1 the 1x plane, else the scaled one, 1024 n x
- * 512 n pixels): bit c of row[r][w] is the bin at column 32 w + c, row
- * r; (1024 n) >> shift columns and
+ * Bins (src/vk/draw.c, "Bins"): the squares of a plane's pixels, 1 <<
+ * shift a side, that draw.comp's tiled dispatches draw, a workgroup's
+ * worth or a few. A set of them in the plane at scale n (1 the 1x plane,
+ * else the scaled one, 1024 n x 512 n pixels): bit c of row[r][w] is the
+ * bin at column 32 w + c, row r; (1024 n) >> shift columns and
  * (512 n) >> shift rows, at most JBI_VK_BIN_COLS and JBI_VK_BIN_ROWS. A
  * bin's id is row << 8 | column. Every bin marked is in rows y0..y1
  * (none when y0 > y1).
@@ -283,16 +284,19 @@ typedef struct jbi_vk_bins {
    n, whose columns and rows must fit. */
 void jbi_vk_bins_init(jbi_vk_bins *b, int n, int shift);
 
+/* The shift of the bins draw.c draws the pass at scale n in (1: the 1x
+   pass). */
+int jbi_vk_bin_shift(int n);
+
 /* The 1x tiles (src/raster/policy.h) the queue counts a record as
-   writing (src/vk/draw.c), for its hazards and the dispatches' lists,
-   added to *out, and its bins, added to *out at its scale and shift.
-   rec is a record of the pass at scale n: n 1 the 1x pass's
-   (jbi_fill_rec, jbi_tri_rec, jbi_line_rec, jbi_rect_rec), above 1 the
-   scaled pass's (jbi_fill_rec, jbi_htri_rec, jbi_hline_rec, jbi_rect_rec
-   at scale n). Every pixel the record can write must lie in one of them
-   (scaled pixels by the 1x pixel holding them, for tiles); a line's are
-   exactly those holding a pixel it draws. For tests
-   (tests/vk_backend.c). */
+   writing, for its hazards, added to *out, and the bins it is drawn in
+   (src/vk/draw.c), added to *out at its scale and shift. rec is a
+   record of the pass at scale n: n 1 the 1x pass's (jbi_fill_rec,
+   jbi_tri_rec, jbi_line_rec, jbi_rect_rec), above 1 the scaled pass's
+   (jbi_fill_rec, jbi_htri_rec, jbi_hline_rec, jbi_rect_rec at scale n).
+   Every pixel the record can write must lie in one of them (scaled
+   pixels by the 1x pixel holding them, for tiles); a line's are exactly
+   those holding a pixel it draws. For tests (tests/vk_backend.c). */
 struct jbi_tiles;
 void jbi_vk_rec_tiles(const void *rec, int n, struct jbi_tiles *out);
 void jbi_vk_rec_bins(const void *rec, jbi_vk_bins *out);

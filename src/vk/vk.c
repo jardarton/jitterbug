@@ -41,7 +41,7 @@
  *     rollback puts back ("Checkpoints").
  *   - each batch's staging (below), host-visible (coherent where there is
  *     such memory): what the CPU hands the device, loads' pixels and the
- *     drawing dispatches' records and tile lists ("Drawing").
+ *     drawing dispatches' records and bin lists ("Drawing").
  * Memory that is not host-coherent is flushed after the CPU writes staging
  * (when its batch is submitted) and invalidated before the CPU reads the
  * readback buffer, from nonCoherentAtomSize-aligned offsets (loader.c).
@@ -182,12 +182,15 @@
  * jbi_rect_rec, with the software backend's 1x pass options) when its
  * event comes, so that a later configuration (dithering) cannot change it,
  * and is kept on the CPU in event order with the 32x32-pixel tiles it may
- * write: a fill's rectangle, wrapping; for a triangle, the reach of its
- * spans on each tile row within its bounds (draw.c, rec_blocks),
- * outside which it covers no pixel; for a line, exactly the tiles holding
- * a pixel it draws (rec_blocks: per tile column or row along its
- * major axis, the minor coordinates between those at its ends there); for
- * a rectangle, its bounds. A primitive whose record draws nothing (setup.h) is not kept.
+ * write, which the hazards count (draw.c, rec_blocks): a fill's
+ * rectangle, wrapping; for a triangle, the reach of its spans on each
+ * tile row within its bounds, outside which it covers no pixel; for a
+ * line, exactly the tiles holding a pixel it draws (per tile column or
+ * row along its major axis, the minor coordinates between those at its
+ * ends there); for a rectangle, its bounds. When it is drawn it is
+ * binned the same way into the finer bins of its plane that draw.comp
+ * draws (draw.c, "Bins"). A primitive whose record draws nothing
+ * (setup.h) is not kept.
  * QUEUE adds a record and FLUSH draws them all. DRAW adds one and releases it: released
  * records are drawn before anything else is recorded (jbi_vk_reserve and
  * jbi_vk_submit draw them first, and so does a QUEUE after a change of
@@ -202,7 +205,7 @@
  * with the run it joins: "Palettes"; snapshot,
  * jbi_vk_queue_meets_snapshot), as its run is recorded before any other
  * command, the released draws' included: no released record may write a
- * tile of its CLUT (by the records' bins), so the copy reads the CLUT as
+ * tile of its CLUT (by the records' tiles), so the copy reads the CLUT as
  * the released draws leave it, and none reads a pool entry it writes (the
  * records' palettes span pool_lo..pool_hi - 1), so none sees its palette
  * replaced. Otherwise the run is drawn first, as for any command. A
@@ -228,22 +231,25 @@
  * without it, a fifth of the size or less and four to six times the
  * waves at once, where none is: draw.c, "Pipelines"; shaders.c makes
  * those of a scale before anything draws at it), each taking as many
- * records as fit JBI_VK_CHUNK bytes of staging
- * with room for every tile's header: at least one (any one record does,
- * covering every tile), so neither a long queue, nor a tile listing
- * thousands of records, nor a triangle over all 512 tiles is ever too
- * large, and nothing is dropped. A dispatch's staging holds the records
- * as built, a header per tile with records (the tile, column | row << 5,
- * and its entries' first and count) and the entries, each a record's word
- * offset, tile by tile in queue order. One workgroup of 128 invocations
- * per tile listed (the device minimum, apart from the tile grid); each
- * invocation owns 4 words (8 pixels) of one row of the tile, reads them
- * once, applies every record of the tile to them in order (setup.h's
+ * records as fit JBI_VK_CHUNK bytes of staging with their bins' headers
+ * and entries: at least one (any one primitive does, covering every bin
+ * of both planes), so neither a long queue, nor a bin listing thousands
+ * of records, nor a triangle over all of an 8x plane is ever too large,
+ * and nothing is dropped. The records are binned (draw.c, "Bins") into
+ * the squares of 32 x 32 pixels of their plane they may write, the 1x
+ * tiles at 1x and 32 x 32 scaled pixels in the scaled pass, by the same
+ * reasoning as their tiles. A dispatch's staging holds the records as
+ * built, a header per bin with records (the bin, row << 8 | column, and
+ * its entries' first and count) and the entries, each a record's word
+ * offset, bin by bin in queue order. One workgroup of 128 invocations
+ * per bin listed (the device minimum); each invocation owns 4 words (8
+ * pixels) of one row of the bin, reads them once, applies every record
+ * of the bin to them in order (setup.h's
  * closed forms for coverage and colour, dithering, the mask check against
  * what it holds, the blend with it, the mask bit set) and writes back the
  * words that changed. One owner a word, so each pixel's writes come in
  * queue order without atomics or interlock; no record reaches a pixel
- * outside its tiles, so tiles are independent. A barrier comes before
+ * outside its bins, so bins are independent. A barrier comes before
  * every command (Synchronisation), so successive dispatches, and the
  * transfers and snapshots at which the policy ends a queue (its hazards),
  * are ordered with the drawing. A dispatch's staging is reserved in the
@@ -343,15 +349,14 @@
  * primitive other than a fill when the 1x plane takes only fills, the
  * policy's stale tiles), then its scaled one (jbi_htri_rec, jbi_rect_rec
  * and jbi_fill_rec at scale n, jbi_hline_rec), each with a flag of its
- * pass, in one queue. Scaled records are binned into the same 32x32 1x
- * tiles, by the 1x pixels holding the scaled pixels they may write
- * (draw.c, rec_blocks: a triangle's spans, a line's pixels, a rectangle's
- * bounds, a fill's
- * rectangle, wrapping). A run of records is drawn a chunk at a time, the
- * chunk's records staged once, its 1x records in one dispatch and its
- * scaled ones in another, n workgroups of 128 a tile at scale n (the
- * dispatch's y: which 32 of the tile's 32n scaled rows), each invocation
- * owning 4n words of one row and drawing them eight pixels at a time
+ * pass, in one queue. Scaled records count the same 32x32 1x tiles for
+ * their hazards, by the 1x pixels holding the scaled pixels they may
+ * write (draw.c, rec_blocks: a triangle's spans, a line's pixels, a
+ * rectangle's bounds, a fill's rectangle, wrapping), and are drawn in
+ * bins of 32 x 32 scaled pixels (draw.c, "Bins"). A run of records is
+ * drawn a chunk at a time, the chunk's records staged once, its 1x
+ * records in one dispatch and its scaled ones in another, a workgroup of
+ * 128 a bin, each invocation owning 4 words (eight pixels) of one row
  * (draw.comp): one owner a word in either plane, and no division or
  * remainder by the scale where an invocation finds its pixels (draw.comp
  * says why). The two dispatches' order is free: no record reads what

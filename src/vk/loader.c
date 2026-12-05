@@ -422,15 +422,16 @@ static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
        storage buffers in all for every stage (bindings.glsl), the load,
        copy and replicate shaders dispatch a row of workgroups per row of
        a plane (up to 512 x 8), as does scanout.comp a row of the frame,
-       draw.comp and average.comp a workgroup per 1x tile (512) in x,
-       draw.comp at scale n n of them in y, and snapshot.comp a workgroup
-       per snapshot of a run (up to JBI_VK_SNAPS_MAX, 4096) in x. Vulkan
+       average.comp a workgroup per 1x tile (512) in x, draw.comp one per
+       bin with records (up to JBI_VK_BINS, 32768) in x and up to 16 for
+       each in y, and snapshot.comp a workgroup per snapshot of a run (up
+       to JBI_VK_SNAPS_MAX, 4096) in x. Vulkan
        guarantees all of it (65535 each way); a broken driver is told apart
        here. */
     if (props->limits.maxStorageBufferRange < (2u << 20) ||
         props->limits.maxPerStageDescriptorStorageBuffers < 4 ||
         props->limits.maxDescriptorSetStorageBuffers < 4 ||
-        props->limits.maxComputeWorkGroupCount[0] < 4096 ||
+        props->limits.maxComputeWorkGroupCount[0] < 32768 ||
         props->limits.maxComputeWorkGroupCount[1] < 512 * 8 ||
         props->limits.maxPushConstantsSize < 128) {
         *why = "the limits Vulkan guarantees";

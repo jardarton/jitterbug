@@ -2,7 +2,7 @@
  * The Vulkan backend's state, shared by its files: vk.c (the backend
  * operations, the queue policy's events), batch.c (command buffers,
  * staging, barriers, submission), draw.c (the queue of records, its
- * binning into tiles and its hazards), transfer.c (fill, load, store,
+ * bins and its hazards by tiles), transfer.c (fill, load, store,
  * copy, scanout), scaled.c (the scaled plane) and shaders.c (the
  * embedded SPIR-V). vk.c's opening comment is the design:
  * memory, batches, drawing and synchronisation.
@@ -26,7 +26,7 @@ enum {
     /* A batch's staging: a whole-VRAM load (1 MiB) fits, as do two
        drawing dispatches (JBI_VK_CHUNK) and many row loads. */
     JBI_VK_STAGING = 2 << 20,
-    /* The most staging one drawing dispatch's records, tile headers and
+    /* The most staging one drawing dispatch's records, bin headers and
        record lists take (vk.c, "Drawing"): a queue that needs more is
        drawn in several dispatches, in order. */
     JBI_VK_CHUNK = JBI_VK_STAGING / 2,
@@ -43,7 +43,7 @@ enum {
        loads, resolves, the scaled plane made, checkpoints' copies,
        readbacks), and work is cut into submissions of at most this much:
        a serial draw by rows, and a row too long by its groups of eight
-       pixels, a tiled record over too many tiles by tiles, copies, loads,
+       pixels, a tiled record over too many bins by bins, copies, loads,
        the scaled plane made and averaged stores by rows, resolves by
        tiles, a checkpoint's planes by bands of 64 KiB (the largest pieces
        never cut: draw.c, "Work"). On that GPU, two compute
@@ -243,6 +243,17 @@ struct jbi_vk {
     int nrecs;
     int released;
     int pool_lo, pool_hi;
+    /* A chunk's bins (draw.c, draw_run): for each pass (JBI_VK_BINS
+       apiece, the 1x pass's first) the entries of each bin and the bins
+       with any, in the order first used, bin_nused of them; each record's
+       bins' ids, record first + i's from bin_ents[bin_ent_at[i]] to
+       bin_ents[bin_ent_at[i + 1]]; and a set of bins being found. */
+    uint32_t *bin_count;  /* 2 JBI_VK_BINS */
+    uint16_t *bin_used;   /* 2 JBI_VK_BINS */
+    uint32_t bin_nused[2];
+    uint16_t *bin_ents;   /* draw.c's BIN_ENTS */
+    uint32_t *bin_ent_at; /* JBI_VK_RECS + 1 */
+    jbi_vk_bins *bins;
 
     int threads, dither;
     int persp_span, persp_span_1x; /* jbi_config's, after their defaults */

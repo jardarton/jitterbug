@@ -10,22 +10,24 @@
 // pixel is computed from a record"), which src/soft/raster.c and
 // raster_hires.c step along their rows.
 //
-// Tiled (pc.serial 0). The CPU bins the records into the 32x32-pixel 1x
-// tiles they may write, which at scale n are n 32 by n 32 scaled pixels.
-// n workgroups of 128 invocations per tile with records (x the tile's
-// header, y which 32 of its rows); invocation i of workgroup (x, y) owns
-// the 8n pixels (4n words) from column 8n (i & 3) of row 32 y + (i >> 2)
-// of the tile's pixels in its plane, eight at a time (a part): it keeps
-// a part's four words while it applies the tile's records to them in
-// order, and writes back those that changed: one owner a word, so the
-// records' order is the order of every pixel's writes, its
-// semi-transparency and its mask check, with no atomics. Texels and CLUTs
-// come from tiles no record of the dispatch writes (the queue policy's
-// hazards, and draw.c's for released draws), so no invocation reads a
-// word another writes. (Only shifts and multiplies find an invocation's
-// pixels: lavapipe's 8-wide code got rows wrong from a division and
-// remainder by the scale; tests/vk_miscompile keeps that shader, and
-// parity_lines*_lp256_vk guard against its like.)
+// Tiled (pc.serial 0). The CPU bins the records into the bins they may
+// write (draw.c, "Bins"): squares of their pass's plane, 1 << pc.shift
+// of its pixels a side (32 to 128, so a bin's row is 4 to 16 parts of
+// eight pixels), whatever the scale. 1 << (2 pc.shift - 10) workgroups
+// of 128 invocations per bin with records (x the bin's header, y which
+// 1024 of its pixels); with p parts a row (a power of two), invocation i
+// of workgroup (x, y) owns the eight pixels (four words, a part) from
+// column 8 (i & (p - 1)) of row y (128 / p) + i / p of the bin, found by
+// shifts and masks: it keeps the part's four words while it applies the
+// bin's records to them in order, and writes back those that changed:
+// one owner a word, so the records' order is the order of every pixel's
+// writes, its semi-transparency and its mask check, with no atomics.
+// Texels and CLUTs come from tiles no record of the dispatch writes (the
+// queue policy's hazards, and draw.c's for released draws), so no
+// invocation reads a word another writes. (Only shifts and multiplies
+// find an invocation's pixels: lavapipe's 8-wide code got rows wrong
+// from a division and remainder by the scale; tests/vk_miscompile keeps
+// that shader, and parity_lines*_lp256_vk guard against its like.)
 //
 // Serial (pc.serial 1). One record that samples pixels it writes itself
 // (the policy's ALONE, or a released draw that does, or a queued one
@@ -64,7 +66,7 @@ layout(local_size_x = 128) in;
 
 layout(push_constant) uniform Push {
     uint recs;   // word of the first record in staging
-    uint tiles;  // word of the tile headers: tile (column | row << 5), first, count
+    uint bins;   // word of the bin headers: bin (column | row << 8), first, count
     uint index;  // word of the entries: each a record's word offset from recs
     uint serial; // 1: the one record at recs, drawn serially
     uint n;      // the pass: 1 the 1x plane, else the scale of the scaled plane
@@ -73,6 +75,7 @@ layout(push_constant) uniform Push {
     uint row1;   // (draw.c cuts a long draw into dispatches of rows)
     int col0;    // serial: the groups of eight drawn, from column col0
     int col1;    // to before col1
+    uint shift;  // tiled: a bin's side, 1 << shift pixels of the plane (5 to 7)
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -456,34 +459,30 @@ void main()
         return;
     }
 
-    uint head = pc.tiles + gl_WorkGroupID.x * 3u;
-    uint t = staging[head], first = staging[head + 1u], count = staging[head + 2u];
-    uint side = 32u * pc.n;
-    int y = int((t >> 5) * side + gl_WorkGroupID.y * 32u + (lid >> 2));
-    int from = int((t & 31u) * side + (lid & 3u) * 8u * pc.n);
+    uint head = pc.bins + gl_WorkGroupID.x * 3u;
+    uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
+    uint ps = pc.shift - 3u; // a bin's row is 1 << ps parts
+    int y = int(((b >> 8u) << pc.shift) + (gl_WorkGroupID.y << (7u - ps)) + (lid >> ps));
+    int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << 3u));
+    uint words[4];
 
     px_serial = false;
-    for (uint part = 0u; part < pc.n; ++part) {
-        int x0 = from + int(part * 8u); // the first of the part's eight pixels
-        uint words[4];
+    px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
+    for (uint i = 0u; i < 4u; ++i) {
+        words[i] = plane_word(i);
+        px[2u * i] = half_of(words[i], 0u);
+        px[2u * i + 1u] = half_of(words[i], 1u);
+    }
+    for (uint n = 0u; n < count; ++n)
+        apply(pc.recs + staging[pc.index + first + n], y, x0);
+    for (uint i = 0u; i < 4u; ++i) {
+        uint w = px[2u * i] | px[2u * i + 1u] << 16;
 
-        px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
-        for (uint i = 0u; i < 4u; ++i) {
-            words[i] = plane_word(i);
-            px[2u * i] = half_of(words[i], 0u);
-            px[2u * i + 1u] = half_of(words[i], 1u);
-        }
-        for (uint n = 0u; n < count; ++n)
-            apply(pc.recs + staging[pc.index + first + n], y, x0);
-        for (uint i = 0u; i < 4u; ++i) {
-            uint w = px[2u * i] | px[2u * i + 1u] << 16;
-
-            if (w == words[i])
-                continue;
-            if (SCALED)
-                hvram[px_at + i] = w;
-            else
-                vram[px_at + i] = w;
-        }
+        if (w == words[i])
+            continue;
+        if (SCALED)
+            hvram[px_at + i] = w;
+        else
+            vram[px_at + i] = w;
     }
 }

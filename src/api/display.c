@@ -182,10 +182,12 @@ static uint8_t widen5(unsigned c)
 
 /* n 15-bit pixels (2 bytes each, low byte first) from src into R, G, B, A
    bytes at dst; the two do not overlap. A is opaque (255) or, with
-   opaque 0, the mask bit's 255 or 0: no branch, so the loop vectorises
-   in either mode. */
-static void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t n,
-                     unsigned opaque)
+   opaque 0, the mask bit's 255 or 0, without a branch so that the loop
+   vectorises; each mode has a copy of its own (widen555_opaque,
+   widen555_mask) with opaque a constant, so the default's loop is the
+   plain 255 one it was before there were modes. */
+static inline void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t n,
+                            unsigned opaque)
 {
     size_t i;
 
@@ -196,6 +198,16 @@ static void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t 
         dst[4 * i + 2] = widen5((p >> 10) & 31);
         dst[4 * i + 3] = (uint8_t)(opaque | (p >> 15) * 255u);
     }
+}
+
+static void widen555_opaque(const uint8_t *restrict src, uint8_t *restrict dst, size_t n)
+{
+    widen555(src, dst, n, 255u);
+}
+
+static void widen555_mask(const uint8_t *restrict src, uint8_t *restrict dst, size_t n)
+{
+    widen555(src, dst, n, 0u);
 }
 
 void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
@@ -228,7 +240,10 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
 
         while (hi > 16) {
             size_t lo = (hi + 1) / 2;
-            widen555(f + 2 * lo, f + 4 * lo, hi - lo, opaque);
+            if (opaque)
+                widen555_opaque(f + 2 * lo, f + 4 * lo, hi - lo);
+            else
+                widen555_mask(f + 2 * lo, f + 4 * lo, hi - lo);
             hi = lo;
         }
         for (i = hi; i-- > 0;) {

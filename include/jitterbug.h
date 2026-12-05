@@ -487,12 +487,14 @@ JB_API const char *jb_error_string(const jb_context *jb);
  * JB_FRAME_ALPHA_OPAQUE (the default, jb_config.frame_alpha) 255 for
  * every pixel; JB_FRAME_ALPHA_MASK each pixel's mask bit, so that a frame
  * can be laid over another picture with only what was drawn with the bit
- * covering it. Anything else is JB_ERROR_INVALID_ARGUMENT, with nothing
- * changed. It applies from the next jb_frame, at any scale and on every
- * backend alike, changes no pixel in VRAM and nothing else jb_frame
- * returns (the R, G and B bytes are the same in each mode), and never
- * allocates. It is no part of the console's state: jb_set_scale and
- * GP1(00h) leave it as it is.
+ * covering it (Output says how to). Anything else is
+ * JB_ERROR_INVALID_ARGUMENT, which leaves the mode unchanged and, like
+ * any failing call, is latched as the sticky error (jb_check). It applies
+ * from the next jb_frame, at any scale and on every backend alike,
+ * changes no pixel in VRAM and nothing else jb_frame returns (the R, G
+ * and B bytes are the same in each mode), and never allocates. It is no
+ * part of the console's state: jb_set_scale and GP1(00h) leave it as it
+ * is.
  *
  * What each drawing switch changes, by scale:
  *   option               at 1x                        above 1x
@@ -1406,16 +1408,34 @@ JB_API void jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v, jb_gt
  *   - JB_FRAME_ALPHA_MASK: 255 where the pixel shown has its mask bit
  *     (bit 15, jb_set_mask) set, 0 where it is clear. A pixel drawn with
  *     jb_set_mask's set on, or by a textured primitive from a texel with
- *     bit 15 (Helpers, Colours), or loaded or copied with the bit, is
- *     255; one cleared or filled (jb_begin_frame, jb_vram_fill) and not
- *     drawn over so is 0. Above 1x it is the bit of the scaled pixel
- *     shown, which the drawing sets by the 1x VRAM's rules for what
- *     covers that scaled pixel: A follows the scaled picture's own edges
- *     (a sloped edge's finer steps among them), and is each 1x pixel's
- *     N x N times wherever the scaled picture covers the 1x picture's
- *     pixels in whole blocks (rectangles, transfers). In 24-bit mode,
- *     which shows VRAM's bytes and has no mask bit, A is 255; a disabled
- *     display, which shows nothing, gives A 0.
+ *     bit 15 (Helpers, Colours: a 15-bit texel, or the palette entry a 4-
+ *     or 8-bit texel names), or loaded or copied with the bit, is 255;
+ *     one cleared or filled (jb_begin_frame, jb_vram_fill) and not drawn
+ *     over so is 0. Above 1x it is the bit of each scaled pixel shown, as
+ *     the drawing left it there, so A follows the scaled picture's own
+ *     edges (a sloped edge's finer steps among them) and need not be the
+ *     same across the N x N pixels of one 1x pixel: a copy across an edge
+ *     drawn at that scale, a 15-bit texture whose scaled texels differ, or
+ *     the mask check keeping part of a block can each leave it mixed. A
+ *     block is one A throughout only where what made it writes the whole
+ *     block alike, as a fill and a CPU-to-VRAM load without the mask
+ *     check do. In 24-bit mode, which shows VRAM's bytes and has no mask
+ *     bit, A is 255; a disabled display, which shows nothing, gives A 0.
+ * A is coverage, 255 or 0, never a blend's opacity: a semi-transparent
+ * pixel has been blended already with what jitterbug's own VRAM held
+ * under it, and its A is its mask bit like any other pixel's.
+ *
+ * To lay the friendly level's frames over a host's picture: frames clear
+ * with the mask bit 0 (jb_begin_frame), so call jb_set_mask(jb, 1, 0)
+ * and leave it on, and JB_FRAME_ALPHA_MASK gives A 255 exactly on what
+ * the frame drew. The setting must be on when jb_end_frame runs, as the
+ * frame's draws are recorded and drawn then with the state of that
+ * moment (The frame): turning it on, drawing and turning it off again
+ * before jb_end_frame draws those pixels without the bit, A 0. Pixels
+ * get the bit from their texels too, with the setting off: a
+ * semi-transparent texel (bit 15) of a sprite or a mesh, or text drawn
+ * with jb_draw_text_blended, whose palette entry has bit 15, shows with
+ * A 255.
  *
  * The pixels belong to the context and stay valid until the next jb_frame,
  * GP1(00h) or jb_destroy on it. Only a frame larger than any before it

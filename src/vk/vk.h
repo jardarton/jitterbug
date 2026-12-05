@@ -248,6 +248,11 @@ typedef struct jbi_vk_stats {
     /* and of them, batch marks invalidated while another batch was not
        yet waited for */
     uint64_t sync_marks_live;
+    /* the work one submission may hold (src/vk/vk_state.h,
+       JBI_VK_BATCH_WORK, or jbi_vk_options.batch_work), and the most any
+       batch has held since creation: over the budget only where one
+       piece never cut is (src/vk/draw.c, "Work") */
+    uint64_t work_budget, work_peak;
 } jbi_vk_stats;
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
 

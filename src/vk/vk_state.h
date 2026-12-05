@@ -267,6 +267,7 @@ struct jbi_vk {
     uint64_t drop_at;   /* jbi_vk_options.drop_submission's count of submits (tests only) */
     uint32_t readbacks; /* readbacks recorded: each one's mark (transfer.c) */
     uint64_t batch_work; /* JBI_VK_BATCH_WORK, or jbi_vk_options' (tests) */
+    uint64_t work_peak;  /* the most work a batch has held (jbi_vk_stats) */
     int failed;
     uint64_t dispatches, copies, submits, staged;
     uint64_t serial_dispatches; /* draw.c, draw_serial: of dispatches */

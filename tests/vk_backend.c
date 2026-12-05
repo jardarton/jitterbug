@@ -5532,23 +5532,29 @@ static void scaled_checkpoints(int n, int threads)
  * against soft (src/vk/draw.c, draw_run and draw_bins_apart; the chunk's
  * static assertion that one primitive's records on every bin fit), with
  * exact_1x on so that every primitive has a record in each pass, on one
- * thread (the policy's queue above 1x):
+ * thread (the policy's queue above 1x), both planes compared after each
+ * step:
  *   - with a budget no record reaches (jbi_vk_options.batch_work), fills
  *     of all of VRAM but a row, each one record on every 1x tile and one
  *     on every one of the 8x plane's 32,768 bins (half a chunk's staging
  *     for the first, its headers most of it, an eighth for each after
  *     it): two of them alone in one chunk, each bin's header counted
- *     once; then six between triangles over half of VRAM, in several
- *     chunks, every bin's list growing to the most a chunk holds;
+ *     once; then six more queued before six semi-transparent triangles
+ *     over half of VRAM each, all of which show, and small ones, in
+ *     several chunks, every bin's list growing to the most a chunk
+ *     holds;
  *   - with the library's own budget (JBI_VK_BATCH_WORK), a perspective-
- *     correct triangle over half of VRAM (its texture page and CLUT apart
+ *     correct triangle over half of VRAM at a span of 1 (every pixel's
+ *     values exact, the costliest path; its texture page and CLUT apart
  *     from it, so drawn tiled), its scaled record about eight times the
  *     work a submission holds, drawn in dispatches of as many of its bins
- *     as one does (draw_bins_apart), and a fill of all of VRAM, 2^25
- *     units, drawn so too.
- * The dispatches made are counted: one chunk's two for the two fills,
- * three chunks' at least after them, and at least the number of
- * submissions the work needs in the second case.
+ *     as one does (draw_bins_apart) and compared before anything covers
+ *     it; then a fill of all of VRAM, 2^25 units, drawn so too.
+ * The dispatches made are counted (one chunk's two for the two fills,
+ * three chunks' at least after them; at least the submissions the work
+ * needs for the triangle and the fill), and no batch may hold more work
+ * than its budget (jbi_vk_stats.work_peak), nor may a step's drawing go
+ * in fewer submissions than its work needs.
  */
 static void test_bins_worst(void)
 {
@@ -5560,13 +5566,14 @@ static void test_bins_worst(void)
         jbi_config cfg;
         jbi_prim p;
         int scale = 0, result;
-        char what[160];
+        char what[200];
 
         o.batch_work = k == 0 ? (long long)1 << 40 : 0;
         jbi_config_default(&cfg);
         cfg.log = on_log;
         cfg.scale = 8;
         cfg.threads = 1;
+        cfg.persp_span = k == 0 ? 0 : 1;
         soft = jbi_soft_create(&cfg, &scale);
         vk = soft != NULL && scale == 8 ? jbi_vk_create(&cfg, &o, &scale, &result) : NULL;
         if (soft == NULL || vk == NULL || scale != 8) {
@@ -5583,59 +5590,81 @@ static void test_bins_worst(void)
         vk->set_exact_1x(vk, 1);
         scramble();
         compare_flushed("worst bins: loaded");
-        a = stats_now();
-        if (k == 0) {
-            static const int halves[2][6] = {{0, 0, 1023, 0, 0, 511}, {1023, 0, 1023, 511, 0, 511}};
+        for (int step = 0; step < 2; ++step) {
+            uint64_t want = 0; /* dispatches at least (exactly, with exact) */
+            int exact = 0;
 
-            /* Two fills on every bin share one chunk, 650 KiB of staging:
-               each bin's header is counted once (draw_run). */
-            both_fill(0, 0, 1023, 511, 0x0421);
-            both_fill(0, 0, 1023, 511, 0x7c1f);
+            a = stats_now();
+            if (k == 0 && step == 0) {
+                /* Two fills on every bin share one chunk, 650 KiB of
+                   staging: each bin's header is counted once (draw_run). */
+                both_fill(0, 0, 1023, 511, 0x0421);
+                both_fill(0, 0, 1023, 511, 0x7c1f);
+                want = 2;
+                exact = 1;
+                snprintf(what, sizeof what, "worst bins: two fills of all of VRAM in one chunk");
+            } else if (k == 0) {
+                static const int halves[2][6] = {{0, 0, 1023, 0, 0, 511},
+                                                 {1023, 0, 1023, 511, 0, 511}};
+
+                for (int i = 0; i < 6; ++i)
+                    both_fill(0, i, 1023, 511, (uint16_t)next());
+                for (int i = 0; i < 6; ++i) {
+                    tri_prim(&p, halves[i & 1], 0, 0, 1023, 511);
+                    p.flags = JBI_F_GOURAUD | JBI_F_SEMI;
+                    p.semi_mode = (uint8_t)(i % 4);
+                    both_submit(&p);
+                }
+                random_tris(40, 0, 0, 1023, 511);
+                want = 6;
+                snprintf(what, sizeof what, "worst bins: fills, then triangles over VRAM, in "
+                                            "chunks");
+            } else if (step == 0) {
+                /* 4-bit, the page at (960, 0), its CLUT at (960, 300); the
+                   triangle left of x = 960 */
+                int v[6] = {0, 0, 959, 0, 0, 511}, uv[6] = {0, 0, 255, 0, 0, 255};
+
+                tex_prim(&p, v, uv, 4, 960, 0, 960, 300, JBI_F_GOURAUD | JBI_F_PERSP);
+                p.clip_x1 = 959;
+                p.dither = 1;
+                p.u.tri.z[0] = 1;
+                p.u.tri.z[1] = 40000;
+                p.u.tri.z[2] = 300;
+                both_submit(&p);
+                /* its scaled record: about 15,500 bins of 1024 pixels at 8
+                   units, over seven submissions' work */
+                want = 7;
+                snprintf(what, sizeof what, "worst bins: a perspective-correct triangle over half "
+                                            "of VRAM at a span of 1, bins apart");
+            } else {
+                both_fill(0, 0, 1023, 511, 0x1234);
+                want = 2; /* 2^25 units scaled */
+                snprintf(what, sizeof what, "worst bins: a fill of all of VRAM, bins apart");
+            }
             soft->flush(soft);
             vk->flush(vk);
-            b = stats_now();
+            b = stats_now(); /* the drawing alone, before the comparison's readbacks */
+            compare_planes(what);
             ++checks;
-            if (b.dispatches - a.dispatches != 2) {
-                snprintf(what, sizeof what, "worst bins: two fills of all of VRAM in %llu "
-                         "dispatches, not one chunk's two",
-                         (unsigned long long)(b.dispatches - a.dispatches));
+            printf("%s: %llu dispatches, %llu submissions, the most work a batch held %llu of "
+                   "%llu\n",
+                   what, (unsigned long long)(b.dispatches - a.dispatches),
+                   (unsigned long long)(b.submits - a.submits), (unsigned long long)b.work_peak,
+                   (unsigned long long)b.work_budget);
+            if (exact ? b.dispatches - a.dispatches != want : b.dispatches - a.dispatches < want) {
                 fail(what);
+                fail("worst bins: drawn in the wrong number of dispatches");
             }
-            compare_flushed("worst bins: two fills of all of VRAM in one chunk");
-            a = stats_now();
-            for (int i = 0; i < 6; ++i) {
-                both_fill(0, i, 1023, 511, (uint16_t)next());
-                tri_prim(&p, halves[i & 1], 0, 0, 1023, 511);
-                p.flags = JBI_F_GOURAUD | (i & 2 ? JBI_F_SEMI : 0);
-                p.semi_mode = (uint8_t)(i % 4);
-                both_submit(&p);
-                random_tris(20, below(900), below(400), 100, 100);
+            if (b.work_budget != (k == 0 ? (uint64_t)1 << 40 : (uint64_t)1 << 24) ||
+                b.work_peak > b.work_budget) {
+                fail(what);
+                fail("worst bins: a batch held more work than its budget");
             }
-            snprintf(what, sizeof what, "worst bins: fills and triangles over VRAM in chunks");
-        } else {
-            /* 4-bit, the page at (960, 0), its CLUT at (960, 300); the
-               triangle left of x = 960 */
-            int v[6] = {0, 0, 959, 0, 0, 511}, uv[6] = {0, 0, 255, 0, 0, 255};
-
-            tex_prim(&p, v, uv, 4, 960, 0, 960, 300, JBI_F_GOURAUD | JBI_F_PERSP);
-            p.clip_x1 = 959;
-            p.dither = 1;
-            p.u.tri.z[0] = 1;
-            p.u.tri.z[1] = 40000;
-            p.u.tri.z[2] = 300;
-            both_submit(&p);
-            both_fill(0, 0, 1023, 511, 0x1234);
-            snprintf(what, sizeof what, "worst bins: a perspective-correct triangle over half "
-                                        "of VRAM and a fill of all, bins apart");
+            if (k == 1 && b.submits - a.submits < want) {
+                fail(what);
+                fail("worst bins: more work than a submission's in one");
+            }
         }
-        compare_flushed(what);
-        b = stats_now();
-        ++checks;
-        printf("%s: %llu dispatches, %llu submissions\n", what,
-               (unsigned long long)(b.dispatches - a.dispatches),
-               (unsigned long long)(b.submits - a.submits));
-        if (b.dispatches - a.dispatches < (k == 0 ? 6u : 10u))
-            fail("worst bins: drawn in too few dispatches");
         soft->destroy(soft);
         vk->destroy(vk);
         soft = main_soft;

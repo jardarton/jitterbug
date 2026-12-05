@@ -288,6 +288,7 @@ int jbi_vk_reserve_work(jbi_vk *s, size_t bytes, uint64_t work, uint32_t *offset
     }
     b->used = at + bytes;
     b->work += work;
+    s->work_peak = b->work > s->work_peak ? b->work : s->work_peak;
     s->staged += bytes;
     *offset = (uint32_t)at;
     return 1;

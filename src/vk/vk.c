@@ -1107,6 +1107,8 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     st->sync_checks = v->sync_checks;
     st->sync_faults = v->sync_faults;
     st->sync_marks_live = v->sync_marks_live;
+    st->work_budget = v->batch_work;
+    st->work_peak = v->work_peak;
     if (!v->failed &&
         v->dev.vk.GetSemaphoreCounterValue(v->dev.device, v->timeline, &done) != VK_SUCCESS)
         done = 0;

@@ -37,16 +37,30 @@
  *
  * Choosing the device: among the devices with what it needs, a discrete
  * GPU first, then an integrated one, a virtual one, a CPU one, and the
- * loader's order among equals. Each context opens its own Vulkan instance
- * and device, so contexts stay independent (Threads, jitterbug.h).
+ * loader's order among equals (the device jb_vulkan_devices marks
+ * preferred). A program can name another in jb_config.backend_device, and
+ * a user in JB_VULKAN_DEVICE (below); the field wins over the variable.
+ * Either takes 32 hexadecimal digits as a device's id (jb_vulkan_device,
+ * in either case), a decimal number as its index in the loader's list,
+ * and anything else as a part of its name (case-sensitive; the first
+ * device whose name contains it). A device named is the only one tried:
+ * missing, or without what is needed, is JB_ERROR_UNSUPPORTED, and
+ * backend_fallback then gives the software backend. Each context opens
+ * its own Vulkan instance and device, so contexts stay independent
+ * (Threads, jitterbug.h). jb_vulkan_context_device says which device a
+ * context is on.
+ *
+ *     jb_vulkan_device gpus[8];
+ *     int n = jb_vulkan_devices(gpus, 8, NULL), i;
+ *
+ *     for (i = 0; i < n && i < 8; ++i)
+ *         if (gpus[i].usable)
+ *             printf("%s%s\n", gpus[i].name, gpus[i].preferred ? " (default)" : "");
+ *     cfg.backend_device = saved_id;   (a gpus[i].id kept from an earlier run)
  *
  * Environment variables, read when a context is made:
- *   JB_VULKAN_DEVICE      the device to use instead: a decimal number is
- *                         its index in the loader's list, anything else a
- *                         part of its name (case-sensitive; the first
- *                         device whose name contains it). That device
- *                         alone is tried: missing, or without what is
- *                         needed, is JB_ERROR_UNSUPPORTED.
+ *   JB_VULKAN_DEVICE      the device to use, as above, where
+ *                         jb_config.backend_device names none.
  *   JB_VULKAN_VALIDATION  1: run with Khronos' validation layer, its
  *                         synchronisation validation included, and give
  *                         every message it reports to the log (to stderr
@@ -105,6 +119,96 @@ extern "C" {
  * jb_config.backend_fallback does that, for JB_ERROR_UNSUPPORTED only.
  */
 JB_VK_API void jb_vulkan(jb_backend_request *request);
+
+/* The kinds of device (jb_vulkan_device.type), numbered as Vulkan's
+   VkPhysicalDeviceType. */
+enum {
+    JB_VULKAN_TYPE_OTHER = 0,
+    JB_VULKAN_TYPE_INTEGRATED = 1, /* a GPU sharing the CPU's memory */
+    JB_VULKAN_TYPE_DISCRETE = 2,   /* a GPU of its own */
+    JB_VULKAN_TYPE_VIRTUAL = 3,    /* a GPU in a virtual machine */
+    JB_VULKAN_TYPE_CPU = 4         /* drawn on the CPU (lavapipe, SwiftShader) */
+};
+
+/*
+ * A Vulkan device, as jb_vulkan_devices and jb_vulkan_context_device give
+ * it. Everything is in the struct: nothing to free.
+ *
+ *   name       as its driver names it ("AMD Radeon 610M (RADV GFX1036)"),
+ *              the name in jb_backend_name after "Vulkan: ".
+ *   id         its deviceUUID as 32 lowercase hexadecimal digits: the same
+ *              for the same device from one run to the next however the
+ *              loader orders the devices, so a program can keep it (a
+ *              setting) and give it to jb_config.backend_device later.
+ *              "" for a device older than Vulkan 1.1, which has none (and
+ *              is not usable).
+ *   index      its place in the loader's list, from 0: what
+ *              JB_VULKAN_DEVICE and jb_config.backend_device take as a
+ *              number. It may change when devices or drivers do.
+ *   type       JB_VULKAN_TYPE_*.
+ *   vendor_id, device_id
+ *              the PCI vendor and device ids the driver reports (0x1002
+ *              AMD, 0x10de NVIDIA, 0x8086 Intel), or the driver's own.
+ *   usable     not 0 when the device has what the backend needs (above:
+ *              Vulkan 1.2, shaderInt64, timelineSemaphore, a compute
+ *              queue, the limits Vulkan guarantees); a context can be made
+ *              on it.
+ *   unusable   "" when usable; else a short constant text saying what it
+ *              lacks ("shaderInt64", "Vulkan 1.2"), as the log says it.
+ *   max_scale  the largest jb_config.scale, 1 to 8, whose scaled VRAM its
+ *              storage buffers hold (maxStorageBufferRange): every Vulkan
+ *              device holds 8. 0 when not usable. Memory may still run
+ *              short at a scale it allows.
+ *   preferred  not 0 for the one device jb_vulkan chooses when nothing
+ *              names one (neither jb_config.backend_device nor
+ *              JB_VULKAN_DEVICE): the first usable one of the best type.
+ *              None is preferred when none is usable.
+ */
+typedef struct jb_vulkan_device {
+    char name[256];
+    char id[33];
+    int index;
+    int type;
+    uint32_t vendor_id;
+    uint32_t device_id;
+    int usable;
+    const char *unusable;
+    int max_scale;
+    int preferred;
+} jb_vulkan_device;
+
+/*
+ * The Vulkan devices this system has, in the loader's order, for a
+ * program to show or to choose from (jb_config.backend_device). Fills
+ * devices[0] to devices[min(count, capacity) - 1] and returns count, how
+ * many there are, which may be more than capacity: devices NULL with
+ * capacity 0 only counts them. *result (when result is not NULL) gets
+ * JB_OK, even with no device; or, returning 0, JB_ERROR_UNSUPPORTED for no
+ * Vulkan loader or no instance (no driver the loader can use, a loader
+ * older than Vulkan 1.2), JB_ERROR_OUT_OF_MEMORY, or
+ * JB_ERROR_INVALID_ARGUMENT for capacity negative, or above 0 with devices
+ * NULL. On failure the entries are left in no particular state.
+ *
+ * It opens the Vulkan loader (JB_VULKAN_LOADER as a context does) and an
+ * instance of its own, and closes them again before it returns: a call
+ * takes as long as the loader and drivers take to start, so a program
+ * calls it when it shows its settings, not every frame. Memory comes from
+ * the C library (malloc), the loader's and the drivers' their own; nothing
+ * is logged. Like everything here it keeps no state, and it may be called
+ * from any thread.
+ */
+JB_VK_API int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result);
+
+/*
+ * The device a context draws on, in *device, as jb_vulkan_devices gives it
+ * (usable, its index and preferred as when the context was made). JB_OK;
+ * JB_ERROR_UNSUPPORTED for a context that is not on Vulkan (made on the
+ * software backend, or given it by backend_fallback), for one made by
+ * another copy or release of this library, and for jb NULL;
+ * JB_ERROR_INVALID_ARGUMENT for device NULL. It makes no Vulkan call, so
+ * it answers after the device has failed too (jb_check).
+ */
+JB_VK_API jb_result jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *device);
 
 #ifdef __cplusplus
 }

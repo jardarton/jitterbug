@@ -21,17 +21,24 @@
  * discrete GPU is preferred, then an integrated one, a virtual one, a CPU
  * one, in that order, and the loader's order among equals. The choice can
  * be forced by jbi_vk_options.device or, when that is NULL, the
- * environment variable JB_VULKAN_DEVICE: a decimal number is an index in
- * the loader's list of devices, anything else a part of the device's name
- * (case-sensitive; the first device whose name contains it). A forced
- * device is the only one tried: if it is missing or lacks what is needed,
- * creation fails with JBI_VK_UNSUPPORTED.
+ * configuration's backend_device (jb_config.backend_device) or, when that
+ * is NULL or empty, the environment variable JB_VULKAN_DEVICE: 32
+ * hexadecimal digits are a device's id (its deviceUUID, as
+ * jb_vulkan_devices gives it, in either case), a decimal number is an
+ * index in the loader's list of devices, anything else a part of the
+ * device's name (case-sensitive; the first device whose name contains
+ * it). A forced device is the only one tried: if it is missing or lacks
+ * what is needed, creation fails with JBI_VK_UNSUPPORTED. One survey of
+ * the devices (loader.c, survey) makes both this choice and
+ * jb_vulkan_devices' list.
  */
 #ifndef JBI_VK_VK_H
 #define JBI_VK_VK_H
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include <jitterbug.h>
 
 #include "core/backend.h"
 #include "core/config.h"
@@ -71,8 +78,9 @@ typedef struct jbi_vk_fault {
 enum { JBI_VK_FAULTS = 4 };
 
 typedef struct jbi_vk_options {
-    /* The device to use (above, "Choosing the device"); NULL reads
-       JB_VULKAN_DEVICE, and without it the best device is chosen. */
+    /* The device to use (above, "Choosing the device"); NULL takes the
+       configuration's backend_device, then JB_VULKAN_DEVICE, and without
+       either the best device is chosen. */
     const char *device;
     /* The Vulkan loader to open, a file name or path; NULL for the
        platform's (libvulkan.so.1 and libvulkan.so, libvulkan.1.dylib,
@@ -167,13 +175,29 @@ jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
 struct jb_backend_request;
 void jbi_vk_request(struct jb_backend_request *req, const jbi_vk_options *opt);
 
-/* ------------------------------------------------------------------------ */
-/* Tests only. */
+/*
+ * jb_vulkan_devices (include/jitterbug_vk.h; entry.c) with options: opt's
+ * loader and faults (NULL for none, as jb_vulkan_devices has), the rest
+ * of it unused. tests/vk_entry.c makes its calls fail with it.
+ */
+struct jb_vulkan_device;
+int jbi_vk_list(const jbi_vk_options *opt, struct jb_vulkan_device *devices, int capacity,
+                jb_result *result);
 
 typedef struct jbi_vk jbi_vk;
 
-/* The backend as a Vulkan one, or NULL if it is another kind. */
+/* The backend as a Vulkan one made by this library (its destroy is this
+   library's), or NULL if it is another kind. */
 jbi_vk *jbi_vk_from(jbi_backend *b);
+
+/* The largest scale, 1 to JBI_MAX_SCALE, whose scaled plane a device with
+   these limits holds (maxStorageBufferRange; scaled.c): the rule
+   jbi_vk_create and configure refuse a scale by. */
+struct VkPhysicalDeviceLimits;
+int jbi_vk_max_scale(const struct VkPhysicalDeviceLimits *limits);
+
+/* ------------------------------------------------------------------------ */
+/* Tests only. */
 
 /* How many primitives were submitted that this version does not draw in
    full (vk.c, "Drawing"): none, but for jbi_vk_options.phantom_rects. */

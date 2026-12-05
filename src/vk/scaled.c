@@ -16,7 +16,16 @@ VkDeviceSize jbi_vk_plane_bytes(int n)
 
 int jbi_vk_plane_fits(const jbi_vk *s, int n)
 {
-    return jbi_vk_plane_bytes(n) <= s->dev.props.limits.maxStorageBufferRange;
+    return n <= jbi_vk_max_scale(&s->dev.props.limits);
+}
+
+int jbi_vk_max_scale(const VkPhysicalDeviceLimits *limits)
+{
+    int n = JBI_MAX_SCALE;
+
+    while (n > 1 && jbi_vk_plane_bytes(n) > limits->maxStorageBufferRange)
+        --n;
+    return n;
 }
 
 void jbi_vk_scaled_replicate(jbi_vk *s)

@@ -892,9 +892,22 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     jbi_vk *s = jbi_calloc(&cfg->alloc, 1, sizeof *s);
     int r = JBI_VK_NO_MEMORY, dummy;
+    jbi_vk_options named;
 
     if (result == NULL)
         result = &dummy;
+    /* The device the configuration names (jb_config.backend_device), where
+       the options name none: over JB_VULKAN_DEVICE ("Choosing the
+       device", vk.h). Only jbi_vk_device_open reads it. */
+    if (cfg->backend_device != NULL && cfg->backend_device[0] != '\0' &&
+        (opt == NULL || opt->device == NULL)) {
+        if (opt != NULL)
+            named = *opt;
+        else
+            memset(&named, 0, sizeof named);
+        named.device = cfg->backend_device;
+        opt = &named;
+    }
     *result = JBI_VK_NO_MEMORY;
     if (s == NULL)
         return NULL;

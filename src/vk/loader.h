@@ -40,6 +40,7 @@
     X(DestroyInstance)                                                                         \
     X(EnumeratePhysicalDevices)                                                                \
     X(GetPhysicalDeviceProperties)                                                             \
+    X(GetPhysicalDeviceProperties2)                                                            \
     X(GetPhysicalDeviceFeatures2)                                                              \
     X(GetPhysicalDeviceQueueFamilyProperties)                                                  \
     X(GetPhysicalDeviceMemoryProperties)                                                       \
@@ -107,6 +108,27 @@ typedef struct jbi_vk_fns {
 
 struct jbi_vk_buffer;
 
+/* A device's id: its deviceUUID as lowercase hexadecimal digits. */
+enum { JBI_VK_ID_CHARS = 2 * VK_UUID_SIZE };
+
+/*
+ * One physical device as the backend sees it (loader.c, "The device"):
+ * what jitterbug_vk.h's jb_vulkan_device is made from, and what the
+ * choice of a device is made on.
+ */
+typedef struct jbi_vk_desc {
+    VkPhysicalDevice phys;
+    VkPhysicalDeviceProperties props;
+    /* deviceUUID (VkPhysicalDeviceIDProperties), JBI_VK_ID_CHARS digits;
+       "" for a device older than Vulkan 1.1, which has none. */
+    char id[JBI_VK_ID_CHARS + 1];
+    uint32_t index;  /* in the loader's list */
+    uint32_t family; /* its compute queue family, when why is NULL */
+    /* NULL when it has what the backend needs, else what it lacks, a
+       constant string ("shaderInt64"). */
+    const char *why;
+} jbi_vk_desc;
+
 /* The device a backend runs on. Its address is the validation callback's
    user data, so it must not move while open. */
 typedef struct jbi_vk_device {
@@ -120,6 +142,11 @@ typedef struct jbi_vk_device {
     VkDevice device;
     VkQueue queue;
     uint32_t family;
+    /* The chosen device's id and index (jbi_vk_desc), and whether it is
+       the one the backend prefers when nothing names one. */
+    char id[JBI_VK_ID_CHARS + 1];
+    uint32_t index;
+    int preferred;
     jbi_log_fn log;
     void *log_user;
     long validation_errors;
@@ -166,6 +193,20 @@ int jbi_vk_faulted(jbi_vk_device *d, const char *name);
    again (and the reason logged). Host arrays come from alloc. */
 int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_allocator *alloc,
                        jbi_log_fn log, void *log_user);
+/*
+ * jb_vulkan_devices' work (entry.c): the loader opened as
+ * jbi_vk_device_open opens it (opt->loader, else JB_VULKAN_LOADER, else
+ * the platform's; opt NULL for none, its faults made as there), an
+ * instance without validation, and every device it has described, in
+ * the loader's order, to each(user, desc) (each NULL for none); then all
+ * of it closed. *count gets how many there are, *preferred the index of
+ * the one the backend chooses when nothing names one, or -1 for none.
+ * Returns JBI_VK_OK, or JBI_VK_UNSUPPORTED (no loader, no instance) or
+ * JBI_VK_NO_MEMORY. Host arrays come from alloc; nothing is logged.
+ */
+int jbi_vk_devices(const jbi_vk_options *opt, const jbi_allocator *alloc,
+                   void (*each)(void *user, const jbi_vk_desc *desc), void *user,
+                   uint32_t *count, int *preferred);
 /* Closes what jbi_vk_device_open opened; harmless on a zeroed device.
    Only when nothing submitted to the device may still be running (none
    was, or jbi_vk_device_idle said so). */

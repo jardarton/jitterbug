@@ -347,6 +347,7 @@ if(JB_HAVE_VULKAN)
   endforeach()
   set(_jb_vk_sources
     src/vk/batch.c
+    src/vk/devices.c
     src/vk/draw.c
     src/vk/dynlib.c
     src/vk/entry.c

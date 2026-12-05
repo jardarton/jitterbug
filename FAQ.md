@@ -20,11 +20,11 @@ At 1x with non-console enhancements off, jitterbug reproduces the real-console r
 
 ## What are the runtime switches?
 
-You can toggle seven rendering options on a live context without recreating it: internal resolution (`1x`–`8x`), precise sub-pixel vertices (above 1x), perspective-correct texturing, 4x4 dithering (at 1x), the hardware CLUT cache, 16:9 widescreen (when reserved at context creation) and fixed-point GTE vs deterministic float geometry. All non-console enhancements start off so a fresh context matches the console's look (with the CLUT cache on and dithering off, as after a hardware reset). In 0.3, 15-bit drawing colour, shared 1024x512 VRAM and depth sorting have no switches. See [docs/api.md](docs/api.md).
+You can toggle eight rendering options on a live context without recreating it: internal resolution (`1x`–`8x`), precise sub-pixel vertices (above 1x), perspective-correct texturing, 4x4 dithering (at 1x), the hardware CLUT cache, 16:9 widescreen (when reserved at context creation), fixed-point GTE vs deterministic float geometry, and coverage alpha in `jb_frame` (`jb_set_frame_alpha`). All non-console enhancements start off so a fresh context matches the console's look (with the CLUT cache on and dithering off, as after a hardware reset). In 0.4, 15-bit drawing colour, shared 1024x512 VRAM and depth sorting have no switches. See [docs/api.md](docs/api.md).
 
 ## Can I use it with SDL, raylib, Godot or a browser canvas?
 
-Yes. `jb_frame` hands back a pointer to tightly packed `R, G, B, A` bytes (`A = 255`) with no windowing or graphics-API dependency, so you can upload it straight into an SDL3 streaming texture, a raylib texture, a Godot `ImageTexture`, a browser canvas `ImageData`, or any other surface. Both [examples/demo](examples/demo/README.md) and [examples/first-light](examples/first-light/README.md) include SDL3 and WebAssembly canvas front-ends, and a raylib example is planned in [todo.md](todo.md). See [docs/getting-started.md](docs/getting-started.md).
+Yes. `jb_frame` hands back a pointer to tightly packed `R, G, B, A` bytes (`A = 255` by default, or `0`/`255` coverage from VRAM bit 15 via `jb_set_frame_alpha`) with no windowing or graphics-API dependency, so you can upload it straight into an SDL3 streaming texture, a raylib texture, a Godot `ImageTexture`, a browser canvas `ImageData`, or any other surface. Both [examples/demo](examples/demo/README.md) and [examples/first-light](examples/first-light/README.md) include SDL3 and WebAssembly canvas front-ends, and [examples/raylib-settings](examples/raylib-settings/README.md) embeds `first-light` in raylib 6 with a live raygui settings menu. See [docs/getting-started.md](docs/getting-started.md).
 
 ## Does it run on a real PlayStation?
 
@@ -32,11 +32,11 @@ No. jitterbug runs on modern CPUs, Vulkan 1.2 GPUs and in WebAssembly; it does n
 
 ## Is there a Vulkan or GPU backend?
 
-Yes, since 0.3. The optional Vulkan compute backend lives in a separate library, `jitterbug_vk` ([include/jitterbug_vk.h](include/jitterbug_vk.h)), and draws the exact same pixels as the software backend at 1x–8x with every option — verified for 0.3.2 on Mesa lavapipe, AMD Linux (`radv`) and Windows NVIDIA, and on 0.3.0 Windows Intel. It loads the Vulkan loader at run time so programs linking it still start where Vulkan is absent (and can fall back to software with `jb_config.backend_fallback = 1`). In 0.3, its main role is moving drawing off the CPU with identical pixels (multi-threaded software is still usually faster on measured machines); 16x scaling and a zero-copy `VkImage` hand-off are planned after 0.3. See [docs/getting-started.md](docs/getting-started.md), [docs/performance.md](docs/performance.md) and [todo.md](todo.md).
+Yes, since 0.3. The optional Vulkan compute backend lives in a separate library, `jitterbug_vk` ([include/jitterbug_vk.h](include/jitterbug_vk.h)), and draws the exact same pixels as the software backend at 1x–8x with every option — verified for 0.3.2 on Mesa lavapipe, AMD Linux (`radv`) and Windows NVIDIA, and on 0.3.0 Windows Intel. It loads the Vulkan loader at run time (and builds as a stub under Emscripten) so programs linking it still start where Vulkan is absent (and can fall back to software with `jb_config.backend_fallback = 1`). Programs can also enumerate and select a GPU through `jb_vulkan_devices` and `jb_config.backend_device`. In 0.4, its main role is moving drawing off the CPU with identical pixels (multi-threaded software is still usually faster on measured machines); 16x scaling and a zero-copy `VkImage` hand-off are planned after 0.4. See [docs/getting-started.md](docs/getting-started.md), [docs/performance.md](docs/performance.md) and [todo.md](todo.md).
 
 ## Which platforms are supported?
 
-In 0.3, jitterbug is built and tested on Linux x86-64, Linux arm64 (cross-compiled on x86-64 and run under QEMU; the pre-browser `aarch64-linux` check suite has also passed natively in an Apple silicon NixOS virtual machine) and WebAssembly (Emscripten, single-threaded). Windows x86-64 has a MinGW-w64 cross-compiled test build whose software tests run under Wine and whose Vulkan parity and replay matrix has been verified natively on Windows 10 (NVIDIA and Intel GPUs). Full Windows/MSVC support and macOS are still to come — adding MSVC requires a Win32 thread shim and portable fallbacks for GNU extensions (`__int128` and `__attribute__`). See [docs/determinism.md](docs/determinism.md), [docs/testing.md](docs/testing.md) and [todo.md](todo.md).
+In 0.4, jitterbug is built and tested on Linux x86-64, Linux arm64 (cross-compiled on x86-64 and run under QEMU; the pre-browser `aarch64-linux` check suite has also passed natively in an Apple silicon NixOS virtual machine), WebAssembly (Emscripten, single-threaded), and Windows x86-64 (MinGW-w64 UCRT with software tests under Wine and native Windows 10 Vulkan runs on NVIDIA and Intel GPUs, plus native MSVC 19.44 on Windows 10, both using native Win32 threads). macOS is not yet built or tested. See [docs/determinism.md](docs/determinism.md), [docs/testing.md](docs/testing.md) and [todo.md](todo.md).
 
 ## What are the dependencies?
 
@@ -56,7 +56,7 @@ You can supply `jb_texture_desc` and `jb_mesh` structs directly from code, or co
 
 ## Is the API or ABI stable?
 
-Not yet. There is no ABI stability promise before 1.0: CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.3)` matches `0.3.x`, refusing `0.2` and `0.4`) and the shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.3`. See [docs/getting-started.md](docs/getting-started.md) and [CHANGELOG.md](CHANGELOG.md).
+Not yet. There is no ABI stability promise before 1.0: CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.4)` matches `0.4.x`, refusing `0.3` and `0.5`) and the shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.4`. See [docs/getting-started.md](docs/getting-started.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Can I use jitterbug commercially?
 

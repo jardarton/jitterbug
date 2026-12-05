@@ -27,11 +27,11 @@ Useful CMake options (defined in [CMakeLists.txt](../CMakeLists.txt)):
 | Option | Default | Effect |
 |---|---|---|
 | `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` (and `libjitterbug_vk.so` when Vulkan is enabled) instead of static archives. |
-| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`. Builds the optional Vulkan backend (`jitterbug_vk`) when Vulkan headers and `glslang` are found (`ON` requires them; `OFF` disables it; always disabled under Emscripten). |
+| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`. Builds the optional Vulkan backend (`jitterbug_vk`) when Vulkan headers and `glslang` are found (`ON` requires them; `OFF` disables it). Under Emscripten, `AUTO` and `ON` build `jitterbug_vk` as a stub with the same header, target (`jitterbug::vulkan`) and `vulkan` package component whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (needing no Vulkan headers or `glslang`). |
 | `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` if the platform's default loader names are not found (overridden at run time by `JB_VULKAN_LOADER`). Used by the Nix flake packages. |
 | `JB_THREADS` | `ON` (`OFF` under Emscripten) | Build the POSIX worker thread pool. `OFF` removes the thread-library dependency. |
 | `JB_TOOLS` | `OFF` | Build and install `jb-tex`, `jb-mesh` and `jb-bench`. |
-| `JB_EXAMPLES` | `OFF` | Build `first-light` and `demo` (headless, plus SDL3 windows if SDL3 is found). |
+| `JB_EXAMPLES` | `OFF` | Build `first-light` and `demo` (headless, plus SDL3 windows if SDL3 is found), and `raylib-settings` (native builds when raylib 6, raygui 5.0+ and `jitterbug_vk` are found). |
 | `JB_TESTS` | `ON` (top-level), `OFF` (subproject) | Build and register the CTest suite. |
 | `JB_INSTALL` | `ON` (top-level), `OFF` (subproject) | Install the library (and `jitterbug_vk` when built), headers, CMake config, `.pc` files, licences and (with `JB_TOOLS`) tools. |
 
@@ -49,7 +49,7 @@ Every integration method below is tested against an installed build by [tests/pa
 cmake_minimum_required(VERSION 3.24)
 project(my_game LANGUAGES C)
 
-find_package(jitterbug 0.3 REQUIRED)
+find_package(jitterbug 0.4 REQUIRED)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
@@ -59,7 +59,7 @@ set_target_properties(my_game PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 To use the optional Vulkan backend as well, request the `vulkan` component and link `jitterbug::vulkan` (which brings `jitterbug::jitterbug` with it):
 
 ```cmake
-find_package(jitterbug 0.3 REQUIRED COMPONENTS vulkan)
+find_package(jitterbug 0.4 REQUIRED COMPONENTS vulkan)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::vulkan)
@@ -68,7 +68,7 @@ target_link_libraries(my_game PRIVATE jitterbug::vulkan)
 Or ask for it optionally so your project builds whether or not the install includes `jitterbug_vk`:
 
 ```cmake
-find_package(jitterbug 0.3 REQUIRED OPTIONAL_COMPONENTS vulkan)
+find_package(jitterbug 0.4 REQUIRED OPTIONAL_COMPONENTS vulkan)
 if(TARGET jitterbug::vulkan)
   target_link_libraries(my_game PRIVATE jitterbug::vulkan)
   target_compile_definitions(my_game PRIVATE MY_HAVE_VULKAN=1)
@@ -77,7 +77,7 @@ else()
 endif()
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.3.x` satisfies `find_package(jitterbug 0.3)` while `0.2`, `0.4` and `1.0` do not), and the shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.3`.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.4.x` satisfies `find_package(jitterbug 0.4)` while `0.3`, `0.5` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.4`. When upgrading from 0.3, update your CMake version request (`find_package(jitterbug 0.4)`) and rebuild consumers (`jb_config` grew at its end and `jb_create` copies it whole); code that properly zero-initialises `jb_config` needs no API changes.
 
 ### pkg-config
 
@@ -119,7 +119,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.3.2
+  GIT_TAG v0.4.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -136,16 +136,16 @@ add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
 ```
 
-When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTALL` all default to `OFF`. If `JB_VULKAN` is `ON` (or `AUTO` and Vulkan headers plus `glslang` are present), the `jitterbug::vulkan` alias is also available and you can link it directly in place of `jitterbug::jitterbug`. Pass `-DJB_VULKAN=OFF` to skip building `jitterbug_vk`.
+When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTALL` all default to `OFF`. If `JB_VULKAN` is `ON` (or `AUTO` and Vulkan headers plus `glslang` are present, or under Emscripten where the stub is built), the `jitterbug::vulkan` alias is also available and you can link it directly in place of `jitterbug::jitterbug`. Pass `-DJB_VULKAN=OFF` to skip building `jitterbug_vk`.
 
 ### Nix
 
 jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux` and `aarch64-linux`:
 
-- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.3)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
+- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.4)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
 - **NixOS Vulkan loader note:** on NixOS, `libvulkan.so.1` is typically not on a default library path. The flake's packages are built with `JB_VULKAN_LOADER_DEFAULT` pointing at their pinned `vulkan-loader` in the Nix store, which `jitterbug_vk` tries automatically if the platform's default loader names fail to open — so Nix-built programs find Vulkan without `LD_LIBRARY_PATH` or a wrapper (while `JB_VULKAN_LOADER` still overrides it).
-- `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools`.
-- `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package.
+- `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, raylib, raygui, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools`.
+- `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.raylib-settings` builds the raylib 6 + raygui settings example; `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package.
 
 ### WebAssembly (Emscripten)
 
@@ -153,11 +153,11 @@ Configure with `emcmake`:
 
 ```sh
 emcmake cmake -S . -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DJB_TESTS=OFF -DJB_VULKAN=OFF
+  -DJB_TESTS=OFF -DJB_VULKAN=ON
 cmake --build build-wasm
 ```
 
-Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. When using `find_package(jitterbug 0.3)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.4)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
 
 ## Using the Vulkan backend
 
@@ -186,7 +186,35 @@ if (jb)
     printf("drawing with %s\n", jb_backend_name(jb));
 ```
 
-Because `jitterbug_vk` opens the Vulkan loader at run time rather than linking `libvulkan`, a program linking `jitterbug::vulkan` still starts on systems without Vulkan installed; with `backend_fallback = 1`, `jb_create` transparently returns a software context and logs why Vulkan was skipped. Use `jb_backend(jb)` (`JB_BACKEND_VULKAN` or `JB_BACKEND_SOFTWARE`) to check which backend was chosen, and `jb_backend_name(jb)` for logs and bug reports.
+Because `jitterbug_vk` opens the Vulkan loader at run time rather than linking `libvulkan` (and builds as a stub under Emscripten), a program linking `jitterbug::vulkan` still starts on systems without Vulkan; with `backend_fallback = 1`, `jb_create` transparently returns a software context and logs why Vulkan was skipped. Use `jb_backend(jb)` (`JB_BACKEND_VULKAN` or `JB_BACKEND_SOFTWARE`) to check which backend was chosen, and `jb_backend_name(jb)` for logs and bug reports.
+
+### Choosing a GPU
+
+By default (`jb_config.backend_device` `NULL` or `""`, and `JB_VULKAN_DEVICE` unset or empty), `jitterbug_vk` picks the first usable device of the best type (discrete, integrated, virtual, CPU, then other; ties go to the first usable device in loader order; see [docs/api.md](api.md#backends)). To let a user pick a GPU in a settings menu, call `jb_vulkan_devices` to enumerate devices, pass a chosen `jb_vulkan_device.id` (or index or name substring) in `jb_config.backend_device`, and inspect the active context with `jb_vulkan_context_device`:
+
+```c
+jb_vulkan_device gpus[8];
+jb_result list_r = JB_OK;
+int n = jb_vulkan_devices(gpus, 8, &list_r);
+for (int i = 0; i < n && i < 8; ++i) {
+    if (gpus[i].usable)
+        printf("%s%s\n", gpus[i].name, gpus[i].preferred ? " (automatic choice)" : "");
+}
+
+/* Reuse a saved gpus[i].id (wins over JB_VULKAN_DEVICE). */
+jb_config cfg = {0};
+cfg.backend = jb_vulkan;
+cfg.backend_device = saved_id;   /* NULL or "" lets JB_VULKAN_DEVICE or automatic ranking choose */
+cfg.backend_fallback = 1;
+jb_context *jb = jb_create(&cfg, &r);
+if (jb) {
+    jb_vulkan_device active;
+    if (jb_vulkan_context_device(jb, &active) == JB_OK)
+        printf("using %s (id %s, max %dx)\n", active.name, active.id, active.max_scale);
+}
+```
+
+Treat `jb_vulkan_device.id` (32 lowercase hex digits from Vulkan's `deviceUUID`) as a best-effort saved preference: Vulkan does not promise it stays unchanged across driver updates, and an id shared by two devices is refused as ambiguous (`JB_ERROR_UNSUPPORTED`; select by index instead). If a saved id no longer finds a device, clear `backend_device` (`NULL` or `""`) so a non-empty `JB_VULKAN_DEVICE` (if set) or automatic ranking (when `JB_VULKAN_DEVICE` is unset or empty too) selects the device, or keep it with `backend_fallback = 1` to fall back to software. See [include/jitterbug_vk.h](../include/jitterbug_vk.h) and [examples/raylib-settings/README.md](../examples/raylib-settings/README.md) for a complete settings-menu integration.
 
 ### Checking for device loss
 
@@ -208,7 +236,7 @@ Read when a Vulkan context is created (empty is treated as unset):
 
 | Variable | Effect |
 |---|---|
-| `JB_VULKAN_DEVICE` | Override automatic device selection (discrete > integrated > virtual > CPU). A decimal number selects that index in the loader's device list; any other string picks the first device whose name contains it (case-sensitive). Only that device is tried. |
+| `JB_VULKAN_DEVICE` | Override automatic device selection (see [Choosing a GPU](#choosing-a-gpu)) when `jb_config.backend_device` is unset or empty (`backend_device` wins when set). Checked in order: exactly 32 hex digits (any case) match `jb_vulkan_device.id` (ambiguous shared ids fail with `JB_ERROR_UNSUPPORTED`); else decimal digits alone pick that index in the loader's device list; else a case-sensitive substring picks the first device whose name contains it. Only that device is tried. |
 | `JB_VULKAN_VALIDATION` | Set to `1` to enable `VK_LAYER_KHRONOS_validation` (with synchronisation validation). Messages go to `jb_config.log` (or `stderr` if no log callback is set). Fails with `JB_ERROR_UNSUPPORTED` if the layer is absent. |
 | `JB_VULKAN_LOADER` | Loader filename or path to open instead of the platform default (`libvulkan.so.1`, `libvulkan.1.dylib`, or `vulkan-1.dll` from `System32` on Windows, followed by `JB_VULKAN_LOADER_DEFAULT`). Read as UTF-16 on Windows, with long-path support. |
 
@@ -325,11 +353,12 @@ int main(void)
 }
 ```
 
-In a real game or tool, pass `rgba` directly to an SDL3 streaming texture (`SDL_PIXELFORMAT_RGBA32` / `SDL_PIXELFORMAT_ABGR8888`, see `examples/first-light/main_sdl.c`), a raylib texture, or a browser canvas `ImageData` (`examples/first-light/web/index.html`).
+In a real game or tool, pass `rgba` directly to an SDL3 streaming texture (`SDL_PIXELFORMAT_RGBA32` / `SDL_PIXELFORMAT_ABGR8888`, see `examples/first-light/main_sdl.c`), a raylib texture (`examples/raylib-settings/main.c`), or a browser canvas `ImageData` (`examples/first-light/web/index.html`).
 
 ## Next steps
 
 - [examples/first-light/README.md](../examples/first-light/README.md) — a small, self-contained 3D scene (spinning lit cube, animated palette, checkered floor, billboard star, 3D lines, HUD panel) with SDL3, headless and WebAssembly front-ends.
+- [examples/raylib-settings/README.md](../examples/raylib-settings/README.md) — `first-light` inside a raylib 6 window with a live raygui settings menu for backend, Vulkan GPU selection, scale, threads and drawing switches.
 - [examples/demo/README.md](../examples/demo/README.md) — a larger 3D archipelago scene using `.jbt` textures, `.jbm` meshes, fog, palette-animated water and every runtime switch.
 - [docs/api.md](api.md) — guided tour of the API by task.
 - [docs/tools.md](tools.md) and [docs/formats.md](formats.md) — converting PNGs and OBJ/glTF models into `.jbt` and `.jbm` assets.

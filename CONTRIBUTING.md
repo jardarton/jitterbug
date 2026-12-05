@@ -22,7 +22,7 @@ A useful bug report includes:
 
 - **Version:** `jb_version_string()` (or the release tag / commit; see [CHANGELOG.md](CHANGELOG.md)).
 - **Platform and build:** operating system, CPU architecture, compiler and version, and CMake flags (such as `CMAKE_BUILD_TYPE`, `JB_THREADS`, `JB_VULKAN`, `JB_SANITIZE` or Emscripten).
-- **Renderer settings:** backend (`jb_backend_name(jb)`), internal `scale`, active runtime switches (`precise_vertices`, `perspective_correct`, `dither`, `clut_cache`, `widescreen`, `geometry`) and thread count (`threads`).
+- **Renderer settings:** backend (`jb_backend_name(jb)`), internal `scale`, active runtime switches (`precise_vertices`, `perspective_correct`, `dither`, `clut_cache`, `widescreen`, `geometry`, `frame_alpha`) and thread count (`threads`).
 - **Minimal reproducer:** the smallest C program, asset or GP0/GP1 command list that triggers the problem.
 - **Observed output:** a screenshot, PNG or frame hash alongside what you expected to see.
 - **Hardware evidence (for conformance bugs):** a real-console VRAM dump or log (for example from `ps1-tests` or [docs/probe.md](docs/probe.md)), or the relevant section of [psx-spx](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/).
@@ -45,12 +45,12 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 |---|---|---|
 | `JB_TESTS` | `ON` (top-level) | Build and register the CTest suite |
 | `JB_TOOLS` | `OFF` | Build `jb-bench`, `jb-tex` and `jb-mesh` (`jb-tex` and `jb-mesh` are also built when `JB_TESTS=ON`) |
-| `JB_EXAMPLES` | `OFF` | Build `examples/first-light` and `examples/demo` (SDL3 windows when SDL3 is found) |
+| `JB_EXAMPLES` | `OFF` | Build `examples/first-light` and `examples/demo` (SDL3 windows when SDL3 is found), plus `examples/raylib-settings` (native builds when raylib 6, raygui 5.0+ and `jitterbug_vk` are found) |
 | `JB_SANITIZE` | `OFF` | Enable AddressSanitizer, UndefinedBehaviorSanitizer and `float-cast-overflow` (with install rules enabled — `JB_INSTALL=ON` at the root, and `JB_INSTALL=ON` with `JB_TOOLS=ON` for tools — refuses `cmake --install` before copying any files, including when installing a tool directory alone) |
 | `JB_WERROR` | `OFF` | Treat compiler warnings as errors |
 | `JB_THREADS` | `ON` | Enable worker threads for rasterisation (forced `OFF` under Emscripten) |
 | `JB_INSTALL` | `ON` (top-level) | Install `jitterbug` (and `jitterbug_vk` when built), public headers, CMake package (with component `vulkan`), `.pc` files and licences |
-| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; builds the optional `jitterbug_vk` library (`include/jitterbug_vk.h`, `src/vk/`, opening the Vulkan loader at run time for Vulkan 1.2 with `shaderInt64` and `timelineSemaphore` on a compute queue; requires Vulkan headers and `glslang` to compile its shaders) and, with `JB_LAVAPIPE_ICD` or `JB_VK_TEST_DEVICE`, its tests |
+| `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; builds the optional `jitterbug_vk` library (`include/jitterbug_vk.h`, `src/vk/`, opening the Vulkan loader at run time for Vulkan 1.2 with `shaderInt64` and `timelineSemaphore` on a compute queue; requires Vulkan headers and `glslang` to compile its shaders) and, with `JB_LAVAPIPE_ICD` or `JB_VK_TEST_DEVICE`, its tests. Under Emscripten, `AUTO` or `ON` builds `jitterbug_vk` as a stub (`src/vk/stub.c`, requiring no Vulkan headers or `glslang`) whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` |
 | `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` when the platform's loader names are not found (overridden at run time by `JB_VULKAN_LOADER`; set by the Nix flake packages) |
 | `JB_LAVAPIPE_ICD` | `$ENV{JB_LAVAPIPE_ICD}` | Path to Mesa's lavapipe ICD (`lvp_icd.*.json`) for running the Vulkan tests without a GPU (set in `nix develop`) |
 | `JB_VK_LAYER_PATH` | `$ENV{JB_VK_LAYER_PATH}` | Directory of `VkLayer_khronos_validation.json` for Khronos' validation layer in the Vulkan tests (set in `nix develop`; required when `JB_VULKAN=ON` and `JB_LAVAPIPE_ICD` is set, searched otherwise) |
@@ -62,11 +62,11 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_LIBFUZZER` | `OFF` | Build and run the file loaders' libFuzzer target (Clang only) |
 | `JB_REQUIRE_PTY` | `OFF` | Fail rather than skip the pseudo-terminal probe tests when no PTY is available |
 
-For a WebAssembly build with Emscripten:
+For a WebAssembly build with Emscripten (`-DJB_VULKAN=ON`, as the flake does, builds the `jitterbug_vk` stub and runs `api_backend_stub` under Node; pass `-DJB_VULKAN=OFF` to omit the stub):
 
 ```sh
 nix develop -c emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DJB_TESTS=ON -DJB_EXAMPLES=ON -DJB_TOOLS=ON -DJB_VULKAN=OFF
+  -DJB_TESTS=ON -DJB_EXAMPLES=ON -DJB_TOOLS=ON -DJB_VULKAN=ON
 nix develop -c cmake --build build-web
 nix develop -c ctest --test-dir build-web --output-on-failure
 ```
@@ -79,7 +79,7 @@ Before committing or opening a pull request, run the full local check:
 nix flake check -L
 ```
 
-This builds and tests the library across Clang, GCC, ASan+UBSan (with the libFuzzer run and install refusal), a shared library (checking exported symbols), `-O0`, WebAssembly under Node, the `first-light` and `demo` web pages in headless Chromium (`browser-first-light`, `browser-demo`), `x86-64-v3` and `aarch64` (GCC and Clang) under QEMU and Windows x86-64 (MinGW-w64, its software tests under Wine) (on x86-64 hosts), re-records and verifies the conformance lists and GTE cases, runs differential fuzzing against `psxstack`, builds and verifies the hardware probe's MIPS I executable, and tests the source release tarball and installed packages (`find_package`, `pkg-config` and `add_subdirectory`). See [docs/testing.md](docs/testing.md) and [docs/determinism.md](docs/determinism.md) for details.
+This builds and tests the library across Clang, GCC, ASan+UBSan (with the libFuzzer run and install refusal), a shared library (checking exported symbols), `-O0`, WebAssembly under Node (with the `jitterbug_vk` stub), the `first-light` and `demo` web pages in headless Chromium (`browser-first-light`, `browser-demo`), `examples/raylib-settings` (`raylib-settings`, running `--self-test --require-vulkan` on lavapipe with validation), `x86-64-v3` and `aarch64` (GCC and Clang) under QEMU and Windows x86-64 (MinGW-w64, its software tests under Wine) (on x86-64 hosts), re-records and verifies the conformance lists and GTE cases, runs differential fuzzing against `psxstack`, builds and verifies the hardware probe's MIPS I executable, and tests the source release tarball and installed packages (`find_package`, `pkg-config` and `add_subdirectory`). See [docs/testing.md](docs/testing.md) and [docs/determinism.md](docs/determinism.md) for details.
 
 Hosted CI runs a GitHub Actions workflow on pushes to `main`, on pull requests and by manual dispatch that builds and tests a small subset of the flake's checks (the Clang build and the WebAssembly build), and publishes the demo page to [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) from `main`. The full `nix flake check -L` stays the local check.
 
@@ -101,16 +101,16 @@ Documentation uses British English (colour, rasterise, licence as a noun). The l
 
 ```
 include/jitterbug.h     public C99/C++ API (the API reference)
-include/jitterbug_vk.h  public C99/C++ header for the optional Vulkan backend (jb_vulkan)
+include/jitterbug_vk.h  public C99/C++ header for the optional Vulkan backend (jb_vulkan, device enumeration/selection)
 src/core/               context, GP0 state and command decode, backend interface, VRAM layout and placer
 src/raster/             shared per-primitive set-up records, wide-integer and perspective helpers, queue policy
 src/soft/               software backend: 1x and scaled VRAMs, rasterisers, transfers, worker pool, scanout
-src/vk/                 Vulkan compute backend (jitterbug_vk): entry.c, dynlib.c, loader, device, 1x and scaled (2x–8x) VRAMs, transfers, drawing (draw.c, scaled.c, shaders/), bounded submissions, checkpoints, scanout
+src/vk/                 Vulkan compute backend (jitterbug_vk): entry.c, devices.c, stub.c (WebAssembly), dynlib.c, loader, device, 1x and scaled (2x–8x) VRAMs, transfers, drawing (draw.c, scaled.c, shaders/), bounded submissions, checkpoints, scanout
 src/geom/               GTE, deterministic float maths, 3D pipeline, screen-space splitter, scene state
 src/api/                jb_* entry points, 2D/3D friendly layer, bitmap font, .jbt/.jbm loaders
 cmake/                  installed CMake config and pkg-config templates (jitterbug.pc, jitterbug_vk.pc)
 tools/                  jb-tex, jb-mesh, jb-bench, plus test/conformance/fuzzing/probe tools and tools/windows/ (Windows package script and run.ps1)
-examples/               first-light and demo (SDL3, headless, and WebAssembly pages)
+examples/               first-light, demo (SDL3, headless, and WebAssembly pages) and raylib-settings (raylib 6 + raygui)
 tests/                  unit tests, seed traces, conformance fixtures, GTE cases, file/package tests
 third_party/            vendored code and console test data (cgltf, stb, ps1-tests)
 docs/                   guides, design, conformance, determinism, performance, testing, probe

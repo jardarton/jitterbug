@@ -1,17 +1,15 @@
 # Todo
 
-Planned work after 0.3. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
+Planned work after 0.4. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
 
-## Planned after 0.3
+## Planned after 0.4
 
 Roughly in priority order:
 
 - **Run the hardware probe on a real console.** `tools/probe` ([docs/probe.md](docs/probe.md)) has been verified in host simulation and in PCSX-Redux, not on a PlayStation; the docs state this wherever conformance is claimed. A run on a console (the operator recording its model and mainboard revision alongside the GPU revision and BIOS strings the probe reports) would check all 16 VRAM bits, the mask bit included, settle the seven open and confirmation lists in `tests/conformance/open/` and the testable assumptions in [docs/conformance.md](docs/conformance.md), and widen the conformance claim to what the runs verify.
-- **Vulkan backend (`jitterbug_vk`) after 0.3.** 0.3 ships the public Vulkan compute backend (1x–8x, byte-identical pixels verified on Mesa lavapipe and on AMD Linux `radv`, Windows NVIDIA and Windows Intel GPUs; [include/jitterbug_vk.h](include/jitterbug_vk.h)). Remaining work:
+- **Vulkan backend (`jitterbug_vk`) after 0.4.** 0.3 introduced the public Vulkan compute backend (1x–8x, byte-identical pixels verified on Mesa lavapipe and on AMD Linux `radv`, Windows NVIDIA and Windows Intel GPUs; [include/jitterbug_vk.h](include/jitterbug_vk.h)), and 0.4 added device enumeration/selection and the WebAssembly stub. Remaining work:
   - **Performance** ([docs/performance.md](docs/performance.md#why-vulkan-is-not-faster-yet)): finer tile binning (sending primitives only to the sub-tile blocks they cover — the measured gap on scenes with many small primitives), overlapping frames / asynchronous read-back behind an opt-in API (such as `jb_frame_submit` / `jb_frame_get`), and a zero-copy `VkImage` hand-off for Vulkan host renderers.
   - **16x internal resolution** (above the current 8x limit).
-  - **Device-selection API:** enumerate and choose a Vulkan device programmatically for a game's settings menu (`JB_VULKAN_DEVICE` handles overrides meanwhile).
-  - **WebAssembly stub `jitterbug_vk`:** a stub library for platforms without Vulkan whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED`, so programs can link `jitterbug::vulkan` everywhere and rely on `backend_fallback`.
   - **Mesa `anv` (Intel on Linux):** run the full Vulkan test matrix on Intel Linux hardware (only Windows Intel UHD 630 has been tested so far).
 - **macOS support.** Windows x86-64 is now supported on both MinGW-w64 UCRT (`checks.windows`, native Win32 threads with no pthread dependency, 356 tests passing under Wine; `packages.windows-vk-tests` / `tools/windows/run.ps1` verified natively on Windows 10 on NVIDIA and Intel GPUs; see [docs/testing.md](docs/testing.md#on-windows-toolswindows)) and native MSVC (`cl.exe` 19.44, `/W4 /WX /fp:strict`, two-word 128-bit integer fallback in `src/raster/wide.h`, native Win32 threads in `src/soft/workers.c`, 331/331 tests passing on Windows 10). Still to do: add macOS builds and tests.
 - **Automatic polygon subdivision.** Optional subdivision of large polygons to tame affine texture wobble when perspective-correct texturing is off.
@@ -19,9 +17,8 @@ Roughly in priority order:
 - **True-colour drawing.** Render directly at 24/32-bit colour depth (both backends keep 15-bit VRAM, so it needs a second pixel path in each).
 - **Draw-only frames and transform interpolation helpers.** A draw-only frame mode that restores VRAM afterwards, paired with camera/transform blending helpers (with a cut threshold) for high-refresh-rate presentation.
 - **`jb-view`.** A standalone viewer for `.jbt` textures and `.jbm` meshes with interactive controls for every runtime switch.
-- **A raylib example.** Demonstrate embedding `jb_frame` inside a raylib loop alongside the existing SDL3 and browser examples.
 - **Depth buffer and higher precision on the Vulkan backend.** Optional Z-buffer and higher vertex/colour precision when running on Vulkan.
-- **Compositing outputs (coverage alpha and depth export).** Optional scanout mode mapping VRAM bit 15 to alpha (`0`/`255`) in `jb_frame` for clean cutouts, plus an optional export-only per-pixel depth buffer for compositing jitterbug output into a host renderer without altering PS1 ordering-table rasterisation.
+- **Compositing outputs (depth export).** An optional export-only per-pixel depth buffer for compositing jitterbug output into a host renderer without altering PS1 ordering-table rasterisation.
 - **MDEC-style video decoder.** A decoder for full-motion video matching the console's 15-bit/24-bit look.
 - **Language bindings.** Idiomatic bindings for Rust, Zig and Odin once the C API stabilises towards 1.0.
 - **Real-PS1 backend via PSn00bSDK.** A separate implementation of the low-level calls targeting actual PlayStation hardware directly.

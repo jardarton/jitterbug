@@ -360,7 +360,43 @@ if(TARGET jitterbug_vk)
       set(_jb_fake "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/libjb_vk_fake_loader.so")
       add_test(NAME api_backend_no_devices
         COMMAND test_api_backend unavailable "jitterbug: no Vulkan device" 0)
-      add_test(NAME api_backend_no_int64 COMMAND test_api_backend unavailable "lacks shaderInt64")
+      add_test(NAME api_backend_no_int64
+        COMMAND test_api_backend unavailable "lacks shaderInt64" lacks:shaderInt64)
+      # Several devices, all lavapipe under identities of the fake loader's
+      # own (JB_FAKE_DEVICES: TYPE:NAME:UUID-BYTE[:FLAGS], api_backend.c's
+      # fake for what each shows), with validation.
+      set(_jb_fake_scenarios
+        "rank|i:Fake Integrated:a1,d:Fake Discrete:a2|"
+        "tie|c:Fake CPU A:b1,c:Fake CPU B:b2|"
+        "capacity|c:Fake CPU A:c1,c:Fake CPU B:c2,d:Fake Discrete:c3|"
+        "unusable|d:Fake GPU X:d1:n,d:Fake GPU:d2|"
+        "dup|d:Fake Twin:e1,d:Fake Twin:e1|"
+        "incomplete|i:Fake A:f1,d:Fake B:f2|JB_FAKE_INCOMPLETE=1"
+        "unsettled|i:Fake A:f1,d:Fake B:f2|JB_FAKE_INCOMPLETE=100"
+        "unrelated|d:Fake Huge:a7:h,c:Fake Small:a8|")
+      set(_jb_vk_fake_tests)
+      foreach(_s ${_jb_fake_scenarios})
+        string(REPLACE "|" ";" _s "${_s}")
+        list(GET _s 0 _name)
+        list(GET _s 1 _devices)
+        list(LENGTH _s _len)
+        set(_env ${_jb_vk_api_env} "${_jb_fake}" "JB_FAKE_DEVICES=${_devices}")
+        if(_len GREATER 2)
+          list(GET _s 2 _extra)
+          if(NOT _extra STREQUAL "")
+            list(APPEND _env "${_extra}")
+          endif()
+        endif()
+        add_test(NAME api_backend_fake_${_name} COMMAND test_api_backend fake ${_name})
+        set_tests_properties(api_backend_fake_${_name} PROPERTIES ENVIRONMENT "${_env}")
+        list(APPEND _jb_vk_fake_tests api_backend_fake_${_name})
+      endforeach()
+      # A loader with no vkDestroyInstance: the instance is left, leaked,
+      # which LeakSanitizer is not to report.
+      add_test(NAME api_backend_fake_no_destroy COMMAND test_api_backend fake no-destroy)
+      set_tests_properties(api_backend_fake_no_destroy PROPERTIES ENVIRONMENT
+        "${_jb_vk_env};${_jb_fake};JB_FAKE_VULKAN=no-destroy-instance;ASAN_OPTIONS=detect_leaks=0;LSAN_OPTIONS=detect_leaks=0")
+      list(APPEND _jb_vk_fake_tests api_backend_fake_no_destroy)
       add_test(NAME api_backend_limit COMMAND test_api_backend limit)
       set_tests_properties(api_backend_no_devices PROPERTIES ENVIRONMENT
         "${_jb_vk_env};${_jb_fake};JB_FAKE_VULKAN=no-devices")
@@ -368,7 +404,8 @@ if(TARGET jitterbug_vk)
         "${_jb_vk_env};${_jb_fake};JB_FAKE_VULKAN=no-int64")
       set_tests_properties(api_backend_limit PROPERTIES ENVIRONMENT
         "${_jb_vk_api_env};${_jb_fake};JB_FAKE_VULKAN=storage=5242880")
-      set(_jb_vk_fake_tests api_backend_no_devices api_backend_no_int64 api_backend_limit)
+      list(APPEND _jb_vk_fake_tests api_backend_no_devices api_backend_no_int64
+        api_backend_limit)
     endif()
     set(_jb_vk_api_tests api_backend_no_driver api_backend_no_device api_backend_vulkan
       api_backend_devices api_backend_devices_env vk_entry ${_jb_vk_fake_tests})

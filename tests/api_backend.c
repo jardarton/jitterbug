@@ -16,7 +16,13 @@
  *     jb_vulkan_context_device, JB_ERROR_UNSUPPORTED), draws what a
  *     software context draws, and keeps its backend through jb_set_scale.
  *     With none, jb_vulkan_devices finds no Vulkan (0, JB_ERROR_UNSUPPORTED);
- *     with COUNT, that many devices (JB_OK).
+ *     with COUNT, that many devices (JB_OK); with lacks:WHAT, devices each
+ *     listed as not usable for lacking WHAT (max_scale 0, not preferred).
+ *
+ *   test_api_backend fake SCENARIO
+ *     tests/vk_fake_loader.c's devices (JB_FAKE_DEVICES): the ranking, the
+ *     capacity, selection and its refusals, a list that grows while read,
+ *     and a device the allocator cannot probe (fake, below).
  *
  *   test_api_backend devices DEVICE [env]
  *     Vulkan works here, on a device whose name contains DEVICE (or, where
@@ -105,7 +111,9 @@ static void *budget_alloc(void *user, size_t size)
     void *p;
 
     (void)user;
-    if (mem.left == 0)
+    /* Nothing jb_create asks for is near this; the fake loader's device
+       with 2^28 queue families is (test_api_backend fake unrelated). */
+    if (mem.left == 0 || size > ((size_t)256 << 20))
         return NULL;
     if (mem.left > 0)
         --mem.left;
@@ -301,6 +309,23 @@ static void devices_unavailable(const char *want)
     jb_result r = JB_OK;
     int n, none = strcmp(want, "none") == 0;
 
+    if (strncmp(want, "lacks:", 6) == 0) {
+        /* Every device there, listed as lacking that. */
+        n = jb_vulkan_devices(d, 4, &r);
+        check("devices listed: some", n >= 1 && r == JB_OK, 1);
+        for (int i = 0; i < n && i < 4; ++i) {
+            char what[200];
+
+            snprintf(what, sizeof what, "device %d: not usable, lacking %s, no scale, not preferred",
+                     i, want + 6);
+            check(what,
+                  !d[i].usable && strcmp(d[i].unusable, want + 6) == 0 && d[i].max_scale == 0 &&
+                      !d[i].preferred,
+                  1);
+        }
+        devices_arguments();
+        return;
+    }
     n = jb_vulkan_devices(NULL, 0, &r);
     check("devices counted", n, none ? 0 : atoi(want));
     check("devices counted: why", r, none ? JB_ERROR_UNSUPPORTED : JB_OK);
@@ -552,10 +577,6 @@ static int list_devices(jb_vulkan_device *list)
         check(what, d->max_scale, d->usable ? 8 : 0);
         snprintf(what, sizeof what, "device %d: an id of 32 lowercase hexadecimal digits", i);
         check(what, lowercase_hex(d->id, 32) || (!d->usable && d->id[0] == '\0'), 1);
-        for (int j = 0; j < i; ++j) {
-            snprintf(what, sizeof what, "devices %d and %d: ids differ", j, i);
-            check(what, d->id[0] != '\0' && strcmp(d->id, list[j].id) == 0, 0);
-        }
         if (d->preferred) {
             snprintf(what, sizeof what, "device %d: preferred alone", i);
             check(what, preferred, -1);
@@ -588,6 +609,9 @@ static int list_devices(jb_vulkan_device *list)
  * matches; the software backend with the fallback). Every allocation
  * freed each time.
  */
+/* What on_device wants the log to say when no context is on the device. */
+static const char *refusal = "no suitable Vulkan device matches";
+
 static void on_device(const char *how, const jb_vulkan_device *list, int want)
 {
     char what[400];
@@ -607,8 +631,8 @@ static void on_device(const char *how, const jb_vulkan_device *list, int want)
             check(what, forced ? jb == NULL && r == JB_ERROR_UNSUPPORTED
                                : jb != NULL && jb_backend(jb) == JB_BACKEND_SOFTWARE,
                   1);
-            snprintf(what, sizeof what, "%s, %s: no device matches, said", how, mode);
-            check(what, has("no suitable Vulkan device matches"), 1);
+            snprintf(what, sizeof what, "%s, %s: said why (%s)", how, mode, refusal);
+            check(what, has(refusal), 1);
             if (jb != NULL) {
                 snprintf(what, sizeof what, "%s, %s", how, mode);
                 no_context_device(what, jb);
@@ -745,6 +769,182 @@ static void devices(const char *device, int env)
     named = NULL;
 }
 
+/*
+ * A context with config()'s named device, forced and with the fallback:
+ * on Vulkan, on device index (named name), preferred or not; or, for
+ * index -1, failing with want (JB_ERROR_OUT_OF_MEMORY: never a fallback).
+ */
+static void context_is(const char *how, int index, const char *name, int preferred,
+                       jb_result want)
+{
+    char what[300];
+
+    for (int forced = 1; forced >= 0; --forced) {
+        jb_config c = config(1, forced);
+        jb_result r = JB_OK;
+        jb_vulkan_device got;
+        jb_context *jb;
+        const char *mode = forced ? "forced" : "fallback";
+
+        logged[0] = '\0';
+        memset(&got, 0, sizeof got);
+        jb = jb_create(&c, &r);
+        if (index < 0) {
+            snprintf(what, sizeof what, "%s, %s: no context, %s", how, mode,
+                     jb_result_string(want));
+            check(what, jb == NULL && r == want, 1);
+        } else {
+            snprintf(what, sizeof what, "%s, %s: on Vulkan", how, mode);
+            check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+            snprintf(what, sizeof what, "%s, %s: on device %d (%s), preferred %d (got %d, %s, %d)",
+                     how, mode, index, name, preferred, got.index, got.name, got.preferred);
+            check(what,
+                  jb_vulkan_context_device(jb, &got) == JB_OK && got.index == index &&
+                      strcmp(got.name, name) == 0 && got.preferred == preferred && got.usable,
+                  1);
+        }
+        jb_destroy(jb);
+        snprintf(what, sizeof what, "%s, %s: memory freed", how, mode);
+        check(what, mem.live, 0);
+    }
+}
+
+static int all_byte(const char *id, const char *byte)
+{
+    for (int k = 0; k < 32; ++k)
+        if (id[k] != byte[k % 2])
+            return 0;
+    return id[32] == '\0';
+}
+
+/*
+ * The devices of tests/vk_fake_loader.c (JB_FAKE_DEVICES, set by the
+ * test's environment for each scenario), all of them lavapipe underneath:
+ *   rank        an integrated GPU listed before a discrete one: the
+ *               discrete one is preferred, and chosen with none named
+ *   tie         two CPU devices: the first in the loader's order
+ *   capacity    the preferred device third: a list of two flags none
+ *   unusable    the first device a name matches lacks shaderInt64: that
+ *               name is unsupported, not the next device that matches
+ *   dup         two devices with one id: the id is ambiguous
+ *               (unsupported, the software backend with the fallback),
+ *               the index still names each
+ *   incomplete  the list grows between count and fill once an instance:
+ *               read again, whole
+ *   unsettled   it always grows: unsupported, never a short list
+ *   unrelated   the first device takes 2^28 queue families to probe,
+ *               which the allocator refuses: the second, named by index,
+ *               id or name, is still made (not preferred: the ranking
+ *               could not be told), a name nothing has is unsupported (so
+ *               the fallback applies), and only the automatic choice and
+ *               the first device itself are out of memory
+ *   no-destroy  the loader gives no vkDestroyInstance: unsupported, with
+ *               no call through NULL
+ */
+static void fake(const char *scenario)
+{
+    static jb_vulkan_device list[MAX_DEVICES];
+    jb_vulkan_device few[2];
+    jb_result r = JB_OK;
+    int n;
+
+    named = NULL;
+    if (strcmp(scenario, "rank") == 0) {
+        n = list_devices(list);
+        check("rank: two devices", n, 2);
+        check("rank: integrated, then discrete",
+              list[0].type == JB_VULKAN_TYPE_INTEGRATED && list[1].type == JB_VULKAN_TYPE_DISCRETE,
+              1);
+        check("rank: the discrete one preferred", !list[0].preferred && list[1].preferred, 1);
+        check("rank: the fake's ids", all_byte(list[0].id, "a1") && all_byte(list[1].id, "a2"), 1);
+        on_device("rank, none named", list, 1);
+        named = "0";
+        on_device("rank, the integrated one by index", list, 0);
+    } else if (strcmp(scenario, "tie") == 0) {
+        n = list_devices(list);
+        check("tie: two devices", n, 2);
+        check("tie: the first preferred", list[0].preferred && !list[1].preferred, 1);
+        on_device("tie, none named", list, 0);
+    } else if (strcmp(scenario, "capacity") == 0) {
+        n = list_devices(list);
+        check("capacity: three devices", n, 3);
+        check("capacity: the third preferred", list[2].preferred, 1);
+        memset(few, 0, sizeof few);
+        check("capacity: two of three", jb_vulkan_devices(few, 2, &r), 3);
+        check("capacity: neither of the two preferred", few[0].preferred || few[1].preferred, 0);
+        on_device("capacity, none named", list, 2);
+    } else if (strcmp(scenario, "unusable") == 0) {
+        n = list_devices(list);
+        check("unusable: two devices", n, 2);
+        check("unusable: the first lacks shaderInt64",
+              !list[0].usable && strcmp(list[0].unusable, "shaderInt64") == 0 &&
+                  list[0].max_scale == 0 && !list[0].preferred,
+              1);
+        check("unusable: the second preferred", list[1].usable && list[1].preferred, 1);
+        named = "Fake GPU"; /* both names have it */
+        refusal = "lacks shaderInt64";
+        on_device("unusable, the first name match", list, -1);
+        refusal = "no suitable Vulkan device matches";
+        on_device("unusable, the first name match: said", list, -1);
+        named = "1";
+        on_device("unusable, the second by index", list, 1);
+        named = NULL;
+        on_device("unusable, none named", list, 1);
+    } else if (strcmp(scenario, "dup") == 0) {
+        n = list_devices(list);
+        check("dup: two devices", n, 2);
+        check("dup: one id", strcmp(list[0].id, list[1].id) == 0 && all_byte(list[0].id, "e1"),
+              1);
+        named = list[0].id;
+        refusal = "is ambiguous";
+        on_device("dup, by the id", list, -1);
+        refusal = "no suitable Vulkan device matches";
+        named = "1";
+        on_device("dup, the second by index", list, 1);
+        named = NULL;
+        on_device("dup, none named", list, 0);
+    } else if (strcmp(scenario, "incomplete") == 0) {
+        n = jb_vulkan_devices(list, MAX_DEVICES, &r);
+        check("incomplete: the whole list", n == 2 && r == JB_OK, 1);
+        check("incomplete: both rows",
+              n == 2 && list[0].index == 0 && list[1].index == 1 && list[1].preferred, 1);
+        check("incomplete: counted whole", jb_vulkan_devices(NULL, 0, &r) == 2 && r == JB_OK, 1);
+        on_device("incomplete, none named", list, 1);
+        named = "1";
+        on_device("incomplete, by index", list, 1);
+    } else if (strcmp(scenario, "unsettled") == 0) {
+        check("unsettled: no list", jb_vulkan_devices(list, MAX_DEVICES, &r), 0);
+        check("unsettled: unsupported", r, JB_ERROR_UNSUPPORTED);
+        refusal = "kept changing";
+        on_device("unsettled, none named", list, -1);
+        named = "0";
+        on_device("unsettled, by index", list, -1);
+    } else if (strcmp(scenario, "unrelated") == 0) {
+        named = "1";
+        context_is("unrelated, the second by index", 1, "Fake Small", 0, JB_OK);
+        named = "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8";
+        context_is("unrelated, the second by id", 1, "Fake Small", 0, JB_OK);
+        named = "Small";
+        context_is("unrelated, the second by name", 1, "Fake Small", 0, JB_OK);
+        named = "no such device";
+        on_device("unrelated, a name nothing has", list, -1);
+        named = NULL;
+        context_is("unrelated, none named", -1, "", 0, JB_ERROR_OUT_OF_MEMORY);
+        named = "0";
+        context_is("unrelated, the first by index", -1, "", 0, JB_ERROR_OUT_OF_MEMORY);
+    } else if (strcmp(scenario, "no-destroy") == 0) {
+        check("no-destroy: no list", jb_vulkan_devices(list, MAX_DEVICES, &r), 0);
+        check("no-destroy: unsupported", r, JB_ERROR_UNSUPPORTED);
+        refusal = "has no vkDestroyInstance";
+        on_device("no-destroy", list, -1);
+        check("no-destroy: left, said", has("left as it is (leaked)"), 1);
+    } else {
+        check("a scenario of the fake loader's", 0, 1);
+    }
+    named = NULL;
+    refusal = "no suitable Vulkan device matches";
+}
+
 static void limit(void)
 {
     char what[120];
@@ -829,9 +1029,11 @@ int main(int argc, char **argv)
     } else if ((argc == 3 || (argc == 4 && strcmp(argv[3], "env") == 0)) &&
                strcmp(argv[1], "devices") == 0) {
         devices(argv[2], argc == 4);
+    } else if (argc == 3 && strcmp(argv[1], "fake") == 0) {
+        fake(argv[2]);
     } else {
-        fprintf(stderr, "usage: test_api_backend unavailable TEXT [none|COUNT] | vulkan DEVICE | "
-                        "devices DEVICE [env] | limit\n");
+        fprintf(stderr, "usage: test_api_backend unavailable TEXT [none|COUNT|lacks:WHAT] | "
+                        "vulkan DEVICE | devices DEVICE [env] | fake SCENARIO | limit\n");
         return 2;
     }
     printf("api_backend %s: %d checks, %d failures\n", argv[1], checks, failures);

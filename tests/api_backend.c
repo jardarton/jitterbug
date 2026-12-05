@@ -675,6 +675,22 @@ static int has_id(const jb_vulkan_device *list, int n, const char *id)
     return 0;
 }
 
+/* The host allocations a forced jb_create at 1x with config()'s named
+   device makes, the context destroyed again; 0 for no context. */
+static long allocations(void)
+{
+    jb_config c = config(1, 1);
+    jb_context *jb;
+    long made;
+
+    mem.made = 0;
+    mem.left = -1;
+    jb = jb_create(&c, NULL);
+    made = jb != NULL ? mem.made : 0;
+    jb_destroy(jb);
+    return made;
+}
+
 /*
  * The devices on the tests' device (DEVICE, part of its name; or any,
  * when none has it): the list, and contexts on a device chosen by
@@ -687,7 +703,7 @@ static void devices(const char *device, int env)
     static jb_vulkan_device list[MAX_DEVICES];
     const char *var = getenv("JB_VULKAN_DEVICE");
     char text[64], id_upper[33], id_long[40];
-    int n = list_devices(list), target = -1, k;
+    int n = list_devices(list), target = -1, k, shared = 0;
     long made;
 
     if (n == 0)
@@ -704,15 +720,23 @@ static void devices(const char *device, int env)
     printf("choosing device %d (%s)%s\n", target, list[target].name,
            env ? ", JB_VULKAN_DEVICE naming none" : "");
 
-    /* By id, either case; by index; by name. */
+    /* By id, either case (ambiguous, so unsupported, where another row has
+       the same id); by index; by name. */
+    for (int i = 0; i < n; ++i)
+        shared += list[target].id[0] != '\0' && strcmp(list[i].id, list[target].id) == 0;
+    if (shared > 1) {
+        printf("device %d's id is shared by %d devices: ambiguous\n", target, shared);
+        refusal = "is ambiguous";
+    }
     named = list[target].id;
-    on_device("by id", list, target);
+    on_device("by id", list, shared > 1 ? -1 : target);
     for (k = 0; k < 32; ++k)
         id_upper[k] = list[target].id[k] >= 'a' ? (char)(list[target].id[k] - 'a' + 'A')
                                                 : list[target].id[k];
     id_upper[32] = '\0';
     named = id_upper;
-    on_device("by id in capitals", list, target);
+    on_device("by id in capitals", list, shared > 1 ? -1 : target);
+    refusal = "no suitable Vulkan device matches";
     snprintf(text, sizeof text, "%d", target);
     named = text;
     on_device("by index", list, target);
@@ -753,17 +777,22 @@ static void devices(const char *device, int env)
         }
     }
 
-    /* The allocator still has every allocation with a device named. */
-    named = list[target].id;
-    {
-        jb_config c = config(1, 1);
-        jb_context *jb;
+    /* The allocator still has every allocation with a device named (by
+       index, which no other row shares); and naming the device the
+       automatic choice makes takes no more of it than that choice. */
+    snprintf(text, sizeof text, "%d", target);
+    named = text;
+    made = allocations();
+    check("by index: a context to count allocations of", made > 0, 1);
+    if (!env && (var == NULL || var[0] == '\0') && list[target].preferred) {
+        long automatic;
 
-        mem.made = 0;
-        jb = jb_create(&c, NULL);
-        made = mem.made;
-        check("by id: a context to count allocations of", jb != NULL, 1);
-        jb_destroy(jb);
+        named = NULL;
+        automatic = allocations();
+        printf("allocations: %ld by index, %ld automatic\n", made, automatic);
+        check("named: no more allocations than the automatic choice of it",
+              automatic > 0 && made <= automatic, 1);
+        named = text;
     }
     alloc_in_turn(made);
     named = NULL;
@@ -838,6 +867,9 @@ static int all_byte(const char *id, const char *byte)
  *               could not be told), a name nothing has is unsupported (so
  *               the fallback applies), and only the automatic choice and
  *               the first device itself are out of memory
+ *   vanish      the count says two and the fill gives none (VK_SUCCESS):
+ *               no devices, unsupported, and nothing kept (every
+ *               allocation freed)
  *   no-destroy  the loader gives no vkDestroyInstance: unsupported, with
  *               no call through NULL
  */
@@ -932,6 +964,13 @@ static void fake(const char *scenario)
         context_is("unrelated, none named", -1, "", 0, JB_ERROR_OUT_OF_MEMORY);
         named = "0";
         context_is("unrelated, the first by index", -1, "", 0, JB_ERROR_OUT_OF_MEMORY);
+    } else if (strcmp(scenario, "vanish") == 0) {
+        check("vanish: counted, none listed", jb_vulkan_devices(list, MAX_DEVICES, &r), 0);
+        check("vanish: JB_OK", r, JB_OK);
+        refusal = "jitterbug: no Vulkan device";
+        on_device("vanish, none named", list, -1);
+        named = "0";
+        on_device("vanish, by index", list, -1);
     } else if (strcmp(scenario, "no-destroy") == 0) {
         check("no-destroy: no list", jb_vulkan_devices(list, MAX_DEVICES, &r), 0);
         check("no-destroy: unsupported", r, JB_ERROR_UNSUPPORTED);

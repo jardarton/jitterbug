@@ -364,7 +364,16 @@ if(TARGET jitterbug_vk)
         COMMAND test_api_backend unavailable "lacks shaderInt64" lacks:shaderInt64)
       # Several devices, all lavapipe under identities of the fake loader's
       # own (JB_FAKE_DEVICES: TYPE:NAME:UUID-BYTE[:FLAGS], api_backend.c's
-      # fake for what each shows), with validation.
+      # fake for what each shows), with validation. They are the only
+      # devices, whatever JB_VK_TEST_DEVICE says: JB_VULKAN_DEVICE cleared
+      # (so that "none named" is the automatic choice) and the driver
+      # lavapipe's where the build has it (the fake loader also takes
+      # llvmpipe from the loader's devices where it is there).
+      set(_jb_fake_env "${_jb_fake}" "JB_VULKAN_DEVICE=")
+      if(NOT "${JB_LAVAPIPE_ICD}" STREQUAL "")
+        list(APPEND _jb_fake_env "VK_DRIVER_FILES=${JB_LAVAPIPE_ICD}"
+          "VK_ICD_FILENAMES=${JB_LAVAPIPE_ICD}")
+      endif()
       set(_jb_fake_scenarios
         "rank|i:Fake Integrated:a1,d:Fake Discrete:a2|"
         "tie|c:Fake CPU A:b1,c:Fake CPU B:b2|"
@@ -373,14 +382,20 @@ if(TARGET jitterbug_vk)
         "dup|d:Fake Twin:e1,d:Fake Twin:e1|"
         "incomplete|i:Fake A:f1,d:Fake B:f2|JB_FAKE_INCOMPLETE=1"
         "unsettled|i:Fake A:f1,d:Fake B:f2|JB_FAKE_INCOMPLETE=100"
-        "unrelated|d:Fake Huge:a7:h,c:Fake Small:a8|")
+        "unrelated|d:Fake Huge:a7:h,c:Fake Small:a8|"
+        "vanish|i:Fake A:f1,d:Fake B:f2|JB_FAKE_VANISH=1")
       set(_jb_vk_fake_tests)
+      # The general devices test on the duplicate ids too: by id ambiguous.
+      add_test(NAME api_backend_fake_devices_dup COMMAND test_api_backend devices "Fake Twin")
+      set_tests_properties(api_backend_fake_devices_dup PROPERTIES ENVIRONMENT
+        "${_jb_vk_api_env};${_jb_fake_env};JB_FAKE_DEVICES=d:Fake Twin:e1,d:Fake Twin:e1")
+      list(APPEND _jb_vk_fake_tests api_backend_fake_devices_dup)
       foreach(_s ${_jb_fake_scenarios})
         string(REPLACE "|" ";" _s "${_s}")
         list(GET _s 0 _name)
         list(GET _s 1 _devices)
         list(LENGTH _s _len)
-        set(_env ${_jb_vk_api_env} "${_jb_fake}" "JB_FAKE_DEVICES=${_devices}")
+        set(_env ${_jb_vk_api_env} ${_jb_fake_env} "JB_FAKE_DEVICES=${_devices}")
         if(_len GREATER 2)
           list(GET _s 2 _extra)
           if(NOT _extra STREQUAL "")
@@ -395,7 +410,7 @@ if(TARGET jitterbug_vk)
       # which LeakSanitizer is not to report.
       add_test(NAME api_backend_fake_no_destroy COMMAND test_api_backend fake no-destroy)
       set_tests_properties(api_backend_fake_no_destroy PROPERTIES ENVIRONMENT
-        "${_jb_vk_env};${_jb_fake};JB_FAKE_VULKAN=no-destroy-instance;ASAN_OPTIONS=detect_leaks=0;LSAN_OPTIONS=detect_leaks=0")
+        "${_jb_vk_env};${_jb_fake_env};JB_FAKE_VULKAN=no-destroy-instance;ASAN_OPTIONS=detect_leaks=0;LSAN_OPTIONS=detect_leaks=0")
       list(APPEND _jb_vk_fake_tests api_backend_fake_no_destroy)
       add_test(NAME api_backend_limit COMMAND test_api_backend limit)
       set_tests_properties(api_backend_no_devices PROPERTIES ENVIRONMENT

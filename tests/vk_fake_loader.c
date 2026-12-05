@@ -22,9 +22,13 @@
  * Each is a handle of this library's own (a fake VkPhysicalDevice) that it
  * turns back into the real one in every call taking one that the backend
  * makes (properties, features, queue families, memory, vkCreateDevice).
+ * The real device under them is lavapipe (llvmpipe) where the loader has
+ * it, else its first.
  * JB_FAKE_INCOMPLETE=K, with JB_FAKE_DEVICES: for each instance, the first
- * K times the devices are enumerated, the count is one short and the fill
- * VK_INCOMPLETE (a device that appeared in between).
+ * K times the devices are enumerated, the count is one short and the fill,
+ * given room for no more, VK_INCOMPLETE (a device that appeared in
+ * between). JB_FAKE_VANISH set, with JB_FAKE_DEVICES: the count says them
+ * all and the fill gives none with VK_SUCCESS (all gone in between).
  *
  * So the Vulkan backend's handling of devices, features and limits can be
  * shown on a machine whose one device (lavapipe) has everything
@@ -147,22 +151,35 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_enumerate(VkInstance instance, uint32
     }
     if (fake_count() == 0)
         return real_enumerate(instance, count, devices);
-    /* Each fake is the real first device, whose handle is the instance's. */
+    /* Each fake is one real device, whose handle is the instance's:
+       lavapipe (llvmpipe) where the loader has it, else the first. */
     r = real_enumerate(instance, &nreal, real);
     if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || nreal == 0)
         return r != VK_SUCCESS ? r : VK_ERROR_INITIALIZATION_FAILED;
     for (i = 0; i < (uint32_t)nfakes; ++i)
         fakes[i].real = real[0];
+    for (uint32_t k = nreal; k-- > 0 && real_properties != NULL;) {
+        VkPhysicalDeviceProperties p;
+
+        real_properties(real[k], &p);
+        if (strstr(p.deviceName, "llvmpipe") != NULL)
+            for (i = 0; i < (uint32_t)nfakes; ++i)
+                fakes[i].real = real[k];
+    }
     shown = (uint32_t)nfakes - (incomplete_left > 0 && nfakes > 1 ? 1 : 0);
     if (devices == NULL) {
         *count = shown;
         return VK_SUCCESS;
     }
-    /* A fill after a count one short: the list has grown. */
-    if (incomplete_left > 0) {
+    /* JB_FAKE_VANISH: gone between the count and the fill. */
+    if (getenv("JB_FAKE_VANISH") != NULL) {
+        *count = 0;
+        return VK_SUCCESS;
+    }
+    /* A fill after a count one short: the list has grown, and a capacity
+       short of it is VK_INCOMPLETE (one with room has them all). */
+    if (incomplete_left > 0 && *count < (uint32_t)nfakes) {
         --incomplete_left;
-        if (*count > (uint32_t)nfakes - 1)
-            *count = (uint32_t)nfakes - 1;
         for (i = 0; i < *count; ++i)
             devices[i] = (VkPhysicalDevice)(void *)&fakes[i];
         return VK_INCOMPLETE;

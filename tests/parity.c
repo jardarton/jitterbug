@@ -120,11 +120,16 @@
  * polygons slivers of doubled area one in 1/256 pixels, rarely one pass
  * only: precise_positions); preload (the contexts made at 1x, all of VRAM
  * loaded, then configured at the stream's scale, which fills the scaled
- * plane from it: texels and CLUTs for a stream that loads nothing). And
- * sets: phase2 (fill, load, store, copy, mask, scanout), phase3 (phase2,
- * tri and config), phase4 (tri, line, rect, tex, cache and phase3), all
- * (phase4 and checkpoint) and vram (phase2, checkpoint, config, stale,
- * raw, rescale and blocks: everything but primitives).
+ * plane from it: texels and CLUTs for a stream that loads nothing); alpha
+ * (every scanout also widened to jb_frame's R, G, B, A by jbi_frame_rgba,
+ * as jb_frame does, in a frame alpha mode switched between scanouts,
+ * opaque or mask, by a sequence of its own that leaves the stream's
+ * operations as they are without it; both compared, and the reference's
+ * A checked against its scanout's mask bits). And sets: phase2 (fill,
+ * load, store, copy, mask, scanout), phase3 (phase2, tri and config),
+ * phase4 (tri, line, rect, tex, cache and phase3), all (phase4 and
+ * checkpoint) and vram (phase2, checkpoint, config, stale, raw, rescale
+ * and blocks: everything but primitives).
  *
  * A candidate that leaves primitives undrawn because it does not support
  * them yet (backend_select.h, jbt_unsupported_draws) differs on that
@@ -596,7 +601,63 @@ static void seed_store(Pair *p, trace_reader *r)
     free(got[1]);
 }
 
-/* A scanout on both, compared: the frame's size, format and bytes. */
+/*
+ * The fuzz's alpha feature (fuzz_run): with scan_alpha set, each scanout
+ * is also widened to jb_frame's R, G, B, A, as jb_frame widens it
+ * (jbi_frame_rgba), in the frame alpha mode the stream has come to: the
+ * mode switches between scanouts by a sequence of the stream's own
+ * (scan_alpha_state), not the operations' generator, so that a stream's
+ * operations are the same with the feature as without it.
+ */
+static int scan_alpha;
+static uint32_t scan_alpha_state;
+static unsigned char rgba_row[2][(size_t)JBI_VRAM_W * JBI_MAX_SCALE * 4];
+
+/* Both scanouts f (format, w x h pixels, rows stride bytes apart, of a
+   display enabled or not) widened a row at a time in the next mode and
+   compared, and the reference's A checked against its own scanout's
+   mask bits: 255 where set and 0 where clear in the mask mode (255 in
+   24-bit mode, 0 for a disabled display), 255 everywhere opaque. */
+static void compare_rgba(Pair *p, unsigned char *const *f, int format, int w, int h, int stride,
+                         int enabled)
+{
+    size_t n = (size_t)w * h, count = 0, first = 0, bad = 0, i;
+    int mode, k, y;
+
+    scan_alpha_state = scan_alpha_state * 1103515245u + 12345u;
+    mode = (scan_alpha_state >> 16 & 1) ? JB_FRAME_ALPHA_MASK : JB_FRAME_ALPHA_OPAQUE;
+    add_what(p, ", frame alpha %s", mode == JB_FRAME_ALPHA_MASK ? "mask" : "opaque");
+    for (y = 0; y < h; ++y) {
+        const unsigned char *src = f[0] + (size_t)y * stride;
+
+        for (k = 0; k < 2; ++k) {
+            memcpy(rgba_row[k], f[k] + (size_t)y * stride, (size_t)stride);
+            jbi_frame_rgba(rgba_row[k], (size_t)w, format, enabled, mode);
+        }
+        for (i = 0; i < (size_t)w * 4; ++i)
+            if (rgba_row[0][i] != rgba_row[1][i] && count++ == 0)
+                first = (size_t)y * w * 4 + i;
+        for (i = 0; i < (size_t)w; ++i) {
+            int want = 255;
+
+            if (mode == JB_FRAME_ALPHA_MASK)
+                want = !enabled ? 0
+                       : format == JBI_SCANOUT_RGB24 ? 255
+                       : (src[2 * i + 1] & 0x80) ? 255
+                                                 : 0;
+            bad += rgba_row[0][4 * i + 3] != want;
+        }
+    }
+    if (count != 0)
+        differ(p, "the returned bytes",
+               "jb_frame's R, G, B, A (jbi_frame_rgba): %zu of %zu bytes differ; first at byte "
+               "%zu of row %zu",
+               count, n * 4, first % ((size_t)w * 4), first / ((size_t)w * 4));
+    compare_int(p, "jb_frame's A bytes unlike the scanout's mask bits", (long long)bad, 0);
+}
+
+/* A scanout on both, compared: the frame's size, format and bytes (and
+   with the fuzz's alpha feature, jb_frame's R, G, B, A of them). */
 static void compare_scanout(Pair *p, int x, int y, int w, int h, int rgb24, int enabled)
 {
     unsigned char *f[2];
@@ -616,6 +677,8 @@ static void compare_scanout(Pair *p, int x, int y, int w, int h, int rgb24, int 
     if (!p->differs)
         compare_bytes(p, "the scanout's bytes", f[0], f[1], (size_t)fs[0] * fh[0],
                       (size_t)fs[0]);
+    if (scan_alpha && !p->differs)
+        compare_rgba(p, f, ff[0], fw[0], fh[0], fs[0], enabled);
     observe(p, "the planes after the scanout");
     free(f[0]);
     free(f[1]);
@@ -885,7 +948,53 @@ static void jbc_vram(Pair *p, const char *where)
     compare_planes(p, what);
 }
 
-/* The end: all of VRAM as the display shows it (jbc.c's picture). */
+/*
+ * The end's frame again with JB_FRAME_ALPHA_MASK (jb_set_frame_alpha) on
+ * both: the same on both, R, G, B those of opaque, the frame already
+ * taken (w x h pixels, all of VRAM at the contexts' scale), and A 255
+ * exactly where the reference's VRAM read back has bit 15, at the top
+ * left of each pixel's block (where a store above 1x takes the bit,
+ * src/soft/soft.c: jbi_soft_hires_average).
+ */
+static void jbc_frame_alpha(Pair *p, const unsigned char *opaque, int w, int h)
+{
+    static uint16_t vram[JBC_VRAM_PIXELS];
+    const uint8_t *f[2];
+    unsigned char *copy;
+    int n = w / JBC_VRAM_W, k;
+    size_t i, rgb = 0, bad = 0;
+
+    for (k = 0; k < 2; ++k)
+        compare_int(p, "jb_set_frame_alpha's result", jb_set_frame_alpha(p->ctx[k],
+                                                                          JB_FRAME_ALPHA_MASK),
+                    JB_OK);
+    if (jb_vram_read(p->ctx[0], 0, 0, JBC_VRAM_W, JBC_VRAM_H, vram) != JB_OK)
+        die("jb_vram_read: failed on %s", opt.name[0]);
+    f[0] = jb_frame(p->ctx[0], NULL, NULL);
+    if (f[0] == NULL)
+        die("jb_frame: no frame on %s", opt.name[0]);
+    copy = xmalloc((size_t)w * h * 4);
+    memcpy(copy, f[0], (size_t)w * h * 4);
+    f[1] = jb_frame(p->ctx[1], NULL, NULL);
+    if (f[1] == NULL)
+        die("jb_frame: no frame on %s", opt.name[1]);
+    compare_bytes(p, "jb_frame's bytes with JB_FRAME_ALPHA_MASK", copy, f[1], (size_t)w * h * 4,
+                  (size_t)w * 4);
+    for (i = 0; i < (size_t)w * h; ++i) {
+        size_t x = i % (size_t)w, y = i / (size_t)w;
+
+        rgb += memcmp(copy + 4 * i, opaque + 4 * i, 3) != 0;
+        if (x % (size_t)n == 0 && y % (size_t)n == 0)
+            bad += copy[4 * i + 3] !=
+                   ((vram[(y / (size_t)n) * JBC_VRAM_W + x / (size_t)n] & 0x8000u) ? 255 : 0);
+    }
+    compare_int(p, "JB_FRAME_ALPHA_MASK's R, G, B unlike the opaque frame's", (long long)rgb, 0);
+    compare_int(p, "JB_FRAME_ALPHA_MASK's A unlike the mask bits read back", (long long)bad, 0);
+    free(copy);
+}
+
+/* The end: all of VRAM as the display shows it (jbc.c's picture), and
+   again with JB_FRAME_ALPHA_MASK. */
 static void jbc_frame(Pair *p)
 {
     const uint8_t *f[2];
@@ -912,6 +1021,8 @@ static void jbc_frame(Pair *p)
         compare_bytes(p, "jb_frame's bytes", copy, f[1], (size_t)w[0] * h[0] * 4,
                       (size_t)w[0] * 4);
     compare_planes(p, "the planes after jb_frame");
+    if (!p->differs)
+        jbc_frame_alpha(p, copy, w[0], h[0]);
     free(copy);
 }
 
@@ -1050,7 +1161,7 @@ enum {
     F_SCANOUT = 1 << 5, F_TRI = 1 << 6, F_LINE = 1 << 7, F_RECT = 1 << 8, F_TEX = 1 << 9,
     F_CACHE = 1 << 10, F_CONFIG = 1 << 11, F_CHECKPOINT = 1 << 12, F_STALE = 1 << 13,
     F_RAW = 1 << 14, F_RESCALE = 1 << 15, F_BLOCKS = 1 << 16, F_PRECISE = 1 << 17,
-    F_PRELOAD = 1 << 18,
+    F_PRELOAD = 1 << 18, F_ALPHA = 1 << 19,
     F_PHASE2 = F_FILL | F_LOAD | F_STORE | F_COPY | F_MASK | F_SCANOUT,
     F_PHASE3 = F_PHASE2 | F_TRI | F_CONFIG,
     F_PHASE4 = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
@@ -1067,7 +1178,7 @@ static const struct {
     {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"config", F_CONFIG},
     {"checkpoint", F_CHECKPOINT}, {"stale", F_STALE}, {"raw", F_RAW},
     {"rescale", F_RESCALE}, {"blocks", F_BLOCKS}, {"precise", F_PRECISE},
-    {"preload", F_PRELOAD}, {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
+    {"preload", F_PRELOAD}, {"alpha", F_ALPHA}, {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
     {"phase4", F_PHASE4}, {"all", F_ALL}, {"vram", F_VRAM},
 };
 
@@ -2158,6 +2269,8 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     stream_tex = (features & F_TEX) != 0;
     stream_precise = (features & F_PRECISE) != 0;
     stream_rect_tex = stream_tex && (features & F_RECT);
+    scan_alpha = (features & F_ALPHA) != 0;
+    scan_alpha_state = seed;
     if (stream_tex) {
         cfg.texture_perspective = 1;
         cfg.persp_span_1x = spans[seed % 8];

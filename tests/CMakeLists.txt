@@ -1962,10 +1962,12 @@ endif()
 #   parity_jbc, parity_jbc_2x   the conformance lists (the fetched ones
 #                       too with JB_CONFORMANCE_FETCHED) through the public
 #                       API, at 1x and at 2x on four threads, through pass 8
-#                       of their main loops (rectangles settles at pass 6)
+#                       of their main loops (rectangles settles at pass 6),
+#                       their last frame also with JB_FRAME_ALPHA_MASK
 #   parity_fuzz_phase2  seeded streams of fills, loads, stores, copies,
 #                       mask settings and scanouts at 1x (the Vulkan
-#                       backend's phase 2)
+#                       backend's phase 2), each scanout also as jb_frame
+#                       widens it in either frame alpha mode (alpha)
 #   parity_fuzz_phase3  the same with untextured triangles among them
 #                       (phase 3)
 #   parity_fuzz_lines_rects   phase 3's with lines and untextured
@@ -1977,7 +1979,7 @@ endif()
 #   parity_fuzz_vram_3x  every feature but primitives (vram: phase2,
 #                       checkpoint, config, stale tiles marked and resolved,
 #                       raw plane writes, scale changes) at 3x on four
-#                       threads with exact_1x off
+#                       threads with exact_1x off, with alpha as phase2's
 #   parity_fuzz_draw_3x the scaled pass's drawing at 3x on three threads:
 #                       triangles, lines and rectangles, textured, with
 #                       sub-pixel positions and slivers (precise), VRAM
@@ -2034,7 +2036,7 @@ add_test(NAME parity_seed_scale3 COMMAND test_parity --scale 3 seed ${_jb_seed_t
 add_test(NAME parity_jbc COMMAND test_parity --passes 8 jbc ${JB_CONFORMANCE_LISTS})
 add_test(NAME parity_jbc_2x
   COMMAND test_parity --passes 8 --scale 2 --threads 4 jbc ${JB_CONFORMANCE_LISTS})
-add_test(NAME parity_fuzz_phase2 COMMAND test_parity fuzz 1 40 300 phase2)
+add_test(NAME parity_fuzz_phase2 COMMAND test_parity fuzz 1 40 300 phase2,alpha)
 add_test(NAME parity_fuzz_phase3 COMMAND test_parity fuzz 1 40 300 phase3)
 add_test(NAME parity_fuzz_lines_rects COMMAND test_parity fuzz 1 40 300 phase3,line,rect)
 add_test(NAME parity_fuzz_tex COMMAND test_parity fuzz 1 40 300 phase3,tex,cache)
@@ -2042,7 +2044,7 @@ add_test(NAME parity_fuzz_all COMMAND test_parity fuzz 1 40 300 all)
 add_test(NAME parity_fuzz_all_3x
   COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
 add_test(NAME parity_fuzz_vram_3x
-  COMMAND test_parity --scale 3 --threads 4 --exact-1x 0 fuzz 1 10 300 vram)
+  COMMAND test_parity --scale 3 --threads 4 --exact-1x 0 fuzz 1 10 300 vram,alpha)
 add_test(NAME parity_fuzz_draw_3x
   COMMAND test_parity --scale 3 --threads 3 fuzz 1 10 300
     tri,line,rect,tex,cache,config,mask,precise,preload)
@@ -2104,6 +2106,8 @@ endif()
 # Vulkan backend draws so far is registered, labelled "vk" besides its
 # soft twin's labels:
 #   parity_fuzz_phase2_vk      parity_fuzz_phase2's first 16 seeds on Vulkan
+#                              (alpha among them: jb_frame's R, G, B, A of
+#                              each scanout in either frame alpha mode)
 #                              (each readback waits for the device, so 16
 #                              keep it to a few seconds; draws at once,
 #                              as soft on one thread)
@@ -2175,7 +2179,8 @@ endif()
 #                              and at 8x, one (its planes are 64 MiB): with
 #                              exact_1x on, and off (stale: tiles marked
 #                              stale and resolved), on one thread and on
-#                              four (queued), each its own seeds
+#                              four (queued), each its own seeds, with
+#                              alpha (as parity_fuzz_phase2_vk's)
 #   parity_fuzz_draw_<N>x_vk, parity_fuzz_draw_<N>x_4t_vk   the scaled
 #                              pass's drawing streams (triangles, lines,
 #                              rectangles, textured, sub-pixel positions
@@ -2184,8 +2189,8 @@ endif()
 #   parity_fuzz_mixed_<N>x_vk, parity_fuzz_mixed_<N>x_stale_vk,
 #   parity_fuzz_mixed_<N>x_4t_vk, parity_fuzz_mixed_<N>x_stale_4t_vk
 #                              every feature together (all, vram, precise,
-#                              preload) at 2x to 8x, exact_1x on and off,
-#                              one thread and four
+#                              preload, alpha) at 2x to 8x, exact_1x on and
+#                              off, one thread and four
 #   parity_fuzz_draw_<N>x_int_vk, parity_vk_wide_<N>x, parity_vk_wide_<N>x_int
 #                              the scaled triangles' 64-bit and 128-bit
 #                              routes at 2x to 8x: drawing streams with
@@ -2259,7 +2264,7 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
     06-mask_clip_offset 07-lines 08-transfers_and_order 10-scene 21-persp_floor_1x
     22-persp_fallback_1x 23-persp_clamp_1x)
   set(_jb_vk_seed_tests seed_09-display_24bit_vk)
-  add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 16 300 phase2)
+  add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 16 300 phase2,alpha)
   add_test(NAME parity_fuzz_phase3_vk COMMAND test_parity fuzz 1 16 300 phase3)
   add_test(NAME parity_fuzz_phase4_vk COMMAND test_parity fuzz 1 16 300 phase4)
   add_test(NAME parity_fuzz_lines_rects_vk COMMAND test_parity fuzz 1 16 300 phase3,line,rect)
@@ -2268,7 +2273,7 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
   # that would draw at once).
   if(JB_THREADS)
     add_test(NAME parity_fuzz_phase2_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase2)
+      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase2,alpha)
     add_test(NAME parity_fuzz_phase3_4t_vk
       COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3)
     add_test(NAME parity_fuzz_phase4_4t_vk
@@ -2368,7 +2373,8 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
           list(APPEND _args --threads 4 --require-threads 4)
         endif()
         math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
-        add_test(NAME ${_name}_vk COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300 vram)
+        add_test(NAME ${_name}_vk
+          COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300 vram,alpha)
         list(APPEND _jb_vk_phase6_parity ${_name}_vk)
         math(EXPR _jb_vk_seed "${_last} + 1")
       endforeach()
@@ -2432,7 +2438,8 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
         endif()
         math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
         add_test(NAME ${_name}_vk
-          COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300 all,vram,precise,preload)
+          COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300
+            all,vram,precise,preload,alpha)
         list(APPEND _jb_vk_phase6_draw ${_name}_vk)
         math(EXPR _jb_vk_seed "${_last} + 1")
       endforeach()

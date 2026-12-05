@@ -313,12 +313,13 @@ $null = Step "vk-checkpoint" "vk: checkpoint on Vulkan" $true "test_checkpoint.e
 # Parity fuzz: random streams on soft and on Vulkan, compared wherever the
 # stream looks, at each scale with exact_1x on and off, on one thread and
 # on four (queued): every feature (all at 1x; above it with vram, precise
-# and preload too: the scaled plane, stale tiles, sub-pixel positions).
+# and preload too: the scaled plane, stale tiles, sub-pixel positions), and
+# each scanout as jb_frame widens it in either frame alpha mode (alpha).
 foreach ($s in 1, 2, 3, 4, 8) {
     if ($Quick -and $s -eq 8) { continue }
-    $features = "all,vram,precise,preload"
+    $features = "all,vram,precise,preload,alpha"
     $n = Seeds 8
-    if ($s -eq 1) { $features = "all"; $n = Seeds 16 }
+    if ($s -eq 1) { $features = "all,alpha"; $n = Seeds 16 }
     if ($s -eq 8) { $n = Seeds 4 }
     foreach ($t in 1, 4) {
         foreach ($e in 1, 0) {

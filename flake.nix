@@ -188,11 +188,8 @@
           buildInputs = [
             pkgs.vulkan-headers
             pkgs.vulkan-loader
-            # The examples' windows (built, not run, by the checks; the
-            # raylib one's --self-test runs, without a window).
+            # The examples' windows (built, not run, by the checks).
             pkgs.sdl3
-            pkgs.raylib
-            pkgs.raygui
           ];
           cmakeFlags = [
             (lib.cmakeBool "JB_WERROR" true)
@@ -725,8 +722,12 @@
 
       # examples/raylib-settings, the program alone (bin/raylib-settings):
       # first-light in a raylib window with a settings menu. Its
-      # --self-test runs as it builds, on lavapipe. Running the window
-      # needs the system's OpenGL driver (on NixOS, /run/opengl-driver).
+      # --self-test (the settings layer, without a window) runs as it
+      # builds, on lavapipe with Khronos' validation layer, and must
+      # compare frames drawn on Vulkan (--require-vulkan). The only build
+      # with raylib and raygui (checks.raylib-settings); the library's
+      # builds leave the example out. Running the window needs the
+      # system's OpenGL driver (on NixOS, /run/opengl-driver).
       raylibSettings =
         pkgs:
         pkgs.clangStdenv.mkDerivation {
@@ -753,10 +754,15 @@
           ];
           ninjaFlags = [ "raylib-settings" ];
           doCheck = true;
+          nativeCheckInputs = [ pkgs.vulkan-validation-layers ];
           checkPhase = ''
             runHook preCheck
-            HOME=$TMPDIR VK_DRIVER_FILES=${lavapipeIcd pkgs} \
-              examples/raylib-settings/raylib-settings --self-test
+            HOME=$TMPDIR VK_DRIVER_FILES=${lavapipeIcd pkgs} VK_LOADER_LAYERS_DISABLE='~implicit~' \
+              VK_ADD_LAYER_PATH=${validationLayers pkgs} JB_VULKAN_VALIDATION=1 \
+              examples/raylib-settings/raylib-settings --self-test --require-vulkan 2>&1 \
+              | tee self-test.log
+            [ "''${PIPESTATUS[0]}" = 0 ]
+            if grep -q "Vulkan validation error" self-test.log; then exit 1; fi
             runHook postCheck
           '';
           installPhase = ''
@@ -1081,8 +1087,7 @@
             tests = false;
             page = "demo";
           };
-          # examples/raylib-settings (checks.clang and the others build it
-          # too, and run its --self-test).
+          # examples/raylib-settings (checks.raylib-settings).
           raylib-settings = raylibSettings pkgs;
           # tools/jb-bench, Release (docs/performance.md).
           bench = bench pkgs;
@@ -1128,6 +1133,9 @@
           # The web pages in headless Chromium (not in hosted CI).
           browser-first-light = browserCheck pkgs "first-light";
           browser-demo = browserCheck pkgs "demo";
+          # examples/raylib-settings built, and its settings layer tested
+          # on lavapipe (packages.raylib-settings).
+          raylib-settings = raylibSettings pkgs;
         }
         # Determinism (docs/determinism.md): other optimisation levels;
         # x86-64-v3 and arm64 only on an x86-64 build machine, which builds

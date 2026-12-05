@@ -734,7 +734,12 @@ endforeach()
 #   api_frame    jb_frame: sizes, contents (against the VRAM read back at
 #                1x, against the internal scanout at 2x), display disabled,
 #                display modes, 24-bit mode, no allocation per call
-#   api_stream   one word list fed whole, word by word and in random
+#   api_frame_alpha  jb_frame's A by jb_set_frame_alpha: against the mask
+#                bit read back at 1x, against 1x's each pixel N x N times
+#                at 2x to 8x, 24-bit mode, display disabled, errors, no
+#                allocation per switch, and the friendly level's use (also
+#                on Vulkan: api_frame_alpha_vk)
+#   api_stream  one word list fed whole, word by word and in random
 #                chunks, and against the core decoder; random streams too
 #   api_robust   a seeded random GP0/GP1 stream at 1x and 2x (under the
 #                sanitizers: no crash, no report)
@@ -764,6 +769,8 @@ jb_api_test(api_read)
 add_test(NAME api_read COMMAND test_api_read)
 jb_api_test(api_frame INTERNAL)
 add_test(NAME api_frame COMMAND test_api_frame)
+jb_api_test(api_frame_alpha)
+add_test(NAME api_frame_alpha COMMAND test_api_frame_alpha)
 jb_api_test(api_robust)
 add_test(NAME api_robust COMMAND test_api_robust)
 
@@ -2212,6 +2219,8 @@ endif()
 #                              the public API's stored-hash scenes and the
 #                              examples with jb_create forced onto Vulkan,
 #                              every run at its scale (vk_force.c)
+#   api_frame_alpha_vk         api_frame_alpha with jb_create forced onto
+#                              Vulkan the same way (its checks are its own)
 #   vk_force_undrawn, vk_force_undrawn_teardown   vk_force.c's guard: a
 #                              rectangle counted as undrawn on Vulkan (at
 #                              2x, JB_VK_FORCE_PHANTOM) by a program that
@@ -2582,6 +2591,13 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
       COMMAND test_console_scene_vk --threads 1
         --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
     list(APPEND _jb_vk_api api_golden_vk api_golden_scale3_vk console_scene_vk)
+    # api_frame_alpha's checks (self-checking, no stored hashes) on Vulkan.
+    add_executable(test_api_frame_alpha_vk api_frame_alpha.c)
+    target_link_libraries(test_api_frame_alpha_vk PRIVATE jb_vk_force jb_build_flags)
+    set_target_properties(test_api_frame_alpha_vk PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME api_frame_alpha_vk COMMAND test_api_frame_alpha_vk)
+    list(APPEND _jb_vk_api api_frame_alpha_vk)
     if(JB_THREADS)
       add_test(NAME console_scene_4t_vk
         COMMAND test_console_scene_vk --threads 4

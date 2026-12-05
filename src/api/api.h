@@ -90,6 +90,7 @@ struct jbi_api {
     int cfg_w, cfg_h;          /* jb_config's display size */
     uint8_t *frame;            /* jb_frame's pixels */
     size_t frame_bytes;
+    int frame_alpha;           /* JB_FRAME_ALPHA_* (jb_set_frame_alpha) */
 
     /* Geometry (gte.c). The GTE records its projections into precise
        while either option is on; the context's precise source is this
@@ -208,6 +209,15 @@ jb_result jbi_check_polyline(jb_context *jb, const char *fn, const jb_polyline *
 jb_line jbi_polyline_segment(const jb_polyline *l, size_t i);
 jb_result jbi_check_rect(jb_context *jb, const char *fn, const jb_rect *r, int positions);
 void jbi_emit_rect(jb_context *jb, const jb_rect *r);
+
+/*
+ * jb_frame's pixels from a scanout's (display.c): the n pixels of format
+ * (JBI_SCANOUT_*, backend.h) at the start of f, which holds 4 n bytes,
+ * widened in place to R, G, B, A, with A by mode (JB_FRAME_ALPHA_*,
+ * include/jitterbug.h: jb_frame); enabled 0 for a disabled display, whose
+ * bytes are not read.
+ */
+void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode);
 
 /* The frame's part of jb_create (frame.c): the buffers and capacities
    from the configuration, which create.c has checked. */

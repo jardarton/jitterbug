@@ -231,6 +231,11 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
                              "jb_create: geometry %d is neither JB_GEOMETRY_GTE (0) nor "
                              "JB_GEOMETRY_FLOAT (1)",
                              c.geometry);
+    if (c.frame_alpha != JB_FRAME_ALPHA_OPAQUE && c.frame_alpha != JB_FRAME_ALPHA_MASK)
+        return create_failed(&c, result, JB_ERROR_INVALID_ARGUMENT,
+                             "jb_create: frame_alpha %d is neither JB_FRAME_ALPHA_OPAQUE (0) "
+                             "nor JB_FRAME_ALPHA_MASK (1)",
+                             c.frame_alpha);
     scale = c.scale > 1 ? c.scale : 1;
 
     jbi_config_default(&ic);
@@ -328,6 +333,7 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     jbi_gte_set_precise(&a->gte, a->precise);
     a->precise_vertices = c.precise_vertices != 0;
     a->perspective_correct = c.perspective_correct != 0;
+    a->frame_alpha = c.frame_alpha;
     a->threads = c.threads;
     a->log = c.log;
     a->log_user = c.log_user;

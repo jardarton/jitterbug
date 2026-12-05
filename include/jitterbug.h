@@ -334,6 +334,10 @@ typedef struct jb_config {
      * outlive the call.
      */
     const char *backend_device;
+    /* What jb_frame's A bytes say, as jb_set_frame_alpha:
+       JB_FRAME_ALPHA_OPAQUE (0, the default: 255 everywhere) or
+       JB_FRAME_ALPHA_MASK; anything else is JB_ERROR_INVALID_ARGUMENT. */
+    int frame_alpha;
 } jb_config;
 
 /* jb_config's capacities: the defaults (for 0) and the largest values. */
@@ -346,6 +350,11 @@ enum {
 
 /* The friendly level's geometry paths (jb_set_geometry). */
 enum { JB_GEOMETRY_GTE = 0, JB_GEOMETRY_FLOAT = 1 };
+
+/* What jb_frame's A bytes say (jb_set_frame_alpha; Output says how).
+   Later releases may add modes after these; this one refuses any
+   other value. */
+enum { JB_FRAME_ALPHA_OPAQUE = 0, JB_FRAME_ALPHA_MASK = 1 };
 
 /*
  * A new context, or NULL. config NULL means all defaults. *result (when
@@ -474,6 +483,17 @@ JB_API const char *jb_error_string(const jb_context *jb);
  * precision floating point, rounded to the same screen formats. Anything
  * else is JB_ERROR_INVALID_ARGUMENT. It does not affect the console level.
  *
+ * jb_set_frame_alpha: what jb_frame's A bytes say (Output):
+ * JB_FRAME_ALPHA_OPAQUE (the default, jb_config.frame_alpha) 255 for
+ * every pixel; JB_FRAME_ALPHA_MASK each pixel's mask bit, so that a frame
+ * can be laid over another picture with only what was drawn with the bit
+ * covering it. Anything else is JB_ERROR_INVALID_ARGUMENT, with nothing
+ * changed. It applies from the next jb_frame, at any scale and on every
+ * backend alike, changes no pixel in VRAM and nothing else jb_frame
+ * returns (the R, G and B bytes are the same in each mode), and never
+ * allocates. It is no part of the console's state: jb_set_scale and
+ * GP1(00h) leave it as it is.
+ *
  * What each drawing switch changes, by scale:
  *   option               at 1x                        above 1x
  *   precise vertices     nothing                      the scaled picture:
@@ -500,6 +520,7 @@ JB_API jb_result jb_set_perspective_correct(jb_context *jb, int on);
 JB_API jb_result jb_set_clut_cache(jb_context *jb, int on);
 JB_API jb_result jb_set_widescreen(jb_context *jb, int on);
 JB_API jb_result jb_set_geometry(jb_context *jb, int geometry);
+JB_API jb_result jb_set_frame_alpha(jb_context *jb, int mode);
 
 /* ------------------------------------------------------------------------ */
 /* The GPU's ports */
@@ -1372,19 +1393,37 @@ JB_API void jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v, jb_gt
 /*
  * The display area as the console shows it: width x height pixels at the
  * context's scale (the display size times jb_config.scale), each 4 bytes
- * R, G, B, A with A 255, rows top to bottom with no padding (width x 4
- * bytes apart). The area starts where GP1(05h) put it and wraps at the
- * VRAM edges. 15-bit pixels widen by repeating their top bits
+ * R, G, B, A, rows top to bottom with no padding (width x 4 bytes
+ * apart). The area starts where GP1(05h) put it and wraps at the VRAM
+ * edges. 15-bit pixels widen by repeating their top bits
  * (c << 3 | c >> 2); in 24-bit mode (GP1(08h) bit 4) the VRAM bytes are
  * the R, G, B bytes. A disabled display gives a black frame of the same
  * size.
+ *
+ * A by the frame alpha mode (jb_set_frame_alpha), the R, G and B bytes
+ * the same in each:
+ *   - JB_FRAME_ALPHA_OPAQUE (the default): 255.
+ *   - JB_FRAME_ALPHA_MASK: 255 where the pixel shown has its mask bit
+ *     (bit 15, jb_set_mask) set, 0 where it is clear. A pixel drawn with
+ *     jb_set_mask's set on, or by a textured primitive from a texel with
+ *     bit 15 (Helpers, Colours), or loaded or copied with the bit, is
+ *     255; one cleared or filled (jb_begin_frame, jb_vram_fill) and not
+ *     drawn over so is 0. Above 1x it is the bit of the scaled pixel
+ *     shown, which the drawing sets by the 1x VRAM's rules for what
+ *     covers that scaled pixel: A follows the scaled picture's own edges
+ *     (a sloped edge's finer steps among them), and is each 1x pixel's
+ *     N x N times wherever the scaled picture covers the 1x picture's
+ *     pixels in whole blocks (rectangles, transfers). In 24-bit mode,
+ *     which shows VRAM's bytes and has no mask bit, A is 255; a disabled
+ *     display, which shows nothing, gives A 0.
  *
  * The pixels belong to the context and stay valid until the next jb_frame,
  * GP1(00h) or jb_destroy on it. Only a frame larger than any before it
  * allocates, and every call makes sure the buffer also holds the frame's
  * reserved size at the current scale (jb_config.width and height, and the
  * 16:9 width with jb_config.widescreen), so that once jb_frame has been
- * called at a scale, switching widescreen does not allocate.
+ * called at a scale, switching widescreen does not allocate; nor does
+ * switching the frame alpha mode, which keeps the frame's size.
  *
  * Returns NULL, with *width and *height 0, for jb NULL or without memory
  * (JB_ERROR_OUT_OF_MEMORY, see jb_error_string). width and height may be

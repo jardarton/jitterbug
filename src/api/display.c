@@ -1,6 +1,6 @@
 /*
- * GP1 (jb_gp1), GPUSTAT (jb_gpustat) and the frame (jb_frame), from
- * psx-spx's "GPU" chapter.
+ * GP1 (jb_gp1), GPUSTAT (jb_gpustat) and the frame (jb_frame, and its
+ * alpha mode, jb_set_frame_alpha), from psx-spx's "GPU" chapter.
  *
  * GPUSTAT, bit by bit, and where each comes from here:
  *   0-3    texture page X base / 64       draw state (GP0(E1h) bits 0-3, or
@@ -181,8 +181,11 @@ static uint8_t widen5(unsigned c)
 }
 
 /* n 15-bit pixels (2 bytes each, low byte first) from src into R, G, B, A
-   bytes at dst; the two do not overlap. */
-static void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t n)
+   bytes at dst; the two do not overlap. A is opaque (255) or, with
+   opaque 0, the mask bit's 255 or 0: no branch, so the loop vectorises
+   in either mode. */
+static void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t n,
+                     unsigned opaque)
 {
     size_t i;
 
@@ -191,14 +194,57 @@ static void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t 
         dst[4 * i] = widen5(p & 31);
         dst[4 * i + 1] = widen5((p >> 5) & 31);
         dst[4 * i + 2] = widen5((p >> 10) & 31);
-        dst[4 * i + 3] = 255;
+        dst[4 * i + 3] = (uint8_t)(opaque | (p >> 15) * 255u);
+    }
+}
+
+void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
+{
+    unsigned opaque = mode == JB_FRAME_ALPHA_MASK ? 0u : 255u;
+    size_t i;
+
+    if (!enabled) {
+        /* Black; A 0 in the mask mode, where nothing is shown. */
+        for (i = 0; i < n; ++i) {
+            f[4 * i] = f[4 * i + 1] = f[4 * i + 2] = 0;
+            f[4 * i + 3] = (uint8_t)opaque;
+        }
+    } else if (format == JBI_SCANOUT_RGB24) {
+        /* No mask bit: opaque in every mode. From the last pixel back, so
+           no byte is written before it is read. */
+        for (i = n; i-- > 0;) {
+            uint8_t r = f[3 * i], g = f[3 * i + 1], b = f[3 * i + 2];
+            f[4 * i] = r;
+            f[4 * i + 1] = g;
+            f[4 * i + 2] = b;
+            f[4 * i + 3] = 255;
+        }
+    } else {
+        /* From the back in halves: pixels lo..hi-1 with lo = ceil(hi / 2)
+           read bytes 2 lo..2 hi and write 4 lo..4 hi, which do not
+           overlap, so each half is one loop over separate buffers that
+           the compiler can vectorise. The last few go one by one. */
+        size_t hi = n;
+
+        while (hi > 16) {
+            size_t lo = (hi + 1) / 2;
+            widen555(f + 2 * lo, f + 4 * lo, hi - lo, opaque);
+            hi = lo;
+        }
+        for (i = hi; i-- > 0;) {
+            unsigned p = (unsigned)f[2 * i] | (unsigned)f[2 * i + 1] << 8;
+            f[4 * i] = widen5(p & 31);
+            f[4 * i + 1] = widen5((p >> 5) & 31);
+            f[4 * i + 2] = widen5((p >> 10) & 31);
+            f[4 * i + 3] = (uint8_t)(opaque | (p >> 15) * 255u);
+        }
     }
 }
 
 const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
 {
     struct jbi_api *a;
-    size_t need, reserved, i, n;
+    size_t need, reserved;
     int scale, fw = 0, fh = 0, stride = 0, format;
     uint8_t *f;
 
@@ -235,45 +281,31 @@ const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
         a->frame_bytes = size;
     }
     /* The backend writes 2 (15-bit) or 3 (24-bit) bytes a pixel into the
-       start of the buffer (backend.h, scanout), widened here in place,
-       from the last pixel back, so no byte is written before it is
-       read. */
+       start of the buffer (backend.h, scanout), widened here in place
+       (jbi_frame_rgba), with A by the frame alpha mode. */
     f = a->frame;
     format = jbi_scanout(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
                          !a->display_off, f, &fw, &fh, &stride);
-    n = (size_t)fw * (size_t)fh;
-    if (format == JBI_SCANOUT_RGB24) {
-        for (i = n; i-- > 0;) {
-            uint8_t r = f[3 * i], g = f[3 * i + 1], b = f[3 * i + 2];
-            f[4 * i] = r;
-            f[4 * i + 1] = g;
-            f[4 * i + 2] = b;
-            f[4 * i + 3] = 255;
-        }
-    } else {
-        /* From the back in halves: pixels lo..hi-1 with lo = ceil(hi / 2)
-           read bytes 2 lo..2 hi and write 4 lo..4 hi, which do not
-           overlap, so each half is one loop over separate buffers that
-           the compiler can vectorise. The last few go one by one. */
-        size_t hi = n;
-
-        while (hi > 16) {
-            size_t lo = (hi + 1) / 2;
-            widen555(f + 2 * lo, f + 4 * lo, hi - lo);
-            hi = lo;
-        }
-        for (i = hi; i-- > 0;) {
-            unsigned p = (unsigned)f[2 * i] | (unsigned)f[2 * i + 1] << 8;
-            f[4 * i] = widen5(p & 31);
-            f[4 * i + 1] = widen5((p >> 5) & 31);
-            f[4 * i + 2] = widen5((p >> 10) & 31);
-            f[4 * i + 3] = 255;
-        }
-    }
+    jbi_frame_rgba(f, (size_t)fw * (size_t)fh, format, !a->display_off, a->frame_alpha);
     (void)stride; /* fw x 2 or x 3: the rows are not padded */
     if (width != NULL)
         *width = fw;
     if (height != NULL)
         *height = fh;
     return f;
+}
+
+/* Read by the next jb_frame alone: no pixel, buffer or backend state
+   changes, so a switch between frames never allocates. */
+jb_result jb_set_frame_alpha(jb_context *jb, int mode)
+{
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    if (mode != JB_FRAME_ALPHA_OPAQUE && mode != JB_FRAME_ALPHA_MASK)
+        return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT,
+                            "jb_set_frame_alpha: mode %d is neither JB_FRAME_ALPHA_OPAQUE (0) "
+                            "nor JB_FRAME_ALPHA_MASK (1)",
+                            mode);
+    jb->api->frame_alpha = mode;
+    return JB_OK;
 }

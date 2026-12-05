@@ -70,7 +70,7 @@
  * scale; scanout at every scale from 1x to 8x, 15- and 24-bit, wrapping
  * at both edges, odd sizes, widescreen, one readback a frame, and in bands
  * where the readback buffer may not grow; at 8x a chunk's staging at its
- * worst (records on every bin, chunks of a primitive or two) and records
+ * worst (records on every bin, chunks full of them) and records
  * with many submissions' work drawn bins apart;
  * without memory for the scaled plane at 8x creation falls back to
  * 1x, configure keeps the old scale and picture, and a checkpoint is not
@@ -5536,17 +5536,19 @@ static void scaled_checkpoints(int n, int threads)
  *   - with a budget no record reaches (jbi_vk_options.batch_work), fills
  *     of all of VRAM but a row, each one record on every 1x tile and one
  *     on every one of the 8x plane's 32,768 bins (half a chunk's staging
- *     in all, its headers most of it), between triangles over half of
- *     VRAM: chunks end after a primitive or two, every bin's header and
- *     list growing to the most a chunk holds;
+ *     for the first, its headers most of it, an eighth for each after
+ *     it): two of them alone in one chunk, each bin's header counted
+ *     once; then six between triangles over half of VRAM, in several
+ *     chunks, every bin's list growing to the most a chunk holds;
  *   - with the library's own budget (JBI_VK_BATCH_WORK), a perspective-
  *     correct triangle over half of VRAM (its texture page and CLUT apart
  *     from it, so drawn tiled), its scaled record about eight times the
  *     work a submission holds, drawn in dispatches of as many of its bins
  *     as one does (draw_bins_apart), and a fill of all of VRAM, 2^25
  *     units, drawn so too.
- * The dispatches made are counted: at least one a primitive in the
- * first, at least the number of submissions the work needs in the second.
+ * The dispatches made are counted: one chunk's two for the two fills,
+ * three chunks' at least after them, and at least the number of
+ * submissions the work needs in the second case.
  */
 static void test_bins_worst(void)
 {
@@ -5585,6 +5587,22 @@ static void test_bins_worst(void)
         if (k == 0) {
             static const int halves[2][6] = {{0, 0, 1023, 0, 0, 511}, {1023, 0, 1023, 511, 0, 511}};
 
+            /* Two fills on every bin share one chunk, 650 KiB of staging:
+               each bin's header is counted once (draw_run). */
+            both_fill(0, 0, 1023, 511, 0x0421);
+            both_fill(0, 0, 1023, 511, 0x7c1f);
+            soft->flush(soft);
+            vk->flush(vk);
+            b = stats_now();
+            ++checks;
+            if (b.dispatches - a.dispatches != 2) {
+                snprintf(what, sizeof what, "worst bins: two fills of all of VRAM in %llu "
+                         "dispatches, not one chunk's two",
+                         (unsigned long long)(b.dispatches - a.dispatches));
+                fail(what);
+            }
+            compare_flushed("worst bins: two fills of all of VRAM in one chunk");
+            a = stats_now();
             for (int i = 0; i < 6; ++i) {
                 both_fill(0, i, 1023, 511, (uint16_t)next());
                 tri_prim(&p, halves[i & 1], 0, 0, 1023, 511);
@@ -5616,7 +5634,7 @@ static void test_bins_worst(void)
         printf("%s: %llu dispatches, %llu submissions\n", what,
                (unsigned long long)(b.dispatches - a.dispatches),
                (unsigned long long)(b.submits - a.submits));
-        if (b.dispatches - a.dispatches < (k == 0 ? 12u : 10u))
+        if (b.dispatches - a.dispatches < (k == 0 ? 6u : 10u))
             fail("worst bins: drawn in too few dispatches");
         soft->destroy(soft);
         vk->destroy(vk);

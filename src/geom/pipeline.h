@@ -23,7 +23,11 @@
  *      in the face's cyclic order, each with its ordering-table bucket. The polygon's
  *      positions are relative to the buffer's top-left and lie within
  *      -1024..1023, but its extent may be more than the GPU draws (1023 x
- *      511) and it may lie partly or wholly off the display.
+ *      511) and it may lie partly or wholly off the display. draw3d.c
+ *      calls it through jbi_geom_mesh_face, which with the draw's
+ *      subdivision threshold (d->subdivision) cuts a face too long on the
+ *      screen into pieces and gives each piece's polygons the same way
+ *      (Subdivision, below).
  *   5. (jbi_geom_poly_prims(&poly, prims) gives the polygon as the
  *      console's triangles and quads, a quad's vertices in the console's
  *      Z order as jb_poly takes them, for a caller that wants primitives;
@@ -107,6 +111,10 @@ typedef struct jbi_geom_draw {
        before lighting (0: none; JB_TINT_BLACK, its channels 0: black). */
     double bias;
     uint32_t tint;
+    /* Per draw, set by the caller after jbi_geom_begin (0 by default):
+       the subdivision threshold, 0 for none, else the longest edge in
+       pixels a face keeps, 8..1023 (jbi_geom_mesh_face). */
+    int subdivision;
     /* Float path, and both paths' float transforms. g: model to GTE
        units, 3 rows of 4 (the last column the translation). */
     float g[3][4];
@@ -289,6 +297,101 @@ void jbi_geom_load(jbi_gte *g, const jbi_geom_draw *d);
  */
 int jbi_geom_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int face,
                   jbi_geom_poly out[2]);
+
+/*
+ * Subdivision (include/jitterbug.h, jb_set_subdivision): a face too long
+ * on the screen cut into pieces in model space, each projected, lit and
+ * clipped as a face is, so that each piece is textured affinely over a
+ * shorter span and wobbles less.
+ *
+ * Edges. An edge is split at its middle when it is longer than
+ * d->subdivision pixels (edge_long in pipeline.c, the metric; it reads
+ * the two ends alone, in either order) and it has levels left: each of a
+ * face's own edges starts with JBI_GEOM_SUBDIV_LEVELS, and each half of a
+ * split edge has one level fewer than the edge, so an edge of the mesh is
+ * cut into at most 2^JBI_GEOM_SUBDIV_LEVELS pieces, at the same points by
+ * every face that has it (no T-junctions, no cracks). Inside a face, the
+ * edges a split adds get one level fewer than the most any edge split
+ * there had, so every piece of the next step has fewer levels on every
+ * edge that can still split, and a face is cut at most
+ * JBI_GEOM_SUBDIV_LEVELS steps deep: at most JBI_GEOM_PIECES_MAX
+ * (4^JBI_GEOM_SUBDIV_LEVELS) pieces, each step making at most four of one.
+ *
+ * Steps. A triangle with one edge split becomes two triangles (from the
+ * middle to the opposite corner), with two a triangle and a quad (the
+ * corner between them cut off), with three four triangles. A quad (cyclic
+ * order) with two opposite edges split becomes two quads (joining their
+ * middles), with all four four quads (joining them through the average of
+ * its corners). Otherwise, turned so that the split edges are its edges
+ * 0, 1, ... in order: with one, the triangle (m0 v1 v2) and the quad (v0
+ * m0 v2 v3); with two neighbouring edges, the triangles (m0 v1 m1) and
+ * (m1 v2 v3) and the quad (v0 m0 m1 v3); with three, the triangles (m0 v1
+ * m1), (m1 v2 m2) and (m0 m1 m2) and the quad (v0 m0 m2 v3) (mk the middle
+ * of edge k). Each piece keeps the face's direction round it.
+ *
+ * Vertices. The new ones are exact averages of their edge's ends (and the
+ * quad's centre of its four corners), positions, colours (before
+ * lighting), u, v and normals alike, in 1/256 units, which hold them
+ * exactly at every depth; then rounded for the pipeline: a position (x
+ * 2^shift) to the GTE's integers, or exact as the float path's float;
+ * colours and u, v to whole numbers; a normal that is not the same at
+ * both ends brought back to length 4096 (the average of two unit normals
+ * is shorter, and would darken). Every rounding is to the nearest, halves
+ * away from zero, so it is the same from either end. A vertex of the face
+ * itself is the face's, unchanged.
+ */
+enum { JBI_GEOM_SUBDIV_LEVELS = 4, JBI_GEOM_PIECES_MAX = 256 };
+
+/* A vertex of a face or of one of its pieces, as the paths are given it. */
+typedef struct jbi_geom_pvert {
+    int gv[3];         /* GTE path: VX, VY, VZ: the model position x 2^shift */
+    float fp[3];       /* float path: the model position */
+    jb_gte_vec normal; /* 4.12 */
+    uint32_t color;    /* JB_RGB, before lighting, with the draw's tint */
+    int u, v;          /* texel coordinates within the material's texture */
+} jbi_geom_pvert;
+
+/* A piece: a triangle or a quad, its vertices going round it as the
+   face's go (cyclic order, not the GPU's Z order). */
+typedef struct jbi_geom_piece {
+    int n;
+    jbi_geom_pvert v[4];
+} jbi_geom_piece;
+
+/* fn's answer: 0 to go on, anything else to stop there with it. */
+typedef int (*jbi_geom_piece_fn)(void *user, const jbi_geom_piece *piece);
+typedef int (*jbi_geom_emit_fn)(void *user, const jbi_geom_poly *p, int count);
+
+/*
+ * The pieces of face face of mesh (checked) by d's threshold
+ * (d->subdivision, not 0), each given to fn in a fixed order; the face
+ * itself as one piece when no edge of it splits. Returns 0, or fn's
+ * answer that stopped it. *count (count not NULL) gets the pieces given.
+ */
+int jbi_geom_subdivide(const jbi_geom_draw *d, const jb_mesh *mesh, int face,
+                       jbi_geom_piece_fn fn, void *user, int *count);
+
+/*
+ * Whether the edge between model positions a and b (x 256: 1/256 units
+ * of the mesh's coordinates) is longer than threshold pixels on the
+ * screen, by d's path (edge_long in pipeline.c says how it is measured).
+ */
+int jbi_geom_edge_long(const jbi_geom_draw *d, const int32_t a[3], const int32_t b[3],
+                       int threshold);
+
+/*
+ * A face of a mesh draw: jbi_geom_face's polygons given to emit (count
+ * 1 or 2), nothing for a culled face; with d->subdivision, a face with an
+ * edge longer than that is cut (jbi_geom_subdivide) and each piece goes
+ * through the same path as a face, but none is culled on its own or
+ * sorted on its own: each takes the face's passes and bucket (for a face
+ * the planes cut into two polygons, the bucket of the average depth of
+ * all their vertices), and a piece is drawn wherever its face is. Each
+ * piece's polygons (1 or 2) are given to emit together. Returns 0, or
+ * emit's answer (not 0) that stopped it.
+ */
+int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int face,
+                       jbi_geom_emit_fn emit, void *user);
 
 /*
  * A polygon as console primitives into out (JBI_GEOM_PRIMS_MAX): 3

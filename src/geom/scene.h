@@ -44,7 +44,14 @@ typedef struct jbi_scene {
     float fog_start, fog_end;
     int geometry; /* JB_GEOMETRY_* */
     jbi_gte gte;  /* the friendly draws' own GTE */
+    int subdivision; /* jb_set_subdivision: 0 off, else the threshold in pixels */
 } jbi_scene;
+
+/* The thresholds jb_set_subdivision takes besides 0. */
+enum { JBI_SUBDIVISION_MIN = 8, JBI_SUBDIVISION_MAX = 1023 };
+
+/* Whether t is a threshold (JBI_SUBDIVISION_MIN..MAX). */
+int jbi_scene_subdivision_valid(int t);
 
 /* A new context's: the default camera, ambient white and no lights, no
    fog, the GTE path, every register of the private GTE 0. */
@@ -62,5 +69,6 @@ jb_result jbi_scene_set_light(jbi_scene *s, int index, const jb_light *l, char *
 jb_result jbi_scene_set_fog(jbi_scene *s, uint32_t color, float start, float end, char *detail,
                             size_t n);
 jb_result jbi_scene_set_geometry(jbi_scene *s, int mode, char *detail, size_t n);
+jb_result jbi_scene_set_subdivision(jbi_scene *s, int threshold, char *detail, size_t n);
 
 #endif

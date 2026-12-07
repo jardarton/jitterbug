@@ -882,14 +882,9 @@ static uint32_t gte_fogged(jbi_gte *g, uint32_t color, int32_t ir0)
 /* ------------------------------------------------------------------------ */
 /* Faces */
 
-/* What a face's vertex brings, in the Z order. */
-typedef struct fvert {
-    int idx;
-    int p[3];          /* model position */
-    jb_gte_vec normal; /* 4.12 */
-    uint32_t color;    /* before lighting */
-    int u, v;
-} fvert;
+/* What a face's vertex brings, in the Z order: a mesh's own vertex, or a
+   piece's (subdivision). */
+typedef jbi_geom_pvert fvert;
 
 /* The face's flat normal, 4.12, from its model positions (cyclic). */
 static jb_gte_vec flat_normal(const jb_mesh *m, const jb_mesh_face *f)
@@ -955,10 +950,12 @@ static int gather(const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *
         int i = f->v[n == 4 ? zorder[k] : k];
         fvert *o = &v[k];
 
-        o->idx = i;
-        o->p[0] = m->positions[i].x;
-        o->p[1] = m->positions[i].y;
-        o->p[2] = m->positions[i].z;
+        o->gv[0] = m->positions[i].x * (1 << d->shift);
+        o->gv[1] = m->positions[i].y * (1 << d->shift);
+        o->gv[2] = m->positions[i].z * (1 << d->shift);
+        o->fp[0] = (float)m->positions[i].x;
+        o->fp[1] = (float)m->positions[i].y;
+        o->fp[2] = (float)m->positions[i].z;
         if (m->normals != NULL) {
             o->normal = m->normals[i];
         } else {
@@ -1130,15 +1127,22 @@ static void to_cvert(cvert *o, const double p[3], const fvert *f)
     o->on[0] = o->on[1] = -1;
 }
 
+/* A piece's facing and bucket, its face's (subdivision): no piece is
+   culled or sorted on its own. */
+typedef struct inherit {
+    int passes, bucket;
+} inherit;
+
 /*
  * The clipped path for both: the face as its console triangles (a quad's
  * two, cyclic 0 1 3 and 1 2 3, so its diagonal stays where the GPU puts
- * it), each culled by its own triple product, clipped and finished into
- * out. p are the vertices' view positions in the Z order. Returns the
- * polygons made (0..2).
+ * it), each culled by its own triple product (a piece's: not culled, with
+ * its face's passes and bucket, in), clipped and finished into out. p are
+ * the vertices' view positions in the Z order. Returns the polygons made
+ * (0..2).
  */
 static int clipped(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
-                   double p[4][3], int n, double unit, jbi_geom_poly out[2])
+                   double p[4][3], int n, double unit, const inherit *in, jbi_geom_poly out[2])
 {
     static const int tris[2][3] = {{0, 1, 2}, {1, 3, 2}}; /* Z order */
     double pl[PLANES][4];
@@ -1149,7 +1153,7 @@ static int clipped(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, c
         cvert cv[JBI_GEOM_POLY_MAX];
         int i, m, cut = 0;
 
-        if (!mat->double_sided &&
+        if (in == NULL && !mat->double_sided &&
             !(triple(p[tris[t][0]], p[tris[t][1]], p[tris[t][2]]) < 0.0))
             continue;
         for (i = 0; i < 3; i++)
@@ -1159,8 +1163,10 @@ static int clipped(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, c
             continue;
         out[count].material = mat;
         out[count].exact = 0;
-        out[count].passes = 0;
+        out[count].passes = in != NULL ? in->passes : 0;
         finish(g, d, cv, m, !mat->unlit, &out[count]);
+        if (in != NULL)
+            out[count].bucket = in->bucket;
         count++;
     }
     return count;
@@ -1185,7 +1191,7 @@ static void precise_at(const jbi_geom_vertex *v, s64 *x, s64 *y)
    at (precise_at): whether it faces away there. */
 static int faces_away_precise(const jbi_geom_vertex *v, int n)
 {
-    s64 x[4], y[4], w;
+    s64 x[4] = {0, 0, 0, 0}, y[4] = {0, 0, 0, 0}, w; /* n is 3 or 4 */
     int k;
 
     for (k = 0; k < n; k++)
@@ -1216,13 +1222,12 @@ static int facing(const jbi_geom_vertex *v, int n, int away_1x, int double_sided
     return p == 0 ? -1 : p == (JBI_GEOM_PASS_1X | JBI_GEOM_PASS_PRECISE) ? 0 : p;
 }
 
-static int face_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, int fi,
-                    jbi_geom_poly out[2])
+/* A polygon (a face, or with in a piece of one) of n vertices fv in the Z
+   order through the GTE path (jbi_geom_face). */
+static int poly_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
+                    int n, const inherit *in, jbi_geom_poly out[2])
 {
-    const jb_mesh_face *f = &m->faces[fi];
-    const jb_material *mat = &m->materials[f->material];
-    fvert fv[4];
-    int n = gather(d, m, f, mat, fv), k, sh = d->shift, exact = 1, lit = !mat->unlit;
+    int k, exact = 1, lit = !mat->unlit;
     uint32_t sxy[4], flags = 0;
     int32_t sz[4], ir0[4];
     s64 sums[4][3];
@@ -1232,7 +1237,7 @@ static int face_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, int fi
     /* Project, as console code would. */
     if (d->fog) {
         for (k = 0; k < 3; k++) {
-            put_v(g, 0, fv[k].p[0] * (1 << sh), fv[k].p[1] * (1 << sh), fv[k].p[2] * (1 << sh));
+            put_v(g, 0, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2]);
             jbi_gte_command(g, JBI_GTE_CMD_RTPS);
             flags |= jbi_gte_read_ctrl(g, JBI_GTE_FLAG);
             sxy[k] = jbi_gte_read_data(g, JBI_GTE_SXY2);
@@ -1241,7 +1246,7 @@ static int face_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, int fi
         }
     } else {
         for (k = 0; k < 3; k++)
-            put_v(g, k, fv[k].p[0] * (1 << sh), fv[k].p[1] * (1 << sh), fv[k].p[2] * (1 << sh));
+            put_v(g, k, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2]);
         jbi_gte_command(g, JBI_GTE_CMD_RTPT);
         flags |= jbi_gte_read_ctrl(g, JBI_GTE_FLAG);
         for (k = 0; k < 3; k++) {
@@ -1253,7 +1258,7 @@ static int face_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, int fi
     jbi_gte_command(g, JBI_GTE_CMD_NCLIP);
     mac0 = (int32_t)jbi_gte_read_data(g, JBI_GTE_MAC0);
     if (n == 4) {
-        put_v(g, 0, fv[3].p[0] * (1 << sh), fv[3].p[1] * (1 << sh), fv[3].p[2] * (1 << sh));
+        put_v(g, 0, fv[3].gv[0], fv[3].gv[1], fv[3].gv[2]);
         jbi_gte_command(g, JBI_GTE_CMD_RTPS);
         flags |= jbi_gte_read_ctrl(g, JBI_GTE_FLAG);
         sxy[3] = jbi_gte_read_data(g, JBI_GTE_SXY2);
@@ -1268,10 +1273,8 @@ static int face_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, int fi
         int r;
 
         for (r = 0; r < 3; r++) {
-            sums[k][r] = (s64)d->r.tr[r] * 4096 +
-                         (s64)d->r.rt.m[r][0] * (fv[k].p[0] * (1 << sh)) +
-                         (s64)d->r.rt.m[r][1] * (fv[k].p[1] * (1 << sh)) +
-                         (s64)d->r.rt.m[r][2] * (fv[k].p[2] * (1 << sh));
+            sums[k][r] = (s64)d->r.tr[r] * 4096 + (s64)d->r.rt.m[r][0] * fv[k].gv[0] +
+                         (s64)d->r.rt.m[r][1] * fv[k].gv[1] + (s64)d->r.rt.m[r][2] * fv[k].gv[2];
             p[k][r] = (double)sums[k][r];
         }
     }
@@ -1290,7 +1293,7 @@ static int face_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, int fi
             exact = inside(pl, p[k]);
     }
     if (!exact)
-        return clipped(g, d, mat, fv, p, n, 4096.0, out);
+        return clipped(g, d, mat, fv, p, n, 4096.0, in, out);
 
     /* Culled when NCLIP of the first three says it faces away; a quad whose
        first triangle has no area is judged by its second (cyclic 1 2 3).
@@ -1307,12 +1310,14 @@ static int face_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, int fi
         v->z = sz[k];
         v->zf = (double)sz[k];
     }
-    if ((out[0].passes = facing(out[0].v, n, mac0 >= 0, mat->double_sided)) < 0)
+    if (in != NULL)
+        out[0].passes = in->passes;
+    else if ((out[0].passes = facing(out[0].v, n, mac0 >= 0, mat->double_sided)) < 0)
         return 0;
     out[0].material = mat;
     out[0].n = n;
     out[0].exact = 1;
-    out[0].bucket = bucket(d, jbi_gte_read_data(g, JBI_GTE_OTZ));
+    out[0].bucket = in != NULL ? in->bucket : bucket(d, jbi_gte_read_data(g, JBI_GTE_OTZ));
     for (k = 0; k < n; k++) {
         jbi_geom_vertex *v = &out[0].v[n == 4 ? (k == 2 ? 3 : k == 3 ? 2 : k) : k];
         uint32_t c = fv[k].color;
@@ -1366,23 +1371,22 @@ static int faces_away(const jbi_geom_vertex *v, int n)
     return mac0 >= 0;
 }
 
-static int face_float(const jbi_geom_draw *d, const jb_mesh *m, int fi, jbi_geom_poly out[2])
+/* The same through the float path. */
+static int poly_float(const jbi_geom_draw *d, const jb_material *mat, const fvert *fv, int n,
+                      const inherit *in, jbi_geom_poly out[2])
 {
-    const jb_mesh_face *f = &m->faces[fi];
-    const jb_material *mat = &m->materials[f->material];
-    fvert fv[4];
-    int n = gather(d, m, f, mat, fv), i, all = 1;
+    int i, all = 1;
     double p[4][3], pl[PLANES][4];
     cvert cv[4];
 
     for (i = 0; i < n; i++)
-        if (!float_view(d, (float)fv[i].p[0], (float)fv[i].p[1], (float)fv[i].p[2], p[i]))
+        if (!float_view(d, fv[i].fp[0], fv[i].fp[1], fv[i].fp[2], p[i]))
             return 0;
     planes(d, 1.0, pl);
     for (i = 0; i < n; i++)
         all &= inside(pl, p[i]);
     if (!all)
-        return clipped(NULL, d, mat, fv, p, n, 1.0, out);
+        return clipped(NULL, d, mat, fv, p, n, 1.0, in, out);
     /* Wholly inside: the face itself, culled as the GTE path culls, by
        NCLIP's sign for its corners as rounded to the screen (as the GPU
        draws them), not by its unrounded orientation: a face seen almost
@@ -1393,17 +1397,553 @@ static int face_float(const jbi_geom_draw *d, const jb_mesh *m, int fi, jbi_geom
     out[0].material = mat;
     out[0].exact = 1;
     finish(NULL, d, cv, n, !mat->unlit, &out[0]);
+    if (in != NULL) {
+        out[0].passes = in->passes;
+        out[0].bucket = in->bucket;
+        return 1;
+    }
     if ((out[0].passes = facing(out[0].v, n, faces_away(out[0].v, n), mat->double_sided)) < 0)
         return 0;
     return 1;
 }
 
+static int poly_any(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
+                    int n, const inherit *in, jbi_geom_poly out[2])
+{
+    if (d->mode == JB_GEOMETRY_GTE)
+        return poly_gte(g, d, mat, fv, n, in, out);
+    return poly_float(d, mat, fv, n, in, out);
+}
+
 int jbi_geom_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int face,
                   jbi_geom_poly out[2])
 {
+    const jb_mesh_face *f = &mesh->faces[face];
+    const jb_material *mat = &mesh->materials[f->material];
+    fvert fv[4];
+    int n = gather(d, mesh, f, mat, fv);
+
+    return poly_any(g, d, mat, fv, n, NULL, out);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Subdivision (pipeline.h) */
+
+/*
+ * A piece's vertex: its values exactly, each x 256 (SUB_ONE), and what the
+ * paths are given (f, rounded from them) with its view position for the
+ * metric. Every new vertex is the average of two (an edge's middle) or of
+ * four (a quad's centre) others, and a face is cut at most
+ * JBI_GEOM_SUBDIV_LEVELS steps deep, each step at most a quad's centre (a
+ * quarter) of the step before: 4^4 = 256 = SUB_ONE, so the values stay
+ * whole numbers at every depth and are exact (avg2, avg4 round only what
+ * cannot happen).
+ */
+enum { SUB_ONE = 256 };
+typedef char jbi_sub_exact[SUB_ONE >= (1 << (2 * JBI_GEOM_SUBDIV_LEVELS)) ? 1 : -1];
+
+typedef struct svert {
+    int32_t p[3];  /* model position */
+    int32_t n[3];  /* normal, 4.12 */
+    int32_t c[3];  /* colour channels, before lighting */
+    int32_t uv[2]; /* texel coordinates */
+    int unit;      /* n is SUB_ONE x a normal given (the same at every end) */
+    fvert f;
+    s64 view[3];     /* GTE path: the GTE's exact sums for f.gv */
+    double fview[3]; /* float path: f.fp in view space */
+    int finite;      /* float path: fview is finite */
+} svert;
+
+/* The nearest integer to n / d (d > 0), halves away from zero. */
+static s64 rdiv(s64 n, s64 d)
+{
+    return n >= 0 ? (n + d / 2) / d : -((-n + d / 2) / d);
+}
+
+static int32_t avg2(int32_t a, int32_t b)
+{
+    return (int32_t)rdiv((s64)a + b, 2);
+}
+
+static int32_t avg4(int32_t a, int32_t b, int32_t c, int32_t e)
+{
+    return (int32_t)rdiv((s64)a + b + c + e, 4);
+}
+
+/* The square root of x, rounded down. */
+static uint64_t isqrt64(uint64_t x)
+{
+    uint64_t r = 0, bit = (uint64_t)1 << 62;
+
+    while (bit > x)
+        bit >>= 2;
+    while (bit != 0) {
+        if (x >= r + bit) {
+            x -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    return r;
+}
+
+/* What the paths are given, from the exact values, and the view position. */
+static void sub_finish(const jbi_geom_draw *d, svert *s)
+{
+    int k;
+
+    for (k = 0; k < 3; k++) {
+        s->f.gv[k] = (int)rdiv((s64)s->p[k] * ((s64)1 << d->shift), SUB_ONE);
+        s->f.fp[k] = (float)s->p[k] / (float)SUB_ONE; /* exact: within 24 bits */
+    }
+    if (s->unit) {
+        s->f.normal.x = (int16_t)(s->n[0] / SUB_ONE);
+        s->f.normal.y = (int16_t)(s->n[1] / SUB_ONE);
+        s->f.normal.z = (int16_t)(s->n[2] / SUB_ONE);
+    } else {
+        /* Back to length 4096: each component within 2^23, so the squares'
+           sum within 2^48. */
+        uint64_t len = isqrt64((uint64_t)((s64)s->n[0] * s->n[0] + (s64)s->n[1] * s->n[1] +
+                                          (s64)s->n[2] * s->n[2]));
+        s64 q[3];
+
+        for (k = 0; k < 3; k++)
+            q[k] = len > 0 ? clamp64(rdiv((s64)s->n[k] * 4096, (s64)len), -32768, 32767) : 0;
+        s->f.normal.x = (int16_t)q[0];
+        s->f.normal.y = (int16_t)q[1];
+        s->f.normal.z = (int16_t)q[2];
+    }
+    s->f.color = 0;
+    for (k = 0; k < 3; k++)
+        s->f.color |= (uint32_t)clamp64(rdiv(s->c[k], SUB_ONE), 0, 255) << (8 * k);
+    s->f.u = (int)clamp64(rdiv(s->uv[0], SUB_ONE), 0, 255);
+    s->f.v = (int)clamp64(rdiv(s->uv[1], SUB_ONE), 0, 255);
+    if (d->mode == JB_GEOMETRY_GTE) {
+        int r;
+
+        for (r = 0; r < 3; r++)
+            s->view[r] = (s64)d->r.tr[r] * 4096 + (s64)d->r.rt.m[r][0] * s->f.gv[0] +
+                         (s64)d->r.rt.m[r][1] * s->f.gv[1] + (s64)d->r.rt.m[r][2] * s->f.gv[2];
+    } else {
+        s->finite = float_view(d, s->f.fp[0], s->f.fp[1], s->f.fp[2], s->fview);
+    }
+}
+
+/* A face's own vertex as a piece's. */
+static void sub_own(const jbi_geom_draw *d, const fvert *f, svert *s)
+{
+    int k;
+
+    memset(s, 0, sizeof *s);
+    for (k = 0; k < 3; k++) {
+        s->p[k] = (int32_t)f->fp[k] * SUB_ONE;
+        s->c[k] = (int32_t)((f->color >> (8 * k)) & 0xffu) * SUB_ONE;
+    }
+    s->n[0] = f->normal.x * SUB_ONE;
+    s->n[1] = f->normal.y * SUB_ONE;
+    s->n[2] = f->normal.z * SUB_ONE;
+    s->uv[0] = f->u * SUB_ONE;
+    s->uv[1] = f->v * SUB_ONE;
+    s->unit = 1;
+    sub_finish(d, s);
+    s->f = *f; /* the same values, as gathered */
+}
+
+static int same_normal(const svert *a, const svert *b)
+{
+    return a->n[0] == b->n[0] && a->n[1] == b->n[1] && a->n[2] == b->n[2];
+}
+
+/* The middle of the edge a b: the same whichever end comes first. */
+static void sub_middle(const jbi_geom_draw *d, const svert *a, const svert *b, svert *m)
+{
+    int k;
+
+    memset(m, 0, sizeof *m);
+    for (k = 0; k < 3; k++) {
+        m->p[k] = avg2(a->p[k], b->p[k]);
+        m->n[k] = avg2(a->n[k], b->n[k]);
+        m->c[k] = avg2(a->c[k], b->c[k]);
+    }
+    m->uv[0] = avg2(a->uv[0], b->uv[0]);
+    m->uv[1] = avg2(a->uv[1], b->uv[1]);
+    m->unit = a->unit && b->unit && same_normal(a, b);
+    sub_finish(d, m);
+}
+
+/* A quad's centre: the average of its corners. */
+static void sub_centre(const jbi_geom_draw *d, const svert *const v[4], svert *m)
+{
+    int k;
+
+    memset(m, 0, sizeof *m);
+    for (k = 0; k < 3; k++) {
+        m->p[k] = avg4(v[0]->p[k], v[1]->p[k], v[2]->p[k], v[3]->p[k]);
+        m->n[k] = avg4(v[0]->n[k], v[1]->n[k], v[2]->n[k], v[3]->n[k]);
+        m->c[k] = avg4(v[0]->c[k], v[1]->c[k], v[2]->c[k], v[3]->c[k]);
+    }
+    for (k = 0; k < 2; k++)
+        m->uv[k] = avg4(v[0]->uv[k], v[1]->uv[k], v[2]->uv[k], v[3]->uv[k]);
+    m->unit = v[0]->unit && v[1]->unit && v[2]->unit && v[3]->unit && same_normal(v[0], v[1]) &&
+              same_normal(v[0], v[2]) && same_normal(v[0], v[3]);
+    sub_finish(d, m);
+}
+
+/* The GTE path's screen x (or y) of a view position, from the screen's
+   centre, in 1/256 pixels, rounded towards zero: h x 256 / z exactly, for
+   z at the near plane or beyond (so |result| within 2^40). */
+static s64 proj256(s64 h, s64 x, s64 z)
+{
+    s64 n = h * x;
+
+    return n / z * 256 + n % z * 256 / z;
+}
+
+/*
+ * The metric. An edge is longer than n pixels when:
+ *   - both ends at the near plane or beyond: its length on the screen, by
+ *     the exact projection of its ends (H x / z, in 1/256 pixels on the
+ *     GTE path, from the GTE's exact sums; in double on the float path);
+ *   - an end nearer than the near plane (or behind the camera), where no
+ *     length on the screen is defined: H x its length in view space / the
+ *     near plane's depth, as if it lay across the view at the near plane
+ *     (on the GTE path that length to within a few 1/4096 GTE units, from
+ *     an integer square root).
+ * Every quantity is the same with the ends swapped. The GTE path's is in
+ * integers (64 bits: the sums are within 2^44, H within 2^16).
+ */
+static int long_gte(const jbi_geom_draw *d, const s64 a[3], const s64 b[3], int n)
+{
+    const s64 h = d->r.h, nz = (s64)d->near_z * 4096, big = (s64)1 << 26;
+
+    if (a[2] >= nz && b[2] >= nz) {
+        s64 dx = proj256(h, a[0], a[2]) - proj256(h, b[0], b[2]);
+        s64 dy = proj256(h, a[1], a[2]) - proj256(h, b[1], b[2]);
+
+        if (dx >= big || dx <= -big || dy >= big || dy <= -big)
+            return 1; /* 2^18 pixels or more */
+        return dx * dx + dy * dy > (s64)n * n * 65536;
+    } else {
+        uint64_t e[3], top = 0, sum = 0;
+        int k, sh = 0;
+
+        for (k = 0; k < 3; k++) {
+            s64 t = a[k] - b[k];
+
+            e[k] = (uint64_t)(t < 0 ? -t : t);
+            top = e[k] > top ? e[k] : top;
+        }
+        while ((top >> sh) >= ((uint64_t)1 << 30))
+            sh++;
+        for (k = 0; k < 3; k++)
+            sum += (e[k] >> sh) * (e[k] >> sh);
+        return (uint64_t)h * (isqrt64(sum) << sh) > (uint64_t)n * (uint64_t)nz;
+    }
+}
+
+static int long_float(const jbi_geom_draw *d, const double a[3], const double b[3], int n)
+{
+    double h = d->fh, nz = (double)d->fnear, nn = (double)n;
+
+    if (a[2] >= nz && b[2] >= nz) {
+        double dx = h * a[0] / a[2] - h * b[0] / b[2];
+        double dy = h * a[1] / a[2] - h * b[1] / b[2];
+
+        return dx * dx + dy * dy > nn * nn;
+    } else {
+        double ex = a[0] - b[0], ey = a[1] - b[1], ez = a[2] - b[2];
+        double len = jbi_sqrt(ex * ex + ey * ey + ez * ez);
+
+        return h * len > nn * nz;
+    }
+}
+
+static int edge_long(const jbi_geom_draw *d, const svert *a, const svert *b, int n)
+{
     if (d->mode == JB_GEOMETRY_GTE)
-        return face_gte(g, d, mesh, face, out);
-    return face_float(d, mesh, face, out);
+        return long_gte(d, a->view, b->view, n);
+    return a->finite && b->finite && long_float(d, a->fview, b->fview, n);
+}
+
+int jbi_geom_edge_long(const jbi_geom_draw *d, const int32_t a[3], const int32_t b[3],
+                       int threshold)
+{
+    svert s[2];
+    int k;
+
+    memset(s, 0, sizeof s);
+    for (k = 0; k < 3; k++) {
+        s[0].p[k] = a[k];
+        s[1].p[k] = b[k];
+    }
+    s[0].unit = s[1].unit = 1;
+    sub_finish(d, &s[0]);
+    sub_finish(d, &s[1]);
+    return edge_long(d, &s[0], &s[1], threshold);
+}
+
+typedef struct subdiv {
+    const jbi_geom_draw *d;
+    jbi_geom_piece_fn fn;
+    void *user;
+    int count, stop;
+} subdiv;
+
+/* Whether an edge with r levels left splits: by its ends alone. */
+static int sub_splits(const subdiv *c, const svert *a, const svert *b, int r)
+{
+    return r > 0 && edge_long(c->d, a, b, c->d->subdivision);
+}
+
+static void sub_emit(subdiv *c, const svert *const *v, int n)
+{
+    jbi_geom_piece piece;
+    int k;
+
+    if (c->stop)
+        return;
+    piece.n = n;
+    for (k = 0; k < n; k++)
+        piece.v[k] = v[k]->f;
+    c->count++;
+    c->stop = c->fn(c->user, &piece);
+}
+
+static void sub_quad(subdiv *c, const svert *v0, const svert *v1, const svert *v2,
+                     const svert *v3, int r0, int r1, int r2, int r3);
+
+/* A triangle (cyclic), r its edges' levels left (edge k from v[k] to
+   v[k + 1]). */
+static void sub_tri(subdiv *c, const svert *v0, const svert *v1, const svert *v2, int r0, int r1,
+                    int r2)
+{
+    const svert *v[3];
+    int r[3], s[3], k, n = 0, top = 0, ri;
+    svert m[3];
+
+    v[0] = v0, v[1] = v1, v[2] = v2;
+    r[0] = r0, r[1] = r1, r[2] = r2;
+    if (c->stop)
+        return;
+    for (k = 0; k < 3; k++) {
+        s[k] = sub_splits(c, v[k], v[(k + 1) % 3], r[k]);
+        if (s[k]) {
+            n++;
+            top = r[k] > top ? r[k] : top;
+            sub_middle(c->d, v[k], v[(k + 1) % 3], &m[k]);
+        }
+    }
+    if (n == 0) {
+        sub_emit(c, v, 3);
+        return;
+    }
+    ri = top - 1; /* the levels of the edges this step adds */
+    if (n == 3) {
+        sub_tri(c, v[0], &m[0], &m[2], r[0] - 1, ri, r[2] - 1);
+        sub_tri(c, &m[0], v[1], &m[1], r[0] - 1, r[1] - 1, ri);
+        sub_tri(c, &m[2], &m[1], v[2], ri, r[1] - 1, r[2] - 1);
+        sub_tri(c, &m[0], &m[1], &m[2], ri, ri, ri);
+    } else if (n == 1) {
+        int k1, k2;
+
+        k = s[0] ? 0 : s[1] ? 1 : 2;
+        k1 = (k + 1) % 3;
+        k2 = (k + 2) % 3;
+        sub_tri(c, v[k], &m[k], v[k2], r[k] - 1, ri, r[k2]);
+        sub_tri(c, &m[k], v[k1], v[k2], r[k] - 1, r[k1], ri);
+    } else {
+        int k1, k2;
+
+        k = !s[0] ? 0 : !s[1] ? 1 : 2; /* the edge not split */
+        k1 = (k + 1) % 3;
+        k2 = (k + 2) % 3;
+        sub_tri(c, &m[k1], v[k2], &m[k2], r[k1] - 1, r[k2] - 1, ri);
+        sub_quad(c, v[k], v[k1], &m[k1], &m[k2], r[k], r[k1] - 1, ri, r[k2] - 1);
+    }
+}
+
+/* A quad (cyclic), likewise. */
+static void sub_quad(subdiv *c, const svert *v0, const svert *v1, const svert *v2,
+                     const svert *v3, int r0, int r1, int r2, int r3)
+{
+    const svert *v[4], *u[4], *um[4];
+    int r[4], s[4], ru[4], k, o, n = 0, top = 0, ri;
+    svert m[4], ce;
+
+    v[0] = v0, v[1] = v1, v[2] = v2, v[3] = v3;
+    r[0] = r0, r[1] = r1, r[2] = r2, r[3] = r3;
+    if (c->stop)
+        return;
+    for (k = 0; k < 4; k++) {
+        s[k] = sub_splits(c, v[k], v[(k + 1) & 3], r[k]);
+        if (s[k]) {
+            n++;
+            top = r[k] > top ? r[k] : top;
+            sub_middle(c->d, v[k], v[(k + 1) & 3], &m[k]);
+        }
+    }
+    if (n == 0) {
+        sub_emit(c, v, 4);
+        return;
+    }
+    ri = top - 1;
+    if (n == 4) {
+        sub_centre(c->d, v, &ce);
+        sub_quad(c, v[0], &m[0], &ce, &m[3], r[0] - 1, ri, ri, r[3] - 1);
+        sub_quad(c, &m[0], v[1], &m[1], &ce, r[0] - 1, r[1] - 1, ri, ri);
+        sub_quad(c, &ce, &m[1], v[2], &m[2], ri, r[1] - 1, r[2] - 1, ri);
+        sub_quad(c, &m[3], &ce, &m[2], v[3], ri, ri, r[2] - 1, r[3] - 1);
+        return;
+    }
+    if (n == 2 && s[0] && s[2]) {
+        sub_quad(c, v[0], &m[0], &m[2], v[3], r[0] - 1, ri, r[2] - 1, r[3]);
+        sub_quad(c, &m[0], v[1], v[2], &m[2], r[0] - 1, r[1], r[2] - 1, ri);
+        return;
+    }
+    if (n == 2 && s[1] && s[3]) {
+        sub_quad(c, v[0], v[1], &m[1], &m[3], r[0], r[1] - 1, ri, r[3] - 1);
+        sub_quad(c, &m[3], &m[1], v[2], v[3], ri, r[1] - 1, r[2], r[3] - 1);
+        return;
+    }
+    /* One edge split, two neighbours or three: turned so that the first
+       of them (going round) is edge 0. */
+    for (o = 0; o < 4; o++)
+        if (s[o] && !s[(o + 3) & 3])
+            break;
+    for (k = 0; k < 4; k++) {
+        u[k] = v[(o + k) & 3];
+        um[k] = &m[(o + k) & 3];
+        ru[k] = r[(o + k) & 3];
+    }
+    if (n == 1) {
+        sub_tri(c, um[0], u[1], u[2], ru[0] - 1, ru[1], ri);
+        sub_quad(c, u[0], um[0], u[2], u[3], ru[0] - 1, ri, ru[2], ru[3]);
+    } else if (n == 2) {
+        sub_tri(c, um[0], u[1], um[1], ru[0] - 1, ru[1] - 1, ri);
+        sub_quad(c, u[0], um[0], um[1], u[3], ru[0] - 1, ri, ri, ru[3]);
+        sub_tri(c, um[1], u[2], u[3], ru[1] - 1, ru[2], ri);
+    } else {
+        sub_tri(c, um[0], u[1], um[1], ru[0] - 1, ru[1] - 1, ri);
+        sub_tri(c, um[1], u[2], um[2], ru[1] - 1, ru[2] - 1, ri);
+        sub_tri(c, um[0], um[1], um[2], ri, ri, ri);
+        sub_quad(c, u[0], um[0], um[2], u[3], ru[0] - 1, ri, ru[2] - 1, ru[3]);
+    }
+}
+
+/* A face's own vertices as pieces' (cyclic order: v[i] is the face's
+   v[i]), its vertex count and its material. */
+static int sub_face(const jbi_geom_draw *d, const jb_mesh *mesh, int face, svert *sv,
+                    const jb_material **mat)
+{
+    const jb_mesh_face *f = &mesh->faces[face];
+    fvert fv[4];
+    int n, i;
+
+    *mat = &mesh->materials[f->material];
+    n = gather(d, mesh, f, *mat, fv);
+    for (i = 0; i < n; i++)
+        sub_own(d, &fv[zpos(n, i)], &sv[i]);
+    return n;
+}
+
+static void sub_run(subdiv *c, const svert *sv, int n)
+{
+    const int l = JBI_GEOM_SUBDIV_LEVELS;
+
+    if (n == 4)
+        sub_quad(c, &sv[0], &sv[1], &sv[2], &sv[3], l, l, l, l);
+    else
+        sub_tri(c, &sv[0], &sv[1], &sv[2], l, l, l);
+}
+
+int jbi_geom_subdivide(const jbi_geom_draw *d, const jb_mesh *mesh, int face,
+                       jbi_geom_piece_fn fn, void *user, int *count)
+{
+    const jb_material *mat;
+    svert sv[4];
+    subdiv c;
+    int n = sub_face(d, mesh, face, sv, &mat);
+
+    c.d = d;
+    c.fn = fn;
+    c.user = user;
+    c.count = 0;
+    c.stop = 0;
+    sub_run(&c, sv, n);
+    if (count != NULL)
+        *count = c.count;
+    return c.stop;
+}
+
+/* For jbi_geom_mesh_face: each piece through the path. */
+typedef struct mesh_pieces {
+    jbi_gte *g;
+    const jbi_geom_draw *d;
+    const jb_material *mat;
+    inherit in;
+    jbi_geom_emit_fn emit;
+    void *user;
+} mesh_pieces;
+
+static int mesh_piece(void *user, const jbi_geom_piece *piece)
+{
+    mesh_pieces *mp = (mesh_pieces *)user;
+    jbi_geom_poly p[2];
+    fvert fv[4];
+    int i, count;
+
+    for (i = 0; i < piece->n; i++)
+        fv[zpos(piece->n, i)] = piece->v[i];
+    count = poly_any(mp->g, mp->d, mp->mat, fv, piece->n, &mp->in, p);
+    return count > 0 ? mp->emit(mp->user, p, count) : 0;
+}
+
+int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int face,
+                       jbi_geom_emit_fn emit, void *user)
+{
+    jbi_geom_poly p[2];
+    int count = jbi_geom_face(g, d, mesh, face, p), n, k, i;
+
+    if (count == 0)
+        return 0;
+    if (d->subdivision > 0) {
+        mesh_pieces mp;
+        svert sv[4];
+        subdiv c;
+        int any = 0;
+
+        n = sub_face(d, mesh, face, sv, &mp.mat);
+        for (k = 0; k < n && !any; k++)
+            any = edge_long(d, &sv[k], &sv[(k + 1) % n], d->subdivision);
+        if (any) {
+            /* The face's facing and bucket, for every piece. */
+            mp.in.passes = p[0].passes;
+            mp.in.bucket = p[0].bucket;
+            if (count == 2) {
+                s64 sum = 0;
+                int nv = 0;
+
+                for (k = 0; k < count; k++)
+                    for (i = 0; i < p[k].n; i++, nv++)
+                        sum += order_depth(d, &p[k].v[i]);
+                mp.in.bucket = bucket(d, otz_of(d, sum, nv));
+            }
+            mp.g = g;
+            mp.d = d;
+            mp.emit = emit;
+            mp.user = user;
+            c.d = d;
+            c.fn = mesh_piece;
+            c.user = &mp;
+            c.count = 0;
+            c.stop = 0;
+            sub_run(&c, sv, n);
+            return c.stop;
+        }
+    }
+    return emit(user, p, count);
 }
 
 int jbi_geom_poly_prims(const jbi_geom_poly *p, jbi_geom_prim *out)

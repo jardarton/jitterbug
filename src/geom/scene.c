@@ -191,3 +191,18 @@ jb_result jbi_scene_set_geometry(jbi_scene *s, int mode, char *detail, size_t n)
     s->geometry = mode;
     return JB_OK;
 }
+
+int jbi_scene_subdivision_valid(int t)
+{
+    return t >= JBI_SUBDIVISION_MIN && t <= JBI_SUBDIVISION_MAX;
+}
+
+jb_result jbi_scene_set_subdivision(jbi_scene *s, int threshold, char *detail, size_t n)
+{
+    if (threshold != 0 && !jbi_scene_subdivision_valid(threshold))
+        return fail(detail, n, JB_ERROR_INVALID_ARGUMENT,
+                    "jb_set_subdivision: threshold %d is not 0 (off) or %d..%d pixels", threshold,
+                    JBI_SUBDIVISION_MIN, JBI_SUBDIVISION_MAX);
+    s->subdivision = threshold;
+    return JB_OK;
+}

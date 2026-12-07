@@ -51,6 +51,7 @@ running here as WebAssembly. Each of the console's artefacts is a switch: flip t
   <button data-key="w" data-bit="7">Widescreen<kbd>W</kbd></button>
   <button data-key="g" data-bit="8">Float geometry<kbd>G</kbd></button>
   <button data-key="f" data-bit="10">Fog<kbd>F</kbd></button>
+  <button data-key="s" data-bit="13">Subdivision<kbd>S</kbd></button>
   <button data-key="h" data-bit="11">Panel<kbd>H</kbd></button>
   <button data-key="p" data-bit="12">Pause<kbd>Space</kbd></button>
   <button data-key="n">Step<kbd>&rarr;</kbd></button>
@@ -68,6 +69,8 @@ running here as WebAssembly. Each of the console's artefacts is a switch: flip t
   <dt>Widescreen</dt><dd>a 16:9 display, 427 x 240; the view widens with it.</dd>
   <dt>Float geometry</dt><dd>the GTE's fixed-point arithmetic, as on the console, or float.</dd>
   <dt>Fog</dt><dd>the GTE's depth cue towards the haze; without it, the far edge of the world shows.</dd>
+  <dt>Subdivision</dt><dd>faces longer than 32 pixels on the screen are cut into smaller pieces, as games
+    did: the pier's planks and the near ground wobble far less without perspective-correct textures.</dd>
 </dl>
 <p>The sea moves by palette animation alone, and the sun, the lighthouse and the fireflies glow by
 additive blending. Every pixel comes from the same C as the native build, in integer arithmetic and
@@ -114,7 +117,7 @@ function parseScript(text) {
   const events = new Map();
   if (text === "-") return events;
   for (const part of text.split(",")) {
-    const m = /^([0-9]{1,10}):([1-4vtdcwgfhpn]{1,8})$/.exec(part);
+    const m = /^([0-9]{1,10}):([1-4vtdcwgfhpns]{1,8})$/.exec(part);
     if (!m || Number(m[1]) > 1e9) throw new Error("bad script event " + JSON.stringify(part));
     const t = Number(m[1]);
     events.set(t, (events.get(t) || "") + m[2]);

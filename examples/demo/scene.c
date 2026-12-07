@@ -98,6 +98,7 @@ int dm_key(int key, dm_switches *sw, int *paused, unsigned *frame)
         break;
     case 'f': sw->fog = !sw->fog; break;
     case 'h': sw->panel = !sw->panel; break;
+    case 's': sw->subdivide = !sw->subdivide; break;
     case 'p': *paused = !*paused; break;
     case 'n':
         if (*paused)
@@ -634,6 +635,8 @@ static void panel(dm_scene *s, int paused)
     memset(&box, 0, sizeof box);
     /* A darkened box (B - F) under the text. */
     box.x = 3, box.y = 3, box.w = 30 * 8 + 6, box.h = 3 * 9 + 5, box.color = JB_RGB(176, 176, 150);
+    if (sw->subdivide)
+        box.h += 9; /* a fourth row while it is on, so that the panel is as it was without */
     box.blend = JB_BLEND_SUB;
     jb_draw_rect(s->jb, &box);
     for (i = 0; i < 11; ++i) {
@@ -644,6 +647,8 @@ static void panel(dm_scene *s, int paused)
         jb_draw_text(s->jb, x, y, items[i].on == 2 ? title : items[i].on ? on : off, items[i].text);
         x += 8 * (int)strlen(items[i].text) + 8;
     }
+    if (sw->subdivide)
+        jb_draw_text(s->jb, 6, y + 9, on, "S:subdivide");
 }
 
 /* --- The scene ------------------------------------------------------- */
@@ -1063,6 +1068,7 @@ jb_result dm_scene_set_switches(dm_scene *s, const dm_switches *sw)
     jb_set_perspective_correct(s->jb, sw->perspective);
     jb_set_dither(s->jb, sw->dither);
     jb_set_clut_cache(s->jb, sw->clut_cache);
+    jb_set_subdivision(s->jb, sw->subdivide ? DM_SUBDIVISION : 0);
     s->sw = *sw;
     return JB_OK;
 }

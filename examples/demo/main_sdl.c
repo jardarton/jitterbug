@@ -34,15 +34,15 @@ typedef struct {
 
 static void set_title(SDL_Window *window, const dm_switches *sw, int paused)
 {
-    char title[320];
+    char title[360];
 
     snprintf(title, sizeof title,
              "jitterbug demo  |  [1-4] %dx  [V] precise %s  [T] perspective %s  [D] dither %s  "
-             "[C] CLUT cache %s  [W] %s  [G] %s  [F] fog %s  [P] %s",
+             "[C] CLUT cache %s  [W] %s  [G] %s  [F] fog %s  [S] subdivide %s  [P] %s",
              sw->scale, sw->precise ? "on" : "off", sw->perspective ? "on" : "off",
              sw->dither ? "on" : "off", sw->clut_cache ? "on" : "off",
              sw->widescreen ? "16:9" : "4:3", sw->geometry == JB_GEOMETRY_FLOAT ? "float" : "GTE",
-             sw->fog ? "on" : "off", paused ? "paused" : "pause");
+             sw->fog ? "on" : "off", sw->subdivide ? "on" : "off", paused ? "paused" : "pause");
     SDL_SetWindowTitle(window, title);
 }
 

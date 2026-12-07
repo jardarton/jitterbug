@@ -60,6 +60,7 @@ The SDL3 window, the web page buttons and scripted headless runs share the same 
 | `W` | `Widescreen` | 16:9 display | Switches between 320 x 240 (4:3) and 427 x 240 (16:9), widening the camera's field of view |
 | `G` | `Float geometry` | Geometry path | Switches between the console's fixed-point GTE arithmetic (default) and deterministic float geometry |
 | `F` | `Fog` | Depth cue / haze | Toggles GTE depth cueing and palette fading towards dusk rose; without it, distant terrain ends sharply at the far plane |
+| `S` | `Subdivision` | Polygon subdivision | Cuts every face longer than 32 pixels on the screen into smaller pieces (`jb_set_subdivision`), as games did against affine wobble: the pier's planks and the near ground stop bending with perspective-correct textures off, for about 5% more primitives. The panel shows `S:subdivide` while it is on |
 | `H` | `Panel` | On-screen panel | Toggles the corner status panel showing active switches |
 | `P`, `Space` | `Pause` | Pause | Freezes the frame counter |
 | `N`, `Right` | `Step` | Step | Advances one frame while paused |
@@ -71,7 +72,7 @@ The flight loop is `2768` frames (~46 seconds at 60 fps) over a `2048`-unit repe
 
 | Frames | Approx. time | Landmark | Switches to try |
 |---|---|---|---|
-| `603`–`1243` (nearest at `923`) | `10`–`21 s` | The wooden pier, viewed from above and beside | `T`: planks zig-zag along each quad's diagonal when off (at 1x too); `V` at 2x+: deck edges and posts step from pixel to pixel |
+| `603`–`1243` (nearest at `923`) | `10`–`21 s` | The wooden pier, viewed from above and beside | `T`: planks zig-zag along each quad's diagonal when off (at 1x too); `S`: subdivision straightens them nearly as well, still affine; `V` at 2x+: deck edges and posts step from pixel to pixel |
 | `1675`–`2315` (nearest at `1995`) | `28`–`39 s` | The ring of standing stones | `V` at 2x+: stone edges snap and crawl; `T`: rock textures shift |
 
 ## What the scene shows
@@ -84,7 +85,7 @@ The flight loop is `2768` frames (~46 seconds at 60 fps) over a `2048`-unit repe
 | Sky & clouds | Dithered Gouraud gradient and five azimuth-elevation rings of 4-bit drifting clouds drawn directly at the console level beneath the scene | `jb_prim_poly`, `jb_vram_load` |
 | Sun, lamp, fireflies | 4-bit semi-transparent glow sprite added (`B + F`) | `jb_draw_billboard`, `JB_BLEND_ADD` |
 | Lighthouse beams | Two rotating, double-sided, unlit Gouraud quads added (`B + F`) | `jb_draw_mesh_ex`, `JB_BLEND_ADD` |
-| Pier | Two large 64 x 288 deck quads (deliberately unsubdivided to showcase affine wobble) with 4-bit `planks` texture over two rows of depth-biased posts | `jb_draw_mesh_ex` |
+| Pier | Two large 64 x 288 deck quads (unsubdivided in the mesh, to showcase affine wobble, which `S` subdivides at draw time) with 4-bit `planks` texture over two rows of depth-biased posts | `jb_draw_mesh_ex`, `jb_set_subdivision` |
 | Lighthouse | Tapering 8-sided tower with 15-bit direct-colour texture and unlit lamp room | `jb_draw_mesh_ex` |
 | Trees & stones | Flat-lit untextured conifer meshes; tapered rock-textured standing stones | `jb_draw_mesh_ex` |
 | Haze | GTE depth cue (1200–3800 units) combined with 16-level per-texture palette fading towards dusk rose | `jb_set_fog`, per-level CLUTs |
@@ -130,10 +131,11 @@ nix develop -c cmake --build build --target demo_record
 
 ## Tests and stored hashes
 
-- `demo` (1 thread) and `demo_4t` (4 threads) check all 12 runs in [expected.txt](expected.txt) (`base`, `tour`, per-switch 24-tick runs against `short`/`scale2`, and `all3`). Same-length runs must produce distinct hashes, and `--expect` checks GPUSTAT dithering, frame size and a CLUT-cache probe after each run.
-- `demo_web_module` (`web/test-module.cjs`, wasm builds): runs all 12 runs through `web/index.html`'s own JavaScript parser, tick loop and FNV-1a hasher under Node.
+- `demo` (1 thread) and `demo_4t` (4 threads) check all 13 runs in [expected.txt](expected.txt) (`base`, `tour`, per-switch 24-tick runs against `short`/`scale2`, `all3`, and `subdiv`, which presses `S` in its script). Same-length runs must produce distinct hashes, and `--expect` checks GPUSTAT dithering, frame size and a CLUT-cache probe after each run.
+- `demo_web_module` (`web/test-module.cjs`, wasm builds): runs all 13 runs through `web/index.html`'s own JavaScript parser, tick loop and FNV-1a hasher under Node.
 - `demo_assets` and `demo_sources`: verify that `assets/*.{jbt,jbm}` match `conversions.txt` and `assets/sources/*` match `demo-make-sources` byte for byte.
 - `demo_gaps_*`: draws sampled ticks without the sky over two clear colours (and the sea opaque alone) to catch any crack, culled ridge face, missing chunk or beach slit: 44 samples at stride 64 across the loop at 1x and 2x (4:3 and widescreen, GTE and float), plus with precise vertices on in 4:3 only (GTE and float), 22 samples at stride 64 at 2x and 4 samples at stride 64 at 4x.
+- `demo_gaps_1x_subdivide`, `demo_gaps_2x_precise_float_subdivide`, `demo_pier_subdivide`: the gap check (44 samples at 1x; 22 at 2x with precise vertices and float geometry) and the pier check with subdivision on, so that faces cut into pieces still close every chunk seam, ridge and coast, and the deck's pieces stay behind no post.
 - `demo_fade_1x`, `demo_fade_2x`: samples 44 ticks at stride 64 at 1x and 2x, checking that crossing a terrain fade level changes no channel by more than 17 of 255 (two 5-bit steps).
 - `demo_pier`: samples 40 ticks at stride 16 across the pier slow passage (starting at frame 603, at 2x), checking that no post draws in front of the deck.
 - `demo_headless_cli` (`test-headless.cmake`): checks `--record`, pause/step scripts and status-2 CLI refusals.

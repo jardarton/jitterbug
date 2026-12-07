@@ -36,6 +36,7 @@ typedef struct dm_switches {
     int clut_cache;  /* the console's CLUT cache (on), or every palette read */
     int fog;         /* the haze (the GTE's depth cue) */
     int panel;       /* the panel of switches and keys */
+    int subdivide;   /* large faces cut into pieces (DM_SUBDIVISION): less wobble */
     /* Not a switch: where the context's messages go (jb_config.log,
        log_user), set when it is created; NULL for nowhere. */
     jb_log_fn log;
@@ -44,8 +45,12 @@ typedef struct dm_switches {
 
 /* The console's switches: 1x, no precise vertices, affine textures,
    dithering on, 4:3, the GTE, the CLUT cache on; fog and the panel on; no
-   log. */
-#define DM_SWITCHES_CONSOLE {1, 0, 0, 1, 0, JB_GEOMETRY_GTE, 1, 1, 1, NULL, NULL}
+   subdivision; no log. */
+#define DM_SWITCHES_CONSOLE {1, 0, 0, 1, 0, JB_GEOMETRY_GTE, 1, 1, 1, 0, NULL, NULL}
+
+/* The threshold the subdivide switch sets (jb_set_subdivision): faces with
+   an edge longer than this many 1x pixels on the screen are cut. */
+enum { DM_SUBDIVISION = 32 };
 
 /*
  * The flight. The camera's path (scene.c, path) repeats every DM_PATH of
@@ -83,6 +88,7 @@ typedef struct dm_slow {
  *   'g'      GTE or float         'f'  fog
  *   'h'      the panel            'p'  pause (Space in the window and page)
  *   'n'      one frame on, while paused (Right too)
+ *   's'      subdivision of large faces (DM_SUBDIVISION)
  * dm_key applies key to *sw, *paused and *frame and returns 1, or returns
  * 0 with nothing changed for any other key. It only changes the struct:
  * dm_scene_set_switches gives new switches to the scene.

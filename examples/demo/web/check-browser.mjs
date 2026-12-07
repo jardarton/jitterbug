@@ -16,7 +16,8 @@
 //      flake check, where a busy machine may be slower); that keys 3, V
 //      and T switch scale, precise vertices and perspective (the canvas
 //      becomes 960 x 720, their buttons pressed);
-//      that W makes it 16:9 (1281 x 720) and back; that in a 390 x 844
+//      that W makes it 16:9 (1281 x 720) and back; that S turns
+//      subdivision on (its button pressed) and off; that in a 390 x 844
 //      window (a phone) the 3x frame is shown at its 1x width or less and
 //      the page does not scroll sideways; that tapping the Fog button turns
 //      fog off (its button no longer pressed); that Space on the focused
@@ -200,6 +201,15 @@ try {
   const w2 = await state();
   report(w1.w === 1281 && w1.h === 720 && w2.w === 960 && w1.pressed.includes("w"),
     `key W: canvas ${w1.w} x ${w1.h}, then ${w2.w} x ${w2.h}`);
+  await press("s", "KeyS");
+  await sleep(300);
+  const s1 = await state();
+  await press("s", "KeyS");
+  await sleep(300);
+  const s2 = await state();
+  report(s1.pressed.includes("s") && !s2.pressed.includes("s"),
+    `key S: subdivision ${s1.pressed.includes("s") ? "on" : "off"}, then ` +
+    `${s2.pressed.includes("s") ? "on" : "off"}`);
   // A phone: the frame fits the width, and nothing scrolls sideways.
   await send("Emulation.setDeviceMetricsOverride",
     { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });

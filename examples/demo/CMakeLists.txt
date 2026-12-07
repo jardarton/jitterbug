@@ -155,6 +155,15 @@ if(JB_TESTS)
     add_test(NAME ${_name4} COMMAND demo-headless --gaps 1 --frames 4 --step 64 --panel 0
       --scale 4 --precise 1 --float ${_float})
   endforeach()
+  # The gap and pier checks with subdivision on (key S, DM_SUBDIVISION in
+  # scene.h): faces cut into pieces still close every chunk seam, ridge
+  # and coast, and the deck's pieces stay in the deck's bucket.
+  add_test(NAME demo_gaps_1x_subdivide COMMAND demo-headless --gaps 1 --frames 44 --step 64
+    --panel 0 --scale 1 --script 0:s)
+  add_test(NAME demo_gaps_2x_precise_float_subdivide COMMAND demo-headless --gaps 1 --frames 22
+    --step 64 --panel 0 --scale 2 --precise 1 --float 1 --script 0:s)
+  add_test(NAME demo_pier_subdivide COMMAND demo-headless --pier 1 --start 603 --frames 40
+    --step 16 --panel 0 --scale 2 --script 0:s)
   # The fade check (main_headless.c, --fade): a chunk of terrain crossing
   # to its next fade level changes no pixel's channel by more than 17 of
   # 255, two steps of the frame's 5-bit colour, over the loop at 1x and 2x.

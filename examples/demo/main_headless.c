@@ -48,7 +48,7 @@
  *                       prints how many; status 1 if any
  *                       (--gaps, --pier and --fade: one at a time)
  *     --script S        keys by tick: "-" for none, or TICK:KEYS[,TICK:KEYS...],
- *                       KEYS one or more of dm_key's (1-4 v t d c w g f h p n),
+ *                       KEYS one or more of dm_key's (1-4 v t d c w g f h p n s),
  *                       pressed in order at the start of that tick
  *     --threads T       rasterising threads (1; 0 for one per CPU)
  *     --hash F          print the hash of tick F's frame (repeatable)
@@ -200,7 +200,7 @@ static int script(const char *s, options *o)
         p = end + 1; /* past the comma: another event must follow */
     }
     fprintf(stderr, "demo-headless: --script %s: not TICK:KEYS[,TICK:KEYS...] with at most %d "
-                    "events of 1 to %d of the keys 1-4 v t d c w g f h p n\n",
+                    "events of 1 to %d of the keys 1-4 v t d c w g f h p n s\n",
             s, MAX_EVENTS, MAX_KEYS);
     return 0;
 }

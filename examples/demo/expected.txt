@@ -18,8 +18,10 @@
 # the panel at their first tick (H), so that they differ only by their
 # switches, and start with one switch flipped each against short (precise
 # vertices at 2x, where it shows, against scale2); all3 has every switch
-# flipped at 3x. demo-headless requires runs of the same length to draw
-# different frames, so a switch that no longer reaches the context fails.
+# flipped at 3x; subdiv, after them, turns subdivision on with its key (S)
+# at the first tick, as the columns have none. demo-headless requires runs
+# of the same length to draw different frames, so a switch that no longer
+# reaches the context fails.
 #
 # After a deliberate change, re-record every hash in this file with
 #   nix develop -c cmake --build build --target demo_record
@@ -37,3 +39,4 @@ float    24     4    1     0       0           1      0          1     1        
 nofog    24     4    1     0       0           1      0          0     1         0   0:h    009df57de849e511
 short    24     4    1     0       0           1      0          0     1         1   0:h    5f536f9d83c1bf31
 all3     24     16   3     1       1           0      1          1     0         0   -      7c9d54cf4f178531
+subdiv   24     4    1     0       0           1      0          0     1         1   0:hs   e4d11a5b2b61407c

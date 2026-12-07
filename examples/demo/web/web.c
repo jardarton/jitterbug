@@ -102,7 +102,7 @@ EMSCRIPTEN_KEEPALIVE int dm_web_state(void)
 {
     return sw.scale | sw.precise << 4 | sw.perspective << 5 | sw.dither << 6 | sw.widescreen << 7 |
            (sw.geometry == JB_GEOMETRY_FLOAT) << 8 | sw.clut_cache << 9 | sw.fog << 10 |
-           sw.panel << 11 | paused << 12;
+           sw.panel << 11 | paused << 12 | sw.subdivide << 13;
 }
 
 EMSCRIPTEN_KEEPALIVE unsigned dm_web_frame(void)

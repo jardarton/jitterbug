@@ -7,7 +7,9 @@
  * vertices' sub-pixel positions and depths in the records for precise
  * vertices and perspective-correct texturing, and with both the affine and
  * the perspective-correct attributes where the pipeline's guard band cut
- * a face.
+ * a face. A mesh draw's faces go through jbi_geom_mesh_face, which cuts
+ * those too long on the screen into pieces at the draw's subdivision
+ * threshold (jb_mesh_draw.subdivision, else the context's).
  */
 #include <string.h>
 

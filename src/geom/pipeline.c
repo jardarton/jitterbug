@@ -1,14 +1,17 @@
 /*
  * The friendly 3D pipeline (pipeline.h): per-draw set-up, quantisation
  * into the GTE's registers, and faces through the GTE path or the float
- * path, with near, far and guard-band clipping.
+ * path, with near, far and guard-band clipping, and their subdivision.
  *
  * Arithmetic: the GTE path's results for exact faces come from the GTE
  * itself (src/geom/gte.c). Everything else is integer, or IEEE double and
  * float written one operation at a time (fmath.c says why that is the same
  * on every platform). Clipping works in double on the GTE's exact 44-bit
  * sums (GTE units x 4096, which double holds exactly), or on the float
- * path's view positions.
+ * path's view positions. Subdivision's cuts are integer on both paths
+ * (exact 1/256 averages), and so is the GTE path's metric; the float
+ * path's metric is double, and the test that leaves out pieces wholly
+ * outside the frame works in double as clipping does.
  */
 #include "geom/pipeline.h"
 

@@ -2893,11 +2893,20 @@ static int hand_piece_fn(void *user, const jbi_geom_piece *pc)
     return 0;
 }
 
-/* Counts the pipeline's polygons for a face, how many are exact, and how
-   many are drawn by one output only (passes not 0). */
+/* Counts the pipeline's polygons for a face, how many are exact, how
+   many are drawn by one output only (passes not 0), and the pieces given
+   as two exact polygons (a quad's triangles, or the quad and a triangle):
+   split, and shared, those whose two share an output, which must then
+   have been given the quad there (a GPU quad and its triangles differ in
+   their shading: Gouraud or flat, which dithering shows). */
 typedef struct exact_count {
-    int polys, exact, one_output;
+    int polys, exact, one_output, split, shared;
 } exact_count;
+
+static int pass_mask(int passes)
+{
+    return passes == 0 ? 3 : passes;
+}
 
 static int count_exact(void *user, const jbi_geom_poly *p, int count)
 {
@@ -2909,7 +2918,23 @@ static int count_exact(void *user, const jbi_geom_poly *p, int count)
         e->exact += p[k].exact;
         e->one_output += p[k].passes != 0;
     }
+    if (count == 2 && p[0].exact && p[1].exact) {
+        e->split++;
+        e->shared += (pass_mask(p[0].passes) & pass_mask(p[1].passes)) != 0;
+    }
     return 0;
+}
+
+/* The 1x VRAM of the frame on show (its display area), newly allocated. */
+static uint16_t *shown_1x(jb_context *jb)
+{
+    int w, h;
+    uint16_t *px;
+
+    jbi_frame_size(jb, &w, &h);
+    px = must_alloc((size_t)w * (size_t)h * 2);
+    check("shown 1x", jb_vram_read(jb, jb->api->disp_x, jb->api->disp_y, w, h, px), JB_OK);
+    return px;
 }
 
 /*
@@ -2917,7 +2942,9 @@ static int count_exact(void *user, const jbi_geom_poly *p, int count)
  * faces cut into pieces (every piece exact, checked through the
  * pipeline), drawn by jb_draw_mesh, and by console code drawing each
  * piece's vertices (jbi_geom_subdivide, the GTE's inputs) with the same
- * registers into the face's bucket, culled as the face is: the same frames.
+ * registers into the face's bucket, each piece culled by NCLIP (each
+ * triangle of a quad), with dithering on: the same 1x VRAM every frame,
+ * and the same frames but where a piece is drawn by one output only.
  */
 static void equivalence_sub(int scale, int threads, int precise, int persp, int fog, int threshold)
 {
@@ -2929,7 +2956,8 @@ static void equivalence_sub(int scale, int threads, int precise, int persp, int 
     jb_ot *ot;
     jb_result r;
     uint8_t *a, *b;
-    int w, h, step, pieces = 0, faces = 0, differ = 0, i, extent, skipped = 0;
+    uint16_t *a1, *b1;
+    int w, h, step, pieces = 0, faces = 0, differ = 0, i, extent, skipped = 0, differ_1x = 0;
     exact_count ec;
     char what[140];
 
@@ -2938,6 +2966,7 @@ static void equivalence_sub(int scale, int threads, int precise, int persp, int 
              fog ? ", fog" : "", threshold);
     make_texture(jb, &tex);
     box(&md, 60, &tex);
+    md.mesh.colors = md.col; /* each corner its own: Gouraud quads */
     memset(&cam, 0, sizeof cam);
     cam.eye.x = 40.0f;
     cam.eye.y = 90.0f;
@@ -2946,6 +2975,7 @@ static void equivalence_sub(int scale, int threads, int precise, int persp, int 
     check(what, jb_set_camera(jb, &cam), JB_OK);
     scene_lights(jb, fog);
     check(what, jb_set_subdivision(jb, threshold), JB_OK);
+    jb_set_dither(jb, 1); /* a quad drawn as triangles can change from Gouraud to flat */
     ot = jb_ot_create(jb, jbi_frame_ot_size(jb), 4096, &r);
     memset(&ec, 0, sizeof ec);
     for (step = 0; step < 16; step++) {
@@ -2970,6 +3000,7 @@ static void equivalence_sub(int scale, int threads, int precise, int persp, int 
         check(what, jb_draw_mesh(jb, &md.mesh, &model), JB_OK);
         check(what, jb_end_frame(jb), JB_OK);
         a = copy_frame(jb, &w, &h);
+        a1 = shown_1x(jb);
 
         check(what, jb_begin_frame(jb, JB_RGB(10, 20, 30)), JB_OK);
         jb_ot_clear(ot);
@@ -2988,6 +3019,16 @@ static void equivalence_sub(int scale, int threads, int precise, int persp, int 
         check(what, jb_ot_draw(jb, ot), JB_OK);
         check(what, jb_end_frame(jb), JB_OK);
         b = copy_frame(jb, &w, &h);
+        b1 = shown_1x(jb);
+        {
+            int w1, h1;
+
+            jbi_frame_size(jb, &w1, &h1);
+            if (memcmp(a1, b1, (size_t)w1 * (size_t)h1 * 2) != 0 && differ_1x++ < 3)
+                printf("  %s step %d: the 1x VRAM differs\n", what, step);
+        }
+        free(a1);
+        free(b1);
         if (precise && scale > 1 && ec.one_output > before) {
             /* A piece seen almost edge on, drawn by one output and not the
                other (each judges by what it rasterises: the header, 3D
@@ -3005,11 +3046,13 @@ static void equivalence_sub(int scale, int threads, int precise, int persp, int 
         free(b);
     }
     check(what, differ, 0);
+    check(what, differ_1x, 0);
+    check(what, ec.shared, 0);
     check(what, ec.polys > 0 && ec.exact == ec.polys, 1);
     check(what, pieces > 3 * faces, 1);
     check(what, skipped <= 2, 1);
-    printf("%s: %d frames equal (%d not compared), %d faces as %d pieces\n", what, 16 - skipped,
-           skipped, faces, pieces);
+    printf("%s: %d frames equal (%d not compared), %d faces as %d pieces, %d split by output\n",
+           what, 16 - skipped, skipped, faces, pieces, ec.split);
     jb_ot_destroy(ot);
     jb_destroy(jb);
 }
@@ -3381,6 +3424,215 @@ static void less_wobble(int mode)
     free(ref);
 }
 
+typedef struct saved_pieces {
+    int count;
+    jbi_geom_piece p[JBI_GEOM_PIECES_MAX];
+} saved_pieces;
+
+static int save_piece(void *user, const jbi_geom_piece *p)
+{
+    saved_pieces *sp = (saved_pieces *)user;
+
+    if (sp->count < JBI_GEOM_PIECES_MAX)
+        sp->p[sp->count++] = *p;
+    return 0;
+}
+
+/* The pieces as one mesh of their own (shift 0: the GTE's inputs are the
+   model positions), drawn with no subdivision. */
+static void draw_pieces(jb_context *jb, const saved_pieces *sp, const jb_material *mat, int shift,
+                        const jb_mat4 *model)
+{
+    static jb_gte_vec pos[4 * JBI_GEOM_PIECES_MAX];
+    static jb_mesh_face faces[JBI_GEOM_PIECES_MAX];
+    jb_mesh m;
+    jb_mesh_draw md;
+    int i, k, nv = 0;
+
+    check("pieces: shift 0", shift, 0);
+    for (i = 0; i < sp->count; i++) {
+        faces[i].vertices = (uint16_t)sp->p[i].n;
+        faces[i].material = 0;
+        for (k = 0; k < sp->p[i].n; k++) {
+            pos[nv].x = (int16_t)sp->p[i].v[k].gv[0];
+            pos[nv].y = (int16_t)sp->p[i].v[k].gv[1];
+            pos[nv].z = (int16_t)sp->p[i].v[k].gv[2];
+            faces[i].v[k] = (uint16_t)nv++;
+        }
+    }
+    memset(&m, 0, sizeof m);
+    m.vertex_count = nv, m.positions = pos, m.face_count = sp->count, m.faces = faces;
+    m.material_count = 1, m.materials = mat;
+    memset(&md, 0, sizeof md);
+    md.mesh = &m, md.model = model, md.subdivision = JB_SUBDIVISION_OFF;
+    check("pieces: draw", jb_draw_mesh_ex(jb, &md), JB_OK);
+}
+
+/*
+ * Subdivision against IR saturation (review): a double-sided triangle
+ * whose view x is beyond the GTE's IR range draws where the saturated IR
+ * puts it, far from its exact projection; leaving out pieces by their
+ * exact projection dropped every piece of it. Its pixels, at each
+ * threshold, against the pixels its pieces draw one by one through the
+ * mesh path (none left out), and some drawn at all.
+ */
+static int count_lit(jb_context *jb)
+{
+    int w, h, i, n = 0;
+    const uint8_t *px = jb_frame(jb, &w, &h);
+
+    for (i = 0; i < w * h; i++)
+        n += px[4 * i] != 0 || px[4 * i + 1] != 0 || px[4 * i + 2] != 0;
+    return n;
+}
+
+static int saturated_pixels(int threshold, int leaves)
+{
+    static const jb_gte_vec pos[3] = {{0, -3000, -20000}, {0, 3000, -20000}, {0, 0, -30000}};
+    jb_context *jb = make(1, 1, 0, 0);
+    jb_mesh_face f = {{0, 1, 2, 0}, 3, 0};
+    jb_material mat;
+    jb_mesh m;
+    jb_camera cam;
+    jb_mat4 model = jb_mat4_translate(60000.0f, 0.0f, 0.0f);
+    jb_mesh_draw md;
+    int n;
+
+    memset(&mat, 0, sizeof mat);
+    mat.unlit = 1, mat.double_sided = 1, mat.color = JB_RGB(200, 100, 50);
+    memset(&m, 0, sizeof m);
+    m.vertex_count = 3, m.positions = pos, m.face_count = 1, m.faces = &f;
+    m.material_count = 1, m.materials = &mat;
+    memset(&cam, 0, sizeof cam);
+    cam.target.z = -1.0f, cam.projection = 100.0f, cam.z_far = 32000.0f;
+    check("saturated: camera", jb_set_camera(jb, &cam), JB_OK);
+    jb_set_dither(jb, 0);
+    jb_begin_frame(jb, 0);
+    if (leaves) {
+        /* Each piece (every one, none left out) as a mesh of its own. */
+        jbi_geom_draw d;
+        char detail[200];
+        int w, h, extent;
+        static saved_pieces sp;
+
+        jbi_geom_check_mesh(&m, "t", &extent, detail, sizeof detail);
+        jbi_frame_size(jb, &w, &h);
+        check("saturated: set-up", jbi_geom_begin(&d, &jb->api->scene, &model, w, h,
+                                                   jbi_frame_ot_size(jb), extent, "t", detail,
+                                                   sizeof detail),
+              JB_OK);
+        d.subdivision = threshold;
+        sp.count = 0;
+        jbi_geom_subdivide(&d, &m, 0, save_piece, &sp, NULL);
+        draw_pieces(jb, &sp, &mat, d.shift, &model);
+    } else {
+        memset(&md, 0, sizeof md);
+        md.mesh = &m, md.model = &model;
+        md.subdivision = threshold > 0 ? threshold : JB_SUBDIVISION_OFF;
+        check("saturated: draw", jb_draw_mesh_ex(jb, &md), JB_OK);
+    }
+    check("saturated: end", jb_end_frame(jb), JB_OK);
+    n = count_lit(jb);
+    jb_destroy(jb);
+    return n;
+}
+
+static void saturated_cases(void)
+{
+    int whole = saturated_pixels(0, 0), t, sub, leaves;
+
+    printf("saturated triangle: %d pixels unsubdivided\n", whole);
+    check("saturated: drawn unsubdivided", whole > 500, 1);
+    for (t = 8; t <= 64; t *= 2) {
+        char what[96];
+
+        sub = saturated_pixels(t, 0);
+        leaves = saturated_pixels(t, 1);
+        printf("saturated triangle at %d: %d pixels, its pieces one by one %d\n", t, sub, leaves);
+        snprintf(what, sizeof what, "saturated triangle at %d: as its pieces draw", t);
+        check(what, sub, leaves);
+        snprintf(what, sizeof what, "saturated triangle at %d: drawn", t);
+        check(what, sub > whole / 2, 1);
+    }
+}
+
+/*
+ * A small triangle magnified: its model coordinates are few (times k),
+ * and the GTE's inputs are whole numbers of them, so a new vertex rounded
+ * to one moves by up to half a unit, which here is 6 pixels (k 1); before
+ * the GTE path cut only edges spanning JBI_GEOM_SUBDIV_SPAN units, a
+ * piece 6 pixels thick turned over at threshold 38, 254 pixels drawn
+ * twice at 2x with precise vertices. Its pixels drawn, and drawn twice
+ * (additive).
+ */
+static int magnified_twice(int threshold, int k, int *drawn)
+{
+    jb_gte_vec pos[3] = {{8, -2, 0}, {0, 2, 0}, {-5, 0, 0}};
+    jb_context *jb = make(2, 1, 1, 0);
+    jb_mesh_face f = {{0, 1, 2, 0}, 3, 0};
+    jb_material mat;
+    jb_mesh m;
+    jb_camera cam;
+    jb_mat4 sc = jb_mat4_scale(7.5f / (float)k, 7.5f / (float)k, 1.0f);
+    jb_mat4 tr = jb_mat4_translate(0.0f, 0.0f, -60.0f);
+    jb_mat4 model = jb_mat4_mul(&tr, &sc);
+    jb_mesh_draw md;
+    const uint8_t *px;
+    int w, h, i, twice = 0;
+
+    for (i = 0; i < 3; i++) {
+        pos[i].x = (int16_t)(pos[i].x * k);
+        pos[i].y = (int16_t)(pos[i].y * k);
+    }
+
+    memset(&mat, 0, sizeof mat);
+    mat.unlit = 1, mat.double_sided = 1, mat.color = JB_RGB(64, 64, 64), mat.blend = JB_BLEND_ADD;
+    memset(&m, 0, sizeof m);
+    m.vertex_count = 3, m.positions = pos, m.face_count = 1, m.faces = &f;
+    m.material_count = 1, m.materials = &mat;
+    memset(&cam, 0, sizeof cam);
+    cam.target.z = -1.0f, cam.projection = 100.0f, cam.z_far = 32000.0f;
+    check("magnified: camera", jb_set_camera(jb, &cam), JB_OK);
+    jb_set_dither(jb, 0);
+    jb_begin_frame(jb, 0);
+    memset(&md, 0, sizeof md);
+    md.mesh = &m, md.model = &model;
+    md.subdivision = threshold > 0 ? threshold : JB_SUBDIVISION_OFF;
+    check("magnified: draw", jb_draw_mesh_ex(jb, &md), JB_OK);
+    check("magnified: end", jb_end_frame(jb), JB_OK);
+    px = jb_frame(jb, &w, &h);
+    *drawn = 0;
+    for (i = 0; i < w * h; i++) {
+        *drawn += px[4 * i] != 0;
+        twice += px[4 * i] > 100;
+    }
+    jb_destroy(jb);
+    return twice;
+}
+
+static void magnified_cases(void)
+{
+    static const int ks[] = {1, 4, 16, 64};
+    int t, drawn, whole, twice, i, most = 0;
+    char what[96];
+
+    for (i = 0; i < 4; i++) {
+        twice = magnified_twice(0, ks[i], &whole);
+        check("magnified triangle: unsubdivided, none twice", twice, 0);
+        for (t = 8; t <= 64; t += 6) {
+            twice = magnified_twice(t, ks[i], &drawn);
+            snprintf(what, sizeof what, "magnified triangle x %d at %d: none twice", ks[i], t);
+            check(what, twice, 0);
+            /* The outline moves by the rounding (5% of a half edge at most). */
+            snprintf(what, sizeof what, "magnified triangle x %d at %d: its pixels", ks[i], t);
+            check(what, drawn > whole * 95 / 100 && drawn < whole * 105 / 100, 1);
+            most = abs(drawn - whole) > most ? abs(drawn - whole) : most;
+        }
+        printf("magnified triangle x %d: %d pixels unsubdivided, subdivided within %d\n", ks[i],
+               whole, most);
+    }
+}
+
 static void subdivision_cases(void)
 {
     /* Affine only, and precise vertices with pieces of 24 pixels and more:
@@ -3408,6 +3660,8 @@ static void subdivision_cases(void)
     closed_sub(JB_GEOMETRY_GTE, 2, 0, 8);
     less_wobble(JB_GEOMETRY_GTE);
     less_wobble(JB_GEOMETRY_FLOAT);
+    saturated_cases();
+    magnified_cases();
 }
 
 int main(void)

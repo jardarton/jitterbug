@@ -2547,15 +2547,25 @@ typedef struct jb_mesh {
  *     edge longer than N is drawn exactly as without subdivision.
  *     The length of an edge is found from its two ends alone, and is the
  *     same whichever comes first: with both ends at the near plane or
- *     beyond, its length on the screen, from the exact projection of its
- *     ends (on the GTE path from the GTE's exact sums, in integers); with
- *     an end nearer than the near plane or behind the camera, where it has
- *     no length on the screen, H times its length in view space over the
- *     near plane's depth, the length it would have lying across the view
- *     at the near plane. An edge longer than N is cut at its middle, and
- *     each half again while it is longer than N, at most 4 times deep, so
- *     an edge of the mesh becomes at most 16 pieces, and every face that
- *     has it cuts it at the same points. Inside the face the cuts are
+ *     beyond (the plane itself, at its exact depth), its length on the
+ *     screen, from the exact projection of its ends (on the GTE path from
+ *     the GTE's exact sums, in integers, each end's position rounded
+ *     towards zero to 1/256 pixel, so a length within 1/128 pixel of N can
+ *     come out either side of it); with an end nearer than the near plane
+ *     or behind the camera, where it has no length on the screen, H times
+ *     its length in view space over the near plane's depth, the length it
+ *     would have lying across the view at the near plane. An edge longer
+ *     than N is cut at its middle, and each half again while it is longer
+ *     than N, at most 4 times deep, so an edge of the mesh becomes at most
+ *     16 pieces, and every face that has it cuts it at the same points. On
+ *     the GTE path an edge is cut only where its ends' GTE inputs (the
+ *     model coordinates times the mesh's power of two) differ by 32 or
+ *     more on some axis: the GTE takes whole numbers, so a new vertex
+ *     moves by up to half of one on each axis from where it belongs, which
+ *     on fewer could turn a piece over or bend the outline by pixels (a
+ *     mesh of small coordinates magnified by its model matrix); with 32,
+ *     no more than 1/32 of each half's span. The float path's new vertices
+ *     are exact and it has no such limit. Inside the face the cuts are
  *     joined: a triangle cut on one edge becomes two triangles (from the
  *     middle to the opposite corner), on two a triangle and a quad (the
  *     corner between them cut off), on three four triangles; a quad cut on
@@ -2591,9 +2601,13 @@ typedef struct jb_mesh {
  *     wholly outside what the frame can show is left out.
  *     So an exact piece draws exactly what console code would, projecting
  *     that piece's vertices through the GTE's registers, culling it by
- *     NCLIP (each triangle of a quad by its own) and drawing it with
- *     jb_prim_poly into the face's bucket (with the limits for faces
- *     below: precise vertices and perspective-correct texturing).
+ *     NCLIP (each triangle of a quad by its own, the quad drawn whole
+ *     where both face the eye) and drawing it with jb_prim_poly into the
+ *     face's bucket (with the limits for faces below: precise vertices and
+ *     perspective-correct texturing). An output that draws only one of a
+ *     quad's triangles (the scaled picture with precise vertices judging
+ *     by its sub-pixel corners, which console code cannot) draws that
+ *     triangle alone, flat where its three colours are equal.
  *     Faces of one draw meet along the same cuts, so a subdivided mesh has
  *     no cracks. So do faces of draws with the same threshold, camera and
  *     model matrix that share vertices exactly (a terrain drawn in pieces);
@@ -2615,15 +2629,22 @@ typedef struct jb_mesh {
  *     fills up returns JB_ERROR_OUT_OF_MEMORY, the pieces recorded before
  *     kept), and every piece in view is projected and lit on its own, back
  *     faces' too (their pieces are culled one by one). The new vertices are
- *     rounded to the screen as every vertex is
- *     (whole pixels, and with precise vertices 1/256 pixel), so a face's
+ *     rounded to the GTE's inputs (above) and to the screen as every vertex
+ *     is (whole pixels, and with precise vertices 1/256 pixel), so a face's
  *     outline runs through them and can move from the whole face's
- *     straight edges by up to that rounding. Colours are lit and fogged at
- *     the new vertices, so shading follows the surface more closely than
- *     the whole face's did. With perspective-correct texturing the texture
- *     is already right without subdivision: then subdivision only moves
- *     texels by the rounding of the new vertices' u, v to whole texels,
- *     changes the shading as above, and costs records.
+ *     straight edges by that rounding. Colours are lit and fogged at the
+ *     new vertices, so shading follows the surface more closely than the
+ *     whole face's did. Colours and u, v inside a quad change too, whatever
+ *     the texturing: the GPU interpolates a quad as its two triangles,
+ *     along the diagonal v[1] v[3], while a quad's pieces take their
+ *     values from all four corners (the centre is their average), so a
+ *     quad whose corners' u, v or colours do not lie on a plane (u 0, 0,
+ *     128, 0 round it: 0 along the diagonal, 32 at the centre) shows them
+ *     differently. With perspective-correct texturing the texture is
+ *     already right without subdivision: then subdivision only moves texels
+ *     by the rounding of the new vertices' u, v to whole texels and by
+ *     that change of a quad's interpolation, changes the shading as above,
+ *     and costs records.
  *   - Flat (one colour) when all its vertices' colours are equal,
  *     Gouraud otherwise; this matters only for dithering (Drawing).
  *   - Textured with its material's texture, the vertices' u, v counted

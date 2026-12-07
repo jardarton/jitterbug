@@ -1231,10 +1231,11 @@ static int faces_away(const jbi_geom_vertex *v, int n);
  * each output, as console code culling each piece would; not by its
  * face's, which a face seen almost edge on can have turned away while
  * pieces of it face the eye (and dropping those opened gaps along a
- * subdivided ridge). A quad whose two triangles are judged alike stays the
- * console's quad; one whose rounding has turned one of them over (a
- * sliver) becomes its triangles that face the eye there, cyclic 0 1 3 and
- * 1 2 3, given together. Returns the polygons (0..2).
+ * subdivided ridge). A quad stays the console's quad in each output that
+ * draws both its triangles; in one that draws only one of them (where
+ * rounding has turned the other over: a sliver), that triangle alone,
+ * cyclic 0 1 3 or 1 2 3, given with the quad. Returns the polygons
+ * (0..2).
  */
 static int piece_passes(jbi_geom_poly out[2], int double_sided);
 
@@ -1259,7 +1260,7 @@ static int piece_passes(jbi_geom_poly out[2], int double_sided)
 {
     jbi_geom_poly q = out[0];
     jbi_geom_vertex tri[2][3];
-    int pass[2], t, count = 0;
+    int mask[2], both, t, count = 0;
 
     if (double_sided) {
         out[0].passes = 0;
@@ -1271,18 +1272,29 @@ static int piece_passes(jbi_geom_poly out[2], int double_sided)
     }
     tri[0][0] = q.v[0], tri[0][1] = q.v[1], tri[0][2] = q.v[3];
     tri[1][0] = q.v[1], tri[1][1] = q.v[2], tri[1][2] = q.v[3];
-    for (t = 0; t < 2; t++)
-        pass[t] = facing(tri[t], 3, faces_away(tri[t], 3), 0);
-    if (pass[0] == pass[1]) {
-        out[0].passes = pass[0];
-        return pass[0] >= 0;
+    /* As masks of the outputs (JBI_GEOM_PASS_*): the quad in every output
+       that takes both triangles, each triangle alone only in one that
+       takes it and not the other (so an output never gets a quad's
+       triangles for the quad: their shading can differ, a triangle of
+       three equal colours flat where the quad is Gouraud). At most two
+       polygons: two outputs share none, or the quad has one. */
+    for (t = 0; t < 2; t++) {
+        int p = facing(tri[t], 3, faces_away(tri[t], 3), 0);
+
+        mask[t] = p < 0 ? 0 : p == 0 ? 3 : p;
+    }
+    both = mask[0] & mask[1];
+    if (both != 0) {
+        out[count] = q;
+        out[count].passes = both == 3 ? 0 : both;
+        count++;
     }
     for (t = 0; t < 2; t++)
-        if (pass[t] >= 0) {
+        if ((mask[t] & ~both) != 0) {
             out[count] = q;
             out[count].n = 3;
             memcpy(out[count].v, tri[t], sizeof tri[t]);
-            out[count].passes = pass[t];
+            out[count].passes = mask[t] & ~both; /* 1 or 2: one output */
             count++;
         }
     return count;
@@ -1669,8 +1681,10 @@ static s64 proj256(s64 h, s64 x, s64 z)
 /*
  * The metric. An edge is longer than n pixels when:
  *   - both ends at the near plane or beyond: its length on the screen, by
- *     the exact projection of its ends (H x / z, in 1/256 pixels on the
- *     GTE path, from the GTE's exact sums; in double on the float path);
+ *     the exact projection of its ends (H x / z; on the GTE path from the
+ *     GTE's exact sums, each end's position rounded towards zero to 1/256
+ *     pixel, so a length within 1/128 pixel of n can be judged either way;
+ *     in double on the float path);
  *   - an end nearer than the near plane (or behind the camera), where no
  *     length on the screen is defined: H x its length in view space / the
  *     near plane's depth, as if it lay across the view at the near plane
@@ -1681,7 +1695,10 @@ static s64 proj256(s64 h, s64 x, s64 z)
  */
 static int long_gte(const jbi_geom_draw *d, const s64 a[3], const s64 b[3], int n)
 {
-    const s64 h = d->r.h, nz = (s64)d->near_z * 4096, big = (s64)1 << 26;
+    /* The near plane itself (near_f, at least H / 2 + 1), not the integer
+       depth ordering starts at: an edge just beyond it is measured on the
+       screen. near_f x 4096 is exact; its ceiling an integer in 32 bits. */
+    const s64 h = d->r.h, nz = ceil_d(d->near_f * 4096.0), big = (s64)1 << 26;
 
     if (a[2] >= nz && b[2] >= nz) {
         s64 dx = proj256(h, a[0], a[2]) - proj256(h, b[0], b[2]);
@@ -1732,6 +1749,32 @@ static int edge_long(const jbi_geom_draw *d, const svert *a, const svert *b, int
     return a->finite && b->finite && long_float(d, a->fview, b->fview, n);
 }
 
+/*
+ * Whether an edge is cut (with levels left): longer than the threshold,
+ * and on the GTE path spanning at least JBI_GEOM_SUBDIV_SPAN of the GTE's
+ * input units on some axis. The GTE takes whole numbers, so a new vertex
+ * moves by up to half a unit on each axis from where it belongs: the span
+ * keeps that within 1/32 of each half's span (so pieces keep their shape
+ * and do not turn over, and the outline moves little), and leaves an edge
+ * the GTE's input grid is too coarse to cut usefully whole. The float
+ * path's new vertices are exact. From the ends alone, either first.
+ */
+static int edge_cut(const jbi_geom_draw *d, const svert *a, const svert *b)
+{
+    if (d->mode == JB_GEOMETRY_GTE) {
+        int k, wide = 0;
+
+        for (k = 0; k < 3; k++) {
+            int t = a->f.gv[k] - b->f.gv[k];
+
+            wide |= t >= JBI_GEOM_SUBDIV_SPAN || -t >= JBI_GEOM_SUBDIV_SPAN;
+        }
+        if (!wide)
+            return 0;
+    }
+    return edge_long(d, a, b, d->subdivision);
+}
+
 int jbi_geom_edge_long(const jbi_geom_draw *d, const int32_t a[3], const int32_t b[3],
                        int threshold)
 {
@@ -1756,6 +1799,9 @@ typedef struct subdiv {
     int count, stop;
     int cull;              /* leave out what cannot show (sub_hidden) */
     double view[6][4];     /* the planes of the frame's view, for sub_hidden */
+    double err[3];         /* how far a piece's view position can be from where
+                              its vertices' views put it, each axis */
+    double sat;            /* x and y from which the GTE saturates IR1, IR2 */
 } subdiv;
 
 /* Pixels around the frame a piece must lie beyond to be left out: more
@@ -1764,9 +1810,25 @@ enum { SUB_MARGIN = 8 };
 
 /* The planes a x + b y + c z + e >= 0 of what the frame shows, its
    pixels and SUB_MARGIN more each way, between the near and far planes, in
-   the units of the views (pipeline: the GTE path's sums, x 4096). */
-static void sub_view(const jbi_geom_draw *d, double pl[6][4])
+   the units of the views (pipeline: the GTE path's sums, x 4096); and the
+   bounds sub_hidden needs, into c (sub_hidden says which). */
+static void sub_view(const jbi_geom_draw *d, double pl[6][4], subdiv *c)
 {
+    int r, k;
+
+    for (r = 0; r < 3; r++) {
+        double e = 0.0;
+
+        for (k = 0; k < 3; k++)
+            e += d->mode == JB_GEOMETRY_GTE ? (double)(d->r.rt.m[r][k] < 0 ? -d->r.rt.m[r][k]
+                                                                           : d->r.rt.m[r][k])
+                                            : 32767.0 * (d->g[r][k] < 0 ? -(double)d->g[r][k]
+                                                                        : (double)d->g[r][k]);
+        if (d->mode != JB_GEOMETRY_GTE)
+            e = (e + (d->g[r][3] < 0 ? -(double)d->g[r][3] : (double)d->g[r][3])) / 1048576.0;
+        c->err[r] = e;
+    }
+    c->sat = d->mode == JB_GEOMETRY_GTE ? 32767.0 * 4096.0 : 1e300;
     double h = focal(d), ox = (double)d->width * 0.5, oy = (double)d->height * 0.5;
     double m = (double)SUB_MARGIN, unit = d->mode == JB_GEOMETRY_GTE ? 4096.0 : 1.0;
 
@@ -1777,32 +1839,53 @@ static void sub_view(const jbi_geom_draw *d, double pl[6][4])
     pl[5][0] = 0.0, pl[5][1] = -h, pl[5][2] = (double)d->height - 1.0 + m - oy, pl[5][3] = 0.0;
 }
 
-/* Whether a piece (its n vertices) cannot show: every vertex beyond one
-   of the view's planes, so the whole piece is, and none of its pixels or
-   edges is in the frame. Leaving it out (and not cutting it further) then
-   changes nothing that shows, also along an edge it shares. */
+/*
+ * Whether a piece (its n vertices) cannot show: every vertex beyond one of
+ * the view's planes by more than anything the piece and the pieces cut
+ * from it can be moved by, so none of their pixels or edges is in the
+ * frame. Leaving it out (and not cutting it further) then changes nothing
+ * that shows, also along an edge it shares. What moves them:
+ *   - rounding: a vertex cut from the piece is in the hull of its corners'
+ *     exact positions, then rounded to the GTE's integers (half a unit),
+ *     and the corners' own views are of rounded positions (half a unit
+ *     more): within a unit of the hull of the views, each model axis, so
+ *     err[r] (the GTE path's |RT| row sums x 1; the float path's float
+ *     arithmetic, bounded the same way, x 2^-20) on each view axis;
+ *   - the GTE's saturation: with x or y (a vertex's, plus err) beyond what
+ *     IR1 and IR2 hold, the GTE projects the saturated value, which can be
+ *     anywhere on the screen: then only the near and far planes are tested;
+ *   - the projection's own rounding and divide: within SUB_MARGIN.
+ */
 static int sub_hidden(const subdiv *c, const svert *const *v, int n)
 {
-    int k, i;
+    int k, i, sides = 1;
+    double p[4][3];
 
     if (!c->cull)
         return 0;
-    for (k = 0; k < 6; k++) {
-        for (i = 0; i < n; i++) {
-            double p[3];
-
-            if (c->d->mode == JB_GEOMETRY_GTE) {
-                p[0] = (double)v[i]->view[0];
-                p[1] = (double)v[i]->view[1];
-                p[2] = (double)v[i]->view[2];
-            } else {
-                if (!v[i]->finite)
-                    break;
-                memcpy(p, v[i]->fview, sizeof p);
-            }
-            if (!(side(c->view[k], p) < 0.0))
-                break;
+    for (i = 0; i < n; i++) {
+        if (c->d->mode == JB_GEOMETRY_GTE) {
+            p[i][0] = (double)v[i]->view[0];
+            p[i][1] = (double)v[i]->view[1];
+            p[i][2] = (double)v[i]->view[2];
+        } else {
+            if (!v[i]->finite)
+                return 0;
+            memcpy(p[i], v[i]->fview, sizeof p[i]);
         }
+        if (!(p[i][0] + c->err[0] < c->sat && -p[i][0] + c->err[0] < c->sat &&
+              p[i][1] + c->err[1] < c->sat && -p[i][1] + c->err[1] < c->sat))
+            sides = 0;
+    }
+    for (k = 0; k < (sides ? 6 : 2); k++) {
+        const double *pl = c->view[k];
+        double slack = (pl[0] < 0 ? -pl[0] : pl[0]) * c->err[0] +
+                       (pl[1] < 0 ? -pl[1] : pl[1]) * c->err[1] +
+                       (pl[2] < 0 ? -pl[2] : pl[2]) * c->err[2];
+
+        for (i = 0; i < n; i++)
+            if (!(side(pl, p[i]) < -slack))
+                break;
         if (i == n)
             return 1;
     }
@@ -1812,7 +1895,7 @@ static int sub_hidden(const subdiv *c, const svert *const *v, int n)
 /* Whether an edge with r levels left splits: by its ends alone. */
 static int sub_splits(const subdiv *c, const svert *a, const svert *b, int r)
 {
-    return r > 0 && edge_long(c->d, a, b, c->d->subdivision);
+    return r > 0 && edge_cut(c->d, a, b);
 }
 
 static void sub_emit(subdiv *c, const svert *const *v, int n)
@@ -2031,7 +2114,7 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
     if (d->subdivision > 0) {
         n = sub_face(d, mesh, face, sv, &mp.mat);
         for (k = 0; k < n && !any; k++)
-            any = edge_long(d, &sv[k], &sv[(k + 1) % n], d->subdivision);
+            any = edge_cut(d, &sv[k], &sv[(k + 1) % n]);
     }
     if (!any) {
         count = jbi_geom_face(g, d, mesh, face, p);
@@ -2043,7 +2126,7 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
     c.count = 0;
     c.stop = 0;
     c.cull = 1;
-    sub_view(d, c.view);
+    sub_view(d, c.view, &c);
     {
         const svert *own[4];
 

@@ -306,7 +306,9 @@ int jbi_geom_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int f
  *
  * Edges. An edge is split at its middle when it is longer than
  * d->subdivision pixels (edge_long in pipeline.c, the metric; it reads
- * the two ends alone, in either order) and it has levels left: each of a
+ * the two ends alone, in either order), on the GTE path spans at least
+ * JBI_GEOM_SUBDIV_SPAN of the GTE's input units on some axis, and has
+ * levels left: each of a
  * face's own edges starts with JBI_GEOM_SUBDIV_LEVELS, and each half of a
  * split edge has one level fewer than the edge, so an edge of the mesh is
  * cut into at most 2^JBI_GEOM_SUBDIV_LEVELS pieces, at the same points by
@@ -341,6 +343,10 @@ int jbi_geom_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int f
  * itself is the face's, unchanged.
  */
 enum { JBI_GEOM_SUBDIV_LEVELS = 4, JBI_GEOM_PIECES_MAX = 256 };
+/* GTE path: an edge is cut only where its ends' GTE inputs (VX, VY, VZ:
+   model x 2^shift) differ by at least this on some axis (edge_cut in
+   pipeline.c says why). */
+enum { JBI_GEOM_SUBDIV_SPAN = 32 };
 
 /* A vertex of a face or of one of its pieces, as the paths are given it. */
 typedef struct jbi_geom_pvert {

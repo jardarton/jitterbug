@@ -110,6 +110,10 @@ static void split_counts(int mode)
         int threshold, pieces;
     } quad[] = {{1023, 1}, {200, 1}, {104, 1}, {103, 4}, {60, 4}, {52, 4}, {51, 16},
                 {30, 16},  {25, 64}, {14, 64}, {12, 256}, {8, 256}};
+    /* The GTE path cuts no edge spanning fewer than JBI_GEOM_SUBDIV_SPAN
+       of its input units: the square's are 200, so its 25-unit pieces are
+       cut no further there. */
+    const int finest = mode == JB_GEOMETRY_GTE ? 64 : 256;
     /* A right isosceles triangle with legs of 104 pixels (hypotenuse 147):
        its hypotenuse alone splits (2 pieces), then all three edges (4 half
        size copies, the middle one turned), then their hypotenuses (8),
@@ -131,7 +135,7 @@ static void split_counts(int mode)
         one_face_begin(&o, quad[i].threshold);
         snprintf(what, sizeof what, "%s: a 104-pixel square at threshold %d", name,
                  quad[i].threshold);
-        check(what, pieces_of(&o.d, &o.m, 0), quad[i].pieces);
+        check(what, pieces_of(&o.d, &o.m, 0), quad[i].pieces < finest ? quad[i].pieces : finest);
     }
     /* The depth cap: 1040 pixels a side, threshold 8: 16 x 16 pieces. */
     for (i = 0; i < 4; i++) {
@@ -241,6 +245,37 @@ static void metric(int mode)
        (the float path's H, 207.8, gives 649.5). */
     check(what, edge_long(&o.d, -50, 0, 100, 50, 0, 100, 640), 1);
     check(what, edge_long(&o.d, -50, 0, 100, 50, 0, 100, 660), 0);
+
+    /* Just beyond the near plane, between it and the integer depth
+       ordering starts at: measured on the screen, not by the estimate.
+       near_f 64.25 GTE units (z_near 16.0625 x scale 4), near_z 65, H 100;
+       a model scaled by 1/8 puts model z -129 at depth 64.5: an edge on
+       the axis from there to depth 80 is a point on the screen, though the
+       estimate would make it 100 x 15.5 / 65 = 23.8 pixels. */
+    if (mode == JB_GEOMETRY_GTE) {
+        jbi_scene ns;
+        jbi_geom_draw nd;
+        jb_camera cam;
+        jb_mat4 eighth = jb_mat4_scale(0.125f, 0.125f, 0.125f);
+        int32_t a[3] = {0, 0, -129 * 256}, b[3] = {0, 0, -160 * 256};
+        int32_t c2[3] = {-40 * 256, 0, -129 * 256}, d2[3] = {40 * 256, 0, -129 * 256};
+
+        jbi_scene_init(&ns);
+        memset(&cam, 0, sizeof cam);
+        cam.target.z = -1.0f, cam.z_near = 16.0625f, cam.projection = 100.0f;
+        check("near plane: camera", jbi_scene_set_camera(&ns, &cam, detail, sizeof detail), JB_OK);
+        check("near plane: set-up", jbi_geom_begin(&nd, &ns, &eighth, 320, 240, 256, 200, "t",
+                                                   detail, sizeof detail),
+              JB_OK);
+        check("near plane: near_f", nd.near_f == 64.25 && nd.near_z == 65 && nd.r.h == 100, 1);
+        check("near plane: an edge along the axis just beyond it",
+              jbi_geom_edge_long(&nd, a, b, 8), 0);
+        check("near plane: either end first", jbi_geom_edge_long(&nd, b, a, 8), 0);
+        /* 80 model units across at depth 64.5: 40 GTE units, 62.0 pixels. */
+        check("near plane: across it, 62 pixels",
+              jbi_geom_edge_long(&nd, c2, d2, 61) == 1 && jbi_geom_edge_long(&nd, c2, d2, 63) == 0,
+              1);
+    }
 
     /* Either end first, the same answer, over edges of every kind (in
        front, across the near plane, behind, far off to the side). */
@@ -1024,25 +1059,45 @@ static void precedence(void)
 }
 
 /* A frame full of pieces: JB_ERROR_OUT_OF_MEMORY, with what came before
-   kept, as for any draw. */
+   kept, as for any draw: a red rectangle drawn first, at the top left,
+   which the floor never reaches, is still there when the frame shows, and
+   so are pieces of the floor recorded before the frame filled. */
 static void full_frame(void)
 {
     jb_config c;
     jb_context *jb;
     static floor_draw fd;
     jb_mesh_draw md;
+    jb_rect rect;
+    const uint8_t *px;
+    int w, h, x, y, red = 0, floor = 0;
 
     memset(&c, 0, sizeof c);
     c.max_primitives = 40;
     jb = must_create(&c);
     floor_draw_init(jb, &fd);
     jb_begin_frame(jb, 0);
+    memset(&rect, 0, sizeof rect);
+    rect.x = 2, rect.y = 2, rect.w = 6, rect.h = 4, rect.color = JB_RGB(255, 0, 0);
+    check("full frame: the rectangle", jb_draw_rect(jb, &rect), JB_OK);
     memset(&md, 0, sizeof md);
     md.mesh = &fd.m;
     md.subdivision = 8;
     check("full frame", jb_draw_mesh_ex(jb, &md), JB_ERROR_OUT_OF_MEMORY);
     check("full frame: the records before kept", jb->api->frame_ot->count, 40);
     check("full frame: ends", jb_end_frame(jb), JB_ERROR_OUT_OF_MEMORY);
+    px = jb_frame(jb, &w, &h);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            const uint8_t *p = px + 4 * (y * w + x);
+
+            if (p[0] > 240 && p[1] < 16 && p[2] < 16)
+                red += x >= 2 && x < 8 && y >= 2 && y < 6;
+            else
+                floor += p[0] != 0 || p[1] != 0 || p[2] != 0;
+        }
+    check("full frame: the rectangle drawn before it shows", red, 24);
+    check("full frame: the pieces recorded before it show", floor > 100, 1);
     jb_destroy(jb);
 }
 

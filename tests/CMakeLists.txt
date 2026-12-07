@@ -816,9 +816,19 @@ jb_api_test(geom_float)
 add_test(NAME geom_float COMMAND test_geom_float)
 jb_api_test(geom_pipeline INTERNAL)
 add_test(NAME geom_pipeline COMMAND test_geom_pipeline)
+# geom_subdiv: subdivision of mesh faces (jb_set_subdivision): split counts
+# against the threshold and the depth cap, the metric (across the near
+# plane too, either end first), shared edges cut alike with no T-junction
+# and exact areas on a grazing floor and closed boxes, piece bounds over
+# seeded faces, every piece taking its face's bucket and facing, and the
+# config, setter and per-draw values with their refusals and precedence
+# (geom_subdiv.c).
+jb_api_test(geom_subdiv INTERNAL)
+add_test(NAME geom_subdiv COMMAND test_geom_subdiv)
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_api_gte_helpers PRIVATE m)
   target_link_libraries(test_geom_float PRIVATE m)
+  target_link_libraries(test_geom_subdiv PRIVATE m)
 endif()
 # rules: the rules fitted to ps1-tests' dumps where those cover them
 # thinly (x-flip start for every u0, line ties in all eight directions, line

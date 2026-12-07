@@ -18,7 +18,7 @@
  *     if (jb != NULL)
  *         printf("drawing with %s\n", jb_backend_name(jb));
  *
- * Linking: CMake's find_package(jitterbug 0.4 REQUIRED COMPONENTS vulkan)
+ * Linking: CMake's find_package(jitterbug 0.5 REQUIRED COMPONENTS vulkan)
  * and the target jitterbug::vulkan, or pkg-config's jitterbug_vk; either
  * brings jitterbug too, which must be the same release (jb_config.backend).
  * jitterbug never loads or links this library itself, and this library

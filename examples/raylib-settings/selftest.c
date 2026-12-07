@@ -1,8 +1,9 @@
 /*
  * raylib-settings --self-test: the settings layer (settings.h) without a
  * window. Not the menu itself: it makes the changes the menu's controls
- * make, through rs_apply and rs_retry, in turn: each drawing switch, the
- * threads, the scale (out of range too), then Vulkan with the automatic
+ * make, through rs_apply and rs_retry, in turn: each drawing switch and
+ * subdivision (left on for the Vulkan steps after it), the threads, the
+ * scale (out of range too), then Vulkan with the automatic
  * device, each device listed by its id, a device that is not there, a
  * retry, and back to software.
  *
@@ -55,7 +56,8 @@ static void check_now(const rs_app *a, const rs_settings *e, const char *step)
         fail_int(step, "the scale", n->sw.scale, e->sw.scale);
     if (n->sw.precise != e->sw.precise || n->sw.perspective != e->sw.perspective ||
         n->sw.dither != e->sw.dither || n->sw.widescreen != e->sw.widescreen ||
-        n->sw.geometry != e->sw.geometry || n->sw.clut_cache != e->sw.clut_cache)
+        n->sw.geometry != e->sw.geometry || n->sw.clut_cache != e->sw.clut_cache ||
+        !n->subdivide != !e->subdivide)
         fail(step, "a drawing switch is not as set");
 }
 
@@ -111,7 +113,8 @@ static void change(rs_app *a, fl_scene *ref, const rs_settings *want, const rs_s
         fail(name, "on software with Vulkan selected, and no reason given");
     if (a->now.backend == RS_SOFTWARE && a->fallback[0] != 0)
         fail(name, "a fallback's reason with software selected");
-    if (fl_scene_set_switches(ref, &expect->sw) != JB_OK)
+    if (fl_scene_set_switches(ref, &expect->sw) != JB_OK ||
+        jb_set_subdivision(ref->jb, expect->subdivide ? RS_SUBDIVISION : 0) != JB_OK)
         fail(name, "the reference refused the switches");
     *f += 17;
     compare(a, ref, &expect->sw, *f, name);
@@ -157,6 +160,7 @@ int rs_self_test(int require_vulkan)
     s.sw.clut_cache = 0, change(&app, &ref, &s, NULL, &f, 0, "CLUT cache off");
     s.sw.widescreen = 1, change(&app, &ref, &s, NULL, &f, 0, "widescreen");
     s.sw.geometry = JB_GEOMETRY_FLOAT, change(&app, &ref, &s, NULL, &f, 0, "float geometry");
+    s.subdivide = 1, change(&app, &ref, &s, NULL, &f, 0, "subdivision");
     s.threads = 4, change(&app, &ref, &s, NULL, &f, 0, "4 threads");
     s.sw.scale = 3, change(&app, &ref, &s, NULL, &f, 0, "3x");
     /* Out of range, as a text box could give: clamped. */
@@ -207,7 +211,7 @@ int rs_self_test(int require_vulkan)
     change(&app, &ref, &s, NULL, &f, vulkan && usable >= 0 ? 1 : 0, "Vulkan, automatic again");
 
     s.backend = RS_SOFTWARE, change(&app, &ref, &s, NULL, &f, 0, "software again");
-    s.sw = (fl_switches)FL_SWITCHES_CONSOLE;
+    s.sw = (fl_switches)FL_SWITCHES_CONSOLE, s.subdivide = 0;
     change(&app, &ref, &s, NULL, &f, 0, "the console's switches");
 
     if (require_vulkan && vulkan_frames == 0)

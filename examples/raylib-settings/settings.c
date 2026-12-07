@@ -152,6 +152,8 @@ static jb_result recreate(rs_app *a, const rs_settings *want, const char *softwa
         r = fl_scene_set_switches(next, &s.sw);
     }
     if (r == JB_OK)
+        r = jb_set_subdivision(next->jb, s.subdivide ? RS_SUBDIVISION : 0);
+    if (r == JB_OK)
         r = fl_scene_draw(next, a->frame);
     if (r == JB_OK && fl_scene_frame(next, NULL, NULL) == NULL)
         r = JB_ERROR_OUT_OF_MEMORY;
@@ -211,9 +213,19 @@ jb_result rs_apply(rs_app *a, const rs_settings *want)
         (s.backend == RS_VULKAN && strcmp(s.device, a->now.device) != 0))
         return recreate(a, &s, NULL);
     clamp(a, &s);
-    if (s.threads == a->now.threads && same_switches(&s.sw, &a->now.sw))
+    if (s.threads == a->now.threads && same_switches(&s.sw, &a->now.sw) &&
+        !s.subdivide == !a->now.subdivide)
         return JB_OK;
     a->message[0] = 0;
+    if (!s.subdivide != !a->now.subdivide) {
+        /* Only a threshold out of range is refused, and this one is not. */
+        if ((r = jb_set_subdivision(a->scene->jb, s.subdivide ? RS_SUBDIVISION : 0)) != JB_OK) {
+            snprintf(a->message, sizeof a->message, "subdivision: %s",
+                     jb_error_string(a->scene->jb));
+            return r;
+        }
+        a->now.subdivide = s.subdivide;
+    }
     if (s.threads != a->now.threads) {
         if ((r = jb_set_threads(a->scene->jb, s.threads)) != JB_OK) {
             snprintf(a->message, sizeof a->message, "threads: %s",

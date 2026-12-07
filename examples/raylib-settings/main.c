@@ -372,6 +372,7 @@ static int draw_menu(menu *m, rs_app *a, const view *v, double frame_ms)
     check(&l, "Perspective-correct textures", &m->ui.sw.perspective);
     check(&l, "CLUT cache", &m->ui.sw.clut_cache);
     check(&l, "Widescreen (16:9)", &m->ui.sw.widescreen);
+    check(&l, "Subdivision (faces over 32 px)", &m->ui.subdivide);
     label(&l, "Geometry");
     GuiToggleGroup(rect(l.cx, l.y, half, l.row - 2 * u), "GTE;Float", &m->ui.sw.geometry);
     l.y += l.row + l.pad / 2;

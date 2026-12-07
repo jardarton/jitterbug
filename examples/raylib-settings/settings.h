@@ -4,7 +4,8 @@
  * tests this layer without a window).
  *
  * What a jb_set_* call changes on a running context is changed with it:
- * the scale, the threads and the drawing switches (fl_scene_set_switches).
+ * the scale, the threads, the drawing switches (fl_scene_set_switches) and
+ * subdivision (jb_set_subdivision).
  * The backend and the Vulkan device are fixed when a context is made, so
  * changing either makes a new context, with the same switches; the scene
  * follows from its frame number alone (first-light's scene.h), so the
@@ -28,6 +29,9 @@
 
 enum { RS_SOFTWARE = 0, RS_VULKAN = 1 };
 enum { RS_MAX_DEVICES = 16, RS_MAX_THREADS = 16, RS_MAX_SCALE = 8 };
+/* The threshold the subdivision switch sets (jb_set_subdivision): faces
+   with an edge longer than this many 1x pixels on the screen are cut. */
+enum { RS_SUBDIVISION = 32 };
 
 /* What the menu holds. */
 typedef struct rs_settings {
@@ -35,6 +39,7 @@ typedef struct rs_settings {
     char device[33]; /* a jb_vulkan_device.id, or "" for Vulkan's own choice */
     int threads;     /* jb_config.threads asked for: 0 for one per CPU */
     fl_switches sw;  /* the scale and the drawing switches (log: the layer's) */
+    int subdivide;   /* jb_set_subdivision at RS_SUBDIVISION (not 0), or off */
 } rs_settings;
 
 /* The settings of a fresh console-like context: software, every switch as

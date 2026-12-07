@@ -1294,7 +1294,7 @@ static int piece_passes(jbi_geom_poly out[2], int double_sided)
             out[count] = q;
             out[count].n = 3;
             memcpy(out[count].v, tri[t], sizeof tri[t]);
-            out[count].passes = mask[t] & ~both; /* 1 or 2: one output */
+            out[count].passes = (mask[t] & ~both) == 3 ? 0 : mask[t] & ~both;
             count++;
         }
     return count;
@@ -1682,14 +1682,14 @@ static s64 proj256(s64 h, s64 x, s64 z)
  * The metric. An edge is longer than n pixels when:
  *   - both ends at the near plane or beyond: its length on the screen, by
  *     the exact projection of its ends (H x / z; on the GTE path from the
- *     GTE's exact sums, each end's position rounded towards zero to 1/256
- *     pixel, so a length within 1/128 pixel of n can be judged either way;
- *     in double on the float path);
+ *     GTE's exact sums, each end's coordinates rounded towards zero to 1/256
+ *     pixel, so a length within sqrt(2)/128 pixel of n can be judged either
+ *     way; in double on the float path);
  *   - an end nearer than the near plane (or behind the camera), where no
  *     length on the screen is defined: H x its length in view space / the
  *     near plane's depth, as if it lay across the view at the near plane
  *     (on the GTE path that length to within a few 1/4096 GTE units, from
- *     an integer square root).
+ *     an integer square root, and the depth rounded up to 1/4096).
  * Every quantity is the same with the ends swapped. The GTE path's is in
  * integers (64 bits: the sums are within 2^44, H within 2^16).
  */
@@ -1754,10 +1754,13 @@ static int edge_long(const jbi_geom_draw *d, const svert *a, const svert *b, int
  * and on the GTE path spanning at least JBI_GEOM_SUBDIV_SPAN of the GTE's
  * input units on some axis. The GTE takes whole numbers, so a new vertex
  * moves by up to half a unit on each axis from where it belongs: the span
- * keeps that within 1/32 of each half's span (so pieces keep their shape
- * and do not turn over, and the outline moves little), and leaves an edge
- * the GTE's input grid is too coarse to cut usefully whole. The float
- * path's new vertices are exact. From the ends alone, either first.
+ * keeps that within 1/32 of each half's span (so pieces mostly keep their
+ * shape, and the outline moves little), and leaves an edge the GTE's input
+ * grid is too coarse to cut usefully whole. It cannot bound the move
+ * against the face's thickness, which the ends alone do not tell: a face
+ * thinner than about half a unit across a cut edge can still have a piece
+ * turned over (the header says so). The float path's new vertices are
+ * exact. From the ends alone, either first.
  */
 static int edge_cut(const jbi_geom_draw *d, const svert *a, const svert *b)
 {
@@ -1829,6 +1832,23 @@ static void sub_view(const jbi_geom_draw *d, double pl[6][4], subdiv *c)
         c->err[r] = e;
     }
     c->sat = d->mode == JB_GEOMETRY_GTE ? 32767.0 * 4096.0 : 1e300;
+    if (d->mode != JB_GEOMETRY_GTE) {
+        /* The float path's bound is relative to the values, which holds
+           while none is near float's subnormals, whose rounding is a step
+           of 2^-149 whatever the value: with a matrix element (not 0) or
+           the near plane below 2^-80, products of model coordinates
+           (multiples of 1/256) could be subnormal, and nothing is left
+           out. */
+        const double tiny = 0x1p-80;
+
+        for (r = 0; r < 3; r++)
+            for (k = 0; k < 4; k++)
+                if (d->g[r][k] != 0.0f && (d->g[r][k] < 0 ? -(double)d->g[r][k]
+                                                           : (double)d->g[r][k]) < tiny)
+                    c->cull = 0;
+        if (!((double)d->fnear >= tiny))
+            c->cull = 0;
+    }
     double h = focal(d), ox = (double)d->width * 0.5, oy = (double)d->height * 0.5;
     double m = (double)SUB_MARGIN, unit = d->mode == JB_GEOMETRY_GTE ? 4096.0 : 1.0;
 
@@ -1850,7 +1870,8 @@ static void sub_view(const jbi_geom_draw *d, double pl[6][4], subdiv *c)
  *     and the corners' own views are of rounded positions (half a unit
  *     more): within a unit of the hull of the views, each model axis, so
  *     err[r] (the GTE path's |RT| row sums x 1; the float path's float
- *     arithmetic, bounded the same way, x 2^-20) on each view axis;
+ *     arithmetic, bounded the same way, x 2^-20, which holds away from
+ *     subnormals: sub_view turns the test off near them) on each view axis;
  *   - the GTE's saturation: with x or y (a vertex's, plus err) beyond what
  *     IR1 and IR2 hold, the GTE projects the saturated value, which can be
  *     anywhere on the screen: then only the near and far planes are tested;
@@ -2150,9 +2171,34 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
             fv[zpos(n, k)] = sv[k].f;
         count = poly_any(g, d, &both, fv, n, NULL, p);
     }
-    if (count == 0)
-        return 0; /* nothing of it inside the planes */
-    mp.in.bucket = p[0].bucket;
+    if (count == 0) {
+        /* Nothing of the face itself is inside the planes, but pieces cut
+           from it can be (a new vertex rounded across the near plane):
+           they decide, in the bucket of the face's corners' depths, each
+           held within the planes' (near_z..far_z, as the GTE path's SZ;
+           the float path's likewise). */
+        s64 sum = 0;
+
+        for (k = 0; k < n; k++) {
+            jbi_geom_vertex v;
+
+            memset(&v, 0, sizeof v);
+            if (d->mode == JB_GEOMETRY_GTE) {
+                v.z = (int32_t)clamp64(floor_d((double)sv[k].view[2] / 4096.0), d->near_z,
+                                       d->far_z);
+            } else {
+                double z = sv[k].finite ? sv[k].fview[2] : (double)d->fnear;
+
+                v.zf = z < (double)d->fnear ? (double)d->fnear : z > (double)d->ffar
+                                                                     ? (double)d->ffar
+                                                                     : z;
+            }
+            sum += order_depth(d, &v);
+        }
+        mp.in.bucket = bucket(d, otz_of(d, sum, n));
+    } else {
+        mp.in.bucket = p[0].bucket;
+    }
     if (count == 2) {
         s64 sum = 0;
         int nv = 0;

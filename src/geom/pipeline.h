@@ -404,8 +404,9 @@ int jbi_geom_edge_long(const jbi_geom_draw *d, const int32_t a[3], const int32_t
  *     edges either.
  *   - Ordering is the face's: every piece goes in the bucket the face has
  *     drawn double-sided (for a face the planes cut into two polygons, the
- *     bucket of the average depth of all their vertices), in the order the
- *     pieces are made.
+ *     bucket of the average depth of all their vertices; for one they cut
+ *     away whole, whose pieces can still reach inside, its corners' depths
+ *     held within near_z..far_z), in the order the pieces are made.
  * Each piece's polygons (1 or 2) are given to emit together. Returns 0,
  * or emit's answer (not 0) that stopped it.
  */

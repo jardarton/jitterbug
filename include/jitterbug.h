@@ -2549,12 +2549,14 @@ typedef struct jb_mesh {
  *     same whichever comes first: with both ends at the near plane or
  *     beyond (the plane itself, at its exact depth), its length on the
  *     screen, from the exact projection of its ends (on the GTE path from
- *     the GTE's exact sums, in integers, each end's position rounded
- *     towards zero to 1/256 pixel, so a length within 1/128 pixel of N can
- *     come out either side of it); with an end nearer than the near plane
- *     or behind the camera, where it has no length on the screen, H times
- *     its length in view space over the near plane's depth, the length it
- *     would have lying across the view at the near plane. An edge longer
+ *     the GTE's exact sums, in integers, each end's coordinates rounded
+ *     towards zero to 1/256 pixel, so a length within sqrt(2)/128 pixel of
+ *     N can come out either side of it); with an end nearer than the near
+ *     plane or behind the camera, where it has no length on the screen, H
+ *     times its length in view space over the near plane's depth, the
+ *     length it would have lying across the view at the near plane (on the
+ *     GTE path in integers, the length to within a few 1/4096 GTE units
+ *     and the depth rounded up to 1/4096 GTE unit). An edge longer
  *     than N is cut at its middle, and each half again while it is longer
  *     than N, at most 4 times deep, so an edge of the mesh becomes at most
  *     16 pieces, and every face that has it cuts it at the same points. On
@@ -2564,8 +2566,14 @@ typedef struct jb_mesh {
  *     moves by up to half of one on each axis from where it belongs, which
  *     on fewer could turn a piece over or bend the outline by pixels (a
  *     mesh of small coordinates magnified by its model matrix); with 32,
- *     no more than 1/32 of each half's span. The float path's new vertices
- *     are exact and it has no such limit. Inside the face the cuts are
+ *     no more than 1/32 of each half's span. That bounds the move against
+ *     the edge, not against the face's thickness across it, which its ends
+ *     alone cannot tell: a face thinner there than about half a GTE input
+ *     unit (a sliver, which a model matrix can magnify to pixels) can
+ *     still have a new vertex rounded across it, a piece turned over, the
+ *     pieces round it overlapping, and its outline moved by up to that
+ *     thickness. The float path's new vertices are exact and it has no
+ *     such limit. Inside the face the cuts are
  *     joined: a triangle cut on one edge becomes two triangles (from the
  *     middle to the opposite corner), on two a triangle and a quad (the
  *     corner between them cut off), on three four triangles; a quad cut on
@@ -2596,9 +2604,13 @@ typedef struct jb_mesh {
  *     that face the eye where nothing else covers. The face's bucket is
  *     every piece's (the face's own as if double-sided; for a face the near
  *     or far plane or the band cut into two polygons, the bucket of the
- *     average depth of all their vertices), in the order the pieces are
- *     made, so a face's pieces are never sorted apart. A piece that lies
- *     wholly outside what the frame can show is left out.
+ *     average depth of all their vertices; for one they cut away whole,
+ *     whose pieces can still reach inside them where a new vertex is
+ *     rounded across the near plane, the bucket of its corners' depths,
+ *     each held within the planes'), in the order the pieces are made, so a
+ *     face's pieces are never sorted apart. A piece that lies wholly
+ *     outside what the frame can show, by more than its pieces' rounding
+ *     can move them, is left out.
  *     So an exact piece draws exactly what console code would, projecting
  *     that piece's vertices through the GTE's registers, culling it by
  *     NCLIP (each triangle of a quad by its own, the quad drawn whole

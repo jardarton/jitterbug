@@ -3468,92 +3468,140 @@ static void draw_pieces(jb_context *jb, const saved_pieces *sp, const jb_materia
     check("pieces: draw", jb_draw_mesh_ex(jb, &md), JB_OK);
 }
 
-/*
- * Subdivision against IR saturation (review): a double-sided triangle
- * whose view x is beyond the GTE's IR range draws where the saturated IR
- * puts it, far from its exact projection; leaving out pieces by their
- * exact projection dropped every piece of it. Its pixels, at each
- * threshold, against the pixels its pieces draw one by one through the
- * mesh path (none left out), and some drawn at all.
- */
-static int count_lit(jb_context *jb)
+static int count_lit(const uint8_t *px, int w, int h)
 {
-    int w, h, i, n = 0;
-    const uint8_t *px = jb_frame(jb, &w, &h);
+    int i, n = 0;
 
     for (i = 0; i < w * h; i++)
         n += px[4 * i] != 0 || px[4 * i + 1] != 0 || px[4 * i + 2] != 0;
     return n;
 }
 
-static int saturated_pixels(int threshold, int leaves)
+/* A one-triangle case for leaves_frame: double-sided, unlit, one colour. */
+typedef struct leaf_case {
+    const char *name;
+    int scale, precise;
+    jb_gte_vec pos[3];
+    jb_camera cam;
+    jb_mat4 model;
+} leaf_case;
+
+/*
+ * The case's frame (a copy, *w x *h), drawn subdivided at threshold
+ * (JB_SUBDIVISION_OFF for none), or with leaves its pieces (every one,
+ * none left out: jbi_geom_subdivide) drawn one by one as a mesh of their
+ * own with no subdivision (shift 0, so the GTE's inputs are the model's
+ * positions).
+ */
+static uint8_t *leaves_frame(const leaf_case *lc, int threshold, int leaves, int *w, int *h)
 {
-    static const jb_gte_vec pos[3] = {{0, -3000, -20000}, {0, 3000, -20000}, {0, 0, -30000}};
-    jb_context *jb = make(1, 1, 0, 0);
+    jb_context *jb = make(lc->scale, 1, lc->precise, 0);
     jb_mesh_face f = {{0, 1, 2, 0}, 3, 0};
     jb_material mat;
     jb_mesh m;
-    jb_camera cam;
-    jb_mat4 model = jb_mat4_translate(60000.0f, 0.0f, 0.0f);
     jb_mesh_draw md;
-    int n;
+    uint8_t *out;
 
     memset(&mat, 0, sizeof mat);
     mat.unlit = 1, mat.double_sided = 1, mat.color = JB_RGB(200, 100, 50);
     memset(&m, 0, sizeof m);
-    m.vertex_count = 3, m.positions = pos, m.face_count = 1, m.faces = &f;
+    m.vertex_count = 3, m.positions = lc->pos, m.face_count = 1, m.faces = &f;
     m.material_count = 1, m.materials = &mat;
-    memset(&cam, 0, sizeof cam);
-    cam.target.z = -1.0f, cam.projection = 100.0f, cam.z_far = 32000.0f;
-    check("saturated: camera", jb_set_camera(jb, &cam), JB_OK);
+    check(lc->name, jb_set_camera(jb, &lc->cam), JB_OK);
     jb_set_dither(jb, 0);
     jb_begin_frame(jb, 0);
     if (leaves) {
-        /* Each piece (every one, none left out) as a mesh of its own. */
         jbi_geom_draw d;
         char detail[200];
-        int w, h, extent;
+        int fw, fh, extent;
         static saved_pieces sp;
 
         jbi_geom_check_mesh(&m, "t", &extent, detail, sizeof detail);
-        jbi_frame_size(jb, &w, &h);
-        check("saturated: set-up", jbi_geom_begin(&d, &jb->api->scene, &model, w, h,
-                                                   jbi_frame_ot_size(jb), extent, "t", detail,
-                                                   sizeof detail),
+        jbi_frame_size(jb, &fw, &fh);
+        check(lc->name, jbi_geom_begin(&d, &jb->api->scene, &lc->model, fw, fh,
+                                       jbi_frame_ot_size(jb), extent, "t", detail, sizeof detail),
               JB_OK);
         d.subdivision = threshold;
         sp.count = 0;
         jbi_geom_subdivide(&d, &m, 0, save_piece, &sp, NULL);
-        draw_pieces(jb, &sp, &mat, d.shift, &model);
+        draw_pieces(jb, &sp, &mat, d.shift, &lc->model);
     } else {
         memset(&md, 0, sizeof md);
-        md.mesh = &m, md.model = &model;
-        md.subdivision = threshold > 0 ? threshold : JB_SUBDIVISION_OFF;
-        check("saturated: draw", jb_draw_mesh_ex(jb, &md), JB_OK);
+        md.mesh = &m, md.model = &lc->model, md.subdivision = threshold;
+        check(lc->name, jb_draw_mesh_ex(jb, &md), JB_OK);
     }
-    check("saturated: end", jb_end_frame(jb), JB_OK);
-    n = count_lit(jb);
+    check(lc->name, jb_end_frame(jb), JB_OK);
+    out = copy_frame(jb, w, h);
     jb_destroy(jb);
-    return n;
+    return out;
 }
 
-static void saturated_cases(void)
+/* The case subdivided at each threshold against its pieces drawn one by
+   one: the same frame, pixel for pixel, and drawn (some of it). */
+static void leaves_cases(const leaf_case *lc, int t0, int t1)
 {
-    int whole = saturated_pixels(0, 0), t, sub, leaves;
+    int t, w, h, whole;
+    uint8_t *a = leaves_frame(lc, JB_SUBDIVISION_OFF, 0, &w, &h);
+    char what[160];
 
-    printf("saturated triangle: %d pixels unsubdivided\n", whole);
-    check("saturated: drawn unsubdivided", whole > 500, 1);
-    for (t = 8; t <= 64; t *= 2) {
-        char what[96];
+    whole = count_lit(a, w, h);
+    free(a);
+    for (t = t0; t <= t1; t *= 2) {
+        uint8_t *sub = leaves_frame(lc, t, 0, &w, &h), *lv = leaves_frame(lc, t, 1, &w, &h);
+        int n = count_lit(sub, w, h);
 
-        sub = saturated_pixels(t, 0);
-        leaves = saturated_pixels(t, 1);
-        printf("saturated triangle at %d: %d pixels, its pieces one by one %d\n", t, sub, leaves);
-        snprintf(what, sizeof what, "saturated triangle at %d: as its pieces draw", t);
-        check(what, sub, leaves);
-        snprintf(what, sizeof what, "saturated triangle at %d: drawn", t);
-        check(what, sub > whole / 2, 1);
+        printf("%s at %d: %d pixels (unsubdivided %d, its pieces one by one %d)\n", lc->name, t, n,
+               whole, count_lit(lv, w, h));
+        snprintf(what, sizeof what, "%s at %d: the frame its pieces draw", lc->name, t);
+        check(what, memcmp(sub, lv, (size_t)w * (size_t)h * 4) == 0, 1);
+        snprintf(what, sizeof what, "%s at %d: drawn", lc->name, t);
+        check(what, n > 100, 1);
+        free(sub);
+        free(lv);
     }
+}
+
+/*
+ * Pieces where the shortcut and the face's bucket must not decide:
+ *   - IR saturation: a double-sided triangle whose view x is beyond the
+ *     GTE's IR range draws where the saturated IR puts it, far from its
+ *     exact projection; leaving out pieces by their exact projection
+ *     dropped every piece of it (750 pixels whole, none at threshold 8).
+ *   - A face wholly at depth 60, nearer than the near plane (60.5), whose
+ *     new vertex rounded to (51, 51, ...) lands at depth 61: the face
+ *     itself clips away, its pieces do not (none were drawn at 2x with
+ *     precise vertices, 5618 pixels by its pieces one by one).
+ */
+static void leaf_shortcut_cases(void)
+{
+    static leaf_case sat, nearer;
+
+    memset(&sat, 0, sizeof sat);
+    sat.name = "saturated triangle";
+    sat.scale = 1;
+    sat.pos[0].y = -3000, sat.pos[0].z = -20000;
+    sat.pos[1].y = 3000, sat.pos[1].z = -20000;
+    sat.pos[2].z = -30000;
+    sat.cam.target.z = -1.0f, sat.cam.projection = 100.0f, sat.cam.z_far = 32000.0f;
+    sat.model = jb_mat4_translate(60000.0f, 0.0f, 0.0f);
+    leaves_cases(&sat, 8, 64);
+
+    memset(&nearer, 0, sizeof nearer);
+    nearer.name = "triangle at the near plane";
+    nearer.scale = 2, nearer.precise = 1;
+    nearer.pos[0].x = 0, nearer.pos[0].y = 101, nearer.pos[0].z = -20;
+    nearer.pos[1].x = 101, nearer.pos[1].y = 0, nearer.pos[1].z = -20;
+    nearer.pos[2].x = 0, nearer.pos[2].y = 101, nearer.pos[2].z = 20;
+    nearer.cam.target.z = -1.0f, nearer.cam.projection = 100.0f;
+    nearer.cam.z_near = 60.5f, nearer.cam.z_far = 32000.0f;
+    /* GTE view (x - 50, -z, x + y - 41) at scale 1: world x = x - 50,
+       y = z, z = 41 - x - y (the camera looks down -z, y up). */
+    nearer.model = jb_mat4_identity();
+    nearer.model.m[0] = 1.0f, nearer.model.m[1] = 0.0f, nearer.model.m[2] = -1.0f; /* column x */
+    nearer.model.m[4] = 0.0f, nearer.model.m[5] = 0.0f, nearer.model.m[6] = -1.0f; /* column y */
+    nearer.model.m[8] = 0.0f, nearer.model.m[9] = 1.0f, nearer.model.m[10] = 0.0f; /* column z */
+    nearer.model.m[12] = -50.0f, nearer.model.m[13] = 0.0f, nearer.model.m[14] = 41.0f;
+    leaves_cases(&nearer, 32, 32);
 }
 
 /*
@@ -3633,6 +3681,280 @@ static void magnified_cases(void)
     }
 }
 
+/*
+ * A quad piece whose two outputs differ (the quad in one, a triangle in
+ * the other) given to the frame as one primitive: the splitter, seeing
+ * both before the outputs are applied, could leave out the triangle for
+ * overlapping the quad, which that output does not draw (a quad beyond
+ * the GPU's limits, 14 pixels at 1x where the outputs given apart cover
+ * 16). Float path, H 1000, threshold 740. The pixels at 1x, against the
+ * polygons given to the frame one by one.
+ */
+typedef struct poly_list {
+    int n, count[16];
+    jbi_geom_poly p[32];
+} poly_list;
+
+static int keep_polys(void *user, const jbi_geom_poly *p, int count)
+{
+    poly_list *pl = (poly_list *)user;
+    int k;
+
+    pl->count[pl->n / 2 < 16 ? pl->n / 2 : 15] = count;
+    for (k = 0; k < count && pl->n < 32; k++)
+        pl->p[pl->n++] = p[k];
+    return 0;
+}
+
+static void disjoint_outputs(void)
+{
+    static const jb_gte_vec pos[4] = {
+        {-41, 811, -997}, {-36, 633, -1000}, {3, -787, -1004}, {4, -728, -1004}};
+    jb_mesh_face f = {{0, 1, 2, 3}, 4, 0};
+    jb_material mat;
+    jb_mesh m;
+    jb_camera cam;
+    jb_mat4 model = jb_mat4_identity();
+    int pass, lit[2], w, h, k;
+    uint8_t *frames[2];
+
+    memset(&mat, 0, sizeof mat);
+    mat.unlit = 1, mat.color = JB_RGB(200, 100, 50);
+    memset(&m, 0, sizeof m);
+    m.vertex_count = 4, m.positions = pos, m.face_count = 1, m.faces = &f;
+    m.material_count = 1, m.materials = &mat;
+    memset(&cam, 0, sizeof cam);
+    cam.target.z = -1.0f, cam.projection = 1000.0f;
+    model.m[0] = 0.145f, model.m[4] = -0.25f, model.m[12] = -1.18f; /* x row */
+    for (pass = 0; pass < 2; pass++) {
+        jb_context *jb = make(1, 1, 0, 0);
+        jb_mesh_draw md;
+
+        jb_set_geometry(jb, JB_GEOMETRY_FLOAT);
+        jb_set_dither(jb, 0);
+        check("disjoint outputs: camera", jb_set_camera(jb, &cam), JB_OK);
+        jb_begin_frame(jb, 0);
+        if (pass == 0) {
+            memset(&md, 0, sizeof md);
+            md.mesh = &m, md.model = &model, md.subdivision = 740;
+            check("disjoint outputs: draw", jb_draw_mesh_ex(jb, &md), JB_OK);
+        } else {
+            /* The pipeline's polygons, each given to the frame alone. */
+            static poly_list pl;
+            jbi_geom_draw d;
+            char detail[200];
+            int extent;
+
+            jbi_geom_check_mesh(&m, "t", &extent, detail, sizeof detail);
+            jbi_frame_size(jb, &w, &h);
+            check("disjoint outputs: set-up",
+                  jbi_geom_begin(&d, &jb->api->scene, &model, w, h, jbi_frame_ot_size(jb), extent,
+                                 "t", detail, sizeof detail),
+                  JB_OK);
+            d.subdivision = 740;
+            memset(&pl, 0, sizeof pl);
+            jbi_geom_mesh_face(&jb->api->scene.gte, &d, &m, 0, keep_polys, &pl);
+            for (k = 0; k < pl.n; k++)
+                check("disjoint outputs: alone", jbi_draw3d_add_face(jb, "t", &pl.p[k], 1),
+                      JB_OK);
+        }
+        check("disjoint outputs: end", jb_end_frame(jb), JB_OK);
+        frames[pass] = copy_frame(jb, &w, &h);
+        lit[pass] = count_lit(frames[pass], w, h);
+        jb_destroy(jb);
+    }
+    printf("disjoint outputs: %d pixels, given one by one %d\n", lit[0], lit[1]);
+    check("disjoint outputs: the frame of its polygons given apart",
+          memcmp(frames[0], frames[1], (size_t)w * (size_t)h * 4) == 0, 1);
+    check("disjoint outputs: drawn", lit[0] > 0, 1);
+    free(frames[0]);
+    free(frames[1]);
+}
+
+/*
+ * What JBI_GEOM_SUBDIV_SPAN does not prevent: it bounds a new vertex's
+ * rounding by its edge's span, not by the face's thickness across it. A
+ * sliver (-48, 0) (48, 3) (36, 3), less than half a GTE input unit thick
+ * across its long edge, magnified 7.5 times in y: that edge's middle
+ * (0, 1.5) rounds to (0, 2), across the sliver, and a piece turns over.
+ * Additive, at 2x with precise vertices, threshold 155: pixels drawn
+ * twice, none unsubdivided, and at most what this release draws (184).
+ */
+static int sliver_twice(int threshold, int *drawn)
+{
+    static const jb_gte_vec pos[3] = {{-48, 0, 0}, {48, 3, 0}, {36, 3, 0}};
+    jb_context *jb = make(2, 1, 1, 0);
+    jb_mesh_face f = {{0, 1, 2, 0}, 3, 0};
+    jb_material mat;
+    jb_mesh m;
+    jb_camera cam;
+    jb_mat4 sc = jb_mat4_scale(1.0f, 7.5f, 1.0f), tr = jb_mat4_translate(0.0f, 0.0f, -60.0f);
+    jb_mat4 model = jb_mat4_mul(&tr, &sc);
+    jb_mesh_draw md;
+    const uint8_t *px;
+    int w, h, i, twice = 0;
+
+    memset(&mat, 0, sizeof mat);
+    mat.unlit = 1, mat.double_sided = 1, mat.color = JB_RGB(64, 64, 64), mat.blend = JB_BLEND_ADD;
+    memset(&m, 0, sizeof m);
+    m.vertex_count = 3, m.positions = pos, m.face_count = 1, m.faces = &f;
+    m.material_count = 1, m.materials = &mat;
+    memset(&cam, 0, sizeof cam);
+    cam.target.z = -1.0f, cam.projection = 100.0f, cam.z_far = 32000.0f;
+    check("sliver: camera", jb_set_camera(jb, &cam), JB_OK);
+    jb_set_dither(jb, 0);
+    jb_begin_frame(jb, 0);
+    memset(&md, 0, sizeof md);
+    md.mesh = &m, md.model = &model;
+    md.subdivision = threshold > 0 ? threshold : JB_SUBDIVISION_OFF;
+    check("sliver: draw", jb_draw_mesh_ex(jb, &md), JB_OK);
+    check("sliver: end", jb_end_frame(jb), JB_OK);
+    px = jb_frame(jb, &w, &h);
+    *drawn = 0;
+    for (i = 0; i < w * h; i++) {
+        *drawn += px[4 * i] != 0;
+        twice += px[4 * i] > 100;
+    }
+    jb_destroy(jb);
+    return twice;
+}
+
+static void sliver_cases(void)
+{
+    int whole, drawn, twice_whole = sliver_twice(0, &whole), twice = sliver_twice(155, &drawn);
+
+    printf("sliver: %d pixels, %d twice, unsubdivided %d, %d twice\n", drawn, twice, whole,
+           twice_whole);
+    check("sliver: none twice unsubdivided", twice_whole, 0);
+    check("sliver: turned over at 155, as the header says", twice > 0 && twice <= 184, 1);
+    /* The rounded middle moves the long edge across most of the sliver,
+       which changes its outline too: bounded, as drawn now (1162 of 1580). */
+    check("sliver: its outline moved, within bounds", drawn >= 1162 && drawn <= whole, 1);
+}
+
+/*
+ * A quad piece whose triangles both face the eye at whole pixels but one
+ * of them not at its sub-pixel corners: the 1x pass must draw the quad,
+ * Gouraud as console code draws it, not its triangles, of which one, its
+ * three colours equal, is flat and so not dithered. A wide quad facing
+ * the camera a pixel a model unit (H 100, depth 100, model units of 1/16),
+ * its third corner close to its second and a hair from the line from its
+ * second to its fourth, cut along its two long edges into two quads: the
+ * right one's second triangle (v1 v2 m2) is a sliver, its first (m0 v1
+ * m2) is not and has three equal colours (A at v0 and v1, A + D and A - D
+ * at v2 and v3). Over hairs and sub-pixel places of v1 and v2, those
+ * where the pipeline gives the sliver's piece a polygon for the 1x pass
+ * alone (the quad, the triangle going to the precise pass) are drawn at
+ * 2x with precise
+ * vertices and dithering, and the 1x VRAM compared with console code
+ * drawing the same pieces (each culled by NCLIP, a quad whole where both
+ * its triangles face the eye).
+ */
+typedef struct quad_for_1x {
+    int found;
+} quad_for_1x;
+
+static int find_quad_for_1x(void *user, const jbi_geom_poly *p, int count)
+{
+    quad_for_1x *q = (quad_for_1x *)user;
+
+    /* Found by the outputs alone, whatever polygons carry them: a piece
+       given as two, one of them for the 1x pass alone. */
+    if (count == 2 && (p[0].passes == JBI_GEOM_PASS_1X || p[1].passes == JBI_GEOM_PASS_1X))
+        q->found++;
+    return 0;
+}
+
+static void dither_split_cases(void)
+{
+    static const uint32_t col[4] = {JB_RGB(100, 90, 80), JB_RGB(100, 90, 80),
+                                    JB_RGB(160, 150, 140), JB_RGB(40, 30, 20)};
+    jb_gte_vec pos[4];
+    jb_mesh_face f = {{0, 1, 2, 3}, 4, 0};
+    jb_material mat;
+    jb_mesh m;
+    jb_context *jb = make(2, 1, 1, 0);
+    jb_camera cam;
+    jb_mat4 model = jb_mat4_scale(1.0f / 16.0f, 1.0f / 16.0f, 1.0f / 16.0f);
+    jb_ot *ot;
+    jb_result r;
+    int hair, a, b, side, differ = 0, cases = 0;
+
+    memset(&mat, 0, sizeof mat);
+    mat.unlit = 1;
+    memset(&m, 0, sizeof m);
+    m.vertex_count = 4, m.positions = pos, m.colors = col, m.face_count = 1, m.faces = &f;
+    m.material_count = 1, m.materials = &mat;
+    memset(&cam, 0, sizeof cam);
+    cam.target.z = -1.0f, cam.projection = 100.0f;
+    check("dither split: camera", jb_set_camera(jb, &cam), JB_OK);
+    jb_set_dither(jb, 1);
+    check("dither split: threshold", jb_set_subdivision(jb, 100), JB_OK);
+    ot = jb_ot_create(jb, jbi_frame_ot_size(jb), 4096, &r);
+    for (side = 0; side < 2 && cases < 8; side++)
+        for (hair = -12; hair <= 12 && cases < 8; hair++)
+            for (a = 0; a < 16 && cases < 8; a += 3)
+                for (b = 0; b < 16 && cases < 8; b += 3) {
+                    jbi_geom_draw d;
+                    char detail[200];
+                    uint16_t *a1, *b1;
+                    int w, h, extent, k;
+                    quad_for_1x q;
+                    hand_pieces hp;
+
+                    /* x16: (-100, -15) (100 + a/16, -15 + b/16) v2 (-100, 15), v2
+                       10 pixels from v1 towards v3 and hair/16 off that line;
+                       depth 100; one way round or the other. */
+                    pos[0].x = -1600, pos[0].y = -240;
+                    pos[1].x = (int16_t)(1600 + a), pos[1].y = (int16_t)(-240 + b);
+                    pos[3].x = -1600, pos[3].y = 240;
+                    pos[2].x = (int16_t)(pos[1].x - 158 + (hair * 3) / 10);
+                    pos[2].y = (int16_t)(pos[1].y + (24 * (240 - pos[1].y)) / 480 + hair);
+                    for (k = 0; k < 4; k++) {
+                        pos[k].z = -1600;
+                        f.v[k] = (uint16_t)(side ? 3 - k : k);
+                    }
+                    jbi_geom_check_mesh(&m, "t", &extent, detail, sizeof detail);
+                    jbi_frame_size(jb, &w, &h);
+                    check("dither split: set-up",
+                          jbi_geom_begin(&d, &jb->api->scene, &model, w, h, jbi_frame_ot_size(jb),
+                                         extent, "t", detail, sizeof detail),
+                          JB_OK);
+                    jbi_geom_load(&jb->api->scene.gte, &d);
+                    d.subdivision = 100;
+                    q.found = 0;
+                    jbi_geom_mesh_face(&jb->api->scene.gte, &d, &m, 0, find_quad_for_1x, &q);
+                    if (q.found == 0)
+                        continue;
+                    cases++;
+
+                    jb_begin_frame(jb, 0);
+                    check("dither split: draw", jb_draw_mesh(jb, &m, &model), JB_OK);
+                    jb_end_frame(jb);
+                    a1 = shown_1x(jb);
+                    jb_begin_frame(jb, 0);
+                    jb_ot_clear(ot);
+                    hand_load(jb, &d);
+                    memset(&hp, 0, sizeof hp);
+                    hp.jb = jb, hp.ot = ot, hp.d = &d, hp.mat = &mat;
+                    hand_face_order(jb, &d, &m, 0, &hp.bucket);
+                    jbi_geom_subdivide(&d, &m, 0, hand_piece_fn, &hp, NULL);
+                    check("dither split: console code", jb_ot_draw(jb, ot), JB_OK);
+                    jb_end_frame(jb);
+                    b1 = shown_1x(jb);
+                    differ += memcmp(a1, b1, (size_t)w * (size_t)h * 2) != 0;
+                    free(a1);
+                    free(b1);
+                }
+    printf("dither split: %d pieces given with a polygon for the 1x pass alone, %d 1x frames "
+           "differ\n",
+           cases, differ);
+    check("dither split: some pieces with a polygon for the 1x pass alone", cases > 0, 1);
+    check("dither split: the 1x VRAM as console code's", differ, 0);
+    jb_ot_destroy(ot);
+    jb_destroy(jb);
+}
+
 static void subdivision_cases(void)
 {
     /* Affine only, and precise vertices with pieces of 24 pixels and more:
@@ -3660,7 +3982,10 @@ static void subdivision_cases(void)
     closed_sub(JB_GEOMETRY_GTE, 2, 0, 8);
     less_wobble(JB_GEOMETRY_GTE);
     less_wobble(JB_GEOMETRY_FLOAT);
-    saturated_cases();
+    leaf_shortcut_cases();
+    disjoint_outputs();
+    sliver_cases();
+    dither_split_cases();
     magnified_cases();
 }
 

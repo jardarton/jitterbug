@@ -117,6 +117,13 @@ jb_result jbi_frame_add_polys_persp(jb_context *jb, const char *fn, const int *w
                                     const jbi_record *const *tmpl,
                                     const jbi_split_vertex *const *v, const int *n, int count);
 
+/* A face's polygons from the 3D pipeline (src/geom/pipeline.h,
+   jbi_geom_poly; count 1 or 2, as jbi_geom_mesh_face gives them) into the
+   scene, as draw3d.c records them (draw3d.c says how). */
+struct jbi_geom_poly;
+jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const struct jbi_geom_poly *p,
+                              int count);
+
 /* A line from a to b the same way (jbi_split_line), from tmpl's u.line
    gouraud and blend; flat takes a's colour. */
 jb_result jbi_frame_add_line(jb_context *jb, const char *fn, int where, const jbi_record *tmpl,

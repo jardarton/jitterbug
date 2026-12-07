@@ -170,8 +170,12 @@ static void face_poly(const jbi_geom_poly *p, jbi_split_vertex *v, jbi_record *t
    primitive: an exact quad as the console's two triangles, the two
    polygons of a face the pipeline cut as its two GPU triangles together
    (src/api/frame.h), so that no pixel is drawn twice across their
-   diagonal, whatever their buckets. */
-static jb_result add_face(jb_context *jb, const char *fn, const jbi_geom_poly *p, int count)
+   diagonal, whatever their buckets. Two polygons for outputs of their own
+   (a subdivided piece: its quad in one, a triangle in the other) are two
+   primitives: the splitter judges a primitive's polygons against each
+   other before the outputs apply, and would leave out a polygon of one
+   output for overlapping one the other output draws. */
+jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_poly *p, int count)
 {
     jbi_split_vertex v[2][JBI_GEOM_POLY_MAX];
     jbi_record tmpl[2];
@@ -179,6 +183,11 @@ static jb_result add_face(jb_context *jb, const char *fn, const jbi_geom_poly *p
     const jbi_record *pt[2];
     int k, n[2], where[2];
 
+    if (count == 2 && p[0].passes != 0 && p[1].passes != 0 && p[0].passes != p[1].passes) {
+        jb_result r = jbi_draw3d_add_face(jb, fn, &p[0], 1);
+
+        return r != JB_OK ? r : jbi_draw3d_add_face(jb, fn, &p[1], 1);
+    }
     for (k = 0; k < count; k++) {
         face_poly(&p[k], v[k], &tmpl[k]);
         pv[k] = v[k];
@@ -201,7 +210,8 @@ static jb_result add_face(jb_context *jb, const char *fn, const jbi_geom_poly *p
     return jbi_frame_add_polys_persp(jb, fn, where, pt, pv, n, count);
 }
 
-/* jbi_geom_mesh_face's polygons into the frame: add_face, stopping at the
+/* jbi_geom_mesh_face's polygons into the frame: jbi_draw3d_add_face,
+   stopping at the
    first failure (kept in r). */
 typedef struct face_sink {
     jb_context *jb;
@@ -213,7 +223,7 @@ static int sink_face(void *user, const jbi_geom_poly *p, int count)
 {
     face_sink *s = (face_sink *)user;
 
-    s->r = add_face(s->jb, s->fn, p, count);
+    s->r = jbi_draw3d_add_face(s->jb, s->fn, p, count);
     return s->r != JB_OK;
 }
 

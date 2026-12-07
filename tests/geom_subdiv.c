@@ -866,6 +866,36 @@ static void mesh_face(int mode)
     jbi_geom_mesh_face(&o.s.gte, &o.d, &o.m, 0, keep_polys, &ps);
     snprintf(what, sizeof what, "%s: a face off the frame gives no pieces", name);
     check(what, ps.calls, 0);
+    if (mode == JB_GEOMETRY_FLOAT) {
+        /* At subnormal scales (near 2^-149, view positions 2^-147 times the
+           model's), where float rounding is a whole step whatever the
+           value, nothing is left out by the frame's planes: the same face
+           off the frame gives its pieces, for the splitter to cull. */
+        jb_camera cam;
+        jb_mat4 tiny = jb_mat4_identity();
+
+        o.pos[0].x = 5, o.pos[0].y = 0, o.pos[0].z = 1;
+        o.pos[1].x = 7, o.pos[1].y = 0, o.pos[1].z = 1;
+        o.pos[2].x = 7, o.pos[2].y = 0, o.pos[2].z = -1;
+        o.pos[3].x = 5, o.pos[3].y = 0, o.pos[3].z = -1;
+        o.mat.double_sided = 1;
+        memset(&cam, 0, sizeof cam);
+        cam.target.z = -1.0f, cam.projection = 100.0f, cam.z_near = 0x1p-149f;
+        check("tiny: camera", jbi_scene_set_camera(&o.s, &cam, detail, sizeof detail), JB_OK);
+        tiny.m[0] = 0x1p-149f, tiny.m[5] = 0.0f, tiny.m[9] = 0x1p-149f, tiny.m[10] = 0.0f;
+        tiny.m[14] = -0x1p-149f;
+        check("tiny: set-up", jbi_geom_begin(&o.d, &o.s, &tiny, 320, 240, 256, 32767, "t", detail,
+                                             sizeof detail),
+              JB_OK);
+        o.d.subdivision = 8;
+        memset(&ps, 0, sizeof ps);
+        jbi_geom_mesh_face(&o.s.gte, &o.d, &o.m, 0, keep_polys, &ps);
+        check("float: at subnormal scales nothing is left out", ps.calls > 1, 1);
+        o.mat.double_sided = 0;
+        jbi_scene_init(&o.s);
+        o.s.geometry = mode;
+        one_face_begin(&o, 8);
+    }
     /* emit's answer stops it. */
     o.pos[0].x = -300, o.pos[0].y = -60, o.pos[0].z = 100;
     o.pos[1].x = 300, o.pos[1].y = -60, o.pos[1].z = 100;

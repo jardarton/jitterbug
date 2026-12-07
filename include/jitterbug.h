@@ -2538,14 +2538,13 @@ typedef struct jb_mesh {
  *     and a clipped face keeps that so as to meet an exact neighbour on
  *     their shared edge (a known limit).
  *   - Subdivided (off unless asked for: jb_set_subdivision, or
- *     jb_mesh_draw.subdivision): with a threshold of N pixels, a face that
- *     is drawn (not culled, as above) and has an edge longer than N on the
- *     screen is cut into smaller triangles and quads in model space, as
- *     console games cut large polygons, and those pieces are drawn in its
- *     place, so that each is textured affinely over a shorter span: the
- *     console's texture wobble grows with a polygon's size and with how
- *     much its depth changes across it. A face with no edge longer than N
- *     is drawn exactly as without subdivision.
+ *     jb_mesh_draw.subdivision): with a threshold of N pixels, a face with
+ *     an edge longer than N on the screen is cut into smaller triangles and
+ *     quads in model space, as console games cut large polygons, and those
+ *     pieces are drawn in its place, so that each is textured affinely over
+ *     a shorter span: the console's texture wobble grows with a polygon's
+ *     size and with how much its depth changes across it. A face with no
+ *     edge longer than N is drawn exactly as without subdivision.
  *     The length of an edge is found from its two ends alone, and is the
  *     same whichever comes first: with both ends at the near plane or
  *     beyond, its length on the screen, from the exact projection of its
@@ -2577,16 +2576,24 @@ typedef struct jb_mesh {
  *     exactly on the float path, colours and u, v to whole numbers, the
  *     normal to 4.12; every rounding to the nearest, halves away from
  *     zero, so the same from either end.
- *     Each piece is then drawn as a face is, by everything above (projected,
+ *     Each piece is then drawn as a face is, by everything above: projected,
  *     lit and fogged at its own vertices by the GTE's commands or the float
- *     path's, exact or clipped and cut to the frame), but for two things it
- *     takes from its face: it is never culled on its own (each output that
- *     draws the face draws all of its pieces), and it goes in the face's
- *     bucket (for a face the near or far plane or the band cut into two
- *     polygons, the bucket of the average depth of all their vertices), in
- *     the order the pieces are made. So an exact piece draws exactly what
- *     console code drawing that piece's vertices through the GTE's
- *     registers, with jb_prim_poly into the face's bucket, would draw.
+ *     path's, exact or clipped, culled by its own corners in each output
+ *     (each of a quad's two GPU triangles on its own: where rounding has
+ *     turned one over, the quad is drawn as the triangle that faces the
+ *     eye), and cut to the frame. The face is never culled whole: a face
+ *     seen almost edge on, which its corners would cull, can have pieces
+ *     that face the eye where nothing else covers. The face's bucket is
+ *     every piece's (the face's own as if double-sided; for a face the near
+ *     or far plane or the band cut into two polygons, the bucket of the
+ *     average depth of all their vertices), in the order the pieces are
+ *     made, so a face's pieces are never sorted apart. A piece that lies
+ *     wholly outside what the frame can show is left out.
+ *     So an exact piece draws exactly what console code would, projecting
+ *     that piece's vertices through the GTE's registers, culling it by
+ *     NCLIP (each triangle of a quad by its own) and drawing it with
+ *     jb_prim_poly into the face's bucket (with the limits for faces
+ *     below: precise vertices and perspective-correct texturing).
  *     Faces of one draw meet along the same cuts, so a subdivided mesh has
  *     no cracks. So do faces of draws with the same threshold, camera and
  *     model matrix that share vertices exactly (a terrain drawn in pieces);
@@ -2603,10 +2610,12 @@ typedef struct jb_mesh {
  *     drawing the same pieces would. The scaled picture's 1/256-pixel
  *     positions with precise vertices leave only far thinner pieces open
  *     to it.
- *     Costs and differences: every piece is at least one record (The
+ *     Costs and differences: every piece drawn is at least one record (The
  *     frame) and counts against jb_config.max_primitives (a frame that
  *     fills up returns JB_ERROR_OUT_OF_MEMORY, the pieces recorded before
- *     kept). The new vertices are rounded to the screen as every vertex is
+ *     kept), and every piece in view is projected and lit on its own, back
+ *     faces' too (their pieces are culled one by one). The new vertices are
+ *     rounded to the screen as every vertex is
  *     (whole pixels, and with precise vertices 1/256 pixel), so a face's
  *     outline runs through them and can move from the whole face's
  *     straight edges by up to that rounding. Colours are lit and fogged at

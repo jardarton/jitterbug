@@ -383,12 +383,25 @@ int jbi_geom_edge_long(const jbi_geom_draw *d, const int32_t a[3], const int32_t
  * A face of a mesh draw: jbi_geom_face's polygons given to emit (count
  * 1 or 2), nothing for a culled face; with d->subdivision, a face with an
  * edge longer than that is cut (jbi_geom_subdivide) and each piece goes
- * through the same path as a face, but none is culled on its own or
- * sorted on its own: each takes the face's passes and bucket (for a face
- * the planes cut into two polygons, the bucket of the average depth of
- * all their vertices), and a piece is drawn wherever its face is. Each
- * piece's polygons (1 or 2) are given to emit together. Returns 0, or
- * emit's answer (not 0) that stopped it.
+ * through the same path as a face, with two differences:
+ *   - Culling is the piece's own, never the face's: each of its GPU
+ *     triangles is judged as a face is, by its own corners in each output
+ *     (exact pieces; a quad whose rounding turned one triangle over
+ *     becomes the triangles that face the eye, cyclic 0 1 3 and 1 2 3) or
+ *     by its orientation in view space (clipped ones). A face seen almost
+ *     edge on, which its corners (or even its exact orientation) turn
+ *     away, can have pieces whose rounded corners face the eye where no
+ *     neighbour covers, and culling it whole opened gaps along subdivided
+ *     ridges. A piece wholly beyond one of the planes of what the frame
+ *     shows (its pixels and 8 more each way, the near and far planes) is
+ *     left out, and not cut further: nothing of it can show, along its
+ *     edges either.
+ *   - Ordering is the face's: every piece goes in the bucket the face has
+ *     drawn double-sided (for a face the planes cut into two polygons, the
+ *     bucket of the average depth of all their vertices), in the order the
+ *     pieces are made.
+ * Each piece's polygons (1 or 2) are given to emit together. Returns 0,
+ * or emit's answer (not 0) that stopped it.
  */
 int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int face,
                        jbi_geom_emit_fn emit, void *user);

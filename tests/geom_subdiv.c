@@ -25,7 +25,10 @@
  *     each edge, every piece vertex inside its face.
  *   - jbi_geom_mesh_face: off (0) or a face shorter than the threshold
  *     gives jbi_geom_face's polygons unchanged; a subdivided face's pieces
- *     all take the face's bucket and passes, none culled on its own.
+ *     all take the face's bucket, each culled by its own corners (a face
+ *     seen from behind gives none; one its corners turn away while some of
+ *     its pieces face the eye gives those), and pieces wholly outside the
+ *     frame are left out.
  *   - The API: jb_config.subdivision, jb_set_subdivision and
  *     jb_mesh_draw.subdivision, every refusal with its detail and nothing
  *     changed by it, and their precedence (the draw's own threshold over
@@ -747,7 +750,8 @@ static void mesh_face(int mode)
                         same_poly(&ps.p[0], &p[0]),
               1);
     }
-    /* Split: 16 pieces, each exact here, the face's bucket and passes. */
+    /* Split: 16 pieces, each exact here, in the face's bucket, all facing
+       the eye in both outputs. */
     one_face_begin(&o, 40);
     count = jbi_geom_face(&o.s.gte, &o.d, &o.m, 0, p);
     memset(&ps, 0, sizeof ps);
@@ -756,7 +760,7 @@ static void mesh_face(int mode)
     for (k = 0; k < ps.n; k++)
         ok &= ps.p[k].bucket == p[0].bucket && ps.p[k].passes == p[0].passes &&
               ps.p[k].exact && ps.p[k].n == 4;
-    snprintf(what, sizeof what, "%s: 16 exact pieces, the face's bucket and passes", name);
+    snprintf(what, sizeof what, "%s: 16 exact pieces, the face's bucket, both outputs", name);
     check(what, ok && count == 1, 1);
     /* A face cut by the near plane into two: every piece in the bucket of
        the average of both polygons' depths, none culled. */
@@ -777,10 +781,9 @@ static void mesh_face(int mode)
 
         ok &= ps.p[0].bucket >= b0 && ps.p[0].bucket <= b1;
     }
-    snprintf(what, sizeof what, "%s: a cut face's pieces, one bucket, none culled (%d)", name,
-             ps.calls);
+    snprintf(what, sizeof what, "%s: a cut face's pieces, one bucket (%d)", name, ps.calls);
     check(what, ok, 1);
-    /* Seen from below it is culled, pieces and all. */
+    /* Seen from below every piece is culled. */
     for (i = 0; i < 4; i++)
         o.pos[i].y = 60;
     one_face_begin(&o, 30);
@@ -788,9 +791,51 @@ static void mesh_face(int mode)
     jbi_geom_mesh_face(&o.s.gte, &o.d, &o.m, 0, keep_polys, &ps);
     snprintf(what, sizeof what, "%s: a culled face gives no pieces", name);
     check(what, ps.calls, 0);
+    /* Faces seen almost edge on, which their corners turn away (searched
+       for among quads whose plane passes within a few units of the eye):
+       some have pieces whose own corners face the eye, which are drawn,
+       all in the face's bucket. */
+    {
+        int found = 0, e, z, j, same = 1;
+
+        for (z = 900; z <= 2400 && found < 3; z += 50)
+            for (e = -12; e <= 12 && found < 3; e++) {
+                /* Through (x, -60, -300) and (x, -60 z / 300 + e, -z): the
+                   eye's plane when e is 0. */
+                o.pos[0].x = -250, o.pos[0].y = -60, o.pos[0].z = -300;
+                o.pos[1].x = 250, o.pos[1].y = -60, o.pos[1].z = -300;
+                o.pos[2].x = 250, o.pos[2].y = (int16_t)(-60 * z / 300 + e);
+                o.pos[2].z = (int16_t)-z;
+                o.pos[3].x = -250, o.pos[3].y = o.pos[2].y, o.pos[3].z = (int16_t)-z;
+                one_face_begin(&o, 8);
+                count = jbi_geom_face(&o.s.gte, &o.d, &o.m, 0, p);
+                memset(&ps, 0, sizeof ps);
+                jbi_geom_mesh_face(&o.s.gte, &o.d, &o.m, 0, keep_polys, &ps);
+                if (count == 0 && ps.n > 0) {
+                    found++;
+                    for (j = 1; j < ps.n; j++)
+                        same &= ps.p[j].bucket == ps.p[0].bucket;
+                }
+            }
+        snprintf(what, sizeof what,
+                 "%s: faces their corners cull still draw pieces that face the eye", name);
+        check(what, found > 0 && same, 1);
+    }
+    /* Off the frame: nothing (the splitter would have culled the face). */
+    o.pos[0].x = 3000, o.pos[0].y = -100, o.pos[0].z = -400;
+    o.pos[1].x = 3200, o.pos[1].y = -100, o.pos[1].z = -400;
+    o.pos[2].x = 3200, o.pos[2].y = 100, o.pos[2].z = -400;
+    o.pos[3].x = 3000, o.pos[3].y = 100, o.pos[3].z = -400;
+    one_face_begin(&o, 8);
+    memset(&ps, 0, sizeof ps);
+    jbi_geom_mesh_face(&o.s.gte, &o.d, &o.m, 0, keep_polys, &ps);
+    snprintf(what, sizeof what, "%s: a face off the frame gives no pieces", name);
+    check(what, ps.calls, 0);
     /* emit's answer stops it. */
-    for (i = 0; i < 4; i++)
-        o.pos[i].y = -60;
+    o.pos[0].x = -300, o.pos[0].y = -60, o.pos[0].z = 100;
+    o.pos[1].x = 300, o.pos[1].y = -60, o.pos[1].z = 100;
+    o.pos[2].x = 300, o.pos[2].y = -60, o.pos[2].z = -900;
+    o.pos[3].x = -300, o.pos[3].y = -60, o.pos[3].z = -900;
     left = 3;
     snprintf(what, sizeof what, "%s: emit stops it", name);
     check(what, jbi_geom_mesh_face(&o.s.gte, &o.d, &o.m, 0, stop_at, &left), 7);

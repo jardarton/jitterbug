@@ -1,7 +1,8 @@
 /*
  * The friendly scene state's public setters (include/jitterbug.h, Scene
- * geometry): jb_set_camera, jb_set_ambient, jb_set_light, jb_set_fog and
- * jb_set_geometry, over the scene in the context's API state
+ * geometry): jb_set_camera, jb_set_ambient, jb_set_light, jb_set_fog,
+ * jb_set_geometry and jb_set_subdivision, over the scene in the context's
+ * API state
  * (src/geom/scene.h).
  */
 #include "api/api.h"
@@ -59,5 +60,16 @@ jb_result jb_set_geometry(jb_context *jb, int mode)
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
     return done(jb, jbi_scene_set_geometry(&jb->api->scene, mode, detail, sizeof detail),
+                detail);
+}
+
+jb_result jb_set_subdivision(jb_context *jb, int threshold)
+{
+    char detail[160];
+
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    return done(jb,
+                jbi_scene_set_subdivision(&jb->api->scene, threshold, detail, sizeof detail),
                 detail);
 }

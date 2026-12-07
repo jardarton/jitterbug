@@ -199,14 +199,30 @@ static jb_result add_face(jb_context *jb, const char *fn, const jbi_geom_poly *p
     return jbi_frame_add_polys_persp(jb, fn, where, pt, pv, n, count);
 }
 
+/* jbi_geom_mesh_face's polygons into the frame: add_face, stopping at the
+   first failure (kept in r). */
+typedef struct face_sink {
+    jb_context *jb;
+    const char *fn;
+    jb_result r;
+} face_sink;
+
+static int sink_face(void *user, const jbi_geom_poly *p, int count)
+{
+    face_sink *s = (face_sink *)user;
+
+    s->r = add_face(s->jb, s->fn, p, count);
+    return s->r != JB_OK;
+}
+
 static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *draw)
 {
     char detail[200];
     const jb_mesh *mesh;
     jbi_geom_draw d;
-    jbi_geom_poly p[2];
+    face_sink sink;
     jb_result r;
-    int extent, i, count;
+    int extent, i, sub;
 
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -219,6 +235,11 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     if (draw->tint > 0xffffffu && draw->tint != JB_TINT_BLACK)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: tint 0x%lx is above 0xFFFFFF",
                             fn, (unsigned long)draw->tint);
+    if (draw->subdivision != 0 && draw->subdivision != JB_SUBDIVISION_OFF &&
+        !jbi_scene_subdivision_valid(draw->subdivision))
+        return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT,
+                            "%s: subdivision %d is not 0, JB_SUBDIVISION_OFF (-1) or %d..%d", fn,
+                            draw->subdivision, JBI_SUBDIVISION_MIN, JBI_SUBDIVISION_MAX);
     mesh = draw->mesh;
     r = jbi_geom_check_mesh(mesh, fn, &extent, detail, sizeof detail);
     if (r != JB_OK)
@@ -234,14 +255,14 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     r = begin(jb, fn, &d, draw->model, extent, draw->depth_bias, draw->tint);
     if (r != JB_OK)
         return r;
-    for (i = 0; i < mesh->face_count; i++) {
-        count = jbi_geom_face(&jb->api->scene.gte, &d, mesh, i, p);
-        if (count > 0) {
-            r = add_face(jb, fn, p, count);
-            if (r != JB_OK)
-                return r;
-        }
-    }
+    sub = draw->subdivision == 0 ? jb->api->scene.subdivision : draw->subdivision;
+    d.subdivision = sub > 0 ? sub : 0;
+    sink.jb = jb;
+    sink.fn = fn;
+    sink.r = JB_OK;
+    for (i = 0; i < mesh->face_count; i++)
+        if (jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, i, sink_face, &sink) != 0)
+            return sink.r;
     return JB_OK;
 }
 

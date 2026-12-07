@@ -338,6 +338,11 @@ typedef struct jb_config {
        JB_FRAME_ALPHA_OPAQUE (0, the default: 255 everywhere) or
        JB_FRAME_ALPHA_MASK; anything else is JB_ERROR_INVALID_ARGUMENT. */
     int frame_alpha;
+    /* Subdivision of the friendly level's mesh faces, as
+       jb_set_subdivision: 0 (the default, the console's look) for none, or
+       8 to 1023, the longest edge in 1x pixels a face keeps before it is
+       cut; anything else is JB_ERROR_INVALID_ARGUMENT. */
+    int subdivision;
 } jb_config;
 
 /* jb_config's capacities: the defaults (for 0) and the largest values. */
@@ -355,6 +360,10 @@ enum { JB_GEOMETRY_GTE = 0, JB_GEOMETRY_FLOAT = 1 };
    Later releases may add modes after these; this one refuses any
    other value. */
 enum { JB_FRAME_ALPHA_OPAQUE = 0, JB_FRAME_ALPHA_MASK = 1 };
+
+/* jb_mesh_draw.subdivision: no subdivision for that draw, whatever the
+   context's (jb_set_subdivision). */
+enum { JB_SUBDIVISION_OFF = -1 };
 
 /*
  * A new context, or NULL. config NULL means all defaults. *result (when
@@ -496,6 +505,19 @@ JB_API const char *jb_error_string(const jb_context *jb);
  * part of the console's state: jb_set_scale and GP1(00h) leave it as it
  * is.
  *
+ * jb_set_subdivision: whether the friendly level's mesh draws (jb_draw_mesh,
+ * jb_draw_mesh_ex) cut a face that is large on the screen into smaller
+ * pieces, as console games did to keep affine texturing from wobbling: 0
+ * (the default, jb_config.subdivision) for none, or a threshold of 8 to
+ * 1023, the longest edge in 1x pixels on the screen a face keeps before it
+ * is cut. Anything else is JB_ERROR_INVALID_ARGUMENT, with the threshold
+ * left as it was. A mesh draw takes it as it is when the draw is called,
+ * unless its jb_mesh_draw.subdivision sets its own; 3D drawing ("What a
+ * face becomes", Subdivided) says what it does. It applies at every scale
+ * and on every backend, with every other option, and does not affect the
+ * console level, 2D draws, billboards or 3D lines. It is no part of the
+ * console's state: jb_set_scale and GP1(00h) leave it as it is.
+ *
  * What each drawing switch changes, by scale:
  *   option               at 1x                        above 1x
  *   precise vertices     nothing                      the scaled picture:
@@ -513,6 +535,8 @@ JB_API const char *jb_error_string(const jb_context *jb);
  *                                                     been drawn dithered
  *   CLUT cache           both, the same way           both
  *   widescreen           the display's width          the same
+ *   subdivision          the 1x VRAM (mesh draws'     both, the same way
+ *                        large faces drawn as pieces)
  * Rectangles keep their integer positions with every option.
  */
 JB_API jb_result jb_set_scale(jb_context *jb, int scale);
@@ -523,6 +547,7 @@ JB_API jb_result jb_set_clut_cache(jb_context *jb, int on);
 JB_API jb_result jb_set_widescreen(jb_context *jb, int on);
 JB_API jb_result jb_set_geometry(jb_context *jb, int geometry);
 JB_API jb_result jb_set_frame_alpha(jb_context *jb, int mode);
+JB_API jb_result jb_set_subdivision(jb_context *jb, int threshold);
 
 /* ------------------------------------------------------------------------ */
 /* The GPU's ports */
@@ -2512,6 +2537,76 @@ typedef struct jb_mesh {
  *     the GTE projects such a vertex to 1022 (its divide and whole IR),
  *     and a clipped face keeps that so as to meet an exact neighbour on
  *     their shared edge (a known limit).
+ *   - Subdivided (off unless asked for: jb_set_subdivision, or
+ *     jb_mesh_draw.subdivision): with a threshold of N pixels, a face that
+ *     is drawn (not culled, as above) and has an edge longer than N on the
+ *     screen is cut into smaller triangles and quads in model space, as
+ *     console games cut large polygons, and those pieces are drawn in its
+ *     place, so that each is textured affinely over a shorter span: the
+ *     console's texture wobble grows with a polygon's size and with how
+ *     much its depth changes across it. A face with no edge longer than N
+ *     is drawn exactly as without subdivision.
+ *     The length of an edge is found from its two ends alone, and is the
+ *     same whichever comes first: with both ends at the near plane or
+ *     beyond, its length on the screen, from the exact projection of its
+ *     ends (on the GTE path from the GTE's exact sums, in integers); with
+ *     an end nearer than the near plane or behind the camera, where it has
+ *     no length on the screen, H times its length in view space over the
+ *     near plane's depth, the length it would have lying across the view
+ *     at the near plane. An edge longer than N is cut at its middle, and
+ *     each half again while it is longer than N, at most 4 times deep, so
+ *     an edge of the mesh becomes at most 16 pieces, and every face that
+ *     has it cuts it at the same points. Inside the face the cuts are
+ *     joined: a triangle cut on one edge becomes two triangles (from the
+ *     middle to the opposite corner), on two a triangle and a quad (the
+ *     corner between them cut off), on three four triangles; a quad cut on
+ *     two opposite edges becomes two quads, on all four four quads
+ *     (through the average of its corners), and otherwise triangles (each
+ *     cut corner cut off, and on three edges the triangle of the three
+ *     middles) and one quad. Each step makes at most four pieces of one,
+ *     and the new edges inside a face have one step fewer left than the
+ *     most any edge cut there had, so a face is cut at most 4 steps deep,
+ *     into at most 256 pieces.
+ *     A new vertex is the exact average of its edge's ends (a quad's
+ *     centre of its corners): position, colour before lighting, u, v and
+ *     normal, the normal brought back to length 4096 where the ends'
+ *     normals differ (an average of unit normals is shorter, and would
+ *     light the middle darker). It is then rounded to what a mesh's vertex
+ *     holds: the position to the GTE's integers (after the power of two
+ *     the mesh is multiplied by, Scene geometry) on the GTE path and
+ *     exactly on the float path, colours and u, v to whole numbers, the
+ *     normal to 4.12; every rounding to the nearest, halves away from
+ *     zero, so the same from either end.
+ *     Each piece is then drawn as a face is, by everything above (projected,
+ *     lit and fogged at its own vertices by the GTE's commands or the float
+ *     path's, exact or clipped and cut to the frame), but for two things it
+ *     takes from its face: it is never culled on its own (each output that
+ *     draws the face draws all of its pieces), and it goes in the face's
+ *     bucket (for a face the near or far plane or the band cut into two
+ *     polygons, the bucket of the average depth of all their vertices), in
+ *     the order the pieces are made. So an exact piece draws exactly what
+ *     console code drawing that piece's vertices through the GTE's
+ *     registers, with jb_prim_poly into the face's bucket, would draw.
+ *     Faces of one draw meet along the same cuts, so a subdivided mesh has
+ *     no cracks. So do faces of draws with the same threshold, camera and
+ *     model matrix that share vertices exactly (a terrain drawn in pieces);
+ *     but two draws whose faces meet with different thresholds, or one
+ *     subdivided and one not, can cut their shared edges differently, and
+ *     a vertex of one in the middle of the other's edge (a T-junction) can
+ *     leave a crack of a pixel or so between them: draw meshes that meet
+ *     with one threshold.
+ *     Costs and differences: every piece is at least one record (The
+ *     frame) and counts against jb_config.max_primitives (a frame that
+ *     fills up returns JB_ERROR_OUT_OF_MEMORY, the pieces recorded before
+ *     kept). The new vertices are rounded to the screen as every vertex is
+ *     (whole pixels, and with precise vertices 1/256 pixel), so a face's
+ *     outline runs through them and can move from the whole face's
+ *     straight edges by up to that rounding. Colours are lit and fogged at
+ *     the new vertices, so shading follows the surface more closely than
+ *     the whole face's did. With perspective-correct texturing the texture
+ *     is already right without subdivision: then subdivision only moves
+ *     texels by the rounding of the new vertices' u, v to whole texels,
+ *     changes the shading as above, and costs records.
  *   - Flat (one colour) when all its vertices' colours are equal,
  *     Gouraud otherwise; this matters only for dithering (Drawing).
  *   - Textured with its material's texture, the vertices' u, v counted
@@ -2561,7 +2656,9 @@ typedef struct jb_mesh {
 JB_API jb_result jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model);
 
 /*
- * A mesh with per-draw settings:
+ * A mesh with per-draw settings. Zero the whole struct before setting
+ * fields, as for jb_config: it grows at its end, and 0 in a field is what
+ * a program that does not know of it wants.
  *   mesh, model: as jb_draw_mesh's.
  *   depth_bias: world units added to the depth each of its faces is sorted
  *     by (its bucket), negative for nearer; its geometry, clipping and fog
@@ -2573,14 +2670,19 @@ JB_API jb_result jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4
  *   tint: JB_RGB multiplying the colour of each vertex (the material's or
  *     its vertex colour) by tint / 128 a channel, saturated at 255, before
  *     lighting; 0 (or JB_NEUTRAL) for none, JB_TINT_BLACK for black.
+ *   subdivision: 0 for the context's threshold (jb_set_subdivision),
+ *     JB_SUBDIVISION_OFF for no subdivision in this draw, or 8 to 1023,
+ *     this draw's own threshold in 1x pixels (3D drawing, Subdivided).
  * Errors: as jb_draw_mesh's (with this call's name), and draw NULL,
- * depth_bias not finite, tint above 0xFFFFFF (but JB_TINT_BLACK).
+ * depth_bias not finite, tint above 0xFFFFFF (but JB_TINT_BLACK),
+ * subdivision not one of those values.
  */
 typedef struct jb_mesh_draw {
     const jb_mesh *mesh;
     const jb_mat4 *model;
     float depth_bias;
     uint32_t tint;
+    int subdivision;
 } jb_mesh_draw;
 
 JB_API jb_result jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw);

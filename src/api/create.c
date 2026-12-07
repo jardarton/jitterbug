@@ -236,6 +236,10 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
                              "jb_create: frame_alpha %d is neither JB_FRAME_ALPHA_OPAQUE (0) "
                              "nor JB_FRAME_ALPHA_MASK (1)",
                              c.frame_alpha);
+    if (c.subdivision != 0 && !jbi_scene_subdivision_valid(c.subdivision))
+        return create_failed(&c, result, JB_ERROR_INVALID_ARGUMENT,
+                             "jb_create: subdivision %d is not 0 (off) or %d..%d pixels",
+                             c.subdivision, JBI_SUBDIVISION_MIN, JBI_SUBDIVISION_MAX);
     scale = c.scale > 1 ? c.scale : 1;
 
     jbi_config_default(&ic);

@@ -665,6 +665,7 @@ static void draw_mesh(dm_scene *s, const jb_mesh *mesh, const jb_mat4 *m, float 
 {
     jb_mesh_draw d;
 
+    memset(&d, 0, sizeof d); /* the struct grows at its end: zero what this does not set */
     d.mesh = mesh, d.model = m, d.depth_bias = bias, d.tint = tint;
     jb_draw_mesh_ex(s->jb, &d);
 }

@@ -50,6 +50,7 @@ void jbi_frame_init(jb_context *jb, const jb_config *c)
     a->max_records = c->max_primitives > 0 ? c->max_primitives : JB_DEFAULT_MAX_PRIMITIVES;
     a->ot_size = c->ot_size > 0 ? c->ot_size : JB_DEFAULT_OT_SIZE;
     a->scene.geometry = c->geometry;
+    a->scene.subdivision = c->subdivision;
     a->layer = JB_LAYER_OVERLAY;
     if (c->clut_cache_off)
         jbi_set_clut_cache(jb, 0);

@@ -27,6 +27,14 @@
  *   - Three fixed cases of the seam fix (seam_fix_cases): it leaves 1x
  *     and non-precise frames as they were; the precise pass culls on the
  *     positions it draws.
+ *   - Subdivision (subdivision_cases): the equivalence above with faces
+ *     cut into pieces, each piece drawn by console code into its face's
+ *     bucket (affine, 1x to 3x, precise vertices, fog); the walk and a
+ *     closed box with no hole, at 1x and above, with precise vertices and
+ *     without, and no pixel drawn twice but, at whole-pixel positions, on
+ *     a piece less than two pixels thick (which rounding can turn over);
+ *     and a grazing floor's mean texel error against the perspective-
+ *     correct floor falling with the threshold.
  */
 #include "api_test.h"
 
@@ -2741,6 +2749,648 @@ static void seam_fix_cases(void)
     check("seam fix cases: as it is drawn double-sided", (long long)one, (long long)two);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Subdivision (jb_set_subdivision) */
+
+/* Console code for one piece of a face (jbi_geom_subdivide): its vertices
+   through RTPT (RTPS each with fog) and RTPS, lit by NCCS, NCDS or DPCS,
+   into ot at the face's bucket with no culling of its own, as the header
+   says an exact piece draws. */
+static void hand_piece(jb_context *jb, jb_ot *ot, const jbi_geom_draw *d, const jb_material *mat,
+                       const jbi_geom_piece *pc, int bucket)
+{
+    static const int zorder[4] = {0, 1, 3, 2};
+    const jbi_geom_pvert *v[4];
+    int n = pc->n, k, gouraud = 0;
+    uint32_t sxy[4];
+    int32_t ir0[4];
+    jb_poly poly;
+
+    for (k = 0; k < n; k++)
+        v[k] = &pc->v[n == 4 ? zorder[k] : k];
+    if (d->fog) {
+        for (k = 0; k < 3; k++) {
+            hand_vertex(jb, 0, v[k]->gv[0], v[k]->gv[1], v[k]->gv[2]);
+            jb_gte_command(jb, JB_GTE_RTPS);
+            sxy[k] = jb_gte_read(jb, JB_GTE_SXY2);
+            ir0[k] = (int32_t)jb_gte_read(jb, JB_GTE_IR0);
+        }
+    } else {
+        for (k = 0; k < 3; k++)
+            hand_vertex(jb, k, v[k]->gv[0], v[k]->gv[1], v[k]->gv[2]);
+        jb_gte_command(jb, JB_GTE_RTPT);
+        for (k = 0; k < 3; k++) {
+            sxy[k] = jb_gte_read(jb, JB_GTE_SXY0 + k);
+            ir0[k] = 0;
+        }
+    }
+    if (n == 4) {
+        hand_vertex(jb, 0, v[3]->gv[0], v[3]->gv[1], v[3]->gv[2]);
+        jb_gte_command(jb, JB_GTE_RTPS);
+        sxy[3] = jb_gte_read(jb, JB_GTE_SXY2);
+        ir0[3] = (int32_t)jb_gte_read(jb, JB_GTE_IR0);
+    }
+    memset(&poly, 0, sizeof poly);
+    poly.vertices = n;
+    poly.blend = mat->blend;
+    poly.texture = mat->texture;
+    poly.raw = mat->texture != NULL && mat->raw;
+    for (k = 0; k < n; k++) {
+        uint32_t c = v[k]->color;
+
+        if (!mat->unlit) {
+            jb_gte_write(jb, JB_GTE_RGBC, c);
+            hand_vertex(jb, 0, v[k]->normal.x, v[k]->normal.y, v[k]->normal.z);
+            if (d->fog) {
+                jb_gte_write(jb, JB_GTE_IR0, (uint32_t)ir0[k]);
+                jb_gte_command(jb, JB_GTE_NCDS);
+            } else {
+                jb_gte_command(jb, JB_GTE_NCCS);
+            }
+            c = jb_gte_read(jb, JB_GTE_RGB2) & 0xffffff;
+        } else if (d->fog) {
+            jb_gte_write(jb, JB_GTE_RGBC, c);
+            jb_gte_write(jb, JB_GTE_IR0, (uint32_t)ir0[k]);
+            jb_gte_command(jb, JB_GTE_DPCS);
+            c = jb_gte_read(jb, JB_GTE_RGB2) & 0xffffff;
+        }
+        poly.v[k].x = JB_GTE_SX(sxy[k]);
+        poly.v[k].y = JB_GTE_SY(sxy[k]);
+        poly.v[k].color = c;
+        if (mat->texture != NULL) {
+            poly.v[k].u = mat->texture->u + v[k]->u;
+            poly.v[k].v = mat->texture->v + v[k]->v;
+        }
+        gouraud |= c != poly.v[0].color;
+    }
+    poly.gouraud = gouraud;
+    check("hand-written piece added", jb_ot_add_poly(ot, bucket, &poly), JB_OK);
+}
+
+/* The face's own culling and bucket as console code finds them (the
+   first part of hand_face): 0 when culled. */
+static int hand_face_order(jb_context *jb, const jbi_geom_draw *d, const jb_mesh *m, int fi,
+                           int *bucket)
+{
+    static const int zorder[4] = {0, 1, 3, 2};
+    const jb_mesh_face *f = &m->faces[fi];
+    int n = f->vertices, k, sh = d->shift, idx[4];
+    uint32_t sxy[4], otz;
+    int32_t mac0;
+    int64_t b;
+
+    for (k = 0; k < n; k++)
+        idx[k] = f->v[n == 4 ? zorder[k] : k];
+    for (k = 0; k < 3; k++)
+        hand_vertex(jb, k, m->positions[idx[k]].x * (1 << sh), m->positions[idx[k]].y * (1 << sh),
+                    m->positions[idx[k]].z * (1 << sh));
+    jb_gte_command(jb, JB_GTE_RTPT);
+    for (k = 0; k < 3; k++)
+        sxy[k] = jb_gte_read(jb, JB_GTE_SXY0 + k);
+    jb_gte_command(jb, JB_GTE_NCLIP);
+    mac0 = (int32_t)jb_gte_read(jb, JB_GTE_MAC0);
+    if (n == 4) {
+        hand_vertex(jb, 0, m->positions[idx[3]].x * (1 << sh),
+                    m->positions[idx[3]].y * (1 << sh), m->positions[idx[3]].z * (1 << sh));
+        jb_gte_command(jb, JB_GTE_RTPS);
+        sxy[3] = jb_gte_read(jb, JB_GTE_SXY2);
+    }
+    jb_gte_command(jb, n == 4 ? JB_GTE_AVSZ4 : JB_GTE_AVSZ3);
+    otz = jb_gte_read(jb, JB_GTE_OTZ);
+    if (mac0 == 0 && n == 4)
+        mac0 = jb_gte_nclip(sxy[1], sxy[3], sxy[2], NULL);
+    if (mac0 >= 0 && !m->materials[f->material].double_sided)
+        return 0;
+    b = ((int64_t)otz - d->otz_near) * d->ot_size;
+    b = b <= 0 ? 0 : b / ((int64_t)d->otz_far - d->otz_near + 1);
+    *bucket = (int)(b > d->ot_size - 1 ? d->ot_size - 1 : b);
+    return 1;
+}
+
+typedef struct hand_pieces {
+    jb_context *jb;
+    jb_ot *ot;
+    const jbi_geom_draw *d;
+    const jb_material *mat;
+    int bucket, pieces;
+} hand_pieces;
+
+static int hand_piece_fn(void *user, const jbi_geom_piece *pc)
+{
+    hand_pieces *hp = (hand_pieces *)user;
+
+    hand_piece(hp->jb, hp->ot, hp->d, hp->mat, pc, hp->bucket);
+    hp->pieces++;
+    return 0;
+}
+
+/* Counts the pipeline's polygons for a face and how many are exact. */
+typedef struct exact_count {
+    int polys, exact;
+} exact_count;
+
+static int count_exact(void *user, const jbi_geom_poly *p, int count)
+{
+    exact_count *e = (exact_count *)user;
+    int k;
+
+    for (k = 0; k < count; k++) {
+        e->polys++;
+        e->exact += p[k].exact;
+    }
+    return 0;
+}
+
+/*
+ * Equivalence, subdivided: the lit, textured box of equivalence() with
+ * faces cut into pieces (every piece exact, checked through the
+ * pipeline), drawn by jb_draw_mesh, and by console code drawing each
+ * piece's vertices (jbi_geom_subdivide, the GTE's inputs) with the same
+ * registers into the face's bucket, culled as the face is: the same frames.
+ */
+static void equivalence_sub(int scale, int threads, int precise, int persp, int fog, int threshold)
+{
+    jb_context *jb = make(scale, threads, precise, persp);
+    jb_texture tex;
+    static mesh_data md;
+    jbi_geom_draw d;
+    jb_camera cam;
+    jb_ot *ot;
+    jb_result r;
+    uint8_t *a, *b;
+    int w, h, step, pieces = 0, faces = 0, differ = 0, i, extent;
+    exact_count ec;
+    char what[140];
+
+    snprintf(what, sizeof what, "subdivided equivalence %dx, %d threads%s%s%s, threshold %d",
+             scale, threads, precise ? ", precise" : "", persp ? ", perspective" : "",
+             fog ? ", fog" : "", threshold);
+    make_texture(jb, &tex);
+    box(&md, 60, &tex);
+    memset(&cam, 0, sizeof cam);
+    cam.eye.x = 40.0f;
+    cam.eye.y = 90.0f;
+    cam.eye.z = 260.0f;
+    cam.fov_y = 55.0f;
+    check(what, jb_set_camera(jb, &cam), JB_OK);
+    scene_lights(jb, fog);
+    check(what, jb_set_subdivision(jb, threshold), JB_OK);
+    ot = jb_ot_create(jb, jbi_frame_ot_size(jb), 4096, &r);
+    memset(&ec, 0, sizeof ec);
+    for (step = 0; step < 16; step++) {
+        jb_vec3 t = {(float)(step * 7 - 80), (float)(step * 3 - 30), (float)(-step * 9)};
+        jb_vec3 rot = {0.13f * (float)step, 0.29f * (float)step, 0.07f * (float)step};
+        jb_vec3 sc = {1.0f, 0.8f + 0.02f * (float)step, 1.1f};
+        jb_mat4 model = jb_mat4_trs(t, rot, sc);
+
+        jbi_geom_check_mesh(&md.mesh, "t", &extent, what, sizeof what);
+        jbi_frame_size(jb, &w, &h);
+        check(what, jbi_geom_begin(&d, &jb->api->scene, &model, w, h, jbi_frame_ot_size(jb),
+                                   extent, "t", what, sizeof what),
+              JB_OK);
+        jbi_geom_load(&jb->api->scene.gte, &d);
+        d.subdivision = threshold;
+        for (i = 0; i < BOX_F; i++)
+            jbi_geom_mesh_face(&jb->api->scene.gte, &d, &md.mesh, i, count_exact, &ec);
+
+        check(what, jb_begin_frame(jb, JB_RGB(10, 20, 30)), JB_OK);
+        check(what, jb_draw_mesh(jb, &md.mesh, &model), JB_OK);
+        check(what, jb_end_frame(jb), JB_OK);
+        a = copy_frame(jb, &w, &h);
+
+        check(what, jb_begin_frame(jb, JB_RGB(10, 20, 30)), JB_OK);
+        jb_ot_clear(ot);
+        hand_load(jb, &d);
+        for (i = 0; i < BOX_F; i++) {
+            hand_pieces hp;
+
+            memset(&hp, 0, sizeof hp);
+            hp.jb = jb, hp.ot = ot, hp.d = &d;
+            hp.mat = &md.mesh.materials[md.mesh.faces[i].material];
+            if (!hand_face_order(jb, &d, &md.mesh, i, &hp.bucket))
+                continue;
+            jbi_geom_subdivide(&d, &md.mesh, i, hand_piece_fn, &hp, NULL);
+            faces++;
+            pieces += hp.pieces;
+        }
+        check(what, jb_ot_draw(jb, ot), JB_OK);
+        check(what, jb_end_frame(jb), JB_OK);
+        b = copy_frame(jb, &w, &h);
+        if (memcmp(a, b, (size_t)w * (size_t)h * 4) != 0) {
+            int k, n = 0;
+
+            for (k = 0; k < w * h; k++)
+                n += memcmp(a + 4 * k, b + 4 * k, 4) != 0;
+            if (differ++ < 3)
+                printf("  %s step %d: %d pixels differ\n", what, step, n);
+        }
+        free(a);
+        free(b);
+    }
+    check(what, differ, 0);
+    check(what, ec.polys > 0 && ec.exact == ec.polys, 1);
+    check(what, pieces > 3 * faces, 1);
+    printf("%s: 16 frames equal, %d faces as %d pieces\n", what, faces, pieces);
+    jb_ot_destroy(ot);
+    jb_destroy(jb);
+}
+
+/*
+ * The walk through the floor and the wall (coverage) with subdivision, at
+ * a scale, with precise vertices or without: every pixel whose ray meets
+ * the geometry drawn exactly once. At scale s a pixel's centre is at
+ * ((x + 0.5) / s, (y + 0.5) / s) on the 1x screen, and pixels within two
+ * 1x pixels of an outline are left out as before.
+ */
+static int ray_s(double cx, double cy, int w, int hgt, double hh, double ey, double ez, double zn,
+                 double zf)
+{
+    int want = ray_at(cx, cy, w, hgt, hh, ey, ez, zn, zf), i, j;
+
+    for (j = -1; j <= 1; j++)
+        for (i = -1; i <= 1; i++)
+            if (ray_at(cx + 2.0 * i, cy + 2.0 * j, w, hgt, hh, ey, ez, zn, zf) != want)
+                return -1;
+    return want;
+}
+
+/*
+ * Where a piece is thin on the screen: rounded to whole pixels, a piece
+ * less than about a pixel thick can turn over and overlap its neighbours
+ * by a pixel (as console code drawing the same pieces would). The map
+ * (w x h, 1x pixels) marks the bounds, a pixel wider, of every polygon of
+ * mesh (drawn with model and the context's scene at threshold) whose
+ * sub-pixel positions make it less than 2 pixels thick (twice its area
+ * over its longest edge).
+ */
+typedef struct sliver_map {
+    uint8_t *map;
+    int w, h, slivers;
+} sliver_map;
+
+static int mark_slivers(void *user, const jbi_geom_poly *p, int count)
+{
+    sliver_map *sm = (sliver_map *)user;
+    int k, i;
+
+    for (k = 0; k < count; k++) {
+        double area = 0.0, longest = 0.0;
+        int x0 = 1 << 20, x1 = -(1 << 20), y0 = 1 << 20, y1 = -(1 << 20), x, y;
+
+        for (i = 0; i < p[k].n; i++) {
+            const jbi_geom_vertex *a = &p[k].v[i], *b = &p[k].v[(i + 1) % p[k].n];
+            double ex = (b->sx - a->sx) / 256.0, ey = (b->sy - a->sy) / 256.0;
+            double len = sqrt(ex * ex + ey * ey);
+
+            area += (a->sx / 256.0) * (b->sy / 256.0) - (b->sx / 256.0) * (a->sy / 256.0);
+            longest = len > longest ? len : longest;
+            x0 = a->x < x0 ? a->x : x0;
+            x1 = a->x > x1 ? a->x : x1;
+            y0 = a->y < y0 ? a->y : y0;
+            y1 = a->y > y1 ? a->y : y1;
+        }
+        if (!(fabs(area) < 4.0 * longest)) /* area: twice the area */
+            continue;
+        sm->slivers++;
+        for (y = y0 - 1; y <= y1 + 1; y++)
+            for (x = x0 - 1; x <= x1 + 1; x++)
+                if (x >= 0 && x < sm->w && y >= 0 && y < sm->h)
+                    sm->map[y * sm->w + x] = 1;
+    }
+    return 0;
+}
+
+static void slivers(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model, int threshold,
+                    sliver_map *sm)
+{
+    jbi_geom_draw d;
+    char detail[200];
+    int extent, fi;
+
+    jbi_frame_size(jb, &sm->w, &sm->h);
+    sm->map = must_alloc((size_t)sm->w * (size_t)sm->h);
+    sm->slivers = 0;
+    jbi_geom_check_mesh(mesh, "t", &extent, detail, sizeof detail);
+    check("slivers", jbi_geom_begin(&d, &jb->api->scene, model, sm->w, sm->h,
+                                    jbi_frame_ot_size(jb), extent, "t", detail, sizeof detail),
+          JB_OK);
+    jbi_geom_load(&jb->api->scene.gte, &d);
+    d.subdivision = threshold;
+    for (fi = 0; fi < mesh->face_count; fi++)
+        jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, fi, mark_slivers, sm);
+}
+
+/*
+ * The walk through the floor and the wall (coverage) with subdivision, at
+ * a scale, with precise vertices or without: no hole anywhere. With
+ * precise vertices above 1x (sub-pixel positions) no pixel drawn twice
+ * either; at whole-pixel positions a pixel drawn twice only on a piece
+ * less than 2 pixels thick (sliver_map), where rounding can turn it over.
+ */
+static void coverage_sub(int mode, int scale, int precise, int threshold)
+{
+    jb_context *jb = make(scale, 1, precise, 0);
+    static big_mesh m;
+    jb_camera cam;
+    int step, w, h, w1, h1, holes = 0, doubles = 0, on_slivers = 0, checked = 0, x, y;
+    int records = 0, sub_pixel = scale > 1 && precise;
+    char name[96];
+
+    snprintf(name, sizeof name, "subdivided walk (%s, %dx%s, threshold %d)",
+             mode == JB_GEOMETRY_GTE ? "GTE" : "float", scale, precise ? ", precise" : "",
+             threshold);
+    make_floor(&m);
+    jb_set_geometry(jb, mode);
+    jb_set_dither(jb, 0);
+    jb_set_subdivision(jb, threshold);
+    for (step = 0; step < 40; step += 3) {
+        double ez = 700.0 - step * 30.0, ey = 60.0;
+        const uint8_t *px;
+        double hh, zn, zf;
+        jbi_geom_draw d;
+        sliver_map sm;
+        char detail[200];
+
+        memset(&cam, 0, sizeof cam);
+        cam.eye.y = (float)ey;
+        cam.eye.z = (float)ez;
+        cam.target.y = (float)ey;
+        cam.target.z = (float)ez - 100.0f;
+        cam.z_near = 40.0f;
+        cam.z_far = 3000.0f;
+        check(name, jb_set_camera(jb, &cam), JB_OK);
+        check(name, jb_begin_frame(jb, 0), JB_OK);
+        check(name, jb_draw_mesh(jb, &m.mesh, NULL), JB_OK);
+        records += jb->api->frame_ot->count;
+        check(name, jb_end_frame(jb), JB_OK);
+        px = jb_frame(jb, &w, &h);
+        jbi_frame_size(jb, &w1, &h1);
+        jbi_geom_begin(&d, &jb->api->scene, NULL, w1, h1, 16, 0, "t", detail, sizeof detail);
+        if (mode == JB_GEOMETRY_GTE) {
+            hh = (double)d.r.h;
+            zn = (double)d.near_z / d.scale;
+        } else {
+            hh = (double)d.fh;
+            zn = 40.0;
+        }
+        zf = 3000.0;
+        slivers(jb, &m.mesh, NULL, threshold, &sm);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                int want = ray_s((x + 0.5) / scale, (y + 0.5) / scale, w1, h1, hh, ey, ez, zn, zf);
+                int layers = (px[4 * (y * w + x)] + 33) / 66;
+
+                if (want < 0)
+                    continue;
+                checked++;
+                holes += layers < want;
+                if (layers > want && !sub_pixel && sm.map[(y / scale) * w1 + x / scale])
+                    on_slivers++;
+                else if (layers > want)
+                    doubles++;
+            }
+        free(sm.map);
+    }
+    printf("%s: %d pixels checked over 14 frames (%d records), %d holes, %d drawn twice (and "
+           "%d on slivers)\n",
+           name, checked, records, holes, doubles, on_slivers);
+    check(name, holes, 0);
+    check(name, doubles, 0);
+    jb_destroy(jb);
+}
+
+/* A closed box from outside, its faces cut into pieces: no hole inside
+   its outline (two 1x pixels in from the whole box's), and no pixel drawn
+   twice but as coverage_sub allows. */
+static void closed_sub(int mode, int scale, int precise, int threshold)
+{
+    jb_context *jb = make(scale, 1, precise, 0);
+    static mesh_data md;
+    jb_mat4 model;
+    uint8_t *whole;
+    const uint8_t *px;
+    int w, h, x, y, i, step, inner = 0, holes = 0, twice = 0, on_slivers = 0, whole_twice = 0;
+    int sub_pixel = scale > 1 && precise;
+    char name[96];
+
+    snprintf(name, sizeof name, "subdivided closed box (%s, %dx%s, threshold %d)",
+             mode == JB_GEOMETRY_GTE ? "GTE" : "float", scale, precise ? ", precise" : "",
+             threshold);
+    jb_set_geometry(jb, mode);
+    jb_set_dither(jb, 0);
+    box(&md, 80, NULL);
+    for (i = 0; i < 2; i++) {
+        md.mats[i].unlit = 1;
+        md.mats[i].color = JB_RGB(64, 64, 64);
+        md.mats[i].blend = JB_BLEND_ADD;
+    }
+    for (step = 0; step < 8; step++) {
+        sliver_map sm;
+
+        model = jb_mat4_trs((jb_vec3){20.0f * step - 60.0f, 10.0f, -260.0f - 25.0f * step},
+                            (jb_vec3){0.5f + 0.31f * step, 0.7f + 0.17f * step, 0.1f * step},
+                            (jb_vec3){1, 1, 1});
+        jb_set_subdivision(jb, 0);
+        jb_begin_frame(jb, 0);
+        jb_draw_mesh(jb, &md.mesh, &model);
+        jb_end_frame(jb);
+        whole = copy_frame(jb, &w, &h);
+        jb_set_subdivision(jb, threshold);
+        jb_begin_frame(jb, 0);
+        jb_draw_mesh(jb, &md.mesh, &model);
+        check(name, jb_end_frame(jb), JB_OK);
+        px = jb_frame(jb, &w, &h);
+        slivers(jb, &md.mesh, &model, threshold, &sm);
+        for (y = 2 * scale; y < h - 2 * scale; y++)
+            for (x = 2 * scale; x < w - 2 * scale; x++) {
+                int k = 4 * (y * w + x), dx, dy, in = 1;
+
+                whole_twice += whole[k] > 100;
+                if (px[k] > 100 && !sub_pixel && sm.map[(y / scale) * sm.w + x / scale])
+                    on_slivers++;
+                else
+                    twice += px[k] > 100;
+                for (dy = -2 * scale; dy <= 2 * scale && in; dy += scale)
+                    for (dx = -2 * scale; dx <= 2 * scale && in; dx += scale)
+                        in = whole[4 * ((y + dy) * w + x + dx)] != 0;
+                if (!in)
+                    continue;
+                inner++;
+                holes += px[k] == 0;
+            }
+        free(sm.map);
+        free(whole);
+    }
+    printf("%s: %d pixels inside, %d holes, %d drawn twice (and %d on slivers; %d whole)\n",
+           name, inner, holes, twice, on_slivers, whole_twice);
+    check(name, inner > 10000, 1);
+    check(name, holes, 0);
+    check(name, twice, 0);
+    check(name, whole_twice, 0);
+    jb_destroy(jb);
+}
+
+/*
+ * Less wobble: a large floor seen at a grazing angle, textured with a
+ * texture whose every texel's colour says where it is (u and v in its
+ * channels), drawn affinely without subdivision and at falling
+ * thresholds: the mean distance, in texels, between the texel each pixel
+ * shows and the one the same floor drawn perspective-correctly shows
+ * there falls as the threshold does.
+ */
+static void texel_at_px(const uint8_t *p, int *u, int *v)
+{
+    int r = p[0] >> 3, g = p[1] >> 3, b = p[2] >> 3;
+
+    *u = r * 2 + (b >> 1);
+    *v = g * 2 + (b & 1);
+}
+
+static double wobble_error(int mode, int threshold, uint8_t **ref, int *records)
+{
+    jb_config c;
+    jb_context *jb;
+    static mesh_data md;
+    uint16_t texels[64 * 64];
+    jb_texture_desc td;
+    jb_texture tex;
+    jb_camera cam;
+    jb_mesh_draw draw;
+    const uint8_t *px;
+    int w, h, i, n = 0, persp = threshold < 0;
+    double sum = 0.0;
+
+    memset(&c, 0, sizeof c);
+    c.perspective_correct = persp;
+    jb = must_create(&c);
+    jb_set_geometry(jb, mode);
+    jb_set_dither(jb, 0);
+    for (i = 0; i < 64 * 64; i++) {
+        int u = i % 64, v = i / 64;
+
+        texels[i] = (uint16_t)JB_RGB15(u >> 1, v >> 1, ((u & 1) << 1) | (v & 1));
+    }
+    memset(&td, 0, sizeof td);
+    td.width = td.height = 64;
+    td.depth = JB_TEX_15BIT;
+    td.texels = texels;
+    check("wobble texture", jb_texture_create(jb, &td, &tex), JB_OK);
+    memset(&md, 0, sizeof md);
+    /* One quad, 1200 x 2400, from under the camera to far ahead. */
+    md.pos[0].x = -600, md.pos[0].y = 0, md.pos[0].z = 200;
+    md.pos[1].x = 600, md.pos[1].y = 0, md.pos[1].z = 200;
+    md.pos[2].x = 600, md.pos[2].y = 0, md.pos[2].z = -2200;
+    md.pos[3].x = -600, md.pos[3].y = 0, md.pos[3].z = -2200;
+    md.uv[0] = 0, md.uv[1] = 63, md.uv[2] = 63, md.uv[3] = 63;
+    md.uv[4] = 63, md.uv[5] = 0, md.uv[6] = 0, md.uv[7] = 0;
+    md.faces[0].vertices = 4;
+    md.faces[0].v[0] = 0, md.faces[0].v[1] = 1, md.faces[0].v[2] = 2, md.faces[0].v[3] = 3;
+    md.mats[0].texture = &tex;
+    md.mats[0].unlit = 1;
+    md.mesh.vertex_count = 4;
+    md.mesh.positions = md.pos;
+    md.mesh.uv = md.uv;
+    md.mesh.face_count = 1;
+    md.mesh.faces = md.faces;
+    md.mesh.material_count = 1;
+    md.mesh.materials = md.mats;
+    memset(&cam, 0, sizeof cam);
+    cam.eye.x = 37.0f, cam.eye.y = 70.0f, cam.eye.z = 260.0f;
+    cam.target.x = 80.0f, cam.target.y = 20.0f, cam.target.z = -400.0f;
+    cam.z_near = 20.0f;
+    jb_set_camera(jb, &cam);
+    memset(&draw, 0, sizeof draw);
+    draw.mesh = &md.mesh;
+    draw.subdivision = threshold > 0 ? threshold : JB_SUBDIVISION_OFF;
+    jb_begin_frame(jb, JB_RGB(0, 0, 255)); /* blue 31: no texel's (at most 3) */
+    check("wobble draw", jb_draw_mesh_ex(jb, &draw), JB_OK);
+    *records = jb->api->frame_ot->count;
+    jb_end_frame(jb);
+    px = jb_frame(jb, &w, &h);
+    if (persp) {
+        *ref = must_alloc((size_t)w * (size_t)h * 4);
+        memcpy(*ref, px, (size_t)w * (size_t)h * 4);
+    } else {
+        for (i = 0; i < w * h; i++) {
+            int u0, v0, u1, v1;
+
+            if (px[4 * i + 2] >> 3 > 3 || (*ref)[4 * i + 2] >> 3 > 3)
+                continue; /* the clear colour in either */
+            texel_at_px(px + 4 * i, &u0, &v0);
+            texel_at_px(*ref + 4 * i, &u1, &v1);
+            sum += (double)(abs(u0 - u1) + abs(v0 - v1));
+            n++;
+        }
+    }
+    jb_destroy(jb);
+    return n > 0 ? sum / n : 0.0;
+}
+
+static void less_wobble(int mode)
+{
+    static const int thresholds[] = {0, 256, 128, 64, 32, 16, 8};
+    const char *name = mode == JB_GEOMETRY_GTE ? "GTE" : "float";
+    uint8_t *ref = NULL;
+    double prev = 1e30, e[7];
+    int i, records[7], r;
+    char what[96];
+
+    wobble_error(mode, -1, &ref, &r);
+    printf("less wobble (%s): mean texel error against perspective-correct (records):", name);
+    for (i = 0; i < 7; i++) {
+        e[i] = wobble_error(mode, thresholds[i], &ref, &records[i]);
+        printf(" %s%d %.3f (%d)", thresholds[i] ? "" : "off", thresholds[i], e[i], records[i]);
+    }
+    printf("\n");
+    /* Each threshold down to 16 no worse than the one above it, the
+       first halvings far better, and at 8 a twentieth of none's or less
+       (by 16 the depth cap, 16 pieces an edge, is what limits it, and 8
+       is within 2% of 16: what is left is mostly the new vertices' u, v
+       rounded to whole texels). */
+    snprintf(what, sizeof what, "less wobble (%s): 8 as 16", name);
+    check(what, e[6] <= e[5] * 1.02, 1);
+    for (i = 0; i < 6; i++) {
+        snprintf(what, sizeof what, "less wobble (%s): threshold %d no worse than the one before",
+                 name, thresholds[i]);
+        check(what, e[i] <= prev, 1);
+        prev = e[i];
+    }
+    snprintf(what, sizeof what, "less wobble (%s): 256, 128, 64 and 32 each better", name);
+    check(what, e[1] < e[0] && e[2] < e[1] && e[3] < e[2] && e[4] < e[3], 1);
+    snprintf(what, sizeof what, "less wobble (%s): at 8 a twentieth of none's or less", name);
+    check(what, e[6] * 20 <= e[0], 1);
+    free(ref);
+}
+
+static void subdivision_cases(void)
+{
+    /* Affine only, and precise vertices with pieces of 24 pixels and more:
+       an exact face (and so a piece) can differ from console code in its
+       sub-pixel positions and depths where two vertices share an integer
+       position (the header, 3D drawing: the GTE's table then has one
+       record for both), and many small pieces make that common; at 1x
+       with affine texturing it never differs, at any threshold. */
+    equivalence_sub(1, 1, 0, 0, 0, 24);
+    equivalence_sub(1, 1, 0, 0, 1, 16);
+    equivalence_sub(2, 4, 1, 0, 0, 24);
+    equivalence_sub(2, 1, 1, 0, 1, 24);
+    equivalence_sub(1, 1, 0, 0, 0, 8);
+    equivalence_sub(3, 1, 1, 0, 0, 40);
+    coverage_sub(JB_GEOMETRY_GTE, 1, 0, 16);
+    coverage_sub(JB_GEOMETRY_FLOAT, 1, 0, 16);
+    coverage_sub(JB_GEOMETRY_GTE, 1, 0, 8);
+    coverage_sub(JB_GEOMETRY_GTE, 2, 0, 32);
+    coverage_sub(JB_GEOMETRY_GTE, 2, 1, 24);
+    coverage_sub(JB_GEOMETRY_FLOAT, 2, 1, 12);
+    closed_sub(JB_GEOMETRY_GTE, 1, 0, 16);
+    closed_sub(JB_GEOMETRY_FLOAT, 1, 0, 8);
+    closed_sub(JB_GEOMETRY_GTE, 2, 1, 12);
+    closed_sub(JB_GEOMETRY_FLOAT, 3, 1, 24);
+    closed_sub(JB_GEOMETRY_GTE, 2, 0, 8);
+    less_wobble(JB_GEOMETRY_GTE);
+    less_wobble(JB_GEOMETRY_FLOAT);
+}
+
 int main(void)
 {
     equivalence(1, 1, 0, 0, 0);
@@ -2767,5 +3417,6 @@ int main(void)
     bias_and_plane_cases();
     property_cases();
     seam_fix_cases();
+    subdivision_cases();
     return finish("api_draw3d");
 }

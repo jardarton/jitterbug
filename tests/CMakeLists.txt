@@ -932,11 +932,15 @@ endif()
 #                 (the same frames at 1x to 3x, precise and perspective,
 #                 fog, 1 and 4 threads), a walk through a floor and a wall
 #                 with no holes and no pixel twice, culling, ordering,
-#                 billboards, 3D lines, every error (api_draw3d.c). Built
+#                 billboards, 3D lines, every error, and the same for
+#                 subdivided meshes (pieces against console code, no
+#                 holes, overlaps only on slivers rounding turns over, less
+#                 wobble as the threshold falls) (api_draw3d.c). Built
 #                 from the library's sources, like api_records.
 #   draw3d_scene  a 3D scene's frames against draw3d_scene.txt, the same
 #                 file for every build (docs/determinism.md): both paths,
-#                 1x, 2x, precise vertices, perspective-correct.
+#                 1x, 2x, precise vertices, perspective-correct, and
+#                 subdivision at 1x, 2x and 3x.
 add_executable(test_api_draw3d api_draw3d.c ${JB_API_SOURCES})
 set_target_properties(test_api_draw3d PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)

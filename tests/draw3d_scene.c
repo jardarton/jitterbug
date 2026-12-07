@@ -23,14 +23,22 @@
 typedef struct {
     const char *name;
     int scale, precise, perspective, geometry, frames;
+    int subdivision; /* jb_config.subdivision */
 } run_def;
 
 static const run_def runs[] = {
-    {"gte1", 1, 0, 0, JB_GEOMETRY_GTE, 20},   {"gte2", 2, 0, 0, JB_GEOMETRY_GTE, 10},
-    {"gte2precise", 2, 1, 0, JB_GEOMETRY_GTE, 10},
-    {"gte1perspective", 1, 0, 1, JB_GEOMETRY_GTE, 10},
-    {"gte2both", 2, 1, 1, JB_GEOMETRY_GTE, 10}, {"float1", 1, 0, 0, JB_GEOMETRY_FLOAT, 20},
-    {"float2both", 2, 1, 1, JB_GEOMETRY_FLOAT, 10},
+    {"gte1", 1, 0, 0, JB_GEOMETRY_GTE, 20, 0},   {"gte2", 2, 0, 0, JB_GEOMETRY_GTE, 10, 0},
+    {"gte2precise", 2, 1, 0, JB_GEOMETRY_GTE, 10, 0},
+    {"gte1perspective", 1, 0, 1, JB_GEOMETRY_GTE, 10, 0},
+    {"gte2both", 2, 1, 1, JB_GEOMETRY_GTE, 10, 0}, {"float1", 1, 0, 0, JB_GEOMETRY_FLOAT, 20, 0},
+    {"float2both", 2, 1, 1, JB_GEOMETRY_FLOAT, 10, 0},
+    /* Subdivision (jb_set_subdivision): GTE and float, 1x and above,
+       precise vertices and perspective-correct textures. */
+    {"gte1sub16", 1, 0, 0, JB_GEOMETRY_GTE, 20, 16},
+    {"gte2sub24precise", 2, 1, 0, JB_GEOMETRY_GTE, 10, 24},
+    {"gte3sub8both", 3, 1, 1, JB_GEOMETRY_GTE, 5, 8},
+    {"float1sub16", 1, 0, 0, JB_GEOMETRY_FLOAT, 20, 16},
+    {"float2sub32both", 2, 1, 1, JB_GEOMETRY_FLOAT, 10, 32},
 };
 
 static uint64_t fnv(uint64_t h, const uint8_t *p, size_t n)
@@ -282,6 +290,7 @@ static uint64_t play(const run_def *d, int threads)
     c.precise_vertices = d->precise;
     c.perspective_correct = d->perspective;
     c.threads = threads;
+    c.subdivision = d->subdivision;
     jb = must_create(&c);
     check("geometry", jb_set_geometry(jb, d->geometry), JB_OK);
     textures(jb);

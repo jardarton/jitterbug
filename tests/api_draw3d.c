@@ -3687,8 +3687,9 @@ static void magnified_cases(void)
  * both before the outputs are applied, could leave out the triangle for
  * overlapping the quad, which that output does not draw (a quad beyond
  * the GPU's limits, 14 pixels at 1x where the outputs given apart cover
- * 16). Float path, H 1000, threshold 740. The pixels at 1x, against the
- * polygons given to the frame one by one.
+ * 16). Float path, H 1000, threshold 740. The frame at 1x, and at 2x
+ * with precise vertices (where the precise pass draws the other polygon),
+ * against the polygons given to the frame one by one.
  */
 typedef struct poly_list {
     int n, count[16];
@@ -3706,7 +3707,7 @@ static int keep_polys(void *user, const jbi_geom_poly *p, int count)
     return 0;
 }
 
-static void disjoint_outputs(void)
+static void disjoint_outputs_at(int scale, int precise)
 {
     static const jb_gte_vec pos[4] = {
         {-41, 811, -997}, {-36, 633, -1000}, {3, -787, -1004}, {4, -728, -1004}};
@@ -3717,6 +3718,7 @@ static void disjoint_outputs(void)
     jb_mat4 model = jb_mat4_identity();
     int pass, lit[2], w, h, k;
     uint8_t *frames[2];
+    char what[96];
 
     memset(&mat, 0, sizeof mat);
     mat.unlit = 1, mat.color = JB_RGB(200, 100, 50);
@@ -3727,7 +3729,7 @@ static void disjoint_outputs(void)
     cam.target.z = -1.0f, cam.projection = 1000.0f;
     model.m[0] = 0.145f, model.m[4] = -0.25f, model.m[12] = -1.18f; /* x row */
     for (pass = 0; pass < 2; pass++) {
-        jb_context *jb = make(1, 1, 0, 0);
+        jb_context *jb = make(scale, 1, precise, 0);
         jb_mesh_draw md;
 
         jb_set_geometry(jb, JB_GEOMETRY_FLOAT);
@@ -3763,9 +3765,11 @@ static void disjoint_outputs(void)
         lit[pass] = count_lit(frames[pass], w, h);
         jb_destroy(jb);
     }
-    printf("disjoint outputs: %d pixels, given one by one %d\n", lit[0], lit[1]);
-    check("disjoint outputs: the frame of its polygons given apart",
-          memcmp(frames[0], frames[1], (size_t)w * (size_t)h * 4) == 0, 1);
+    printf("disjoint outputs at %dx%s: %d pixels, given one by one %d\n", scale,
+           precise ? " precise" : "", lit[0], lit[1]);
+    snprintf(what, sizeof what, "disjoint outputs at %dx%s: the frame of its polygons given apart",
+             scale, precise ? " precise" : "");
+    check(what, memcmp(frames[0], frames[1], (size_t)w * (size_t)h * 4) == 0, 1);
     check("disjoint outputs: drawn", lit[0] > 0, 1);
     free(frames[0]);
     free(frames[1]);
@@ -3955,6 +3959,82 @@ static void dither_split_cases(void)
     jb_destroy(jb);
 }
 
+/*
+ * The bucket of a face the planes cut away whole (its pieces decide): its
+ * corners' depths, each from the depth row alone. Float path, H 4e-33, a
+ * double-sided quad (-1, -1) (1, -1) (1, 1) (-2, 1) scaled 2e38 in x and y
+ * at depth 10000, only its last corner's x beyond float's range (so the
+ * face has no polygon of its own), drawn subdivided after a nearer red
+ * quad at depth 8500: its pieces at depth 10000 must sort behind the red
+ * quad (they took the near plane's depth for the corner, bucket 59 for
+ * 79, in front of the red quad's 67, and covered it).
+ */
+static void overflow_bucket(void)
+{
+    static const jb_gte_vec pos[4] = {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-2, 1, 0}};
+    static const jb_gte_vec near_pos[4] = {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}};
+    jb_mesh_face f = {{0, 1, 2, 3}, 4, 0};
+    jb_material far_mat, near_mat;
+    jb_mesh far_m, near_m;
+    jb_camera cam;
+    jb_mat4 sc = jb_mat4_scale(2e38f, 2e38f, 1.0f);
+    jb_mat4 far_tr = jb_mat4_translate(0.0f, 0.0f, -10000.0f);
+    jb_mat4 near_tr = jb_mat4_translate(0.0f, 0.0f, -8500.0f);
+    jb_mat4 far_model = jb_mat4_mul(&far_tr, &sc), near_model = jb_mat4_mul(&near_tr, &sc);
+    jb_mesh_draw md;
+    jb_context *jb = make(1, 1, 0, 0);
+    const uint8_t *px;
+    int w, h, red, blue, far_alone, near_alone, i;
+
+    memset(&far_mat, 0, sizeof far_mat);
+    far_mat.unlit = 1, far_mat.double_sided = 1, far_mat.color = JB_RGB(0, 0, 200);
+    near_mat = far_mat;
+    near_mat.color = JB_RGB(200, 0, 0);
+    memset(&far_m, 0, sizeof far_m);
+    far_m.vertex_count = 4, far_m.positions = pos, far_m.face_count = 1, far_m.faces = &f;
+    far_m.material_count = 1, far_m.materials = &far_mat;
+    near_m = far_m;
+    near_m.positions = near_pos, near_m.materials = &near_mat;
+    memset(&cam, 0, sizeof cam);
+    cam.target.z = -1.0f, cam.projection = 4e-33f, cam.z_near = 1.0f, cam.z_far = 32000.0f;
+    check("overflow bucket: camera", jb_set_camera(jb, &cam), JB_OK);
+    jb_set_geometry(jb, JB_GEOMETRY_FLOAT);
+    jb_set_dither(jb, 0);
+    /* The far quad alone: some of it drawn (its pieces decide). */
+    jb_begin_frame(jb, 0);
+    memset(&md, 0, sizeof md);
+    md.mesh = &far_m, md.model = &far_model, md.subdivision = 100;
+    check("overflow bucket: the far quad", jb_draw_mesh_ex(jb, &md), JB_OK);
+    jb_end_frame(jb);
+    px = jb_frame(jb, &w, &h);
+    far_alone = count_lit(px, w, h);
+    /* The near quad alone: its pixels. */
+    jb_begin_frame(jb, 0);
+    md.mesh = &near_m, md.model = &near_model, md.subdivision = JB_SUBDIVISION_OFF;
+    check("overflow bucket: the near quad alone", jb_draw_mesh_ex(jb, &md), JB_OK);
+    jb_end_frame(jb);
+    px = jb_frame(jb, &w, &h);
+    near_alone = count_lit(px, w, h);
+    /* The near quad first, then the far one: none of the far one over it. */
+    jb_begin_frame(jb, 0);
+    md.mesh = &near_m, md.model = &near_model, md.subdivision = JB_SUBDIVISION_OFF;
+    check("overflow bucket: the near quad", jb_draw_mesh_ex(jb, &md), JB_OK);
+    md.mesh = &far_m, md.model = &far_model, md.subdivision = 100;
+    check("overflow bucket: the far quad after it", jb_draw_mesh_ex(jb, &md), JB_OK);
+    jb_end_frame(jb);
+    px = jb_frame(jb, &w, &h);
+    red = blue = 0;
+    for (i = 0; i < w * h; i++) {
+        red += px[4 * i] > 100;
+        blue += px[4 * i + 2] > 100;
+    }
+    printf("overflow bucket: the far quad alone %d pixels, the near %d; together %d red, %d blue\n",
+           far_alone, near_alone, red, blue);
+    check("overflow bucket: the far quad drawn", far_alone > 1000, 1);
+    check("overflow bucket: the near quad over the far one, whole", red, near_alone);
+    jb_destroy(jb);
+}
+
 static void subdivision_cases(void)
 {
     /* Affine only, and precise vertices with pieces of 24 pixels and more:
@@ -3983,8 +4063,10 @@ static void subdivision_cases(void)
     less_wobble(JB_GEOMETRY_GTE);
     less_wobble(JB_GEOMETRY_FLOAT);
     leaf_shortcut_cases();
-    disjoint_outputs();
+    disjoint_outputs_at(1, 0);
+    disjoint_outputs_at(2, 1);
     sliver_cases();
+    overflow_bucket();
     dither_split_cases();
     magnified_cases();
 }

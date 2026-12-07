@@ -1756,11 +1756,11 @@ static int edge_long(const jbi_geom_draw *d, const svert *a, const svert *b, int
  * moves by up to half a unit on each axis from where it belongs: the span
  * keeps that within 1/32 of each half's span (so pieces mostly keep their
  * shape, and the outline moves little), and leaves an edge the GTE's input
- * grid is too coarse to cut usefully whole. It cannot bound the move
- * against the face's thickness, which the ends alone do not tell: a face
- * thinner than about half a unit across a cut edge can still have a piece
- * turned over (the header says so). The float path's new vertices are
- * exact. From the ends alone, either first.
+ * grid is too coarse to cut usefully whole. A new vertex still moves by
+ * up to half a unit on each axis, whatever the face's own shape, so a
+ * thin face can have a piece turned over and its outline moved by that
+ * (the header says so). The float path's new vertices are exact. From the
+ * ends alone, either first.
  */
 static int edge_cut(const jbi_geom_draw *d, const svert *a, const svert *b)
 {
@@ -1834,11 +1834,12 @@ static void sub_view(const jbi_geom_draw *d, double pl[6][4], subdiv *c)
     c->sat = d->mode == JB_GEOMETRY_GTE ? 32767.0 * 4096.0 : 1e300;
     if (d->mode != JB_GEOMETRY_GTE) {
         /* The float path's bound is relative to the values, which holds
-           while none is near float's subnormals, whose rounding is a step
-           of 2^-149 whatever the value: with a matrix element (not 0) or
-           the near plane below 2^-80, products of model coordinates
-           (multiples of 1/256) could be subnormal, and nothing is left
-           out. */
+           away from float's subnormals, whose rounding is a step of 2^-149
+           whatever the value. With every matrix element 0 or at least
+           2^-80, and positions on the 1/256 grid, the products and sums
+           of the transform stay multiples of 2^-111, well above the
+           subnormal range; with an element below that, nothing is left
+           out. (The near plane enters no product of the transform.) */
         const double tiny = 0x1p-80;
 
         for (r = 0; r < 3; r++)
@@ -1846,8 +1847,6 @@ static void sub_view(const jbi_geom_draw *d, double pl[6][4], subdiv *c)
                 if (d->g[r][k] != 0.0f && (d->g[r][k] < 0 ? -(double)d->g[r][k]
                                                            : (double)d->g[r][k]) < tiny)
                     c->cull = 0;
-        if (!((double)d->fnear >= tiny))
-            c->cull = 0;
     }
     double h = focal(d), ox = (double)d->width * 0.5, oy = (double)d->height * 0.5;
     double m = (double)SUB_MARGIN, unit = d->mode == JB_GEOMETRY_GTE ? 4096.0 : 1.0;
@@ -2187,8 +2186,21 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
                 v.z = (int32_t)clamp64(floor_d((double)sv[k].view[2] / 4096.0), d->near_z,
                                        d->far_z);
             } else {
-                double z = sv[k].finite ? sv[k].fview[2] : (double)d->fnear;
+                /* The depth row alone, as float_view computes it: an x or
+                   y beyond float's range (which culls the face) says
+                   nothing of the depth. Only a depth that is not finite
+                   itself falls back, to the far plane beyond it, else the
+                   near. */
+                const float *mp3 = sv[k].f.fp;
+                float s = d->g[2][0] * mp3[0];
+                double z;
 
+                s = s + d->g[2][1] * mp3[1];
+                s = s + d->g[2][2] * mp3[2];
+                s = s + d->g[2][3];
+                z = (double)s;
+                if (!finite_d(z))
+                    z = z > 0.0 ? (double)d->ffar : (double)d->fnear;
                 v.zf = z < (double)d->fnear ? (double)d->fnear : z > (double)d->ffar
                                                                      ? (double)d->ffar
                                                                      : z;

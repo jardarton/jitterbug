@@ -2567,13 +2567,16 @@ typedef struct jb_mesh {
  *     on fewer could turn a piece over or bend the outline by pixels (a
  *     mesh of small coordinates magnified by its model matrix); with 32,
  *     no more than 1/32 of each half's span. That bounds the move against
- *     the edge, not against the face's thickness across it, which its ends
- *     alone cannot tell: a face thinner there than about half a GTE input
- *     unit (a sliver, which a model matrix can magnify to pixels) can
- *     still have a new vertex rounded across it, a piece turned over, the
- *     pieces round it overlapping, and its outline moved by up to that
- *     thickness. The float path's new vertices are exact and it has no
- *     such limit. Inside the face the cuts are
+ *     the edge, not against the face: each new vertex is still rounded by
+ *     up to half a GTE input unit on each axis, whatever the face's shape
+ *     (and the projection, with a model matrix that magnifies, can make
+ *     that pixels). So a face thin across a cut edge can have a new vertex
+ *     rounded across it, a piece turned over and the pieces round it
+ *     overlapping, and any face's outline can move by that rounding: the
+ *     triangle (0, 0, 0) (101, 1, 0) (100, 1, 0) at shift 0, 0.01 units
+ *     thick, has its first edge's middle rounded to (51, 1, 0), 0.495
+ *     units off that edge. The float path's new vertices are exact and it
+ *     has no such limit. Inside the face the cuts are
  *     joined: a triangle cut on one edge becomes two triangles (from the
  *     middle to the opposite corner), on two a triangle and a quad (the
  *     corner between them cut off), on three four triangles; a quad cut on

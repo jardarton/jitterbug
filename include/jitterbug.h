@@ -2594,7 +2594,15 @@ typedef struct jb_mesh {
  *     subdivided and one not, can cut their shared edges differently, and
  *     a vertex of one in the middle of the other's edge (a T-junction) can
  *     leave a crack of a pixel or so between them: draw meshes that meet
- *     with one threshold.
+ *     with one threshold. Rounding has one more effect: at whole-pixel
+ *     positions (the 1x VRAM, and the scaled picture without precise
+ *     vertices) it can turn over a piece less than about two pixels thick
+ *     on the screen (a face seen almost edge on, or far away at a grazing
+ *     angle, cut along its length), and the pieces around it then overlap
+ *     by a pixel there, drawing those pixels twice, as console code
+ *     drawing the same pieces would. The scaled picture's 1/256-pixel
+ *     positions with precise vertices leave only far thinner pieces open
+ *     to it.
  *     Costs and differences: every piece is at least one record (The
  *     frame) and counts against jb_config.max_primitives (a frame that
  *     fills up returns JB_ERROR_OUT_OF_MEMORY, the pieces recorded before

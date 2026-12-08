@@ -7,10 +7,10 @@
 //    and the frame's bytes from HEAPU8) and hashed by the page's own hash
 //    function (taken from index.html), gives the hash first-light-headless
 //    gives natively.
-// With THREADS (the threaded module, first-light-threads.js), the module is made
-// with the Workers for that many threads and draws every run on them
-// (fl_web_set_threads, as the page asks), and each run checks that they
-// all started.
+// With THREADS (the threaded module, first-light-threads.js), the module
+// is made with the Workers for that many threads and draws every run on
+// them (fl_web_set_threads, as the page asks), and each run checks that
+// they all started.
 "use strict";
 const fs = require("fs");
 const path = require("path");

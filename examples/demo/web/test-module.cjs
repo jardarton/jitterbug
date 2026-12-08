@@ -6,10 +6,10 @@
 //    parseScript and hash, taken from index.html: the part of its script
 //    before it touches the page), through the module's functions as the
 //    page calls them, gives the hash demo-headless gives natively.
-// With THREADS (the threaded module, demo-threads.js), the module is made
-// with the Workers for that many threads and draws every run on them
-// (dm_web_set_threads, as the page asks), and each run checks that they
-// all started.
+// With THREADS (the threaded module, demo-threads.js), the module
+// is made with the Workers for that many threads and draws every run on
+// them (dm_web_set_threads, as the page asks), and each run checks that
+// they all started.
 "use strict";
 const fs = require("fs");
 const path = require("path");

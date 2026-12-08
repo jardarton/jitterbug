@@ -59,26 +59,33 @@ endif()
 # Threads under emscripten: every object, third_party/ ones included, is
 # compiled for shared memory (-pthread: atomics and bulk memory), and every
 # program links with it. A program's threads run on Web Workers, which it
-# makes before it starts (PTHREAD_POOL_SIZE): the browser starts a new
-# Worker only while the page's thread is back in its event loop, so
-# pthread_create from code the page called, which then waits for that
-# thread, would wait for ever on a Worker made then. Workers are made only
-# beforehand, and a thread beyond them fails to start (EAGAIN,
-# PTHREAD_POOL_SIZE_STRICT=2), which the software backend logs and
-# draws on with the threads it has (jb_set_threads). Node, which starts a
-# Worker at once, makes more there as they are needed.
-# JB_WASM_NODE_POOL: the pool of the programs run under Node (the tests,
-# the headless examples, jb-bench), enough for the 16 threads of the most
-# any test asks for (tests/determinism_threads.c) beside the caller.
-# JB_WASM_PAGE_THREADS: the options of a page's module (examples/*/web)
-# with threads. Its pool is the size the page asks for, as
-# Module.jbPoolSize, given to the module's factory (createDemo({jbPoolSize:
-# 7})): its thread count less one, the page's own thread being the first.
+# makes before it starts (PTHREAD_POOL_SIZE): a browser starts a new Worker
+# only once the page's thread is back in its event loop, so a thread
+# started by a call from the page, which the call then waits for, would
+# never start on a Worker made then. Workers are made only beforehand, and
+# a thread beyond them fails to start (EAGAIN, PTHREAD_POOL_SIZE_STRICT=2),
+# which the software backend logs and draws on with the threads it has
+# (jb_set_threads). Node starts a Worker at once, so there emscripten makes
+# more as they are needed.
+#   JB_WASM_NODE_POOL: the pool of the programs run under Node (the tests,
+#   the headless examples, jb-bench): 16 Workers, more than the 16
+#   threads the tests ask of one context at most (determinism_threads,
+#   api_threads) need beside the caller; any more at once (seed_multi's
+#   own two threads beside its contexts') are made as needed. Making them
+#   adds about 0.1 s to a program's start.
+#   JB_WASM_PAGE_THREADS: a page's module (examples/*/web). Its pool is the
+#   size the page gives its factory as Module.jbPoolSize
+#   (createDemo({jbPoolSize: 7}): the most threads it will ask for, less
+#   its own thread, which is the first of them); none without it.
+# Memory still grows with threads. Emscripten warns that this slows the
+# JavaScript that reads the module's memory, but that is only the page's
+# one look at each frame here: the demo's frame times at 3x under Node
+# were the same with a fixed 256 MB, at 1 and at 8 threads.
 set(JB_WASM_NODE_POOL "")
 set(JB_WASM_PAGE_THREADS "")
 if(EMSCRIPTEN AND JB_WASM_THREADS)
   add_compile_options(-pthread)
-  add_link_options(-pthread -sPTHREAD_POOL_SIZE_STRICT=2)
+  add_link_options(-pthread -sPTHREAD_POOL_SIZE_STRICT=2 -Wno-pthreads-mem-growth)
   set(JB_WASM_NODE_POOL -sPTHREAD_POOL_SIZE=16)
   set(JB_WASM_PAGE_THREADS -sPTHREAD_POOL_SIZE=Module.jbPoolSize)
 endif()

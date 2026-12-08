@@ -205,11 +205,24 @@ const loadScript = src => new Promise((resolve, reject) => {
   s.onerror = () => reject(new Error(src + " did not load"));
   document.head.appendChild(s);
 });
+// A promise, or a rejection if it has not settled in ms (the timer goes
+// when it settles). The threaded module's factory never settles if one of
+// its Workers will not start (emscripten's loader has no way to fail
+// there), so the page gives it 15 s and then takes the single-threaded
+// module; a threaded module ready after that is never used.
+const THREADED_DEADLINE_MS = 15000;
+const within = (promise, ms, what) => {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(what + " did not start in " + ms / 1000 + " s")), ms);
+  })]).finally(() => clearTimeout(timer));
+};
 async function loadModule() {
   if (self.crossOriginIsolated) {
     try {
       await loadScript("first-light-threads.js");
-      return { m: await createFirstLight({ jbPoolSize: threadsAsked - 1 }), threaded: true };
+      return { m: await within(createFirstLight({ jbPoolSize: threadsAsked - 1 }), THREADED_DEADLINE_MS,
+        "first-light-threads.js"), threaded: true };
     } catch (e) {
       console.warn("jitterbug: the threaded module failed, so one thread:", e);
     }
@@ -306,6 +319,9 @@ loadModule().then(({ m, threaded }) => {
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
+}).catch(e => {
+  // Not even the single-threaded module would start.
+  status.textContent = "could not start: " + e.message;
 });
 </script>
 </body>

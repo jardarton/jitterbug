@@ -6,7 +6,7 @@
 <title>jitterbug demo</title>
 <meta name="description" content="An original scene drawn by jitterbug, a C library that renders like the PlayStation GPU, running as WebAssembly.">
 <!-- The beetle of the README's logo (examples/header-images draws it), inline: the page fetches
-     nothing but its module. -->
+     nothing but its module and the service worker's script. -->
 <link rel="icon" type="image/png" href="data:image/png;base64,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">
 <style>
   :root { color-scheme: dark; --bg: #0f0e14; --fg: #dcd8e4; --dim: #9a94a8; --btn: #221f2c;
@@ -254,11 +254,24 @@ const loadScript = src => new Promise((resolve, reject) => {
   s.onerror = () => reject(new Error(src + " did not load"));
   document.head.appendChild(s);
 });
+// A promise, or a rejection if it has not settled in ms (the timer goes
+// when it settles). The threaded module's factory never settles if one of
+// its Workers will not start (emscripten's loader has no way to fail
+// there), so the page gives it 15 s and then takes the single-threaded
+// module; a threaded module ready after that is never used.
+const THREADED_DEADLINE_MS = 15000;
+const within = (promise, ms, what) => {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(what + " did not start in " + ms / 1000 + " s")), ms);
+  })]).finally(() => clearTimeout(timer));
+};
 async function loadModule() {
   if (self.crossOriginIsolated) {
     try {
       await loadScript("demo-threads.js");
-      return { m: await createDemo({ jbPoolSize: threadsMost - 1 }), threaded: true };
+      return { m: await within(createDemo({ jbPoolSize: threadsMost - 1 }), THREADED_DEADLINE_MS,
+        "demo-threads.js"), threaded: true };
     } catch (e) {
       console.warn("jitterbug: the threaded module failed, so one thread:", e);
     }
@@ -323,7 +336,7 @@ loadModule().then(({ m, threaded }) => {
   // the most the page made Workers for, round and round.
   const threadsButton = document.getElementById("threads");
   const showThreads = () => { threadsButton.textContent = "Threads: " + threads; };
-  if (threaded) {
+  if (threaded && threadsMost > 1) {
     threadsButton.hidden = false;
     showThreads();
   }
@@ -373,6 +386,9 @@ loadModule().then(({ m, threaded }) => {
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
+}).catch(e => {
+  // Not even the single-threaded module would start.
+  status.textContent = "could not start: " + e.message;
 });
 </script>
 </body>

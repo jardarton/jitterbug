@@ -1,7 +1,9 @@
 /*
  * The demo in a browser: the scene behind a few functions that the page
  * (index.html) calls through the module emscripten builds (demo.js and
- * demo.wasm). No SDL, no files, one thread. The keyboard is the scene's
+ * demo.wasm, or with JB_WASM_THREADS demo-threads.js and .wasm). No SDL,
+ * no files. One thread unless the page asks for more (dm_web_set_threads),
+ * which only the threaded module can start. The keyboard is the scene's
  * own (dm_key), so the page's keys and buttons, the window's keys and a
  * headless script all do the same thing.
  *
@@ -20,7 +22,15 @@
  *                        precise 4, perspective 5, dither 6, widescreen 7,
  *                        float 8, CLUT cache 9, fog 10, panel 11, paused 12
  *   dm_web_frame()       the current frame number
+ *   dm_web_set_threads(n)  draws on n threads (1 to 64; the pixels are the
+ *                        same at every count), now and after dm_web_init:
+ *                        the threads running, which are fewer than n when
+ *                        no more would start (a single-threaded module,
+ *                        or the threaded one's pool of Workers used up),
+ *                        or minus a jb_result
  */
+#include <stdio.h>
+
 #include <emscripten.h>
 
 #include "scene.h"
@@ -35,12 +45,25 @@ int dm_web_width(void);
 int dm_web_height(void);
 int dm_web_state(void);
 unsigned dm_web_frame(void);
+int dm_web_set_threads(int threads);
 
 /* The page has one scene. */
 static dm_scene scene;
 static dm_switches sw;
 static int ready, paused, frame_w, frame_h;
 static unsigned frame;
+/* The threads asked for, and those that started (from the context's log:
+   jb_set_threads draws on fewer, and says so, when no more would start). */
+static int threads_wanted = 1, threads_running = 1;
+
+static void web_log(void *user, const char *message)
+{
+    int started, asked;
+
+    (void)user;
+    if (sscanf(message, "jitterbug: started only %d of %d", &started, &asked) == 2)
+        threads_running = started;
+}
 
 EMSCRIPTEN_KEEPALIVE int dm_web_init(int scale, int precise, int perspective, int dither, int wide,
                                      int flt, int cache, int fog)
@@ -54,10 +77,10 @@ EMSCRIPTEN_KEEPALIVE int dm_web_init(int scale, int precise, int perspective, in
     sw.scale = scale, sw.precise = precise, sw.perspective = perspective, sw.dither = dither;
     sw.widescreen = wide, sw.geometry = flt ? JB_GEOMETRY_FLOAT : JB_GEOMETRY_GTE;
     sw.clut_cache = cache, sw.fog = fog;
+    sw.log = web_log;
     paused = 0, frame = 0;
-    /* One thread: threads in a browser need cross-origin isolation, and
-       this build has none (a request for more would be clamped to 1). */
-    r = dm_scene_init(&scene, &sw, 1);
+    threads_running = threads_wanted;
+    r = dm_scene_init(&scene, &sw, threads_wanted);
     ready = r == JB_OK;
     return (int)r;
 }
@@ -108,4 +131,26 @@ EMSCRIPTEN_KEEPALIVE int dm_web_state(void)
 EMSCRIPTEN_KEEPALIVE unsigned dm_web_frame(void)
 {
     return frame;
+}
+
+EMSCRIPTEN_KEEPALIVE int dm_web_set_threads(int threads)
+{
+    int before = threads_running;
+    jb_result r;
+
+    if (threads < 1 || threads > 64)
+        return -(int)JB_ERROR_INVALID_ARGUMENT;
+    if (!ready) {
+        threads_wanted = threads;
+        return threads;
+    }
+    if (threads == threads_wanted)
+        return threads_running;
+    threads_running = threads;
+    if ((r = jb_set_threads(scene.jb, threads)) != JB_OK) {
+        threads_running = before; /* the old threads kept */
+        return -(int)r;
+    }
+    threads_wanted = threads;
+    return threads_running;
 }

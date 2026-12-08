@@ -54,9 +54,11 @@ target_link_libraries(demo-headless PRIVATE demo_scene demo_png)
 jb_demo_c99(demo-headless)
 if(EMSCRIPTEN)
   # Under Node: the real file system (expected.txt, PNGs), the exit status,
-  # and memory to grow into for the scaled VRAM.
+  # memory to grow into for the scaled VRAM, and with JB_WASM_THREADS the
+  # Node programs' Workers (JB_WASM_NODE_POOL).
   target_link_options(demo-headless PRIVATE
-    -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=1MB)
+    -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=1MB
+    ${JB_WASM_NODE_POOL})
 endif()
 
 # The frame hashes, stored once (expected.txt) and checked by every build,
@@ -237,17 +239,32 @@ if(EMSCRIPTEN)
   # Node, and it exports what web/web.c marks EMSCRIPTEN_KEEPALIVE.
   add_executable(demo-web web/web.c)
   set_target_properties(demo-web PROPERTIES OUTPUT_NAME demo SUFFIX .js)
+  if(JB_WASM_THREADS)
+    set_target_properties(demo-web PROPERTIES OUTPUT_NAME demo-threads)
+  endif()
   target_link_libraries(demo-web PRIVATE demo_scene)
   jb_demo_c99(demo-web)
   target_link_options(demo-web PRIVATE
     -sMODULARIZE=1 -sEXPORT_NAME=createDemo -sENVIRONMENT=web,node
-    -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sFILESYSTEM=0)
+    -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sFILESYSTEM=0
+    ${JB_WASM_PAGE_THREADS})
   configure_file(web/index.html ${CMAKE_CURRENT_BINARY_DIR}/index.html COPYONLY)
+  # Beside it, the service worker that makes the page cross-origin
+  # isolated where the server does not (third_party/coi-serviceworker),
+  # so that it can take a threaded module.
+  configure_file(${PROJECT_SOURCE_DIR}/third_party/coi-serviceworker/coi-serviceworker.js
+    ${CMAKE_CURRENT_BINARY_DIR}/coi-serviceworker.js COPYONLY)
   if(JB_TESTS)
     # The page's own module under Node: the functions index.html calls
     # exist, and the frames they give hash as expected.txt says.
     add_test(NAME demo_web_module
       COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${CMAKE_CURRENT_SOURCE_DIR}/web/test-module.cjs
         $<TARGET_FILE:demo-web> ${CMAKE_CURRENT_SOURCE_DIR}/web/index.html ${_demo_expected})
+    # The threaded module (JB_WASM_THREADS) draws them on four threads too.
+    if(JB_WASM_THREADS)
+      add_test(NAME demo_web_module_4t
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${CMAKE_CURRENT_SOURCE_DIR}/web/test-module.cjs
+          $<TARGET_FILE:demo-web> ${CMAKE_CURRENT_SOURCE_DIR}/web/index.html ${_demo_expected} 4)
+    endif()
   endif()
 endif()

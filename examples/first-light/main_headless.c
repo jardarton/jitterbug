@@ -68,7 +68,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <stdint.h>
-#include <windows.h> /* MoveFileExA: rename does not replace a file there */
+#include <windows.h> /* CreateFileA, MoveFileExA (rename does not replace a file there) */
 #endif
 
 enum { MAX_ASKED = 64, MAX_RUNS = 32, COLUMNS = 10 };
@@ -297,9 +297,9 @@ static int render(const options *o, int forwarding, unsigned long long *all)
 
 #ifdef _WIN32
 /*
- * Windows lets a file be opened only in a way that every handle already
- * open on it shares, and a file with any handle open on it cannot be
- * replaced. So concurrent recordings of one FILE get in each other's way
+ * Windows lets a file be opened only when the new handle and every handle
+ * already open on it share each other's access, and a file with any handle
+ * open on it cannot be replaced. So concurrent recordings of one FILE get in each other's way
  * for a moment: MoveFileExA is refused (access denied) while another
  * process reads FILE, and keeps the file it renames to FILE open with
  * delete access until it returns, refusing (sharing violation) any open of

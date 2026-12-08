@@ -47,8 +47,14 @@
  * --record rewrites only each run's hash column, everything else of the
  * file kept byte for byte. It writes a new file beside FILE (FILE.N.tmp,
  * created exclusively, so concurrent recordings never share one) and puts
- * it in FILE's place with one atomic rename only once it is complete; on
- * any failure FILE is left as it was.
+ * it in FILE's place with one atomic rename only once it is complete
+ * (FILE replaced whole, never removed first); on any failure FILE is left
+ * as it was and the new file removed. Several recordings of one FILE may
+ * run at once, each replacing it whole in turn. On Windows, where a file
+ * cannot be replaced while it is open, each waits for the others to finish
+ * reading it, and opens it sharing everything, so that another's
+ * replacing it never makes the open fail; a refusal (a file another program
+ * holds, say) is waited out for up to 5 seconds (WAIT_MS) before failing.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -59,6 +65,9 @@
 #include "stb_image_write.h"
 
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
 #include <windows.h> /* MoveFileExA: rename does not replace a file there */
 #endif
 
@@ -286,10 +295,71 @@ static int render(const options *o, int forwarding, unsigned long long *all)
     return status;
 }
 
+#ifdef _WIN32
+/*
+ * Windows lets a file be opened only in a way that every handle already
+ * open on it shares, and a file with any handle open on it cannot be
+ * replaced. So concurrent recordings of one FILE get in each other's way
+ * for a moment: MoveFileExA is refused (access denied) while another
+ * process reads FILE, and keeps the file it renames to FILE open with
+ * delete access until it returns, refusing (sharing violation) any open of
+ * FILE that does not share delete, as the C library's fopen does not.
+ * open_read shares everything, so it is never refused for that, and
+ * replace waits for readers to finish. Both wait out a refusal for up to
+ * WAIT_MS (another program may hold FILE for a moment, too), then fail.
+ */
+enum { WAIT_MS = 5000 };
+
+/* Sleeps a little (1 ms, doubling to 64 ms) unless WAIT_MS have passed
+   since start: 1, or 0 once they have. */
+static int wait_a_little(ULONGLONG start, DWORD *pause)
+{
+    if (GetTickCount64() - start >= WAIT_MS)
+        return 0;
+    Sleep(*pause);
+    if (*pause < 64)
+        *pause *= 2;
+    return 1;
+}
+#endif
+
+/* path opened to read in binary, or NULL. On Windows, shared for reading,
+   writing and deletion, a sharing violation waited out (see WAIT_MS). */
+static FILE *open_read(const char *path)
+{
+#ifdef _WIN32
+    ULONGLONG start = GetTickCount64();
+    DWORD pause = 1;
+
+    for (;;) {
+        HANDLE h = CreateFileA(path, GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        int fd;
+        FILE *fp;
+
+        if (h == INVALID_HANDLE_VALUE) {
+            if (GetLastError() != ERROR_SHARING_VIOLATION || !wait_a_little(start, &pause))
+                return NULL;
+            continue;
+        }
+        if ((fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY)) < 0) {
+            CloseHandle(h);
+            return NULL;
+        }
+        if ((fp = _fdopen(fd, "rb")) == NULL)
+            _close(fd); /* closes h */
+        return fp;
+    }
+#else
+    return fopen(path, "rb");
+#endif
+}
+
 /* The whole of a file, NUL-terminated (free it), or NULL. */
 static char *load(const char *path, size_t *len)
 {
-    FILE *fp = fopen(path, "rb");
+    FILE *fp = open_read(path);
     size_t cap = 4096, n = 0, got;
     char *buf = fp != NULL ? malloc(cap) : NULL;
 
@@ -506,19 +576,23 @@ static int expect(const char *path, const char *name, int threads)
 static int replace(const char *tmp, const char *path)
 {
 #ifdef _WIN32
-    /* Another concurrent writer/reader may briefly hold path open without
-       FILE_SHARE_DELETE; retry briefly on sharing/access conflicts. */
-    for (int i = 0; i < 100; ++i) {
+    /* Refused while another process has path open (a concurrent recording
+       reading it, however it shares it), or for a moment while one renames
+       its own file there: tried again until WAIT_MS have passed. A refusal
+       changes nothing, so path is as it was until the one that succeeds. */
+    ULONGLONG start = GetTickCount64();
+    DWORD pause = 1;
+
+    for (;;) {
         DWORD err;
 
         if (MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             return 1;
         err = GetLastError();
-        if (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION)
+        if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION) ||
+            !wait_a_little(start, &pause))
             return 0;
-        Sleep(1);
     }
-    return 0;
 #else
     return rename(tmp, path) == 0; /* POSIX: atomic, replacing path */
 #endif

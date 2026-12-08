@@ -307,7 +307,7 @@ static inline void jbi_persp_quot(const jbi_i128 *v, int count, const int *lo_k,
 
     if (mpos) {
         s = jbi_w_bitlen(m) - 31;
-        mn = s >= 0 ? jbi_w_lo(jbi_w_shr(m, s)) : jbi_w_lo(m) << -s;
+        mn = s >= 0 ? jbi_w_shr_lo(m, s) : jbi_w_lo(m) << -s;
     }
     for (k = 0; k < count; ++k) {
         jbi_i128 n = v[k + 1];
@@ -323,7 +323,7 @@ static inline void jbi_persp_quot(const jbi_i128 *v, int count, const int *lo_k,
                 out[k] = hi;
                 continue;
             }
-            nn = s >= 0 ? jbi_w_lo(jbi_w_shr(n, s)) : jbi_w_lo(n) << -s;
+            nn = s >= 0 ? jbi_w_shr_lo(n, s) : jbi_w_lo(n) << -s;
             q = jbi_w_udiv64(nn << 22, mn);
         }
         r = (int64_t)(q << (frac - 22)) + bias;

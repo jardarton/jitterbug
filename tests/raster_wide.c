@@ -166,8 +166,10 @@ static void vectors(void)
         check(eqw(jbi_w2_shr(words(a), s), l), "jbi_w2_shr vector", (long long)i);
         check(eqw(jbi_w2_sar(words(a), s), f), "jbi_w2_sar vector", (long long)i);
         check(eqj(jbi_w_sar(jval(a), s), f), "jbi_w_sar vector", (long long)i);
-        if (a >= 0)
+        if (a >= 0) {
             check(eqj(jbi_w_shr(jval(a), s), l), "jbi_w_shr vector", (long long)i);
+            check(jbi_w_shr_lo(jval(a), s) == (u64)l, "jbi_w_shr_lo vector", (long long)i);
+        }
     }
     for (i = 0; i < COUNT(jbt_wide_bits); ++i) {
         const u64 *r = jbt_wide_bits[i];
@@ -337,6 +339,7 @@ static void random_inputs(long long n)
         check(eqj(jbi_w_shl(ja, s), (i128)((u128)a << s)), "jbi_w_shl", t);
         check(eqw(jbi_w2_shl(wa, s), (i128)((u128)a << s)), "jbi_w2_shl", t);
         check(eqj(jbi_w_shr(jval(ra), s), (i128)((u128)ra >> s)), "jbi_w_shr", t);
+        check(jbi_w_shr_lo(jval(ra), s) == (u64)((u128)ra >> s), "jbi_w_shr_lo", t);
         check(eqw(jbi_w2_shr(wa, s), (i128)((u128)a >> s)), "jbi_w2_shr", t);
         check(eqj(jbi_w_sar(ja, s), ref_sar(a, s)), "jbi_w_sar", t);
         check(eqw(jbi_w2_sar(wa, s), ref_sar(a, s)), "jbi_w2_sar", t);

@@ -568,6 +568,17 @@ static inline uint64_t jbi_w_lo(jbi_i128 a)
     return (uint64_t)(jbi_u128)a;
 }
 
+/* The low 64 bits of a >> s, a >= 0, s in 0..127: jbi_w_lo(jbi_w_shr(a,
+   s)), from the two words, as a 128-bit shift by a variable amount is a
+   library call on targets without one (WebAssembly). (hi << 1) << (63 -
+   s) is hi << (64 - s) without a shift by 64 at s = 0. */
+static inline uint64_t jbi_w_shr_lo(jbi_i128 a, int s)
+{
+    uint64_t lo = (uint64_t)(jbi_u128)a, hi = (uint64_t)((jbi_u128)a >> 64);
+
+    return (s & 64) ? hi >> (s & 63) : lo >> s | (hi << 1) << (63 - s);
+}
+
 #else /* !JBI_HAVE_INT128: two 64-bit words */
 
 static inline jbi_w128 jbi_w_words(jbi_i128 a)
@@ -688,6 +699,11 @@ static inline int64_t jbi_w_clamp64(jbi_i128 a, int64_t lo, int64_t hi)
 static inline uint64_t jbi_w_lo(jbi_i128 a)
 {
     return a.lo;
+}
+
+static inline uint64_t jbi_w_shr_lo(jbi_i128 a, int s)
+{
+    return jbi_w2_shr(a, s).lo;
 }
 
 #endif /* JBI_HAVE_INT128 */

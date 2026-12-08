@@ -1,6 +1,9 @@
 # A small subset of `nix flake check`: the clang build with its tests, and
-# the WebAssembly build with its tests under Node. The full check stays the
-# local one (CONTRIBUTING.md). On main, the demo page is published too.
+# the WebAssembly builds, single-threaded and with threads, with their
+# tests under Node. The full check stays the local one (CONTRIBUTING.md).
+# On main, the demo page is published too: packages.demo-web, both of its
+# modules (demo.js, and demo-threads.js for an isolated page) and the
+# service worker that isolates it on GitHub Pages (coi-serviceworker.js).
 name: ci
 
 on:
@@ -27,7 +30,8 @@ jobs:
       # Evaluating the flake overflows the runner's default stack.
       - run: |
           ulimit -s unlimited
-          nix build -L --no-link .#checks.x86_64-linux.clang .#checks.x86_64-linux.wasm
+          nix build -L --no-link .#checks.x86_64-linux.clang .#checks.x86_64-linux.wasm \
+            .#checks.x86_64-linux.wasm-threads
 
   pages:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

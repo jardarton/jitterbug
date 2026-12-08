@@ -40,7 +40,7 @@ nix develop -c cmake --build build-web
 python3 -m http.server -d build-web/examples/first-light 8000
 ```
 
-Serve over HTTP (browsers refuse to load `.wasm` over `file://`). The page has no external dependencies. Check mode runs via URL query parameters: `?frames=300` with optional `&scale=`, `&precise=`, `&perspective=`, `&dither=`, `&widescreen=`, `&float=` and `&clutcache=`.
+Serve over HTTP (browsers refuse to load `.wasm` over `file://`). The page has no external dependencies. `packages.first-light-web` loads the WebAssembly SIMD build only (no fallback module), which requires Chrome 91+, Firefox 89+ or Safari 16.4+; pass `-DJB_WASM_SIMD=OFF` when building by hand for older engines. Check mode runs via URL query parameters: `?frames=300` with optional `&scale=`, `&precise=`, `&perspective=`, `&dither=`, `&widescreen=`, `&float=` and `&clutcache=`.
 
 ## What it shows
 

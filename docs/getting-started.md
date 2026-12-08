@@ -30,6 +30,7 @@ Useful CMake options (defined in [CMakeLists.txt](../CMakeLists.txt)):
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`. Builds the optional Vulkan backend (`jitterbug_vk`) when Vulkan headers and `glslang` are found (`ON` requires them; `OFF` disables it). Under Emscripten, `AUTO` and `ON` build `jitterbug_vk` as a stub with the same header, target (`jitterbug::vulkan`) and `vulkan` package component whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (needing no Vulkan headers or `glslang`). |
 | `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` if the platform's default loader names are not found (overridden at run time by `JB_VULKAN_LOADER`). Used by the Nix flake packages. |
 | `JB_THREADS` | `ON` (`OFF` under Emscripten) | Build the POSIX worker thread pool. `OFF` removes the thread-library dependency. |
+| `JB_WASM_SIMD` | `ON` (Emscripten only) | Enable fixed-width WebAssembly SIMD (`-msimd128`, requiring Chrome 91+, Firefox 89+ or Safari 16.4+); ignored on native builds. Pass `OFF` for a scalar module targeting older engines with identical pixels. |
 | `JB_TOOLS` | `OFF` | Build and install `jb-tex`, `jb-mesh` and `jb-bench`. |
 | `JB_EXAMPLES` | `OFF` | Build `first-light` and `demo` (headless, plus SDL3 windows if SDL3 is found), and `raylib-settings` (native builds when raylib 6, raygui 5.0+ and `jitterbug_vk` are found). |
 | `JB_TESTS` | `ON` (top-level), `OFF` (subproject) | Build and register the CTest suite. |
@@ -119,7 +120,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.5.0
+  GIT_TAG v0.5.1
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -157,7 +158,7 @@ emcmake cmake -S . -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-wasm
 ```
 
-Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.5)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in a compatible browser tab without requiring cross-origin isolation headers. `JB_WASM_SIMD` is `ON` by default (ignored on native builds) and adds `-msimd128` for fixed-width WebAssembly SIMD, which requires Chrome 91+, Firefox 89+ or Safari 16.4+. The flake's web pages (`packages.demo-web`, `packages.first-light-web`) load the SIMD build only, with no fallback module; pass `-DJB_WASM_SIMD=OFF` to build a scalar module for older engines (producing identical pixels). With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.5)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
 
 ## Using the Vulkan backend
 

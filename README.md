@@ -76,7 +76,7 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.5.0
+  GIT_TAG v0.5.1
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -94,12 +94,12 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 - **No depth buffer.** Ordering is by back-to-front depth sorting (an ordering table), just as on the console, so intersecting polygons can sort imperfectly.
 - **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.5.
 - **Vulkan backend scope in 0.5.** `jitterbug_vk` matches the software backend's pixels at 1x–8x and moves drawing off the CPU, but reads frames back to CPU memory and is not yet faster than multi-threaded software on most workloads ([docs/performance.md](docs/performance.md)). 16x scaling and a zero-copy `VkImage` hand-off are not in 0.5.
-- **Platforms.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`), single-threaded WebAssembly (Emscripten), and Windows x86-64 (MinGW-w64 UCRT with 356 tests under Wine plus native Windows 10 GPU runs on NVIDIA and Intel, and native MSVC 19.44 with 331 tests on Windows 10, both using native Win32 threads). macOS is not yet built or tested.
+- **Platforms.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`), single-threaded WebAssembly (Emscripten), and Windows x86-64 (MinGW-w64 UCRT under Wine — 356 tests at 0.3.1 — plus native Windows 10 GPU runs on NVIDIA and Intel, and native MSVC 19.44 on Windows 10 — 331 tests at 0.3.1 — both using native Win32 threads). macOS is not yet built or tested.
 - **Not a console emulator.** Does not emulate a PlayStation CPU, BIOS, CD-ROM, DMA or GPU timing, and does not run existing PlayStation software — it is a rendering backend you link into your own C/C++ game or native port.
 
 ## Status
 
-**0.5.0** — no ABI stability promise before 1.0 (adds optional automatic polygon subdivision; `jb_config` and `jb_mesh_draw` grew at their ends and both shared libraries use soversion `0.5`). When upgrading from 0.4, rebuild every consumer (updating any versioned `find_package(jitterbug 0.5)` request), and ensure `jb_mesh_draw` (like `jb_config`) is zero-initialised before setting fields. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.5.1** — no ABI stability promise before 1.0 (no API or ABI changes from 0.5.0; soversion stays `0.5`). When upgrading from 0.4, rebuild every consumer (updating any versioned `find_package(jitterbug 0.5)` request), and ensure `jb_mesh_draw` (like `jb_config`) is zero-initialised before setting fields. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

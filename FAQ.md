@@ -57,7 +57,7 @@ A strict C99 public header (`include/jitterbug.h`, also valid C++11) over a smal
 
 ## How fast is the software renderer?
 
-On a desktop x86-64 CPU (AMD Ryzen 7 7700X), the synthetic `heavy` workload (~1,674 primitives/frame) stays above 60 fps up to 4x on 1 thread (10.8 ms) and 8x on 4+ threads (11.2 ms on 4 threads), and holds 60 fps up to 3x in single-threaded WebAssembly under Node (9.0 ms). Actual frame times depend on resolution, overdraw and runtime options; see [docs/performance.md](docs/performance.md) for full tables and how to run `jb-bench` on your own machine.
+On a desktop x86-64 CPU (AMD Ryzen 7 7700X), the synthetic `heavy` workload (~1,674 primitives/frame, options off) held above 60 fps in historical 0.1.0 native runs up to 4x on 1 thread (10.8 ms) and 8x on 4+ threads (11.2 ms on 4 threads), and held 60 fps up to 3x in single-threaded WebAssembly under Node (9.0 ms in 0.1.0; in 0.5.1, `heavy` with options off at 3x measures 8.43 ms with WebAssembly SIMD and 9.87 ms without). Actual frame times depend on resolution, overdraw and runtime options; see [docs/performance.md](docs/performance.md) for full tables and how to run `jb-bench` on your own machine.
 
 ## How do I load textures and 3D models?
 

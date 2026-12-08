@@ -42,7 +42,7 @@ nix develop -c cmake --build build-web
 python3 -m http.server -d build-web/examples/demo 8000
 ```
 
-Serve over HTTP (browsers block fetching `.wasm` from `file://`). All assets are compiled into the module, so the page makes no extra network requests and includes touch-friendly buttons for every key.
+Serve over HTTP (browsers block fetching `.wasm` from `file://`). All assets are compiled into the module, so the page makes no extra network requests and includes touch-friendly buttons for every key. The published page and `packages.demo-web` load the WebAssembly SIMD build only (no fallback module), which requires Chrome 91+, Firefox 89+ or Safari 16.4+; pass `-DJB_WASM_SIMD=OFF` when building by hand for older engines.
 
 Check mode runs headless-equivalent scripts in the browser via query parameters: `?frames=240` with optional `&step=`, `&scale=`, `&precise=`, `&perspective=`, `&dither=`, `&widescreen=`, `&float=`, `&clutcache=`, `&fog=` and `&script=`.
 
@@ -143,7 +143,7 @@ nix develop -c cmake --build build --target demo_record
 
 ## Frame time
 
-Measured with `demo-headless` (CMake Release, Clang) over the full loop on an AMD Ryzen 7 7700X (shared machine, upper bounds; see [docs/performance.md](../../docs/performance.md) for dedicated benchmark measurements):
+Measured on 0.1.0 with `demo-headless` (CMake Release, Clang; wasm without SIMD) over the full loop on an AMD Ryzen 7 7700X (shared machine, upper bounds; see [docs/performance.md](../../docs/performance.md) for dedicated benchmark measurements):
 
 | Scale | 1 thread | 16 threads | wasm32 (Node, 1 thread) |
 |---|---|---|---|
@@ -151,4 +151,4 @@ Measured with `demo-headless` (CMake Release, Clang) over the full loop on an AM
 | 2x (640 x 480) | 8.7 ms | 6.0 ms | 11.4 ms |
 | 4x (1280 x 960) | 18.7 ms | 10.0 ms | 23.9 ms |
 
-In single-threaded WebAssembly under Node, 3x measured 16.7 ms/frame (right at 60 fps) and 4x ~42 fps. The terrain submits roughly 10,400 triangles per frame across ~80 visible chunks (most back-face culled).
+In 0.5.1 with WebAssembly SIMD (single-threaded under Node, calling `dm_web_draw` as the web page does on the same machine at load ~5–6), 3x measures 15.04 ms/frame (mean of two interleaved 2,768-frame runs' means; mean of run medians 14.85 ms) and 4x measures 20.06 ms/frame (one 1,384-frame run sampling every second frame), compared with 17.45 ms and 23.51 ms on 0.5.0 (see [docs/performance.md](../../docs/performance.md#webassembly-050-vs-051) for all scales and the no-SIMD build). The terrain submits roughly 10,400 triangles per frame across ~80 visible chunks (most back-face culled).

@@ -49,6 +49,7 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_SANITIZE` | `OFF` | Enable AddressSanitizer, UndefinedBehaviorSanitizer and `float-cast-overflow` (with install rules enabled — `JB_INSTALL=ON` at the root, and `JB_INSTALL=ON` with `JB_TOOLS=ON` for tools — refuses `cmake --install` before copying any files, including when installing a tool directory alone) |
 | `JB_WERROR` | `OFF` | Treat compiler warnings as errors |
 | `JB_THREADS` | `ON` | Enable worker threads for rasterisation (forced `OFF` under Emscripten) |
+| `JB_WASM_SIMD` | `ON` | Enable fixed-width WebAssembly SIMD (`-msimd128`, requiring Chrome 91+, Firefox 89+ or Safari 16.4+) under Emscripten; ignored elsewhere. Pass `OFF` for a scalar build targeting older engines (same pixels) |
 | `JB_INSTALL` | `ON` (top-level) | Install `jitterbug` (and `jitterbug_vk` when built), public headers, CMake package (with component `vulkan`), `.pc` files and licences |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; builds the optional `jitterbug_vk` library (`include/jitterbug_vk.h`, `src/vk/`, opening the Vulkan loader at run time for Vulkan 1.2 with `shaderInt64` and `timelineSemaphore` on a compute queue; requires Vulkan headers and `glslang` to compile its shaders) and, with `JB_LAVAPIPE_ICD` or `JB_VK_TEST_DEVICE`, its tests. Under Emscripten, `AUTO` or `ON` builds `jitterbug_vk` as a stub (`src/vk/stub.c`, requiring no Vulkan headers or `glslang`) whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` |
 | `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` when the platform's loader names are not found (overridden at run time by `JB_VULKAN_LOADER`; set by the Nix flake packages) |
@@ -62,7 +63,7 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_LIBFUZZER` | `OFF` | Build and run the file loaders' libFuzzer target (Clang only) |
 | `JB_REQUIRE_PTY` | `OFF` | Fail rather than skip the pseudo-terminal probe tests when no PTY is available |
 
-For a WebAssembly build with Emscripten (`-DJB_VULKAN=ON`, as the flake does, builds the `jitterbug_vk` stub and runs `api_backend_stub` under Node; pass `-DJB_VULKAN=OFF` to omit the stub):
+For a WebAssembly build with Emscripten (`JB_WASM_SIMD` is `ON` by default, enabling `-msimd128` for Chrome 91+, Firefox 89+ and Safari 16.4+; pass `-DJB_WASM_SIMD=OFF` for a scalar build without SIMD; `-DJB_VULKAN=ON`, as the flake does, builds the `jitterbug_vk` stub and runs `api_backend_stub` under Node; pass `-DJB_VULKAN=OFF` to omit the stub):
 
 ```sh
 nix develop -c emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -79,7 +80,7 @@ Before committing or opening a pull request, run the full local check:
 nix flake check -L
 ```
 
-This builds and tests the library across Clang, GCC, ASan+UBSan (with the libFuzzer run and install refusal), a shared library (checking exported symbols), `-O0`, WebAssembly under Node (with the `jitterbug_vk` stub), the `first-light` and `demo` web pages in headless Chromium (`browser-first-light`, `browser-demo`), `examples/raylib-settings` (`raylib-settings`, running `--self-test --require-vulkan` on lavapipe with validation), `x86-64-v3` and `aarch64` (GCC and Clang) under QEMU and Windows x86-64 (MinGW-w64, its software tests under Wine) (on x86-64 hosts), re-records and verifies the conformance lists and GTE cases, runs differential fuzzing against `psxstack`, builds and verifies the hardware probe's MIPS I executable, and tests the source release tarball and installed packages (`find_package`, `pkg-config` and `add_subdirectory`). See [docs/testing.md](docs/testing.md) and [docs/determinism.md](docs/determinism.md) for details.
+This builds and tests the library across Clang, GCC, ASan+UBSan (with the libFuzzer run and install refusal), a shared library (checking exported symbols), `-O0`, WebAssembly under Node with and without SIMD (`wasm`, `wasm-nosimd`, both with the `jitterbug_vk` stub), the `first-light` and `demo` web pages in headless Chromium (`browser-first-light`, `browser-demo`), `examples/raylib-settings` (`raylib-settings`, running `--self-test --require-vulkan` on lavapipe with validation), `x86-64-v3` and `aarch64` (GCC and Clang) under QEMU and Windows x86-64 (MinGW-w64, its software tests under Wine) (on x86-64 hosts), re-records and verifies the conformance lists and GTE cases, runs differential fuzzing against `psxstack`, builds and verifies the hardware probe's MIPS I executable, and tests the source release tarball and installed packages (`find_package`, `pkg-config` and `add_subdirectory`). See [docs/testing.md](docs/testing.md) and [docs/determinism.md](docs/determinism.md) for details.
 
 Hosted CI runs a GitHub Actions workflow on pushes to `main`, on pull requests and by manual dispatch that builds and tests a small subset of the flake's checks (the Clang build and the WebAssembly build), and publishes the demo page to [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) from `main`. The full `nix flake check -L` stays the local check.
 

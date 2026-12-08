@@ -1,13 +1,13 @@
 # Performance
 
-Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as single-threaded `wasm32` under Node) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1).
+Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as single-threaded `wasm32` under Node) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; [Automatic polygon subdivision](#automatic-polygon-subdivision) was measured on 0.5.0; [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) compares 0.5.0 against 0.5.1 (with and without SIMD, plus the native effect on `jb-bench` and the demo); and the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1).
 
-> **Note (0.2.0):** the desktop tables below were measured on 0.1.0 and the laptop tables on a pre-0.1 build; neither has been re-measured for 0.2.0. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged.
+> **Note (0.2.0 / 0.5.1):** the desktop tables below were measured on 0.1.0 (without WebAssembly SIMD) and the laptop tables on a pre-0.1 build; neither has been re-measured as a full matrix since. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged. For current WebAssembly figures (and the 2.1–7.2% single-threaded native speedup with options on in 0.5.1), see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051).
 
 ## What is measured
 
 - **Whole frame cost:** elapsed time from the first call of a frame (`jb_gte_begin_frame`) until `jb_frame` returns the RGBA8 pixels — including the caller's GTE traffic, culling, ordering-table sorting and `jb_prim_*` calls. `jb_frame`'s own share (scanout and BGR555-to-RGBA8 conversion after workers finish) is timed separately.
-- **Sampling and table format:** each `jb-bench` run plays 10 untimed warm-up frames followed by 120 timed frames in a fixed deterministic order (`frame k = (37k + 11) mod 360`), stopping early after 10 s once at least 30 frames have completed. The historical software tables below report `median (p10-p90) fps` from a single run; the [Vulkan backend](#vulkan-backend) tables report medians in ms per frame (from three interleaved rounds on Linux `radv`, and from `tools/windows/run.ps1`'s `jb-bench` steps on Windows 10 GTX 1050 Ti: `--frames 60 --warmup 5 --max-time 2`, single runs for software and 0.3.2, and the mean of two runs for 0.3.1).
+- **Sampling and table format:** each `jb-bench` run plays 10 untimed warm-up frames followed by 120 timed frames in a fixed deterministic order (`frame k = (37k + 11) mod 360`), stopping early after 10 s once at least 30 frames have completed. The historical software tables below report `median (p10-p90) fps` from a single run; the [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) `jb-bench` figures report the minimum of per-run medians over interleaved rounds (3 rounds for wasm, 2 for native); and the [Vulkan backend](#vulkan-backend) tables report medians in ms per frame (from three interleaved rounds on Linux `radv`, and from `tools/windows/run.ps1`'s `jb-bench` steps on Windows 10 GTX 1050 Ti: `--frames 60 --warmup 5 --max-time 2`, single runs for software and 0.3.2, and the mean of two runs for 0.3.1).
 - **Threads:** `1`, `2`, `4`, `8`, and `auto` (`threads = 0`, one per logical CPU up to 16). Threads are not pinned.
 - **Options:** `off` is the console look (integer path); `on` enables both `precise_vertices` and `perspective_correct`.
 - **Clock:** `CLOCK_MONOTONIC` on POSIX (`QueryPerformanceCounter` on Windows, `performance.now()` under Emscripten).
@@ -38,9 +38,13 @@ result/bin/jb-bench --quick             # quick subset
 result/bin/jb-bench --stats             # workload statistics only
 result/bin/jb-bench --csv               # CSV output
 
-# wasm32 under Node (single-threaded, scales 1-3 by default)
+# wasm32 under Node (single-threaded, scales 1-3 by default; SIMD enabled by default since 0.5.1)
 nix build .#checks.x86_64-linux.wasm -o wasm-result
 nix develop -c node wasm-result/jb-bench.js --markdown
+
+# wasm32 without SIMD (scalar fallback, JB_WASM_SIMD=OFF)
+nix build .#checks.x86_64-linux.wasm-nosimd -o wasm-nosimd-result
+nix develop -c node wasm-nosimd-result/jb-bench.js --markdown
 
 # Plain CMake build (includes --backend vk when Vulkan headers and glslang are found)
 cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DJB_TOOLS=ON
@@ -54,7 +58,7 @@ Note that `packages.bench` (`nix build .#bench`) builds with `JB_VULKAN=OFF`; `p
 ## Desktop (AMD Ryzen 7 7700X)
 
 - **CPU:** AMD Ryzen 7 7700X (8 cores, 16 logical CPUs online, boost up to 5.58 GHz, 32 MB L3), `amd-pstate-epp` (`powersave`, EPP `balance_performance`, boost on), 32 GB RAM.
-- **OS & builds:** Linux 6.18.56 (NixOS), x86-64, jitterbug 0.1.0. Native: `nix build .#bench` (`packages.bench`, Release, Clang 21.1.8, `-O3 -DNDEBUG -ffp-contract=off`, no `-march`, standard Nix hardening). Wasm: `checks.x86_64-linux.wasm`'s `jb-bench.js` (Release, Emscripten 6.0.9, Clang 22.1.8, `-O3 -DNDEBUG`, single-threaded, no SIMD) under Node.
+- **OS & builds:** Linux 6.18.56 (NixOS), x86-64, jitterbug 0.1.0. Native: `nix build .#bench` (`packages.bench`, Release, Clang 21.1.8, `-O3 -DNDEBUG -ffp-contract=off`, no `-march`, standard Nix hardening). Wasm: the 0.1.0 `checks.x86_64-linux.wasm` build of `jb-bench.js` (Release, Emscripten 6.0.9, Clang 22.1.8, `-O3 -DNDEBUG`, single-threaded, measured without SIMD — since 0.5.1 `checks.wasm` builds with SIMD and `checks.wasm-nosimd` is the no-SIMD build) under Node.
 - **Background load:** measured while the machine was running other work on 16 logical CPUs — 1-minute load average 5.21 before / 3.98 after the native run, and 3.98 before / 3.40 after the wasm run (roughly 3–4 during measurement). Multi-threaded runs are sensitive to competing CPU load because workers spin briefly before sleeping, which can inflate 8- and 16-thread medians on sub-millisecond configurations (for example `fill` 1x at 8 threads) and widen p90 tails at higher thread counts.
 - **Hardening check:** an earlier check on this machine comparing the Nix-hardened binary against an unhardened Clang Release build over 36 configurations gave a median ratio of 1.008 (range 0.98–1.04; one outlier of 1.11 on `fill` 8x 16 threads).
 
@@ -139,7 +143,7 @@ Note that `packages.bench` (`nix build .#bench`) builds with `JB_VULKAN=OFF`; `p
 
 On the lighter `first-light` workload (options off, auto (16)), `jb_frame` reaches 44% of the frame at 8x (1.33 ms out of 2.99 ms). (Vectorising `jb_frame`'s in-place 16-to-32-bit widening in disjoint halves originally cut `jb_frame` by ~5x, from 6.11 ms down to 1.18 ms at 8x on an idle machine, making whole 16-thread frames 1.8x faster at 4x and 8x; all tables above include this optimisation.)
 
-### `wasm32` under Node (desktop), 1 thread
+### `wasm32` under Node (desktop, 0.1.0, without SIMD), 1 thread
 
 | Workload | Options | 1x | 2x | 3x |
 |---|---|---|---|---|
@@ -150,7 +154,7 @@ On the lighter `first-light` workload (options off, auto (16)), `jb_frame` reach
 | `fill` | off | 1.82 (1.82-1.84) 548 | 6.75 (6.74-6.77) 148 | 12.85 (12.77-12.90) 78 |
 | `fill` | on | 3.62 (3.61-3.63) 276 | 10.66 (10.64-10.69) 94 | 21.53 (21.49-21.57) 46 |
 
-In wasm (built without SIMD), `jb_frame` takes 0.12 / 0.41 / 0.92 ms at 1x / 2x / 3x (0.93 ms on `fill` with options on at 3x). Single-threaded wasm is ~1.3x slower than native on `heavy` (`heavy` off: 1.30x at 1x, 1.28x at 2x, 1.30x at 3x; 1.27–1.42x on `fill`, and 1.42–1.70x on `first-light`, where the unvectorised `jb_frame` scanout is a larger share of the frame). Canvas upload (`putImageData`) is not included.
+In that 0.1.0 wasm build (before 0.2.0's exact integer perspective texturing and 0.5.1's WebAssembly SIMD), `jb_frame` took 0.12 / 0.41 / 0.92 ms at 1x / 2x / 3x (0.93 ms on `fill` with options on at 3x), and single-threaded wasm was ~1.3x slower than native on `heavy` (`heavy` off: 1.30x at 1x, 1.28x at 2x, 1.30x at 3x; 1.27–1.42x on `fill`, and 1.42–1.70x on `first-light`, where the unvectorised `jb_frame` scanout was a larger share of the frame). Canvas upload (`putImageData`) is not included. See [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) for current SIMD and no-SIMD figures (and build `checks.wasm-nosimd` to measure the scalar fallback directly).
 
 ## Laptop (Intel Core i5-8250U)
 
@@ -198,7 +202,7 @@ A 2017 laptop running native and wasm builds of that earlier revision:
 
 With options on, `fill` on the laptop takes 64.3 / 33.1 / 17.5 / 16.2 ms at 4x (1 / 2 / 4 / 8 threads) and 244.9 / 126.1 / 67.2 / 58.9 ms at 8x. `jb_frame` takes 0.04 / 0.17 / 0.4–0.5 / 0.8–1.2 / 2.2–3.1 / 4.2–5.3 ms at 1x / 2x / 3x / 4x / 6x / 8x.
 
-### `wasm32` under Node (laptop), 1 thread
+### `wasm32` under Node (laptop, pre-0.1, without SIMD), 1 thread
 
 | Workload | Options | 1x | 2x | 3x |
 |---|---|---|---|---|
@@ -231,9 +235,9 @@ Two isolated before-and-after measurements taken on the desktop when the fixes l
 
 - **12-bit polygon interpolation (first implementation, GCC Release, options off, 4x):** `heavy` moved from 9.92 to 10.75 ms (+8.4%) on 1 thread and 3.25 to 3.51 ms (+8.0%) on 4 threads; `first-light` moved from 3.47 to 3.54 ms (+2.0%) on 1 thread and 1.17 to 1.20 ms (+2.6%) on 4 threads; 1x was unchanged (1.09 ms). Even with the 64-bit fast path for ordinary scaled triangles in 0.1.0, the 12-bit interpolation accounts for the ~6–8% net increase on scaled integer `heavy` frames.
 
-## Demo scene frame times
+## Demo scene frame times (0.1.0)
 
-Measured with `demo-headless` (CMake Release, Clang) over the full 2,768-frame archipelago loop (~10,400 terrain triangles submitted to the GTE per frame from ~80 chunks, plus sea, pier, lighthouse, stones, trees, sky and haze) on the Ryzen 7 7700X desktop shared with other builds (so these are upper bounds; see [examples/demo/README.md](../examples/demo/README.md)):
+Measured on 0.1.0 with `demo-headless` (CMake Release, Clang; wasm built without SIMD) over the full 2,768-frame archipelago loop (~10,400 terrain triangles submitted to the GTE per frame from ~80 chunks, plus sea, pier, lighthouse, stones, trees, sky and haze) on the Ryzen 7 7700X desktop shared with other builds (so these are upper bounds; see [examples/demo/README.md](../examples/demo/README.md) and the 0.5.0 vs 0.5.1 WebAssembly demo comparison [below](#webassembly-050-vs-051)):
 
 | Scale | 1 thread | 16 threads | `wasm32`, Node, 1 thread |
 |---|---:|---:|---:|
@@ -271,6 +275,56 @@ Recorded primitives across the full 2,768-frame demo loop (`examples/demo` itsel
 | 32 px | 5,724 | 7,391 | Demo's `S` key (`+4.6%` mean records; about `+19%` CPU time in Release on 1 thread) |
 | 16 px | 7,300 | 9,594 | Peak exceeds the library default `max_primitives` (`8,192`; within the demo's `32,768`) |
 | 8 px | 13,554 | 18,756 | Exceeds the library default `max_primitives` (`8,192`; within the demo's `32,768`) |
+
+## WebAssembly (0.5.0 vs 0.5.1)
+
+0.5.1 enables fixed-width WebAssembly SIMD by default (`JB_WASM_SIMD=ON`, `-msimd128`), widens `jb_frame`'s 15-bit scanout eight pixels a step with `<wasm_simd128.h>`, replaces three hot 128-bit operations (`hstep` division, `jbi_persp_quot` variable shift, and small-difference `orient()` determinants in `src/geom/split.c`) with exact forms that avoid 128-bit compiler-rt library calls on those hot paths, and turns power-of-two perspective piece-step divisions into shifts. Pixels, records and stored hashes are unchanged (both wasm configurations pass the stored-hash tests that apply to them).
+
+- **Machine & load:** AMD Ryzen 7 7700X, Linux 6.18.66, Node 24.22.2, on a shared machine carrying a load average of about 5–6 throughout, so these are observations rather than exact figures.
+- **Builds:** Local builds using the flake's compiler and SIMD settings, without the fetched conformance fixtures. Wasm: Emscripten 6.0.9 (Clang 22.1.8), Release, `-O3 -DNDEBUG -ffp-contract=off` (`JB_WASM_SIMD=ON` vs `OFF`). Native: Clang 21.1.8, Release, no `-march`. To measure the scalar WebAssembly fallback yourself, use `checks.wasm-nosimd`.
+- **Method:** `jb-bench` figures are the minimum of per-run medians over interleaved runs (3 rounds for wasm, 2 for native, default 120 frames after 10 warm-up). The demo is timed by a driver that calls `dm_web_draw` the way the web page does, with console switches, after 20 warm-up frames: at 3x, the mean of two interleaved 2,768-frame runs' means for every build (0.5.0, 0.5.1 SIMD, 0.5.1 without SIMD and native); at 1x, 2x and 4x, one 1,384-frame run per build sampling every second frame. Canvas upload (`putImageData`) is not included.
+
+### Wasm `jb-bench`, 1 thread, ms/frame
+
+Each cell is `0.5.0` / `0.5.1 SIMD` / `0.5.1 without SIMD`:
+
+| Workload | Options | 1x | 2x | 3x |
+|---|---|---|---|---|
+| `first-light` | off | 0.53 / 0.39 / 0.53 | 1.88 / 1.31 / 1.87 | 3.73 / 2.42 / 3.70 |
+| `first-light` | on | 1.08 / 0.80 / 0.95 | 3.04 / 2.23 / 2.81 | 6.17 / 4.45 / 5.66 |
+| `heavy` | off | 1.46 / 1.26 / 1.45 | 5.66 / 4.78 / 5.53 | 9.99 / 8.43 / 9.87 |
+| `heavy` | on | 3.68 / 3.05 / 3.33 | 9.90 / 8.10 / 8.85 | 17.34 / 14.36 / 15.65 |
+| `fill` | off | 1.90 / 1.49 / 1.90 | 7.10 / 5.95 / 7.15 | 13.49 / 11.28 / 13.46 |
+| `fill` | on | 5.59 / 4.20 / 4.72 | 14.57 / 11.50 / 13.06 | 30.19 / 23.56 / 26.73 |
+
+On `first-light` with options off, `jb_frame` alone drops from `0.13` → `0.03` ms at 1x, `0.43` → `0.11` ms at 2x and `1.02` → `0.27` ms at 3x with SIMD (remaining `0.13` / `0.43` / `1.01` ms without SIMD).
+
+### Demo under Node, mean ms/frame
+
+Each cell is `0.5.0` / `0.5.1 SIMD` / `0.5.1 without SIMD` (at 3x, mean of two 2,768-frame runs' means; at 1x, 2x and 4x, one 1,384-frame run per build sampling every second frame):
+
+| Scale | Mean ms/frame |
+|---|---|
+| 1x | 7.27 / 6.74 / 6.85 |
+| 2x | 12.89 / 11.14 / 11.81 |
+| 3x | 17.45 (median 17.30) / 15.04 (median 14.85) / 16.57 (median 16.48) |
+| 4x | 23.51 / 20.06 / 22.48 |
+
+The older `16.7` ms at 3x figure in the 0.1.0 table above came from a different run; the comparable 0.5.0 figure on this machine is `17.45` ms (two runs' means: `17.46` and `17.43` ms).
+
+### Native effect (0.5.0 vs 0.5.1)
+
+The exact integer rewrites also help native perspective-correct rendering:
+
+- **Demo at 3x, 1 thread:** unchanged (`12.77` → `12.72` ms, mean of two 2,768-frame runs' means: `12.72`/`12.81` before, `12.68`/`12.75` after).
+- **`jb-bench` (1x, 2x, 3x, 4x and 8x):** unchanged within noise with options off. With options on, 1-thread rows are **2.1–7.2% faster** across every workload and scale (for example, `fill` on, 8x, 1 thread: `122.3` → `115.2` ms; `heavy` on, 3x, 1 thread: `10.48` → `10.14` ms); `auto`-thread rows are mixed within noise on the loaded machine (ranging from `2.9%` slower to `7.8%` faster, including three small `first-light` regressions at 1x–3x).
+
+### Profile, limits and browser requirement
+
+- **Where time goes (demo, 3x):** rasterising takes about 60% of the frame and geometry about 31%. The top functions are the scaled span loops (the top three `hspan_*` functions take about 34%, and all `hspan_*` functions about 36%) and `run_worker`. The 128-bit library calls no longer show up in the 3x demo profile (cold fallback paths in `src/soft/raster_hires.c` and `src/geom/split.c` still reference `__divti3` and `__multi3` in `libjitterbug.a`).
+- **Why the span loops were not vectorised:** the per-pixel span loops — CLUT texel fetch, texel cache branch and five 64-bit attribute steps — dominate. Vectorised and run-based span variants were tried and were slower on WebAssembly under V8, so none was kept.
+- **Threads:** WebAssembly threads are likely the biggest remaining improvement, by parallelising rasterisation bands across cores as native builds do (not yet built or measured), but they require `SharedArrayBuffer` with cross-origin isolation (`COOP`/`COEP`) headers, which static hosts such as GitHub Pages cannot set.
+- **Browser requirement:** fixed-width WebAssembly SIMD (`JB_WASM_SIMD=ON`, the default) needs Chrome 91+, Firefox 89+ or Safari 16.4+. The web pages (`packages.demo-web`, `packages.first-light-web`, the live demo) load the SIMD build only, with no fallback module; pass `-DJB_WASM_SIMD=OFF` to build a scalar module for older engines.
 
 ## Vulkan backend
 
@@ -418,11 +472,11 @@ Remaining planned Vulkan performance work (see [todo.md](../todo.md)):
 
 ## Summary and limits
 
-The first three bullets summarise the historical software tables (0.1.0 desktop and pre-0.1 laptop) above; see [Vulkan backend](#vulkan-backend) for Vulkan figures.
+The first three bullets summarise the historical software tables (0.1.0 desktop and pre-0.1 laptop) above; see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) for current WebAssembly figures and [Vulkan backend](#vulkan-backend) for Vulkan figures.
 
 - **Thread scaling (historical software tables):** large scales scale cleanly up to physical core count (`heavy` off at 8x reaches 5.1x speedup on 8 threads of the desktop, `fill` off 6.3x; with options on, 5.5x and 6.9x on 8 threads, rising to 6.1x and 8.2x on 16). SMT threads add little with console options off (at most ~6%, with small regressions at lower scales under background load) and roughly 8–21% with options on at 3x–8x. At 1x, serial work (caller geometry, queue bookkeeping and `jb_frame`) caps `heavy` speedup under 2x.
 - **Options overhead (historical software tables, 0.1.0):** enabling both `precise_vertices` and `perspective_correct` added roughly 22–33% on `heavy` at 2x–8x (53% at 1x) on 1 thread, and 65–90% on `fill` at 2x–8x (123% at 1x) before 0.2.0 switched perspective-correct texturing to exact integer arithmetic (see the 0.2.0 note at the top of this page).
 - **60 fps envelope (16.7 ms budget, `heavy`, options off, historical software tables):**
   - Desktop (0.1.0): 4x on 1 thread (10.8 ms), 8x on 4+ threads (11.2 ms on 4); wasm32 under Node holds 1x–3x (9.0 ms at 3x).
   - Laptop (pre-0.1): 3x on 1 thread (14.7 ms), 4x on 2+ threads (13.7 ms on 2, 7.8 ms on 4), 6x on 4–8 threads (16.0 / 13.9 ms), while 8x peaks at 42 fps (23.8 ms); wasm32 under Node holds 1x and 2x (12.3 ms at 2x), not 3x (21.3 ms).
-- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, plus the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1) — with no arm64 hardware, no macOS machine and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included; the 0.1.0 desktop software `jb-bench` runs were taken while the machine carried other background work (load average ~3–5 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.
+- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, the 0.5.0 vs 0.5.1 desktop WebAssembly and native comparison, and the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1) — with no arm64 hardware, no macOS machine and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included; the 0.1.0 desktop software `jb-bench` runs and the 0.5.0 vs 0.5.1 comparison were taken while the machine carried other background work (load average ~3–5 on 0.1.0 and ~5–6 on 0.5.0 vs 0.5.1 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.

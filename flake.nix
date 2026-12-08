@@ -258,7 +258,8 @@
         };
 
       # The emscripten build (docs/design.md, "Design choices for 0.1": the
-      # browser is a first-class target), single-threaded. Emscripten needs a
+      # browser is a first-class target), single-threaded unless threads is
+      # true. Emscripten needs a
       # writable cache of its compiled system libraries; the store's copy is
       # read-only, so each
       # build starts from a writable copy of it in $TMPDIR (its prebuilt
@@ -274,16 +275,28 @@
       #                  module (packages.first-light-web, packages.demo-web)
       #   simd:          WebAssembly SIMD (JB_WASM_SIMD, the default); false
       #                  builds the fallback without it (checks.wasm-nosimd)
+      #   threads:       WebAssembly threads (JB_WASM_THREADS): the tests
+      #                  with them under Node, the multi-threaded ones
+      #                  among them (checks.wasm-threads), or a page's
+      #                  threaded module, PAGE-threads.js and .wasm alone,
+      #                  for webPage to put beside the single-threaded one
       wasm =
         pkgs:
         {
           tests,
           page ? "first-light",
           simd ? true,
+          threads ? false,
         }:
+        let
+          # The page's module: PAGE.js, or PAGE-threads.js with threads.
+          module = page + lib.optionalString threads "-threads";
+        in
         pkgs.stdenv.mkDerivation {
           pname =
-            (if tests then "jitterbug-wasm" else "${page}-web") + lib.optionalString (!simd) "-nosimd";
+            (if tests then "jitterbug-wasm" else "${page}-web")
+            + lib.optionalString (!simd) "-nosimd"
+            + lib.optionalString threads "-threads";
           inherit version src;
           nativeBuildInputs = [
             pkgs.cmake
@@ -308,6 +321,7 @@
               -DJB_EXAMPLES=ON \
               -DJB_TOOLS=${if tests then "ON" else "OFF"} \
               -DJB_WASM_SIMD=${if simd then "ON" else "OFF"} \
+              -DJB_WASM_THREADS=${if threads then "ON" else "OFF"} \
               -DJB_CONFORMANCE_FETCHED=${conformanceLists pkgs}
             runHook postConfigure
           '';
@@ -318,7 +332,8 @@
           '';
           doCheck = true;
           # The tests, or for the page alone its module test (the frames
-          # through the functions index.html calls, against expected.txt).
+          # through the functions index.html calls, against expected.txt;
+          # the threaded module's on four threads too).
           checkPhase = ''
             runHook preCheck
           ''
@@ -330,8 +345,12 @@
               ''
             else
               ''
-                node examples/${page}/web/test-module.cjs build/examples/${page}/${page}.js \
+                node examples/${page}/web/test-module.cjs build/examples/${page}/${module}.js \
                   examples/${page}/web/index.html examples/${page}/expected.txt
+              ''
+              + lib.optionalString threads ''
+                node examples/${page}/web/test-module.cjs build/examples/${page}/${module}.js \
+                  examples/${page}/web/index.html examples/${page}/expected.txt 4
               ''
           )
           + ''
@@ -348,9 +367,13 @@
                 # jb-bench for Node: node $out/jb-bench.js (docs/performance.md)
                 cp build/tools/jb-bench/jb-bench.{js,wasm} $out/
               ''
+            else if threads then
+              ''
+                cp build/examples/${page}/${module}.{js,wasm} $out/
+              ''
             else
               ''
-                cp build/examples/${page}/{index.html,${page}.js,${page}.wasm} $out/
+                cp build/examples/${page}/{index.html,coi-serviceworker.js,${page}.js,${page}.wasm} $out/
               ''
           )
           + ''
@@ -783,16 +806,39 @@
           };
         };
 
-      # An example's web page (packages.first-light-web, packages.demo-web)
-      # in headless Chromium, served on loopback: every run of its
-      # expected.txt, its keys and its layout (examples/PAGE/web/check-browser.mjs).
-      browserCheck =
+      # An example's web page, ready to serve from any static directory
+      # (packages.first-light-web, packages.demo-web): index.html, the
+      # single-threaded module (PAGE.js and .wasm), the threaded one
+      # (PAGE-threads.js and .wasm), which the page takes where it is
+      # cross-origin isolated, and coi-serviceworker.js, which isolates it
+      # where the server does not send the headers (GitHub Pages), all
+      # with SIMD.
+      webPage =
         pkgs: page:
         let
-          web = wasm pkgs {
+          single = wasm pkgs {
             tests = false;
             inherit page;
           };
+          threaded = wasm pkgs {
+            tests = false;
+            inherit page;
+            threads = true;
+          };
+        in
+        pkgs.runCommand "${page}-web-${version}" { } ''
+          mkdir -p $out
+          cp ${single}/* ${threaded}/* $out/
+        '';
+
+      # An example's web page (webPage) in headless Chromium, served on
+      # loopback: every run of its expected.txt, its keys and its layout,
+      # threaded (served cross-origin isolated, and isolated by the
+      # service worker) and single-threaded (examples/PAGE/web/check-browser.mjs).
+      browserCheck =
+        pkgs: page:
+        let
+          web = webPage pkgs page;
         in
         pkgs.runCommand "jitterbug-browser-${page}" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
           # Chromium wants a writable home and caches.
@@ -1084,14 +1130,13 @@
         pkgs:
         {
           default = jitterbug pkgs { };
-          # examples/first-light in a browser: index.html, first-light.js and
-          # first-light.wasm, to serve from any static directory.
-          first-light-web = wasm pkgs { tests = false; };
-          # examples/demo in a browser: index.html, demo.js and demo.wasm.
-          demo-web = wasm pkgs {
-            tests = false;
-            page = "demo";
-          };
+          # examples/first-light in a browser, to serve from any static
+          # directory (webPage): index.html, first-light.js and .wasm,
+          # first-light-threads.js and .wasm, and coi-serviceworker.js.
+          first-light-web = webPage pkgs "first-light";
+          # examples/demo in a browser: the same with demo.js and
+          # demo-threads.js.
+          demo-web = webPage pkgs "demo";
           # examples/raylib-settings (checks.raylib-settings).
           raylib-settings = raylibSettings pkgs;
           # tools/jb-bench, Release (docs/performance.md).
@@ -1148,6 +1193,9 @@
                 # The same without SIMD: the scalar code every vector path
                 # falls back to. 2 min.
                 "wasm-nosimd"
+                # With threads (JB_WASM_THREADS): the multi-threaded tests
+                # under Node, on the pool of Workers the pages use. 2.5 min.
+                "wasm-threads"
                 # jitterbug against psxstack's GPU on fixed seeds. 2 min.
                 "fuzz-diff"
                 # The checked-in conformance lists and GTE cases are what
@@ -1188,6 +1236,14 @@
           wasm-nosimd = wasm pkgs {
             tests = true;
             simd = false;
+          };
+          # With WebAssembly threads (JB_WASM_THREADS, as the pages'
+          # threaded modules): the same tests with the multi-threaded ones
+          # (determinism_threads at 1 to 16 threads among them) under Node,
+          # against the same hashes.
+          wasm-threads = wasm pkgs {
+            tests = true;
+            threads = true;
           };
           # The conformance lists are what the recorder makes from the pinned
           # sources (tools/conformance-record).

@@ -1103,6 +1103,58 @@
           probe = probe pkgs;
           # The source release, jitterbug-VERSION.tar.gz (checks.package).
           source = sourceTarball pkgs;
+          # The everyday check: a subset of checks, built in parallel by
+          #   nix build -L .#quick-check --max-jobs 9 --cores 6
+          # It links to the checks' own derivations, so a result is shared
+          # with `nix flake check` both ways (a second run, or the full
+          # check after it, builds none of these again), and `nix flake
+          # check` does not build it. --max-jobs 9 starts every member at
+          # once (with fewer slots, sanitize, the longest, may wait for the
+          # others); --cores 6 is each build's ctest -j. More cores
+          # outgrow the memory: with --cores 0, the three suites at once
+          # wanted over 18 GB and swapped for 50 minutes. Measured on a
+          # 16-core x86-64 machine after a change in src/: about 30
+          # minutes, against about 95 for every check one at a time; the
+          # set takes as long as sanitize does next to clang and gcc. It
+          # leaves out shared (exports), O0, x86-64-v3, arm64 and
+          # arm64-clang, package and package-nix, the browser pages,
+          # raylib-settings and the probe: run the full check before a
+          # release or tag, and when changing those. Each member, with
+          # what it catches and its wall time built alone after a change
+          # in src/ (cores = 6):
+          quick-check = pkgs.linkFarm "jitterbug-quick-check" (
+            lib.getAttrs (
+              [
+                # Clang with -Werror, and the whole CTest suite (the Vulkan
+                # tests on lavapipe among them): what hosted CI runs.
+                # 14 min.
+                "clang"
+                # GCC's warnings, which differ from Clang's
+                # (-Wmaybe-uninitialized among them), with the same suite.
+                # 10 min.
+                "gcc"
+                # ASan, UBSan and float-cast-overflow over the suite, the
+                # libFuzzer run and the refused install. 25 min.
+                "sanitize"
+                # wasm32 under Node: another target, single-threaded, with
+                # SIMD. 2 min.
+                "wasm"
+                # The same without SIMD: the scalar code every vector path
+                # falls back to. 2 min.
+                "wasm-nosimd"
+                # jitterbug against psxstack's GPU on fixed seeds. 2 min.
+                "fuzz-diff"
+                # The checked-in conformance lists and GTE cases are what
+                # the pinned sources make. Seconds: the recording itself
+                # is rebuilt only when tools/conformance-record changes.
+                "conformance-record"
+                "gte-cases"
+              ]
+              # MinGW-w64's warnings and the software tests under Wine
+              # (an x86-64 build machine only, as in checks). 1 min.
+              ++ lib.optionals pkgs.stdenv.buildPlatform.isx86_64 [ "windows" ]
+            ) self.checks.${pkgs.stdenv.hostPlatform.system}
+          );
         }
         # The Vulkan test programs for Windows x86-64, and run.ps1
         # (tools/windows): built on an x86-64 machine.
@@ -1111,6 +1163,8 @@
         }
       );
 
+      # Everything `nix flake check` builds. packages.quick-check is the
+      # everyday subset of these.
       checks = forAllSystems (
         pkgs:
         {

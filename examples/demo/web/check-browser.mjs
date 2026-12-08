@@ -33,12 +33,23 @@
 //      Fog button presses it (fog on again) and does not pause; that Space
 //      elsewhere pauses and Right then steps one frame; threaded, that the
 //      Threads button changes the count and frames still advance.
+// Threaded, check mode asks for 4 threads and the interactive page for 2,
+// so that they are threaded on a machine of one core too.
 // Then, served without the headers on 127.0.0.1 (a secure context), that
 // the service worker isolates the page: it loads once single-threaded,
-// reloads once under the worker and then runs threaded, and reloads no
-// more; and on localhost, where the worker's script comes as text/plain so
-// that it will not register, that the page stays single-threaded, its
-// frames advance and it does not reload.
+// reloads once under the worker and then runs threaded, on as many threads
+// as the page takes by default, and reloads no more; on localhost, where
+// the worker's script comes as text/plain so that it will not register,
+// that the page stays single-threaded, its frames advance and it does not
+// reload. And that the page falls back to one thread, its frames
+// advancing, where the threaded module cannot start though the page is
+// isolated: its .wasm missing, or its Workers' script missing (the
+// factory then never settles, and the page's deadline takes over); and
+// that a service worker that registers but adds no headers (its script
+// new at every fetch, so that every update check finds a new one) gets
+// one reload and no more, the page single-threaded.
+// Each page is loaded through navigate(), which waits for the new
+// document (Page.navigate answers before it commits).
 // The exit status is 1 on any failure, Chromium or its DevTools connection
 // going away included; every step has a deadline, and so has the whole run
 // (15 minutes), so that it fails rather than hangs.
@@ -141,21 +152,62 @@ const state = async () => JSON.parse(await evaluate(`JSON.stringify({
   scrollW: document.documentElement.scrollWidth, innerW: window.innerWidth,
   pressed: [...document.querySelectorAll("button[aria-pressed=true]")].map(b => b.dataset.key)})`));
 const frameOf = s => Number((/frame (\d+)/.exec(s.status) || [])[1]);
+// state() while the page may be loading: no frame until it can answer.
+const stateSoon = () => state().catch(() => ({ status: "" }));
+// Loads url and waits, up to 30 s, until the document is the new one: the
+// old one is marked first, so that neither it nor the previous page with
+// the same address can pass for it.
+const navigate = async url => {
+  await evaluateSoon(`document.documentElement.dataset.checkOld = "1"`);
+  await send("Page.navigate", { url });
+  for (const until = Date.now() + 30000; Date.now() < until; await sleep(50)) {
+    if (await evaluateSoon(`location.href === ${JSON.stringify(url)} &&
+      document.documentElement.dataset.checkOld === undefined &&
+      document.readyState !== "loading"`) === true)
+      return true;
+  }
+  report(false, `${url}: the page did not load in 30 s`);
+  return false;
+};
+// The threads the page takes by default (index.html): one per core, up to 8.
+const threadsDefault = async () =>
+  evaluate("Math.max(1, Math.min(navigator.hardwareConcurrency || 1, 8))");
 
 try {
-  // Static servers for the page, its modules and the service worker: one
-  // that sends the headers of cross-origin isolation, one that does not.
-  // Asked for as localhost, the second serves the worker's script as
-  // text/plain, which a page still runs but a service worker may not be.
+  // Static servers for the page, its modules and the service worker, each
+  // on a port (an origin) of its own:
+  //   isolated   with the headers of cross-origin isolation;
+  //   plain      without them; asked for as localhost, it serves the
+  //              worker's script as text/plain, which a page still runs
+  //              but a service worker may not be;
+  //   no-wasm    isolated, without demo-threads.wasm;
+  //   no-worker  isolated, without demo-threads.js for the module's
+  //              Workers (Sec-Fetch-Dest: worker), so that they fail to
+  //              start while the page itself loads it;
+  //   noop-sw    plain, and for the service worker's own fetch
+  //              (Sec-Fetch-Dest: serviceworker) a worker that installs,
+  //              takes the page and adds no headers, new at every fetch.
   const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
-  const serve = async isolate => {
+  const threadedName = "demo-threads";
+  let noopVersion = 0;
+  const serve = async kind => {
+    const isolate = kind === "isolated" || kind === "no-wasm" || kind === "no-worker";
     const server = createServer((req, res) => {
       const name = new URL(req.url, "http://x").pathname.slice(1) || "index.html";
+      const dest = req.headers["sec-fetch-dest"];
       try {
-        const body = readFileSync(join(dir, name));
+        if (kind === "no-wasm" && name === threadedName + ".wasm" ||
+            kind === "no-worker" && name === threadedName + ".js" && dest === "worker")
+          throw new Error("left out");
+        let body = readFileSync(join(dir, name));
         const headers = { "content-type": types[extname(name)] || "application/octet-stream" };
         if (name === "coi-serviceworker.js" && /^localhost:/.test(req.headers.host || ""))
           headers["content-type"] = "text/plain";
+        if (kind === "noop-sw" && name === "coi-serviceworker.js" && dest === "serviceworker")
+          body = `// a service worker that adds no headers, version ${++noopVersion}
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
+`;
         if (isolate) {
           headers["cross-origin-opener-policy"] = "same-origin";
           headers["cross-origin-embedder-policy"] = "require-corp";
@@ -168,13 +220,13 @@ try {
     });
     servers.push(server);
     await new Promise(r => server.listen(0, "127.0.0.1", r));
-    return server.address().port;
+    return `http://127.0.0.1:${server.address().port}/index.html`;
   };
-  const isolatedPort = await serve(true), plainPort = await serve(false);
-  const isolatedBase = `http://127.0.0.1:${isolatedPort}/index.html`;
-  const fallbackBase = `http://fallback.test:${plainPort}/index.html`;
-  const shimBase = `http://127.0.0.1:${plainPort}/index.html`;
-  const refusedBase = `http://localhost:${plainPort}/index.html`;
+  const isolatedBase = await serve("isolated"), shimBase = await serve("plain");
+  const fallbackBase = shimBase.replace("127.0.0.1", "fallback.test");
+  const refusedBase = shimBase.replace("127.0.0.1", "localhost");
+  const noWasmBase = await serve("no-wasm"), noWorkerBase = await serve("no-worker");
+  const noopBase = await serve("noop-sw");
 
   profile = mkdtempSync(join(tmpdir(), "demo-chromium-"));
   browser = spawn(chromium, ["--headless=new", "--no-sandbox", "--disable-gpu",
@@ -224,16 +276,16 @@ try {
   const checkRuns = async (base, threaded) => {
   for (const [name, frames, step, scale, precise, perspective, dither, wide, flt, cache, fog, script,
     hash] of runs) {
-    await send("Page.navigate", { url: `${base}?frames=${frames}&step=${step}&scale=${scale}` +
+    await navigate(`${base}?${threaded ? "threads=4&" : ""}frames=${frames}&step=${step}&scale=${scale}` +
       `&precise=${precise}&perspective=${perspective}&dither=${dither}&widescreen=${wide}` +
-      `&float=${flt}&clutcache=${cache}&fog=${fog}&script=${encodeURIComponent(script)}` });
+      `&float=${flt}&clutcache=${cache}&fog=${fog}&script=${encodeURIComponent(script)}`);
     let title = "";
     for (let i = 0; i < 1200 && !/^demo ([0-9a-f]{16}|failed)$/.test(title); i++) {
       await sleep(100);
       title = await evaluate("document.title");
     }
     const m = await mode();
-    const inMode = threaded ? m.isolated === true && threadsOf(m) > 1 :
+    const inMode = threaded ? m.isolated === true && threadsOf(m) === 4 :
       m.isolated === false && m.mode === "single-threaded";
     report(title === "demo " + hash && inMode, `${name}: the page's hash ${title.slice(5) || "(none)"}` +
       `, expected.txt ${hash}, ${m.mode}`);
@@ -242,15 +294,15 @@ try {
 
   // 2. The interactive page.
   const interactive = async (base, threaded) => {
-  await send("Page.navigate", { url: base });
+  await navigate(threaded ? base + "?threads=2" : base);
   // Once the page shows a frame, its frames advance (a slow or busy machine
   // gets few animation callbacks, each catching up at most four frames).
   const until = Date.now() + 20000;
   let a;
-  do { await sleep(100); a = await state(); } while (Number.isNaN(frameOf(a)) && Date.now() < until);
+  do { await sleep(100); a = await stateSoon(); } while (Number.isNaN(frameOf(a)) && Date.now() < until);
   const loaded = (await mode()).loads;
   let b = a;
-  while (!(frameOf(b) >= frameOf(a) + 10) && Date.now() < until) { await sleep(100); b = await state(); }
+  while (!(frameOf(b) >= frameOf(a) + 10) && Date.now() < until) { await sleep(100); b = await stateSoon(); }
   report(frameOf(b) >= frameOf(a) + 10, `frames advance: ${frameOf(a)} then ${frameOf(b)}`);
   if (process.env.JB_CHECK_FPS) {
     await sleep(1000);
@@ -314,7 +366,7 @@ try {
   const g = await state();
   report(frameOf(g) === frameOf(e) + 1, `Right steps one frame: ${e.status} / ${g.status}`);
   const m = await mode();
-  report((threaded ? m.isolated === true && threadsOf(m) > 1 :
+  report((threaded ? m.isolated === true && threadsOf(m) === 2 :
     m.isolated === false && m.mode === "single-threaded") && m.loads === loaded,
     `the page ran ${m.mode}, cross-origin isolated ${m.isolated}, loaded ${m.loads - loaded + 1} ` +
     `time(s)`);
@@ -334,16 +386,15 @@ try {
   }
   };
 
-  // Frames advance in the page now loaded, within 20 s (a slow or busy
+  // Frames advance in the page now loaded, within ms (20 s; a slow or busy
   // machine gets few animation callbacks, each catching up at most four
   // frames): "A then B".
-  const advancing = async () => {
-    const until = Date.now() + 20000;
+  const advancing = async (ms = 20000) => {
+    const until = Date.now() + ms;
     let a;
-    do { await sleep(100); a = await state().catch(() => ({ status: "" })); }
-    while (Number.isNaN(frameOf(a)) && Date.now() < until);
+    do { await sleep(100); a = await stateSoon(); } while (Number.isNaN(frameOf(a)) && Date.now() < until);
     let b = a;
-    while (!(frameOf(b) >= frameOf(a) + 10) && Date.now() < until) { await sleep(100); b = await state(); }
+    while (!(frameOf(b) >= frameOf(a) + 10) && Date.now() < until) { await sleep(100); b = await stateSoon(); }
     return `${frameOf(a)} then ${frameOf(b)}`;
   };
 
@@ -358,30 +409,61 @@ try {
   // Isolated by the service worker: one load single-threaded, one reload
   // under the worker, threaded from then on, and no more reloads.
   console.log("isolated by coi-serviceworker.js:");
-  await send("Page.navigate", { url: shimBase });
+  await navigate(shimBase);
   let sh = {};
-  for (const until = Date.now() + 30000; !(threadsOf(sh) > 1) && Date.now() < until;) {
+  for (const until = Date.now() + 30000; !(sh.isolated && threadsOf(sh) >= 1) && Date.now() < until;) {
     await sleep(200);
     sh = await mode();
   }
   const shimFrames = await advancing();
   await sleep(2000);
-  const sh2 = await mode();
-  report(sh.isolated === true && threadsOf(sh) > 1 && sh.loads === 2 && sh2.loads === 2,
-    `the page ran ${sh.mode}, cross-origin isolated ${sh.isolated}, loaded ${sh.loads} time(s), ` +
-    `${sh2.loads} two seconds later`);
+  const sh2 = await mode(), want = await threadsDefault();
+  report(sh.isolated === true && threadsOf(sh) === want && sh.loads === 2 && sh2.loads === 2,
+    `the page ran ${sh.mode} (its default ${want}), cross-origin isolated ${sh.isolated}, loaded ` +
+    `${sh.loads} time(s), ${sh2.loads} two seconds later`);
   report(advanced(shimFrames), `frames advance under the service worker: ${shimFrames}`);
 
   // The worker will not register: single-threaded, frames advance, and the
   // page does not reload.
   console.log("the service worker refused:");
-  await send("Page.navigate", { url: refusedBase });
+  await navigate(refusedBase);
   const refusedFrames = await advancing();
   await sleep(2000);
   const rf = await mode();
   report(rf.isolated === false && rf.mode === "single-threaded" && rf.loads === 1 &&
     advanced(refusedFrames), `the page ran ${rf.mode}, cross-origin isolated ${rf.isolated}, ` +
     `loaded ${rf.loads} time(s); frames ${refusedFrames}`);
+
+  // Isolated, but the threaded module cannot start: without its .wasm (the
+  // factory fails), or without its Workers' script (the factory never
+  // settles, and after the page's 15 s deadline it takes one thread).
+  for (const [what, base, ms] of [["no demo-threads.wasm", noWasmBase, 20000],
+    ["demo-threads.js missing for its Workers", noWorkerBase, 40000]]) {
+    console.log(`isolated, ${what}:`);
+    await navigate(base);
+    const frames = await advancing(ms);
+    const fm = await mode();
+    report(fm.isolated === true && fm.mode === "single-threaded" && fm.loads === 1 && advanced(frames),
+      `the page ran ${fm.mode}, cross-origin isolated ${fm.isolated}, loaded ${fm.loads} time(s); ` +
+      `frames ${frames}`);
+  }
+
+  // A service worker that registers and takes the page but adds no
+  // headers: one reload to try it, then no more (the page's guard), and
+  // the page single-threaded.
+  console.log("a service worker that adds no headers:");
+  await navigate(noopBase);
+  let np = {};
+  for (const until = Date.now() + 20000; !(np.loads >= 2) && Date.now() < until;) {
+    await sleep(200);
+    np = await mode();
+  }
+  const noopFrames = await advancing();
+  await sleep(3000);
+  const np2 = await mode();
+  report(np2.isolated === false && np2.mode === "single-threaded" && np.loads === 2 &&
+    np2.loads === 2 && advanced(noopFrames), `the page ran ${np2.mode}, cross-origin isolated ` +
+    `${np2.isolated}, loaded ${np.loads} time(s), ${np2.loads} three seconds later; frames ${noopFrames}`);
 } catch (e) {
   report(false, e.message);
 } finally {

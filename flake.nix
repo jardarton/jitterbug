@@ -373,7 +373,8 @@
               ''
             else
               ''
-                cp build/examples/${page}/{index.html,coi-serviceworker.js,${page}.js,${page}.wasm} $out/
+                cp build/examples/${page}/{index.html,coi-serviceworker.js,coi-serviceworker.LICENSE} $out/
+                cp build/examples/${page}/${page}.{js,wasm} $out/
               ''
           )
           + ''
@@ -810,9 +811,9 @@
       # (packages.first-light-web, packages.demo-web): index.html, the
       # single-threaded module (PAGE.js and .wasm), the threaded one
       # (PAGE-threads.js and .wasm), which the page takes where it is
-      # cross-origin isolated, and coi-serviceworker.js, which isolates it
-      # where the server does not send the headers (GitHub Pages), all
-      # with SIMD.
+      # cross-origin isolated, both with SIMD, and coi-serviceworker.js,
+      # which isolates it where the server does not send the headers
+      # (GitHub Pages), with its licence (coi-serviceworker.LICENSE, MIT).
       webPage =
         pkgs: page:
         let
@@ -826,10 +827,21 @@
             threads = true;
           };
         in
-        pkgs.runCommand "${page}-web-${version}" { } ''
-          mkdir -p $out
-          cp ${single}/* ${threaded}/* $out/
-        '';
+        pkgs.runCommand "${page}-web-${version}"
+          {
+            meta = {
+              description = "examples/${page} as a web page, single-threaded and with threads";
+              license = [
+                lib.licenses.zlib
+                lib.licenses.mit
+              ];
+              platforms = supportedSystems;
+            };
+          }
+          ''
+            mkdir -p $out
+            cp ${single}/* ${threaded}/* $out/
+          '';
 
       # An example's web page (webPage) in headless Chromium, served on
       # loopback: every run of its expected.txt, its keys and its layout,

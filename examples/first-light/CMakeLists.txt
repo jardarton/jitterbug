@@ -124,9 +124,12 @@ if(EMSCRIPTEN)
   configure_file(web/index.html ${CMAKE_CURRENT_BINARY_DIR}/index.html COPYONLY)
   # Beside it, the service worker that makes the page cross-origin
   # isolated where the server does not (third_party/coi-serviceworker),
-  # so that it can take a threaded module.
+  # so that it can take a threaded module, with its licence (MIT), which
+  # the script's own one-line banner does not carry.
   configure_file(${PROJECT_SOURCE_DIR}/third_party/coi-serviceworker/coi-serviceworker.js
     ${CMAKE_CURRENT_BINARY_DIR}/coi-serviceworker.js COPYONLY)
+  configure_file(${PROJECT_SOURCE_DIR}/third_party/coi-serviceworker/LICENSE
+    ${CMAKE_CURRENT_BINARY_DIR}/coi-serviceworker.LICENSE COPYONLY)
   if(JB_TESTS)
     # The page's own module under Node: the functions index.html calls
     # exist, and the frames they give hash as expected.txt says.

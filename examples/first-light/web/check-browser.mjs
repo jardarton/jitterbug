@@ -6,8 +6,18 @@
 //   nix shell nixpkgs#chromium nixpkgs#nodejs -c \
 //     node examples/first-light/web/check-browser.mjs result examples/first-light/expected.txt
 //
-// It serves the directory on 127.0.0.1, starts headless Chromium, and over
-// the DevTools protocol:
+// It serves the directory twice on 127.0.0.1, once with the headers that
+// make a page cross-origin isolated (COOP and COEP) and once without,
+// starts headless Chromium, and over the DevTools protocol, in each of two
+// modes:
+//   threaded      served isolated: the page takes the threaded module
+//                 (first-light-threads.js) and says "threads: N", N > 1;
+//   single-threaded  served without the headers from an origin that is
+//                 not a secure context (fallback.test, mapped to
+//                 127.0.0.1), where there are no service workers, so
+//                 coi-serviceworker.js cannot isolate it: the page takes
+//                 first-light.js, says "single-threaded" and never
+//                 reloads;
 //   1. loads index.html in check mode (?frames=N&scale=...) for every run of
 //      expected.txt and compares the hash the page puts in its title;
 //   2. loads it normally and checks that frames advance (and, with
@@ -18,6 +28,12 @@
 //      in a 600 x 800 window too small for the 3x frame it is shown at its
 //      1x size in either shape (427 or 320 CSS pixels wide), and that Space
 //      pauses.
+// Then, served without the headers on 127.0.0.1 (a secure context), that
+// the service worker isolates the page: it loads once single-threaded,
+// reloads once under the worker and then runs threaded, and reloads no
+// more; and on localhost, where the worker's script comes as text/plain so
+// that it will not register, that the page stays single-threaded, its
+// frames advance and it does not reload.
 // The exit status is 1 on any failure, Chromium or its DevTools connection
 // going away included; every step has a deadline, and so has the whole run
 // (15 minutes), so that it fails rather than hangs.
@@ -46,7 +62,8 @@ const withDeadline = (promise, ms, what) => {
   })]).finally(() => clearTimeout(timer));
 };
 
-let server, browser, ws, profile;
+const servers = [];
+let browser, ws, profile;
 let browserExit = null; // how Chromium stopped, once it has
 const pending = new Map();
 const failPending = why => {
@@ -60,8 +77,10 @@ const cleanup = async () => {
   failPending("the check is stopping");
   ws?.close();
   browser?.kill("SIGKILL");
-  server?.close();
-  server?.closeAllConnections();
+  for (const server of servers) {
+    server.close();
+    server.closeAllConnections();
+  }
   await sleep(200);
   if (profile) rmSync(profile, { recursive: true, force: true });
 };
@@ -84,6 +103,27 @@ const send = (method, params = {}) => {
 };
 const evaluate = async expr =>
   (await send("Runtime.evaluate", { expression: expr, returnByValue: true })).result.result.value;
+// The same while the page may be loading again: undefined until it can
+// answer.
+const evaluateSoon = async expr => {
+  try {
+    const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true });
+    return r.result?.result?.value;
+  } catch (e) {
+    if (browserExit) throw e;
+    return undefined;
+  }
+};
+// Which module the page runs: isolated or not, its mode line, and how many
+// times a document has loaded in this tab from this origin (counted by a
+// script DevTools runs first in every document; each mode below has an
+// origin of its own).
+const mode = async () => JSON.parse(await evaluateSoon(`JSON.stringify({
+  isolated: self.crossOriginIsolated, mode: document.getElementById("mode")?.textContent,
+  loads: Number(sessionStorage.getItem("check-loads"))})`) || "{}");
+const threadsOf = m => Number((/^threads: (\d+)$/.exec(m.mode || "") || [])[1]);
+// Two frame numbers, "A then B": did B come 10 or more after A?
+const advanced = text => (([a, b]) => b >= a + 10)(text.split(" then ").map(Number));
 const press = async key => {
   for (const type of ["keyDown", "keyUp"])
     await send("Input.dispatchKeyEvent", { type, key, text: type === "keyDown" ? key : undefined });
@@ -96,24 +136,43 @@ const state = async () => JSON.parse(await evaluate(`JSON.stringify({
 const frameOf = s => Number((/frame (\d+)/.exec(s.status) || [])[1]);
 
 try {
-  // A static server for the page, its module and its wasm.
+  // Static servers for the page, its modules and the service worker: one
+  // that sends the headers of cross-origin isolation, one that does not.
+  // Asked for as localhost, the second serves the worker's script as
+  // text/plain, which a page still runs but a service worker may not be.
   const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
-  server = createServer((req, res) => {
-    const name = new URL(req.url, "http://x").pathname.slice(1) || "index.html";
-    try {
-      const body = readFileSync(join(dir, name));
-      res.writeHead(200, { "content-type": types[extname(name)] || "application/octet-stream" });
-      res.end(body);
-    } catch {
-      res.writeHead(404).end();
-    }
-  });
-  await new Promise(r => server.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${server.address().port}/index.html`;
+  const serve = async isolate => {
+    const server = createServer((req, res) => {
+      const name = new URL(req.url, "http://x").pathname.slice(1) || "index.html";
+      try {
+        const body = readFileSync(join(dir, name));
+        const headers = { "content-type": types[extname(name)] || "application/octet-stream" };
+        if (name === "coi-serviceworker.js" && /^localhost:/.test(req.headers.host || ""))
+          headers["content-type"] = "text/plain";
+        if (isolate) {
+          headers["cross-origin-opener-policy"] = "same-origin";
+          headers["cross-origin-embedder-policy"] = "require-corp";
+        }
+        res.writeHead(200, headers);
+        res.end(body);
+      } catch {
+        res.writeHead(404).end();
+      }
+    });
+    servers.push(server);
+    await new Promise(r => server.listen(0, "127.0.0.1", r));
+    return server.address().port;
+  };
+  const isolatedPort = await serve(true), plainPort = await serve(false);
+  const isolatedBase = `http://127.0.0.1:${isolatedPort}/index.html`;
+  const fallbackBase = `http://fallback.test:${plainPort}/index.html`;
+  const shimBase = `http://127.0.0.1:${plainPort}/index.html`;
+  const refusedBase = `http://localhost:${plainPort}/index.html`;
 
   profile = mkdtempSync(join(tmpdir(), "first-light-chromium-"));
   browser = spawn(chromium, ["--headless=new", "--no-sandbox", "--disable-gpu",
-    `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"],
+    `--user-data-dir=${profile}`, "--remote-debugging-port=0",
+    "--host-resolver-rules=MAP fallback.test 127.0.0.1", "about:blank"],
     { stdio: ["ignore", "ignore", "pipe"] });
   let err = "";
   const wsUrl = await withDeadline(new Promise((resolve, reject) => {
@@ -146,9 +205,16 @@ try {
   }), START_MS, "the DevTools connection");
   ws.addEventListener("close", () => failPending(browserExit || "chromium closed the DevTools connection"));
 
-  // 1. Check mode, every run.
+  // Every document counts its load (mode().loads).
+  await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `try {
+    sessionStorage.setItem("check-loads", Number(sessionStorage.getItem("check-loads")) + 1);
+  } catch {}` });
+
+  // 1. Check mode, every run, in the mode the page is in at base.
   const runs = readFileSync(expectedPath, "utf8").split("\n")
     .filter(l => l.trim() && !l.startsWith("#")).map(l => l.trim().split(/\s+/));
+  const checkRuns = async (base, threaded) => {
   for (const [name, frames, scale, precise, perspective, dither, wide, flt, cache, hash] of runs) {
     await send("Page.navigate", { url: `${base}?frames=${frames}&scale=${scale}&precise=${precise}` +
       `&perspective=${perspective}&dither=${dither}&widescreen=${wide}&float=${flt}` +
@@ -158,17 +224,23 @@ try {
       await sleep(100);
       title = await evaluate("document.title");
     }
-    report(title === "first-light " + hash, `${name}: the page's hash ${title.slice(12) || "(none)"}` +
-      `, expected.txt ${hash}`);
+    const m = await mode();
+    const inMode = threaded ? m.isolated === true && threadsOf(m) > 1 :
+      m.isolated === false && m.mode === "single-threaded";
+    report(title === "first-light " + hash && inMode, `${name}: the page's hash ` +
+      `${title.slice(12) || "(none)"}, expected.txt ${hash}, ${m.mode}`);
   }
+  };
 
   // 2. The interactive page.
+  const interactive = async (base, threaded) => {
   await send("Page.navigate", { url: base });
   // Once the page shows a frame, its frames advance (a slow or busy machine
   // gets few animation callbacks, each catching up at most four frames).
   const until = Date.now() + 20000;
   let a;
   do { await sleep(100); a = await state(); } while (Number.isNaN(frameOf(a)) && Date.now() < until);
+  const loaded = (await mode()).loads;
   let b = a;
   while (!(frameOf(b) >= frameOf(a) + 10) && Date.now() < until) { await sleep(100); b = await state(); }
   report(frameOf(b) >= frameOf(a) + 10, `frames advance: ${frameOf(a)} then ${frameOf(b)}`);
@@ -212,6 +284,61 @@ try {
   await sleep(800);
   const e = await state();
   report(frameOf(d) === frameOf(e) && /paused/.test(e.status), `Space pauses: ${d.status} / ${e.status}`);
+  const m = await mode();
+  report((threaded ? m.isolated === true && threadsOf(m) > 1 :
+    m.isolated === false && m.mode === "single-threaded") && m.loads === loaded,
+    `the page ran ${m.mode}, cross-origin isolated ${m.isolated}, loaded ${m.loads - loaded + 1} ` +
+    `time(s)`);
+  };
+
+  // Frames advance in the page now loaded, within 20 s (a slow or busy
+  // machine gets few animation callbacks, each catching up at most four
+  // frames): "A then B".
+  const advancing = async () => {
+    const until = Date.now() + 20000;
+    let a;
+    do { await sleep(100); a = await state().catch(() => ({ status: "" })); }
+    while (Number.isNaN(frameOf(a)) && Date.now() < until);
+    let b = a;
+    while (!(frameOf(b) >= frameOf(a) + 10) && Date.now() < until) { await sleep(100); b = await state(); }
+    return `${frameOf(a)} then ${frameOf(b)}`;
+  };
+
+  // Threaded, served isolated; single-threaded where nothing can isolate it.
+  console.log("threaded (served cross-origin isolated):");
+  await checkRuns(isolatedBase, true);
+  await interactive(isolatedBase, true);
+  console.log("single-threaded (no isolation, no service workers):");
+  await checkRuns(fallbackBase, false);
+  await interactive(fallbackBase, false);
+
+  // Isolated by the service worker: one load single-threaded, one reload
+  // under the worker, threaded from then on, and no more reloads.
+  console.log("isolated by coi-serviceworker.js:");
+  await send("Page.navigate", { url: shimBase });
+  let sh = {};
+  for (const until = Date.now() + 30000; !(threadsOf(sh) > 1) && Date.now() < until;) {
+    await sleep(200);
+    sh = await mode();
+  }
+  const shimFrames = await advancing();
+  await sleep(2000);
+  const sh2 = await mode();
+  report(sh.isolated === true && threadsOf(sh) > 1 && sh.loads === 2 && sh2.loads === 2,
+    `the page ran ${sh.mode}, cross-origin isolated ${sh.isolated}, loaded ${sh.loads} time(s), ` +
+    `${sh2.loads} two seconds later`);
+  report(advanced(shimFrames), `frames advance under the service worker: ${shimFrames}`);
+
+  // The worker will not register: single-threaded, frames advance, and the
+  // page does not reload.
+  console.log("the service worker refused:");
+  await send("Page.navigate", { url: refusedBase });
+  const refusedFrames = await advancing();
+  await sleep(2000);
+  const rf = await mode();
+  report(rf.isolated === false && rf.mode === "single-threaded" && rf.loads === 1 &&
+    advanced(refusedFrames), `the page ran ${rf.mode}, cross-origin isolated ${rf.isolated}, ` +
+    `loaded ${rf.loads} time(s); frames ${refusedFrames}`);
 } catch (e) {
   report(false, e.message);
 } finally {

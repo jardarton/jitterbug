@@ -42,9 +42,9 @@
 "use strict";
 // The shim's settings (window.coi). require-corp, not credentialless: the page loads nothing
 // from another origin, and every browser with threads knows require-corp. It reloads the page
-// at most once a tab session, and only once its worker is active (so that the reload is served
-// through it), until the page is isolated: a worker that never takes the page cannot reload it
-// in a loop. Without sessionStorage it never reloads.
+// only once its worker is active (so that the reload is served through it), and only once in a
+// tab session until a load is isolated: a worker that never takes the page cannot reload it in a
+// loop. Without sessionStorage it never reloads.
 (() => {
   const key = "jitterbug-coi-reload";
   let store = null;
@@ -56,7 +56,6 @@
   }
   window.coi = {
     coepCredentialless: () => false,
-    quiet: true,
     doReload: () => {
       try {
         if (!store || store.getItem(key)) return;

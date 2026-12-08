@@ -1104,23 +1104,26 @@
           # The source release, jitterbug-VERSION.tar.gz (checks.package).
           source = sourceTarball pkgs;
           # The everyday check: a subset of checks, built in parallel by
-          #   nix build -L .#quick-check -j 8 --cores 8
+          #   nix build -L --no-link .#quick-check -j 8 --cores 8
           # It links to the checks' own derivations, so a result is shared
           # with `nix flake check` both ways (a second run, or the full
           # check after it, builds none of these again), and `nix flake
           # check` does not build it. -j 8 starts every member at once (a
           # max-jobs of 1, Nix's default, or 2 would run them one or two
-          # at a time); --cores 8 is each build's ctest -j. Measured on a
-          # 16-core x86-64 machine after a change in src/: 17 to 22
-          # minutes (more while other builds run) and at most 15 GB of
-          # memory, against about 95 minutes for every check one at a
-          # time. More cores do not help
-          # (the Vulkan tests' lavapipe threads already keep the load above
-          # 40) and cost memory: with --cores 0 and sanitize in the set,
-          # the builds wanted over 18 GB and swapped for 50 minutes.
+          # at a time); --cores 8 is each build's NIX_BUILD_CORES, its
+          # compile and ctest parallelism. Measured on a 16-core x86-64
+          # machine after a change in src/: 17 to 22 minutes (more while
+          # other builds run) and at most 15 GB of memory, against 40 to
+          # 90 minutes for `nix flake check` and about 95 for every check
+          # one at a time. A machine with fewer cores or less memory for
+          # builds lowers -j and --cores. More cores do not help here:
+          # the Vulkan tests' lavapipe threads already keep the load above
+          # 40.
           # It leaves out sanitize (25 min alone, which would make the set
-          # take 30 at --cores 6): the first check to add, by
-          #   nix build -L .#quick-check .#checks.x86_64-linux.sanitize -j 9 --cores 6
+          # take 30 at --cores 6; with --cores 0 the set with it wanted
+          # over 18 GB and swapped): the first check to add, by
+          #   nix build -L --no-link .#quick-check \
+          #     .#checks.x86_64-linux.sanitize -j 9 --cores 6
           # when a change touches memory handling or integer arithmetic.
           # It also leaves out shared (exports), O0, x86-64-v3, arm64 and
           # arm64-clang, package and package-nix, the browser pages,
@@ -1132,7 +1135,7 @@
             lib.getAttrs (
               [
                 # Clang with -Werror, and the whole CTest suite (the Vulkan
-                # tests on lavapipe among them): what hosted CI runs.
+                # tests on lavapipe among them): one of hosted CI's two checks.
                 # 14 min.
                 "clang"
                 # GCC's warnings, which differ from Clang's

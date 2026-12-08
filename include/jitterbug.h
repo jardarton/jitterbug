@@ -509,8 +509,9 @@ JB_API const char *jb_error_string(const jb_context *jb);
  * jb_draw_mesh_ex) cut a face that is large on the screen into smaller
  * pieces, as console games did to keep affine texturing from wobbling: 0
  * (the default, jb_config.subdivision) for none, or a threshold of 8 to
- * 1023, the longest edge in 1x pixels on the screen a face keeps before it
- * is cut. Anything else is JB_ERROR_INVALID_ARGUMENT, with the threshold
+ * 1023, the length in 1x pixels on the screen above which a face's edges
+ * are cut (within the limits Subdivided gives: a depth cap, and on the GTE
+ * path a smallest span, can leave an edge longer). Anything else is JB_ERROR_INVALID_ARGUMENT, with the threshold
  * left as it was. A mesh draw takes it as it is when the draw is called,
  * unless its jb_mesh_draw.subdivision sets its own; 3D drawing ("What a
  * face becomes", Subdivided) says what it does. It applies at every scale

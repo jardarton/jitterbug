@@ -49,7 +49,7 @@ Every integration method below is tested against an installed build by [tests/pa
 cmake_minimum_required(VERSION 3.24)
 project(my_game LANGUAGES C)
 
-find_package(jitterbug 0.4 REQUIRED)
+find_package(jitterbug 0.5 REQUIRED)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
@@ -59,7 +59,7 @@ set_target_properties(my_game PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 To use the optional Vulkan backend as well, request the `vulkan` component and link `jitterbug::vulkan` (which brings `jitterbug::jitterbug` with it):
 
 ```cmake
-find_package(jitterbug 0.4 REQUIRED COMPONENTS vulkan)
+find_package(jitterbug 0.5 REQUIRED COMPONENTS vulkan)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::vulkan)
@@ -68,7 +68,7 @@ target_link_libraries(my_game PRIVATE jitterbug::vulkan)
 Or ask for it optionally so your project builds whether or not the install includes `jitterbug_vk`:
 
 ```cmake
-find_package(jitterbug 0.4 REQUIRED OPTIONAL_COMPONENTS vulkan)
+find_package(jitterbug 0.5 REQUIRED OPTIONAL_COMPONENTS vulkan)
 if(TARGET jitterbug::vulkan)
   target_link_libraries(my_game PRIVATE jitterbug::vulkan)
   target_compile_definitions(my_game PRIVATE MY_HAVE_VULKAN=1)
@@ -77,7 +77,7 @@ else()
 endif()
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.4.x` satisfies `find_package(jitterbug 0.4)` while `0.3`, `0.5` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.4`. When upgrading from 0.3, update your CMake version request (`find_package(jitterbug 0.4)`) and rebuild consumers (`jb_config` grew at its end and `jb_create` copies it whole); code that properly zero-initialises `jb_config` needs no API changes.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.5.x` satisfies `find_package(jitterbug 0.5)` while `0.4`, `0.6` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.5`. When upgrading from 0.4, update your CMake version request (`find_package(jitterbug 0.5)`) and rebuild consumers (`jb_config` and `jb_mesh_draw` grew at their ends); code that properly zero-initialises both `jb_config` and `jb_mesh_draw` (`= {0}`, a designated initialiser, or `memset`) before setting fields needs no API changes.
 
 ### pkg-config
 
@@ -119,7 +119,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.4.1
+  GIT_TAG v0.5.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -142,7 +142,7 @@ When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTAL
 
 jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux` and `aarch64-linux`:
 
-- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.4)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
+- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.5)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
 - **NixOS Vulkan loader note:** on NixOS, `libvulkan.so.1` is typically not on a default library path. The flake's packages are built with `JB_VULKAN_LOADER_DEFAULT` pointing at their pinned `vulkan-loader` in the Nix store, which `jitterbug_vk` tries automatically if the platform's default loader names fail to open — so Nix-built programs find Vulkan without `LD_LIBRARY_PATH` or a wrapper (while `JB_VULKAN_LOADER` still overrides it).
 - `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, raylib, raygui, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools`.
 - `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.raylib-settings` builds the raylib 6 + raygui settings example; `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package.
@@ -157,7 +157,7 @@ emcmake cmake -S . -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-wasm
 ```
 
-Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.4)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+Under Emscripten, `JB_THREADS` is forced `OFF` so the output runs in any browser tab without requiring cross-origin isolation headers. With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.5)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
 
 ## Using the Vulkan backend
 

@@ -60,7 +60,7 @@ The SDL3 window, the web page buttons and scripted headless runs share the same 
 | `W` | `Widescreen` | 16:9 display | Switches between 320 x 240 (4:3) and 427 x 240 (16:9), widening the camera's field of view |
 | `G` | `Float geometry` | Geometry path | Switches between the console's fixed-point GTE arithmetic (default) and deterministic float geometry |
 | `F` | `Fog` | Depth cue / haze | Toggles GTE depth cueing and palette fading towards dusk rose; without it, distant terrain ends sharply at the far plane |
-| `S` | `Subdivision` | Polygon subdivision | Cuts every face longer than 32 pixels on the screen into smaller pieces (`jb_set_subdivision`), as games did against affine wobble: the pier's planks and the near ground stop bending with perspective-correct textures off, for about 5% more primitives. The panel shows `S:subdivide` while it is on |
+| `S` | `Subdivision` | Polygon subdivision | Cuts mesh-face edges measured longer than 32 1x pixels into smaller pieces (`jb_set_subdivision`, within its 4-halving depth cap and 32-unit GTE span limit), as games did against affine wobble: the pier's planks and the near ground wobble far less with perspective-correct textures off, for about 5% more primitives. The panel shows `S:subdivide` while it is on |
 | `H` | `Panel` | On-screen panel | Toggles the corner status panel showing active switches |
 | `P`, `Space` | `Pause` | Pause | Freezes the frame counter |
 | `N`, `Right` | `Step` | Step | Advances one frame while paused |

@@ -242,6 +242,36 @@ Measured with `demo-headless` (CMake Release, Clang) over the full 2,768-frame a
 | 3x (960x720) | — | — | 16.7 ms |
 | 4x (1280x960) | 18.7 ms | 10.0 ms | 23.9 ms |
 
+## Automatic polygon subdivision
+
+Measured on an x86-64 Linux desktop (Release builds, 0.5.0). Every piece not conservatively rejected outside the view is projected on its own, and every piece that survives culling is lit and recorded; only recorded pieces use the frame's record budget (`jb_config.max_primitives`, library default `8,192`), so tighter thresholds trade more records and CPU geometry time for less affine texture wobble.
+
+### Affine wobble vs threshold
+
+Mean `|Δu| + |Δv|` texel error against perspective-correct texturing over pixels covered in both images of the single 1x grazing textured floor fixture (`tests/api_draw3d.c`, GTE path; the float path is nearly identical):
+
+| Threshold | Mean `|Δu| + |Δv|` error | Records |
+|---|---:|---:|
+| Off (`0`) | 50.8 | 16 |
+| 256 px | 10.7 | 22 |
+| 128 px | 1.4 | 35 |
+| 64 px | 1.05 | 52 |
+| 32 px | 0.99 | 93 |
+| 16 px | 0.98 | 163 |
+
+On this fixture, below about 16 px the 16-pieces-per-edge cap (4 halvings) limits further gains.
+
+### Cost on `examples/demo`
+
+Recorded primitives across the full 2,768-frame demo loop (`examples/demo` itself runs with `jb_config.max_primitives = 32,768`, above the library default of `8,192`):
+
+| Threshold | Mean records | Peak records | Notes |
+|---|---:|---:|---|
+| Off (`0`) | 5,471 | 7,068 | Default |
+| 32 px | 5,724 | 7,391 | Demo's `S` key (`+4.6%` mean records; about `+19%` CPU time in Release on 1 thread) |
+| 16 px | 7,300 | 9,594 | Peak exceeds the library default `max_primitives` (`8,192`; within the demo's `32,768`) |
+| 8 px | 13,554 | 18,756 | Exceeds the library default `max_primitives` (`8,192`; within the demo's `32,768`) |
+
 ## Vulkan backend
 
 On the Ryzen 7 7700X's integrated Radeon 610M (`radv`, `threads = 1`), 0.4.1's finer `32x32` dispatch bins and wave-coherent perspective segments speed up 0.4.0 by up to **2.54x** at 8x with options off (level at 1x) and **1.19x–3.74x** across 1x–8x with `precise_vertices` and `perspective_correct` on (`heavy` 8x drops from `50.00` to `19.68` ms off and from `190.91` to `51.06` ms on; `fill` 8x on drops from `147.62` to `79.68` ms). Compared against the 0.3.2 software measurements on the same Ryzen 7 7700X (not re-run in the 0.4.1 session), multi-threaded software across all 16 logical CPUs is still faster on every row on this 2-CU integrated GPU, while Vulkan 0.4.1 now beats single-threaded software on every `fill` and `first-light` scale (options off and on), on `heavy` at 4x (`8.16` vs `10.62` ms) and 8x (`19.68` vs `35.74` ms) with options off, and matches 1 thread on `heavy` at 8x with options on (`51.06` vs `51.16` ms).

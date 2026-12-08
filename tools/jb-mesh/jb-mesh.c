@@ -136,9 +136,17 @@ static int texture_size(slot *s)
         return fail("%s: cannot read it", s->file);
     if (size >= 4 && memcmp(data, JBI_JBT_MAGIC, 4) == 0) {
         jb_result r = JB_ERROR_INVALID_ARGUMENT;
-        jb_context *jb = jb_create(NULL, &r);
+        /* One thread: it only parses (the default, one per CPU, would
+           start workers for nothing, Web Workers too under emscripten
+           with JB_WASM_THREADS). */
+        jb_config c;
+        jb_context *jb;
         jb_texture_desc d;
         const char *why = "";
+
+        memset(&c, 0, sizeof c);
+        c.threads = 1;
+        jb = jb_create(&c, &r);
         if (jb == NULL) {
             free(data);
             return fail("%s: jb_create failed: %s", s->file, jb_result_string(r));

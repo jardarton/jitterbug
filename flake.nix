@@ -272,14 +272,18 @@
       #   tests = false: an example's web page, ready to serve: page is its
       #                  directory under examples/, and the name of its
       #                  module (packages.first-light-web, packages.demo-web)
+      #   simd:          WebAssembly SIMD (JB_WASM_SIMD, the default); false
+      #                  builds the fallback without it (checks.wasm-nosimd)
       wasm =
         pkgs:
         {
           tests,
           page ? "first-light",
+          simd ? true,
         }:
         pkgs.stdenv.mkDerivation {
-          pname = if tests then "jitterbug-wasm" else "${page}-web";
+          pname =
+            (if tests then "jitterbug-wasm" else "${page}-web") + lib.optionalString (!simd) "-nosimd";
           inherit version src;
           nativeBuildInputs = [
             pkgs.cmake
@@ -303,6 +307,7 @@
               -DJB_TESTS=${if tests then "ON" else "OFF"} \
               -DJB_EXAMPLES=ON \
               -DJB_TOOLS=${if tests then "ON" else "OFF"} \
+              -DJB_WASM_SIMD=${if simd then "ON" else "OFF"} \
               -DJB_CONFORMANCE_FETCHED=${conformanceLists pkgs}
             runHook postConfigure
           '';
@@ -1118,6 +1123,12 @@
           # wasm32 under Node: the library's tests and the examples' hashes
           # (tests/CMakeLists.txt says what a single-threaded build leaves out).
           wasm = wasm pkgs { tests = true; };
+          # The same without WebAssembly SIMD (JB_WASM_SIMD=OFF): the scalar
+          # code every vector path falls back to, against the same hashes.
+          wasm-nosimd = wasm pkgs {
+            tests = true;
+            simd = false;
+          };
           # The conformance lists are what the recorder makes from the pinned
           # sources (tools/conformance-record).
           conformance-record = conformanceRecordCheck pkgs;

@@ -97,9 +97,27 @@ static pt pos(const sv *v, int f)
     return p;
 }
 
+/* Whether |a| < 2^31. */
+static int small(i64 a)
+{
+    return a > -((i64)1 << 31) && a < (i64)1 << 31;
+}
+
+/* The sign of the cross product. With every difference under 2^31 in
+   magnitude, as on the screen, the products are under 2^62 and their
+   difference under 2^63, so int64 gives it exactly (a 64-bit product to
+   128 bits is a library call on some targets, WebAssembly among them);
+   else in 128 bits. */
 static int orient(pt a, pt b, pt c)
 {
-    return sign(jbi_w_sub(jbi_w_mul64(b.x - a.x, c.y - a.y), jbi_w_mul64(c.x - a.x, b.y - a.y)));
+    i64 ux = b.x - a.x, uy = b.y - a.y, vx = c.x - a.x, vy = c.y - a.y;
+
+    if (small(ux) && small(uy) && small(vx) && small(vy)) {
+        i64 d = ux * vy - vx * uy;
+
+        return (d > 0) - (d < 0);
+    }
+    return sign(jbi_w_sub(jbi_w_mul64(ux, vy), jbi_w_mul64(vx, uy)));
 }
 
 static i128 magnitude(i128 a)

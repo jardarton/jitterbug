@@ -2,6 +2,24 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## 0.5.2 — 2026-12-08
+
+Maintenance release fixing concurrent `first-light-headless --record` runs on Windows and adding the parallel `quick-check` Nix flake output for everyday verification; no library, public API or ABI changes (soversion stays `0.5`, `find_package(jitterbug 0.5)`). Pixels and stored hashes are unchanged.
+
+### Fixed
+
+- **Windows concurrent `first-light-headless --record` (`examples/first-light/main_headless.c`, `examples/first-light/test-headless.cmake`, [examples/first-light/README.md](examples/first-light/README.md)):** `--record FILE` re-renders every run in `FILE`, writes `FILE.N.tmp` beside it, and renames that onto `FILE`. On Windows, concurrent recordings of one `FILE` sometimes failed with `first-light: cannot read FILE` (a Windows sharing bug seen as an approximately 1-in-300 flake of `first_light_headless_cli` under Wine): while one process replaced `FILE`, `MoveFileExA` held the file open with delete access until it returned, refusing the C library's `fopen` (which does not share delete) with a sharing violation.
+  - On Windows only (POSIX is unchanged), `FILE` is now opened for reading via `CreateFileA` sharing read, write and delete (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`, retrying `ERROR_SHARING_VIOLATION` for up to 5 seconds), and `MoveFileExA` replacement retries on `ERROR_ACCESS_DENIED` or `ERROR_SHARING_VIOLATION` for up to 5 seconds with pauses starting at 1 ms and doubling up to 64 ms (previously it gave up after about 0.1 s).
+  - Concurrent recordings of one file now succeed. If another program holds `FILE` open, or if replacement fails permanently (such as a read-only file), `--record` now waits up to 5 seconds before failing with `cannot replace ...; FILE is unchanged` (or `cannot read FILE` on a read sharing violation). Replacement guarantees are unchanged: `FILE` is replaced whole by one rename, never removed first, left unchanged on any failure, and no temporary file is left behind.
+  - `first_light_headless_cli` now includes each failing concurrent recording's error output in its failure message. Measured under Wine with 6 concurrent recordings: 6 failures in 1,800 runs before the fix, 0 in 1,800 after, and 0 in 600 with all CPUs loaded.
+
+### Added
+
+- **`quick-check` flake output (`flake.nix`, [docs/testing.md](docs/testing.md), [CONTRIBUTING.md](CONTRIBUTING.md)):** added `packages.<system>.quick-check`, run with `nix build -L --no-link .#quick-check -j 8 --cores 8` as the everyday local check. It is a `linkFarm` referencing a curated subset of `checks.<system>.*` so its members build in parallel and share store results with `nix flake check` in both directions (a second run, or a full check afterwards, does not rebuild them; `nix flake check` itself does not build `quick-check`). `-j 8` starts all members at once and `--cores 8` sets each build's `NIX_BUILD_CORES` (compile and CTest parallelism; lower both on machines with fewer cores or less memory).
+  - Covers `clang` and `gcc` (with `-Werror` and the full CTest suite, including Vulkan tests on lavapipe), `wasm`, `wasm-nosimd`, `fuzz-diff`, `conformance-record`, `gte-cases`, and (on x86-64 build machines only) `windows` (MinGW-w64 and software tests under Wine).
+  - Measured on an x86-64 machine with 8 cores and 16 threads (Ryzen 7 7700X) after a change in `src/`: 17–22 minutes from cold (longer while other builds run) and at most ~15 GB of build memory, against 40–90 minutes for `nix flake check -L` (a no-op once built).
+  - Leaves out `sanitize` (ASan/UBSan, 25 minutes alone; add it when touching memory handling or integer arithmetic via `nix build -L --no-link .#quick-check .#checks.x86_64-linux.sanitize -j 9 --cores 6`, about 30 minutes), `shared`, `O0`, `x86-64-v3`, `arm64`, `arm64-clang`, `package`, `package-nix`, `browser-first-light`, `browser-demo`, `raylib-settings` and `probe`. Run the full `nix flake check -L` before a release or tag and when changing anything `quick-check` leaves out.
+
 ## 0.5.1 — 2026-12-08
 
 Faster single-threaded WebAssembly build; no public API or ABI changes (soversion stays `0.5`, `find_package(jitterbug 0.5)`). Pixels, records and stored hashes are unchanged across the native and WebAssembly test suites (both wasm configurations pass the stored-hash tests that apply to them).

@@ -1,13 +1,13 @@
 # Todo
 
-Planned work after 0.5.1. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
+Planned work after 0.5.2. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
 
-## Planned after 0.5.1
+## Planned after 0.5.2
 
 Roughly in priority order:
 
 - **Run the hardware probe on a real console.** `tools/probe` ([docs/probe.md](docs/probe.md)) has been verified in host simulation and in PCSX-Redux, not on a PlayStation; the docs state this wherever conformance is claimed. A run on a console (the operator recording its model and mainboard revision alongside the GPU revision and BIOS strings the probe reports) would check all 16 VRAM bits, the mask bit included, settle the seven open and confirmation lists in `tests/conformance/open/` and the testable assumptions in [docs/conformance.md](docs/conformance.md), and widen the conformance claim to what the runs verify.
-- **Vulkan backend (`jitterbug_vk`) after 0.5.1.** 0.3 introduced the public Vulkan compute backend (1x–8x, byte-identical pixels verified on Mesa lavapipe and on AMD Linux `radv`, Windows NVIDIA and Windows Intel GPUs; [include/jitterbug_vk.h](include/jitterbug_vk.h)), 0.4 added device enumeration/selection and the WebAssembly stub, and 0.4.1 added finer `32x32` dispatch binning and wave-coherent perspective segments. Remaining work:
+- **Vulkan backend (`jitterbug_vk`) after 0.5.2.** 0.3 introduced the public Vulkan compute backend (1x–8x, byte-identical pixels verified on Mesa lavapipe and on AMD Linux `radv`, Windows NVIDIA and Windows Intel GPUs; [include/jitterbug_vk.h](include/jitterbug_vk.h)), 0.4 added device enumeration/selection and the WebAssembly stub, and 0.4.1 added finer `32x32` dispatch binning and wave-coherent perspective segments. Remaining work:
   - **Performance** ([docs/performance.md](docs/performance.md#why-vulkan-is-not-faster-yet)): overlapping frames / asynchronous read-back behind an opt-in API (such as `jb_frame_submit` / `jb_frame_get`), and a zero-copy `VkImage` hand-off for Vulkan host renderers.
   - **16x internal resolution** (above the current 8x limit).
   - **Mesa `anv` (Intel on Linux):** run the full Vulkan test matrix on Intel Linux hardware (only Windows Intel UHD 630 has been tested so far).

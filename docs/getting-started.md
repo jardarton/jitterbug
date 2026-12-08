@@ -78,7 +78,7 @@ else()
 endif()
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.5.x` satisfies `find_package(jitterbug 0.5)` while `0.4`, `0.6` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.5`. When upgrading from 0.4, update your CMake version request (`find_package(jitterbug 0.5)`) and rebuild consumers (`jb_config` and `jb_mesh_draw` grew at their ends); code that properly zero-initialises both `jb_config` and `jb_mesh_draw` (`= {0}`, a designated initialiser, or `memset`) before setting fields needs no API changes.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.5.x` satisfies `find_package(jitterbug 0.5)` while `0.4`, `0.6` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.5` (0.5.2 makes no library, API or ABI changes from 0.5.1). When upgrading from 0.4, update your CMake version request (`find_package(jitterbug 0.5)`) and rebuild consumers (`jb_config` and `jb_mesh_draw` grew at their ends); code that properly zero-initialises both `jb_config` and `jb_mesh_draw` (`= {0}`, a designated initialiser, or `memset`) before setting fields needs no API changes.
 
 ### pkg-config
 
@@ -120,7 +120,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.5.1
+  GIT_TAG v0.5.2
 )
 FetchContent_MakeAvailable(jitterbug)
 

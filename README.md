@@ -76,7 +76,7 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.5.1
+  GIT_TAG v0.5.2
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -99,7 +99,7 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 ## Status
 
-**0.5.1** — no ABI stability promise before 1.0 (no API or ABI changes from 0.5.0; soversion stays `0.5`). When upgrading from 0.4, rebuild every consumer (updating any versioned `find_package(jitterbug 0.5)` request), and ensure `jb_mesh_draw` (like `jb_config`) is zero-initialised before setting fields. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.5.2** — no ABI stability promise before 1.0 (no library, API or ABI changes from 0.5.1; soversion stays `0.5` across `0.5.x`). When upgrading from 0.4, rebuild every consumer (updating any versioned `find_package(jitterbug 0.5)` request), and ensure `jb_mesh_draw` (like `jb_config`) is zero-initialised before setting fields. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

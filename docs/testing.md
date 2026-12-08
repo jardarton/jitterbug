@@ -22,7 +22,25 @@ nix develop -c cmake --build build
 nix develop -c ctest --test-dir build --output-on-failure
 ```
 
-Before committing or opening a pull request, run the full flake check:
+For everyday work, run the parallel `quick-check` subset of the flake checks:
+
+```sh
+nix build -L --no-link .#quick-check -j 8 --cores 8
+```
+
+`packages.<system>.quick-check` is a `linkFarm` referencing a curated subset of `checks.<system>.*` so its members build in parallel and share store results with `nix flake check` in both directions: a second run, or a full `nix flake check` afterwards, does not rebuild any of them, and `nix flake check` itself does not build `quick-check`. `-j 8` starts all members at once (Nix's default `max-jobs` would run them one or a few at a time); `--cores 8` sets each build's `NIX_BUILD_CORES`, controlling both compile and CTest parallelism. Lower both `-j` and `--cores` on machines with fewer cores or less memory for builds.
+
+Measured on an x86-64 machine with 8 cores and 16 threads (Ryzen 7 7700X) after a change in `src/`, `quick-check` takes 17–22 minutes from cold (longer while other builds run) and at most ~15 GB of build memory, against 40–90 minutes for `nix flake check -L`. Once built, `quick-check` is a no-op.
+
+- **Covered by `quick-check`:** `clang` and `gcc` (with `-Werror` and the full CTest suite, including the Vulkan tests on lavapipe), `wasm` and `wasm-nosimd` (wasm32 under Node, with and without SIMD), `fuzz-diff` (differential fuzzing against `psxstack`), `conformance-record` and `gte-cases`, plus `windows` (MinGW-w64 and software tests under Wine) on x86-64 build machines only.
+- **Left out:** `sanitize` (ASan/UBSan, 25 minutes alone), `shared` (exports check), `O0`, `x86-64-v3`, `arm64` and `arm64-clang` under QEMU, `package` and `package-nix`, `browser-first-light` and `browser-demo`, `raylib-settings`, and `probe`.
+- **Adding `sanitize`:** when a change touches memory handling or integer arithmetic, `sanitize` is the first check to add alongside `quick-check` (about 30 minutes on the same machine; replace `x86_64-linux` with `aarch64-linux` on arm64):
+
+```sh
+nix build -L --no-link .#quick-check .#checks.x86_64-linux.sanitize -j 9 --cores 6
+```
+
+Before a release or tag, and whenever a change touches anything `quick-check` leaves out (packaging or install rules, exported symbols, the browser pages, arm64- or x86-64-v3-specific code, `examples/raylib-settings`, or `tools/probe`), run the full flake check:
 
 ```sh
 nix flake check -L

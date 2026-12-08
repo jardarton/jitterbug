@@ -1111,11 +1111,11 @@
           # check` does not build it. -j 8 starts every member at once (a
           # max-jobs of 1, Nix's default, or 2 would run them one or two
           # at a time); --cores 8 is each build's NIX_BUILD_CORES, its
-          # compile and ctest parallelism. Measured on a 16-core x86-64
-          # machine after a change in src/: 17 to 22 minutes (more while
-          # other builds run) and at most 15 GB of memory, against 40 to
-          # 90 minutes for `nix flake check` and about 95 for every check
-          # one at a time. A machine with fewer cores or less memory for
+          # compile and ctest parallelism. Measured on an x86-64 machine
+          # with 8 cores and 16 threads after a change in src/: 17 to 22
+          # minutes (more while other builds run) and at most 15 GB of
+          # memory, against 40 to 90 minutes for `nix flake check` and
+          # about 95 for every check one at a time. A machine with fewer cores or less memory for
           # builds lowers -j and --cores. More cores do not help here:
           # the Vulkan tests' lavapipe threads already keep the load above
           # 40.

@@ -74,7 +74,21 @@ nix develop -c ctest --test-dir build-web --output-on-failure
 
 ## Checks and CI
 
-Before committing or opening a pull request, run the full local check:
+For everyday work (before committing or opening a pull request), run the parallel `quick-check` flake subset:
+
+```sh
+nix build -L --no-link .#quick-check -j 8 --cores 8
+```
+
+`quick-check` references a curated subset of the flake checks' own derivations (`clang` and `gcc` with `-Werror` and the full CTest suite including Vulkan on lavapipe, `wasm` and `wasm-nosimd`, `fuzz-diff`, `conformance-record`, `gte-cases`, and on x86-64 build machines `windows` under Wine), so cached results are shared with `nix flake check` in both directions: a second run, or a full check afterwards, does not rebuild them. `-j 8` starts all members at once and `--cores 8` sets each build's `NIX_BUILD_CORES` (compile and test parallelism); lower both on machines with fewer cores or less memory. Measured on an x86-64 machine with 8 cores and 16 threads (Ryzen 7 7700X) after a source change, `quick-check` takes 17–22 minutes from cold (longer while other builds run) and at most ~15 GB of build memory, against 40–90 minutes for `nix flake check -L` (and is a no-op once built).
+
+`quick-check` leaves out `sanitize` (ASan/UBSan, 25 minutes alone). Add it when a change touches memory handling or integer arithmetic (about 30 minutes; use `aarch64-linux` on arm64):
+
+```sh
+nix build -L --no-link .#quick-check .#checks.x86_64-linux.sanitize -j 9 --cores 6
+```
+
+Before a release or tag, and whenever a change touches anything `quick-check` leaves out — packaging or install rules, exported symbols, the browser pages, arm64- or x86-64-v3-specific code, `examples/raylib-settings`, or `tools/probe` — run the full local check:
 
 ```sh
 nix flake check -L
@@ -82,7 +96,7 @@ nix flake check -L
 
 This builds and tests the library across Clang, GCC, ASan+UBSan (with the libFuzzer run and install refusal), a shared library (checking exported symbols), `-O0`, WebAssembly under Node with and without SIMD (`wasm`, `wasm-nosimd`, both with the `jitterbug_vk` stub), the `first-light` and `demo` web pages in headless Chromium (`browser-first-light`, `browser-demo`), `examples/raylib-settings` (`raylib-settings`, running `--self-test --require-vulkan` on lavapipe with validation), `x86-64-v3` and `aarch64` (GCC and Clang) under QEMU and Windows x86-64 (MinGW-w64, its software tests under Wine) (on x86-64 hosts), re-records and verifies the conformance lists and GTE cases, runs differential fuzzing against `psxstack`, builds and verifies the hardware probe's MIPS I executable, and tests the source release tarball and installed packages (`find_package`, `pkg-config` and `add_subdirectory`). See [docs/testing.md](docs/testing.md) and [docs/determinism.md](docs/determinism.md) for details.
 
-Hosted CI runs a GitHub Actions workflow on pushes to `main`, on pull requests and by manual dispatch that builds and tests a small subset of the flake's checks (the Clang build and the WebAssembly build), and publishes the demo page to [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) from `main`. The full `nix flake check -L` stays the local check.
+Hosted CI runs a GitHub Actions workflow on pushes to `main`, on pull requests and by manual dispatch that builds and tests a small subset of the flake's checks (the Clang build and the WebAssembly build), and publishes the demo page to [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) from `main`. Local verification uses `quick-check` for everyday work and the full `nix flake check -L` before releases and for changes touching anything `quick-check` leaves out.
 
 ## Project rules
 
@@ -94,7 +108,7 @@ Every change must keep these rules:
 4. **Public API.** The public API is [include/jitterbug.h](include/jitterbug.h) (and [include/jitterbug_vk.h](include/jitterbug_vk.h) for `jb_vulkan`): strict C99 (and valid C++11+), prefix `jb_`, opaque context, no global writable state.
 5. **Software backend as reference.** The software backend is the reference renderer. Changes to it must keep the conformance and golden-image tests identical, unless the change is a deliberate fix — in which case the tests and goldens are updated in the same commit with their evidence, and an entry is added to [tests/seed/CHANGES.md](tests/seed/CHANGES.md) whenever the seed traces change.
 6. **Integer-only exact path and order of authority.** The exact 1x path uses integer arithmetic only. Never enable `-ffast-math` (the build rejects it). Real-hardware dumps outrank psx-spx, and psx-spx outranks any emulator (see [docs/conformance.md](docs/conformance.md)).
-7. **Pinned shell and full check.** Build inside `nix develop -c ...` and run `nix flake check -L` before committing or opening a pull request.
+7. **Pinned shell and flake checks.** Build inside `nix develop -c ...`, run `nix build -L --no-link .#quick-check -j 8 --cores 8` for everyday work (adding `sanitize` when touching memory handling or integer arithmetic), and run the full `nix flake check -L` before a release or tag and when changing anything `quick-check` leaves out.
 
 Documentation uses British English (colour, rasterise, licence as a noun). The library is licensed under the Zlib licence ([LICENSE](LICENSE)); code under `third_party/` keeps its own notices.
 

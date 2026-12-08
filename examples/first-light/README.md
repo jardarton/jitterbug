@@ -21,6 +21,8 @@ build/examples/first-light/first-light-headless --hash 90 --png 90 frame90.png
 - `first-light [--threads T] [--frames N]` (`--threads 0` defaults to one per CPU; `--frames N` exits after `N` frames; `SDL_VIDEODRIVER=dummy` runs without a display).
 - `first-light-headless`: renders frames `0..N-1` without a window and prints 64-bit FNV-1a RGBA hashes. Options: `--frames`, `--scale` (1–8), `--precise`, `--perspective`, `--dither`, `--widescreen`, `--float`, `--clut-cache`, `--pause-at F`, `--threads`, `--hash F`, `--png F PATH`, `--expect FILE [NAME]` and `--record FILE` (see the top comment in `main_headless.c`).
 
+`--record FILE` re-renders every run in `FILE`, writes `FILE.N.tmp` beside it, and replaces `FILE` whole with one rename (never removing it first; on any failure `FILE` is left unchanged and the temporary file is removed). On Windows, `FILE` is opened for reading sharing read, write and delete access, and replacement retries on access-denied or sharing-violation errors for up to 5 seconds (pauses starting at 1 ms and doubling up to 64 ms), so concurrent recordings of one file succeed; if another program holds `FILE` open or replacement fails permanently (such as a read-only file), `--record` waits up to 5 seconds before failing with `cannot replace ...; FILE is unchanged` (or `cannot read FILE` on a read sharing violation).
+
 ### Browser (WebAssembly)
 
 With Nix:

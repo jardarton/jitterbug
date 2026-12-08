@@ -1,12 +1,14 @@
 # Under emscripten every test runs under Node (the toolchain's
 # CMAKE_CROSSCOMPILING_EMULATOR): with the real file system for the traces
 # and PNGs in the source tree, its exit status passed on, memory that grows
-# for the scaled VRAMs (64 MB at 8x), and the 8 MB stack native tests get.
-# The build is single-threaded (JB_THREADS off); what that leaves out is
-# said where each test is added.
+# for the scaled VRAMs (64 MB at 8x), and the 8 MB stack native tests get
+# (each worker thread's too). The build is single-threaded (JB_THREADS
+# off) unless JB_WASM_THREADS is on, when every test has the pool of
+# Workers the Node programs get (JB_WASM_NODE_POOL); what a
+# single-threaded build leaves out is said where each test is added.
 if(EMSCRIPTEN)
   add_link_options(-sNODERAWFS=1 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB
-    -sSTACK_SIZE=8MB)
+    -sSTACK_SIZE=8MB ${JB_WASM_NODE_POOL})
 endif()
 
 # version: the library reports the version its header declares. Built as
@@ -541,7 +543,8 @@ list(APPEND _jb_backend_tests seed_fixes)
 # one thread and at once on two; every result of each matches the scene
 # alone.
 # Neither is built single-threaded: context_lifecycle checks that each
-# context runs the threads it asked for and counts them in /proc/self/task;
+# context runs the threads it asked for and counts them in /proc/self/task
+# (not under emscripten, where they are Web Workers kept in a pool);
 # seed_multi starts two threads of its own (pthreads), and its scenes check
 # the thread counts they recorded.
 if(JB_THREADS)
@@ -1120,8 +1123,8 @@ jb_expect_status(gte_test_all_no_case 2 "--case 1151: there is no such case"
 # run must give the hash stored in determinism_threads.txt, the same file
 # for every build. A thread request the library does not meet (it logs
 # "started only N of M") fails the case. Single-threaded (JB_THREADS off,
-# emscripten) every request is one thread, so it checks the same hashes on
-# one and says so.
+# emscripten without JB_WASM_THREADS) every request is one thread, so it
+# checks the same hashes on one and says so.
 jb_api_test(determinism_threads
   ${PROJECT_SOURCE_DIR}/tools/jb-bench/firstlight.c
   ${PROJECT_SOURCE_DIR}/tools/jb-bench/heavy.c

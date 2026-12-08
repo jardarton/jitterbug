@@ -37,11 +37,50 @@ option(JB_VK_TEST_PROGRAMS
   "Build the Vulkan test programs without JB_LAVAPIPE_ICD, to run on another machine's drivers (not registered as tests)"
   OFF)
 
-# The web build is single-threaded: threads in a browser need cross-origin
-# isolation headers (docs/design.md, "Design choices for 0.1").
-if(EMSCRIPTEN AND JB_THREADS)
-  message(STATUS "JB_THREADS forced OFF: the emscripten build is single-threaded")
-  set(JB_THREADS OFF CACHE BOOL "Rasterise on worker threads; OFF builds without a thread library" FORCE)
+# The web build is single-threaded by default: threads in a browser need
+# SharedArrayBuffer, which a page has only when it is served cross-origin
+# isolated (COOP and COEP headers; docs/design.md, "Design choices for
+# 0.1"). JB_WASM_THREADS=ON builds with threads instead (-pthread, the
+# worker pool of src/soft/workers.c on Web Workers), for pages that are
+# isolated: JB_THREADS follows it under emscripten.
+option(JB_WASM_THREADS
+  "Build the WebAssembly targets with threads (-pthread; needs a cross-origin isolated page); emscripten only"
+  OFF)
+if(EMSCRIPTEN)
+  if(JB_WASM_THREADS AND NOT JB_THREADS)
+    message(STATUS "JB_THREADS forced ON: JB_WASM_THREADS builds the emscripten build with threads")
+    set(JB_THREADS ON CACHE BOOL "Rasterise on worker threads; OFF builds without a thread library" FORCE)
+  elseif(NOT JB_WASM_THREADS AND JB_THREADS)
+    message(STATUS "JB_THREADS forced OFF: the emscripten build is single-threaded (JB_WASM_THREADS=OFF)")
+    set(JB_THREADS OFF CACHE BOOL "Rasterise on worker threads; OFF builds without a thread library" FORCE)
+  endif()
+  message(STATUS "WebAssembly threads: ${JB_WASM_THREADS}")
+endif()
+# Threads under emscripten: every object, third_party/ ones included, is
+# compiled for shared memory (-pthread: atomics and bulk memory), and every
+# program links with it. A program's threads run on Web Workers, which it
+# makes before it starts (PTHREAD_POOL_SIZE): the browser starts a new
+# Worker only while the page's thread is back in its event loop, so
+# pthread_create from code the page called, which then waits for that
+# thread, would wait for ever on a Worker made then. Workers are made only
+# beforehand, and a thread beyond them fails to start (EAGAIN,
+# PTHREAD_POOL_SIZE_STRICT=2), which the software backend logs and
+# draws on with the threads it has (jb_set_threads). Node, which starts a
+# Worker at once, makes more there as they are needed.
+# JB_WASM_NODE_POOL: the pool of the programs run under Node (the tests,
+# the headless examples, jb-bench), enough for the 16 threads of the most
+# any test asks for (tests/determinism_threads.c) beside the caller.
+# JB_WASM_PAGE_THREADS: the options of a page's module (examples/*/web)
+# with threads. Its pool is the size the page asks for, as
+# Module.jbPoolSize, given to the module's factory (createDemo({jbPoolSize:
+# 7})): its thread count less one, the page's own thread being the first.
+set(JB_WASM_NODE_POOL "")
+set(JB_WASM_PAGE_THREADS "")
+if(EMSCRIPTEN AND JB_WASM_THREADS)
+  add_compile_options(-pthread)
+  add_link_options(-pthread -sPTHREAD_POOL_SIZE_STRICT=2)
+  set(JB_WASM_NODE_POOL -sPTHREAD_POOL_SIZE=16)
+  set(JB_WASM_PAGE_THREADS -sPTHREAD_POOL_SIZE=Module.jbPoolSize)
 endif()
 # Fixed-width WebAssembly SIMD (-msimd128) under emscripten; ignored
 # elsewhere. OFF builds a module for engines without it, with the same
@@ -266,6 +305,13 @@ add_library(jitterbug ${JB_API_SOURCES} $<TARGET_OBJECTS:jb_internal>)
 add_library(jitterbug::jitterbug ALIAS jitterbug)
 if(JB_THREADS AND NOT WIN32)
   target_link_libraries(jitterbug PRIVATE Threads::Threads)
+endif()
+# A WebAssembly library with threads is in shared memory: what links it
+# must be compiled and linked with -pthread too, an installed one's users
+# included.
+if(EMSCRIPTEN AND JB_WASM_THREADS)
+  target_compile_options(jitterbug INTERFACE -pthread)
+  target_link_options(jitterbug INTERFACE -pthread)
 endif()
 # libm is the implementation's, not the header's: private, so a shared
 # library does not pass it on (a static one does, as link-only).
@@ -620,10 +666,16 @@ if(JB_INSTALL)
   if(JB_THREADS AND NOT WIN32 AND CMAKE_THREAD_LIBS_INIT)
     list(APPEND _jb_private ${CMAKE_THREAD_LIBS_INIT})
   endif()
+  if(EMSCRIPTEN AND JB_WASM_THREADS)
+    list(APPEND _jb_private -pthread)
+  endif()
   list(JOIN _jb_private " " JB_PC_LIBS_PRIVATE)
   set(JB_PC_CFLAGS "")
   if(WIN32 AND JB_PKG_SHARED)
     set(JB_PC_CFLAGS " -DJB_SHARED")
+  endif()
+  if(EMSCRIPTEN AND JB_WASM_THREADS)
+    string(APPEND JB_PC_CFLAGS " -pthread")
   endif()
   configure_file(cmake/jitterbug.pc.in ${CMAKE_CURRENT_BINARY_DIR}/jitterbug.pc @ONLY)
   jb_join_path(_jb_pc_dir "${_jb_install_LIBDIR}" pkgconfig)

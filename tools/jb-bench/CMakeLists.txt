@@ -37,9 +37,11 @@ target_compile_definitions(jb-bench PRIVATE "JB_BENCH_BUILD=\"${_jb_bench_build}
 
 if(EMSCRIPTEN)
   # Under Node: the real file system (/proc for the machine), the exit
-  # status, and memory to grow into for the scaled VRAM.
+  # status, memory to grow into for the scaled VRAM, and with
+  # JB_WASM_THREADS the Node programs' Workers (JB_WASM_NODE_POOL).
   target_link_options(jb-bench PRIVATE
-    -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=1MB)
+    -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=1MB
+    ${JB_WASM_NODE_POOL})
 endif()
 
 # Installed: it is meant to be run on the machine a user has

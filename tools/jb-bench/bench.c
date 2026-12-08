@@ -21,7 +21,7 @@
  *     --workloads LIST  first-light,heavy,fill (all)
  *     --scales LIST     1,2,3,4,6,8 (1,2,3 under emscripten)
  *     --threads LIST    1,2,4,8,0; 0 is jb_config's one per CPU (1 under
- *                       emscripten, which is single-threaded)
+ *                       emscripten unless built with JB_WASM_THREADS)
  *     --options LIST    off,on: off is the console's look, on is precise
  *                       vertices + perspective-correct textures (off,on)
  *     --backend NAME    soft (the default) or, in a build with the Vulkan
@@ -664,9 +664,12 @@ int main(int argc, char **argv)
     int opts[2] = {0, 1}, nopt = 2;
 #ifdef __EMSCRIPTEN__
     int scales[MAX_LIST] = {1, 2, 3}, nscale = 3;
-    int threads[MAX_LIST] = {1}, nthr = 1;
 #else
     int scales[MAX_LIST] = {1, 2, 3, 4, 6, 8}, nscale = 6;
+#endif
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    int threads[MAX_LIST] = {1}, nthr = 1;
+#else
     int threads[MAX_LIST] = {1, 2, 4, 8, 0}, nthr = 5;
 #endif
     int frames = 120, warmup = 10, markdown = 0, csv = 0, stats_only = 0, i, a, b, c, d;
@@ -708,7 +711,7 @@ int main(int argc, char **argv)
         else if (strcmp(o, "--quick") == 0) {
             scales[0] = 1, scales[1] = 2, nscale = 2;
             threads[0] = 1, threads[1] = 0, nthr = 2;
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
             nthr = 1;
 #endif
             frames = 20, warmup = 3;

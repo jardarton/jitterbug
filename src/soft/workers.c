@@ -9,15 +9,20 @@
  * waits for the others. Destroying the pool raises `stop` and wakes every
  * worker as a new job would; each sees it and returns, and is joined.
  *
- * Built with JBI_NO_THREADS (CMake: JB_THREADS=OFF, forced for the web
- * build), the pool is the caller alone: it never grows past one worker,
- * runs every job on the calling thread, reports one CPU, and nothing here
- * includes a thread header or needs a thread library.
+ * Built with JBI_NO_THREADS (CMake: JB_THREADS=OFF, as for the web build
+ * unless JB_WASM_THREADS is on), the pool is the caller alone: it never
+ * grows past one worker, runs every job on the calling thread, reports one
+ * CPU, and nothing here includes a thread header or needs a thread
+ * library.
  *
  * On Windows (_WIN32), threads use Win32 CreateThread, SRWLOCK and
  * CONDITION_VARIABLE directly so both MinGW-w64 and MSVC build with no
  * external pthread library. Elsewhere POSIX pthreads and C11 atomics are
- * used.
+ * used, emscripten's with JB_WASM_THREADS: its threads are Web Workers
+ * from a pool the program makes before it starts (CMakeLists.txt), and on
+ * a browser's main thread, which may not block, its mutex and condition
+ * variable waits spin, so the caller's wait for the workers spins there
+ * all the way, as it does here for its first SPIN rounds anyway.
  */
 #ifdef JBI_NO_THREADS
 

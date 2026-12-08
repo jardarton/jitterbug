@@ -8,7 +8,10 @@
  * nothing was leaked.
  *
  * Threads are counted in /proc/self/task, so that part needs Linux; without
- * it the test only creates and destroys.
+ * it the test only creates and destroys. Under emscripten (JB_WASM_THREADS)
+ * they are not counted either: a thread is a Web Worker from a pool made
+ * before the program starts, which outlives the thread (pthread_join gives
+ * it back to the pool), so Node's /proc/self/task does not change.
  */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -40,7 +43,7 @@ static void check(const char *what, long long got, long long want)
 /* The process's threads, or -1 if they cannot be counted. */
 static int thread_count(void)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
     return -1;
 #else
     DIR *d = opendir("/proc/self/task");
@@ -180,7 +183,7 @@ int main(void)
     jbi_context_destroy(NULL);
 
     if (base <= 0)
-        printf("context_lifecycle: /proc/self/task not readable, threads not counted\n");
+        printf("context_lifecycle: threads not counted here (no /proc/self/task, or emscripten)\n");
     printf("context_lifecycle: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

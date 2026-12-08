@@ -48,7 +48,8 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_EXAMPLES` | `OFF` | Build `examples/first-light` and `examples/demo` (SDL3 windows when SDL3 is found), plus `examples/raylib-settings` (native builds when raylib 6, raygui 5.0+ and `jitterbug_vk` are found) |
 | `JB_SANITIZE` | `OFF` | Enable AddressSanitizer, UndefinedBehaviorSanitizer and `float-cast-overflow` (with install rules enabled — `JB_INSTALL=ON` at the root, and `JB_INSTALL=ON` with `JB_TOOLS=ON` for tools — refuses `cmake --install` before copying any files, including when installing a tool directory alone) |
 | `JB_WERROR` | `OFF` | Treat compiler warnings as errors |
-| `JB_THREADS` | `ON` | Enable worker threads for rasterisation (forced `OFF` under Emscripten) |
+| `JB_THREADS` | `ON` | Enable worker threads for rasterisation (under Emscripten, follows `JB_WASM_THREADS`: forced `OFF` by default, `ON` when `JB_WASM_THREADS=ON`) |
+| `JB_WASM_THREADS` | `OFF` | Build WebAssembly targets with threads (`-pthread`, Web Workers from a pre-created pool; forces `JB_THREADS=ON` and adds `-pthread` to the installed target and `jitterbug.pc`); Emscripten only, requires cross-origin isolation in browsers |
 | `JB_WASM_SIMD` | `ON` | Enable fixed-width WebAssembly SIMD (`-msimd128`, requiring Chrome 91+, Firefox 89+ or Safari 16.4+) under Emscripten; ignored elsewhere. Pass `OFF` for a scalar build targeting older engines (same pixels) |
 | `JB_INSTALL` | `ON` (top-level) | Install `jitterbug` (and `jitterbug_vk` when built), public headers, CMake package (with component `vulkan`), `.pc` files and licences |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`; builds the optional `jitterbug_vk` library (`include/jitterbug_vk.h`, `src/vk/`, opening the Vulkan loader at run time for Vulkan 1.2 with `shaderInt64` and `timelineSemaphore` on a compute queue; requires Vulkan headers and `glslang` to compile its shaders) and, with `JB_LAVAPIPE_ICD` or `JB_VK_TEST_DEVICE`, its tests. Under Emscripten, `AUTO` or `ON` builds `jitterbug_vk` as a stub (`src/vk/stub.c`, requiring no Vulkan headers or `glslang`) whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` |
@@ -63,7 +64,7 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 | `JB_LIBFUZZER` | `OFF` | Build and run the file loaders' libFuzzer target (Clang only) |
 | `JB_REQUIRE_PTY` | `OFF` | Fail rather than skip the pseudo-terminal probe tests when no PTY is available |
 
-For a WebAssembly build with Emscripten (`JB_WASM_SIMD` is `ON` by default, enabling `-msimd128` for Chrome 91+, Firefox 89+ and Safari 16.4+; pass `-DJB_WASM_SIMD=OFF` for a scalar build without SIMD; `-DJB_VULKAN=ON`, as the flake does, builds the `jitterbug_vk` stub and runs `api_backend_stub` under Node; pass `-DJB_VULKAN=OFF` to omit the stub):
+For a WebAssembly build with Emscripten (`JB_WASM_THREADS` is `OFF` by default — pass `-DJB_WASM_THREADS=ON` for threads with `-pthread` and Web Workers, needing a cross-origin isolated page in browsers; `JB_WASM_SIMD` is `ON` by default, enabling `-msimd128` for Chrome 91+, Firefox 89+ and Safari 16.4+, or Chrome/Edge 92+ with threads; pass `-DJB_WASM_SIMD=OFF` for a scalar build without SIMD; `-DJB_VULKAN=ON`, as the flake does, builds the `jitterbug_vk` stub and runs `api_backend_stub` under Node; pass `-DJB_VULKAN=OFF` to omit the stub):
 
 ```sh
 nix develop -c emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -77,15 +78,15 @@ nix develop -c ctest --test-dir build-web --output-on-failure
 For everyday work (before committing or opening a pull request), run the parallel `quick-check` flake subset:
 
 ```sh
-nix build -L --no-link .#quick-check -j 8 --cores 8
+nix build -L --no-link .#quick-check -j 9 --cores 8
 ```
 
-`quick-check` references a curated subset of the flake checks' own derivations (`clang` and `gcc` with `-Werror` and the full CTest suite including Vulkan on lavapipe, `wasm` and `wasm-nosimd`, `fuzz-diff`, `conformance-record`, `gte-cases`, and on x86-64 build machines `windows` under Wine), so cached results are shared with `nix flake check` in both directions: a second run, or a full check afterwards, does not rebuild them. `-j 8` starts all members at once and `--cores 8` sets each build's `NIX_BUILD_CORES` (compile and test parallelism); lower both on machines with fewer cores or less memory. Measured on an x86-64 machine with 8 cores and 16 threads (Ryzen 7 7700X) after a source change, `quick-check` takes 17–22 minutes from cold (longer while other builds run) and at most ~15 GB of build memory, against 40–90 minutes for `nix flake check -L` (and is a no-op once built).
+`quick-check` references a curated subset of the flake checks' own derivations (`clang` and `gcc` with `-Werror` and the full CTest suite including Vulkan on lavapipe, `wasm`, `wasm-nosimd` and `wasm-threads`, `fuzz-diff`, `conformance-record`, `gte-cases`, and on x86-64 build machines `windows` under Wine — 9 members on x86-64, 8 elsewhere), so cached results are shared with `nix flake check` in both directions: a second run, or a full check afterwards, does not rebuild them. `-j 9` starts all members at once and `--cores 8` sets each build's `NIX_BUILD_CORES` (compile and test parallelism); lower both on machines with fewer cores or less memory. Measured on an x86-64 machine with 8 cores and 16 threads (Ryzen 7 7700X) after a source change, `quick-check` takes about 18–19 minutes from cold (17–22 minutes depending on background load) and at most ~15 GB of build memory, against 40–90 minutes for `nix flake check -L` (and is a no-op once built).
 
 `quick-check` leaves out `sanitize` (ASan/UBSan, 25 minutes alone). Add it when a change touches memory handling or integer arithmetic (about 30 minutes; use `aarch64-linux` on arm64):
 
 ```sh
-nix build -L --no-link .#quick-check .#checks.x86_64-linux.sanitize -j 9 --cores 6
+nix build -L --no-link .#quick-check .#checks.x86_64-linux.sanitize -j 10 --cores 6
 ```
 
 Before a release or tag, and whenever a change touches anything `quick-check` leaves out — packaging or install rules, exported symbols, the browser pages, arm64- or x86-64-v3-specific code, `examples/raylib-settings`, or `tools/probe` — run the full local check:
@@ -94,9 +95,9 @@ Before a release or tag, and whenever a change touches anything `quick-check` le
 nix flake check -L
 ```
 
-This builds and tests the library across Clang, GCC, ASan+UBSan (with the libFuzzer run and install refusal), a shared library (checking exported symbols), `-O0`, WebAssembly under Node with and without SIMD (`wasm`, `wasm-nosimd`, both with the `jitterbug_vk` stub), the `first-light` and `demo` web pages in headless Chromium (`browser-first-light`, `browser-demo`), `examples/raylib-settings` (`raylib-settings`, running `--self-test --require-vulkan` on lavapipe with validation), `x86-64-v3` and `aarch64` (GCC and Clang) under QEMU and Windows x86-64 (MinGW-w64, its software tests under Wine) (on x86-64 hosts), re-records and verifies the conformance lists and GTE cases, runs differential fuzzing against `psxstack`, builds and verifies the hardware probe's MIPS I executable, and tests the source release tarball and installed packages (`find_package`, `pkg-config` and `add_subdirectory`). See [docs/testing.md](docs/testing.md) and [docs/determinism.md](docs/determinism.md) for details.
+This builds and tests the library across Clang, GCC, ASan+UBSan (with the libFuzzer run and install refusal), a shared library (checking exported symbols), `-O0`, WebAssembly under Node single-threaded with and without SIMD and with threads (`wasm`, `wasm-nosimd`, `wasm-threads`, all with the `jitterbug_vk` stub), the `first-light` and `demo` web pages in headless Chromium (`browser-first-light`, `browser-demo`), `examples/raylib-settings` (`raylib-settings`, running `--self-test --require-vulkan` on lavapipe with validation), `x86-64-v3` and `aarch64` (GCC and Clang) under QEMU and Windows x86-64 (MinGW-w64, its software tests under Wine) (on x86-64 hosts), re-records and verifies the conformance lists and GTE cases, runs differential fuzzing against `psxstack`, builds and verifies the hardware probe's MIPS I executable, and tests the source release tarball and installed packages (`find_package`, `pkg-config` and `add_subdirectory`). See [docs/testing.md](docs/testing.md) and [docs/determinism.md](docs/determinism.md) for details.
 
-Hosted CI runs a GitHub Actions workflow on pushes to `main`, on pull requests and by manual dispatch that builds and tests a small subset of the flake's checks (the Clang build and the WebAssembly build), and publishes the demo page to [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) from `main`. Local verification uses `quick-check` for everyday work and the full `nix flake check -L` before releases and for changes touching anything `quick-check` leaves out.
+Hosted CI runs a GitHub Actions workflow on pushes to `main`, on pull requests and by manual dispatch that builds and tests a small subset of the flake's checks (the Clang build and the WebAssembly builds, single-threaded and with threads: `clang`, `wasm` and `wasm-threads`), and publishes the demo page (`packages.demo-web`, with both modules and `coi-serviceworker.js`) to [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) from `main`. Local verification uses `quick-check` for everyday work and the full `nix flake check -L` before releases and for changes touching anything `quick-check` leaves out.
 
 ## Project rules
 
@@ -108,7 +109,7 @@ Every change must keep these rules:
 4. **Public API.** The public API is [include/jitterbug.h](include/jitterbug.h) (and [include/jitterbug_vk.h](include/jitterbug_vk.h) for `jb_vulkan`): strict C99 (and valid C++11+), prefix `jb_`, opaque context, no global writable state.
 5. **Software backend as reference.** The software backend is the reference renderer. Changes to it must keep the conformance and golden-image tests identical, unless the change is a deliberate fix — in which case the tests and goldens are updated in the same commit with their evidence, and an entry is added to [tests/seed/CHANGES.md](tests/seed/CHANGES.md) whenever the seed traces change.
 6. **Integer-only exact path and order of authority.** The exact 1x path uses integer arithmetic only. Never enable `-ffast-math` (the build rejects it). Real-hardware dumps outrank psx-spx, and psx-spx outranks any emulator (see [docs/conformance.md](docs/conformance.md)).
-7. **Pinned shell and flake checks.** Build inside `nix develop -c ...`, run `nix build -L --no-link .#quick-check -j 8 --cores 8` for everyday work (adding `sanitize` when touching memory handling or integer arithmetic), and run the full `nix flake check -L` before a release or tag and when changing anything `quick-check` leaves out.
+7. **Pinned shell and flake checks.** Build inside `nix develop -c ...`, run `nix build -L --no-link .#quick-check -j 9 --cores 8` for everyday work (adding `sanitize` with `-j 10 --cores 6` when touching memory handling or integer arithmetic), and run the full `nix flake check -L` before a release or tag and when changing anything `quick-check` leaves out.
 
 Documentation uses British English (colour, rasterise, licence as a noun). The library is licensed under the Zlib licence ([LICENSE](LICENSE)); code under `third_party/` keeps its own notices.
 
@@ -127,7 +128,7 @@ cmake/                  installed CMake config and pkg-config templates (jitterb
 tools/                  jb-tex, jb-mesh, jb-bench, plus test/conformance/fuzzing/probe tools and tools/windows/ (Windows package script and run.ps1)
 examples/               first-light, demo (SDL3, headless, and WebAssembly pages) and raylib-settings (raylib 6 + raygui)
 tests/                  unit tests, seed traces, conformance fixtures, GTE cases, file/package tests
-third_party/            vendored code and console test data (cgltf, stb, ps1-tests)
+third_party/            vendored code and console test data (cgltf, stb, ps1-tests, coi-serviceworker)
 docs/                   guides, design, conformance, determinism, performance, testing, probe
 flake.nix               pinned toolchains, packages and full check suite
 CMakeLists.txt          top-level CMake build and install rules

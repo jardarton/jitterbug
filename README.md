@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://jardarton.github.io/jitterbug/">Try the live WebAssembly demo</a></strong> — fly over a sunset archipelago in your browser and toggle every PlayStation GPU artefact live.
+  <strong><a href="https://jardarton.github.io/jitterbug/">Try the live WebAssembly demo</a></strong> — fly over a sunset archipelago in your browser (multi-threaded where cross-origin isolated, with automatic single-threaded fallback) and toggle every PlayStation GPU artefact live.
 </p>
 
 **jitterbug** is a standalone C99/C11 PlayStation 1 (PS1 / PSX) software renderer — with an optional Vulkan compute backend that draws the exact same pixels — for new PS1-style games, homebrew, and native ports or clean-room reimplementations. It is a renderer, not an engine: it renders headlessly to an RGBA8 frame buffer with no GPU or window required, so you bring your own game loop, window, input and audio — or drop it straight into SDL3, raylib, a browser canvas or automated visual tests.
@@ -76,7 +76,7 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.5.2
+  GIT_TAG v0.5.3
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -94,12 +94,12 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 - **No depth buffer.** Ordering is by back-to-front depth sorting (an ordering table), just as on the console, so intersecting polygons can sort imperfectly.
 - **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.5.
 - **Vulkan backend scope in 0.5.** `jitterbug_vk` matches the software backend's pixels at 1x–8x and moves drawing off the CPU, but reads frames back to CPU memory and is not yet faster than multi-threaded software on most workloads ([docs/performance.md](docs/performance.md)). 16x scaling and a zero-copy `VkImage` hand-off are not in 0.5.
-- **Platforms.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`), single-threaded WebAssembly (Emscripten), and Windows x86-64 (MinGW-w64 UCRT under Wine — 356 tests at 0.3.1 — plus native Windows 10 GPU runs on NVIDIA and Intel, and native MSVC 19.44 on Windows 10 — 331 tests at 0.3.1 — both using native Win32 threads). macOS is not yet built or tested.
+- **Platforms.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`), WebAssembly (Emscripten, single-threaded and threaded), and Windows x86-64 (MinGW-w64 UCRT under Wine — 356 tests at 0.3.1 — plus native Windows 10 GPU runs on NVIDIA and Intel, and native MSVC 19.44 on Windows 10 — 331 tests at 0.3.1 — both using native Win32 threads). macOS is not yet built or tested.
 - **Not a console emulator.** Does not emulate a PlayStation CPU, BIOS, CD-ROM, DMA or GPU timing, and does not run existing PlayStation software — it is a rendering backend you link into your own C/C++ game or native port.
 
 ## Status
 
-**0.5.2** — no ABI stability promise before 1.0 (no library, API or ABI changes from 0.5.1; soversion stays `0.5` across `0.5.x`). When upgrading from 0.4, rebuild every consumer (updating any versioned `find_package(jitterbug 0.5)` request), and ensure `jb_mesh_draw` (like `jb_config`) is zero-initialised before setting fields. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.5.3** — no ABI stability promise before 1.0 (no public API or ABI changes from 0.5.2; soversion stays `0.5` across `0.5.x`). When upgrading from 0.4, rebuild every consumer (updating any versioned `find_package(jitterbug 0.5)` request), and ensure `jb_mesh_draw` (like `jb_config`) is zero-initialised before setting fields. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

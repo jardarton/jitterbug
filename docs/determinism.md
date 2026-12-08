@@ -27,14 +27,14 @@ For identical calls, inputs and options (`scale`, `precise_vertices`, `perspecti
 
 ## What is compared
 
-Twelve sets of stored values live in the repository, and each renderer test build compares the ones that apply to it (`wasm` and `wasm-nosimd` omit `demo_sources`) — no build only checks against itself:
+Twelve sets of stored values live in the repository, and each renderer test build compares the ones that apply to it (`wasm`, `wasm-nosimd` and `wasm-threads` omit `demo_sources`) — no build only checks against itself:
 
 | Stored values | Coverage | Tests |
 |---|---|---|
 | `tests/seed/` (`*.jbt`, `*.1x.png`, `*.2x.png`, `scaled/*.txt` and PNGs) | 28 golden scenes: VRAM hashes, frame hashes, `GPUREAD` outputs and final state at 1x, 2x, 3x, 4x and 8x ([tests/seed/CHANGES.md](../tests/seed/CHANGES.md)) | `seed_*`, `api_golden`, `api_golden_scale3` |
 | `examples/demo/assets/*.jbt`, `*.jbm` and `sources/` | Demo textures, meshes and generated source art, byte for byte | `demo_assets`, `demo_sources` |
-| `examples/demo/expected.txt` | Demo flight loop, scripted switch tour, single-switch and `all3` runs | `demo`, `demo_4t`, `demo_web_module` |
-| `examples/first-light/expected.txt` | `first-light` at 1x–3x, every switch individually and all together | `first_light`, `first_light_4t`, `first_light_web_module` |
+| `examples/demo/expected.txt` | Demo flight loop, scripted switch tour, single-switch and `all3` runs | `demo`, `demo_4t`, `demo_web_module`, `demo_web_module_4t` |
+| `examples/first-light/expected.txt` | `first-light` at 1x–3x, every switch individually and all together | `first_light`, `first_light_4t`, `first_light_web_module`, `first_light_web_module_4t` |
 | `tests/console_scene/expected.txt` | Console-level `first-light` scene across scales and options | `console_scene`, `console_scene_4t` |
 | `checks[]` in `tools/jb-bench/bench.c` | Short runs of all three benchmark workloads at 1x–3x, options off/on, 1–3 threads | `jb_bench_check` |
 | `tests/determinism_threads.txt` | 4 hazard-heavy random GP0 streams and all 3 benchmark workloads (options off/on), plus a queue-overflow flood and all 28 seed scenes in sequence (options off only), at 1x–3x | `determinism_threads` |
@@ -70,8 +70,9 @@ The Vulkan compute backend (`jitterbug_vk`, [include/jitterbug_vk.h](../include/
 | `shared` | clang, Release (`-O3`), shared library | native build host | x86-64, aarch64 | 1–16 |
 | `sanitize` | clang, Release, ASan + UBSan + libFuzzer | native build host | x86-64, aarch64 | 1–16 |
 | `O0` | clang, Debug (`-O0`) | native build host | x86-64, aarch64 | 1–16 |
-| `wasm` | Emscripten, `wasm32`, Release, `JB_THREADS=OFF`, `JB_WASM_SIMD=ON` | Node | x86-64, aarch64 | 1 |
-| `wasm-nosimd` | Emscripten, `wasm32`, Release, `JB_THREADS=OFF`, `JB_WASM_SIMD=OFF` | Node | x86-64, aarch64 | 1 |
+| `wasm` | Emscripten, `wasm32`, Release, `JB_WASM_THREADS=OFF`, `JB_WASM_SIMD=ON` | Node | x86-64, aarch64 | 1 |
+| `wasm-nosimd` | Emscripten, `wasm32`, Release, `JB_WASM_THREADS=OFF`, `JB_WASM_SIMD=OFF` | Node | x86-64, aarch64 | 1 |
+| `wasm-threads` | Emscripten, `wasm32`, Release, `JB_WASM_THREADS=ON`, `JB_WASM_SIMD=ON` | Node (pool of 16 Workers) | x86-64, aarch64 | 1–16 |
 | `x86-64-v3` | clang, Release, `-march=x86-64-v3` | `qemu-x86_64 -cpu Haswell-v4` | x86-64 | 1–16 |
 | `arm64` | gcc, `aarch64-linux` cross, Release | `qemu-aarch64` | x86-64 | 1–16 |
 | `arm64-clang` | clang, `aarch64-linux` cross, Release | `qemu-aarch64` | x86-64 | 1–16 |
@@ -87,8 +88,8 @@ The Vulkan compute backend (`jitterbug_vk`, [include/jitterbug_vk.h](../include/
 | `probe` | Cross-compiles the MIPS I hardware probe PS-X EXE and verifies its header, memory map and ISA | x86-64 |
 | `package` | Builds and tests the source tarball offline with CMake alone (driven by `flake.nix`), then verifies moved installs via `tests/package/check.cmake`: native static and shared (relative and absolute-inside-prefix layouts), shared-only `LIBDIR` equal to prefix (explicit `jitterbug_DIR`), static-only trailing-slash `LIBDIR`, and wasm32 (`find_package` plus separate source-tree `add_subdirectory`, no `pkg-config`) | x86-64, aarch64 |
 | `package-nix` | Consumes `packages.default` and the shared Nix installs in place (without moving them) via `find_package` and `pkg-config` | x86-64, aarch64 |
-| `browser-first-light` | Runs `examples/first-light/web/check-browser.mjs` in headless Chromium in the Nix sandbox against `expected.txt`, keys, layout and pause | x86-64, aarch64 |
-| `browser-demo` | Runs `examples/demo/web/check-browser.mjs` in headless Chromium in the Nix sandbox against `expected.txt`, keys, buttons, phone layout, pause and step | x86-64, aarch64 |
+| `browser-first-light` | Runs `examples/first-light/web/check-browser.mjs` in headless Chromium in the Nix sandbox against `expected.txt`, keys, layout and pause in threaded (COOP/COEP) and single-threaded (non-secure origin) modes, plus service-worker isolation, refusal, fallback and no-loop checks | x86-64, aarch64 |
+| `browser-demo` | Runs `examples/demo/web/check-browser.mjs` in headless Chromium in the Nix sandbox against `expected.txt`, keys, buttons (including `Threads`), phone layout, pause and step in threaded and single-threaded modes, plus the same service-worker isolation, refusal, fallback and no-loop checks | x86-64, aarch64 |
 
 ### Native `aarch64-linux` run
 
@@ -105,15 +106,15 @@ In November 2026 (before `browser-first-light` and `browser-demo` were added), t
 | `seed_fixes` | 1 vs 2, 5 and 8 |
 | `gpu_smoke`, `api_prim`, `api_records`, `friendly_scene`, `sprite_scene`, `draw3d_scene`, `api_draw3d` | 1 and 4 |
 | `api_threads` | 0, 1, 2, 4, 16, then 8 and 1 via `jb_set_threads` |
-| `first_light/_4t`, `demo/_4t`, `console_scene/_4t` | 1 and 4 |
+| `first_light/_4t`, `demo/_4t`, `console_scene/_4t`, `*_web_module_4t` | 1 and 4 |
 | `jb_bench_check` | 1, 2 and 3 |
 
 ### Build-specific test exclusions
 
 No registered test is silently skipped in `nix flake check` (`JB_REQUIRE_PTY=ON` turns missing `/dev/ptmx` in `probe_pty_*` and `probe_line_*` into failures rather than skips). Tests not built in particular configurations:
 
-- **Single-threaded (`wasm`, `wasm-nosimd` or `JB_THREADS=OFF`):** thread requests clamp to 1; multi-thread-only tests (`context_lifecycle`, `seed_multi`, `seed_sequence`, `*_4t`, `*_8t`, `probe_pty_*`, `probe_line_*`, `parity_dropped_fill`, `*_4t_vk`, `*_8t_vk`, `seed_sequence_vk`, `seed_multi_vk`) are omitted, `seed_scale*` and `seed_scale*_vk` are replaced by `seed_scale*_1t` and `seed_scale*_1t_vk`, and `seed_NN` runs with `--threads 1`. (`parity_jbc_2x_vk` still registers on one thread in single-threaded builds when real Vulkan tests are on; it is absent from `wasm` and `wasm-nosimd` only because WebAssembly builds the Vulkan stub.)
-- **`wasm` and `wasm-nosimd` only:** `exports` is omitted (WebAssembly has no separate read-only data segment for `nm`), `demo_sources`, POSIX-only `probe_cli_*` and real Vulkan tests are omitted (WebAssembly builds the `jitterbug_vk` stub and runs `api_backend_stub` instead), and `first_light_web_module` and `demo_web_module` are added.
+- **Single-threaded (`wasm`, `wasm-nosimd` or `JB_THREADS=OFF`):** thread requests clamp to 1; multi-thread-only tests (`context_lifecycle`, `seed_multi`, `seed_sequence`, `seed_sequence_8t`, `seed_scale3_8t`, `seed_scale4_8t`, `*_4t`, `probe_pty_*`, `probe_line_*`, `parity_dropped_fill`, `*_4t_vk`, `*_8t_vk`, `seed_sequence_vk`, `seed_multi_vk`) are omitted, `seed_scale*` and `seed_scale*_vk` are replaced by `seed_scale*_1t` and `seed_scale*_1t_vk`, and `seed_NN` runs with `--threads 1`. (`parity_jbc_2x_vk` still registers on one thread in single-threaded builds when real Vulkan tests are on; it is absent from WebAssembly builds only because WebAssembly builds the Vulkan stub.)
+- **WebAssembly (`wasm`, `wasm-nosimd`, `wasm-threads`):** `exports` is omitted (WebAssembly has no separate read-only data segment for `nm`), `demo_sources`, POSIX-only `probe_cli_*`/`probe_pty_*`/`probe_line_*` and real Vulkan tests are omitted (WebAssembly builds the `jitterbug_vk` stub and runs `api_backend_stub` instead), and `first_light_web_module` and `demo_web_module` are added. `wasm-threads` (`JB_WASM_THREADS=ON`, 365 tests under Node) additionally runs `context_lifecycle` (without `/proc/self/task` counting, as Web Workers stay in the pool), `seed_multi`, `seed_sequence`, `seed_sequence_8t`, `seed_scale3`/`4`/`8`, `seed_scale3_8t`, `seed_scale4_8t`, `first_light_4t`, `demo_4t`, `console_scene_4t`, `parity_dropped_fill`, `first_light_web_module_4t` and `demo_web_module_4t`, and exercises 1–16 threads in `determinism_threads` and `api_threads`.
 - **Vulkan tests (`vk_smoke`, `vk_backend`, `vk_wide`, `api_backend_*`, `vk_entry`, `jb_bench_check_vk`, `*_vk`):** run in native checks with Vulkan and Mesa lavapipe (`clang`, `gcc`, `sanitize`, `shared`, `O0`), with `api_backend_no_loader`, `exports_vk` and `libdeps*` running wherever `jitterbug_vk` is built natively (`x86-64-v3` included), and the forced-Vulkan public-API and example tests (`tests/vk_force.c`) omitted in `shared` builds.
 - **`seed_measure`:** runs only on non-emulated native builds (tests `tools/seed-record/measure.sh`, not rendering).
 - **Emulated checks (`x86-64-v3`, `arm64`, `arm64-clang`):** `flake.nix` verifies that every test command invokes `CMAKE_CROSSCOMPILING_EMULATOR` (or the host `cmake`), so binfmt registration is never relied upon.
@@ -142,8 +143,7 @@ Cross-compiled for `aarch64-linux` with both gcc and clang and run under `qemu-a
 - **Big-endian hosts** (refused at compile time).
 - **macOS:** Windows x86-64 is verified on both MinGW-w64 UCRT (`checks.windows` under Wine — 356 tests at 0.3.1 — plus `packages.windows-vk-tests` / `tools/windows/run.ps1` natively on Windows 10 on NVIDIA and Intel GPUs) and native MSVC 19.44 (`/W4 /WX /fp:strict`, 331/331 tests passing on Windows 10 at 0.3.1, matching every stored hash); macOS is not yet built or tested.
 - **32-bit targets other than `wasm32`** (`i686`, `armv7`).
-- **Web browsers in hosted CI (and non-Chromium browsers):** `checks.<system>.browser-first-light` and `browser-demo` run `examples/first-light/web/check-browser.mjs` and `examples/demo/web/check-browser.mjs` in headless Chromium inside `nix flake check` (on `x86_64-linux` and `aarch64-linux`), verifying identical hashes, controls and layout, whereas hosted CI runs only the `clang` and `wasm` flake checks (and builds the demo for GitHub Pages on pushes to `main`). Firefox and Safari are not checked automatically, and the optional check expecting 30–70 frames of advance between two samples about a second apart (enabled by any non-empty `JB_CHECK_FPS`, e.g. `JB_CHECK_FPS=1`) is run by hand only.
-- **Multi-threaded WebAssembly** (not built).
+- **Web browsers in hosted CI (and non-Chromium / mobile browsers):** `checks.<system>.browser-first-light` and `browser-demo` run `examples/first-light/web/check-browser.mjs` and `examples/demo/web/check-browser.mjs` in headless Chromium inside `nix flake check` (on `x86_64-linux` and `aarch64-linux`), verifying identical hashes, controls, layout, cross-origin isolation and fallback, whereas hosted CI runs only the `clang`, `wasm` and `wasm-threads` flake checks (and publishes `packages.demo-web` to GitHub Pages on pushes to `main`). Firefox and Safari (including cross-origin isolation via `coi-serviceworker.js`) and mobile browsers (where Emscripten's 2 GB maximum shared memory might fail and fall back) are not checked automatically, and the optional check expecting 30–70 frames of advance between two samples about a second apart (enabled by any non-empty `JB_CHECK_FPS`, e.g. `JB_CHECK_FPS=1`) is run by hand only.
 - **Broader Vulkan driver coverage:** Vulkan parity is verified on Mesa lavapipe, AMD Linux Mesa `radv` and Windows NVIDIA for 0.3.2, and on Windows Intel on 0.3.0; Linux Intel (`anv`), macOS/MoltenVK and mobile/arm64 GPUs have not yet been tested.
 - **Compiler versions outside the pinned flake.**
 

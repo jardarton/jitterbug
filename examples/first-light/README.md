@@ -28,12 +28,12 @@ build/examples/first-light/first-light-headless --hash 90 --png 90 frame90.png
 With Nix:
 
 ```sh
-nix build .#first-light-web -o first-light-web   # index.html, first-light.js, first-light.wasm
+nix build .#first-light-web -o first-light-web   # index.html, first-light.{js,wasm}, first-light-threads.{js,wasm}, coi-serviceworker.{js,LICENSE}
 python3 -m http.server -d first-light-web 8000
 # open http://localhost:8000/
 ```
 
-Or by hand with Emscripten:
+Or by hand with Emscripten (single-threaded; configure a second build with `-DJB_WASM_THREADS=ON` and copy `first-light-threads.js` and `first-light-threads.wasm` beside it to include threads):
 
 ```sh
 nix develop -c emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -42,7 +42,13 @@ nix develop -c cmake --build build-web
 python3 -m http.server -d build-web/examples/first-light 8000
 ```
 
-Serve over HTTP (browsers refuse to load `.wasm` over `file://`). The page has no external dependencies. `packages.first-light-web` loads the WebAssembly SIMD build only (no fallback module), which requires Chrome 91+, Firefox 89+ or Safari 16.4+; pass `-DJB_WASM_SIMD=OFF` when building by hand for older engines. Check mode runs via URL query parameters: `?frames=300` with optional `&scale=`, `&precise=`, `&perspective=`, `&dither=`, `&widescreen=`, `&float=` and `&clutcache=`.
+Serve over HTTP (browsers refuse to load `.wasm` over `file://`). The page has no external network dependencies.
+
+- **Modules, threads and fallback:** `packages.first-light-web` ships both SIMD modules (`first-light.js`/`.wasm` single-threaded and `first-light-threads.js`/`.wasm` threaded) plus `coi-serviceworker.js` and its MIT licence (`coi-serviceworker.LICENSE`). The page loads `first-light-threads.js` only when `crossOriginIsolated` is true, and falls back to `first-light.js` if the threaded script or `.wasm` fails to load, its factory rejects, or it does not start within 15 seconds (showing `could not start: …` if even the fallback fails). Beneath the status line, it displays `threads: N` (the count actually started) or `single-threaded`. The default thread count is `navigator.hardwareConcurrency` capped at 8, overridable via `?threads=N` (`1`–`8`); unlike `examples/demo`, `first-light` has no interactive `Threads` button. Threaded frames are copied into a cached `ImageData` because `ImageData` rejects shared-memory views. Pixels and hashes are identical at every thread count.
+- **Cross-origin isolation on static hosts and self-hosting:** where the server does not send COOP/COEP headers, `coi-serviceworker.js` (`third_party/coi-serviceworker`, version 0.1.7, MIT, configured with COEP `require-corp`) registers on the first single-threaded visit and reloads the page once after activating, guarded by `sessionStorage` so it reloads at most once per tab session until a load is isolated (and never reloads without `sessionStorage`). Non-secure origins, browsers or modes without service workers (some private windows and Safari setups) and failed registrations stay single-threaded. When self-hosting, send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on the page and its files so the page is isolated on the first load and the shim does nothing.
+- **Browser requirements:** the threaded SIMD module requires cross-origin isolation, WebAssembly threads and fixed-width SIMD (roughly Chrome/Edge 92+, Firefox 89+ and Safari 16.4+); the single-threaded SIMD fallback requires Chrome 91+, Firefox 89+ or Safari 16.4+ (pass `-DJB_WASM_SIMD=OFF` when building by hand for older engines). Only headless Chromium has been verified; service-worker isolation in Firefox and Safari and Emscripten's 2 GB maximum shared memory on mobile browsers are unverified (a mobile allocation failure falls back to single-threaded if the factory rejects or after the 15-second deadline).
+
+Check mode runs via URL query parameters: `?frames=300` with optional `&scale=`, `&precise=`, `&perspective=`, `&dither=`, `&widescreen=`, `&float=`, `&clutcache=` and `&threads=`.
 
 ## What it shows
 
@@ -80,10 +86,10 @@ Each frame calls `jb_begin_frame`, updates the cube's palette, draws background,
 [expected.txt](expected.txt) pins 11 runs: `base` (300 frames at 1x covering a full turn of the cube and star) plus 30-frame runs toggling each switch (`short`, `scale2`, `scale3`, `precise2`, `persp`, `nodither`, `wide`, `float`, `nocache`, `all3`).
 
 - `first_light` (1 thread) and `first_light_4t` (4 threads): verify all 11 runs, check that same-length runs differ, and verify GPUSTAT dithering, frame dimensions and a CLUT-cache probe after each run.
-- `first_light_web_module` (`web/test-module.cjs`, wasm builds): exercises the page's Emscripten exports and JavaScript FNV-1a hasher under Node against `expected.txt`.
+- `first_light_web_module` and `first_light_web_module_4t` (`web/test-module.cjs`, wasm builds; `_4t` when `JB_WASM_THREADS=ON`): exercise the page's Emscripten exports and JavaScript FNV-1a hasher under Node against `expected.txt` (1 thread, and 4 threads in the threaded build).
 - `first_light_scene_errors` (`test_scene.c`): checks error handling when `jb_begin_frame` fails.
 - `first_light_headless_cli` (`test-headless.cmake`): checks `--record` formatting preservation, concurrent recording safety, `--pause-at`, and status-2 CLI refusals.
-- `web/check-browser.mjs`: headless Chromium check run in `nix flake check` as `checks.<system>.browser-first-light` (`x86_64-linux` and `aarch64-linux`; not run by hosted CI), covering all runs, frame advancement, keys, layout and pause. Any non-empty `JB_CHECK_FPS` value (for example `JB_CHECK_FPS=1`) when running it by hand adds a check expecting 30–70 frames of advance between two samples about a second apart (see the script's header comment for the command).
+- `web/check-browser.mjs`: headless Chromium check run in `nix flake check` as `checks.<system>.browser-first-light` (`x86_64-linux` and `aarch64-linux`; not run by hosted CI), covering all runs, frame advancement, keys, layout and pause in both threaded mode (COOP/COEP headers) and single-threaded mode (non-secure origin), plus service-worker isolation (one reload), refused service worker, missing `first-light-threads.wasm` fallback, missing Worker script (15-second deadline fallback), and a headerless service worker (one reload, no loop). Any non-empty `JB_CHECK_FPS` value (for example `JB_CHECK_FPS=1`) when running it by hand adds a check expecting 30–70 frames of advance between two samples about a second apart (see the script's header comment for the command).
 
 To re-record `expected.txt` after a deliberate change to the scene or renderer:
 

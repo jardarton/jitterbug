@@ -28,12 +28,12 @@ build/examples/demo/demo-headless --start 1350 --frames 1 --png 0 frame.png
 With Nix:
 
 ```sh
-nix build .#demo-web -o demo-web     # index.html, demo.js, demo.wasm
+nix build .#demo-web -o demo-web     # index.html, demo.{js,wasm}, demo-threads.{js,wasm}, coi-serviceworker.{js,LICENSE}
 python3 -m http.server -d demo-web 8000
 # open http://localhost:8000/
 ```
 
-Or by hand with Emscripten:
+Or by hand with Emscripten (single-threaded; configure a second build with `-DJB_WASM_THREADS=ON` and copy `demo-threads.js` and `demo-threads.wasm` beside it to include threads):
 
 ```sh
 nix develop -c emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -42,9 +42,13 @@ nix develop -c cmake --build build-web
 python3 -m http.server -d build-web/examples/demo 8000
 ```
 
-Serve over HTTP (browsers block fetching `.wasm` from `file://`). All assets are compiled into the module, so the page makes no extra network requests and includes touch-friendly buttons for every key. The published page and `packages.demo-web` load the WebAssembly SIMD build only (no fallback module), which requires Chrome 91+, Firefox 89+ or Safari 16.4+; pass `-DJB_WASM_SIMD=OFF` when building by hand for older engines.
+Serve over HTTP (browsers refuse to fetch `.wasm` from `file://`). All scene assets are compiled into the module, so the page fetches only its own files and includes touch-friendly buttons for every key.
 
-Check mode runs headless-equivalent scripts in the browser via query parameters: `?frames=240` with optional `&step=`, `&scale=`, `&precise=`, `&perspective=`, `&dither=`, `&widescreen=`, `&float=`, `&clutcache=`, `&fog=` and `&script=`.
+- **Modules, threads and fallback:** `packages.demo-web` and the published page ship both SIMD modules (`demo.js`/`.wasm` single-threaded and `demo-threads.js`/`.wasm` threaded) plus `coi-serviceworker.js` and its MIT licence (`coi-serviceworker.LICENSE`). The page loads `demo-threads.js` only when `crossOriginIsolated` is true, and falls back to `demo.js` if the threaded script or `.wasm` fails to load, its factory rejects, or it does not start within 15 seconds (if even the fallback fails, it displays `could not start: …`). Beneath the status line, the page displays `threads: N` (the thread count actually started) or `single-threaded`. The default thread count is `navigator.hardwareConcurrency` capped at 8; `?threads=N` (`1`–`8`) overrides it, and the `Threads` button cycles through `1`, `2`, `4` and `8` up to the pool size (hidden when only 1 thread is available). Threaded frames are copied into a cached `ImageData` because `ImageData` rejects shared-memory views. Pixels and frame hashes are identical at every thread count.
+- **Cross-origin isolation on static hosts and self-hosting:** on static hosts that cannot send COOP/COEP headers (such as GitHub Pages), `coi-serviceworker.js` (`third_party/coi-serviceworker`, version 0.1.7, MIT, configured with COEP `require-corp`) registers on the first single-threaded visit and reloads the page once after activating so the reload runs isolated and threaded. A `sessionStorage` guard ensures it reloads at most once per tab session until a load is isolated (and never reloads without `sessionStorage`). The page stays single-threaded on non-secure origins, in browsers or modes without service workers (some private windows and Safari setups) and on failed registration. When self-hosting with a server you control, send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on the page and its files: the page is then isolated on the first load and `coi-serviceworker.js` does nothing.
+- **Browser requirements:** the threaded SIMD module requires cross-origin isolation, WebAssembly threads and fixed-width SIMD (roughly Chrome/Edge 92+, Firefox 89+ and Safari 16.4+); the single-threaded SIMD fallback requires Chrome 91+, Firefox 89+ or Safari 16.4+ (pass `-DJB_WASM_SIMD=OFF` when building by hand for older engines). Only headless Chromium has been verified; service-worker isolation in Firefox and Safari and Emscripten's 2 GB maximum shared memory on mobile browsers are unverified (a mobile allocation failure falls back to single-threaded if the factory rejects or after the 15-second deadline).
+
+Check mode runs headless-equivalent scripts in the browser via query parameters: `?frames=240` with optional `&step=`, `&scale=`, `&precise=`, `&perspective=`, `&dither=`, `&widescreen=`, `&float=`, `&clutcache=`, `&fog=`, `&script=` and `&threads=`.
 
 ## Keys, buttons and switches
 
@@ -64,6 +68,7 @@ The SDL3 window, the web page buttons and scripted headless runs share the same 
 | `H` | `Panel` | On-screen panel | Toggles the corner status panel showing active switches |
 | `P`, `Space` | `Pause` | Pause | Freezes the frame counter |
 | `N`, `Right` | `Step` | Step | Advances one frame while paused |
+| — | `Threads` | Worker threads (web) | Cycles `1`, `2`, `4`, `8` up to the Worker pool size (shown only when running the threaded module with more than 1 thread available) |
 | `Esc`, `Q` | — | Quit | Closes the SDL3 window |
 
 ### Where to look
@@ -132,14 +137,14 @@ nix develop -c cmake --build build --target demo_record
 ## Tests and stored hashes
 
 - `demo` (1 thread) and `demo_4t` (4 threads) check all 13 runs in [expected.txt](expected.txt) (`base`, `tour`, per-switch 24-tick runs against `short`/`scale2`, `all3`, and `subdiv`, which presses `S` in its script). Same-length runs must produce distinct hashes, and `--expect` checks GPUSTAT dithering, frame size and a CLUT-cache probe after each run.
-- `demo_web_module` (`web/test-module.cjs`, wasm builds): runs all 13 runs through `web/index.html`'s own JavaScript parser, tick loop and FNV-1a hasher under Node.
+- `demo_web_module` and `demo_web_module_4t` (`web/test-module.cjs`, wasm builds; `_4t` when `JB_WASM_THREADS=ON`): run all 13 runs through `web/index.html`'s own JavaScript parser, tick loop and FNV-1a hasher under Node (1 thread, and 4 threads in the threaded build).
 - `demo_assets` and `demo_sources`: verify that `assets/*.{jbt,jbm}` match `conversions.txt` and `assets/sources/*` match `demo-make-sources` byte for byte.
 - `demo_gaps_*`: draws sampled ticks without the sky over two clear colours (and the sea opaque alone) to catch any crack, culled ridge face, missing chunk or beach slit: 44 samples at stride 64 across the loop at 1x and 2x (4:3 and widescreen, GTE and float), plus with precise vertices on in 4:3 only (GTE and float), 22 samples at stride 64 at 2x and 4 samples at stride 64 at 4x.
 - `demo_gaps_1x_subdivide`, `demo_gaps_2x_precise_float_subdivide`, `demo_pier_subdivide`: the gap check (44 samples at 1x; 22 at 2x with precise vertices and float geometry) and the pier check with subdivision on, so that faces cut into pieces still close every chunk seam, ridge and coast, and the deck's pieces stay behind no post.
 - `demo_fade_1x`, `demo_fade_2x`: samples 44 ticks at stride 64 at 1x and 2x, checking that crossing a terrain fade level changes no channel by more than 17 of 255 (two 5-bit steps).
 - `demo_pier`: samples 40 ticks at stride 16 across the pier slow passage (starting at frame 603, at 2x), checking that no post draws in front of the deck.
 - `demo_headless_cli` (`test-headless.cmake`): checks `--record`, pause/step scripts and status-2 CLI refusals.
-- `web/check-browser.mjs`: headless Chromium check run in `nix flake check` as `checks.<system>.browser-demo` (`x86_64-linux` and `aarch64-linux`; not run by hosted CI), covering all runs, frame advancement, keys, buttons, phone layout, pause and step. Any non-empty `JB_CHECK_FPS` value (for example `JB_CHECK_FPS=1`) when running it by hand adds a check expecting 30–70 frames of advance between two samples about a second apart (see the script's header comment for the command).
+- `web/check-browser.mjs`: headless Chromium check run in `nix flake check` as `checks.<system>.browser-demo` (`x86_64-linux` and `aarch64-linux`; not run by hosted CI), covering all runs, frame advancement, keys, buttons (including `Threads`), phone layout, pause and step in both threaded mode (COOP/COEP headers) and single-threaded mode (non-secure origin), plus service-worker isolation (one reload), refused service worker, missing `demo-threads.wasm` fallback, missing Worker script (15-second deadline fallback), and a headerless service worker (one reload, no loop). Any non-empty `JB_CHECK_FPS` value (for example `JB_CHECK_FPS=1`) when running it by hand adds a check expecting 30–70 frames of advance between two samples about a second apart (see the script's header comment for the command).
 
 ## Frame time
 
@@ -151,4 +156,13 @@ Measured on 0.1.0 with `demo-headless` (CMake Release, Clang; wasm without SIMD)
 | 2x (640 x 480) | 8.7 ms | 6.0 ms | 11.4 ms |
 | 4x (1280 x 960) | 18.7 ms | 10.0 ms | 23.9 ms |
 
-In 0.5.1 with WebAssembly SIMD (single-threaded under Node, calling `dm_web_draw` as the web page does on the same machine at load ~5–6), 3x measures 15.04 ms/frame (mean of two interleaved 2,768-frame runs' means; mean of run medians 14.85 ms) and 4x measures 20.06 ms/frame (one 1,384-frame run sampling every second frame), compared with 17.45 ms and 23.51 ms on 0.5.0 (see [docs/performance.md](../../docs/performance.md#webassembly-050-vs-051) for all scales and the no-SIMD build). The terrain submits roughly 10,400 triangles per frame across ~80 visible chunks (most back-face culled).
+In 0.5.3 with WebAssembly threads (`JB_WASM_THREADS=ON`, SIMD on) on the same Ryzen 7 7700X (8 cores / 16 threads, Node 24.22.2, shared machine at load 6–12, calling `dm_web_draw` as the web page does; pairs are two interleaved runs), mean ms/frame:
+
+| Scale | Single-threaded module | Threaded 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|---:|
+| 1x | 6.70 | — | 6.80 | 6.53 | 6.67 |
+| 2x | 11.16 | — | 9.70 | 8.69 | 7.83 |
+| 3x | 15.08 / 15.23 (0.5.2: 15.04) | 15.27 / 15.08 | 12.02 / 11.79 | 10.48 / 10.45 | 8.89 / 8.91 |
+| 4x | 20.16 | 20.20 / 20.26 | — | — | 10.31 / 10.28 |
+
+At 3x in headless Chromium 157 (two rounds, ms/frame): single-threaded `14.83` / `14.88`, threaded 1 thread `14.85` / `14.78`, 2 threads `11.39` / `11.58`, 4 threads `10.08` / `10.11`, 8 threads `8.64` / `8.61`. The threaded module adds no overhead at 1 thread, and 12–16 threads stop improving (`8.79`–`9.31` ms at 3x under Node), which is why the page caps threads at 8. Scaling is bounded by ~6 ms/frame of single-threaded geometry and submission (about 8 ms serial and 7 ms parallel at 3x, matching native scaling; the terrain submits roughly 10,400 triangles per frame across ~80 visible chunks, most back-face culled). See [docs/performance.md](../../docs/performance.md#webassembly-threads-053) for the full tables and `jb-bench` figures.

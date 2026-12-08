@@ -1,8 +1,8 @@
 # Performance
 
-Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as single-threaded `wasm32` under Node) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; [Automatic polygon subdivision](#automatic-polygon-subdivision) was measured on 0.5.0; [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) compares 0.5.0 against 0.5.1 (with and without SIMD, plus the native effect on `jb-bench` and the demo); and the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1).
+Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as `wasm32` under Node and in headless Chromium, single-threaded and threaded) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; [Automatic polygon subdivision](#automatic-polygon-subdivision) was measured on 0.5.0; [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) compares 0.5.0 against 0.5.1 (with and without SIMD, plus the native effect on `jb-bench` and the demo); [WebAssembly threads (0.5.3)](#webassembly-threads-053) compares single-threaded and threaded WebAssembly across 1–8 threads (`examples/demo` under Node and headless Chromium 157, and `jb-bench` under Node); and the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1).
 
-> **Note (0.2.0 / 0.5.1):** the desktop tables below were measured on 0.1.0 (without WebAssembly SIMD) and the laptop tables on a pre-0.1 build; neither has been re-measured as a full matrix since. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged. For current WebAssembly figures (and the 2.1–7.2% single-threaded native speedup with options on in 0.5.1), see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051).
+> **Note (0.2.0 / 0.5.1 / 0.5.3):** the desktop tables below were measured on 0.1.0 (without WebAssembly SIMD or threads) and the laptop tables on a pre-0.1 build; neither has been re-measured as a full matrix since. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged. For current WebAssembly figures (SIMD, no-SIMD, threaded, and the 2.1–7.2% single-threaded native speedup with options on in 0.5.1), see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) and [WebAssembly threads (0.5.3)](#webassembly-threads-053).
 
 ## What is measured
 
@@ -41,6 +41,10 @@ result/bin/jb-bench --csv               # CSV output
 # wasm32 under Node (single-threaded, scales 1-3 by default; SIMD enabled by default since 0.5.1)
 nix build .#checks.x86_64-linux.wasm -o wasm-result
 nix develop -c node wasm-result/jb-bench.js --markdown
+
+# wasm32 with threads under Node (JB_WASM_THREADS=ON, defaults to threads 1,2,4,8,0 and scales 1-3)
+nix build .#checks.x86_64-linux.wasm-threads -o wasm-threads-result
+nix develop -c node wasm-threads-result/jb-bench.js --markdown
 
 # wasm32 without SIMD (scalar fallback, JB_WASM_SIMD=OFF)
 nix build .#checks.x86_64-linux.wasm-nosimd -o wasm-nosimd-result
@@ -323,8 +327,63 @@ The exact integer rewrites also help native perspective-correct rendering:
 
 - **Where time goes (demo, 3x):** rasterising takes about 60% of the frame and geometry about 31%. The top functions are the scaled span loops (the top three `hspan_*` functions take about 34%, and all `hspan_*` functions about 36%) and `run_worker`. The 128-bit library calls no longer show up in the 3x demo profile (cold fallback paths in `src/soft/raster_hires.c` and `src/geom/split.c` still reference `__divti3` and `__multi3` in `libjitterbug.a`).
 - **Why the span loops were not vectorised:** the per-pixel span loops — CLUT texel fetch, texel cache branch and five 64-bit attribute steps — dominate. Vectorised and run-based span variants were tried and were slower on WebAssembly under V8, so none was kept.
-- **Threads:** WebAssembly threads are likely the biggest remaining improvement, by parallelising rasterisation bands across cores as native builds do (not yet built or measured), but they require `SharedArrayBuffer` with cross-origin isolation (`COOP`/`COEP`) headers, which static hosts such as GitHub Pages cannot set.
-- **Browser requirement:** fixed-width WebAssembly SIMD (`JB_WASM_SIMD=ON`, the default) needs Chrome 91+, Firefox 89+ or Safari 16.4+. The web pages (`packages.demo-web`, `packages.first-light-web`, the live demo) load the SIMD build only, with no fallback module; pass `-DJB_WASM_SIMD=OFF` to build a scalar module for older engines.
+- **Threads:** implemented in 0.5.3 (`JB_WASM_THREADS=ON`) — see [WebAssembly threads (0.5.3)](#webassembly-threads-053) below.
+- **Browser requirement:** fixed-width WebAssembly SIMD (`JB_WASM_SIMD=ON`, the default) needs Chrome 91+, Firefox 89+ or Safari 16.4+ (single-threaded), or roughly Chrome/Edge 92+, Firefox 89+ and Safari 16.4+ with cross-origin isolation for the threaded module. The web pages (`packages.demo-web`, `packages.first-light-web`, the live demo) ship both SIMD modules with no non-SIMD fallback; pass `-DJB_WASM_SIMD=OFF` to build a scalar module for older engines.
+
+## WebAssembly threads (0.5.3)
+
+0.5.3 adds `-DJB_WASM_THREADS=ON`, running `src/soft/workers.c` on a pre-created pool of Web Workers (`-pthread`, `-sPTHREAD_POOL_SIZE`, `-sPTHREAD_POOL_SIZE_STRICT=2`) while keeping `JB_WASM_SIMD=ON` and memory growth (`-sALLOW_MEMORY_GROWTH=1`, which measured no cost on the 3x demo against a fixed 256 MB heap at 1 and 8 threads). Pixels and every stored hash are identical at every thread count.
+
+- **Machine & load:** AMD Ryzen 7 7700X (8 cores, 16 threads), Node 24.22.2 (and headless Chromium 157 for the browser table), on a shared machine carrying a load average of 6–12, so these are observations rather than exact figures.
+- **Demo method:** timed as in [examples/demo/README.md](../examples/demo/README.md) (through `dm_web_draw`, console switches, after warm-up). Pairs in the tables below are two interleaved runs.
+
+### Demo under Node, mean ms/frame
+
+| Scale | Single-threaded module | Threaded 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|---:|
+| 1x | 6.70 | — | 6.80 | 6.53 | 6.67 |
+| 2x | 11.16 | — | 9.70 | 8.69 | 7.83 |
+| 3x | 15.08 / 15.23 (0.5.2: 15.04) | 15.27 / 15.08 | 12.02 / 11.79 | 10.48 / 10.45 | 8.89 / 8.91 |
+| 4x | 20.16 | 20.20 / 20.26 | — | — | 10.31 / 10.28 |
+
+The threaded module costs nothing at 1 thread compared with the single-threaded module. At 3x, 12 threads measured `8.79`–`8.87` ms and 16 threads `9.29`–`9.31` ms, which is why the web pages cap the default thread count (and `?threads=`) at 8.
+
+### Demo at 3x in headless Chromium 157
+
+| Mode | ms/frame (two rounds) |
+|---|---:|
+| Single-threaded module | 14.83 / 14.88 |
+| Threaded, 1 thread | 14.85 / 14.78 |
+| 2 threads | 11.39 / 11.58 |
+| 4 threads | 10.08 / 10.11 |
+| 8 threads | 8.64 / 8.61 |
+
+**Why the demo scales less than `jb-bench`:** geometry and submission run on one thread, taking about 6 ms per frame. At 3x, a fit gives about 8 ms serial and 7 ms parallel. Native builds scale about the same (18.7 → 10.0 ms at 4x on 16 threads in the 0.1.0 table above), so the limit is the serial/parallel work split rather than WebAssembly. On the browser's main thread, Emscripten also busy-waits instead of calling `Atomics.wait`; because waits are frame-sized and the caller is worker 0, the cost is one core spinning.
+
+### `jb-bench` in WebAssembly (Node), ms/frame
+
+Single-threaded build (`JB_WASM_THREADS=OFF`) against threaded build (`JB_WASM_THREADS=ON`) at 1, 2, 4 and 8 threads, with the 8-thread speed-up over the single-threaded build:
+
+| Workload | Options | Scale | Single | 1 | 2 | 4 | 8 | Speed-up (8t) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `first-light` | off | 1x | 0.40 | 0.40 | 0.32 | 0.21 | 0.20 | 1.99x |
+| `first-light` | off | 2x | 1.31 | 1.31 | 0.75 | 0.51 | 0.48 | 2.74x |
+| `first-light` | off | 3x | 2.45 | 2.47 | 1.35 | 1.06 | 0.85 | 2.89x |
+| `first-light` | on | 1x | 0.81 | 0.81 | 0.47 | 0.42 | 0.32 | 2.51x |
+| `first-light` | on | 2x | 2.24 | 2.23 | 1.30 | 0.97 | 0.69 | 3.22x |
+| `first-light` | on | 3x | 4.52 | 4.53 | 2.41 | 1.76 | 1.30 | 3.47x |
+| `heavy` | off | 1x | 1.29 | 1.31 | 1.07 | 0.98 | 0.91 | 1.42x |
+| `heavy` | off | 2x | 4.82 | 4.71 | 2.99 | 2.40 | 1.80 | 2.67x |
+| `heavy` | off | 3x | 8.41 | 8.46 | 4.96 | 3.34 | 2.80 | 3.00x |
+| `heavy` | on | 1x | 3.10 | 3.11 | 2.16 | 1.92 | 1.70 | 1.83x |
+| `heavy` | on | 2x | 8.27 | 8.11 | 4.95 | 4.18 | 2.85 | 2.90x |
+| `heavy` | on | 3x | 14.31 | 14.28 | 8.32 | 6.43 | 4.45 | 3.21x |
+| `fill` | off | 1x | 1.50 | 1.49 | 0.83 | 0.45 | 0.42 | 3.57x |
+| `fill` | off | 2x | 5.96 | 5.97 | 3.18 | 2.04 | 1.62 | 3.68x |
+| `fill` | off | 3x | 11.29 | 11.32 | 6.02 | 3.83 | 3.08 | 3.66x |
+| `fill` | on | 1x | 4.22 | 4.27 | 2.29 | 1.30 | 1.09 | 3.86x |
+| `fill` | on | 2x | 11.52 | 11.56 | 6.02 | 3.58 | 3.08 | 3.74x |
+| `fill` | on | 3x | 23.60 | 23.84 | 12.54 | 7.48 | 6.35 | 3.72x |
 
 ## Vulkan backend
 
@@ -472,11 +531,11 @@ Remaining planned Vulkan performance work (see [todo.md](../todo.md)):
 
 ## Summary and limits
 
-The first three bullets summarise the historical software tables (0.1.0 desktop and pre-0.1 laptop) above; see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) for current WebAssembly figures and [Vulkan backend](#vulkan-backend) for Vulkan figures.
+The first three bullets summarise the historical software tables (0.1.0 desktop and pre-0.1 laptop) above; see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) and [WebAssembly threads (0.5.3)](#webassembly-threads-053) for current WebAssembly figures and [Vulkan backend](#vulkan-backend) for Vulkan figures.
 
 - **Thread scaling (historical software tables):** large scales scale cleanly up to physical core count (`heavy` off at 8x reaches 5.1x speedup on 8 threads of the desktop, `fill` off 6.3x; with options on, 5.5x and 6.9x on 8 threads, rising to 6.1x and 8.2x on 16). SMT threads add little with console options off (at most ~6%, with small regressions at lower scales under background load) and roughly 8–21% with options on at 3x–8x. At 1x, serial work (caller geometry, queue bookkeeping and `jb_frame`) caps `heavy` speedup under 2x.
 - **Options overhead (historical software tables, 0.1.0):** enabling both `precise_vertices` and `perspective_correct` added roughly 22–33% on `heavy` at 2x–8x (53% at 1x) on 1 thread, and 65–90% on `fill` at 2x–8x (123% at 1x) before 0.2.0 switched perspective-correct texturing to exact integer arithmetic (see the 0.2.0 note at the top of this page).
 - **60 fps envelope (16.7 ms budget, `heavy`, options off, historical software tables):**
   - Desktop (0.1.0): 4x on 1 thread (10.8 ms), 8x on 4+ threads (11.2 ms on 4); wasm32 under Node holds 1x–3x (9.0 ms at 3x).
   - Laptop (pre-0.1): 3x on 1 thread (14.7 ms), 4x on 2+ threads (13.7 ms on 2, 7.8 ms on 4), 6x on 4–8 threads (16.0 / 13.9 ms), while 8x peaks at 42 fps (23.8 ms); wasm32 under Node holds 1x and 2x (12.3 ms at 2x), not 3x (21.3 ms).
-- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, the 0.5.0 vs 0.5.1 desktop WebAssembly and native comparison, and the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1) — with no arm64 hardware, no macOS machine and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included; the 0.1.0 desktop software `jb-bench` runs and the 0.5.0 vs 0.5.1 comparison were taken while the machine carried other background work (load average ~3–5 on 0.1.0 and ~5–6 on 0.5.0 vs 0.5.1 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.
+- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, the 0.5.0 vs 0.5.1 and 0.5.3 desktop WebAssembly measurements, and the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1) — with no arm64 hardware, no macOS machine, no Firefox/Safari browser and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included in the Node runs (the headless Chromium 157 demo table includes the page's canvas draw loop); the 0.1.0 desktop software `jb-bench` runs, the 0.5.0 vs 0.5.1 comparison and the 0.5.3 WebAssembly thread runs were taken while the machine carried other background work (load average ~3–5 on 0.1.0, ~5–6 on 0.5.0 vs 0.5.1, and 6–12 on 0.5.3 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.

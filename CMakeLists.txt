@@ -43,6 +43,13 @@ if(EMSCRIPTEN AND JB_THREADS)
   message(STATUS "JB_THREADS forced OFF: the emscripten build is single-threaded")
   set(JB_THREADS OFF CACHE BOOL "Rasterise on worker threads; OFF builds without a thread library" FORCE)
 endif()
+# Fixed-width WebAssembly SIMD (-msimd128) under emscripten; ignored
+# elsewhere. OFF builds a module for engines without it, with the same
+# pixels (the scalar code is the fallback of every vector path).
+option(JB_WASM_SIMD "Build the WebAssembly targets with SIMD (-msimd128); emscripten only" ON)
+if(EMSCRIPTEN)
+  message(STATUS "WebAssembly SIMD: ${JB_WASM_SIMD}")
+endif()
 
 if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
@@ -149,6 +156,13 @@ else()
     # contraction into fused multiply-adds.
     # -ffast-math is refused in src/core/assumptions.c.
     -ffp-contract=off)
+  # WebAssembly SIMD (JB_WASM_SIMD): the vector instructions every current
+  # browser engine has. Integer lanes and no float reassociation, so the
+  # results are those of the scalar build.
+  if(EMSCRIPTEN AND JB_WASM_SIMD)
+    target_compile_options(jb_build_flags INTERFACE -msimd128)
+    target_link_options(jb_build_flags INTERFACE -msimd128)
+  endif()
   if(JB_SANITIZE)
     # float-cast-overflow is not part of "undefined": a float or double
     # converted to an integer it does not fit is undefined behaviour too,

@@ -342,7 +342,7 @@ static JBI_NOINLINE void hpersp_span(HSpan *s, HSpanFn fn, const jbi_hires *h,
                 jbi_persp_eval(pp, end, HF, HPBIAS, b);
             }
             for (k = 0; k < n; ++k)
-                step[k] = jbi_w_tdiv64(b[k] - a[k], e - x0);
+                step[k] = jbi_tdiv_steps(b[k] - a[k], e - x0);
         }
         s->u = a[0];
         s->v = a[1];

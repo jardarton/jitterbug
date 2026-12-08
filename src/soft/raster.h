@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 
+#include "core/compiler.h"
 #include "core/prim.h"
 #include "raster/persp.h"
 #include "raster/setup.h"
@@ -103,5 +104,21 @@ static inline uint32_t jbi_blend(uint32_t back, int r, int g, int b, int mode)
 }
 
 extern const signed char jbi_dither_matrix[4][4];
+
+/*
+ * n / d truncated toward zero, as C divides, for d > 0: by a shift where d
+ * is a power of two, as a perspective-correct row's pieces are but its
+ * last (persp_span, hpersp_span), since a 64-bit division costs tens of
+ * cycles. A negative n is negated first, so no negative value is shifted.
+ */
+static inline int64_t jbi_tdiv_steps(int64_t n, int d)
+{
+    if ((d & (d - 1)) == 0) {
+        int s = jbi_ctz32((uint32_t)d);
+
+        return n >= 0 ? (int64_t)((uint64_t)n >> s) : -(int64_t)(((uint64_t)0 - (uint64_t)n) >> s);
+    }
+    return n / d;
+}
 
 #endif

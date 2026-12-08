@@ -284,7 +284,7 @@ static JBI_NOINLINE void persp_span(Span *s, SpanFn fn, const jbi_persp *pp, int
                 jbi_persp_eval(pp, end, FRAC, PBIAS, b);
             }
             for (k = 0; k < n; ++k)
-                step[k] = (b[k] - a[k]) / (e - x0);
+                step[k] = jbi_tdiv_steps(b[k] - a[k], e - x0);
         }
         s->u = a[0];
         s->v = a[1];

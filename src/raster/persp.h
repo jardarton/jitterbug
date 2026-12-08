@@ -366,8 +366,11 @@ static inline void jbi_persp_rec_at(const jbi_persp_rec *r, int x, int y, int fr
         int64_t d = r->d0[i] + r->ddx[i] * (x - r->xa) + r->ddy[i] * (y - r->ya);
         w[i] = jbi_w_mul64(r->zeta[i], d);
     }
-    for (k = 0; k <= r->count; ++k) {
+    /* All of v zeroed, not only the count + 1 used: GCC cannot see that
+       count is not negative and warns that jbi_persp_quot reads v[0]. */
+    for (k = 0; k <= JBI_PERSP_ATTRS; ++k)
         v[k] = jbi_w_from64(0);
+    for (k = 0; k <= r->count; ++k) {
         for (i = 0; i < 3; ++i)
             v[k] = jbi_w_add(v[k], jbi_w_mul32(w[i], jbi_persp_rec_attr(r, i, k)));
     }

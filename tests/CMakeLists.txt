@@ -771,6 +771,18 @@ jb_api_test(api_frame INTERNAL)
 add_test(NAME api_frame COMMAND test_api_frame)
 jb_api_test(api_frame_alpha)
 add_test(NAME api_frame_alpha COMMAND test_api_frame_alpha)
+# frame_widen: jb_frame's 15-bit to RGBA widening (display.c,
+# jbi_frame_rgba) against a reference, every BGR555 value, every length to
+# 80 pixels, misaligned starts: the WebAssembly SIMD path and the loop give
+# the same bytes. Built from the library's sources (jbi_frame_rgba is
+# internal).
+add_executable(test_frame_widen frame_widen.c ${JB_API_SOURCES})
+set_target_properties(test_frame_widen PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(test_frame_widen PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_frame_widen PRIVATE jb_internal jb_build_flags)
+add_test(NAME frame_widen COMMAND test_frame_widen)
 jb_api_test(api_robust)
 add_test(NAME api_robust COMMAND test_api_robust)
 

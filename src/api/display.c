@@ -43,6 +43,9 @@
  * After GP1(00h) that is 0x14802000, the value psx-spx gives.
  */
 #include <string.h>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 #include "api/api.h"
 #include "core/alloc.h"
@@ -189,9 +192,40 @@ static uint8_t widen5(unsigned c)
 static inline void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t n,
                             unsigned opaque)
 {
-    size_t i;
+    size_t i = 0;
 
-    for (i = 0; i < n; ++i) {
+#ifdef __wasm_simd128__
+    /* WebAssembly SIMD (JB_WASM_SIMD): eight pixels a step in 16-bit
+       lanes, where the loop below vectorises byte by byte. Each channel
+       is widened as widen5 does it; R | G << 8 and B | A << 8 are then
+       interleaved into the pixels' four bytes. The same bytes as the loop
+       (tests/frame_widen.c). */
+    {
+        const v128_t m31 = wasm_i16x8_splat(31);
+        const v128_t a0 = wasm_u16x8_splat((uint16_t)(opaque << 8));
+
+        for (; i + 8 <= n; i += 8) {
+            v128_t p = wasm_v128_load(src + 2 * i);
+            v128_t r = wasm_v128_and(p, m31);
+            v128_t g = wasm_v128_and(wasm_u16x8_shr(p, 5), m31);
+            v128_t b = wasm_v128_and(wasm_u16x8_shr(p, 10), m31);
+            /* bit 15 to 0xff00 (an arithmetic shift), or'ed with A's
+               opaque value in the high byte */
+            v128_t a = wasm_v128_or(wasm_i16x8_shl(wasm_i16x8_shr(p, 15), 8), a0);
+            v128_t rg, ba;
+
+            r = wasm_v128_or(wasm_i16x8_shl(r, 3), wasm_u16x8_shr(r, 2));
+            g = wasm_v128_or(wasm_i16x8_shl(g, 3), wasm_u16x8_shr(g, 2));
+            b = wasm_v128_or(wasm_i16x8_shl(b, 3), wasm_u16x8_shr(b, 2));
+            rg = wasm_v128_or(r, wasm_i16x8_shl(g, 8));
+            ba = wasm_v128_or(b, a);
+            wasm_v128_store(dst + 4 * i, wasm_i16x8_shuffle(rg, ba, 0, 8, 1, 9, 2, 10, 3, 11));
+            wasm_v128_store(dst + 4 * i + 16,
+                            wasm_i16x8_shuffle(rg, ba, 4, 12, 5, 13, 6, 14, 7, 15));
+        }
+    }
+#endif
+    for (; i < n; ++i) {
         unsigned p = (unsigned)src[2 * i] | (unsigned)src[2 * i + 1] << 8;
         dst[4 * i] = widen5(p & 31);
         dst[4 * i + 1] = widen5((p >> 5) & 31);

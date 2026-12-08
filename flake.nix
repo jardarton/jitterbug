@@ -1161,11 +1161,12 @@
           # The source release, jitterbug-VERSION.tar.gz (checks.package).
           source = sourceTarball pkgs;
           # The everyday check: a subset of checks, built in parallel by
-          #   nix build -L --no-link .#quick-check -j 8 --cores 8
+          #   nix build -L --no-link .#quick-check -j 9 --cores 8
           # It links to the checks' own derivations, so a result is shared
           # with `nix flake check` both ways (a second run, or the full
           # check after it, builds none of these again), and `nix flake
-          # check` does not build it. -j 8 starts every member at once (a
+          # check` does not build it. -j 9 starts every member at once,
+          # the nine of an x86-64 build machine (eight elsewhere; a
           # max-jobs of 1, Nix's default, or 2 would run them one or two
           # at a time); --cores 8 is each build's NIX_BUILD_CORES, its
           # compile and ctest parallelism. Measured on an x86-64 machine
@@ -1180,7 +1181,7 @@
           # take 30 at --cores 6; with --cores 0 the set with it wanted
           # over 18 GB and swapped): the first check to add, by
           #   nix build -L --no-link .#quick-check \
-          #     .#checks.x86_64-linux.sanitize -j 9 --cores 6
+          #     .#checks.x86_64-linux.sanitize -j 10 --cores 6
           # when a change touches memory handling or integer arithmetic.
           # It also leaves out shared (exports), O0, x86-64-v3, arm64 and
           # arm64-clang, package and package-nix, the browser pages,
@@ -1192,7 +1193,8 @@
             lib.getAttrs (
               [
                 # Clang with -Werror, and the whole CTest suite (the Vulkan
-                # tests on lavapipe among them): one of hosted CI's two checks.
+                # tests on lavapipe among them): one of hosted CI's three
+                # checks.
                 # 14 min.
                 "clang"
                 # GCC's warnings, which differ from Clang's

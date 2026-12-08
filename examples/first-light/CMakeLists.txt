@@ -42,7 +42,8 @@ if(EMSCRIPTEN)
 endif()
 
 # The frame hashes, stored once (expected.txt) and checked by every build,
-# native and wasm: every run at 1 thread, and natively at 4 threads too.
+# native and wasm: every run at 1 thread, and at 4 threads too where the
+# build has threads (natively, and wasm with JB_WASM_THREADS).
 if(JB_TESTS)
   set(_fl_expected ${CMAKE_CURRENT_SOURCE_DIR}/expected.txt)
   add_test(NAME first_light COMMAND first-light-headless --threads 1 --expect ${_fl_expected})

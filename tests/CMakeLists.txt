@@ -1145,7 +1145,8 @@ add_test(NAME determinism_threads
 # table, jb_prim_*, GP1 words): the one whole program on that level, kept
 # with the frame hashes it was recorded with (tests/console_scene/scene.h).
 # Headless: tests/console_scene/main.c draws the runs of its expected.txt,
-# at 1 thread and natively at 4.
+# at 1 thread and, where the build has threads (natively, and wasm with
+# JB_WASM_THREADS), at 4.
 if(NOT TARGET console_scene)
   add_library(console_scene STATIC ${PROJECT_SOURCE_DIR}/tests/console_scene/scene.c)
   target_include_directories(console_scene PUBLIC ${PROJECT_SOURCE_DIR}/tests/console_scene)

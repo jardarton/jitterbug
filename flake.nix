@@ -1134,7 +1134,9 @@
                 # 10 min.
                 "gcc"
                 # ASan, UBSan and float-cast-overflow over the suite, the
-                # libFuzzer run and the refused install. 25 min.
+                # libFuzzer run and the refused install. 25 min, and it
+                # sets the set's time: without it, the rest took 17 minutes
+                # (--cores 8).
                 "sanitize"
                 # wasm32 under Node: another target, single-threaded, with
                 # SIMD. 2 min.

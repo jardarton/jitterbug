@@ -416,10 +416,16 @@ static void hgradient(int a0, int a1, int a2, const i64 *X, const i64 *Y, i64 ar
 }
 
 /* A gradient per 1x pixel (under 2^46) as the step per scaled pixel, in
-   HF, rounded down: under 2^74 / n, so in 128 bits (CPU only). */
+   HF, rounded down: under 2^74 / n, so in 128 bits (CPU only). It is
+   floor(g 2^28 / n) without a 128-bit division (a library call where the
+   target has no such instruction, as WebAssembly): with g = q n + m,
+   0 <= m < n, that is q 2^28 + floor(m 2^28 / n), q 2^28 being whole. */
 static jbi_w128 hstep(i64 g, int n)
 {
-    return jbi_w_words(jbi_w_floordiv(jbi_w_shl(jbi_w_from64(g), HF - GFRAC), jbi_w_from64(n)));
+    i64 q = jbi_w_floordiv64(g, n), m = g - q * n;
+
+    return jbi_w_words(jbi_w_add(jbi_w_shl(jbi_w_from64(q), HF - GFRAC),
+                                 jbi_w_from64((m << (HF - GFRAC)) / n)));
 }
 
 /*

@@ -31,7 +31,45 @@
   section.about dt { color: var(--fg); margin-top: 6px; }
   section.about dd { margin: 0 0 0 1.2em; }
   code { font: 13px ui-monospace, monospace; }
+  #mode { text-align: center; margin: 2px 0 0; font: 13px ui-monospace, monospace; color: var(--dim); }
 </style>
+<!-- Threads need the page cross-origin isolated (COOP and COEP headers), which a static host
+     such as GitHub Pages cannot send. Where the server does not, coi-serviceworker.js
+     (third_party/coi-serviceworker) registers a service worker beside the page that adds them,
+     and the page loads again once under it; until then, or where service workers are not to be
+     had, the page runs single-threaded. -->
+<script>
+"use strict";
+// The shim's settings (window.coi). require-corp, not credentialless: the page loads nothing
+// from another origin, and every browser with threads knows require-corp. It reloads the page
+// at most once a tab session, and only once its worker is active (so that the reload is served
+// through it), until the page is isolated: a worker that never takes the page cannot reload it
+// in a loop. Without sessionStorage it never reloads.
+(() => {
+  const key = "jitterbug-coi-reload";
+  let store = null;
+  try {
+    store = window.sessionStorage;
+    if (self.crossOriginIsolated) store.removeItem(key);
+  } catch {
+    store = null;
+  }
+  window.coi = {
+    coepCredentialless: () => false,
+    quiet: true,
+    doReload: () => {
+      try {
+        if (!store || store.getItem(key)) return;
+        store.setItem(key, "1");
+      } catch {
+        return;
+      }
+      navigator.serviceWorker.ready.then(() => location.reload());
+    },
+  };
+})();
+</script>
+<script src="coi-serviceworker.js"></script>
 </head>
 <body>
 <main>
@@ -55,8 +93,10 @@ running here as WebAssembly. Each of the console's artefacts is a switch: flip t
   <button data-key="h" data-bit="11">Panel<kbd>H</kbd></button>
   <button data-key="p" data-bit="12">Pause<kbd>Space</kbd></button>
   <button data-key="n">Step<kbd>&rarr;</kbd></button>
+  <button id="threads" hidden>Threads</button>
 </div>
 <p id="status">loading</p>
+<p id="mode"></p>
 <section class="about">
 <dl>
   <dt>1x to 4x</dt><dd>the internal resolution. Every frame is still drawn at the console's 1x too.</dd>
@@ -75,15 +115,17 @@ running here as WebAssembly. Each of the console's artefacts is a switch: flip t
 <p>The sea moves by palette animation alone, and the sun, the lighthouse and the fireflies glow by
 additive blending. Every pixel comes from the same C as the native build, in integer arithmetic and
 the library's own float maths, so the frames are the same bits here as anywhere.
+Where the page is cross-origin isolated it draws on several threads (up to 8, one per core;
+<code>?threads=</code> sets the count and the Threads button changes it), and on one thread
+elsewhere; the frames are the same bits either way.
 Check mode: <code>?frames=240</code> (with <code>&amp;step=</code>, <code>&amp;scale=</code>,
 <code>&amp;precise=</code>, <code>&amp;perspective=</code>, <code>&amp;dither=</code>,
 <code>&amp;widescreen=</code>, <code>&amp;float=</code>, <code>&amp;clutcache=</code>,
-<code>&amp;fog=</code>, <code>&amp;script=</code>) draws that many frames as fast as it can and shows
-their hash.</p>
+<code>&amp;fog=</code>, <code>&amp;script=</code>, <code>&amp;threads=</code>) draws that many frames
+as fast as it can and shows their hash.</p>
 </section>
 </main>
 
-<script src="demo.js"></script>
 <script>
 "use strict";
 
@@ -159,6 +201,7 @@ const start = [num("scale", 1, 1, 8), num("precise", 0, 0, 1), num("perspective"
 
 // The frame's pixels, in the module's memory, onto the canvas. The canvas
 // is the frame's size; CSS shows it as large as a whole multiple fits.
+let image = null;
 function show(m, ptr) {
   const w = m._dm_web_width(), h = m._dm_web_height();
   if (canvas.width !== w || canvas.height !== h) {
@@ -168,7 +211,15 @@ function show(m, ptr) {
   }
   // HEAPU8 is looked up each time: the memory may have grown.
   const bytes = new Uint8ClampedArray(m.HEAPU8.buffer, ptr, w * h * 4);
-  ctx2d.putImageData(new ImageData(bytes, w, h), 0, 0);
+  if (bytes.buffer instanceof ArrayBuffer) {
+    ctx2d.putImageData(new ImageData(bytes, w, h), 0, 0);
+  } else {
+    // The threaded module's memory is shared, which ImageData does not
+    // take: a copy.
+    if (!image || image.width !== w || image.height !== h) image = new ImageData(w, h);
+    image.data.set(bytes);
+    ctx2d.putImageData(image, 0, 0);
+  }
 }
 
 // The canvas's CSS size: a whole multiple of the frame if one fits, else
@@ -187,12 +238,54 @@ function fit() {
 }
 window.addEventListener("resize", fit);
 
-createDemo().then(m => {
+// Threads: one per core up to 8 (beyond that a frame gains little), or
+// ?threads=. They need the threaded module, demo-threads.js, and it needs
+// the page cross-origin isolated (SharedArrayBuffer); elsewhere, or if it
+// will not load, the page takes the single-threaded demo.js. The threaded
+// module makes its Workers before it starts (jbPoolSize, CMakeLists.txt),
+// as many as the most threads the page will ask for, less its own.
+const THREADS_MAX = 8;
+const threadsDefault = Math.max(1, Math.min(navigator.hardwareConcurrency || 1, THREADS_MAX));
+const threadsMost = Math.max(threadsDefault, num("threads", 1, 1, THREADS_MAX));
+const modeLine = document.getElementById("mode");
+const loadScript = src => new Promise((resolve, reject) => {
+  const s = document.createElement("script");
+  s.src = src;
+  s.onload = resolve;
+  s.onerror = () => reject(new Error(src + " did not load"));
+  document.head.appendChild(s);
+});
+async function loadModule() {
+  if (self.crossOriginIsolated) {
+    try {
+      await loadScript("demo-threads.js");
+      return { m: await createDemo({ jbPoolSize: threadsMost - 1 }), threaded: true };
+    } catch (e) {
+      console.warn("jitterbug: the threaded module failed, so one thread:", e);
+    }
+  }
+  await loadScript("demo.js");
+  return { m: await createDemo(), threaded: false };
+}
+
+loadModule().then(({ m, threaded }) => {
+  // The threads (asked for before the scene starts, so that it starts
+  // with them; asked again, the count that did start), and the line that
+  // says how many draw.
+  const asked = threaded ? num("threads", threadsDefault, 1, THREADS_MAX) : 1;
+  let threads = 1;
+  const setThreads = n => {
+    const got = m._dm_web_set_threads(n);
+    if (got > 0) threads = got;
+    modeLine.textContent = threaded ? "threads: " + threads : "single-threaded";
+  };
+  m._dm_web_set_threads(asked);
   const r = m._dm_web_init(...start);
   if (r !== 0) {
     status.textContent = "could not start (jb_result " + r + ")";
     return;
   }
+  setThreads(asked);
   if (params.has("frames")) {
     // Check mode: the ticks as fast as they go, and their hash.
     const t0 = performance.now();
@@ -227,9 +320,24 @@ createDemo().then(m => {
     dirty = true;
     return true;
   };
+  // The Threads button (the threaded module only): 1, 2, 4 and 8 up to
+  // the most the page made Workers for, round and round.
+  const threadsButton = document.getElementById("threads");
+  const showThreads = () => { threadsButton.textContent = "Threads: " + threads; };
+  if (threaded) {
+    threadsButton.hidden = false;
+    showThreads();
+  }
   document.getElementById("controls").addEventListener("click", e => {
     const b = e.target.closest("button");
-    if (b) press(b.dataset.key);
+    if (b === threadsButton) {
+      const counts = [1, 2, 4, 8].filter(n => n < threadsMost).concat([threadsMost]);
+      setThreads(counts[(counts.indexOf(threads) + 1) % counts.length] || 1);
+      showThreads();
+      dirty = true;
+    } else if (b) {
+      press(b.dataset.key);
+    }
   });
   window.addEventListener("keydown", e => {
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;

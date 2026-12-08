@@ -19,7 +19,45 @@
   #status { text-align: center; margin: 10px 0 0; font: 13px ui-monospace, monospace;
             min-height: 1.4em; }
   p.note { max-width: 46em; margin: 16px auto 0; font-size: 13px; opacity: 0.8; }
+  #mode { text-align: center; margin: 2px 0 0; font: 13px ui-monospace, monospace; opacity: 0.75; }
 </style>
+<!-- Threads need the page cross-origin isolated (COOP and COEP headers), which a static host
+     such as GitHub Pages cannot send. Where the server does not, coi-serviceworker.js
+     (third_party/coi-serviceworker) registers a service worker beside the page that adds them,
+     and the page loads again once under it; until then, or where service workers are not to be
+     had, the page runs single-threaded. -->
+<script>
+"use strict";
+// The shim's settings (window.coi). require-corp, not credentialless: the page loads nothing
+// from another origin, and every browser with threads knows require-corp. It reloads the page
+// at most once a tab session, and only once its worker is active (so that the reload is served
+// through it), until the page is isolated: a worker that never takes the page cannot reload it
+// in a loop. Without sessionStorage it never reloads.
+(() => {
+  const key = "jitterbug-coi-reload";
+  let store = null;
+  try {
+    store = window.sessionStorage;
+    if (self.crossOriginIsolated) store.removeItem(key);
+  } catch {
+    store = null;
+  }
+  window.coi = {
+    coepCredentialless: () => false,
+    quiet: true,
+    doReload: () => {
+      try {
+        if (!store || store.getItem(key)) return;
+        store.setItem(key, "1");
+      } catch {
+        return;
+      }
+      navigator.serviceWorker.ready.then(() => location.reload());
+    },
+  };
+})();
+</script>
+<script src="coi-serviceworker.js"></script>
 </head>
 <body>
 <h1>jitterbug: first-light</h1>
@@ -38,18 +76,20 @@
   <button id="pause">Pause <kbd>Space</kbd></button>
 </div>
 <p id="status">loading</p>
+<p id="mode"></p>
 <p class="note">Drawn by jitterbug, a C library that renders like the PlayStation GPU,
 compiled to WebAssembly: every pixel comes from the same code as the native build
 (integer arithmetic, and the library's own float maths, which gives the same bits
 everywhere). Precise vertices only show above 1x; dithering only at 1x; the CLUT cache
 changes nothing here but the panel's light (the palette is rewritten with
 <code>jb_palette_write</code>, which clears it).
+Where the page is cross-origin isolated it draws on several threads (up to 8, one per core, or
+<code>?threads=</code>), and on one thread elsewhere, with the same pixels.
 Check mode: <code>?frames=300</code> (with <code>&amp;scale=</code>,
 <code>&amp;precise=</code>, <code>&amp;perspective=</code>, <code>&amp;dither=</code>,
-<code>&amp;widescreen=</code>, <code>&amp;float=</code>, <code>&amp;clutcache=</code>)
-draws that many frames as fast as it can and shows their hash.</p>
+<code>&amp;widescreen=</code>, <code>&amp;float=</code>, <code>&amp;clutcache=</code>,
+<code>&amp;threads=</code>) draws that many frames as fast as it can and shows their hash.</p>
 
-<script src="first-light.js"></script>
 <script>
 "use strict";
 
@@ -94,6 +134,7 @@ const args = () => [sw.scale, +sw.precise, +sw.perspective, +sw.dither, +sw.wide
 
 // The frame's pixels, in the module's memory, onto the canvas. The canvas
 // is the frame's size; CSS shows it as large as a whole multiple fits.
+let image = null;
 function show(m, ptr) {
   const w = m._fl_web_width(), h = m._fl_web_height();
   if (canvas.width !== w || canvas.height !== h) {
@@ -103,7 +144,15 @@ function show(m, ptr) {
   }
   // HEAPU8 is looked up each time: the memory may have grown.
   const bytes = new Uint8ClampedArray(m.HEAPU8.buffer, ptr, w * h * 4);
-  ctx2d.putImageData(new ImageData(bytes, w, h), 0, 0);
+  if (bytes.buffer instanceof ArrayBuffer) {
+    ctx2d.putImageData(new ImageData(bytes, w, h), 0, 0);
+  } else {
+    // The threaded module's memory is shared, which ImageData does not
+    // take: a copy.
+    if (!image || image.width !== w || image.height !== h) image = new ImageData(w, h);
+    image.data.set(bytes);
+    ctx2d.putImageData(image, 0, 0);
+  }
   return bytes;
 }
 
@@ -137,7 +186,40 @@ function check(m, frames) {
   document.title = "first-light " + hex(h);
 }
 
-createFirstLight().then(m => {
+// Threads: one per core up to 8 (beyond that a frame gains little), or
+// ?threads=. They need the threaded module, first-light-threads.js, and it
+// needs the page cross-origin isolated (SharedArrayBuffer); elsewhere, or
+// if it will not load, the page takes the single-threaded first-light.js.
+// The threaded module makes its Workers before it starts (jbPoolSize,
+// CMakeLists.txt): one fewer than the threads, the page's own thread
+// being the first.
+const THREADS_MAX = 8;
+const threadsAsked = (() => {
+  const v = Number(params.get("threads"));
+  return params.has("threads") && Number.isInteger(v) && v >= 1 && v <= THREADS_MAX ? v :
+    Math.max(1, Math.min(navigator.hardwareConcurrency || 1, THREADS_MAX));
+})();
+const loadScript = src => new Promise((resolve, reject) => {
+  const s = document.createElement("script");
+  s.src = src;
+  s.onload = resolve;
+  s.onerror = () => reject(new Error(src + " did not load"));
+  document.head.appendChild(s);
+});
+async function loadModule() {
+  if (self.crossOriginIsolated) {
+    try {
+      await loadScript("first-light-threads.js");
+      return { m: await createFirstLight({ jbPoolSize: threadsAsked - 1 }), threaded: true };
+    } catch (e) {
+      console.warn("jitterbug: the threaded module failed, so one thread:", e);
+    }
+  }
+  await loadScript("first-light.js");
+  return { m: await createFirstLight(), threaded: false };
+}
+
+loadModule().then(({ m, threaded }) => {
   // The switches the scene has; a refused change (a scale without memory,
   // say) puts the controls back to them and says so until the next change.
   let applied = Object.assign({}, sw), notice = "";
@@ -160,11 +242,17 @@ createFirstLight().then(m => {
   };
   let frame = 0, paused = false, dirty = true, last = null, acc = 0;
 
+  // The threads, asked for before the scene starts so that it starts
+  // with them; asked again, the count that did start, for the line that
+  // says how many draw.
+  m._fl_web_set_threads(threaded ? threadsAsked : 1);
   const r = m._fl_web_init(...args());
   if (r !== 0) {
     status.textContent = "could not start (jb_result " + r + ")";
     return;
   }
+  document.getElementById("mode").textContent = threaded ?
+    "threads: " + m._fl_web_set_threads(threadsAsked) : "single-threaded";
   if (params.has("frames")) {
     check(m, Number(params.get("frames")));
     return;

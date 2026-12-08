@@ -17,7 +17,9 @@
 #    paused window does.
 # 4. Six --record runs at once on one file (with a large comment, so that
 #    they overlap) all succeed, and the file is there and whole after them,
-#    with no file of theirs left beside it.
+#    with no file of theirs left beside it. On Windows (Wine here) they get
+#    in each other's way, one reading the file while another replaces it,
+#    which the program must wait out rather than fail on.
 # 5. Numbers that are not whole or not in range are refused (exit status
 #    2), on the command line and in a run file, as is a hash that is not 1
 #    to 16 hex digits or a NUL byte in the file: before anything is drawn,
@@ -157,7 +159,8 @@ file(WRITE "${WORK}/concurrent.txt" "${concurrent}")
 file(SIZE "${WORK}/concurrent.txt" conc_size)
 # execute_process runs several COMMANDs at once, as a pipeline, each one's
 # output into the next; each goes through a cmake -P wrapper that drops its
-# output, so that none of them is stopped by a closed pipe.
+# output, so that none of them is stopped by a closed pipe, and keeps its
+# error output to say why when it fails.
 file(WRITE "${WORK}/quiet.cmake" [=[
 set(cmd)
 set(started 0)
@@ -169,9 +172,9 @@ foreach(i RANGE ${last})
     set(started 1)
   endif()
 endforeach()
-execute_process(COMMAND ${cmd} RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET)
+execute_process(COMMAND ${cmd} RESULT_VARIABLE rc OUTPUT_QUIET ERROR_VARIABLE err)
 if(NOT rc EQUAL 0)
-  message(FATAL_ERROR "${rc}")
+  message(FATAL_ERROR "exit status ${rc}: ${err}")
 endif()
 ]=])
 set(cmds)

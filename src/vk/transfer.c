@@ -728,6 +728,7 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
             c = jbi_vk_cmd(s);
             if (c == VK_NULL_HANDLE)
                 return 0;
+            s->batches[s->open].reads_back = 1;
             for (uint32_t k = j; k < j + pieces; ++k) {
                 uint32_t pr = (y + r + k) % ph;
                 /* the row's runs: [x, pw) then [0, ...) where it wraps */

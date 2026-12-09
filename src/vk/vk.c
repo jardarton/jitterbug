@@ -824,6 +824,8 @@ static int vk_depth(jbi_backend *b, int width)
     /* Everything queued drawn as it was sent (without depth, or with). */
     jbi_policy_flush(&s->policy);
     jbi_vk_draw_queue(s);
+    if (s->failed) /* lost while drawing what was queued */
+        return JBI_CREATE_UNSUPPORTED;
     if (width > 0 && pool_size(width, s->scale) > s->dev.props.limits.maxStorageBufferRange)
         return pool_resize(s, width, s->scale); /* refused there, logged */
     if (width > 0) {

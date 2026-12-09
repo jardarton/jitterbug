@@ -20,7 +20,9 @@ Roughly in priority order:
 - **Draw-only frames and transform interpolation helpers.** A draw-only frame mode that restores VRAM afterwards, paired with camera/transform blending helpers (with a cut threshold) for high-refresh-rate presentation.
 - **`jb-view`.** A standalone viewer for `.jbt` textures and `.jbm` meshes with interactive controls for every runtime switch.
 - **Depth buffer and higher precision on the Vulkan backend.** Optional Z-buffer and higher vertex/colour precision when running on Vulkan.
-- **Compositing outputs (depth export).** An optional export-only per-pixel depth buffer for compositing jitterbug output into a host renderer without altering PS1 ordering-table rasterisation.
+- **Depth export (remaining work after 0.6.0).** `jb_set_depth_export` and `jb_frame_depth` give an export-only depth for compositing ([docs/api.md](docs/api.md#depth-export)). What remains:
+  - **A compositing example:** `examples/raylib-settings` drawing raylib geometry depth-tested against `jb_frame_depth` (a fragment shader writing `gl_FragDepth` from the linear depth through raylib's projection).
+  - **Vulkan cost with depth on:** every dispatch takes a depth pipeline, whose interpolation costs registers as the perspective-correct ones do (+80–256% on radv with perspective-correct off: [docs/performance.md](docs/performance.md#depth-export-060)); a pipeline for dispatches whose records have only constant depths, and a depth readback packed on the device, would cut it.
 - **MDEC-style video decoder.** A decoder for full-motion video matching the console's 15-bit/24-bit look.
 - **Language bindings.** Idiomatic bindings for Rust, Zig and Odin once the C API stabilises towards 1.0.
 - **Real-PS1 backend via PSn00bSDK.** A separate implementation of the low-level calls targeting actual PlayStation hardware directly.

@@ -125,7 +125,15 @@
  * as jb_frame does, in a frame alpha mode switched between scanouts,
  * opaque or mask, by a sequence of its own that leaves the stream's
  * operations as they are without it; both compared, and the reference's
- * A checked against its scanout's mask bits). And sets: phase2 (fill,
+ * A checked against its scanout's mask bits); depth (depth export on, a
+ * window of 64 to 640 columns by the seed, the depth planes compared with
+ * the VRAM planes and every scanout's display area read as
+ * jb_frame_depth reads it, wrapping at the plane's edges and +INFINITY
+ * outside the window: perspective-correct triangles' and some untextured
+ * triangles' given depths by the console's rule, and now and then
+ * untextured triangles and single lines with depths of their own at an
+ * exponent of their own, as the friendly level's records give them
+ * (JBI_ZC_VERTS), or a whole operation's primitives far). And sets: phase2 (fill,
  * load, store, copy, mask, scanout), phase3 (phase2, tri and config),
  * phase4 (tri, line, rect, tex, cache and phase3), all (phase4 and
  * checkpoint) and vram (phase2, checkpoint, config, stale, raw, rescale
@@ -152,6 +160,8 @@
 #include "backend_select.h"
 #include "core/context.h"
 #include "core/printf.h"
+#include "raster/depth.h"
+#include "raster/policy.h"
 #include "jbc.h"
 #include "trace.h"
 
@@ -711,6 +721,40 @@ static void compare_rgba(Pair *p, unsigned char *const *f, int format, int w, in
 
 /* A scanout on both, compared: the frame's size, format and bytes (and
    with the fuzz's alpha feature, jb_frame's R, G, B, A of them). */
+/* The depth of the display area at (x, y), w x h (jbi_display_area's,
+   as jb_frame_depth takes it) on both, as jb_frame_depth reads it
+   (jbi_depth_scanout: wrapping at the plane's edges, +INFINITY outside the
+   window), in bands of 1x rows, compared bit for bit. */
+static void compare_depth_scanout(Pair *p, int x, int y, int w0, int h0, int rgb24_mode)
+{
+    enum { ROWS = 16 };
+    int w, h, rgb24, n = jbi_scale(p->ctx[0]), r, k;
+    size_t count;
+    uint32_t *z[2];
+
+    jbi_display_area(w0, h0, rgb24_mode, &w, &h, &rgb24);
+    count = (size_t)w * n * ROWS * n;
+    z[0] = xmalloc(count * sizeof *z[0]);
+    z[1] = xmalloc(count * sizeof *z[1]);
+    for (r = 0; r < h && !p->differs; r += ROWS) {
+        int rows = h - r < ROWS ? h - r : ROWS;
+        size_t i, m = (size_t)w * n * rows * n;
+
+        for (k = 0; k < 2; ++k)
+            jbi_depth_scanout(p->ctx[k], x, y + r, w, rows, z[k]);
+        if (memcmp(z[0], z[1], m * sizeof *z[0]) == 0)
+            continue;
+        for (i = 0; i < m && z[0][i] == z[1][i]; ++i)
+            ;
+        differ(p, "the depth scanout", "the depth of the display area (%d, %d) %d x %d at %dx: "
+               "first difference at (%d, %d): %s 0x%08x, %s 0x%08x",
+               x, y, w, h, n, (int)(i % ((size_t)w * n)), r * n + (int)(i / ((size_t)w * n)),
+               opt.name[0], z[0][i], opt.name[1], z[1][i]);
+    }
+    free(z[0]);
+    free(z[1]);
+}
+
 static void compare_scanout(Pair *p, int x, int y, int w, int h, int rgb24, int enabled)
 {
     unsigned char *f[2];
@@ -732,9 +776,11 @@ static void compare_scanout(Pair *p, int x, int y, int w, int h, int rgb24, int 
                       (size_t)fs[0]);
     if (scan_alpha && !p->differs)
         compare_rgba(p, f, ff[0], fw[0], fh[0], fs[0], enabled);
-    observe(p, "the planes after the scanout");
     free(f[0]);
     free(f[1]);
+    if (!p->differs && jbi_depth_width(p->ctx[0]) > 0)
+        compare_depth_scanout(p, x, y, w, h, rgb24);
+    observe(p, "the planes after the scanout");
 }
 
 static void seed_present(Pair *p, trace_reader *r)
@@ -1766,6 +1812,38 @@ static int fuzz_subpixel(jbi_subpixel *sp, int verts)
     return 1;
 }
 
+/* Depth streams: depths of their own for a primitive of verts vertices
+   (jbi_subpixel's zq, read with JBI_ZC_VERTS), as the friendly level's
+   records give them, and their exponent: near each other, anywhere in
+   1..JBI_ZQ_MAX, at its ends, or one vertex without (the primitive then
+   in front); the exponent mostly the friendly level's range, at times
+   past it either way. */
+static int fuzz_zq(jbi_subpixel *sp, int verts)
+{
+    int kind = below(4), base = 1 + below(JBI_ZQ_MAX - 64), which = below(verts), i;
+
+    for (i = 0; i < verts; ++i) {
+        int top = below(2), d = below(4);
+
+        switch (kind) {
+        case 0: sp->zq[i] = base + below(64); break;
+        case 1: sp->zq[i] = 1 + below(JBI_ZQ_MAX); break;
+        case 2: sp->zq[i] = top ? JBI_ZQ_MAX - d : 1 + d; break;
+        default: sp->zq[i] = i == which ? -below(2) : 1 + below(JBI_ZQ_MAX); break;
+        }
+    }
+    return below(4) == 0 ? below(271) - 135 : below(214) - 105;
+}
+
+/* The depth class of what both draw next (jbi_set_zclass). */
+static void zclass_both(Pair *p, int zclass, int zexp)
+{
+    int k;
+
+    for (k = 0; k < 2; ++k)
+        jbi_set_zclass(p->ctx[k], zclass, zexp, 0);
+}
+
 static void subpixel_both(Pair *p, const uint32_t *w, int n, const jbi_subpixel *sp)
 {
     int ret[2], k;
@@ -2494,6 +2572,8 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         case F_TEX: {
             jbi_subpixel sp = {0};
             int prim_at, persp = 0, starts[64], nprims, depth_at = -1;
+            /* depth streams: the class the op's primitives are drawn in */
+            int zclass = JBI_ZC_CONSOLE, zexp = 0;
 
             if (kind == F_TEX && below(16) == 0) {
                 x = below(2);
@@ -2565,12 +2645,21 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                     n += fuzz_tri(w + n, 0, 1);
                 }
             } else if (kind == F_TRI) {
+                int verts;
+
                 starts[nprims++] = n;
                 n += fuzz_tri(w + n, 0, 0);
+                verts = (w[starts[0]] >> 24 & 0x08u) ? 4 : 3;
                 /* depth streams: an untextured one with depths too, which
-                   depth export interpolates */
-                if (stream_depth && !stream_precise) {
-                    persp = fuzz_subpixel(&sp, (w[starts[0]] >> 24 & 0x08u) ? 4 : 3);
+                   depth export interpolates: the console's rule's (SZ) or,
+                   a quarter of the time, depths of its own */
+                if (stream_depth && below(4) == 0) {
+                    zexp = fuzz_zq(&sp, verts);
+                    zclass = JBI_ZC_VERTS;
+                    persp = 1;
+                    depth_at = starts[0];
+                } else if (stream_depth) {
+                    persp = fuzz_subpixel(&sp, verts);
                     depth_at = starts[0];
                 }
             } else if ((kind == F_LINE || kind == F_RECT) && below(8) == 0) {
@@ -2584,6 +2673,15 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             } else if (kind == F_LINE) {
                 starts[nprims++] = n;
                 n += fuzz_line(w + n, 0);
+                /* depth streams: a single line, half the time with depths
+                   of its own, interpolated along it (a polyline's are
+                   looked up, and have none) */
+                if (stream_depth && !(w[starts[0]] >> 24 & 0x08u) && below(2)) {
+                    zexp = fuzz_zq(&sp, 2);
+                    zclass = JBI_ZC_VERTS;
+                    persp = 1;
+                    depth_at = starts[0];
+                }
             } else if (kind == F_RECT) {
                 starts[nprims++] = n;
                 n += fuzz_rect(w + n, 0, 0);
@@ -2612,22 +2710,34 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                     n += fuzz_rect(w + n, 1, 0);
                 }
             }
+            /* depth streams: now and then every primitive of the op far
+               (as the friendly level's background), unless its own */
+            if (stream_depth && zclass == JBI_ZC_CONSOLE && below(8) == 0)
+                zclass = JBI_ZC_FAR;
+            if (zclass != JBI_ZC_CONSOLE)
+                zclass_both(p, zclass, zexp);
             if (stream_precise) {
-                set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ..., with positions%s",
-                         p->op, seed, n, w[0], n > 1 ? w[1] : 0u, persp ? " and depths" : "");
+                set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ..., with positions%s, "
+                            "depth class %d (exponent %d)",
+                         p->op, seed, n, w[0], n > 1 ? w[1] : 0u, persp ? " and depths" : "",
+                         zclass, zexp);
                 precise_both(p, w, n, starts, nprims, persp ? &sp : NULL);
             } else if (persp) {
                 set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ..., with depths %d "
-                            "%d %d%s", p->op, seed, n, w[0], n > 1 ? w[1] : 0u, sp.v[0].z,
-                         sp.v[1].z, sp.v[2].z, sp.has_pattr ? " and attributes" : "");
+                            "%d %d%s, depth class %d, zq %d %d %d at exponent %d",
+                         p->op, seed, n, w[0], n > 1 ? w[1] : 0u, sp.v[0].z, sp.v[1].z,
+                         sp.v[2].z, sp.has_pattr ? " and attributes" : "", zclass, sp.zq[0],
+                         sp.zq[1], sp.zq[2], zexp);
                 if (prim_at > 0)
                     gp0_both(p, w, prim_at);
                 subpixel_both(p, w + prim_at, n - prim_at, &sp);
             } else {
-                set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ...", p->op, seed, n,
-                         w[0], n > 1 ? w[1] : 0u);
+                set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ..., depth class %d",
+                         p->op, seed, n, w[0], n > 1 ? w[1] : 0u, zclass);
                 gp0_both(p, w, n);
             }
+            if (zclass != JBI_ZC_CONSOLE)
+                zclass_both(p, JBI_ZC_CONSOLE, 0);
             break;
         }
         case F_CONFIG: {

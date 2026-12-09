@@ -2104,8 +2104,9 @@ set_tests_properties(parity_fuzz_all PROPERTIES LABELS "backend;parity;phase5")
 set_tests_properties(parity_seed parity_seed_scale3 parity_jbc_2x parity_fuzz_all_3x
   parity_fuzz_vram_3x parity_fuzz_draw_3x PROPERTIES LABELS "backend;parity;phase6")
 # parity_depth, parity_depth_3x: depth export's planes (fuzz feature depth:
-# a window of 64 to 640 columns, triangles with depths among the drawing,
-# fills, loads and copies) compared with the VRAM planes, soft against
+# a window of 64 to 640 columns, triangles and single lines with depths
+# among the drawing, fills, loads and copies) compared with the VRAM
+# planes, and each scanout's depth as jb_frame_depth reads it, soft against
 # soft on three threads (their queues and bands against each other's runs
 # at every observation point); on Vulkan below (parity_depth_*_vk).
 add_test(NAME parity_depth COMMAND test_parity --threads 3 fuzz 1 12 300 all,depth)
@@ -2554,17 +2555,20 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
     list(APPEND _jb_vk_phase6_draw ${_jb_vk_lp256})
   endif()
   set_tests_properties(${_jb_vk_phase6_draw} PROPERTIES LABELS "backend;parity;phase6;vk")
-  # Depth export, soft against Vulkan (parity's depth feature): every
-  # feature at 1x (checkpoints among them, inside which nothing writes
-  # depth), and the drawing streams with transfers, scale changes and
-  # sub-pixel positions at 2x, 3x, 4x and 8x, on one thread and four.
+  # Depth export, soft against Vulkan (parity's depth feature: the planes
+  # and every scanout's depth as jb_frame_depth reads it): every feature
+  # at 1x (checkpoints among them, inside which nothing writes depth), and
+  # at 2x, 3x, 4x and 8x the drawing streams with transfers, stores,
+  # scanouts, checkpoints, stale tiles, scale changes and sub-pixel
+  # positions, on one thread and four.
   set(_jb_vk_depth "")
   set(_jb_vk_seed 3001)
   foreach(_n 1 2 3 4 8)
     if(_n EQUAL 1)
       set(_features all,depth,rescale)
     else()
-      set(_features tri,line,rect,tex,cache,config,mask,fill,load,copy,depth,precise,preload)
+      set(_features
+        phase4,checkpoint,stale,rescale,depth,precise,preload)
     endif()
     if(_n EQUAL 8)
       set(_seeds 2)

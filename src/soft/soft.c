@@ -601,7 +601,6 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
 {
     jbi_soft *s = (jbi_soft *)b;
     int i, fresh = 1; /* fresh: the scaled VRAM is a new one, to be filled */
-    uint32_t *zplane = NULL; /* the depth plane at a new scale */
 
     jbi_policy_configure(&s->policy);
     if (scale < 1)
@@ -610,30 +609,41 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
         scale = JBI_MAX_SCALE;
     threads = start_threads(s, threads);
 
-    /* The new scaled VRAM before the old one goes, so that without memory
-       for it the old picture is still there, untouched. */
+    /* Everything the new scale needs before anything changes: its scaled
+       VRAM, with depth export its depth plane, and the primitive queue a
+       scaled VRAM is drawn through. Without memory for any of them the old
+       scale stays, its picture and depths untouched (jitterbug.h,
+       jb_set_scale). */
     {
         uint16_t *hvram = NULL;
         uint8_t *dither_col = NULL;
+        uint32_t *zplane = NULL; /* the depth plane at a new scale */
+        jbi_prim *queue = NULL;
+        int ok = 1;
 
         if (scale > 1) {
             hvram = jbi_calloc(&s->alloc, (size_t)JBI_VRAM_W * scale * JBI_VRAM_H * scale,
                                sizeof(uint16_t));
             dither_col = jbi_calloc(&s->alloc, (size_t)JBI_VRAM_W * scale, 1);
+            ok = hvram != NULL && dither_col != NULL;
         }
-        /* With depth export, its plane at a new scale too, or the scale
-           stays as it is. */
-        if (s->zplane != NULL && scale != s->zscale &&
-            (scale == 1 || (hvram != NULL && dither_col != NULL)))
+        if (ok && s->zplane != NULL && scale != s->zscale) {
             zplane = zplane_new(s, s->zwin, scale);
-        if ((scale > 1 && (hvram == NULL || dither_col == NULL)) ||
-            (s->zplane != NULL && scale != s->zscale && zplane == NULL)) {
+            ok = zplane != NULL;
+        }
+        if (ok && scale > 1 && s->queue == NULL) {
+            queue = jbi_calloc(&s->alloc, JBI_SOFT_QUEUE_MAX, sizeof(jbi_prim));
+            ok = queue != NULL;
+        }
+        if (!ok) {
             int old = s->hvram != NULL ? s->scale : 1;
 
             log_msg(s, "jitterbug: no memory for %dx internal resolution; drawing at %dx", scale,
                     old);
             jbi_free(&s->alloc, hvram);
             jbi_free(&s->alloc, dither_col);
+            jbi_free(&s->alloc, zplane);
+            jbi_free(&s->alloc, queue);
             scale = old;
             fresh = 0;
         } else {
@@ -646,17 +656,17 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
                 s->zplane = zplane;
                 s->zscale = scale;
             }
+            if (queue != NULL)
+                s->queue = queue;
         }
     }
-    if (s->queue == NULL && (threads > 1 || s->hvram != NULL)) {
+    /* A scaled VRAM has its queue (above); 1x on more than one thread
+       needs one too. Without memory for it, one thread draws each
+       primitive at once, at the scale as it is (1x). */
+    if (s->queue == NULL && threads > 1) {
         s->queue = jbi_calloc(&s->alloc, JBI_SOFT_QUEUE_MAX, sizeof(jbi_prim));
         if (s->queue == NULL) {
-            /* Without a queue primitives are drawn at once, which is only
-               right at 1x on one thread. */
-            log_msg(s, "jitterbug: no memory for the primitive queue; drawing at 1x on one "
-                       "thread");
-            drop_scaled(s);
-            scale = 1;
+            log_msg(s, "jitterbug: no memory for the primitive queue; drawing on one thread");
             threads = 1;
         }
     }
@@ -681,19 +691,6 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     s->hires.dither = dither > 0;
     s->hires.dither_col = s->dither_col;
     s->hires.vram = s->vram;
-    if (s->zplane != NULL && s->zscale != scale) {
-        /* The scale fell back further (no memory for the queue): the plane
-           follows, or depth export stops. */
-        uint32_t *z = zplane_new(s, s->zwin, scale);
-
-        jbi_free(&s->alloc, s->zplane);
-        s->zplane = z;
-        s->zscale = scale;
-        if (z == NULL) {
-            log_msg(s, "jitterbug: no memory for the depth plane; no depth from now on");
-            s->zwin = 0;
-        }
-    }
     zbind(s);
     set_mode(s);
     return scale;

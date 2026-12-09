@@ -47,6 +47,11 @@
  *   extreme     z_far about 3e38 and 2e-26 (the GTE scale's exponent at
  *               both ends), both geometry paths: a quad's depth within a
  *               GTE unit of where it is
+ *   memory      the context's allocator failing (on Vulkan, only the host
+ *               memory it takes): jb_set_depth_export on fails and leaves
+ *               it off, jb_frame_depth NULL and then the frame, and
+ *               jb_set_scale with each of its allocations failing in turn
+ *               keeps the scale, the depths and the picture as they were
  */
 #include "api_test.h"
 
@@ -751,6 +756,112 @@ static void extreme_far(int scale)
         }
 }
 
+/* An allocator whose n-th allocation from now fails (0: none). */
+typedef struct {
+    long count, fail_at;
+} failing;
+
+static void *failing_alloc(void *user, size_t size)
+{
+    failing *f = user;
+
+    if (f->fail_at > 0 && ++f->count == f->fail_at)
+        return NULL;
+    return malloc(size);
+}
+
+static void failing_free(void *user, void *ptr)
+{
+    (void)user;
+    free(ptr);
+}
+
+/* Without memory, through the context's allocator (on Vulkan, the host
+   memory it takes; the device's own may never fail): jb_set_depth_export
+   on fails and leaves it off; jb_frame_depth gives NULL and then the
+   frame; jb_set_scale fails, the k-th allocation of the change failing
+   in turn, leaving the scale and every depth as they were (and the
+   picture), until the change succeeds, all +INFINITY at the new size. */
+static void out_of_memory(int from, int to)
+{
+    failing f = {0, 0};
+    jb_config c;
+    jb_context *jb;
+    const float *z;
+    float *was = NULL;
+    uint8_t *pic = NULL;
+    int w = 0, h = 0, fw = 0, fh = 0, k, r, before = api_t.failures;
+    const uint8_t *fr;
+
+    memset(&c, 0, sizeof c);
+    c.scale = from;
+    c.threads = 1;
+    c.alloc = failing_alloc;
+    c.free = failing_free;
+    c.alloc_user = &f;
+    jb = must_create(&c);
+    for (k = 1; k < 64; ++k) {
+        f.count = 0, f.fail_at = k;
+        r = jb_set_depth_export(jb, 1);
+        f.fail_at = 0;
+        if (r == JB_OK)
+            break;
+        check("jb_set_depth_export without memory", r, JB_ERROR_OUT_OF_MEMORY);
+        check("jb_set_depth_export without memory: off", jb_frame_depth(jb, NULL, NULL) == NULL,
+              1);
+    }
+    check("jb_set_depth_export", r, JB_OK);
+    jb_check(jb, NULL); /* the failures above, latched */
+    friendly_frame(jb);
+    f.count = 0, f.fail_at = 1;
+    z = jb_frame_depth(jb, &w, &h);
+    f.fail_at = 0;
+    check("jb_frame_depth without memory: NULL", z == NULL && w == 0 && h == 0, 1);
+    check("jb_frame_depth without memory: the error", jb_check(jb, NULL),
+          JB_ERROR_OUT_OF_MEMORY);
+    check("jb_frame_depth without memory: once", jb_check(jb, NULL), JB_OK);
+    z = jb_frame_depth(jb, &w, &h);
+    check("jb_frame_depth after", z != NULL && w == 320 * from && h == 240 * from, 1);
+    if (z == NULL)
+        goto done;
+    was = must_alloc((size_t)w * h * sizeof *was);
+    memcpy(was, z, (size_t)w * h * sizeof *was);
+    fr = jb_frame(jb, &fw, &fh);
+    pic = must_alloc((size_t)fw * fh * 4);
+    if (fr != NULL)
+        memcpy(pic, fr, (size_t)fw * fh * 4);
+    for (k = 1; k < 64; ++k) {
+        int w2 = 0, h2 = 0;
+
+        f.count = 0, f.fail_at = k;
+        r = jb_set_scale(jb, to);
+        f.fail_at = 0;
+        if (r == JB_OK)
+            break;
+        check("jb_set_scale without memory", r, JB_ERROR_OUT_OF_MEMORY);
+        jb_check(jb, NULL);
+        z = jb_frame_depth(jb, &w2, &h2);
+        if (!check("jb_set_scale without memory: the depths as they were",
+                   z != NULL && w2 == w && h2 == h &&
+                       memcmp(z, was, (size_t)w * h * sizeof *was) == 0,
+                   1))
+            printf("  (allocation %d failing, %dx to %dx)\n", k, from, to);
+        fr = jb_frame(jb, &w2, &h2);
+        check("jb_set_scale without memory: the picture as it was",
+              fr != NULL && w2 == fw && h2 == fh && memcmp(fr, pic, (size_t)fw * fh * 4) == 0, 1);
+    }
+    check("jb_set_scale", r, JB_OK);
+    z = jb_frame_depth(jb, &w, &h);
+    check("jb_set_scale: the new size", z != NULL && w == 320 * to && h == 240 * to, 1);
+    check_all("jb_set_scale: all far", jb, FAR_BITS);
+done:
+    if (api_t.failures > before)
+        printf("  (without memory, %dx to %dx)\n", from, to);
+    free(was);
+    free(pic);
+    jb_destroy(jb);
+}
+
 /* api_depth [--short]: --short (the Vulkan run, on lavapipe) checks 1x
    and 3x, on one thread but where threads are compared. */
 int main(int argc, char **argv)
@@ -780,5 +891,8 @@ int main(int argc, char **argv)
         toggle_in_frame(scales[si]);
         extreme_far(scales[si]);
     }
+    out_of_memory(1, 2);
+    out_of_memory(2, 3);
+    out_of_memory(3, 1);
     return finish("api_depth");
 }

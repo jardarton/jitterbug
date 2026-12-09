@@ -340,6 +340,14 @@ static void interpolate(const sv *a, const sv *b, i128 num, i128 den, sv *o)
     o->b = mix(a->b, b->b, num, den);
     o->u = mix(a->u, b->u, num, den);
     o->v = mix(a->v, b->v, num, den);
+    /* The exported depth as z, by its own weights. */
+    if (a->zq > 0 && b->zq > 0) {
+        i128 qa = jbi_w_mul32(jbi_w_sub(den, num), b->zq), qb = jbi_w_mul32(num, a->zq);
+
+        o->zq = (int)div_round(jbi_w_mul(jbi_w_mul64(a->zq, b->zq), den), jbi_w_add(qa, qb));
+    } else {
+        o->zq = 0;
+    }
     if (a->z > 0 && b->z > 0) {
         i128 wa = jbi_w_mul32(jbi_w_sub(den, num), b->z), wb = jbi_w_mul32(num, a->z);
 

@@ -91,6 +91,14 @@ struct jbi_api {
     uint8_t *frame;            /* jb_frame's pixels */
     size_t frame_bytes;
     int frame_alpha;           /* JB_FRAME_ALPHA_* (jb_set_frame_alpha) */
+    /* Depth export (jb_set_depth_export, display.c): on, and
+       jb_frame_depth's floats. */
+    int depth_export;
+    float *zframe;
+    size_t zframe_bytes;
+    /* The exponent of the 3D draw being recorded (draw3d.c, begin):
+       depths in GTE units x 256 are world units x 2^draw_zexp. */
+    int draw_zexp;
 
     /* Geometry (gte.c). The GTE records its projections into precise
        while either option is on; the context's precise source is this

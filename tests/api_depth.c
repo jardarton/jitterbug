@@ -1,0 +1,415 @@
+/*
+ * api_depth: depth export (jb_set_depth_export, jb_frame_depth) through
+ * <jitterbug.h> alone, on the backend jb_create gives: registered as it is
+ * (the software backend) and with jb_create forced onto Vulkan
+ * (vk_force.c). Self-checking, no stored hashes.
+ *
+ *   lifecycle   jb NULL; off: NULL and 0 x 0, not an error; on: the
+ *               display's size at the scale, +INFINITY before any frame
+ *               (display disabled); the same pointer from call to call;
+ *               GP1(00h) keeps it on; a change of scale: +INFINITY at the
+ *               new size; off again: NULL
+ *   friendly    at 1x, 2x, 3x and 8x, GTE and float paths, 1 and 4
+ *               threads, with precise vertices and perspective-correct
+ *               textures off and on: a mesh quad facing the camera at 1000
+ *               world units gives exactly 1000.0f; a blended quad nearer
+ *               over part of it leaves its depth; a billboard at 800 units
+ *               exactly 800.0f; the background layer's rectangle and the
+ *               clear +INFINITY, the overlay's 0.0f; a 3D line from 500 to
+ *               1500 units 750 (the harmonic mean, not the linear 1000)
+ *               within 1% at its middle on the screen; both buffers
+ *   colours     the same frames with depth export off and on: jb_frame's
+ *               bytes equal
+ *   threads     the friendly frame's depths at 1, 2, 4 and 8 threads, at
+ *               each scale: the same floats
+ *   console     a quad whose vertices the GTE projected (RTPT) gives
+ *               their SZ (1000.0f where all three of its first triangle's
+ *               are 1000; between 1000 and 1500 in its second); a polygon
+ *               the GTE did not project, a rectangle and a line 0.0f;
+ *               fills and loads +INFINITY; pixels the mask check keeps
+ *               keep their depth; a 24-bit display 0.0f everywhere, a
+ *               disabled one +INFINITY
+ */
+#include "api_test.h"
+
+#include <math.h>
+
+static uint32_t bits_of(float f)
+{
+    uint32_t b;
+
+    memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+#define FAR_BITS 0x7f800000u
+
+/* The depth jb_frame_depth gives at the centre of 1x pixel (x, y). */
+static float depth_at(jb_context *jb, int scale, int x, int y)
+{
+    int w = 0, h = 0;
+    const float *z = jb_frame_depth(jb, &w, &h);
+
+    if (z == NULL || x * scale >= w || y * scale >= h)
+        return -1.0f;
+    return z[(size_t)(y * scale + scale / 2) * (size_t)w + (size_t)(x * scale + scale / 2)];
+}
+
+static int check_depth(const char *what, jb_context *jb, int scale, int x, int y, float want)
+{
+    float got = depth_at(jb, scale, x, y);
+
+    if (check(what, (long long)bits_of(got), (long long)bits_of(want)))
+        return 1;
+    printf("  (%s at %d, %d, %dx: %g, want %g)\n", what, x, y, scale, (double)got, (double)want);
+    return 0;
+}
+
+/* Every depth of the frame is the bits b. */
+static void check_all(const char *what, jb_context *jb, uint32_t b)
+{
+    int w = 0, h = 0, bad = 0;
+    const float *z = jb_frame_depth(jb, &w, &h);
+    size_t i;
+
+    check(what, z != NULL, 1);
+    if (z == NULL)
+        return;
+    for (i = 0; i < (size_t)w * (size_t)h; ++i)
+        bad += bits_of(z[i]) != b;
+    check(what, bad, 0);
+}
+
+static jb_context *make(int scale, int threads)
+{
+    jb_config c;
+
+    memset(&c, 0, sizeof c);
+    c.scale = scale;
+    c.threads = threads;
+    return must_create(&c);
+}
+
+/* ------------------------------------------------------------------------ */
+
+static void lifecycle(void)
+{
+    jb_context *jb = make(1, 1);
+    int w = -1, h = -1;
+    const float *a, *b;
+
+    check("NULL", jb_set_depth_export(NULL, 1), JB_ERROR_INVALID_ARGUMENT);
+    check("NULL frame", jb_frame_depth(NULL, &w, &h) == NULL, 1);
+    check("off: NULL", jb_frame_depth(jb, &w, &h) == NULL, 1);
+    check("off: width", w, 0);
+    check("off: height", h, 0);
+    check("off: no error", jb_check(jb, NULL), JB_OK);
+    check("on", jb_set_depth_export(jb, 1), JB_OK);
+    check("on again", jb_set_depth_export(jb, 7), JB_OK);
+    a = jb_frame_depth(jb, &w, &h);
+    check("on: width", w, 320);
+    check("on: height", h, 240);
+    check_all("on: nothing shown", jb, FAR_BITS);
+    b = jb_frame_depth(jb, NULL, NULL);
+    check("same pointer", a == b, 1);
+    gp1(jb, 0x00000000u);
+    check("GP1(00h) keeps it", jb_frame_depth(jb, NULL, NULL) != NULL, 1);
+    check("scale 2", jb_set_scale(jb, 2), JB_OK);
+    jb_frame_depth(jb, &w, &h);
+    check("2x: width", w, 640);
+    check("2x: height", h, 480);
+    gp1(jb, 0x03000000u);
+    check_all("2x: all far", jb, FAR_BITS);
+    check("off", jb_set_depth_export(jb, 0), JB_OK);
+    check("off: NULL again", jb_frame_depth(jb, &w, &h) == NULL, 1);
+    check("off: 0 wide", w, 0);
+    check("no error", jb_check(jb, NULL), JB_OK);
+    jb_destroy(jb);
+}
+
+/* ------------------------------------------------------------------------ */
+
+static const jb_gte_vec quad_pos[4] = {
+    {-200, -200, 0}, {200, -200, 0}, {200, 200, 0}, {-200, 200, 0}};
+static const jb_mesh_face quad_face[1] = {{{0, 1, 2, 3}, 4, 0}};
+
+static void draw_quad(jb_context *jb, float x, float z, float size, int blend)
+{
+    jb_material m;
+    jb_mesh mesh;
+    jb_mat4 t = jb_mat4_translate(x, 0.0f, z), s = jb_mat4_scale(size, size, 1.0f);
+    jb_mat4 model = jb_mat4_mul(&t, &s);
+
+    memset(&m, 0, sizeof m);
+    m.color = JB_RGB(200, 100, 50);
+    m.blend = blend;
+    m.unlit = 1;
+    m.double_sided = 1;
+    memset(&mesh, 0, sizeof mesh);
+    mesh.vertex_count = 4;
+    mesh.positions = quad_pos;
+    mesh.face_count = 1;
+    mesh.faces = quad_face;
+    mesh.material_count = 1;
+    mesh.materials = &m;
+    check("jb_draw_mesh", jb_draw_mesh(jb, &mesh, &model), JB_OK);
+}
+
+/* The friendly frame. */
+static void friendly_frame(jb_context *jb)
+{
+    jb_rect r;
+    jb_billboard bb;
+    jb_line3d ln;
+
+    check("begin", jb_begin_frame(jb, JB_RGB(10, 20, 30)), JB_OK);
+    memset(&r, 0, sizeof r);
+    jb_set_layer(jb, JB_LAYER_BACKGROUND);
+    r.w = 40;
+    r.h = 40;
+    r.color = JB_RGB(0, 200, 0);
+    check("background rect", jb_draw_rect(jb, &r), JB_OK);
+    jb_set_layer(jb, JB_LAYER_OVERLAY);
+    /* 1000 units away, 200 wide (about 42 pixels at H 208), centred */
+    draw_quad(jb, 0.0f, -1000.0f, 0.5f, JB_BLEND_NONE);
+    /* nearer and blended, over its left part */
+    draw_quad(jb, -60.0f, -600.0f, 0.1f, JB_BLEND_HALF);
+    memset(&bb, 0, sizeof bb);
+    bb.position.y = 150.0f;
+    bb.position.z = -800.0f;
+    bb.width = 40.0f;
+    bb.height = 40.0f;
+    bb.tint = JB_RGB(255, 255, 255);
+    check("billboard", jb_draw_billboard(jb, &bb), JB_OK);
+    memset(&ln, 0, sizeof ln);
+    ln.a.x = -300.0f;
+    ln.a.y = -100.0f;
+    ln.a.z = -500.0f;
+    ln.b.x = 300.0f;
+    ln.b.y = -100.0f;
+    ln.b.z = -1500.0f;
+    ln.color_a = ln.color_b = JB_RGB(255, 255, 0);
+    check("line3d", jb_draw_line3d(jb, &ln), JB_OK);
+    r.y = 200;
+    r.w = 30;
+    r.h = 30;
+    r.color = JB_RGB(255, 0, 255);
+    check("overlay rect", jb_draw_rect(jb, &r), JB_OK);
+    check("end", jb_end_frame(jb), JB_OK);
+}
+
+/* The 3D line's depth in column x, whichever row it is in there. */
+static float line_in_column(jb_context *jb, int scale, int x)
+{
+    int w = 0, h = 0, y;
+    const float *z = jb_frame_depth(jb, &w, &h);
+
+    if (z == NULL)
+        return -1.0f;
+    /* the line runs from about row 162 down the screen to 134 */
+    for (y = 125 * scale; y < 172 * scale; ++y) {
+        float d = z[(size_t)y * (size_t)w + (size_t)(x * scale + scale / 2)];
+
+        if (d > 400.0f && d < 1600.0f)
+            return d;
+    }
+    return -1.0f;
+}
+
+static void friendly(int scale, int threads, int geometry, int options)
+{
+    jb_context *jb = make(scale, threads);
+    int before = api_t.failures;
+    float mid;
+
+    jb_set_geometry(jb, geometry);
+    jb_set_precise_vertices(jb, options);
+    jb_set_perspective_correct(jb, options);
+    check("on", jb_set_depth_export(jb, 1), JB_OK);
+    friendly_frame(jb);
+    check_depth("quad at 1000", jb, scale, 170, 110, 1000.0f);
+    check_depth("quad under the blend", jb, scale, 142, 120, 1000.0f);
+    check_depth("billboard at 800", jb, scale, 160, 81, 800.0f);
+    check_depth("background far", jb, scale, 20, 20, INFINITY);
+    check_depth("clear far", jb, scale, 300, 10, INFINITY);
+    check_depth("overlay front", jb, scale, 15, 215, 0.0f);
+    /* the line's middle on the screen, (35.2 + 201.6) / 2 */
+    mid = line_in_column(jb, scale, 118);
+    if (!check("line: perspective-correct", mid > 742.0f && mid < 758.0f, 1))
+        printf("  (line middle %g, want about 750)\n", (double)mid);
+    /* The next frame draws into the other buffer, and shows it. */
+    friendly_frame(jb);
+    check_depth("second buffer: quad", jb, scale, 170, 110, 1000.0f);
+    check_depth("second buffer: overlay", jb, scale, 15, 215, 0.0f);
+    check_depth("second buffer: clear", jb, scale, 300, 10, INFINITY);
+    if (api_t.failures > before)
+        printf("  (in %dx, %d threads, geometry %d, options %d)\n", scale, threads, geometry,
+               options);
+    jb_destroy(jb);
+}
+
+/* jb_frame with depth export off and on: the same bytes. */
+static void colours(int scale, int threads, int options)
+{
+    jb_context *a = make(scale, threads), *b = make(scale, threads);
+    int wa = 0, ha = 0, wb = 0, hb = 0, k;
+    uint8_t *ca;
+    const uint8_t *fa, *fb;
+
+    for (k = 0; k < 2; ++k) {
+        jb_context *jb = k ? b : a;
+
+        jb_set_precise_vertices(jb, options);
+        jb_set_perspective_correct(jb, options);
+    }
+    check("on", jb_set_depth_export(b, 1), JB_OK);
+    friendly_frame(a);
+    friendly_frame(b);
+    fa = jb_frame(a, &wa, &ha);
+    ca = must_alloc((size_t)wa * (size_t)ha * 4);
+    if (fa != NULL)
+        memcpy(ca, fa, (size_t)wa * (size_t)ha * 4);
+    fb = jb_frame(b, &wb, &hb);
+    check("colours: size", wa == wb && ha == hb, 1);
+    check("colours: the same",
+          fa != NULL && fb != NULL && memcmp(ca, fb, (size_t)wa * (size_t)ha * 4) == 0, 1);
+    free(ca);
+    jb_destroy(a);
+    jb_destroy(b);
+}
+
+/* The friendly frame's depth at 1, 2, 4 and 8 threads: the same floats. */
+static void threads(int scale)
+{
+    float *first = NULL;
+    int t, w0 = 0, h0 = 0;
+
+    for (t = 1; t <= 8; t *= 2) {
+        jb_context *jb = make(scale, t);
+        int w = 0, h = 0;
+        const float *z;
+
+        jb_set_perspective_correct(jb, 1);
+        check("on", jb_set_depth_export(jb, 1), JB_OK);
+        friendly_frame(jb);
+        z = jb_frame_depth(jb, &w, &h);
+        check("threads: depth", z != NULL, 1);
+        if (z != NULL && first == NULL) {
+            first = must_alloc((size_t)w * (size_t)h * sizeof *first);
+            memcpy(first, z, (size_t)w * (size_t)h * sizeof *first);
+            w0 = w;
+            h0 = h;
+        } else if (z != NULL) {
+            check("threads: the same depths",
+                  w == w0 && h == h0 && memcmp(first, z, (size_t)w * (size_t)h * sizeof *z) == 0,
+                  1);
+        }
+        jb_destroy(jb);
+    }
+    free(first);
+}
+
+/* ------------------------------------------------------------------------ */
+
+static void console(int scale)
+{
+    jb_context *jb = make(scale, 1);
+    static const jb_gte_vec v[4] = {
+        {-100, -100, 0}, {100, -100, 0}, {-100, 100, 0}, {100, 100, 500}};
+    jb_gte_matrix rot;
+    uint32_t sxy[4];
+    uint16_t sz[4], pix[16];
+    jb_poly p;
+    jb_rect r;
+    jb_line l;
+    float d;
+    int i;
+
+    check("on", jb_set_depth_export(jb, 1), JB_OK);
+    gp1(jb, 0x03000000u);
+    check("area", jb_set_draw_area(jb, 0, 0, 319, 239), JB_OK);
+    check_all("console: nothing yet", jb, FAR_BITS);
+    memset(&rot, 0, sizeof rot);
+    rot.m[0][0] = rot.m[1][1] = rot.m[2][2] = 4096;
+    jb_gte_set_matrix(jb, JB_GTE_ROTATION, &rot);
+    jb_gte_set_vector(jb, JB_GTE_TRANSLATION, 0, 0, 1000);
+    jb_gte_write(jb, JB_GTE_OFX, 160u << 16);
+    jb_gte_write(jb, JB_GTE_OFY, 120u << 16);
+    jb_gte_write(jb, JB_GTE_H, 200);
+    jb_gte_begin_frame(jb);
+    check("project", jb_gte_project(jb, v, 4, sxy, sz, NULL), JB_OK);
+    check("SZ", sz[0] == 1000 && sz[1] == 1000 && sz[2] == 1000 && sz[3] == 1500, 1);
+    /* On the screen: (140, 100), (180, 100), (140, 140) at SZ 1000 and
+       (173, 133) at 1500. Pixels the mask check keeps: loaded with bit
+       15 (depth +INFINITY). */
+    for (i = 0; i < 16; ++i)
+        pix[i] = 0x801f;
+    check("load", jb_vram_load(jb, 156, 112, 4, 4, pix), JB_OK);
+    jb_set_mask(jb, 0, 1);
+    memset(&p, 0, sizeof p);
+    p.vertices = 4;
+    for (i = 0; i < 4; ++i) {
+        p.v[i].x = JB_GTE_SX(sxy[i]);
+        p.v[i].y = JB_GTE_SY(sxy[i]);
+        p.v[i].color = JB_RGB(255, 255, 255);
+    }
+    check("poly", jb_prim_poly(jb, &p), JB_OK);
+    jb_set_mask(jb, 0, 0);
+    check_depth("console: SZ 1000", jb, scale, 148, 106, 1000.0f);
+    check_depth("console: kept by the mask", jb, scale, 157, 113, INFINITY);
+    d = depth_at(jb, scale, 172, 128);
+    if (!check("console: second triangle between", d > 1000.0f && d < 1500.0f, 1))
+        printf("  (%g at %dx)\n", (double)d, scale);
+    /* A polygon the GTE did not project, a rectangle, a line: in front. */
+    p.vertices = 3;
+    p.v[0].x = 10, p.v[0].y = 180;
+    p.v[1].x = 60, p.v[1].y = 180;
+    p.v[2].x = 10, p.v[2].y = 230;
+    check("unprojected poly", jb_prim_poly(jb, &p), JB_OK);
+    check_depth("console: unprojected", jb, scale, 20, 190, 0.0f);
+    memset(&r, 0, sizeof r);
+    r.x = 250, r.y = 10, r.w = 20, r.h = 20;
+    r.color = JB_RGB(1, 2, 3);
+    check("rect", jb_prim_rect(jb, &r), JB_OK);
+    check_depth("console: rect", jb, scale, 255, 15, 0.0f);
+    memset(&l, 0, sizeof l);
+    l.v[0].x = 250, l.v[0].y = 100;
+    l.v[1].x = 300, l.v[1].y = 100;
+    l.v[0].color = l.v[1].color = JB_RGB(9, 9, 9);
+    check("line", jb_prim_line(jb, &l), JB_OK);
+    check_depth("console: line", jb, scale, 270, 100, 0.0f);
+    /* A fill and a load put content in place without a depth. */
+    check("fill", jb_vram_fill(jb, 96, 64, 32, 16, JB_RGB(5, 5, 5)), JB_OK);
+    check_depth("console: fill", jb, scale, 100, 70, INFINITY);
+    check("load 2", jb_vram_load(jb, 250, 10, 4, 4, pix), JB_OK);
+    check_depth("console: load", jb, scale, 251, 11, INFINITY);
+    check_depth("console: rect beside the load", jb, scale, 260, 20, 0.0f);
+    /* 24-bit: covering; disabled: nothing shown. */
+    gp1(jb, 0x08000010u);
+    check_all("console: 24-bit", jb, 0u);
+    gp1(jb, 0x08000000u);
+    gp1(jb, 0x03000001u);
+    check_all("console: disabled", jb, FAR_BITS);
+    jb_destroy(jb);
+}
+
+int main(void)
+{
+    static const int scales[] = {1, 2, 3, 8};
+    int si, t, g, o;
+
+    lifecycle();
+    for (si = 0; si < 4; ++si)
+        for (t = 1; t <= 4; t += 3)
+            for (g = 0; g < 2; ++g)
+                for (o = 0; o < 2; ++o)
+                    friendly(scales[si], t, g, o);
+    for (si = 0; si < 4; ++si)
+        for (o = 0; o < 2; ++o)
+            colours(scales[si], si == 1 ? 4 : 1, o);
+    for (si = 0; si < 4; ++si)
+        threads(scales[si]);
+    for (si = 0; si < 4; ++si)
+        console(scales[si]);
+    return finish("api_depth");
+}

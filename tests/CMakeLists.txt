@@ -752,6 +752,11 @@ endforeach()
 #                at 2x to 8x, 24-bit mode, display disabled, errors, no
 #                allocation per switch, and the friendly level's use (also
 #                on Vulkan: api_frame_alpha_vk)
+#   api_depth    depth export (jb_set_depth_export, jb_frame_depth): the
+#                lifecycle, exact depths of the friendly level's meshes and
+#                billboards and of console polygons the GTE projected, the
+#                pixels that write none, colours unchanged by it, the same
+#                depths at every thread count
 #   api_stream  one word list fed whole, word by word and in random
 #                chunks, and against the core decoder; random streams too
 #   api_robust   a seeded random GP0/GP1 stream at 1x and 2x (under the
@@ -784,6 +789,8 @@ jb_api_test(api_frame INTERNAL)
 add_test(NAME api_frame COMMAND test_api_frame)
 jb_api_test(api_frame_alpha)
 add_test(NAME api_frame_alpha COMMAND test_api_frame_alpha)
+jb_api_test(api_depth)
+add_test(NAME api_depth COMMAND test_api_depth)
 # frame_widen: jb_frame's 15-bit to RGBA widening (display.c,
 # jbi_frame_rgba) against a reference, every BGR555 value, every length to
 # 80 pixels, misaligned starts: the WebAssembly SIMD path and the loop give

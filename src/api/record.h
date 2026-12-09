@@ -43,6 +43,10 @@
  *            the form it uses may be: the sub-pixel one with precise
  *            vertices on (above 1x), else the integer one. Drawn in no pass
  *            the record sends nothing.
+ *   zclass   the depth it exports (jbi_set_zclass, src/core/context.h):
+ *            the console's rule (0, as a jb_ot's records), in front (the
+ *            overlay's 2D draws), far (the background's) or its vertices'
+ *            sp.zq at zexp (the scene's; a rectangle's in sp.zq[0]).
  *   area     (the frame's records) e3 and e4 are GP0(E3h) and GP0(E4h)
  *            words: the drawing area the record is drawn with, a tile of
  *            the back buffer for a piece that must be clipped to it
@@ -69,6 +73,11 @@ typedef struct jbi_record {
     uint8_t textured; /* tex is the texture (polygons, rectangles) */
     uint8_t passes;   /* JBI_SPLIT_PASS_*, 0 for all (above) */
     uint8_t area;     /* e3, e4 are given */
+    /* Depth export (jbi_set_zclass, src/core/context.h): the record's
+       class, JBI_ZC_CONSOLE (0) for the console's rule, and the exponent
+       of its depths (sp.zq, a rectangle's in sp.zq[0]). */
+    uint8_t zclass;
+    int16_t zexp;
     uint32_t tw;      /* GP0(E2h) word */
     uint32_t e3, e4;  /* GP0(E3h), GP0(E4h) words */
     int32_t next;     /* the next record in its bucket, or -1 (record.c) */

@@ -92,6 +92,11 @@ struct jb_context {
     int scale;                  /* the backend's scale in effect */
     jbi_backend *backend;       /* owned */
     jbi_allocator alloc;        /* the configuration's (config.h) */
+    /* Depth export (jbi_set_depth): the window's width, 0 when off; and
+       the depth the friendly level gives what is decoded next
+       (jbi_set_zclass). */
+    int depth_width;
+    int zclass, zexp, zrect;
     /* The public API's state when the context was made by jb_create
        (src/api), which also frees it; NULL otherwise. */
     struct jbi_api *api;
@@ -162,6 +167,9 @@ typedef struct jbi_subpixel {
     int positions;
     uint8_t pattr[4][5];
     int has_pattr;
+    /* Depth export (jbi_set_zclass, JBI_ZC_VERTS): vertex i's depth zq
+       (src/raster/depth.h), 0 unknown. */
+    int zq[4];
     /* JBI_F_NO_1X and JBI_F_NO_SCALED (prim.h): the passes the polygon is
        not drawn in; 0 for both. */
     unsigned skip;
@@ -236,6 +244,31 @@ void jbi_set_texture_mapping(jb_context *ctx, int perspective);
 int jbi_texture_mapping(const jb_context *ctx);
 /* The precise source (copied), or NULL for none. */
 void jbi_set_precise_source(jb_context *ctx, const jbi_precise_source *src);
+
+/*
+ * Depth export (src/raster/depth.h; backend.h, depth): width 1..1024 turns
+ * it on with a window of that many VRAM columns, 0 turns it off. Returns a
+ * jbi_create_status (with nothing changed on a failure). While it is on,
+ * every primitive decoded carries its depth (JBI_F_DEPTH): by
+ * jbi_set_zclass's class, or the console's rule without one (JBI_ZC_CONSOLE):
+ * a polygon whose vertices the precise source, or given data, has depths
+ * for (all three of a triangle, z > 0) at SZ << 8 and exponent 8, anything
+ * else in front. jbi_depth_scanout: the depth of a display area
+ * (backend.h, depth_scanout).
+ */
+int jbi_set_depth(jb_context *ctx, int width);
+int jbi_depth_width(const jb_context *ctx);
+void jbi_depth_scanout(jb_context *ctx, int x, int y, int w, int h, uint32_t *dst);
+
+/*
+ * The depth class of what is decoded next (the friendly level's records,
+ * src/api/record.h): JBI_ZC_CONSOLE, the console's rule; JBI_ZC_FRONT,
+ * JBI_ZC_FAR; or JBI_ZC_VERTS, a polygon's or single line's given data's
+ * zq (jbi_subpixel) where all its vertices have one, else in front, and a
+ * rectangle at zrect (in front if 0), all at exponent zexp.
+ */
+enum { JBI_ZC_CONSOLE = 0, JBI_ZC_FRONT = 1, JBI_ZC_FAR = 2, JBI_ZC_VERTS = 3 };
+void jbi_set_zclass(jb_context *ctx, int zclass, int zexp, int zrect);
 
 /* Display output (backend.h, scanout): the bytes a frame may need at the
    current scale, and the frame. */

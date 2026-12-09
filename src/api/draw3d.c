@@ -15,6 +15,7 @@
 
 #include "api/frame.h"
 #include "geom/pipeline.h"
+#include "raster/depth.h"
 
 /* The splitter takes a face's polygon whole. */
 typedef char jbi_poly_max_fits[(int)JBI_GEOM_POLY_MAX <= (int)JBI_SPLIT_MAX_IN ? 1 : -1];
@@ -96,7 +97,31 @@ static jb_result begin(jb_context *jb, const char *fn, jbi_geom_draw *d, const j
     d->bias = (double)bias * (double)d->scale;
     d->tint = tint;
     jbi_geom_load(&jb->api->scene.gte, d);
+    {
+        /* Depth export's exponent (src/raster/depth.h): its depths are GTE
+           units x 256, and GTE units are world units x d->scale, a power
+           of two (jbi_geom_begin): 8 plus its exponent, read from its bits
+           (a normal float: at least 2^-113 for any finite z_far). */
+        uint32_t bits;
+
+        memcpy(&bits, &d->scale, sizeof bits);
+        jb->api->draw_zexp = 8 + (int)((bits >> 23) & 0xff) - 127;
+    }
     return JB_OK;
+}
+
+/* A vertex's exported depth (src/raster/depth.h): its unrounded view depth
+   (the GTE path's SZ; the float path's own) in 1/256 GTE units, rounded,
+   held to 1..JBI_ZQ_MAX. */
+static int zq_of(const jbi_geom_vertex *g)
+{
+    double q = (g->zf > 0.0 ? g->zf : (double)g->z) * 256.0;
+
+    if (!(q >= 1.0))
+        return 1;
+    if (q >= (double)JBI_ZQ_MAX)
+        return JBI_ZQ_MAX;
+    return (int)(q + 0.5);
 }
 
 /* A texel coordinate in the page: within the texture's rectangle from its
@@ -123,6 +148,7 @@ static void split_vertex(const jbi_geom_vertex *g, const jb_texture *t, jbi_spli
     o->qx = g->sx;
     o->qy = g->sy;
     o->z = g->z;
+    o->zq = zq_of(g);
     o->r = (int)(g->color & 0xff);
     o->g = (int)((g->color >> 8) & 0xff);
     o->b = (int)((g->color >> 16) & 0xff);
@@ -190,6 +216,7 @@ jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_pol
     }
     for (k = 0; k < count; k++) {
         face_poly(&p[k], v[k], &tmpl[k]);
+        tmpl[k].zexp = (int16_t)jb->api->draw_zexp;
         pv[k] = v[k];
         pt[k] = &tmpl[k];
         n[k] = p[k].n;
@@ -484,6 +511,9 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
     tint = jbi_geom_fog(&jb->api->scene.gte, &d, tint, &c);
     bucket = jbi_geom_bucket(&d, &c);
     memset(&tmpl, 0, sizeof tmpl);
+    /* Depth export: the billboard's depth, the same at every corner. */
+    tmpl.zexp = (int16_t)jb->api->draw_zexp;
+    tmpl.sp.zq[0] = zq_of(&c);
     if (t != NULL) {
         tmpl.textured = 1;
         tmpl.tex = *t;
@@ -538,6 +568,7 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
                     o->x = (int)((o->qx + 128) >> 8);
                     o->y = (int)((o->qy + 128) >> 8);
                     o->z = c.z;
+                    o->zq = zq_of(&c);
                     o->r = o->pr = (int)(tint & 0xff);
                     o->g = o->pg = (int)((tint >> 8) & 0xff);
                     o->b = o->pb = (int)((tint >> 16) & 0xff);
@@ -594,6 +625,7 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     split_vertex(&e[0], NULL, &a);
     split_vertex(&e[1], NULL, &b);
     memset(&tmpl, 0, sizeof tmpl);
+    tmpl.zexp = (int16_t)jb->api->draw_zexp;
     tmpl.kind = JBI_REC_LINE;
     tmpl.u.line.gouraud = e[0].color != e[1].color;
     tmpl.u.line.blend = line->blend;

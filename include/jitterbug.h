@@ -1477,6 +1477,102 @@ JB_API void jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v, jb_gt
  */
 JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
 
+/*
+ * Depth export: a depth for every pixel jb_frame shows, so that a host
+ * renderer can draw its own geometry depth-tested against jitterbug's
+ * picture. It is export only: nothing reads it while drawing, so the
+ * order things are drawn in, VRAM and every pixel jb_frame returns are
+ * the same with it on or off.
+ *
+ * jb_set_depth_export: on for any value but 0; off (the default) keeps no
+ * depth, allocates nothing and changes nothing. A primitive takes it as
+ * it is when it is sent, a frame's records as it is when jb_end_frame
+ * draws them (The frame), as the drawing switches do (jb_set_scale).
+ * Turning it on finishes what is queued and makes the depth plane, every
+ * depth +INFINITY; turning it off frees the plane and jb_frame_depth's
+ * floats (its pointer becomes invalid). The same value as now does
+ * nothing. It is no part of the console's state: GP1(00h) and
+ * jb_set_scale leave it on or off, and GP1(00h) keeps the depths as it
+ * keeps VRAM. Errors, with it left as it was: jb NULL
+ * (JB_ERROR_INVALID_ARGUMENT); no memory for the plane
+ * (JB_ERROR_OUT_OF_MEMORY); a backend's device that cannot hold it (on
+ * Vulkan, past maxStorageBufferRange: the log says which;
+ * JB_ERROR_UNSUPPORTED); a failed device (JB_ERROR_DEVICE_LOST).
+ *
+ * The plane covers a fixed window of VRAM: the columns the frame's
+ * buffers cover (jb_config.width and height; The frame: width w, or 2w
+ * for buffers side by side, with the 16:9 width when jb_config.widescreen
+ * reserves it), all 512 rows, at the context's scale; 4 bytes a pixel,
+ * so w x 512 x 4 x scale x scale bytes (640 KB for 320 wide at 1x, 40 MB
+ * at 8x; on Vulkan in the device's memory, in the palette pool's buffer).
+ * Both buffers are inside it, so it follows double buffering by itself,
+ * and so are a console program's buffers stacked in those columns (such
+ * as (0, 0) and (0, 256)). What is drawn outside it has no depth, and
+ * jb_frame_depth gives +INFINITY for a pixel shown from outside it: a
+ * console program whose buffers lie elsewhere makes its context with a
+ * jb_config.width and height that cover them. With it on, jb_set_scale
+ * needs the plane at the new scale too, and fails as for the scaled VRAM
+ * without it, keeping everything as it was; after a change of scale every
+ * depth is +INFINITY until drawn again. A widescreen switch changes
+ * nothing (the window holds both widths).
+ *
+ * The values. Linear depth in view space, positive in front of the
+ * camera, so that the host converts it with its own projection:
+ *   - the friendly level's 3D drawing (meshes, billboards, 3D lines):
+ *     world units, on both geometry paths (jb_set_geometry). On the GTE
+ *     path a vertex's depth is its SZ, whole GTE units (the camera's z_far
+ *     / 16384 world units or finer: what the console's GTE gives), so
+ *     depths between are interpolated from whole units; the float path
+ *     keeps 1/256 of one;
+ *   - the console level: GTE units (SZ) for a polygon whose vertices are at
+ *     the positions of recent GTE projections (matched as
+ *     perspective_correct matches them, jb_config: all three of a
+ *     triangle, a quad as its two; jb_gte_begin_frame), with or without
+ *     either option on;
+ *   - 0.0f, in front of everything, for every other drawing primitive:
+ *     the friendly level's 2D draws in the overlay (jb_draw_*, sprites,
+ *     text) and the console level's rectangles, lines and polygons
+ *     without such depths, so that under a host's depth test a HUD stays
+ *     on top;
+ *   - +INFINITY where nothing with a depth is shown: what the clear of
+ *     jb_begin_frame, fills (GP0(02h), jb_vram_fill), loads (GP0(A0h))
+ *     and copies (GP0(80h)) leave (content put in place without a depth,
+ *     such as a backdrop, which the host's geometry is in front of), and
+ *     the friendly level's 2D draws in the background layer.
+ * A pixel holds the depth of the last thing that drew it, in the order
+ * things are drawn (as its colour). A pixel left as it was writes no
+ * depth: one the mask bit keeps (jb_set_mask), a transparent texel
+ * (0x0000), and a semi-transparent pixel (blended: the depth beneath
+ * stays, as for a transparent pass); a semi-transparent primitive's
+ * opaque texels (bit 15 clear) write theirs. Depth is perspective-correct
+ * whatever jb_set_perspective_correct says (1/z interpolated in screen
+ * space): exact every 8 scaled pixels along a row above 1x and every 4 at
+ * 1x, from the row's first pixel, and linear between (as
+ * perspective-correct textures are); exact at every pixel of a line;
+ * the same on every backend, at every scale and thread count, computed
+ * with integers alone and given as the float nearest to the exact value
+ * of that computation. Above 1x it follows the scaled picture, which is
+ * what jb_frame shows, its own sub-pixel edges included.
+ *
+ * jb_frame_depth: the depth of each pixel of the display area as jb_frame
+ * shows it at that moment: width x height floats, the same size, rows
+ * (top to bottom, width apart) and wrapping as jb_frame's frame. It
+ * finishes what is drawn first and reads the plane when it is called, not
+ * when jb_frame was: called right after jb_frame, it is that frame's
+ * depth. A disabled display (as before the first jb_end_frame, and after
+ * GP1(00h)) gives +INFINITY everywhere, nothing being shown; a 24-bit
+ * display (GP1(08h) bit 4) 0.0f everywhere, its picture covering, as its
+ * A is 255; a failed device +INFINITY. The floats belong to the context
+ * and stay valid until the next jb_frame_depth, GP1(00h),
+ * jb_set_depth_export(jb, 0) or jb_destroy; as for jb_frame, only a
+ * larger frame than any before (or than the reserved size at the scale)
+ * allocates. With depth export off it returns NULL, with *width and
+ * *height 0, and that is no error; without memory NULL with
+ * JB_ERROR_OUT_OF_MEMORY. width and height may be NULL.
+ */
+JB_API jb_result jb_set_depth_export(jb_context *jb, int on);
+JB_API const float *jb_frame_depth(jb_context *jb, int *width, int *height);
+
 /* ------------------------------------------------------------------------ */
 /*
  * Helpers

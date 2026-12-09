@@ -209,6 +209,8 @@
  *   z        the view depth (the GTE's SZ units, or any positive scale), or
  *            0 if unknown; > 0 where perspective-correct texturing should
  *            use it.
+ *   zq       the depth exported (src/raster/depth.h), at its own scale, 0
+ *            if unknown: interpolated as z is, apart from it.
  *   r, g, b  0..255 each.
  *   u, v     texel coordinates, 0..255 each.
  *   pu, pv, pr, pg, pb
@@ -226,6 +228,7 @@ typedef struct jbi_split_vertex {
     int x, y;
     int64_t qx, qy;
     int z;
+    int zq; /* depth export's depth (src/raster/depth.h), as z: 0 unknown */
     int r, g, b;
     int u, v;
     int pu, pv, pr, pg, pb;

@@ -177,6 +177,46 @@ void jbi_set_precise_source(jb_context *ctx, const jbi_precise_source *src)
         memset(&ctx->precise, 0, sizeof ctx->precise);
 }
 
+int jbi_set_depth(jb_context *ctx, int width)
+{
+    int status;
+
+    if (width < 0 || width > JBI_VRAM_W || ctx->checkpoint_active)
+        return JBI_CREATE_UNSUPPORTED;
+    if (width == ctx->depth_width)
+        return JBI_CREATE_OK;
+    if (ctx->backend->depth == NULL)
+        return width == 0 ? JBI_CREATE_OK : JBI_CREATE_UNSUPPORTED;
+    status = ctx->backend->depth(ctx->backend, width);
+    if (status == JBI_CREATE_OK)
+        ctx->depth_width = width;
+    return status;
+}
+
+int jbi_depth_width(const jb_context *ctx)
+{
+    return ctx->depth_width;
+}
+
+void jbi_depth_scanout(jb_context *ctx, int x, int y, int w, int h, uint32_t *dst)
+{
+    size_t i, n = (size_t)w * ctx->scale * (size_t)h * ctx->scale;
+
+    if (ctx->depth_width > 0 && ctx->backend->depth_scanout != NULL) {
+        ctx->backend->depth_scanout(ctx->backend, x, y, w, h, dst);
+        return;
+    }
+    for (i = 0; i < n; ++i)
+        dst[i] = 0x7f800000u;
+}
+
+void jbi_set_zclass(jb_context *ctx, int zclass, int zexp, int zrect)
+{
+    ctx->zclass = zclass;
+    ctx->zexp = zexp;
+    ctx->zrect = zrect;
+}
+
 /* Up to 1024N 15-bit pixels or 682N 24-bit pixels per row, 512N rows. */
 size_t jbi_scanout_bytes(const jb_context *ctx)
 {

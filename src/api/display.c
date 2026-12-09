@@ -48,6 +48,7 @@
 #endif
 
 #include "api/api.h"
+#include "raster/policy.h"
 #include "core/alloc.h"
 
 static void set_mode(struct jbi_api *a, uint32_t mode)
@@ -357,4 +358,123 @@ jb_result jb_set_frame_alpha(jb_context *jb, int mode)
                             mode);
     jb->api->frame_alpha = mode;
     return JB_OK;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Depth export (include/jitterbug.h, jb_set_depth_export, jb_frame_depth) */
+
+/* The depth window: the VRAM columns the frame's buffers cover, all 512
+   rows (core/layout.h). */
+static int depth_window(const struct jbi_api *a)
+{
+    int i, w = 0;
+
+    for (i = 0; i < a->nbuffers; ++i)
+        if (a->buffer[i].x + a->buffer[i].w > w)
+            w = a->buffer[i].x + a->buffer[i].w;
+    return w < 1 ? 1 : w > JBI_VRAM_W ? JBI_VRAM_W : w;
+}
+
+jb_result jb_set_depth_export(jb_context *jb, int on)
+{
+    struct jbi_api *a;
+    int status;
+
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    a = jb->api;
+    on = on != 0;
+    if (jbi_context_backend(jb)->lost)
+        return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
+                            "jb_set_depth_export: the backend's device failed");
+    if (on == a->depth_export)
+        return JB_OK;
+    status = jbi_set_depth(jb, on ? depth_window(a) : 0);
+    if (status == JBI_CREATE_UNSUPPORTED)
+        return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
+                            "jb_set_depth_export: the device cannot hold the depth plane at "
+                            "%dx (the log says why); depth export stays off",
+                            jbi_scale(jb));
+    if (status != JBI_CREATE_OK)
+        return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                            "jb_set_depth_export: no memory for the depth plane at %dx; depth "
+                            "export stays off",
+                            jbi_scale(jb));
+    a->depth_export = on;
+    if (!on) {
+        jbi_free(&jb->alloc, a->zframe);
+        a->zframe = NULL;
+        a->zframe_bytes = 0;
+    }
+    jbi_api_apply_options(jb);
+    return JB_OK;
+}
+
+const float *jb_frame_depth(jb_context *jb, int *width, int *height)
+{
+    struct jbi_api *a;
+    size_t need, reserved, n, i;
+    int scale, w, h, rgb24;
+    uint32_t fillv = 0;
+
+    if (width != NULL)
+        *width = 0;
+    if (height != NULL)
+        *height = 0;
+    if (jb == NULL)
+        return NULL;
+    a = jb->api;
+    if (!a->depth_export)
+        return NULL;
+    scale = jbi_scale(jb);
+    /* The display area as jb_frame shows it (its default and limits). */
+    jbi_display_area(a->disp_w, a->disp_h, a->rgb24, &w, &h, &rgb24);
+    need = (size_t)w * scale * (size_t)h * scale * sizeof(float);
+    reserved = (size_t)a->res_w * scale * (size_t)a->res_h * scale * sizeof(float);
+    if (need > a->zframe_bytes || reserved > a->zframe_bytes) {
+        size_t size = need > reserved ? need : reserved;
+        float *bigger = jbi_calloc(&jb->alloc, size, 1);
+
+        if (bigger == NULL) {
+            jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                         "jb_frame_depth: no memory for a %d x %d depth frame", w * scale,
+                         h * scale);
+            return NULL;
+        }
+        jbi_free(&jb->alloc, a->zframe);
+        a->zframe = bigger;
+        a->zframe_bytes = size;
+    }
+    n = (size_t)w * scale * (size_t)h * scale;
+    /* Nothing shown (a disabled display, a failed device): +INFINITY; a
+       24-bit picture, as its A is 255: in front. Else the plane. */
+    if (a->display_off || jbi_context_backend(jb)->lost)
+        fillv = 0x7f800000u;
+    else if (rgb24)
+        fillv = 0;
+    else
+        fillv = 1;
+    if (fillv == 1) {
+        jbi_depth_scanout(jb, a->disp_x, a->disp_y, w, h, (uint32_t *)(void *)a->zframe);
+    } else {
+        uint32_t *z = (uint32_t *)(void *)a->zframe;
+
+        for (i = 0; i < n; ++i)
+            z[i] = fillv;
+    }
+    /* The bits stored as floats, so that the buffer's values are floats
+       (C's effective type rules), not integers read as floats. */
+    for (i = 0; i < n; ++i) {
+        uint32_t bits;
+        float f;
+
+        memcpy(&bits, &a->zframe[i], sizeof bits);
+        memcpy(&f, &bits, sizeof f);
+        a->zframe[i] = f;
+    }
+    if (width != NULL)
+        *width = w * scale;
+    if (height != NULL)
+        *height = h * scale;
+    return a->zframe;
 }

@@ -50,6 +50,8 @@ void jbi_record_draw(jb_context *jb, const jbi_record *r)
         sp.skip = skip;
         s = &sp;
     }
+    if (r->zclass != JBI_ZC_CONSOLE)
+        jbi_set_zclass(jb, r->zclass, r->zexp, r->sp.zq[0]);
     switch (r->kind) {
     case JBI_REC_POLY: {
         jb_poly p = r->u.poly;
@@ -74,6 +76,8 @@ void jbi_record_draw(jb_context *jb, const jbi_record *r)
     default:
         break;
     }
+    if (r->zclass != JBI_ZC_CONSOLE)
+        jbi_set_zclass(jb, JBI_ZC_CONSOLE, 0, 0);
 }
 
 /* ------------------------------------------------------------------------ */

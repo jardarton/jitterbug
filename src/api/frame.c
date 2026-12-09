@@ -133,12 +133,19 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, jb_resul
         return NULL;
     }
     r = jbi_ot_add(a->frame_ot, bucket);
-    if (r == NULL)
+    if (r == NULL) {
         *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                             "%s: the frame is full (%d records); raise jb_config.max_primitives",
                             fn, a->max_records);
-    else
+    } else {
         *res = JB_OK;
+        /* Its depth by where it goes (include/jitterbug.h, depth export):
+           the background far, the overlay in front, the scene its
+           vertices'. */
+        r->zclass = where == JBI_FRAME_BACKGROUND ? JBI_ZC_FAR
+                    : where == JBI_FRAME_OVERLAY  ? JBI_ZC_FRONT
+                                                  : JBI_ZC_VERTS;
+    }
     return r;
 }
 
@@ -169,12 +176,15 @@ static jbi_record *copy_at(jb_context *jb, const char *fn, int where, const jbi_
 {
     jbi_record *rec = record_at(jb, fn, where, res);
     int32_t next;
+    uint8_t zclass;
 
     if (rec == NULL)
         return NULL;
     next = rec->next;
+    zclass = rec->zclass;
     *rec = *tmpl;
     rec->next = next;
+    rec->zclass = zclass;
     return rec;
 }
 
@@ -212,6 +222,7 @@ static void sub_vertex(jbi_record *rec, int i, const jbi_split_vertex *v)
     rec->sp.v[i].x = clamp_int(v->qx);
     rec->sp.v[i].y = clamp_int(v->qy);
     rec->sp.v[i].z = v->z > 0 ? v->z : 0;
+    rec->sp.zq[i] = v->zq > 0 ? v->zq : 0;
 }
 
 static uint8_t byte(int a)
@@ -514,10 +525,13 @@ static void clear_back(jb_context *jb, uint32_t color)
         uint32_t mask = 0xe6000000u | (d->set_mask ? 1u : 0) | (d->check_mask ? 2u : 0);
 
         word(jb, 0xe6000000u);
+        /* Depth +INFINITY, as the fills give (jb_set_depth_export). */
+        jbi_set_zclass(jb, JBI_ZC_FAR, 0, 0);
         if (a0 > x0)
             clear_columns(jb, 0, 0, a0 - x0, h, color);
         if (x1 > a1)
             clear_columns(jb, a1 - x0, 0, x1 - a1, h, color);
+        jbi_set_zclass(jb, JBI_ZC_CONSOLE, 0, 0);
         word(jb, mask);
     }
 }

@@ -411,9 +411,9 @@ jb_result jb_set_scale(jb_context *jb, int scale)
                             "jb_set_scale: the backend's device failed; at %dx", jbi_scale(jb));
     if (jbi_context_backend(jb)->refused == JBI_CREATE_UNSUPPORTED)
         return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
-                            "jb_set_scale: the device cannot hold the %dx scaled VRAM (the log "
+                            "jb_set_scale: the device cannot hold the %dx scaled VRAM%s (the log "
                             "says why); still drawing at %dx",
-                            want, old);
+                            want, jb->api->depth_export ? " or depth plane" : "", old);
     return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                         "jb_set_scale: no memory for the %dx scaled VRAM%s; still drawing at %dx",
                         want, jb->api->depth_export ? " and depth plane" : "", old);

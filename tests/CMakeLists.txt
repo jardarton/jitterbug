@@ -2103,6 +2103,15 @@ set_tests_properties(parity_jbc PROPERTIES LABELS "backend;parity;phase4")
 set_tests_properties(parity_fuzz_all PROPERTIES LABELS "backend;parity;phase5")
 set_tests_properties(parity_seed parity_seed_scale3 parity_jbc_2x parity_fuzz_all_3x
   parity_fuzz_vram_3x parity_fuzz_draw_3x PROPERTIES LABELS "backend;parity;phase6")
+# parity_depth, parity_depth_3x: depth export's planes (fuzz feature depth:
+# a window of 64 to 640 columns, triangles with depths among the drawing,
+# fills, loads and copies) compared with the VRAM planes, soft against
+# soft on three threads (their queues and bands against each other's runs
+# at every observation point); on Vulkan below (parity_depth_*_vk).
+add_test(NAME parity_depth COMMAND test_parity --threads 3 fuzz 1 12 300 all,depth)
+add_test(NAME parity_depth_3x
+  COMMAND test_parity --scale 3 --threads 3 fuzz 1 8 300 phase4,depth,precise,rescale)
+set_tests_properties(parity_depth parity_depth_3x PROPERTIES LABELS "backend;parity")
 jb_expect_status(parity_broken_copy 1
   "LOCALISED fuzz seed 1[^\n]*first mismatch is in the planes, at op [0-9]+ of seed 1: copy"
   COMMAND test_parity --backend soft-broken-copy fuzz 1 3 200 phase2)
@@ -2545,6 +2554,41 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
     list(APPEND _jb_vk_phase6_draw ${_jb_vk_lp256})
   endif()
   set_tests_properties(${_jb_vk_phase6_draw} PROPERTIES LABELS "backend;parity;phase6;vk")
+  # Depth export, soft against Vulkan (parity's depth feature): every
+  # feature at 1x (checkpoints among them, inside which nothing writes
+  # depth), and the drawing streams with transfers, scale changes and
+  # sub-pixel positions at 2x, 3x, 4x and 8x, on one thread and four.
+  set(_jb_vk_depth "")
+  set(_jb_vk_seed 3001)
+  foreach(_n 1 2 3 4 8)
+    if(_n EQUAL 1)
+      set(_features all,depth,rescale)
+    else()
+      set(_features tri,line,rect,tex,cache,config,mask,fill,load,copy,depth,precise,preload)
+    endif()
+    if(_n EQUAL 8)
+      set(_seeds 2)
+    else()
+      set(_seeds 8)
+    endif()
+    foreach(_threads 1 4)
+      if(_threads EQUAL 4 AND NOT JB_THREADS)
+        continue()
+      endif()
+      set(_name parity_depth_${_n}x)
+      set(_args --scale ${_n})
+      if(_threads EQUAL 4)
+        string(APPEND _name _4t)
+        list(APPEND _args --threads 4 --require-threads 4)
+      endif()
+      math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
+      add_test(NAME ${_name}_vk COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300
+        ${_features})
+      list(APPEND _jb_vk_depth ${_name}_vk)
+      math(EXPR _jb_vk_seed "${_last} + 1")
+    endforeach()
+  endforeach()
+  set_tests_properties(${_jb_vk_depth} PROPERTIES LABELS "backend;parity;vk")
   # Phase 6, the full matrix on Vulkan (docs/plan.md): every test on the
   # backend selection in full, at every scale it plays (the scaled seed
   # scenes, the sequences as recorded and with threads forced, at 3x, 4x
@@ -2652,6 +2696,14 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
       C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     add_test(NAME api_frame_alpha_vk COMMAND test_api_frame_alpha_vk)
     list(APPEND _jb_vk_api api_frame_alpha_vk)
+    # api_depth's checks (self-checking) on Vulkan; the depths themselves
+    # against soft's in the parity runner (parity_depth_*_vk).
+    add_executable(test_api_depth_vk api_depth.c)
+    target_link_libraries(test_api_depth_vk PRIVATE jb_vk_force jb_build_flags)
+    set_target_properties(test_api_depth_vk PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME api_depth_vk COMMAND test_api_depth_vk --short)
+    list(APPEND _jb_vk_api api_depth_vk)
     if(JB_THREADS)
       add_test(NAME console_scene_4t_vk
         COMMAND test_console_scene_vk --threads 4
@@ -2675,7 +2727,8 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
   endif()
   set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
     ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4}
-    ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity} ${_jb_vk_phase6_draw} ${_jb_vk_phase6})
+    ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity} ${_jb_vk_phase6_draw} ${_jb_vk_phase6}
+    ${_jb_vk_depth})
   jb_expect_status(parity_vk_phantom_undrawn 1
     "vk-phantom-undrawn \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
     NOT "Vulkan validation error|LOCALISED"

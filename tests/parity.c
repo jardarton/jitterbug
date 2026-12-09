@@ -356,6 +356,8 @@ static void compare_bytes(Pair *p, const char *what, const unsigned char *a,
 enum { BAND = 32, WIDTH_MAX = JBI_VRAM_W * JBI_MAX_SCALE };
 static uint16_t band[2][(size_t)WIDTH_MAX * BAND];
 
+static void compare_depth(Pair *p, const char *where);
+
 static void compare_planes(Pair *p, const char *where)
 {
     static const char *const plane_name[2] = {"1x", "scaled"};
@@ -410,6 +412,57 @@ static void compare_planes(Pair *p, const char *where)
                    count == 1 ? "s" : "", x0, y0, x1, y1, fx, fy,
                    opt.name[0], fa, opt.name[1], fb);
     }
+    if (!p->differs && jbi_depth_width(p->ctx[0]) > 0)
+        compare_depth(p, where);
+}
+
+/* The depth planes (backend.h, depth; read_depth) of both contexts, where
+   depth export is on: their sizes and every pixel's bits. */
+static uint32_t zband[2][(size_t)WIDTH_MAX * BAND];
+/* Of the depth pixels compared, how many held a depth drawn from vertices
+   (neither 0.0f nor +INFINITY): that the comparison saw some. */
+static unsigned long long depth_compared, depth_drawn;
+
+static void compare_depth(Pair *p, const char *where)
+{
+    int w[2], h[2], k, y;
+    unsigned long count = 0;
+    int fx = 0, fy = 0;
+    uint32_t fa = 0, fb = 0;
+
+    if (p->differs)
+        return;
+    for (k = 0; k < 2; ++k)
+        jbt_ops(p->ctx[k])->depth_size(jbi_context_backend(p->ctx[k]), &w[k], &h[k]);
+    if (w[0] != w[1] || h[0] != h[1]) {
+        differ(p, "the depth planes", "%s: the depth plane is %d x %d on %s, %d x %d on %s",
+               where, w[0], h[0], opt.name[0], w[1], h[1], opt.name[1]);
+        return;
+    }
+    for (y = 0; y < h[0]; y += BAND) {
+        int rows = h[0] - y < BAND ? h[0] - y : BAND;
+        size_t i;
+
+        for (k = 0; k < 2; ++k)
+            jbt_ops(p->ctx[k])->read_depth(jbi_context_backend(p->ctx[k]), 0, y, w[0], rows,
+                                          zband[k]);
+        depth_compared += (unsigned long long)w[0] * rows;
+        for (i = 0; i < (size_t)w[0] * rows; ++i)
+            depth_drawn += zband[0][i] != 0u && zband[0][i] != 0x7f800000u;
+        if (memcmp(zband[0], zband[1], (size_t)w[0] * rows * sizeof zband[0][0]) == 0)
+            continue;
+        for (i = 0; i < (size_t)w[0] * rows; ++i)
+            if (zband[0][i] != zband[1][i] && count++ == 0) {
+                fx = (int)(i % (size_t)w[0]);
+                fy = y + (int)(i / (size_t)w[0]);
+                fa = zband[0][i];
+                fb = zband[1][i];
+            }
+    }
+    if (count != 0)
+        differ(p, "the depth planes", "%s: the depth plane (%d x %d): %lu pixels differ; first at "
+                  "(%d, %d): %s 0x%08x, %s 0x%08x",
+               where, w[0], h[0], count, fx, fy, opt.name[0], fa, opt.name[1], fb);
 }
 
 /* The raw planes at an observation point of the instrumented run only:
@@ -1161,7 +1214,7 @@ enum {
     F_SCANOUT = 1 << 5, F_TRI = 1 << 6, F_LINE = 1 << 7, F_RECT = 1 << 8, F_TEX = 1 << 9,
     F_CACHE = 1 << 10, F_CONFIG = 1 << 11, F_CHECKPOINT = 1 << 12, F_STALE = 1 << 13,
     F_RAW = 1 << 14, F_RESCALE = 1 << 15, F_BLOCKS = 1 << 16, F_PRECISE = 1 << 17,
-    F_PRELOAD = 1 << 18, F_ALPHA = 1 << 19,
+    F_PRELOAD = 1 << 18, F_ALPHA = 1 << 19, F_DEPTH = 1 << 20,
     F_PHASE2 = F_FILL | F_LOAD | F_STORE | F_COPY | F_MASK | F_SCANOUT,
     F_PHASE3 = F_PHASE2 | F_TRI | F_CONFIG,
     F_PHASE4 = F_PHASE3 | F_LINE | F_RECT | F_TEX | F_CACHE,
@@ -1178,7 +1231,8 @@ static const struct {
     {"rect", F_RECT}, {"tex", F_TEX}, {"cache", F_CACHE}, {"config", F_CONFIG},
     {"checkpoint", F_CHECKPOINT}, {"stale", F_STALE}, {"raw", F_RAW},
     {"rescale", F_RESCALE}, {"blocks", F_BLOCKS}, {"precise", F_PRECISE},
-    {"preload", F_PRELOAD}, {"alpha", F_ALPHA}, {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
+    {"preload", F_PRELOAD}, {"alpha", F_ALPHA}, {"depth", F_DEPTH},
+    {"phase2", F_PHASE2}, {"phase3", F_PHASE3},
     {"phase4", F_PHASE4}, {"all", F_ALL}, {"vram", F_VRAM},
 };
 
@@ -1737,6 +1791,9 @@ static void subpixel_both(Pair *p, const uint32_t *w, int n, const jbi_subpixel 
  * with the feature, which draw these from the generator.
  */
 static int stream_precise;
+/* depth streams (the depth feature): untextured triangles given depths
+   as textured ones are (fuzz_subpixel). */
+static int stream_depth;
 
 static int sext11(uint32_t v)
 {
@@ -2268,6 +2325,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
     cfg.exact_1x = opt.exact_1x;
     stream_tex = (features & F_TEX) != 0;
     stream_precise = (features & F_PRECISE) != 0;
+    stream_depth = (features & F_DEPTH) != 0;
     stream_rect_tex = stream_tex && (features & F_RECT);
     scan_alpha = (features & F_ALPHA) != 0;
     scan_alpha_state = seed;
@@ -2282,6 +2340,18 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         jbi_reset_state(p->ctx[k]);
     }
     check_threads(p);
+    if (features & F_DEPTH) {
+        /* Depth export on, its window narrow to wide by the seed (64
+           columns, much of what is drawn outside it), compared with the
+           planes; the perspective-correct triangles' given depths (tex)
+           are interpolated, everything else front or far. */
+        static const int windows[] = {64, 320, 427, 640};
+        int ret[2];
+
+        for (k = 0; k < 2; ++k)
+            ret[k] = jbi_set_depth(p->ctx[k], windows[seed % 4]);
+        compare_int(p, "jbi_set_depth", ret[0], ret[1]);
+    }
     gp0_both(p, env, 3);
     area_x0 = area_y0 = off_x = off_y = 0;
     area_x1 = 1023;
@@ -2423,7 +2493,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
         case F_RECT:
         case F_TEX: {
             jbi_subpixel sp = {0};
-            int prim_at, persp = 0, starts[64], nprims;
+            int prim_at, persp = 0, starts[64], nprims, depth_at = -1;
 
             if (kind == F_TEX && below(16) == 0) {
                 x = below(2);
@@ -2497,6 +2567,12 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             } else if (kind == F_TRI) {
                 starts[nprims++] = n;
                 n += fuzz_tri(w + n, 0, 0);
+                /* depth streams: an untextured one with depths too, which
+                   depth export interpolates */
+                if (stream_depth && !stream_precise) {
+                    persp = fuzz_subpixel(&sp, (w[starts[0]] >> 24 & 0x08u) ? 4 : 3);
+                    depth_at = starts[0];
+                }
             } else if ((kind == F_LINE || kind == F_RECT) && below(8) == 0) {
                 /* a burst in the crowd, as for triangles */
                 int burst = 2 + below(23);
@@ -2512,7 +2588,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 starts[nprims++] = n;
                 n += fuzz_rect(w + n, 0, 0);
             }
-            prim_at = n;
+            prim_at = depth_at >= 0 ? depth_at : n;
             if (kind == F_TEX) {
                 /* the shapes the stream draws: both if it names neither */
                 int tri = !(features & F_RECT) && (features & F_TRI) ? 1
@@ -2833,5 +2909,8 @@ int main(int argc, char **argv)
     printf("parity: %s against %s: %d input%s, %lu observations, %d differ%s\n", opt.name[1],
            opt.name[0], inputs, inputs == 1 ? "" : "s", pair.observations, differ_count,
            differ_count == 1 ? "s" : "");
+    if (depth_compared > 0)
+        printf("parity: %llu depth pixels compared, %llu of them depths drawn from vertices\n",
+               depth_compared, depth_drawn);
     return differ_count != 0;
 }

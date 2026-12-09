@@ -393,23 +393,26 @@ static void console(int scale)
     jb_destroy(jb);
 }
 
-int main(void)
+/* api_depth [--short]: --short (the Vulkan run, on lavapipe) checks 1x
+   and 3x, on one thread but where threads are compared. */
+int main(int argc, char **argv)
 {
-    static const int scales[] = {1, 2, 3, 8};
+    static const int scales[] = {1, 3, 2, 8};
+    int ns = argc > 1 && strcmp(argv[1], "--short") == 0 ? 2 : 4, nt = ns == 2 ? 1 : 4;
     int si, t, g, o;
 
     lifecycle();
-    for (si = 0; si < 4; ++si)
-        for (t = 1; t <= 4; t += 3)
+    for (si = 0; si < ns; ++si)
+        for (t = 1; t <= nt; t += 3)
             for (g = 0; g < 2; ++g)
                 for (o = 0; o < 2; ++o)
                     friendly(scales[si], t, g, o);
-    for (si = 0; si < 4; ++si)
+    for (si = 0; si < ns; ++si)
         for (o = 0; o < 2; ++o)
-            colours(scales[si], si == 1 ? 4 : 1, o);
-    for (si = 0; si < 4; ++si)
+            colours(scales[si], si == 2 ? 4 : 1, o);
+    for (si = 0; si < ns; ++si)
         threads(scales[si]);
-    for (si = 0; si < 4; ++si)
+    for (si = 0; si < ns; ++si)
         console(scales[si]);
     return finish("api_depth");
 }

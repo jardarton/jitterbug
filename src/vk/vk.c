@@ -718,7 +718,9 @@ static void vk_flush(jbi_backend *b)
  * buffers: that buffer is made again, larger, when depth export is turned
  * on and at each change of scale while it is on (pool_resize), its
  * entries and scratch copied over, the plane filled with +INFINITY, and
- * smaller again when it is turned off. The whole buffer is one binding,
+ * smaller again when it is turned off; the queue's room for records'
+ * depth parts likewise (draw.c, jbi_vk_queue_depth), so that with it off
+ * nothing is allocated for it. The whole buffer is one binding,
  * so it must fit maxStorageBufferRange: a plane that would not is refused
  * as unsupported (a W of 1024 at 8x is 128 MiB, past the 2^27 every device
  * has, with the entries; 320 at 8x is 40 MiB).
@@ -828,8 +830,15 @@ static int vk_depth(jbi_backend *b, int width)
         r = jbi_vk_pipelines_depth(s, s->scale > 1);
         if (r != JBI_VK_OK)
             return r == JBI_VK_NO_MEMORY ? JBI_CREATE_NO_MEMORY : JBI_CREATE_UNSUPPORTED;
+        /* the queue's room for records with depth parts (draw.c) */
+        if (jbi_vk_queue_depth(s, 1) != JBI_VK_OK)
+            return JBI_CREATE_NO_MEMORY;
     }
-    return pool_resize(s, width > 0 ? width : 0, s->scale);
+    r = pool_resize(s, width > 0 ? width : 0, s->scale);
+    /* The room as depth export now is (nothing is queued): without depth
+       parts once it is off, or was refused. */
+    (void)jbi_vk_queue_depth(s, s->zwin > 0);
+    return r;
 }
 
 /* As soft_configure: everything queued drawn and every stale tile filled

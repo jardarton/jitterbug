@@ -32,8 +32,10 @@ enum {
        the record lists, and how many. */
     HEAD_WORDS = 3,
     /* The most one primitive's records take: a triangle's in both passes,
-       with their depth parts. */
-    PRIM_WORDS = TRI_WORDS + HTRI_WORDS + 2 * ZTRI_WORDS,
+       and with depth export on their depth parts too (the queue's room is
+       made for those only while it is on: jbi_vk_queue_depth). */
+    PRIM_WORDS = TRI_WORDS + HTRI_WORDS,
+    PRIM_WORDS_Z = PRIM_WORDS + 2 * ZTRI_WORDS,
     /* rec_flags: the record is the scaled pass's; it is drawn serially. */
     REC_SCALED = 1,
     REC_SERIAL = 2,
@@ -227,7 +229,7 @@ _Static_assert(JBI_VK_BINS <= 32768,
                "workgroups: loader.c checks maxComputeWorkGroupCount[0]");
 /* One primitive's records alone, on every bin of both passes, always fit
    a dispatch. */
-_Static_assert((PRIM_WORDS + (BINS_1X + BINS_SCALED) * (HEAD_WORDS + 1)) * 4 <= JBI_VK_CHUNK,
+_Static_assert((PRIM_WORDS_Z + (BINS_1X + BINS_SCALED) * (HEAD_WORDS + 1)) * 4 <= JBI_VK_CHUNK,
                "a dispatch holds any one primitive");
 _Static_assert(JBI_VK_CHUNK <= JBI_VK_STAGING, "a dispatch fits a batch's staging");
 
@@ -248,6 +250,7 @@ int jbi_vk_bin_shift(int n)
 int jbi_vk_queue_alloc(jbi_vk *s)
 {
     s->recs = jbi_calloc(&s->alloc, JBI_VK_QUEUE_MAX, (size_t)PRIM_WORDS * 4);
+    s->recs_z = 0;
     s->rec_at = jbi_calloc(&s->alloc, JBI_VK_RECS + 1, sizeof *s->rec_at);
     s->rec_tiles = jbi_calloc(&s->alloc, JBI_VK_RECS, sizeof *s->rec_tiles);
     s->rec_flags = jbi_calloc(&s->alloc, JBI_VK_RECS, sizeof *s->rec_flags);
@@ -266,6 +269,21 @@ int jbi_vk_queue_alloc(jbi_vk *s)
                    s->bin_ents != NULL && s->bin_ent_at != NULL && s->bins != NULL
                ? JBI_VK_OK
                : JBI_VK_NO_MEMORY;
+}
+
+int jbi_vk_queue_depth(jbi_vk *s, int on)
+{
+    uint32_t *recs;
+
+    if (s->recs_z == (on != 0))
+        return JBI_VK_OK;
+    recs = jbi_calloc(&s->alloc, JBI_VK_QUEUE_MAX, (size_t)(on ? PRIM_WORDS_Z : PRIM_WORDS) * 4);
+    if (recs == NULL)
+        return on ? JBI_VK_NO_MEMORY : JBI_VK_OK;
+    jbi_free(&s->alloc, s->recs);
+    s->recs = recs;
+    s->recs_z = on != 0;
+    return JBI_VK_OK;
 }
 
 void jbi_vk_queue_free(jbi_vk *s)

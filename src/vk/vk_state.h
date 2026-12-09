@@ -247,7 +247,8 @@ struct jbi_vk {
        ahead"); else they are the policy's queue, drawn at its FLUSH.
        pool_lo..pool_hi - 1: the pool entries the records' palettes may
        take (none when equal). */
-    uint32_t *recs;
+    uint32_t *recs;      /* JBI_VK_QUEUE_MAX primitives' worst (draw.c) */
+    int recs_z;          /* recs holds depth parts too (depth export on) */
     uint32_t *rec_at;    /* JBI_VK_RECS + 1 */
     jbi_tiles *rec_tiles; /* JBI_VK_RECS */
     uint8_t *rec_flags;   /* JBI_VK_RECS */
@@ -384,6 +385,11 @@ void jbi_vk_pipelines_destroy(jbi_vk *s);
    jbi_vk_queue_free. */
 int jbi_vk_queue_alloc(jbi_vk *s);
 void jbi_vk_queue_free(jbi_vk *s);
+/* The records' room made for depth export's parts (on) or without them
+   (off), with nothing queued: JBI_VK_OK, or JBI_VK_NO_MEMORY with the
+   room as it was (turning off keeps the larger room then, which holds
+   records without depth parts as well). */
+int jbi_vk_queue_depth(jbi_vk *s, int on);
 /* p's records, a pass each, with its palette in pool slot `slot` (-1:
    none), added to the queue if it draws anything; released (a DRAW),
    drawn first or alone where it meets the queue's tiles or its own;

@@ -4,7 +4,7 @@ Given the same API calls, arguments and runtime options, jitterbug is designed t
 
 ## The guarantee
 
-For identical calls, inputs and options (`scale`, `precise_vertices`, `perspective_correct`, `dither`, `clut_cache`, `widescreen`, `geometry`, `subdivision`), a context produces the same 1x VRAM (`GP0(C0h)`, `jb_gpuread`, `jb_vram_read`), the same scaled VRAM, the same `jb_frame` RGBA8 bytes, and the same GTE registers, independent of:
+For identical calls, inputs and options (`scale`, `precise_vertices`, `perspective_correct`, `dither`, `clut_cache`, `widescreen`, `geometry`, `subdivision`, depth export), a context produces the same 1x VRAM (`GP0(C0h)`, `jb_gpuread`, `jb_vram_read`), the same scaled VRAM, the same `jb_frame` RGBA8 bytes, the same `jb_frame_depth` floats, and the same GTE registers, independent of:
 
 - the number of rasterising threads (`jb_config.threads`, `jb_set_threads`), including changing thread counts mid-draw;
 - how GP0 command words are split across `jb_gp0` calls;
@@ -23,6 +23,7 @@ For identical calls, inputs and options (`scale`, `precise_vertices`, `perspecti
 - **Canonical NaN:** documented NaN returns (`jb_sinf`, `jb_cosf`, `jb_tanf` on infinity or NaN) always return quiet NaN `0x7FC00000` rather than hardware-dependent NaN payloads, and the geometry pipeline saturates values before every float-to-integer conversion.
 - **Integer assumptions (`src/core/assumptions.c`, `tests/assumptions.c`):** two's complement, 32-bit `int`, arithmetic right shift of negative integers, low-bit-preserving narrowing conversions, and little-endian byte order are verified both at compile time and at run time.
 - **Sanitizer cleanliness:** the `sanitize` flake check runs the full suite under ASan, UBSan and `-fsanitize=float-cast-overflow` with `-fno-sanitize-recover=all` and without `-fwrapv`.
+- **Depth export (`src/raster/depth.h`):** depths are integers from the vertices' depths to the per-pixel value (persp.h's W plane and proven quotient, exact every perspective span and stepped linearly between), and the one conversion to binary32 is built from integer operations (`jbi_depth_bits`, and `depth.glsl`'s `depth_bits` on Vulkan, whose quotients reuse `persp.glsl`'s exact-corrected `persp_recip`, `persp_quot` and `persp_step`), so no float rounding mode or device enters. Depth is written only, by the worker that owns the pixel's row (soft) or the invocation that owns its word (Vulkan), in draw order; nothing reads it while drawing, so turning it on changes no pixel (`demo_depth`, `jb_bench_check_depth` and `api_depth` check that against the stored frames).
 - **Queue and band ordering (`src/raster/policy.c`, `src/soft/soft.c`):** multi-threaded rasterisation assigns interleaved 16-row bands exclusively to individual workers and rasterises every queued primitive in submission order. The shared queue policy (`src/raster/policy.c`) flushes automatically on 32x32 tile read-after-write or write-after-read hazards, and runs any primitive sampling its own destination tiles alone on the calling thread.
 
 ## What is compared

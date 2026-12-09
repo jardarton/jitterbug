@@ -2,6 +2,18 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased (0.6.0)
+
+Depth export: an optional, export-only depth for every pixel `jb_frame` shows. Additive public API (two functions; no `jb_config` field). With it off nothing is allocated and every stored hash is unchanged; with it on no pixel changes either.
+
+### Added
+
+- **`jb_set_depth_export` and `jb_frame_depth` (`include/jitterbug.h`, `src/raster/depth.h`, `src/soft/`, `src/vk/`, `src/api/display.c`, [docs/api.md](docs/api.md), [docs/design.md](docs/design.md)):**
+  - Linear view-space depth (positive in front of the camera) for a host to composite with its own geometry: world units for the friendly level's meshes, billboards and 3D lines on both geometry paths, GTE units (SZ) for console polygons whose vertices match recent GTE projections, `0.0f` for 2D draws in the overlay and other console primitives, `+INFINITY` where nothing with a depth shows (the clear, fills, loads, copies, the background layer). A disabled display reads `+INFINITY`, a 24-bit one `0.0f`.
+  - The last primitive to draw a pixel gives its depth; pixels the mask keeps, transparent texels and blended pixels write none. Perspective-correct (exact every perspective span, linear between) whatever `perspective_correct` says, computed with integers and converted to binary32 by integer operations, bit-identical on the software backend at every thread count and on Vulkan at 1x–8x.
+  - The plane covers the frame buffers' columns by all 512 rows at the scale (640 KB for a 320-wide frame at 1x, 40 MB at 8x); on Vulkan it lives in the palette pool's buffer so shaders still bind four storage buffers, and a plane past `maxStorageBufferRange` is refused with `JB_ERROR_UNSUPPORTED`. A change of scale makes it again, all `+INFINITY`.
+- **Tests and examples:** `api_depth`/`api_depth_vk`, `depth_exact`, the parity runner's `depth` feature (`parity_depth*`, soft against Vulkan at 1x–8x on 1 and 4 threads), `first-light-headless --depth` with `examples/first-light/expected-depth.txt` (`first_light_depth*`, also on Vulkan), `demo-headless --depth` (`demo_depth`), `jb-bench --depth` (`jb_bench_check_depth*`, and timing with depth on).
+
 ## 0.5.3 — 2026-12-09
 
 WebAssembly threads for the Emscripten build and web pages; no public API or ABI changes (soversion stays `0.5`, `find_package(jitterbug 0.5)`). Pixels and every stored hash are identical at every thread count across native and WebAssembly builds.

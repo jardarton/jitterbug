@@ -35,6 +35,18 @@
  *               +INFINITY in the background (their vertices carry no
  *               depth, and none is read: valgrind found one read
  *               uninitialised)
+ *   semi        a semi-transparent textured quad at SZ 1000 over a
+ *               rectangle: its opaque texels 1000.0f, its transparent
+ *               (0x0000) and blended (bit 15) ones the rectangle's 0.0f
+ *   copies      jb_vram_copy +INFINITY where it copies, the mask check
+ *               keeping its pixels' depths; the source keeps its own
+ *   widescreen  jb_set_widescreen on and off: the depth frame 427 or 320
+ *               wide, drawn where the display is
+ *   toggled     jb_set_depth_export on or off within a frame: as it is at
+ *               jb_end_frame
+ *   extreme     z_far about 3e38 and 2e-26 (the GTE scale's exponent at
+ *               both ends), both geometry paths: a quad's depth within a
+ *               GTE unit of where it is
  */
 #include "api_test.h"
 
@@ -139,12 +151,11 @@ static const jb_gte_vec quad_pos[4] = {
     {-200, -200, 0}, {200, -200, 0}, {200, 200, 0}, {-200, 200, 0}};
 static const jb_mesh_face quad_face[1] = {{{0, 1, 2, 3}, 4, 0}};
 
-static void draw_quad(jb_context *jb, float x, float z, float size, int blend)
+/* The quad with the model matrix model. */
+static void draw_quad_model(jb_context *jb, const jb_mat4 *model, int blend)
 {
     jb_material m;
     jb_mesh mesh;
-    jb_mat4 t = jb_mat4_translate(x, 0.0f, z), s = jb_mat4_scale(size, size, 1.0f);
-    jb_mat4 model = jb_mat4_mul(&t, &s);
 
     memset(&m, 0, sizeof m);
     m.color = JB_RGB(200, 100, 50);
@@ -158,7 +169,20 @@ static void draw_quad(jb_context *jb, float x, float z, float size, int blend)
     mesh.faces = quad_face;
     mesh.material_count = 1;
     mesh.materials = &m;
-    check("jb_draw_mesh", jb_draw_mesh(jb, &mesh, &model), JB_OK);
+    if (!check("jb_draw_mesh", jb_draw_mesh(jb, &mesh, model), JB_OK)) {
+        const char *why = "";
+
+        jb_check(jb, &why);
+        printf("  (%s)\n", why);
+    }
+}
+
+static void draw_quad(jb_context *jb, float x, float z, float size, int blend)
+{
+    jb_mat4 t = jb_mat4_translate(x, 0.0f, z), s = jb_mat4_scale(size, size, 1.0f);
+    jb_mat4 model = jb_mat4_mul(&t, &s);
+
+    draw_quad_model(jb, &model, blend);
 }
 
 /* The friendly frame. */
@@ -484,6 +508,249 @@ static void console(int scale)
     jb_destroy(jb);
 }
 
+/* ------------------------------------------------------------------------ */
+
+/* GTE projection as console() sets it: identity rotation, translation
+   (0, 0, 1000), the screen's centre at (160, 120), H 200. */
+static void gte_setup(jb_context *jb)
+{
+    jb_gte_matrix rot;
+
+    memset(&rot, 0, sizeof rot);
+    rot.m[0][0] = rot.m[1][1] = rot.m[2][2] = 4096;
+    jb_gte_set_matrix(jb, JB_GTE_ROTATION, &rot);
+    jb_gte_set_vector(jb, JB_GTE_TRANSLATION, 0, 0, 1000);
+    jb_gte_write(jb, JB_GTE_OFX, 160u << 16);
+    jb_gte_write(jb, JB_GTE_OFY, 120u << 16);
+    jb_gte_write(jb, JB_GTE_H, 200);
+}
+
+/* A semi-transparent textured quad at SZ 1000 over a rectangle in front
+   (0.0f): its texels, in columns of ten pixels, transparent (0x0000),
+   opaque, semi-transparent (bit 15) and opaque again. Only the opaque
+   ones write their depth; the transparent and the blended keep what is
+   beneath. */
+static void textured_semi(int scale)
+{
+    static const jb_gte_vec v[4] = {{-200, -200, 0}, {0, -200, 0}, {-200, 0, 0}, {0, 0, 0}};
+    static const uint16_t cols[4] = {0x0000, 0x03e0, 0x801f, 0x7c00};
+    jb_context *jb = make(scale, 1);
+    jb_texture t;
+    jb_poly p;
+    jb_rect r;
+    uint32_t sxy[4];
+    uint16_t sz[4], pix[40];
+    int i, before = api_t.failures;
+
+    check("on", jb_set_depth_export(jb, 1), JB_OK);
+    gp1(jb, 0x03000000u);
+    check("area", jb_set_draw_area(jb, 0, 0, 319, 239), JB_OK);
+    for (i = 0; i < 40; ++i)
+        pix[i] = cols[i / 10];
+    t = texture15(jb, 40, 1, pix, 40);
+    memset(&r, 0, sizeof r);
+    r.x = 100, r.y = 60, r.w = 100, r.h = 100;
+    r.color = JB_RGB(10, 200, 30);
+    check("rect beneath", jb_prim_rect(jb, &r), JB_OK);
+    gte_setup(jb);
+    jb_gte_begin_frame(jb);
+    check("project", jb_gte_project(jb, v, 4, sxy, sz, NULL), JB_OK);
+    /* (120, 80) to (160, 120), all at SZ 1000 */
+    memset(&p, 0, sizeof p);
+    p.vertices = 4;
+    p.blend = JB_BLEND_HALF;
+    p.texture = &t;
+    for (i = 0; i < 4; ++i) {
+        p.v[i].x = JB_GTE_SX(sxy[i]);
+        p.v[i].y = JB_GTE_SY(sxy[i]);
+        p.v[i].color = JB_RGB(128, 128, 128);
+        p.v[i].u = t.u + (i & 1 ? 39 : 0);
+        p.v[i].v = t.v;
+    }
+    check("textured semi-transparent quad", jb_prim_poly(jb, &p), JB_OK);
+    check_depth("semi: transparent texels keep it", jb, scale, 124, 100, 0.0f);
+    check_depth("semi: opaque texels write theirs", jb, scale, 134, 100, 1000.0f);
+    check_depth("semi: blended texels keep it", jb, scale, 144, 100, 0.0f);
+    check_depth("semi: opaque again", jb, scale, 155, 100, 1000.0f);
+    check_depth("semi: the rect beside", jb, scale, 180, 100, 0.0f);
+    if (api_t.failures > before)
+        printf("  (textured semi-transparent at %dx)\n", scale);
+    jb_destroy(jb);
+}
+
+/* jb_vram_copy: what it copies is +INFINITY; with the mask check on, the
+   pixels whose mask bit keeps them keep their depth too. */
+static void copies(int scale)
+{
+    jb_context *jb = make(scale, 1);
+    jb_rect r;
+    int before = api_t.failures;
+
+    check("on", jb_set_depth_export(jb, 1), JB_OK);
+    gp1(jb, 0x03000000u);
+    check("area", jb_set_draw_area(jb, 0, 0, 319, 239), JB_OK);
+    memset(&r, 0, sizeof r);
+    r.w = 20, r.h = 20;
+    r.color = JB_RGB(200, 0, 0);
+    /* (10, 10) with the mask bit set, (40, 10) and (10, 60) without */
+    jb_set_mask(jb, 1, 0);
+    r.x = 10, r.y = 10;
+    check("masked rect", jb_prim_rect(jb, &r), JB_OK);
+    jb_set_mask(jb, 0, 0);
+    r.x = 40;
+    check("rect", jb_prim_rect(jb, &r), JB_OK);
+    r.x = 10, r.y = 60;
+    check("rect 2", jb_prim_rect(jb, &r), JB_OK);
+    check_depth("copy: drawn", jb, scale, 15, 15, 0.0f);
+    /* over both of the first two, checking the mask */
+    jb_set_mask(jb, 0, 1);
+    check("copy checking the mask", jb_vram_copy(jb, 200, 150, 10, 10, 50, 20), JB_OK);
+    check_depth("copy: kept by the mask", jb, scale, 15, 15, 0.0f);
+    check_depth("copy: copied over", jb, scale, 45, 15, INFINITY);
+    /* without the check, over the third */
+    jb_set_mask(jb, 0, 0);
+    check("copy", jb_vram_copy(jb, 200, 150, 10, 60, 20, 20), JB_OK);
+    check_depth("copy: copied without the check", jb, scale, 15, 65, INFINITY);
+    /* a copy of drawn pixels does not carry their depth */
+    r.x = 100, r.y = 100;
+    check("rect 3", jb_prim_rect(jb, &r), JB_OK);
+    check("copy of drawn pixels", jb_vram_copy(jb, 100, 100, 150, 100, 20, 20), JB_OK);
+    check_depth("copy: the source keeps its", jb, scale, 105, 105, 0.0f);
+    check_depth("copy: the copy has none", jb, scale, 155, 105, INFINITY);
+    if (api_t.failures > before)
+        printf("  (copies at %dx)\n", scale);
+    jb_destroy(jb);
+}
+
+/* A frame with one overlay rectangle at (x, 20), 20 x 20. */
+static void rect_frame(jb_context *jb, int x)
+{
+    jb_rect r;
+
+    memset(&r, 0, sizeof r);
+    r.x = x, r.y = 20, r.w = 20, r.h = 20;
+    r.color = JB_RGB(0, 0, 255);
+    check("begin", jb_begin_frame(jb, JB_RGB(10, 20, 30)), JB_OK);
+    check("rect", jb_draw_rect(jb, &r), JB_OK);
+    check("end", jb_end_frame(jb), JB_OK);
+}
+
+/* jb_set_widescreen on and off with depth export on: the depth frame's
+   size follows the display, and the plane holds both widths. */
+static void widescreen(int scale)
+{
+    jb_config c;
+    jb_context *jb;
+    int w = 0, h = 0, before = api_t.failures;
+
+    memset(&c, 0, sizeof c);
+    c.scale = scale;
+    c.threads = 1;
+    c.widescreen = 1;
+    jb = must_create(&c);
+    check("widescreen off", jb_set_widescreen(jb, 0), JB_OK);
+    check("on", jb_set_depth_export(jb, 1), JB_OK);
+    rect_frame(jb, 300);
+    jb_frame_depth(jb, &w, &h);
+    check("320 wide", w == 320 * scale && h == 240 * scale, 1);
+    check_depth("320: rect", jb, scale, 305, 25, 0.0f);
+    check("widescreen on", jb_set_widescreen(jb, 1), JB_OK);
+    rect_frame(jb, 400);
+    jb_frame_depth(jb, &w, &h);
+    check("427 wide", w == 427 * scale && h == 240 * scale, 1);
+    check_depth("427: rect", jb, scale, 405, 25, 0.0f);
+    check_depth("427: clear", jb, scale, 305, 25, INFINITY);
+    check("widescreen off again", jb_set_widescreen(jb, 0), JB_OK);
+    rect_frame(jb, 10);
+    rect_frame(jb, 300);
+    jb_frame_depth(jb, &w, &h);
+    check("320 wide again", w == 320 * scale && h == 240 * scale, 1);
+    check_depth("320 again: rect", jb, scale, 305, 25, 0.0f);
+    check_depth("320 again: clear", jb, scale, 15, 25, INFINITY);
+    if (api_t.failures > before)
+        printf("  (widescreen at %dx)\n", scale);
+    jb_destroy(jb);
+}
+
+/* jb_set_depth_export within a frame: the frame's records take it as it
+   is at jb_end_frame. */
+static void toggle_in_frame(int scale)
+{
+    jb_context *jb = make(scale, 1);
+    int before = api_t.failures;
+
+    /* off at the draws, on at the end: their depths */
+    check("begin", jb_begin_frame(jb, JB_RGB(0, 0, 0)), JB_OK);
+    draw_quad(jb, 0.0f, -1000.0f, 0.5f, JB_BLEND_NONE);
+    check("on in the frame", jb_set_depth_export(jb, 1), JB_OK);
+    check("end", jb_end_frame(jb), JB_OK);
+    check_depth("toggled on: quad", jb, scale, 170, 110, 1000.0f);
+    check_depth("toggled on: clear", jb, scale, 300, 10, INFINITY);
+    /* on at the draws, off at the end: none; on again, all far */
+    check("begin 2", jb_begin_frame(jb, JB_RGB(0, 0, 0)), JB_OK);
+    draw_quad(jb, 0.0f, -1000.0f, 0.5f, JB_BLEND_NONE);
+    check("off in the frame", jb_set_depth_export(jb, 0), JB_OK);
+    check("end 2", jb_end_frame(jb), JB_OK);
+    check("toggled off: none", jb_frame_depth(jb, NULL, NULL) == NULL, 1);
+    check("on after", jb_set_depth_export(jb, 1), JB_OK);
+    check_all("toggled off: nothing drawn with depth", jb, FAR_BITS);
+    if (api_t.failures > before)
+        printf("  (toggled within a frame at %dx)\n", scale);
+    jb_destroy(jb);
+}
+
+/* The camera's z_far at the extremes of its exponent: about 3e38 (GTE
+   units 2^113 world units: the smallest scale) and 2e-26 (2^-100, the
+   largest), a quad facing the camera at half of it, on both geometry
+   paths: its depth within one GTE unit (1/16384 of z_far) of where it is,
+   at its corner and centre. */
+static void extreme_far(int scale)
+{
+    static const float fars[2] = {3e38f, 2e-26f};
+    int k, g;
+
+    for (k = 0; k < 2; ++k)
+        for (g = 0; g < 2; ++g) {
+            jb_context *jb = make(scale, 1);
+            jb_camera cam;
+            float z_far = fars[k], at = z_far * 0.5f, d, tol = z_far / 16384.0f;
+            int before = api_t.failures;
+
+            memset(&cam, 0, sizeof cam);
+            cam.z_far = z_far;
+            cam.z_near = z_far / 100.0f;
+            check("camera", jb_set_camera(jb, &cam), JB_OK);
+            jb_set_geometry(jb, g);
+            check("on", jb_set_depth_export(jb, 1), JB_OK);
+            check("begin", jb_begin_frame(jb, JB_RGB(0, 0, 0)), JB_OK);
+            /* at / 10 wide, some 20 pixels at the default view's 60
+               degrees, scaled alike in z (the GTE's matrix elements
+               within its range) */
+            {
+                jb_mat4 t = jb_mat4_translate(0.0f, 0.0f, -at);
+                jb_mat4 sc = jb_mat4_scale(at / 4000.0f, at / 4000.0f, at / 4000.0f);
+                jb_mat4 model = jb_mat4_mul(&t, &sc);
+
+                draw_quad_model(jb, &model, JB_BLEND_NONE);
+            }
+            if (!check("end", jb_end_frame(jb), JB_OK)) {
+                const char *why = "";
+
+                jb_check(jb, &why);
+                printf("  (z_far %g, geometry %d: %s)\n", (double)z_far, g, why);
+            }
+            d = depth_at(jb, scale, 160, 120);
+            if (!check("extreme z_far: the quad's depth", d > at - tol && d < at + tol, 1))
+                printf("  (z_far %g, geometry %d, %dx: %g, want %g)\n", (double)z_far, g, scale,
+                       (double)d, (double)at);
+            d = depth_at(jb, scale, 300, 10);
+            check("extreme z_far: the clear", (long long)bits_of(d), FAR_BITS);
+            if (api_t.failures > before)
+                printf("  (extreme z_far %g at %dx, geometry %d)\n", (double)z_far, scale, g);
+            jb_destroy(jb);
+        }
+}
+
 /* api_depth [--short]: --short (the Vulkan run, on lavapipe) checks 1x
    and 3x, on one thread but where threads are compared. */
 int main(int argc, char **argv)
@@ -505,7 +772,13 @@ int main(int argc, char **argv)
         threads(scales[si]);
     for (si = 0; si < ns; ++si)
         console(scales[si]);
-    for (si = 0; si < ns; ++si)
+    for (si = 0; si < ns; ++si) {
         draws2d(scales[si]);
+        textured_semi(scales[si]);
+        copies(scales[si]);
+        widescreen(scales[si]);
+        toggle_in_frame(scales[si]);
+        extreme_far(scales[si]);
+    }
     return finish("api_depth");
 }

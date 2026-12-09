@@ -106,8 +106,9 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
             for (r = 0; r < n; ++r) {
                 const uint16_t *hsrc = s->hvram + (size_t)(syy * n + r) * hw;
                 uint16_t *hdst = s->hvram + (size_t)(dyy * n + r) * hw;
-                uint32_t *zrow =
-                    s->zplane != NULL ? s->zplane + (size_t)(dyy * n + r) * (size_t)zw : NULL;
+                uint32_t *zrow = s->zplane != NULL && !s->checkpoint.active
+                                     ? s->zplane + (size_t)(dyy * n + r) * (size_t)zw
+                                     : NULL;
 
                 for (i = 0; i < w; ++i) {
                     const uint16_t *a = hsrc + ((sx + i) & (JBI_VRAM_W - 1)) * n;

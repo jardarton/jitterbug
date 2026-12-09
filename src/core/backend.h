@@ -132,8 +132,11 @@ struct jbi_backend {
      * (+INFINITY) do; 0 drops it. Finishes queued work first. At a new
      * scale (configure) the plane is made again at it, all +INFINITY,
      * before the scale changes: without it the scale stays (refused as for
-     * the scaled VRAM). Returns a jbi_create_status: JBI_CREATE_NO_MEMORY or
-     * JBI_CREATE_UNSUPPORTED (a device limit) with nothing changed.
+     * the scaled VRAM). Nothing writes depth while a checkpoint is active
+     * (what a rollback drops or puts back leaves none, on any backend; a
+     * checkpoint does not save depth). Returns a jbi_create_status:
+     * JBI_CREATE_NO_MEMORY or JBI_CREATE_UNSUPPORTED (a device limit) with
+     * nothing changed.
      *
      * depth_scanout: the plane's pixels of the display area w x h at (x, y)
      * (1x pixels, wrapping at the VRAM edges, w and h > 0) at the scale N,

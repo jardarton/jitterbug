@@ -101,6 +101,8 @@ static void log_msg(const jbi_soft *s, const char *fmt, ...)
 /* ------------------------------------------------------------------------ */
 /* Checkpoints */
 
+static void zbind(jbi_soft *s);
+
 /* Tile buffers share VRAM's layout. Only the marked tiles are copied. */
 static void copy_tiles(uint16_t *dst, const uint16_t *src, int scale, int y, uint32_t cols)
 {
@@ -169,6 +171,7 @@ static int soft_checkpoint_begin(jbi_backend *b)
        comes here (soft_event, PALETTE_SAVE). */
     jbi_policy_checkpoint_begin(&s->policy);
     cp->active = 1;
+    zbind(s);
     return 1;
 }
 
@@ -188,6 +191,7 @@ static void soft_checkpoint_rollback(jbi_backend *b)
         cp->lo.tiles[row] = cp->hi.tiles[row] = 0;
     }
     cp->active = 0;
+    zbind(s);
 }
 
 void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h)
@@ -275,7 +279,7 @@ void jbi_soft_hires_put(jbi_soft *s, int x, int y, uint16_t pix, int check_mask,
     uint16_t *d = s->hvram + (size_t)y * n * hw + (size_t)x * n;
     uint32_t *z = NULL;
 
-    if (zfar && s->zplane != NULL && x < s->zwin)
+    if (zfar && s->zplane != NULL && !s->checkpoint.active && x < s->zwin)
         z = s->zplane + (size_t)y * n * (size_t)(s->zwin * n) + (size_t)x * n;
     for (j = 0; j < n; ++j, d += hw) {
         for (i = 0; i < n; ++i) {
@@ -292,7 +296,7 @@ void jbi_soft_hires_put(jbi_soft *s, int x, int y, uint16_t pix, int check_mask,
 
 void jbi_soft_zfar_1x(jbi_soft *s, int x, int y)
 {
-    if (s->zplane != NULL && s->hvram == NULL && x < s->zwin)
+    if (s->zplane != NULL && !s->checkpoint.active && s->hvram == NULL && x < s->zwin)
         s->zplane[(size_t)y * (size_t)s->zwin + (size_t)x] = JBI_DEPTH_FAR;
 }
 
@@ -565,10 +569,12 @@ static uint32_t *zplane_new(jbi_soft *s, int zwin, int n)
 static void zbind(jbi_soft *s)
 {
     int n = s->scale;
+    /* none while a checkpoint is active (backend.h, depth) */
+    uint32_t *z = s->checkpoint.active ? NULL : s->zplane;
 
-    s->target.zplane = s->hvram == NULL ? s->zplane : NULL;
+    s->target.zplane = s->hvram == NULL ? z : NULL;
     s->target.zw = s->zwin;
-    s->hires.zplane = s->hvram != NULL ? s->zplane : NULL;
+    s->hires.zplane = s->hvram != NULL ? z : NULL;
     s->hires.zw = s->zwin * n;
 }
 

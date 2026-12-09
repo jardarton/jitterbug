@@ -1,7 +1,9 @@
 /*
  * The software backend's VRAM transfers (backend.h): fill, CPU to VRAM,
  * VRAM to CPU and VRAM to VRAM, with the hardware's wrapping at the VRAM
- * edges. Each updates both VRAMs above 1x.
+ * edges. Each updates both VRAMs above 1x. With depth export, every pixel
+ * a load or a copy writes in the pass displayed (the scaled VRAM above 1x)
+ * gets depth +INFINITY where it lies in the window (backend.h, depth).
  */
 #include <stddef.h>
 
@@ -31,10 +33,11 @@ void jbi_soft_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *s
             uint16_t *dst = &row[xx];
             uint16_t pix = *src++;
             if (s->hvram != NULL)
-                jbi_soft_hires_put(s, xx, yy, pix, mask.check, mask.set);
+                jbi_soft_hires_put(s, xx, yy, pix, mask.check, mask.set, 1);
             if (mask.check && (*dst & 0x8000))
                 continue;
             *dst = (uint16_t)(pix | mask.set);
+            jbi_soft_zfar_1x(s, xx, yy);
         }
     }
 }
@@ -98,11 +101,13 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
         uint16_t *dst = s->vram + (size_t)dyy * JBI_VRAM_W;
 
         if (s->hvram != NULL) {
-            int n = s->scale, hw = JBI_VRAM_W * n, k, r;
+            int n = s->scale, hw = JBI_VRAM_W * n, zw = s->zwin * n, k, r;
 
             for (r = 0; r < n; ++r) {
                 const uint16_t *hsrc = s->hvram + (size_t)(syy * n + r) * hw;
                 uint16_t *hdst = s->hvram + (size_t)(dyy * n + r) * hw;
+                uint32_t *zrow =
+                    s->zplane != NULL ? s->zplane + (size_t)(dyy * n + r) * (size_t)zw : NULL;
 
                 for (i = 0; i < w; ++i) {
                     const uint16_t *a = hsrc + ((sx + i) & (JBI_VRAM_W - 1)) * n;
@@ -110,11 +115,14 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
                         line[i * n + k] = a[k];
                 }
                 for (i = 0; i < w; ++i) {
-                    uint16_t *c = hdst + ((dx + i) & (JBI_VRAM_W - 1)) * n;
+                    int at = ((dx + i) & (JBI_VRAM_W - 1)) * n;
+                    uint16_t *c = hdst + at;
                     for (k = 0; k < n; ++k) {
                         if (mask.check && (c[k] & 0x8000))
                             continue;
                         c[k] = (uint16_t)(line[i * n + k] | mask.set);
+                        if (zrow != NULL && at + k < zw)
+                            zrow[at + k] = JBI_DEPTH_FAR;
                     }
                 }
             }
@@ -122,10 +130,12 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
         for (i = 0; i < w; ++i)
             line[i] = src[(sx + i) & (JBI_VRAM_W - 1)];
         for (i = 0; i < w; ++i) {
-            uint16_t *d = &dst[(dx + i) & (JBI_VRAM_W - 1)];
+            int xx = (dx + i) & (JBI_VRAM_W - 1);
+            uint16_t *d = &dst[xx];
             if (mask.check && (*d & 0x8000))
                 continue;
             *d = (uint16_t)(line[i] | mask.set);
+            jbi_soft_zfar_1x(s, xx, dyy);
         }
     }
 }

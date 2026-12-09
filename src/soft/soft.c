@@ -269,18 +269,31 @@ uint16_t *jbi_soft_vram(jbi_soft *s)
 /* Scaled VRAM helpers */
 
 void jbi_soft_hires_put(jbi_soft *s, int x, int y, uint16_t pix, int check_mask,
-                        uint16_t set_mask)
+                        uint16_t set_mask, int zfar)
 {
     int n = s->scale, hw = JBI_VRAM_W * n, i, j;
     uint16_t *d = s->hvram + (size_t)y * n * hw + (size_t)x * n;
+    uint32_t *z = NULL;
 
+    if (zfar && s->zplane != NULL && x < s->zwin)
+        z = s->zplane + (size_t)y * n * (size_t)(s->zwin * n) + (size_t)x * n;
     for (j = 0; j < n; ++j, d += hw) {
         for (i = 0; i < n; ++i) {
             if (check_mask && (d[i] & 0x8000))
                 continue;
             d[i] = (uint16_t)(pix | set_mask);
+            if (z != NULL)
+                z[i] = JBI_DEPTH_FAR;
         }
+        if (z != NULL)
+            z += (size_t)s->zwin * n;
     }
+}
+
+void jbi_soft_zfar_1x(jbi_soft *s, int x, int y)
+{
+    if (s->zplane != NULL && s->hvram == NULL && x < s->zwin)
+        s->zplane[(size_t)y * (size_t)s->zwin + (size_t)x] = JBI_DEPTH_FAR;
 }
 
 void jbi_soft_replicate(jbi_soft *s)
@@ -292,7 +305,7 @@ void jbi_soft_replicate(jbi_soft *s)
         return;
     for (y = 0; y < JBI_VRAM_H; ++y)
         for (x = 0; x < JBI_VRAM_W; ++x)
-            jbi_soft_hires_put(s, x, y, s->vram[(size_t)y * JBI_VRAM_W + x], 0, 0);
+            jbi_soft_hires_put(s, x, y, s->vram[(size_t)y * JBI_VRAM_W + x], 0, 0, 0);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -535,10 +548,54 @@ static int soft_set_threads(jbi_backend *b, int threads)
     return threads;
 }
 
+/* A depth plane of zwin columns at scale n, every pixel +INFINITY, or
+   NULL without memory. */
+static uint32_t *zplane_new(jbi_soft *s, int zwin, int n)
+{
+    size_t count = (size_t)zwin * n * (size_t)JBI_VRAM_H * n, i;
+    uint32_t *z = jbi_calloc(&s->alloc, count, sizeof *z);
+
+    if (z != NULL)
+        for (i = 0; i < count; ++i)
+            z[i] = JBI_DEPTH_FAR;
+    return z;
+}
+
+/* The passes' depth targets: the plane in the pass displayed. */
+static void zbind(jbi_soft *s)
+{
+    int n = s->scale;
+
+    s->target.zplane = s->hvram == NULL ? s->zplane : NULL;
+    s->target.zw = s->zwin;
+    s->hires.zplane = s->hvram != NULL ? s->zplane : NULL;
+    s->hires.zw = s->zwin * n;
+}
+
+static int soft_depth(jbi_backend *b, int width)
+{
+    jbi_soft *s = (jbi_soft *)b;
+    uint32_t *z = NULL;
+
+    jbi_soft_flush(s);
+    if (width > 0) {
+        z = zplane_new(s, width, s->scale);
+        if (z == NULL)
+            return JBI_CREATE_NO_MEMORY;
+    }
+    jbi_free(&s->alloc, s->zplane);
+    s->zplane = z;
+    s->zwin = width > 0 ? width : 0;
+    s->zscale = s->scale;
+    zbind(s);
+    return JBI_CREATE_OK;
+}
+
 static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
 {
     jbi_soft *s = (jbi_soft *)b;
     int i, fresh = 1; /* fresh: the scaled VRAM is a new one, to be filled */
+    uint32_t *zplane = NULL; /* the depth plane at a new scale */
 
     jbi_policy_configure(&s->policy);
     if (scale < 1)
@@ -558,7 +615,13 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
                                sizeof(uint16_t));
             dither_col = jbi_calloc(&s->alloc, (size_t)JBI_VRAM_W * scale, 1);
         }
-        if (scale > 1 && (hvram == NULL || dither_col == NULL)) {
+        /* With depth export, its plane at a new scale too, or the scale
+           stays as it is. */
+        if (s->zplane != NULL && scale != s->zscale &&
+            (scale == 1 || (hvram != NULL && dither_col != NULL)))
+            zplane = zplane_new(s, s->zwin, scale);
+        if ((scale > 1 && (hvram == NULL || dither_col == NULL)) ||
+            (s->zplane != NULL && scale != s->zscale && zplane == NULL)) {
             int old = s->hvram != NULL ? s->scale : 1;
 
             log_msg(s, "jitterbug: no memory for %dx internal resolution; drawing at %dx", scale,
@@ -572,6 +635,11 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
             jbi_free(&s->alloc, s->dither_col);
             s->hvram = hvram;
             s->dither_col = dither_col;
+            if (zplane != NULL) {
+                jbi_free(&s->alloc, s->zplane);
+                s->zplane = zplane;
+                s->zscale = scale;
+            }
         }
     }
     if (s->queue == NULL && (threads > 1 || s->hvram != NULL)) {
@@ -607,6 +675,20 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     s->hires.dither = dither > 0;
     s->hires.dither_col = s->dither_col;
     s->hires.vram = s->vram;
+    if (s->zplane != NULL && s->zscale != scale) {
+        /* The scale fell back further (no memory for the queue): the plane
+           follows, or depth export stops. */
+        uint32_t *z = zplane_new(s, s->zwin, scale);
+
+        jbi_free(&s->alloc, s->zplane);
+        s->zplane = z;
+        s->zscale = scale;
+        if (z == NULL) {
+            log_msg(s, "jitterbug: no memory for the depth plane; no depth from now on");
+            s->zwin = 0;
+        }
+    }
+    zbind(s);
     set_mode(s);
     return scale;
 }
@@ -624,6 +706,7 @@ static void soft_destroy(jbi_backend *b)
     jbi_soft_flush(s);
     jbi_pool_destroy(s->pool);
     drop_scaled(s);
+    jbi_free(&alloc, s->zplane);
     jbi_free(&alloc, s->checkpoint.lo.pixels);
     jbi_free(&alloc, s->checkpoint.hi.pixels);
     jbi_free(&alloc, s->palettes);
@@ -699,6 +782,24 @@ static void test_persp_spans(const jbi_backend *b, int *span, int *span_1x)
     jbi_soft_persp_spans((const jbi_soft *)b, span, span_1x);
 }
 
+static void test_depth_size(const jbi_backend *b, int *width, int *height)
+{
+    const jbi_soft *s = (const jbi_soft *)b;
+
+    *width = s->zplane != NULL ? s->zwin * s->scale : 0;
+    *height = s->zplane != NULL ? JBI_VRAM_H * s->scale : 0;
+}
+
+static void test_read_depth(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst)
+{
+    jbi_soft *s = (jbi_soft *)b;
+    size_t zw = (size_t)s->zwin * s->scale;
+
+    assert(s->zplane != NULL);
+    for (int r = 0; r < h; ++r)
+        memcpy(dst + (size_t)r * w, s->zplane + (size_t)(y + r) * zw + x, (size_t)w * sizeof *dst);
+}
+
 static int span_or(int span, int fallback)
 {
     return span >= 1 && span <= JBI_PERSP_SPAN_MAX ? span : fallback;
@@ -736,6 +837,8 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->base.checkpoint_begin = soft_checkpoint_begin;
     s->base.checkpoint_rollback = soft_checkpoint_rollback;
     s->base.scanout = jbi_soft_scanout;
+    s->base.depth = soft_depth;
+    s->base.depth_scanout = jbi_soft_depth_scanout;
     s->test.plane_size = test_plane_size;
     s->test.read_raw = test_read_raw;
     s->test.write_raw = test_write_raw;
@@ -744,6 +847,8 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->test.lowres_mark = test_lowres_mark;
     s->test.replicate = test_replicate;
     s->test.persp_spans = test_persp_spans;
+    s->test.depth_size = test_depth_size;
+    s->test.read_depth = test_read_depth;
     s->base.test = &s->test;
     s->base.kind = JBI_BACKEND_SOFTWARE;
     s->log = cfg->log;

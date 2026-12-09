@@ -123,6 +123,27 @@ struct jbi_backend {
     int (*scanout)(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
                    void *pixels, int *width, int *height, int *stride);
 
+    /*
+     * Depth export (src/raster/depth.h, include/jitterbug.h's
+     * jb_set_depth_export). depth: width 1..1024 makes the depth plane, the
+     * window of VRAM columns [0, width) by all 512 rows at the current
+     * scale, every pixel +INFINITY, which the pass displayed (1x at scale
+     * 1, else the scaled one) writes from then on, as fills and transfers
+     * (+INFINITY) do; 0 drops it. Finishes queued work first. At a new
+     * scale (configure) the plane is made again at it, all +INFINITY,
+     * before the scale changes: without it the scale stays (refused as for
+     * the scaled VRAM). Returns a jbi_create_status: JBI_CREATE_NO_MEMORY or
+     * JBI_CREATE_UNSUPPORTED (a device limit) with nothing changed.
+     *
+     * depth_scanout: the plane's pixels of the display area w x h at (x, y)
+     * (1x pixels, wrapping at the VRAM edges, w and h > 0) at the scale N,
+     * w N by h N binary32 bits into dst, rows w N apart; +INFINITY where a
+     * pixel lies outside the window, or there is no plane. Finishes queued
+     * primitives first.
+     */
+    int (*depth)(jbi_backend *b, int width);
+    void (*depth_scanout)(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst);
+
     /* The test-only operations below, or NULL for a backend without them.
        The core never calls them. */
     const jbi_backend_test *test;
@@ -230,6 +251,11 @@ struct jbi_backend_test {
     /* The perspective spans in effect: jbi_config.persp_span and
        persp_span_1x after their defaults (config.h). */
     void (*persp_spans)(const jbi_backend *b, int *span, int *span_1x);
+    /* The depth plane (backend.h, depth) as the released work left it: its
+       size in pixels of the pass displayed (0 x 0 without one), and the
+       w x h pixels at (x, y), inside it, into dst (w apart). */
+    void (*depth_size)(const jbi_backend *b, int *width, int *height);
+    void (*read_depth)(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst);
 };
 
 #endif

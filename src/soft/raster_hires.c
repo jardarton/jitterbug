@@ -172,6 +172,10 @@ typedef struct {
        inside them (hi_rows, hclamp_span). */
     int clamp;
     i64 lo[5], hi[5];
+    /* Depth (raster.h, JBI_ZMARK): written at zrow[x] for x < zw. */
+    uint32_t *zrow;
+    int zw;
+    uint32_t zval;
 } HSpan;
 
 static inline i64 clamp64(i64 a, i64 lo, i64 hi)
@@ -190,6 +194,7 @@ hspan_impl(HSpan *s, const jbi_hires *h, int y, int x0, int x1, const int depth,
     /* 4- and 8-bit texels: neighbouring scaled pixels mostly share one, so
        the last is kept, keyed by its unwindowed coordinates. */
     uint32_t last_key = ~0u, last_texel = 0;
+    uint32_t *zrow = s->zrow;
     int x;
 
     for (x = x0; x < x1; ++x) {
@@ -262,10 +267,13 @@ hspan_impl(HSpan *s, const jbi_hires *h, int y, int x0, int x1, const int depth,
             cg >>= 3;
             cb >>= 3;
         }
-        if (semi && (!depth || stp))
+        if (semi && (!depth || stp)) {
             out = jbi_blend(*dst, cr, cg, cb, s->semi_mode);
-        else
+        } else {
             out = (uint32_t)cr | (uint32_t)cg << 5 | (uint32_t)cb << 10;
+            if (zrow != NULL && x < s->zw)
+                zrow[x] = s->zval;
+        }
         *dst = (uint16_t)(out | stp | s->set_mask);
     next:
         if (gouraud) {
@@ -446,6 +454,11 @@ typedef struct {
     i128 sx[5], sy[5];
     i64 step[5]; /* sx held to the range, for spans in range */
     jbi_persp pp;
+    /* Depth, as raster.c's Tri. */
+    uint32_t *zplane;
+    int zw, zinterp;
+    jbi_depth_rec zr;
+    jbi_persp zp;
 } HTri;
 
 /*
@@ -626,8 +639,12 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
             xr = r->d.x1 + 1;
         if (xl >= xr)
             continue;
+        if (t->zplane != NULL)
+            s->zrow = t->zplane + (size_t)y * (size_t)t->zw;
         if (t->persp) {
             hpersp_span(s, fn, h, &t->pp, y, xl, xr);
+            if (t->zinterp)
+                jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* The values at the centre of scaled pixel (xl, y) relative to its
@@ -636,6 +653,8 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
         dyq = yq + 128 - 128 * (i64)t->n - r->ay;
         if (t->wide) {
             hwide_row(t, s, fn, h, y, xl, xr, dxq, dyq);
+            if (t->zinterp)
+                jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* Out of range somewhere: held to it pixel by pixel, which gives
@@ -663,6 +682,8 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
             s->dvdx = clamp ? t->sx64[4] : t->step[4];
         }
         fn(s, h, y, xl, xr);
+        if (t->zinterp)
+            jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
     }
 }
 
@@ -699,7 +720,8 @@ static void hi_variant(int sel, const HTri *t, HSpan *s, const jbi_rows *rows,
     }
 }
 
-static void draw_htri(const jbi_htri_rec *r, const jbi_rows *rows, const jbi_hires *h)
+static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_rows *rows,
+                      const jbi_hires *h)
 {
     int mode = r->d.mode, textured = r->d.depth != 0, gouraud = (mode & JBI_RM_GOURAUD) != 0;
     int depth_index, i, sel;
@@ -756,6 +778,22 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_rows *rows, const jbi_hir
     s.semi_mode = r->d.semi_mode;
     s.check_mask = (mode & JBI_RM_CHECK_MASK) != 0;
     s.set_mask = (uint32_t)r->d.set_mask;
+    s.zrow = NULL;
+    s.zw = h->zw;
+    s.zval = r->d.zbits;
+    t.zplane = NULL;
+    t.zw = h->zw;
+    t.zinterp = 0;
+    if (h->zplane != NULL &&
+        ((mode & JBI_RM_ZCONST) || ((mode & JBI_RM_ZINTERP) && zr != NULL))) {
+        t.zplane = h->zplane;
+        if (mode & JBI_RM_ZINTERP) {
+            t.zinterp = 1;
+            t.zr = *zr;
+            jbi_persp_planes(&t.zp, &t.zr.w);
+            s.zval = JBI_ZMARK;
+        }
+    }
 
     depth_index = !textured ? 0 : r->d.depth == 4 ? 1 : r->d.depth == 8 ? 2 : 3;
     sel = depth_index * 16 + ((gouraud << 3) | ((mode & JBI_RM_RAW) ? 4 : 0) |
@@ -781,10 +819,12 @@ static void draw_hrect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_h
     uint32_t flat = (uint32_t)(r >> 3) | (uint32_t)(g >> 3) << 5 | (uint32_t)(b >> 3) << 10;
     jbi_tex_source texs = jbi_rec_tex(&rc->d, h->palettes);
     const jbi_tex_source *tex = &texs;
+    int zx1 = h->zplane != NULL && (rc->d.mode & JBI_RM_ZCONST) ? h->zw : 0;
     int px, py;
 
     for (py = y0; py < y1; ++py) {
         uint16_t *row;
+        uint32_t *zrow = NULL;
         int ry, ty, sv, tx, sx, cached = 0x7fffffff;
         uint32_t tv = 0, texel = 0;
 
@@ -793,6 +833,8 @@ static void draw_hrect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_h
             continue;
         }
         row = h->pix + (size_t)py * (size_t)h->width;
+        if (zx1 > 0)
+            zrow = h->zplane + (size_t)py * (size_t)h->zw;
         ry = py - rc->oy;
         ty = ry / n;
         sv = ry - ty * n;
@@ -837,10 +879,13 @@ static void draw_hrect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_h
                 cg = (int)((flat >> 5) & 31);
                 cb = (int)((flat >> 10) & 31);
             }
-            if (semi && (!textured || stp))
+            if (semi && (!textured || stp)) {
                 out = jbi_blend(*dst, cr, cg, cb, rc->d.semi_mode);
-            else
+            } else {
                 out = (uint32_t)cr | (uint32_t)cg << 5 | (uint32_t)cb << 10;
+                if (zrow != NULL && px < zx1)
+                    zrow[px] = rc->d.zbits;
+            }
             *dst = (uint16_t)(out | stp | (uint32_t)rc->d.set_mask);
         next:
             if (++sx == n) {
@@ -855,7 +900,7 @@ static void draw_hrect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_h
 /* Lines */
 
 static void hi_plot(const jbi_hline_rec *ln, const jbi_hires *h, int x, int y, int cr, int cg,
-                    int cb, int dither)
+                    int cb, int dither, uint32_t zv)
 {
     uint16_t *dst = &h->pix[(size_t)y * (size_t)h->width + (size_t)x];
     uint32_t out;
@@ -871,10 +916,13 @@ static void hi_plot(const jbi_hline_rec *ln, const jbi_hires *h, int x, int y, i
     cr >>= 3;
     cg >>= 3;
     cb >>= 3;
-    if (ln->d.mode & JBI_RM_SEMI)
+    if (ln->d.mode & JBI_RM_SEMI) {
         out = jbi_blend(*dst, cr, cg, cb, ln->d.semi_mode);
-    else
+    } else {
         out = (uint32_t)cr | (uint32_t)cg << 5 | (uint32_t)cb << 10;
+        if (zv != JBI_ZMARK && x < h->zw)
+            h->zplane[(size_t)y * (size_t)h->zw + (size_t)x] = zv;
+    }
     *dst = (uint16_t)(out | (uint32_t)ln->d.set_mask);
 }
 
@@ -896,8 +944,13 @@ static inline int line_colour(int c0, i64 g12, int steps, i64 num, i64 den)
     return (int)(v >> GFRAC);
 }
 
-static void draw_hline(const jbi_hline_rec *ln, const jbi_rows *rows, const jbi_hires *h)
+static void draw_hline(const jbi_hline_rec *ln, const jbi_depth_line *zl, const jbi_rows *rows,
+                       const jbi_hires *h)
 {
+    int zmode = h->zplane == NULL                                    ? 0
+                : ln->d.mode & JBI_RM_ZCONST                         ? JBI_RM_ZCONST
+                : (ln->d.mode & JBI_RM_ZINTERP) && zl != NULL ? JBI_RM_ZINTERP
+                                                              : 0;
     int n = ln->n, major = ln->major, swapped = ln->swapped;
     int dither = (ln->d.mode & JBI_RM_DITHER) != 0;
     int ms = ln->ms, me = ln->me, len = ln->len, steps = ln->steps, m, k;
@@ -915,6 +968,11 @@ static void draw_hline(const jbi_hline_rec *ln, const jbi_rows *rows, const jbi_
         int cr = line_colour(ln->c0[0], ln->g12[0], steps, from, den);
         int cg = line_colour(ln->c0[1], ln->g12[1], steps, from, den);
         int cb = line_colour(ln->c0[2], ln->g12[2], steps, from, den);
+        /* The depth at the same fraction (raster.h: JBI_ZMARK for none). */
+        uint32_t zv = zmode == 0               ? JBI_ZMARK
+                      : zmode == JBI_RM_ZCONST ? ln->d.zbits
+                                               : jbi_depth_bits((uint64_t)jbi_depth_line_at(zl, from),
+                                                                zl->frac);
 
         if (major == 0) {
             if (m < cx0 || m >= cx1)
@@ -922,7 +980,7 @@ static void draw_hline(const jbi_hline_rec *ln, const jbi_rows *rows, const jbi_
             for (k = lo; k < lo + n; ++k) {
                 if (k < cy0 || k >= cy1 || !jbi_rows_owns(rows, k))
                     continue;
-                hi_plot(ln, h, m, k, cr, cg, cb, dither);
+                hi_plot(ln, h, m, k, cr, cg, cb, dither, zv);
             }
         } else {
             if (m < cy0 || m >= cy1 || !jbi_rows_owns(rows, m))
@@ -930,7 +988,7 @@ static void draw_hline(const jbi_hline_rec *ln, const jbi_rows *rows, const jbi_
             for (k = lo; k < lo + n; ++k) {
                 if (k < cx0 || k >= cx1)
                     continue;
-                hi_plot(ln, h, k, m, cr, cg, cb, dither);
+                hi_plot(ln, h, k, m, cr, cg, cb, dither, zv);
             }
         }
     }
@@ -960,6 +1018,14 @@ static void draw_hfill(const jbi_fill_rec *f, const jbi_rows *rows, const jbi_hi
                 d[i] = c;
             for (i = 0; i < (w - w0) * n; ++i)
                 d[i] = c;
+            if (h->zplane != NULL) {
+                uint32_t *z = h->zplane + (size_t)row * (size_t)h->zw;
+
+                for (i = x * n; i < (x + w0) * n && i < h->zw; ++i)
+                    z[i] = JBI_DEPTH_FAR;
+                for (i = 0; i < (w - w0) * n && i < h->zw; ++i)
+                    z[i] = JBI_DEPTH_FAR;
+            }
         }
     }
 }
@@ -976,8 +1042,10 @@ void jbi_raster_prim_hires(const jbi_prim *p, const jbi_rows *rows, const jbi_hi
     switch (p->kind) {
     case JBI_PRIM_TRI: {
         jbi_htri_rec r;
+        jbi_depth_rec z;
         if (jbi_rec_htri(&r, p, &ps))
-            draw_htri(&r, rows, h);
+            draw_htri(&r, h->zplane != NULL && jbi_rec_htri_z(&z, &r, p, &ps) ? &z : NULL, rows,
+                      h);
         break;
     }
     case JBI_PRIM_RECT: {
@@ -988,8 +1056,9 @@ void jbi_raster_prim_hires(const jbi_prim *p, const jbi_rows *rows, const jbi_hi
     }
     case JBI_PRIM_LINE: {
         jbi_hline_rec r;
+        jbi_depth_line z;
         if (jbi_rec_hline(&r, p, &ps))
-            draw_hline(&r, rows, h);
+            draw_hline(&r, h->zplane != NULL && jbi_rec_hline_z(&z, &r, p) ? &z : NULL, rows, h);
         break;
     }
     default: {

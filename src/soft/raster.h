@@ -54,6 +54,11 @@ typedef struct jbi_target {
                          pass is the one displayed (no scaled VRAM) */
     int persp_span;   /* pixels between exact perspective values */
     const uint16_t *palettes; /* the palette pool (jbi_tex_source.clut) */
+    /* Depth export (src/raster/depth.h): the depth plane when this pass is
+       the one displayed and export is on, else NULL; zw pixels a row (the
+       window's columns), 512 rows. */
+    uint32_t *zplane;
+    int zw;
 } jbi_target;
 
 /* The scaled pass's target and options. */
@@ -66,6 +71,9 @@ typedef struct jbi_hires {
     const uint16_t *vram; /* the 1x VRAM: 4- and 8-bit texels, CLUTs */
     int persp_span;   /* pixels between exact perspective values */
     const uint16_t *palettes; /* the palette pool (jbi_tex_source.clut) */
+    /* As jbi_target's: zw scaled pixels a row, 512N rows. */
+    uint32_t *zplane;
+    int zw;
 } jbi_hires;
 
 /* 1x pass (raster.c): exactly the console's rasterisation. */
@@ -106,6 +114,15 @@ static inline uint32_t jbi_blend(uint32_t back, int r, int g, int b, int mode)
 extern const signed char jbi_dither_matrix[4][4];
 
 /*
+ * Depth written by a span (raster.c, raster_hires.c): a span function
+ * writes zval at each pixel it writes without blending, in [0, zw) of the
+ * row zrow (NULL: none). A triangle whose depth is interpolated writes
+ * JBI_ZMARK, which no depth is (it is a NaN), and its row is finished by
+ * jbi_zrow_resolve: every marked pixel given its depth.
+ */
+#define JBI_ZMARK 0xffffffffu
+
+/*
  * n / d truncated toward zero, as C divides, for d > 0: by a shift where d
  * is a power of two, as a perspective-correct row's pieces are but its
  * last (persp_span, hpersp_span), since a 64-bit division costs tens of
@@ -119,6 +136,51 @@ static inline int64_t jbi_tdiv_steps(int64_t n, int d)
         return n >= 0 ? (int64_t)((uint64_t)n >> s) : -(int64_t)(((uint64_t)0 - (uint64_t)n) >> s);
     }
     return n / d;
+}
+
+/*
+ * Row y's pixels [xl, xr) of a triangle's depth: its planes zp (the depth
+ * record's W, jbi_persp_planes), and every marked pixel of zrow below zw
+ * given v 2^-frac, the exact v every zp->span pixels from xl and steps
+ * between (depth.h). The row is cut so whatever zw is: only the writes
+ * stop at zw.
+ */
+static inline void jbi_zrow_resolve(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow,
+                                    int zw, int y, int xl, int xr)
+{
+    /* Full-sized, though only W (k = 0) is used: the plane helpers loop
+       to the record's count, which compilers cannot see is 0. */
+    jbi_i128 row[JBI_PERSP_ATTRS + 1], pt[JBI_PERSP_ATTRS + 1], end[JBI_PERSP_ATTRS + 1];
+    int64_t a, b;
+    int x0, x1, e, x, len = zp->span;
+
+    if (xl >= zw)
+        return;
+    jbi_persp_row(zp, y, row);
+    jbi_persp_point(zp, row, xl, pt);
+    a = jbi_depth_eval(zr, pt[0]);
+    for (x0 = xl; x0 < xr && x0 < zw; x0 = x1) {
+        int64_t step = 0;
+
+        x1 = xr - x0 > len ? x0 + len : xr;
+        e = x1 < xr ? x1 : xr - 1;
+        if (e > x0) {
+            if (x1 < xr) {
+                jbi_persp_step(zp, pt);
+                b = jbi_depth_eval(zr, pt[0]);
+            } else {
+                jbi_persp_point(zp, row, e, end);
+                b = jbi_depth_eval(zr, end[0]);
+            }
+            step = jbi_tdiv_steps(b - a, e - x0);
+        } else {
+            b = a;
+        }
+        for (x = x0; x < x1 && x < zw; ++x)
+            if (zrow[x] == JBI_ZMARK)
+                zrow[x] = jbi_depth_bits((uint64_t)(a + (x - x0) * step), zr->frac);
+        a = b;
+    }
 }
 
 #endif

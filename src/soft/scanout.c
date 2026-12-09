@@ -88,3 +88,27 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
     *stride_out = stride;
     return rgb24 ? JBI_SCANOUT_RGB24 : JBI_SCANOUT_BGR555;
 }
+
+/*
+ * The depth of the display area (backend.h, depth_scanout): each scaled
+ * pixel's from the plane where its 1x column lies in the window, else
+ * +INFINITY; rows and columns wrap at the VRAM edges as the picture's do.
+ */
+void jbi_soft_depth_scanout(jbi_backend *b, int x0, int y0, int w, int h, uint32_t *dst)
+{
+    jbi_soft *s = (jbi_soft *)b;
+    int n = s->scale, zw = s->zwin * n, row, col;
+
+    jbi_policy_flush(&s->policy);
+    for (row = 0; row < h * n; ++row) {
+        int y = ((y0 + row / n) & (JBI_VRAM_H - 1)) * n + row % n;
+        const uint32_t *src = s->zplane != NULL ? s->zplane + (size_t)y * (size_t)zw : NULL;
+        uint32_t *d = dst + (size_t)row * (size_t)(w * n);
+
+        for (col = 0; col < w * n; ++col) {
+            int x = ((x0 + col / n) & (JBI_VRAM_W - 1)) * n + col % n;
+
+            d[col] = src != NULL && x < zw ? src[x] : JBI_DEPTH_FAR;
+        }
+    }
+}

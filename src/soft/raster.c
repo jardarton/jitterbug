@@ -124,6 +124,10 @@ typedef struct {
     int check_mask;
     uint32_t set_mask;
     uint16_t *vram; /* the target's */
+    /* Depth (raster.h, JBI_ZMARK): written at zrow[x] for x < zw. */
+    uint32_t *zrow;
+    int zw;
+    uint32_t zval;
 } Span;
 
 /*
@@ -138,6 +142,7 @@ span_impl(Span *s, int y, int x0, int x1, const int depth, const int gouraud,
     uint16_t *vram = s->vram, *row = VROW(vram, y);
     const signed char *dm = jbi_dither_matrix[y & 3];
     i64 r = s->r, g = s->g, b = s->b, u = s->u, v = s->v;
+    uint32_t *zrow = s->zrow;
     int x;
 
     for (x = x0; x < x1; ++x) {
@@ -192,10 +197,13 @@ span_impl(Span *s, int y, int x0, int x1, const int depth, const int gouraud,
             cg >>= 3;
             cb >>= 3;
         }
-        if (semi && (!depth || stp))
+        if (semi && (!depth || stp)) {
             out = blend(*dst, cr, cg, cb, s->semi_mode);
-        else
+        } else {
             out = (uint32_t)cr | (uint32_t)cg << 5 | (uint32_t)cb << 10;
+            if (zrow != NULL && x < s->zw)
+                zrow[x] = s->zval;
+        }
         *dst = (uint16_t)(out | stp | s->set_mask);
     next:
         if (gouraud) {
@@ -310,6 +318,12 @@ typedef struct {
     const jbi_tri_rec *r;
     int gouraud, textured, persp;
     jbi_persp pp;
+    /* Depth: the plane (NULL for none), and for an interpolated one its
+       record and planes (zinterp). */
+    uint32_t *zplane;
+    int zw, zinterp;
+    jbi_depth_rec zr;
+    jbi_persp zp;
 } Tri;
 
 /*
@@ -345,8 +359,12 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             xr = r->d.x1 + 1;
         if (xl >= xr)
             continue;
+        if (t->zplane != NULL)
+            s->zrow = t->zplane + (size_t)y * (size_t)t->zw;
         if (t->persp) {
             persp_span(s, fn, &t->pp, y, xl, xr);
+            if (t->zinterp)
+                jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* The row's start: the record's closed form at (xl, y). */
@@ -362,6 +380,8 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             s->v = r->start[4] + s->dvdx * dx + r->dy[4] * dy;
         }
         fn(s, y, xl, xr);
+        if (t->zinterp)
+            jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
     }
 }
 
@@ -410,7 +430,8 @@ static int variant(const jbi_rec_draw *d)
            ((d->mode & JBI_RM_DITHER) ? 1 : 0);
 }
 
-static void draw_tri(const jbi_tri_rec *r, const jbi_rows *rows, const jbi_target *target)
+static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_rows *rows,
+                     const jbi_target *target)
 {
     Tri t;
     Span s;
@@ -435,6 +456,22 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_rows *rows, const jbi_targe
     s.check_mask = (r->d.mode & JBI_RM_CHECK_MASK) != 0;
     s.set_mask = (uint32_t)r->d.set_mask;
     s.vram = target->vram;
+    s.zrow = NULL;
+    s.zw = target->zw;
+    s.zval = r->d.zbits;
+    t.zplane = NULL;
+    t.zw = target->zw;
+    t.zinterp = 0;
+    if (target->zplane != NULL &&
+        ((r->d.mode & JBI_RM_ZCONST) || ((r->d.mode & JBI_RM_ZINTERP) && zr != NULL))) {
+        t.zplane = target->zplane;
+        if (r->d.mode & JBI_RM_ZINTERP) {
+            t.zinterp = 1;
+            t.zr = *zr;
+            jbi_persp_planes(&t.zp, &t.zr.w);
+            s.zval = JBI_ZMARK;
+        }
+    }
     tri_variant(variant(&r->d), &t, &s, rows);
 }
 
@@ -455,10 +492,12 @@ static void draw_rect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_ta
     int du = rc->du, dv = rc->dv;
     uint32_t flat = (uint32_t)(r >> 3) | (uint32_t)(g >> 3) << 5 | (uint32_t)(b >> 3) << 10;
     jbi_tex_source tex = jbi_rec_tex(&rc->d, target->palettes);
+    int zx1 = target->zplane != NULL && (rc->d.mode & JBI_RM_ZCONST) ? target->zw : 0;
     int px, py;
 
     for (py = y0; py < y1; ++py) {
         uint16_t *row;
+        uint32_t *zrow = NULL;
         uint32_t tv;
 
         if (!jbi_rows_owns(rows, py)) {
@@ -466,6 +505,8 @@ static void draw_rect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_ta
             continue;
         }
         row = VROW(vram, py);
+        if (zx1 > 0)
+            zrow = target->zplane + (size_t)py * (size_t)target->zw;
         tv = (uint32_t)(v + (py - y) * dv);
         for (px = x0; px < x1; ++px) {
             uint16_t *dst = &row[px];
@@ -495,10 +536,13 @@ static void draw_rect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_ta
                 cg = (int)((flat >> 5) & 31);
                 cb = (int)((flat >> 10) & 31);
             }
-            if (semi && (!textured || stp))
+            if (semi && (!textured || stp)) {
                 out = blend(*dst, cr, cg, cb, rc->d.semi_mode);
-            else
+            } else {
                 out = (uint32_t)cr | (uint32_t)cg << 5 | (uint32_t)cb << 10;
+                if (zrow != NULL && px < zx1)
+                    zrow[px] = rc->d.zbits;
+            }
             *dst = (uint16_t)(out | stp | (uint32_t)rc->d.set_mask);
         }
     }
@@ -527,8 +571,13 @@ static inline int line_minor(int num, int n, int half_up)
     return floor_div(2 * num + n - (half_up ? 0 : 1), 2 * n);
 }
 
-static void draw_line(const jbi_line_rec *ln, const jbi_rows *rows, const jbi_target *target)
+static void draw_line(const jbi_line_rec *ln, const jbi_depth_line *zl, const jbi_rows *rows,
+                      const jbi_target *target)
 {
+    int zmode = target->zplane == NULL                              ? 0
+                : ln->d.mode & JBI_RM_ZCONST                        ? JBI_RM_ZCONST
+                : (ln->d.mode & JBI_RM_ZINTERP) && zl != NULL ? JBI_RM_ZINTERP
+                                                              : 0;
     int dx = ln->dx, dy = ln->dy, steps = ln->steps, x_major = ln->x_major, sgn = ln->sgn;
     int semi = (ln->d.mode & JBI_RM_SEMI) != 0;
     int dither = (ln->d.mode & JBI_RM_DITHER) != 0;
@@ -568,10 +617,16 @@ static void draw_line(const jbi_line_rec *ln, const jbi_rows *rows, const jbi_ta
         cr >>= 3;
         cg >>= 3;
         cb >>= 3;
-        if (semi)
+        if (semi) {
             out = blend(*dst, cr, cg, cb, ln->d.semi_mode);
-        else
+        } else {
             out = (uint32_t)cr | (uint32_t)cg << 5 | (uint32_t)cb << 10;
+            if (zmode != 0 && px < target->zw)
+                target->zplane[(size_t)py * (size_t)target->zw + (size_t)px] =
+                    zmode == JBI_RM_ZCONST
+                        ? ln->d.zbits
+                        : jbi_depth_bits((uint64_t)jbi_depth_line_at(zl, i), zl->frac);
+        }
         *dst = (uint16_t)(out | (uint32_t)ln->d.set_mask);
     }
 }
@@ -593,6 +648,15 @@ static void draw_fill(const jbi_fill_rec *f, const jbi_rows *rows, const jbi_tar
         row = VROW(target->vram, yy);
         for (i = 0; i < f->w; ++i)
             row[(f->x + i) & (JBI_VRAM_W - 1)] = c;
+        if (target->zplane != NULL) {
+            uint32_t *zrow = target->zplane + (size_t)yy * (size_t)target->zw;
+
+            for (i = 0; i < f->w; ++i) {
+                int xx = (f->x + i) & (JBI_VRAM_W - 1);
+                if (xx < target->zw)
+                    zrow[xx] = JBI_DEPTH_FAR;
+            }
+        }
     }
 }
 
@@ -608,8 +672,10 @@ void jbi_raster_prim(const jbi_prim *p, const jbi_rows *rows, const jbi_target *
     switch (p->kind) {
     case JBI_PRIM_TRI: {
         jbi_tri_rec r;
+        jbi_depth_rec z;
         if (jbi_rec_tri(&r, p, &ps))
-            draw_tri(&r, rows, t);
+            draw_tri(&r, t->zplane != NULL && jbi_rec_tri_z(&z, &r, p, &ps) ? &z : NULL, rows,
+                     t);
         break;
     }
     case JBI_PRIM_RECT: {
@@ -620,8 +686,9 @@ void jbi_raster_prim(const jbi_prim *p, const jbi_rows *rows, const jbi_target *
     }
     case JBI_PRIM_LINE: {
         jbi_line_rec r;
+        jbi_depth_line z;
         if (jbi_rec_line(&r, p, &ps))
-            draw_line(&r, rows, t);
+            draw_line(&r, t->zplane != NULL && jbi_rec_line_z(&z, &r, p) ? &z : NULL, rows, t);
         break;
     }
     default: {

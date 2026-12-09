@@ -79,6 +79,12 @@ struct jbi_soft {
 
     jbi_soft_checkpoint checkpoint;
 
+    /* Depth export (backend.h, depth): the plane, zwin 1x columns by 512
+       rows at zscale (the scale), binary32 bits; NULL and 0 without. The
+       pass displayed draws into it (target or hires, zbind in soft.c). */
+    uint32_t *zplane;
+    int zwin, zscale;
+
     /* The test-only operations (backend.h), which base.test points at. */
     jbi_backend_test test;
 };
@@ -88,9 +94,14 @@ void jbi_soft_submit(jbi_soft *s, const jbi_prim *p);
 void jbi_soft_flush(jbi_soft *s);
 /* Before a transfer writes a rectangle in both VRAMs. */
 void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h);
-/* Writes a 1x pixel block of the scaled VRAM, honouring the mask bits. */
+/* Writes a 1x pixel block of the scaled VRAM, honouring the mask bits;
+   with zfar, every scaled pixel written in the depth window gets depth
+   +INFINITY too (a transfer, at a scale above 1). */
 void jbi_soft_hires_put(jbi_soft *s, int x, int y, uint16_t pix, int check_mask,
-                        uint16_t set_mask);
+                        uint16_t set_mask, int zfar);
+/* The depth at 1x pixel (x, y) +INFINITY, at 1x, if it is in the window
+   (a transfer wrote it). */
+void jbi_soft_zfar_1x(jbi_soft *s, int x, int y);
 /*
  * The scaled VRAM's N x N block for a 1x pixel, averaged per component
  * (rounded), with the block's first mask bit. Uploaded pixels are
@@ -110,5 +121,6 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
 /* scanout.c */
 int jbi_soft_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
                      void *pixels, int *width, int *height, int *stride);
+void jbi_soft_depth_scanout(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst);
 
 #endif

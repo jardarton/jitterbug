@@ -269,6 +269,8 @@ int main(void)
             ha.vram = vram;
             ha.persp_span = 8;
             ha.palettes = palette;
+            ha.zplane = NULL;
+            ha.zw = 0;
             hb = ha;
             hb.pix = pb;
             for (t = 0; t < PER_SET; ++t) {

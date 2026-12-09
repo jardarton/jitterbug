@@ -154,6 +154,20 @@
  * and columns (x + i) & 1023 for i in [0, w); at scale n each such 1x
  * pixel's n by n block. Every pixel becomes color, with no mask check,
  * set or blend.
+ *
+ * Depth (depth.h), in the pass displayed only (1x at scale 1, else the
+ * scaled one) and only into a backend's depth plane where there is one:
+ * every pixel a record writes without blending (its word is written and
+ * neither JBI_RM_SEMI blends it, for a textured one the texel's bit 15
+ * set) gets, where its column is inside the plane's window, zbits with
+ * JBI_RM_ZCONST, or with JBI_RM_ZINTERP the depth of its depth part
+ * (jbi_rec_*_z): a triangle's from its row's exact values every
+ * persp.span pixels from the row's covered xl, cut as perspective
+ * attributes are above (whatever the window or the pixels kept), stepped
+ * linearly between, a line's at its pixel's colour fraction (1x: step i
+ * of steps; scaled: `from` of 2 len), each v as jbi_depth_bits(v, frac).
+ * Pixels kept (mask, texel 0) and blended ones write none. A fill's
+ * pixels get +INFINITY (JBI_DEPTH_FAR) whenever the backend has a plane.
  */
 #ifndef JBI_RASTER_SETUP_H
 #define JBI_RASTER_SETUP_H
@@ -161,6 +175,7 @@
 #include <stdint.h>
 
 #include "core/prim.h"
+#include "raster/depth.h"
 #include "raster/persp.h"
 #include "raster/wide.h"
 
@@ -182,6 +197,8 @@ enum {
     JBI_RM_CHECK_MASK = 1 << 4, /* pixels with bit 15 set are kept */
     JBI_RM_PERSP = 1 << 5,      /* perspective-correct (persp) */
     JBI_RM_WIDE = 1 << 6,       /* scaled triangle: values need 128 bits */
+    JBI_RM_ZCONST = 1 << 7,     /* writes depth zbits (depth.h) */
+    JBI_RM_ZINTERP = 1 << 8,    /* writes its depth record's (depth.h) */
 };
 
 /* What every record but a fill's starts with. 88 bytes. */
@@ -197,7 +214,7 @@ typedef struct jbi_rec_draw {
     int32_t clut_x, clut_y; /* the CLUT in VRAM */
     uint32_t and_x, or_x, and_y, or_y; /* texture window */
     int32_t clut;           /* palette pool index, or JBI_REC_NO_CLUT */
-    int32_t pad;
+    uint32_t zbits;         /* with JBI_RM_ZCONST, the depth written */
 } jbi_rec_draw;
 
 /* A triangle at 1x. 384 bytes. */
@@ -289,6 +306,19 @@ int jbi_rec_rect(jbi_rect_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_line(jbi_line_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_hline(jbi_hline_rec *r, const jbi_prim *p, const jbi_pass *ps);
 void jbi_rec_fill(jbi_fill_rec *r, const jbi_prim *p, const jbi_pass *ps);
+
+/*
+ * The depth a record with JBI_RM_ZINTERP writes (depth.h), built from the
+ * same primitive and pass as the record: a triangle's (1x, scaled, the
+ * positions its coverage takes) and a line's (1x: over its steps; scaled:
+ * over its colour's fraction, 2 len). Each returns 0 where the record has
+ * no JBI_RM_ZINTERP.
+ */
+int jbi_rec_tri_z(jbi_depth_rec *z, const jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps);
+int jbi_rec_htri_z(jbi_depth_rec *z, const jbi_htri_rec *r, const jbi_prim *p,
+                   const jbi_pass *ps);
+int jbi_rec_line_z(jbi_depth_line *z, const jbi_line_rec *r, const jbi_prim *p);
+int jbi_rec_hline_z(jbi_depth_line *z, const jbi_hline_rec *r, const jbi_prim *p);
 
 /*
  * A scaled line's minor pixel (jbi_hline_rec): the one nearest to

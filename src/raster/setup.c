@@ -59,7 +59,7 @@ AT(jbi_rec_draw, or_x, 68);
 AT(jbi_rec_draw, and_y, 72);
 AT(jbi_rec_draw, or_y, 76);
 AT(jbi_rec_draw, clut, 80);
-AT(jbi_rec_draw, pad, 84);
+AT(jbi_rec_draw, zbits, 84);
 SIZE(jbi_rec_draw, 88);
 
 AT(jbi_persp_rec, zeta, 0);
@@ -73,6 +73,25 @@ AT(jbi_persp_rec, span, 108);
 AT(jbi_persp_rec, attr, 112);
 AT(jbi_persp_rec, pad, 132);
 SIZE(jbi_persp_rec, 136);
+
+AT(jbi_depth_rec, w, 0);
+AT(jbi_depth_rec, n, 136);
+AT(jbi_depth_rec, lo, 152);
+AT(jbi_depth_rec, hi, 156);
+AT(jbi_depth_rec, frac, 160);
+AT(jbi_depth_rec, c, 164);
+SIZE(jbi_depth_rec, 168);
+
+AT(jbi_depth_line, n, 0);
+AT(jbi_depth_line, za, 8);
+AT(jbi_depth_line, zb, 12);
+AT(jbi_depth_line, den, 16);
+AT(jbi_depth_line, lo, 20);
+AT(jbi_depth_line, hi, 24);
+AT(jbi_depth_line, frac, 28);
+AT(jbi_depth_line, c, 32);
+AT(jbi_depth_line, pad, 36);
+SIZE(jbi_depth_line, 40);
 
 AT(jbi_tri_rec, d, 0);
 AT(jbi_tri_rec, start, 88);
@@ -193,7 +212,7 @@ static void draw_state(jbi_rec_draw *d, const jbi_prim *p, const jbi_pass *ps, i
     d->semi_mode = p->semi_mode;
     d->set_mask = p->set_mask;
     d->r = d->g = d->b = 0;
-    d->pad = 0;
+    d->zbits = 0;
     if (textured) {
         d->tpx = p->tex.tpx;
         d->tpy = p->tex.tpy;
@@ -209,6 +228,64 @@ static void draw_state(jbi_rec_draw *d, const jbi_prim *p, const jbi_pass *ps, i
         d->and_x = d->or_x = d->and_y = d->or_y = 0;
         d->clut = JBI_REC_NO_CLUT;
     }
+}
+
+/* zq usable as a depth (depth.h). */
+static int zq_ok(int32_t zq)
+{
+    return zq >= 1 && zq <= JBI_ZQ_MAX;
+}
+
+/*
+ * The depth a record of p writes, in a pass that writes depth (the one
+ * displayed): with JBI_F_DEPTH, front or far as a constant; vertices' depths
+ * (verts of them) as a constant where they are all the same, else
+ * JBI_RM_ZINTERP (the record's depth part, jbi_rec_*_z); front where a
+ * depth is out of range. Nothing without JBI_F_DEPTH.
+ */
+static void depth_state(jbi_rec_draw *d, const jbi_prim *p, int verts)
+{
+    int i, same = 1, ok = 1;
+
+    if (!(p->flags & JBI_F_DEPTH))
+        return;
+    switch (p->zmode) {
+    case JBI_Z_FRONT:
+        d->mode |= JBI_RM_ZCONST;
+        d->zbits = JBI_DEPTH_FRONT;
+        return;
+    case JBI_Z_FAR:
+        d->mode |= JBI_RM_ZCONST;
+        d->zbits = JBI_DEPTH_FAR;
+        return;
+    case JBI_Z_VERTS:
+        for (i = 0; i < verts; ++i) {
+            ok &= zq_ok(p->zq[i]);
+            same &= p->zq[i] == p->zq[0];
+        }
+        if (!ok) {
+            d->mode |= JBI_RM_ZCONST;
+            d->zbits = JBI_DEPTH_FRONT;
+        } else if (same) {
+            d->mode |= JBI_RM_ZCONST;
+            d->zbits = jbi_depth_bits((uint64_t)p->zq[0], p->zexp);
+        } else {
+            d->mode |= JBI_RM_ZINTERP;
+        }
+        return;
+    default:
+        return;
+    }
+}
+
+/* A record whose depth part would have nothing to interpolate (a line of
+   one pixel): its first vertex's depth as a constant. */
+static void depth_const(jbi_rec_draw *d, const jbi_prim *p)
+{
+    if (!(d->mode & JBI_RM_ZINTERP))
+        return;
+    d->mode = (d->mode & ~JBI_RM_ZINTERP) | JBI_RM_ZCONST;
+    d->zbits = jbi_depth_bits((uint64_t)p->zq[0], p->zexp);
 }
 
 /* Whether a perspective triangle's colours (prim.h, u.tri.pattr) differ. */
@@ -359,6 +436,8 @@ int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | (raw ? JBI_RM_RAW : 0) |
                  ((flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) | (dither ? JBI_RM_DITHER : 0) |
                  (persp ? JBI_RM_PERSP : 0);
+    if (ps->persp) /* the pass displayed writes depth */
+        depth_state(&r->d, p, 3);
     r->ax = v[0].x;
     r->ay = v[0].y;
     r->tx = top->x;
@@ -550,6 +629,7 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | (raw ? JBI_RM_RAW : 0) |
                  ((flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) | (dither ? JBI_RM_DITHER : 0) |
                  (persp ? JBI_RM_PERSP : 0) | (wide ? JBI_RM_WIDE : 0);
+    depth_state(&r->d, p, 3);
     r->ax = (int32_t)X[0];
     r->ay = (int32_t)Y[0];
     r->tx = (int32_t)X[top];
@@ -596,6 +676,8 @@ int jbi_rec_rect(jbi_rect_rec *r, const jbi_prim *p, const jbi_pass *ps)
     r->d.b = p->u.rect.b;
     r->d.mode |= (textured && (p->flags & JBI_F_RAW) ? JBI_RM_RAW : 0) |
                  ((p->flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0);
+    if (n > 1 || ps->persp)
+        depth_state(&r->d, p, 1);
     r->ox = p->u.rect.x * n;
     r->oy = p->u.rect.y * n;
     r->u = p->u.rect.u;
@@ -644,6 +726,11 @@ int jbi_rec_line(jbi_line_rec *r, const jbi_prim *p, const jbi_pass *ps)
     /* Every line is dithered, flat or Gouraud (psx-spx, Line Commands). */
     r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | ((p->flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) |
                  (p->dither && ps->dither ? JBI_RM_DITHER : 0);
+    if (ps->persp) {
+        depth_state(&r->d, p, 2);
+        if (steps == 0)
+            depth_const(&r->d, p);
+    }
     /* Colours as the console steps them: the first vertex's plus half a
        unit, and per step the difference over the steps with GFRAC
        fractional bits, truncated toward zero, as for polygons
@@ -750,6 +837,9 @@ int jbi_rec_hline(jbi_hline_rec *r, const jbi_prim *p, const jbi_pass *ps)
     r->major = major;
     r->n = n;
     r->steps = steps;
+    depth_state(&r->d, p, 2);
+    if (r->len == 0)
+        depth_const(&r->d, p);
     return 1;
 }
 
@@ -766,4 +856,53 @@ void jbi_rec_fill(jbi_fill_rec *r, const jbi_prim *p, const jbi_pass *ps)
     r->color = p->u.fill.color;
     r->n = ps->scale;
     r->pad = 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Depth (depth.h) */
+
+int jbi_rec_tri_z(jbi_depth_rec *z, const jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    const jbi_vertex *v = p->u.tri.v;
+    int64_t X[3], Y[3];
+    int i;
+
+    if (!(r->d.mode & JBI_RM_ZINTERP))
+        return 0;
+    for (i = 0; i < 3; ++i) {
+        X[i] = (int64_t)v[i].x * 256;
+        Y[i] = (int64_t)v[i].y * 256;
+    }
+    return jbi_depth_rec_setup(z, X, Y, p->zq, p->zexp, ps->persp_span);
+}
+
+int jbi_rec_htri_z(jbi_depth_rec *z, const jbi_htri_rec *r, const jbi_prim *p,
+                   const jbi_pass *ps)
+{
+    int64_t X[3], Y[3];
+    int i;
+
+    if (!(r->d.mode & JBI_RM_ZINTERP))
+        return 0;
+    for (i = 0; i < 3; ++i) {
+        X[i] = (int64_t)p->u.tri.qx[i] * ps->scale;
+        Y[i] = (int64_t)p->u.tri.qy[i] * ps->scale;
+    }
+    return jbi_depth_rec_setup(z, X, Y, p->zq, p->zexp, ps->persp_span);
+}
+
+int jbi_rec_line_z(jbi_depth_line *z, const jbi_line_rec *r, const jbi_prim *p)
+{
+    if (!(r->d.mode & JBI_RM_ZINTERP))
+        return 0;
+    jbi_depth_line_setup(z, p->zq[0], p->zq[1], r->steps, p->zexp);
+    return 1;
+}
+
+int jbi_rec_hline_z(jbi_depth_line *z, const jbi_hline_rec *r, const jbi_prim *p)
+{
+    if (!(r->d.mode & JBI_RM_ZINTERP))
+        return 0;
+    jbi_depth_line_setup(z, p->zq[0], p->zq[1], 2 * r->len, p->zexp);
+    return 1;
 }

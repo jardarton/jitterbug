@@ -55,6 +55,9 @@ enum {
        1x VRAM, or not into the scaled one. */
     JBI_F_NO_1X = 1 << 5,
     JBI_F_NO_SCALED = 1 << 6,
+    /* Depth export (src/raster/depth.h): zmode, zexp and zq say what depth
+       the primitive writes. Without it, it writes none. */
+    JBI_F_DEPTH = 1 << 7,
 };
 
 /* Kinds. The decoder submits triangles, rectangles and lines; fills reach
@@ -99,6 +102,13 @@ typedef struct jbi_prim {
     uint16_t set_mask;
     int16_t clip_x0, clip_y0, clip_x1, clip_y1;
     int16_t row0, row1;  /* 1x rows the primitive can touch, inclusive */
+    /* With JBI_F_DEPTH (src/raster/depth.h): JBI_Z_*, and with JBI_Z_VERTS
+       each vertex's depth zq (1..JBI_ZQ_MAX, in the order of u.tri.v or
+       u.line.v; a rectangle's in zq[0]) at zq 2^-zexp. */
+    uint8_t zmode;
+    uint8_t zpad;
+    int16_t zexp;
+    int32_t zq[3];
     jbi_tex_source tex;
     union {
         struct {

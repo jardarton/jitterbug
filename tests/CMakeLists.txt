@@ -531,6 +531,16 @@ if(NOT MSVC)
   target_link_libraries(test_persp_exact PRIVATE m)
 endif()
 
+# depth_exact: depth export's integer arithmetic (src/raster/depth.h):
+# the binary32 conversion against the host's correctly rounded one, and
+# triangles' and lines' depths against exact quotients, on a seeded fuzz;
+# the record and plane forms of a triangle's W agree. __int128, so not
+# with MSVC.
+if(NOT MSVC)
+  jb_seed_test(depth_exact depth_exact.c)
+  target_link_libraries(test_depth_exact PRIVATE m)
+endif()
+
 # seed_fixes: the seed's small defects, fixed without changing a pixel.
 jb_seed_test(seed_fixes seed_fixes.c)
 target_link_libraries(test_seed_fixes PRIVATE jb_test_backend)

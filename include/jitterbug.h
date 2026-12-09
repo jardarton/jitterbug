@@ -448,7 +448,8 @@ JB_API const char *jb_error_string(const jb_context *jb);
  * JB_ERROR_UNSUPPORTED, when the backend's device cannot hold the new
  * scale's VRAM for another reason (on Vulkan, a limit of the device or the
  * driver refusing it; the log says which), and JB_ERROR_DEVICE_LOST once
- * the device has failed (jb_check).
+ * the device has failed (jb_check). With depth export on, the new scale's
+ * depth plane counts too (jb_set_depth_export).
  *
  * jb_set_threads: jb_config.threads, with its range; the pixels do not
  * depend on it, and nothing drawn changes. The same value as now does
@@ -1169,9 +1170,10 @@ JB_API uint32_t jb_gte_read(jb_context *jb, int reg);
 /*
  * Runs the command (JB_GTE_*, 0..0x1FFFFFF) as the console's GTE does:
  * FLAG is cleared first and then holds what the command overflowed or
- * saturated; read it as register JB_GTE_FLAG. With precise_vertices or
- * perspective_correct on, RTPS and RTPT also remember each vertex they
- * project (jb_config), which changes no register.
+ * saturated; read it as register JB_GTE_FLAG. With precise_vertices,
+ * perspective_correct or depth export (jb_set_depth_export) on, RTPS and
+ * RTPT also remember each vertex they project (jb_config), which changes
+ * no register.
  * Errors: jb NULL; JB_ERROR_INVALID_ARGUMENT for a value above 25 bits
  * (pass the immediate, not the whole cop2 instruction);
  * JB_ERROR_UNSUPPORTED, with nothing changed, for a command number (bits
@@ -1180,12 +1182,12 @@ JB_API uint32_t jb_gte_read(jb_context *jb, int reg);
 JB_API jb_result jb_gte_command(jb_context *jb, uint32_t command);
 
 /*
- * Forgets the projections the GTE has remembered for precise_vertices and
- * perspective_correct. Call it once a frame, before that frame's RTPS and
+ * Forgets the projections the GTE has remembered for precise_vertices,
+ * perspective_correct and depth export. Call it once a frame, before that frame's RTPS and
  * RTPT: a primitive is matched with projections made since the last call,
  * by its vertices' positions, so last frame's could otherwise move this
  * frame's vertices that land on the same pixels. Projections are
- * remembered only while one of the two options is on; turning both off
+ * remembered only while one of the three options is on; turning all off
  * stops that without forgetting what is there, and this call forgets it
  * whether or not an option is on. The memory is a fixed size, and a busy
  * frame can lose older projections before it is full. A vertex with no
@@ -1205,8 +1207,8 @@ JB_API jb_result jb_gte_begin_frame(jb_context *jb);
  * jb_gte_write, jb_gte_command and jb_gte_read calls given with it, on the
  * context's GTE: the registers end as that sequence leaves them, so these
  * mix freely with a program's own register work, and with
- * precise_vertices or perspective_correct on jb_gte_project's projections
- * are remembered as jb_gte_command's are. A failing call writes nothing.
+ * precise_vertices, perspective_correct or depth export on
+ * jb_gte_project's projections are remembered as jb_gte_command's are. A failing call writes nothing.
  * None of them allocates.
  *
  * Fixed point: a matrix element, a unit vector's component and a light

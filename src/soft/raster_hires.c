@@ -172,10 +172,12 @@ typedef struct {
        inside them (hi_rows, hclamp_span). */
     int clamp;
     i64 lo[5], hi[5];
-    /* Depth (raster.h, JBI_ZMARK): written at zrow[x] for x < zw. */
+    /* Depth (raster.h, JBI_ZMARK): written at zrow[x] for x < zw, by the
+       depth variants alone (hspan_z_*), as raster.c's Span. */
     uint32_t *zrow;
     int zw;
     uint32_t zval;
+    int gouraud, raw, semi, dither;
 } HSpan;
 
 static inline i64 clamp64(i64 a, i64 lo, i64 hi)
@@ -185,7 +187,8 @@ static inline i64 clamp64(i64 a, i64 lo, i64 hi)
 
 static JBI_ALWAYS_INLINE void
 hspan_impl(HSpan *s, const jbi_hires *h, int y, int x0, int x1, const int depth,
-           const int gouraud, const int raw, const int semi, const int dither, const int clamp)
+           const int gouraud, const int raw, const int semi, const int dither, const int clamp,
+           const int z)
 {
     uint16_t *row = h->pix + (size_t)y * (size_t)h->width;
     const uint16_t *vram = h->vram;
@@ -271,7 +274,7 @@ hspan_impl(HSpan *s, const jbi_hires *h, int y, int x0, int x1, const int depth,
             out = jbi_blend(*dst, cr, cg, cb, s->semi_mode);
         } else {
             out = (uint32_t)cr | (uint32_t)cg << 5 | (uint32_t)cb << 10;
-            if (zrow != NULL && x < s->zw)
+            if (z && x < s->zw)
                 zrow[x] = s->zval;
         }
         *dst = (uint16_t)(out | stp | s->set_mask);
@@ -290,14 +293,28 @@ hspan_impl(HSpan *s, const jbi_hires *h, int y, int x0, int x1, const int depth,
 
 /* Each variant has a loop that holds values to their ranges and one that
    need not, chosen once a span (HSpan's clamp). */
+#define HSPAN_Z(D)                                                                   \
+    static JBI_NOINLINE void hspan_z_##D(HSpan *s, const jbi_hires *h, int y, int x0, \
+                                         int x1)                                      \
+    {                                                                                \
+        hspan_impl(s, h, y, x0, x1, D, s->gouraud, s->raw, s->semi, s->dither, s->clamp, \
+                   1);                                                               \
+    }
+HSPAN_Z(0)
+HSPAN_Z(4)
+HSPAN_Z(8)
+HSPAN_Z(15)
+
 #define HSPAN_FN(D, G, R, S, T)                                                      \
     static void hspan_##D##_##G##R##S##T(HSpan *s, const jbi_hires *h, int y, int x0, \
                                          int x1)                                      \
     {                                                                                \
-        if (s->clamp)                                                                \
-            hspan_impl(s, h, y, x0, x1, D, G, R, S, T, 1);                            \
+        if (s->zrow != NULL)                                                         \
+            hspan_z_##D(s, h, y, x0, x1);                                            \
+        else if (s->clamp)                                                           \
+            hspan_impl(s, h, y, x0, x1, D, G, R, S, T, 1, 0);                         \
         else                                                                         \
-            hspan_impl(s, h, y, x0, x1, D, G, R, S, T, 0);                            \
+            hspan_impl(s, h, y, x0, x1, D, G, R, S, T, 0, 0);                         \
     }
 #define HSPAN_FNS_D(D)                                                        \
     HSPAN_FN(D, 0, 0, 0, 0) HSPAN_FN(D, 0, 0, 0, 1) HSPAN_FN(D, 0, 0, 1, 0)    \
@@ -778,6 +795,10 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
     s.semi_mode = r->d.semi_mode;
     s.check_mask = (mode & JBI_RM_CHECK_MASK) != 0;
     s.set_mask = (uint32_t)r->d.set_mask;
+    s.gouraud = gouraud;
+    s.raw = (mode & JBI_RM_RAW) != 0;
+    s.semi = (mode & JBI_RM_SEMI) != 0;
+    s.dither = (mode & JBI_RM_DITHER) != 0;
     s.zrow = NULL;
     s.zw = h->zw;
     s.zval = r->d.zbits;

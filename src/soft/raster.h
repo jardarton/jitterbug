@@ -143,10 +143,11 @@ static inline int64_t jbi_tdiv_steps(int64_t n, int d)
  * record's W, jbi_persp_planes), and every marked pixel of zrow below zw
  * given v 2^-frac, the exact v every zp->span pixels from xl and steps
  * between (depth.h). The row is cut so whatever zw is: only the writes
- * stop at zw.
+ * stop at zw. Not inlined into each span variant (a copy a file).
  */
-static inline void jbi_zrow_resolve(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow,
-                                    int zw, int y, int xl, int xr)
+
+static inline void jbi_zrow_resolve(const jbi_depth_rec *zr, const jbi_persp *zp,
+                                    uint32_t *zrow, int zw, int y, int xl, int xr)
 {
     /* Full-sized, though only W (k = 0) is used: the plane helpers loop
        to the record's count, which compilers cannot see is 0. */

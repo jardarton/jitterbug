@@ -124,10 +124,14 @@ typedef struct {
     int check_mask;
     uint32_t set_mask;
     uint16_t *vram; /* the target's */
-    /* Depth (raster.h, JBI_ZMARK): written at zrow[x] for x < zw. */
+    /* Depth (raster.h, JBI_ZMARK): written at zrow[x] for x < zw. With a
+       row, the span goes to the depth variant of its texture depth
+       (span_z_*), which takes the mode bits from these at run time, so
+       that the variants without depth have no trace of it. */
     uint32_t *zrow;
     int zw;
     uint32_t zval;
+    int gouraud, raw, semi, dither;
 } Span;
 
 /*
@@ -137,7 +141,7 @@ typedef struct {
  */
 static JBI_ALWAYS_INLINE void
 span_impl(Span *s, int y, int x0, int x1, const int depth, const int gouraud,
-          const int raw, const int semi, const int dither)
+          const int raw, const int semi, const int dither, const int z)
 {
     uint16_t *vram = s->vram, *row = VROW(vram, y);
     const signed char *dm = jbi_dither_matrix[y & 3];
@@ -201,7 +205,7 @@ span_impl(Span *s, int y, int x0, int x1, const int depth, const int gouraud,
             out = blend(*dst, cr, cg, cb, s->semi_mode);
         } else {
             out = (uint32_t)cr | (uint32_t)cg << 5 | (uint32_t)cb << 10;
-            if (zrow != NULL && x < s->zw)
+            if (z && x < s->zw)
                 zrow[x] = s->zval;
         }
         *dst = (uint16_t)(out | stp | s->set_mask);
@@ -218,10 +222,24 @@ span_impl(Span *s, int y, int x0, int x1, const int depth, const int gouraud,
     }
 }
 
+#define SPAN_Z(D)                                                             \
+    static JBI_NOINLINE void span_z_##D(Span *s, int y, int x0, int x1)       \
+    {                                                                         \
+        span_impl(s, y, x0, x1, D, s->gouraud, s->raw, s->semi, s->dither, 1); \
+    }
+SPAN_Z(0)
+SPAN_Z(4)
+SPAN_Z(8)
+SPAN_Z(15)
+
 #define SPAN_FN(D, G, R, S, T)                                                \
     static void span_##D##_##G##R##S##T(Span *s, int y, int x0, int x1)       \
     {                                                                         \
-        span_impl(s, y, x0, x1, D, G, R, S, T);                               \
+        if (s->zrow != NULL) {                                                \
+            span_z_##D(s, y, x0, x1);                                         \
+            return;                                                           \
+        }                                                                     \
+        span_impl(s, y, x0, x1, D, G, R, S, T, 0);                            \
     }
 #define SPAN_FNS_D(D)                                                         \
     SPAN_FN(D, 0, 0, 0, 0) SPAN_FN(D, 0, 0, 0, 1) SPAN_FN(D, 0, 0, 1, 0)       \
@@ -456,6 +474,10 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     s.check_mask = (r->d.mode & JBI_RM_CHECK_MASK) != 0;
     s.set_mask = (uint32_t)r->d.set_mask;
     s.vram = target->vram;
+    s.gouraud = t.gouraud;
+    s.raw = (r->d.mode & JBI_RM_RAW) != 0;
+    s.semi = (r->d.mode & JBI_RM_SEMI) != 0;
+    s.dither = (r->d.mode & JBI_RM_DITHER) != 0;
     s.zrow = NULL;
     s.zw = target->zw;
     s.zval = r->d.zbits;

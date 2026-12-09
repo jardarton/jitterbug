@@ -1183,18 +1183,18 @@ JB_API jb_result jb_gte_command(jb_context *jb, uint32_t command);
 
 /*
  * Forgets the projections the GTE has remembered for precise_vertices,
- * perspective_correct and depth export. Call it once a frame, before that frame's RTPS and
- * RTPT: a primitive is matched with projections made since the last call,
- * by its vertices' positions, so last frame's could otherwise move this
- * frame's vertices that land on the same pixels. Projections are
- * remembered only while one of the three options is on; turning all off
- * stops that without forgetting what is there, and this call forgets it
- * whether or not an option is on. The memory is a fixed size, and a busy
- * frame can lose older projections before it is full. A vertex with no
- * remembered projection at its position is drawn the normal way, as with
- * the options off. jb_begin_frame calls it (The frame); a program that
- * draws at the console level without frames calls it itself, as the
- * display commands do not mark a frame.
+ * perspective_correct and depth export. Call it once a frame, before that
+ * frame's RTPS and RTPT: a primitive is matched with projections made
+ * since the last call, by its vertices' positions, so last frame's could
+ * otherwise move this frame's vertices that land on the same pixels.
+ * Projections are remembered only while one of the three options is on;
+ * turning all off stops that without forgetting what is there, and this
+ * call forgets it whether or not an option is on. The memory is a fixed
+ * size, and a busy frame can lose older projections before it is full. A
+ * vertex with no remembered projection at its position is drawn the normal
+ * way, as with the options off. jb_begin_frame calls it (The frame); a
+ * program that draws at the console level without frames calls it itself,
+ * as the display commands do not mark a frame.
  * Errors: jb NULL.
  */
 JB_API jb_result jb_gte_begin_frame(jb_context *jb);
@@ -1208,8 +1208,8 @@ JB_API jb_result jb_gte_begin_frame(jb_context *jb);
  * context's GTE: the registers end as that sequence leaves them, so these
  * mix freely with a program's own register work, and with
  * precise_vertices, perspective_correct or depth export on
- * jb_gte_project's projections are remembered as jb_gte_command's are. A failing call writes nothing.
- * None of them allocates.
+ * jb_gte_project's projections are remembered as jb_gte_command's are. A
+ * failing call writes nothing. None of them allocates.
  *
  * Fixed point: a matrix element, a unit vector's component and a light
  * level are 4.12, so JB_GTE_ONE (4096) is 1.0.

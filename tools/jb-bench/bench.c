@@ -32,6 +32,10 @@
  *                       the thread count then picks the queue policy's
  *                       mode (one: each primitive drawn at once; more:
  *                       queued), as it does for soft
+ *     --depth           depth export on in every context
+ *                       (jb_set_depth_export), and each timed frame's
+ *                       depths read (jb_frame_depth) after jb_frame, in
+ *                       jb_frame's time
  *     --frames N        timed frames per configuration (120)
  *     --warmup N        frames drawn first, untimed (10)
  *     --max-time S      stop a configuration after S seconds once it has
@@ -44,7 +48,9 @@
  *                       thread counts and options and compare their hashes
  *                       with the ones stored here; exit status 1 on any
  *                       difference. Times nothing. With --backend vk (given
- *                       first), on Vulkan, against the same hashes.
+ *                       first), on Vulkan, against the same hashes; with
+ *                       --depth (given first), with depth export on, which
+ *                       must give them too.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -76,6 +82,7 @@ enum { NWORKLOADS = sizeof all_workloads / sizeof all_workloads[0] };
 static const char *const option_names[2] = {"off", "on"};
 static const char *const backend_names[2] = {"soft", "vk"};
 static int backend; /* 0 soft, 1 vk (--backend) */
+static int depth_export; /* --depth */
 
 typedef struct {
     int workload, options, scale, threads;
@@ -181,6 +188,12 @@ static workload *start(int wi, int options, int scale, int threads)
     if (w == NULL)
         fprintf(stderr, "jb-bench: %s at %dx, %d threads: cannot start: %s\n",
                 all_workloads[wi]->name, scale, threads, jb_result_string(r));
+    if (w != NULL && depth_export && (r = jb_set_depth_export(w->jb, 1)) != JB_OK) {
+        fprintf(stderr, "jb-bench: %s at %dx, %d threads: no depth export: %s\n",
+                all_workloads[wi]->name, scale, threads, jb_result_string(r));
+        w->destroy(w);
+        w = NULL;
+    }
     return w;
 }
 
@@ -267,6 +280,8 @@ static int run(int wi, int options, int scale, int threads, int frames, int warm
             r = jb_vram_read(w->jb, 1023, 511, 1, 1, &probe);
         t1 = now_ms();
         px = jb_frame(w->jb, &fw, &fh);
+        if (px != NULL && depth_export && jb_frame_depth(w->jb, NULL, NULL) == NULL)
+            px = NULL;
         t2 = now_ms();
         if (r != JB_OK || px == NULL) {
             fprintf(stderr, "jb-bench: frame %u failed: %s\n", seq_frame(k), jb_error_string(w->jb));
@@ -708,6 +723,8 @@ int main(int argc, char **argv)
             csv = 1;
         else if (strcmp(o, "--stats") == 0)
             stats_only = 1;
+        else if (strcmp(o, "--depth") == 0)
+            depth_export = 1;
         else if (strcmp(o, "--quick") == 0) {
             scales[0] = 1, scales[1] = 2, nscale = 2;
             threads[0] = 1, threads[1] = 0, nthr = 2;
@@ -740,8 +757,8 @@ int main(int argc, char **argv)
     print_machine(markdown, csv);
     printf(csv ? "# " : markdown ? "- " : "");
     printf("frames: %d timed per configuration after %d warm-up (at most %.0f s each once 30 "
-           "are done)\n",
-           frames, warmup, max_time);
+           "are done)%s\n",
+           frames, warmup, max_time, depth_export ? "; depth export on, jb_frame_depth timed" : "");
 
     /* What the workloads draw, measured at 1x over frames 0..359. */
     if (!csv) {

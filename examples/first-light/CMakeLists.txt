@@ -50,6 +50,15 @@ if(JB_TESTS)
   if(JB_THREADS)
     add_test(NAME first_light_4t COMMAND first-light-headless --threads 4 --expect ${_fl_expected})
   endif()
+  # With depth export (expected-depth.txt): the frames' depths hashed after
+  # their pixels, at 1x to 8x, on 1 and 4 threads (and on Vulkan below).
+  set(_fl_expected_depth ${CMAKE_CURRENT_SOURCE_DIR}/expected-depth.txt)
+  add_test(NAME first_light_depth
+    COMMAND first-light-headless --threads 1 --expect ${_fl_expected_depth})
+  if(JB_THREADS)
+    add_test(NAME first_light_depth_4t
+      COMMAND first-light-headless --threads 4 --expect ${_fl_expected_depth})
+  endif()
   # The scene when a frame cannot begin (test_scene.c).
   add_executable(first-light-scene-test test_scene.c)
   target_link_libraries(first-light-scene-test PRIVATE first_light_scene)
@@ -80,7 +89,9 @@ endif()
 if(JB_TESTS AND TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
   add_test(NAME first_light_vk
     COMMAND first-light-headless-vk --threads 1 --expect ${_fl_expected})
-  set(_fl_vk first_light_vk)
+  add_test(NAME first_light_depth_vk
+    COMMAND first-light-headless-vk --threads 1 --expect ${_fl_expected_depth})
+  set(_fl_vk first_light_vk first_light_depth_vk)
   if(JB_THREADS)
     add_test(NAME first_light_4t_vk
       COMMAND first-light-headless-vk --threads 4 --expect ${_fl_expected})
@@ -95,6 +106,9 @@ if(NOT EMSCRIPTEN)
   add_custom_target(first_light_record
     COMMAND first-light-headless --record ${CMAKE_CURRENT_SOURCE_DIR}/expected.txt
     COMMENT "Re-recording examples/first-light/expected.txt" VERBATIM)
+  add_custom_target(first_light_depth_record
+    COMMAND first-light-headless --record ${CMAKE_CURRENT_SOURCE_DIR}/expected-depth.txt
+    COMMENT "Re-recording examples/first-light/expected-depth.txt" VERBATIM)
 endif()
 
 if(NOT EMSCRIPTEN)

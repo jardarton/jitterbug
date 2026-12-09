@@ -52,10 +52,13 @@ jb_install_tool(jb-bench)
 # every thread count. Nothing is timed.
 if(JB_TESTS)
   add_test(NAME jb_bench_check COMMAND jb-bench --check)
+  # The same hashes with depth export on: it changes no pixel.
+  add_test(NAME jb_bench_check_depth COMMAND jb-bench --depth --check)
   # And on Vulkan, against the same hashes, in the Vulkan tests'
   # environment (tests/CMakeLists.txt, jb_vk_force_tests).
   if(_jb_bench_vk AND COMMAND jb_vk_force_tests)
     add_test(NAME jb_bench_check_vk COMMAND jb-bench --backend vk --check)
-    jb_vk_force_tests(jb_bench_check_vk)
+    add_test(NAME jb_bench_check_depth_vk COMMAND jb-bench --backend vk --depth --check)
+    jb_vk_force_tests(jb_bench_check_vk jb_bench_check_depth_vk)
   endif()
 endif()

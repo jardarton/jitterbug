@@ -70,6 +70,10 @@ if(JB_TESTS)
   if(JB_THREADS)
     add_test(NAME demo_4t COMMAND demo-headless --threads 4 --expect ${_demo_expected})
   endif()
+  # Every run again with depth export on (its depths read each tick, not
+  # hashed): the same frames, which it must not change.
+  add_test(NAME demo_depth
+    COMMAND demo-headless --threads 4 --depth 1 --expect ${_demo_expected})
   # demo_vk, demo_4t_vk: every run on one thread and four with jb_create
   # forced onto Vulkan (tests/vk_force.c, jb_vk_force), on lavapipe with
   # validation, where the tests build has it: tour among them, made at 1x

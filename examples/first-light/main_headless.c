@@ -13,6 +13,9 @@
  *     --widescreen 0|1  the 16:9 display, 427 x 240 (0)
  *     --float 0|1       the float geometry path instead of the GTE (0)
  *     --clut-cache 0|1  the CLUT cache (1)
+ *     --depth 0|1       depth export (jb_set_depth_export) (0): each
+ *                       frame's depths (jb_frame_depth's floats) go into
+ *                       the hash of all the frames after its RGBA bytes
  *     --pause-at F      pause at frame F: every later frame draws scene
  *                       frame F again, as a paused window does (none)
  *     --threads T       rasterising threads (1; 0 for one per CPU)
@@ -26,8 +29,10 @@
  *
  * FILE (expected.txt) has a run a line, '#' starting a comment line:
  *   name frames scale precise perspective dither widescreen float clutcache hash
- * columns separated by spaces or tabs. A run's columns become the options
- * above (--frames N --scale S ... --clut-cache C) and go through the same
+ * columns separated by spaces or tabs, or with an eleventh, depth, before
+ * the hash (expected-depth.txt's). A run's columns become the options
+ * above (--frames N --scale S ... --clut-cache C [--depth D]) and go
+ * through the same
  * parser as the command line, so a run draws exactly what those options
  * draw; --threads applies to every run. After each run --expect also checks
  * that the switches reached the context where the picture cannot show it
@@ -71,7 +76,7 @@
 #include <windows.h> /* CreateFileA, MoveFileExA (rename does not replace a file there) */
 #endif
 
-enum { MAX_ASKED = 64, MAX_RUNS = 32, COLUMNS = 10 };
+enum { MAX_ASKED = 64, MAX_RUNS = 32, COLUMNS = 10, COLUMNS_DEPTH = 11 };
 
 typedef struct {
     unsigned frame;
@@ -84,6 +89,7 @@ typedef struct {
     unsigned frames;
     long pause_at; /* -1: none */
     int threads;
+    int depth; /* --depth */
     unsigned hash_at[MAX_ASKED];
     int nhash;
     png_request png[MAX_ASKED];
@@ -94,7 +100,8 @@ typedef struct {
 /* A run of FILE: its columns as written, and where its hash column is in
    the file's text (for --record). */
 typedef struct {
-    char col[COLUMNS][32];
+    char col[COLUMNS_DEPTH][32];
+    int ncol; /* COLUMNS, or COLUMNS_DEPTH with a depth column */
     unsigned long long hash;
     size_t hash_at, hash_end;
 } run;
@@ -160,6 +167,8 @@ static int parse_options(int argc, char **argv, int first, options *o)
             o->sw.geometry = v ? JB_GEOMETRY_FLOAT : JB_GEOMETRY_GTE;
         else if (strcmp(a, "--clut-cache") == 0 && more >= 1)
             ok = number(a, argv[++i], 0, 1, &v), o->sw.clut_cache = (int)v;
+        else if (strcmp(a, "--depth") == 0 && more >= 1)
+            ok = number(a, argv[++i], 0, 1, &v), o->depth = (int)v;
         else if (strcmp(a, "--pause-at") == 0 && more >= 1)
             ok = number(a, argv[++i], 0, MAX_FRAME, &v), o->pause_at = v;
         else if (strcmp(a, "--record") == 0 && more >= 1)
@@ -255,6 +264,11 @@ static int render(const options *o, int forwarding, unsigned long long *all)
         fprintf(stderr, "first-light: cannot start: %s\n", jb_result_string(r));
         return 1;
     }
+    if (o->depth && (r = jb_set_depth_export(scene.jb, 1)) != JB_OK) {
+        fprintf(stderr, "first-light: no depth export: %s\n", jb_result_string(r));
+        fl_scene_free(&scene);
+        return 1;
+    }
     *all = fnv_basis;
     for (f = 0; f < o->frames && status == 0; ++f) {
         unsigned shown = o->pause_at >= 0 && f > (unsigned long)o->pause_at
@@ -276,6 +290,18 @@ static int render(const options *o, int forwarding, unsigned long long *all)
         }
         bytes = (size_t)w * (size_t)h * 4;
         *all = fnv1a(*all, px, bytes);
+        if (o->depth) {
+            /* the depths, as their bytes (the floats' own, little-endian) */
+            int zw = 0, zh = 0;
+            const float *z = jb_frame_depth(scene.jb, &zw, &zh);
+
+            if (z == NULL || zw != w || zh != h) {
+                fprintf(stderr, "first-light: frame %u: no depths\n", f);
+                status = 1;
+                break;
+            }
+            *all = fnv1a(*all, (const uint8_t *)z, (size_t)zw * (size_t)zh * sizeof *z);
+        }
         for (i = 0; i < o->nhash; ++i)
             if (o->hash_at[i] == f)
                 printf("frame %u: %016llx\n", f, fnv1a(fnv_basis, px, bytes));
@@ -407,8 +433,9 @@ static int is_space(char c)
 
 /* The runs of a file's text: '#' first on a line makes it a comment, a line
    of nothing but white space is skipped, and any other line is a run of
-   COLUMNS columns separated by spaces or tabs, its hash 1 to 16 hex
-   digits. 0, or 2 (refused) with the reason. */
+   COLUMNS columns (or COLUMNS_DEPTH, with depth before the hash) separated
+   by spaces or tabs, its hash, the last, 1 to 16 hex digits. 0, or 2
+   (refused) with the reason. */
 static int read_runs(const char *path, const char *text, run *runs, int *n)
 {
     const char *line = text;
@@ -431,25 +458,25 @@ static int read_runs(const char *path, const char *text, run *runs, int *n)
                     ++p;
                 if ((size_t)(p - start) >= sizeof r->col[0])
                     too_long = 1;
-                else if (c < COLUMNS && *n < MAX_RUNS) {
+                else if (c < COLUMNS_DEPTH && *n < MAX_RUNS) {
                     memcpy(r->col[c], start, (size_t)(p - start));
                     r->col[c][p - start] = '\0';
-                    if (c == COLUMNS - 1)
-                        r->hash_at = (size_t)(start - text), r->hash_end = (size_t)(p - text);
+                    r->hash_at = (size_t)(start - text), r->hash_end = (size_t)(p - text);
                 }
                 ++c;
             }
             if (c != 0) {
                 char *hash_end;
                 const char *hash;
-                if (c != COLUMNS || *n == MAX_RUNS || too_long) {
+                if ((c != COLUMNS && c != COLUMNS_DEPTH) || *n == MAX_RUNS || too_long) {
                     fprintf(stderr,
-                            "first-light: %s: a run line needs %d columns of at most 31 "
+                            "first-light: %s: a run line needs %d (or %d) columns of at most 31 "
                             "characters (and at most %d runs): %.*s\n",
-                            path, COLUMNS, MAX_RUNS, (int)(end - line), line);
+                            path, COLUMNS, COLUMNS_DEPTH, MAX_RUNS, (int)(end - line), line);
                     return 2;
                 }
-                hash = r->col[COLUMNS - 1];
+                r->ncol = c;
+                hash = r->col[c - 1];
                 r->hash = strtoull(hash, &hash_end, 16);
                 if (strlen(hash) > 16 || strspn(hash, "0123456789abcdefABCDEF") != strlen(hash) ||
                     *hash_end != '\0') {
@@ -477,10 +504,10 @@ static int run_options(const run *r, int threads, options *o)
 {
     static const char *const names[] = {"--frames",     "--scale",      "--precise",
                                         "--perspective", "--dither",     "--widescreen",
-                                        "--float",       "--clut-cache"};
-    char *argv[1 + 2 * 8];
+                                        "--float",       "--clut-cache", "--depth"};
+    char *argv[1 + 2 * 9];
     long count;
-    int i;
+    int i, k = r->ncol == COLUMNS_DEPTH ? 9 : 8;
 
     /* Digits only, 1 to 1,000,000 (9 digits can't overflow a long). */
     count = strlen(r->col[1]) <= 9 && strspn(r->col[1], "0123456789") == strlen(r->col[1])
@@ -492,11 +519,11 @@ static int run_options(const run *r, int threads, options *o)
     defaults(o);
     o->threads = threads;
     argv[0] = (char *)"first-light-headless";
-    for (i = 0; i < 8; ++i) {
+    for (i = 0; i < k; ++i) {
         argv[1 + 2 * i] = (char *)names[i];
         argv[2 + 2 * i] = (char *)r->col[1 + i];
     }
-    return parse_options(1 + 2 * 8, argv, 1, o) != 0 ? 2 : 0;
+    return parse_options(1 + 2 * k, argv, 1, o) != 0 ? 2 : 0;
 }
 
 static void print_switches(const fl_switches *sw)
@@ -547,6 +574,8 @@ static int expect(const char *path, const char *name, int threads)
             ++failures;
         printf("%-10s %4u frames, ", runs[i].col[0], o.frames);
         print_switches(&o.sw);
+        if (o.depth)
+            printf(", depth export");
         printf(", %d thread%s: %016llx", threads, threads == 1 ? "" : "s", got);
         if (got == runs[i].hash) {
             printf(" ok\n");

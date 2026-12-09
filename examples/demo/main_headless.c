@@ -51,6 +51,10 @@
  *                       KEYS one or more of dm_key's (1-4 v t d c w g f h p n s),
  *                       pressed in order at the start of that tick
  *     --threads T       rasterising threads (1; 0 for one per CPU)
+ *     --depth 0|1       depth export (jb_set_depth_export) (0), for every
+ *                       run as --threads is: each tick's depths read
+ *                       (jb_frame_depth) after its frame, and not hashed,
+ *                       so the hashes are the frames' alone, as without it
  *     --hash F          print the hash of tick F's frame (repeatable)
  *     --png F PATH      write tick F's frame as a PNG (repeatable)
  *     --expect FILE [NAME]
@@ -205,6 +209,9 @@ static int script(const char *s, options *o)
     return 0;
 }
 
+/* --depth: for the whole invocation, as --threads (render). */
+static int depth_export;
+
 static int binary(const char *opt, const char *s, int *out)
 {
     long v;
@@ -249,6 +256,8 @@ static int parse_options(int argc, char **argv, int first, options *o)
             ok = binary(a, argv[++i], &o->sw.clut_cache);
         else if (strcmp(a, "--fog") == 0 && more >= 1)
             ok = binary(a, argv[++i], &o->sw.fog);
+        else if (strcmp(a, "--depth") == 0 && more >= 1)
+            ok = binary(a, argv[++i], &depth_export);
         else if (strcmp(a, "--panel") == 0 && more >= 1)
             ok = binary(a, argv[++i], &o->sw.panel);
         else if (strcmp(a, "--script") == 0 && more >= 1)
@@ -421,6 +430,11 @@ static int render(const options *o, int forwarding, unsigned long long *all)
         fprintf(stderr, "demo: cannot start: %s\n", jb_result_string(r));
         return 1;
     }
+    if (depth_export && (r = jb_set_depth_export(scene.jb, 1)) != JB_OK) {
+        fprintf(stderr, "demo: no depth export: %s\n", jb_result_string(r));
+        dm_scene_free(&scene);
+        return 1;
+    }
     *all = fnv_basis;
     for (tick = 0; tick < o->frames && status == 0; ++tick) {
         dm_switches want = sw;
@@ -457,6 +471,11 @@ static int render(const options *o, int forwarding, unsigned long long *all)
         }
         bytes = (size_t)w * (size_t)h * 4;
         *all = fnv1a(*all, px, bytes);
+        if (depth_export && jb_frame_depth(scene.jb, NULL, NULL) == NULL) {
+            fprintf(stderr, "demo: tick %u: no depths\n", tick);
+            status = 1;
+            break;
+        }
         for (i = 0; i < o->nhash; ++i)
             if (o->hash_at[i] == tick)
                 printf("tick %u (frame %u): %016llx\n", tick, frame, fnv1a(fnv_basis, px, bytes));

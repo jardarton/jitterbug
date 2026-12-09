@@ -6,7 +6,8 @@
  *   bits      jbi_depth_bits(v, frac) against the host's correctly rounded
  *             (float)v scaled by 2^-frac (exact in double), held to
  *             FLT_MIN..FLT_MAX: every v below 2^12 and random ones to
- *             2^63 (ties to even included), frac -160..160
+ *             2^63 (ties to even included), frac -160..160; and the fast
+ *             form (jbi_depth_bits_fast) in its range, the same
  *   triangle  random triangles (general, slivers, the largest extents, at
  *             scales 1 to 8) with depths log-uniform in 1..2^24 - 1 and
  *             (near, near, far) and (far, far, near): at covered points
@@ -100,6 +101,11 @@ static void bits_test(void)
                          (unsigned long long)v, frac, (unsigned)got, (unsigned)want);
                 fail("bits", detail);
             }
+            if (frac >= JBI_DEPTH_FAST_LO && frac <= JBI_DEPTH_FAST_HI) {
+                ++checks;
+                if (jbi_depth_bits_fast((uint32_t)v, frac) != want)
+                    fail("bits", "fast: a small v");
+            }
         }
         for (k = 0; k < 4000; ++k) {
             uint32_t got, want;
@@ -117,7 +123,33 @@ static void bits_test(void)
                          (unsigned long long)v, frac, (unsigned)got, (unsigned)want);
                 fail("bits", detail);
             }
+            /* the fast form, where it applies, the same */
+            if (v < (1ull << 31) && frac >= JBI_DEPTH_FAST_LO && frac <= JBI_DEPTH_FAST_HI) {
+                ++checks;
+                if (jbi_depth_bits_fast((uint32_t)v, frac) != want) {
+                    snprintf(detail, sizeof detail, "fast: v %llu frac %d", (unsigned long long)v,
+                             frac);
+                    fail("bits", detail);
+                }
+            }
         }
+        if (frac >= JBI_DEPTH_FAST_LO && frac <= JBI_DEPTH_FAST_HI)
+            for (v = 1; v < (1u << 31); v = v * 3 + 1 + (v >> 3)) {
+                /* every bit length, at and around its powers of two */
+                uint32_t b = (uint32_t)v, j;
+
+                for (j = 0; j < 3; ++j) {
+                    uint32_t t = b + j - 1;
+
+                    if (t == 0 || t >= (1u << 31))
+                        continue;
+                    ++checks;
+                    if (jbi_depth_bits_fast(t, frac) != ref_bits(t, frac)) {
+                        snprintf(detail, sizeof detail, "fast: v %u frac %d", t, frac);
+                        fail("bits", detail);
+                    }
+                }
+            }
     }
 }
 

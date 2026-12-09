@@ -176,9 +176,15 @@ static inline void jbi_zrow_resolve(const jbi_depth_rec *zr, const jbi_persp *zp
         } else {
             b = a;
         }
-        for (x = x0; x < x1 && x < zw; ++x)
-            if (zrow[x] == JBI_ZMARK)
-                zrow[x] = jbi_depth_bits((uint64_t)(a + (x - x0) * step), zr->frac);
+        if (zr->frac >= JBI_DEPTH_FAST_LO && zr->frac <= JBI_DEPTH_FAST_HI) {
+            for (x = x0; x < x1 && x < zw; ++x)
+                if (zrow[x] == JBI_ZMARK)
+                    zrow[x] = jbi_depth_bits_fast((uint32_t)(a + (x - x0) * step), zr->frac);
+        } else {
+            for (x = x0; x < x1 && x < zw; ++x)
+                if (zrow[x] == JBI_ZMARK)
+                    zrow[x] = jbi_depth_bits((uint64_t)(a + (x - x0) * step), zr->frac);
+        }
         a = b;
     }
 }

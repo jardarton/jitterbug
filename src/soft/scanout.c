@@ -97,18 +97,31 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
 void jbi_soft_depth_scanout(jbi_backend *b, int x0, int y0, int w, int h, uint32_t *dst)
 {
     jbi_soft *s = (jbi_soft *)b;
-    int n = s->scale, zw = s->zwin * n, row, col;
+    /* In the plane's own pixels: rows from (y0 N) and columns from (x0 N),
+       each wrapping at the plane's edge (512N, 1024N), which is where the
+       1x rows and columns wrap. A row is two runs at most (before and
+       after its wrap), each copied where it is in the window. */
+    int n = s->scale, zw = s->zwin * n, pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n;
+    int x = (x0 & (JBI_VRAM_W - 1)) * n, y = (y0 & (JBI_VRAM_H - 1)) * n, wn = w * n, row;
+    int first = wn < pw - x ? wn : pw - x;
 
     jbi_policy_flush(&s->policy);
     for (row = 0; row < h * n; ++row) {
-        int y = ((y0 + row / n) & (JBI_VRAM_H - 1)) * n + row % n;
-        const uint32_t *src = s->zplane != NULL ? s->zplane + (size_t)y * (size_t)zw : NULL;
-        uint32_t *d = dst + (size_t)row * (size_t)(w * n);
+        const uint32_t *src =
+            s->zplane != NULL ? s->zplane + (size_t)((y + row) % ph) * (size_t)zw : NULL;
+        uint32_t *d = dst + (size_t)row * (size_t)wn;
+        int run;
 
-        for (col = 0; col < w * n; ++col) {
-            int x = ((x0 + col / n) & (JBI_VRAM_W - 1)) * n + col % n;
+        for (run = 0; run < 2; ++run) {
+            int from = run == 0 ? x : 0, at = run == 0 ? 0 : first;
+            int len = run == 0 ? first : wn - first, in = 0, i;
 
-            d[col] = src != NULL && x < zw ? src[x] : JBI_DEPTH_FAR;
+            if (src != NULL && from < zw)
+                in = from + len <= zw ? len : zw - from;
+            if (in > 0)
+                memcpy(d + at, src + from, (size_t)in * sizeof *d);
+            for (i = in; i < len; ++i)
+                d[at + i] = JBI_DEPTH_FAR;
         }
     }
 }

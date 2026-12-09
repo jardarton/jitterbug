@@ -139,6 +139,32 @@ static inline uint32_t jbi_depth_bits(uint64_t v, int frac)
     return (uint32_t)e << 23 | (uint32_t)(m & 0x7fffff);
 }
 
+/*
+ * jbi_depth_bits for 1 <= v < 2^31 and frac in JBI_DEPTH_FAST_LO..HI,
+ * where every such value is a normal binary32 and none rounds to 2^128:
+ * the same bits, without branches but one (the per-pixel conversion of a
+ * span). With l = bitlen(v), the mantissa m (2^23..2^24) is v rounded to
+ * 24 bits, ties to even by adding half less one plus the kept part's low
+ * bit; adding m - 2^23 to the exponent's field lets m = 2^24 carry into
+ * it, as the round up to the next power of two must.
+ */
+enum { JBI_DEPTH_FAST_LO = -96, JBI_DEPTH_FAST_HI = 126 };
+
+static inline uint32_t jbi_depth_bits_fast(uint32_t v, int frac)
+{
+    int l = 32 - jbi_clz32(v);
+    uint32_t m;
+
+    if (l > 24) {
+        int sh = l - 24;
+
+        m = (v + ((1u << (sh - 1)) - 1u) + ((v >> sh) & 1u)) >> sh;
+    } else {
+        m = v << (24 - l);
+    }
+    return ((uint32_t)(l - 1 - frac + 127) << 23) + m - 0x800000u;
+}
+
 /* c of the file's top for the greatest zq. */
 static inline int jbi_depth_shift(int zmax)
 {

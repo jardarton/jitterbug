@@ -752,11 +752,17 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
         for (uint32_t k = 0; k < count; ++k) {
             const uint32_t *from = (const uint32_t *)s->readback.map + (size_t)k * w;
             uint32_t *d = dst + (size_t)(r + k) * w;
+            uint32_t first = w < pw - x ? w : pw - x;
 
-            for (uint32_t i = 0; i < w; ++i) {
-                uint32_t px = (x + i) % pw;
+            /* the runs' pixels in the window from the readback, the rest far */
+            for (int q = 0; q < 2; ++q) {
+                uint32_t px = q == 0 ? x : 0, at = q == 0 ? 0 : first;
+                uint32_t len = q == 0 ? first : w - first;
+                uint32_t in = px >= zw ? 0 : px + len <= zw ? len : zw - px;
 
-                d[i] = px < zw ? from[i] : 0x7f800000u;
+                memcpy(d + at, from + at, (size_t)in * sizeof *d);
+                for (uint32_t i = in; i < len; ++i)
+                    d[at + i] = 0x7f800000u;
             }
         }
     }

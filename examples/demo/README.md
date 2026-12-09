@@ -21,7 +21,7 @@ build/examples/demo/demo-headless --start 1350 --frames 1 --png 0 frame.png
 
 `demo` is built whenever CMake finds SDL3. Options:
 - `demo [--threads T] [--frames N]` (`--threads 0`, the default, uses one thread per CPU; `--frames N` quits after `N` frames).
-- `demo-headless`: runs without a window, hashes RGBA frames (64-bit FNV-1a), writes PNGs (`--png T PATH`), checks `expected.txt` (`--expect`), and supports `--start`, `--frames`, `--step`, `--scale` (1–8), `--precise`, `--perspective`, `--dither`, `--widescreen`, `--float`, `--clut-cache`, `--fog`, `--panel`, `--script`, `--threads`, `--gaps`, `--fade`, `--pier` and `--record`. See the top comment in `main_headless.c` for full option ranges.
+- `demo-headless`: runs without a window, hashes RGBA frames (64-bit FNV-1a), writes PNGs (`--png T PATH`), checks `expected.txt` (`--expect`), and supports `--start`, `--frames`, `--step`, `--scale` (1–8), `--precise`, `--perspective`, `--dither`, `--widescreen`, `--float`, `--clut-cache`, `--fog`, `--panel`, `--script`, `--threads`, `--depth 0|1` (default `0`, applied to every run like `--threads`: enables `jb_set_depth_export` and reads `jb_frame_depth` after each frame without hashing it, leaving RGBA hashes unchanged), `--gaps`, `--fade`, `--pier` and `--record`. See the top comment in `main_headless.c` for full option ranges.
 
 ### Browser (WebAssembly)
 
@@ -137,6 +137,7 @@ nix develop -c cmake --build build --target demo_record
 ## Tests and stored hashes
 
 - `demo` (1 thread) and `demo_4t` (4 threads) check all 13 runs in [expected.txt](expected.txt) (`base`, `tour`, per-switch 24-tick runs against `short`/`scale2`, `all3`, and `subdiv`, which presses `S` in its script). Same-length runs must produce distinct hashes, and `--expect` checks GPUSTAT dithering, frame size and a CLUT-cache probe after each run.
+- `demo_depth`: runs all 13 runs in [expected.txt](expected.txt) with `--depth 1` (on 4 threads when `JB_THREADS=ON`, 1 thread otherwise), reading `jb_frame_depth` every tick and checking that depth export changes no frame hash.
 - `demo_web_module` and `demo_web_module_4t` (`web/test-module.cjs`, wasm builds; `_4t` when `JB_WASM_THREADS=ON`): run all 13 runs through `web/index.html`'s own JavaScript parser, tick loop and FNV-1a hasher under Node (1 thread, and 4 threads in the threaded build).
 - `demo_assets` and `demo_sources`: verify that `assets/*.{jbt,jbm}` match `conversions.txt` and `assets/sources/*` match `demo-make-sources` byte for byte.
 - `demo_gaps_*`: draws sampled ticks without the sky over two clear colours (and the sea opaque alone) to catch any crack, culled ridge face, missing chunk or beach slit: 44 samples at stride 64 across the loop at 1x and 2x (4:3 and widescreen, GTE and float), plus with precise vertices on in 4:3 only (GTE and float), 22 samples at stride 64 at 2x and 4 samples at stride 64 at 4x.

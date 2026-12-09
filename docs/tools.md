@@ -118,6 +118,7 @@ jb-bench [options]
 | `--threads LIST` | `1,2,4,8,0` (`1` under single-threaded Emscripten; `1,2,4,8,0` when built with `JB_WASM_THREADS=ON`) | Comma-separated thread counts (`0` = auto, one per CPU up to 16). |
 | `--options LIST` | `off,on` | `off` (console defaults) and/or `on` (precise vertices + perspective-correct textures). |
 | `--backend NAME` | `soft` | `soft`, or `vk` in builds with the Vulkan backend (`jitterbug_vk`, which `jb-bench` then links): every context is made on Vulkan through `jb_config.backend = jb_vulkan` (never falling back to software; the reason a context cannot be made goes to stderr), on the device the backend chooses or the one `JB_VULKAN_DEVICE` names, which is printed with the machine; the thread count then picks the queue policy's mode (one: each primitive drawn at once; more: queued), as for `soft`. Give it before `--check` to check the hashes on Vulkan (`jb_bench_check_vk`). |
+| `--depth` | off | Enable depth export (`jb_set_depth_export(jb, 1)`) in every context and read `jb_frame_depth` after `jb_frame` on every timed frame (counted inside `jb_frame`'s time). Give it before `--check` to verify the stored hashes with depth export on (`jb_bench_check_depth`, and `jb_bench_check_depth_vk` with `--backend vk`). |
 | `--frames N` | `120` | Timed frames per configuration. |
 | `--warmup N` | `10` | Untimed warm-up frames before timing. |
 | `--max-time S` | `10` | Stop a configuration early after `S` seconds once at least 30 frames have been timed. |
@@ -125,4 +126,4 @@ jb-bench [options]
 | `--csv` | — | Format results as CSV. |
 | `--stats` | — | Print primitive counts, pixel areas and overdraw for each workload without timing. |
 | `--quick` | — | Short run: `--scales 1,2 --threads 1,0 --frames 20 --warmup 3` (`--threads 1` under single-threaded Emscripten; `--threads 1,0` with `JB_WASM_THREADS=ON`). |
-| `--check` | — | Draw short deterministic runs and verify their frame hashes against stored values (exit status `1` on mismatch). Times nothing; registered as `jb_bench_check` in CTest. |
+| `--check` | — | Draw short deterministic runs and verify their frame hashes against stored values (exit status `1` on mismatch). Times nothing; registered as `jb_bench_check` in CTest (plus `jb_bench_check_depth` with `--depth`, `jb_bench_check_vk` with `--backend vk`, and `jb_bench_check_depth_vk` with both — pass `--backend vk` and `--depth` before `--check`). |

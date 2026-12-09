@@ -19,7 +19,7 @@ build/examples/first-light/first-light-headless --hash 90 --png 90 frame90.png
 
 `first-light` is built when CMake finds SDL3:
 - `first-light [--threads T] [--frames N]` (`--threads 0` defaults to one per CPU; `--frames N` exits after `N` frames; `SDL_VIDEODRIVER=dummy` runs without a display).
-- `first-light-headless`: renders frames `0..N-1` without a window and prints 64-bit FNV-1a RGBA hashes. Options: `--frames`, `--scale` (1–8), `--precise`, `--perspective`, `--dither`, `--widescreen`, `--float`, `--clut-cache`, `--pause-at F`, `--threads`, `--hash F`, `--png F PATH`, `--expect FILE [NAME]` and `--record FILE` (see the top comment in `main_headless.c`).
+- `first-light-headless`: renders frames `0..N-1` without a window and prints 64-bit FNV-1a RGBA hashes. Options: `--frames`, `--scale` (1–8), `--precise`, `--perspective`, `--dither`, `--widescreen`, `--float`, `--clut-cache`, `--depth 0|1` (default `0`: enables `jb_set_depth_export` and hashes `jb_frame_depth`'s floats after each frame's RGBA bytes), `--pause-at F`, `--threads`, `--hash F`, `--png F PATH`, `--expect FILE [NAME]` and `--record FILE` (see the top comment in `main_headless.c`).
 
 `--record FILE` re-renders every run in `FILE`, writes `FILE.N.tmp` beside it, and replaces `FILE` whole with one rename (never removing it first; on any failure `FILE` is left unchanged and the temporary file is removed). On Windows, `FILE` is opened for reading sharing read, write and delete access, and replacement retries on access-denied or sharing-violation errors for up to 5 seconds (pauses starting at 1 ms and doubling up to 64 ms), so concurrent recordings of one file succeed; if another program holds `FILE` open or replacement fails permanently (such as a read-only file), `--record` waits up to 5 seconds before failing with `cannot replace ...; FILE is unchanged` (or `cannot read FILE` on a read sharing violation).
 
@@ -83,16 +83,18 @@ Each frame calls `jb_begin_frame`, updates the cube's palette, draws background,
 
 ## Tests and stored hashes
 
-[expected.txt](expected.txt) pins 11 runs: `base` (300 frames at 1x covering a full turn of the cube and star) plus 30-frame runs toggling each switch (`short`, `scale2`, `scale3`, `precise2`, `persp`, `nodither`, `wide`, `float`, `nocache`, `all3`).
+[expected.txt](expected.txt) pins 11 runs: `base` (300 frames at 1x covering a full turn of the cube and star) plus 30-frame runs toggling each switch (`short`, `scale2`, `scale3`, `precise2`, `persp`, `nodither`, `wide`, `float`, `nocache`, `all3`). [expected-depth.txt](expected-depth.txt) adds an eleventh `depth` column and pins 6 depth-export runs across 1x–8x (`depth1`, `depth2`, `depth3`, `dfloat1`, `depth4`, `depth8`), hashing each frame's RGBA bytes followed by its `jb_frame_depth` float bytes.
 
 - `first_light` (1 thread) and `first_light_4t` (4 threads): verify all 11 runs, check that same-length runs differ, and verify GPUSTAT dithering, frame dimensions and a CLUT-cache probe after each run.
+- `first_light_depth` (1 thread), `first_light_depth_4t` (4 threads, when `JB_THREADS=ON`) and `first_light_depth_vk` (1 thread, forced onto Vulkan in static builds): verify all 6 depth-export runs in `expected-depth.txt` against one set of stored hashes across threads and backends.
 - `first_light_web_module` and `first_light_web_module_4t` (`web/test-module.cjs`, wasm builds; `_4t` when `JB_WASM_THREADS=ON`): exercise the page's Emscripten exports and JavaScript FNV-1a hasher under Node against `expected.txt` (1 thread, and 4 threads in the threaded build).
 - `first_light_scene_errors` (`test_scene.c`): checks error handling when `jb_begin_frame` fails.
 - `first_light_headless_cli` (`test-headless.cmake`): checks `--record` formatting preservation, concurrent recording safety, `--pause-at`, and status-2 CLI refusals.
 - `web/check-browser.mjs`: headless Chromium check run in `nix flake check` as `checks.<system>.browser-first-light` (`x86_64-linux` and `aarch64-linux`; not run by hosted CI), covering all runs, frame advancement, keys, layout and pause in both threaded mode (COOP/COEP headers) and single-threaded mode (non-secure origin), plus service-worker isolation (one reload), refused service worker, missing `first-light-threads.wasm` fallback, missing Worker script (15-second deadline fallback), and a headerless service worker (one reload, no loop). Any non-empty `JB_CHECK_FPS` value (for example `JB_CHECK_FPS=1`) when running it by hand adds a check expecting 30–70 frames of advance between two samples about a second apart (see the script's header comment for the command).
 
-To re-record `expected.txt` after a deliberate change to the scene or renderer:
+To re-record `expected.txt` or `expected-depth.txt` after a deliberate change to the scene or renderer:
 
 ```sh
 nix develop -c cmake --build build --target first_light_record
+nix develop -c cmake --build build --target first_light_depth_record
 ```

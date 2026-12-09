@@ -7,9 +7,9 @@ This page covers the project's philosophy, how to report bugs, how to build and 
 jitterbug has a narrow, deliberate goal: render 3D and 2D graphics by the original PlayStation GPU's rules in a small, self-contained C library. Changes are judged against five principles:
 
 - **The console's evidenced rules first.** At 1x, hardware behaviour comes from real-console dumps first and [psx-spx](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/) second, never from guesswork or emulator source code ([docs/conformance.md](docs/conformance.md)).
-- **Every enhancement behind a switch, defaulting to the console.** All non-console enhancements (`scale > 1`, `precise_vertices`, `perspective_correct`, `widescreen`, `JB_GEOMETRY_FLOAT`, `subdivision`) are off by default, the hardware CLUT cache starts on (`clut_cache_off = 0`), and dithering starts off (`jb_set_dither(jb, 0)`) as after a hardware `GP1(00h)` reset, so a fresh context matches the console ([docs/api.md](docs/api.md)). Enhancements must not alter 1x console behaviour when off.
+- **Every enhancement behind a switch, defaulting to the console.** All non-console enhancements (`scale > 1`, `precise_vertices`, `perspective_correct`, `widescreen`, `JB_GEOMETRY_FLOAT`, `subdivision`, `depth_export`) are off by default, the hardware CLUT cache starts on (`clut_cache_off = 0`), and dithering starts off (`jb_set_dither(jb, 0)`) as after a hardware `GP1(00h)` reset, so a fresh context matches the console ([docs/api.md](docs/api.md)). Enhancements must not alter 1x console behaviour when off.
 - **A small, stable C99 API with no global state.** The public interface is strict C99 / C++11 ([include/jitterbug.h](include/jitterbug.h), plus [include/jitterbug_vk.h](include/jitterbug_vk.h) for the optional Vulkan backend) with opaque contexts, zero writable global state and no third-party runtime dependencies. jitterbug stays a renderer, not an engine or emulator ([docs/design.md](docs/design.md)).
-- **Same pixels everywhere.** The software rasteriser (perspective-correct texturing included) and the 1x console path use integer arithmetic only, while the friendly layer and GTE projection recording (`precise_vertices` / `perspective_correct`) use deterministic IEEE 754 maths (`-ffp-contract=off`), so identical calls produce identical pixels across compilers, architectures and thread counts ([docs/determinism.md](docs/determinism.md)).
+- **Same pixels everywhere.** The software rasteriser (perspective-correct texturing and depth export included) and the 1x console path use integer arithmetic only, while the friendly layer and GTE projection recording (`precise_vertices` / `perspective_correct` / `depth_export`) use deterministic IEEE 754 maths (`-ffp-contract=off`), so identical calls produce identical pixels across compilers, architectures and thread counts ([docs/determinism.md](docs/determinism.md)).
 - **Original assets only.** Everything authored for this repository is original; no commercial game assets, names or game-specific workarounds belong here.
 
 Contributions that fit these principles — evidence-backed conformance fixes, bug fixes with regression tests, platform support, documentation improvements and items listed in [todo.md](todo.md) — are welcome. Changes that pull in engine features, add runtime dependencies, trade away determinism, break 1x console rules or include non-original assets will be declined.
@@ -22,7 +22,7 @@ A useful bug report includes:
 
 - **Version:** `jb_version_string()` (or the release tag / commit; see [CHANGELOG.md](CHANGELOG.md)).
 - **Platform and build:** operating system, CPU architecture, compiler and version, and CMake flags (such as `CMAKE_BUILD_TYPE`, `JB_THREADS`, `JB_VULKAN`, `JB_SANITIZE` or Emscripten).
-- **Renderer settings:** backend (`jb_backend_name(jb)`), internal `scale`, active runtime switches (`precise_vertices`, `perspective_correct`, `dither`, `clut_cache`, `widescreen`, `geometry`, `frame_alpha`, `subdivision`) and thread count (`threads`).
+- **Renderer settings:** backend (`jb_backend_name(jb)`), internal `scale`, active runtime switches (`precise_vertices`, `perspective_correct`, `dither`, `clut_cache`, `widescreen`, `geometry`, `frame_alpha`, `subdivision`, `depth_export`) and thread count (`threads`).
 - **Minimal reproducer:** the smallest C program, asset or GP0/GP1 command list that triggers the problem.
 - **Observed output:** a screenshot, PNG or frame hash alongside what you expected to see.
 - **Hardware evidence (for conformance bugs):** a real-console VRAM dump or log (for example from `ps1-tests` or [docs/probe.md](docs/probe.md)), or the relevant section of [psx-spx](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/).
@@ -119,7 +119,7 @@ Documentation uses British English (colour, rasterise, licence as a noun). The l
 include/jitterbug.h     public C99/C++ API (the API reference)
 include/jitterbug_vk.h  public C99/C++ header for the optional Vulkan backend (jb_vulkan, device enumeration/selection)
 src/core/               context, GP0 state and command decode, backend interface, VRAM layout and placer
-src/raster/             shared per-primitive set-up records, wide-integer and perspective helpers, queue policy
+src/raster/             shared per-primitive set-up records, wide-integer, perspective and depth helpers, queue policy
 src/soft/               software backend: 1x and scaled VRAMs, rasterisers, transfers, worker pool, scanout
 src/vk/                 Vulkan compute backend (jitterbug_vk): entry.c, devices.c, stub.c (WebAssembly), dynlib.c, loader, device, 1x and scaled (2x–8x) VRAMs, transfers, drawing (draw.c, scaled.c, shaders/), bounded submissions, checkpoints, scanout
 src/geom/               GTE, deterministic float maths, 3D pipeline, screen-space splitter, scene state

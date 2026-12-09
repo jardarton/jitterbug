@@ -29,6 +29,12 @@
  *               fills and loads +INFINITY; pixels the mask check keeps
  *               keep their depth; a 24-bit display 0.0f everywhere, a
  *               disabled one +INFINITY
+ *   2D draws    jb_draw_poly and jb_draw_line past the GPU's limits and
+ *               the frame's edges, and a scaled jb_draw_sprite across its
+ *               corner, all cut by the splitter: 0.0f in the overlay,
+ *               +INFINITY in the background (their vertices carry no
+ *               depth, and none is read: valgrind found one read
+ *               uninitialised)
  */
 #include "api_test.h"
 
@@ -311,6 +317,91 @@ static void threads(int scale)
 
 /* ------------------------------------------------------------------------ */
 
+/* A 15-bit texture of w x h texels, each texel[i % n]. */
+static jb_texture texture15(jb_context *jb, int w, int h, const uint16_t *texel, int n)
+{
+    uint16_t pix[64 * 64];
+    jb_texture_desc d;
+    jb_texture t;
+    int i;
+
+    for (i = 0; i < w * h; ++i)
+        pix[i] = texel[i % n];
+    memset(&d, 0, sizeof d);
+    d.width = w;
+    d.height = h;
+    d.depth = JB_TEX_15BIT;
+    d.texels = pix;
+    memset(&t, 0, sizeof t);
+    check("texture", jb_texture_create(jb, &d, &t), JB_OK);
+    return t;
+}
+
+/* The friendly level's 2D draws that the splitter cuts (jb_draw_poly and
+   jb_draw_line past the GPU's limits and the frame's edges, a scaled
+   jb_draw_sprite across the frame's corner): their pieces 0.0f in the
+   overlay, +INFINITY in the background, the clear +INFINITY. Their
+   vertices have no depth: none is read (valgrind, the sanitizers). */
+static void draws2d(int scale)
+{
+    static const uint16_t white = 0x7fff;
+    jb_context *jb = make(scale, 1);
+    jb_texture t;
+    jb_poly p;
+    jb_line l;
+    jb_sprite s;
+    int i, before = api_t.failures;
+
+    check("on", jb_set_depth_export(jb, 1), JB_OK);
+    t = texture15(jb, 16, 16, &white, 1);
+    check("begin", jb_begin_frame(jb, JB_RGB(0, 0, 0)), JB_OK);
+    /* the background: a quad over the right half, 1300 x 800, cut */
+    jb_set_layer(jb, JB_LAYER_BACKGROUND);
+    memset(&p, 0, sizeof p);
+    p.vertices = 4;
+    p.gouraud = 1;
+    p.v[0].x = 200, p.v[0].y = -300;
+    p.v[1].x = 1000, p.v[1].y = -280;
+    p.v[2].x = 220, p.v[2].y = 500;
+    p.v[3].x = 1010, p.v[3].y = 510;
+    for (i = 0; i < 4; ++i)
+        p.v[i].color = JB_RGB(40 * i, 255 - 40 * i, 90);
+    check("background poly", jb_draw_poly(jb, &p), JB_OK);
+    /* the overlay: a quad over the top left, 1300 wide, cut */
+    jb_set_layer(jb, JB_LAYER_OVERLAY);
+    p.v[0].x = -600, p.v[0].y = -300;
+    p.v[1].x = 120, p.v[1].y = -300;
+    p.v[2].x = -600, p.v[2].y = 100;
+    p.v[3].x = 700, p.v[3].y = 80;
+    check("overlay poly", jb_draw_poly(jb, &p), JB_OK);
+    /* a Gouraud line across the frame from far outside it, row 180 */
+    memset(&l, 0, sizeof l);
+    l.gouraud = 1;
+    l.v[0].x = -1000, l.v[0].y = 180;
+    l.v[1].x = 1000, l.v[1].y = 180;
+    l.v[0].color = JB_RGB(255, 0, 0);
+    l.v[1].color = JB_RGB(0, 0, 255);
+    check("line", jb_draw_line(jb, &l), JB_OK);
+    /* a sprite 16 x 16 shown 64 x 64 over the bottom right corner */
+    memset(&s, 0, sizeof s);
+    s.texture = &t;
+    s.x = 290, s.y = 210;
+    s.w = 64, s.h = 64;
+    check("scaled sprite", jb_draw_sprite(jb, &s), JB_OK);
+    check("end", jb_end_frame(jb), JB_OK);
+    check_depth("2D: overlay poly", jb, scale, 10, 10, 0.0f);
+    check_depth("2D: background poly", jb, scale, 280, 100, INFINITY);
+    check_depth("2D: line", jb, scale, 160, 180, 0.0f);
+    check_depth("2D: beside the line", jb, scale, 160, 186, INFINITY);
+    check_depth("2D: scaled sprite", jb, scale, 310, 230, 0.0f);
+    check_depth("2D: clear", jb, scale, 60, 220, INFINITY);
+    if (api_t.failures > before)
+        printf("  (2D draws at %dx)\n", scale);
+    jb_destroy(jb);
+}
+
+/* ------------------------------------------------------------------------ */
+
 static void console(int scale)
 {
     jb_context *jb = make(scale, 1);
@@ -414,5 +505,7 @@ int main(int argc, char **argv)
         threads(scales[si]);
     for (si = 0; si < ns; ++si)
         console(scales[si]);
+    for (si = 0; si < ns; ++si)
+        draws2d(scales[si]);
     return finish("api_depth");
 }

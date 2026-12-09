@@ -52,14 +52,15 @@ static int clamp_position(int64_t v)
 /* A corner of a scaled sprite. Its sub-pixel position is exact (it fits
    64 bits for any int position and size); the integer one is kept within
    an int, and where that changes it the clipping takes the sub-pixel one
-   (split.h), so the source maps onto the whole quad as given. */
+   (split.h), so the source maps onto the whole quad as given. Every other
+   field 0: no depth (z, zq), which the splitter reads at a cut. */
 static void corner(jbi_split_vertex *o, int64_t x, int64_t y, uint32_t c, int u, int v)
 {
+    memset(o, 0, sizeof *o);
     o->x = clamp_position(x);
     o->y = clamp_position(y);
     o->qx = x * JBI_PRECISE_ONE;
     o->qy = y * JBI_PRECISE_ONE;
-    o->z = 0;
     o->r = (int)(c & 0xff);
     o->g = (int)((c >> 8) & 0xff);
     o->b = (int)((c >> 16) & 0xff);

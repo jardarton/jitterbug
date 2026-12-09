@@ -711,14 +711,15 @@ jb_result jb_set_clut_cache(jb_context *jb, int on)
 
 /* A 2D vertex for the splitter. Texel coordinates only when textured:
    otherwise the struct's u and v are ignored, as jb_prim_* ignores them,
-   and may hold anything (or nothing). */
+   and may hold anything (or nothing). Every other field 0: no depth (z,
+   zq), which the splitter reads and interpolates at a cut. */
 static void split_vertex(const jb_vertex *in, uint32_t color, int textured, jbi_split_vertex *out)
 {
+    memset(out, 0, sizeof *out);
     out->x = in->x;
     out->y = in->y;
     out->qx = (int64_t)in->x * JBI_PRECISE_ONE;
     out->qy = (int64_t)in->y * JBI_PRECISE_ONE;
-    out->z = 0;
     out->r = (int)(color & 0xff);
     out->g = (int)((color >> 8) & 0xff);
     out->b = (int)((color >> 16) & 0xff);

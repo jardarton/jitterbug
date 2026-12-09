@@ -696,8 +696,10 @@ int jbi_vk_op_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_
  * pool's buffer, copied straight into the readback buffer at their places
  * (two runs a row at most, where the row wraps), the rest +INFINITY; in
  * bands of the rows the readback buffer holds (grown to the whole where
- * it can be, as a scanout's), a readback each. 0 once the device failed.
- * Waits.
+ * it can be, as a scanout's), a readback each, its rows copied in pieces
+ * of as many as a submission's work holds (as pack's dispatches: a unit
+ * for every two bytes copied, so 2^24 units are some 1,600 rows of an 8x
+ * frame 5,120 wide). 0 once the device failed. Waits.
  */
 static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t rows,
                       uint32_t *dst)
@@ -706,47 +708,55 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
     uint32_t n = (uint32_t)s->scale, pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n;
     uint32_t zw = (uint32_t)s->zwin * n, band;
     VkDeviceSize row = (VkDeviceSize)w * 4;
+    /* work: a unit a pixel copied, two bytes each (draw.c, "Work") */
+    uint64_t work = (uint64_t)w * 2 * JBI_VK_WORK_MOVE;
     VkBufferCopy regions[REGIONS];
 
     (void)readback_hold(s, row * rows);
     band = (uint32_t)(s->readback.size / row);
     for (uint32_t r = 0; r < rows; r += band) {
-        uint32_t count = rows - r < band ? rows - r : band, nr = 0, off;
-        VkCommandBuffer c;
+        uint32_t count = rows - r < band ? rows - r : band;
+        VkCommandBuffer c = VK_NULL_HANDLE;
 
-        if (s->failed || !jbi_vk_reserve_work(s, 0, (uint64_t)count * w * 2 * JBI_VK_WORK_MOVE,
-                                              &off))
-            return 0;
-        c = jbi_vk_cmd(s);
-        if (c == VK_NULL_HANDLE)
-            return 0;
-        for (uint32_t k = 0; k < count; ++k) {
-            uint32_t pr = (y + r + k) % ph;
-            /* the row's runs: [x, pw) then [0, ...) where it wraps */
-            uint32_t first = w < pw - x ? w : pw - x;
-            uint32_t run_x[2] = {x, 0}, run_c[2] = {0, first}, run_n[2] = {first, w - first};
+        /* The band's rows in pieces of as many as the open batch has room
+           for (draw.c, "Work"), each its own copy command. */
+        for (uint32_t j = 0; j < count;) {
+            uint32_t pieces = jbi_vk_pieces(s, work, count - j), nr = 0, off;
 
-            for (int q = 0; q < 2; ++q) {
-                uint32_t len = run_n[q];
+            if (pieces == 0 || !jbi_vk_reserve_work(s, 0, (uint64_t)pieces * work, &off))
+                return 0;
+            c = jbi_vk_cmd(s);
+            if (c == VK_NULL_HANDLE)
+                return 0;
+            for (uint32_t k = j; k < j + pieces; ++k) {
+                uint32_t pr = (y + r + k) % ph;
+                /* the row's runs: [x, pw) then [0, ...) where it wraps */
+                uint32_t first = w < pw - x ? w : pw - x;
+                uint32_t run_x[2] = {x, 0}, run_c[2] = {0, first}, run_n[2] = {first, w - first};
 
-                if (run_x[q] >= zw || len == 0)
-                    continue;
-                if (run_x[q] + len > zw)
-                    len = zw - run_x[q];
-                regions[nr].srcOffset =
-                    JBI_VK_DEPTH_AT + ((VkDeviceSize)pr * zw + run_x[q]) * 4;
-                regions[nr].dstOffset = (VkDeviceSize)k * row + (VkDeviceSize)run_c[q] * 4;
-                regions[nr].size = (VkDeviceSize)len * 4;
-                if (++nr == REGIONS) {
-                    if (!s->drop_readbacks)
-                        s->dev.vk.CmdCopyBuffer(c, s->pool.buf, s->readback.buf, nr, regions);
-                    nr = 0;
+                for (int q = 0; q < 2; ++q) {
+                    uint32_t len = run_n[q];
+
+                    if (run_x[q] >= zw || len == 0)
+                        continue;
+                    if (run_x[q] + len > zw)
+                        len = zw - run_x[q];
+                    regions[nr].srcOffset =
+                        JBI_VK_DEPTH_AT + ((VkDeviceSize)pr * zw + run_x[q]) * 4;
+                    regions[nr].dstOffset = (VkDeviceSize)k * row + (VkDeviceSize)run_c[q] * 4;
+                    regions[nr].size = (VkDeviceSize)len * 4;
+                    if (++nr == REGIONS) {
+                        if (!s->drop_readbacks)
+                            s->dev.vk.CmdCopyBuffer(c, s->pool.buf, s->readback.buf, nr, regions);
+                        nr = 0;
+                    }
                 }
             }
+            if (nr > 0 && !s->drop_readbacks)
+                s->dev.vk.CmdCopyBuffer(c, s->pool.buf, s->readback.buf, nr, regions);
+            ++s->copies;
+            j += pieces;
         }
-        if (nr > 0 && !s->drop_readbacks)
-            s->dev.vk.CmdCopyBuffer(c, s->pool.buf, s->readback.buf, nr, regions);
-        ++s->copies;
         if (!readback_wait(s, c, row * count))
             return 0;
         for (uint32_t k = 0; k < count; ++k) {

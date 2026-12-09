@@ -78,7 +78,8 @@
  * and the timeline's value); creation fails cleanly and says why (no
  * loader, no such device, every allocation failing in turn); with depth
  * export on, a change of scale refused (its device memory or pipelines
- * failing) keeps the old scale's depths.
+ * failing) keeps the old scale's depths, and a depth readback stays
+ * within the work budget, as soft reads it.
  *
  *   test_vk_backend [--validation] [--expect-device NAME]
  *
@@ -7090,6 +7091,71 @@ static void test_depth_scale_faults(void)
     quiet_log = 0;
 }
 
+/*
+ * A depth readback within the work budget (src/vk/transfer.c,
+ * depth_rows; vk_state.h, JBI_VK_BATCH_WORK): at 2x with a budget of 2^13
+ * units (three rows of a 640-wide display at 2x), the plane of a whole
+ * 1024 x 512 display read back in submissions of that much at most
+ * (jbi_vk_stats.work_peak), and as soft reads it.
+ */
+static void test_depth_readback_work(void)
+{
+    jbi_vk_options o = opt;
+    jbi_config cfg;
+    jbi_backend *s = NULL, *b;
+    jbi_vk_stats st;
+    uint32_t *za = NULL, *zb = NULL;
+    size_t n = (size_t)2048 * 1024;
+    int scale;
+
+    o.batch_work = 1 << 13;
+    b = readback_backend(2, &o);
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    cfg.scale = 2;
+    s = jbi_soft_create(&cfg, &scale);
+    za = calloc(n, sizeof *za);
+    zb = calloc(n, sizeof *zb);
+    if (b == NULL || s == NULL || scale != 2 || za == NULL || zb == NULL ||
+        b->depth(b, 640) != JBI_CREATE_OK || s->depth(s, 640) != JBI_CREATE_OK) {
+        fail("depth readback work: no backends");
+    } else {
+        jbi_prim p;
+
+        memset(&p, 0, sizeof p);
+        p.kind = JBI_PRIM_RECT;
+        p.flags = JBI_F_DEPTH;
+        p.zmode = JBI_Z_FRONT;
+        p.clip_x1 = 1023;
+        p.clip_y1 = 511;
+        p.row0 = 100;
+        p.row1 = 299;
+        p.u.rect.x = 600;
+        p.u.rect.y = 100;
+        p.u.rect.w = 100;
+        p.u.rect.h = 200;
+        p.u.rect.g = 255;
+        b->submit(b, &p);
+        s->submit(s, &p);
+        b->depth_scanout(b, 512, 0, 1024, 512, za);
+        s->depth_scanout(s, 512, 0, 1024, 512, zb);
+        jbi_vk_stats_get(jbi_vk_from(b), &st);
+        ++checks;
+        if (st.work_peak > st.work_budget || st.work_budget != (uint64_t)1 << 13)
+            fail("depth readback work: a batch held more work than its budget");
+        if (memcmp(za, zb, n * sizeof *za) != 0)
+            fail("depth readback work: the depths differ from soft's");
+        if (jbi_vk_failed(jbi_vk_from(b)))
+            fail("depth readback work: the device failed");
+    }
+    free(za);
+    free(zb);
+    if (s != NULL)
+        s->destroy(s);
+    if (b != NULL)
+        b->destroy(b);
+}
+
 /* The work ran on the device: submissions made and finished, dispatches
    and copies recorded, and a store's pixels can only have come back from
    it. */
@@ -7340,6 +7406,7 @@ int main(int argc, char **argv)
     PART(test_scanout_bands());
     PART(test_readback_faults());
     PART(test_depth_scale_faults());
+    PART(test_depth_readback_work());
 
     free(buf_a);
     free(buf_b);

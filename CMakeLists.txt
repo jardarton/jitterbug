@@ -395,15 +395,25 @@ elseif(NOT JB_VULKAN STREQUAL "OFF")
   endif()
 endif()
 
-# jb_vk_shader(<out_var> <source> <dir>): compiles a GLSL compute shader to
-# SPIR-V for Vulkan 1.2 at build time, as the comma-separated words that
-# a C array initialiser #includes (<dir>/<name>.spv.inc, its name in
-# <out_var>). #include in the shader finds src/vk/shaders.
+# jb_vk_shader(<out_var> <source> <dir> [NAME <name>] [DEFINES <macro>...]):
+# compiles a GLSL compute shader to SPIR-V for Vulkan 1.2 at build time, as
+# the comma-separated words that a C array initialiser #includes
+# (<dir>/<name>.spv.inc, its name in <out_var>; <name> the source's unless
+# given), with each macro defined (-D). #include in the shader finds
+# src/vk/shaders.
 function(jb_vk_shader out src dir)
+  cmake_parse_arguments(ARG "" "NAME" "DEFINES" ${ARGN})
   get_filename_component(_name "${src}" NAME_WE)
+  if(ARG_NAME)
+    set(_name "${ARG_NAME}")
+  endif()
+  set(_defs "")
+  foreach(_d ${ARG_DEFINES})
+    list(APPEND _defs "-D${_d}")
+  endforeach()
   set(_out "${dir}/${_name}.spv.inc")
   add_custom_command(OUTPUT "${_out}"
-    COMMAND "${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}" -V --target-env vulkan1.2 -x
+    COMMAND "${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}" -V --target-env vulkan1.2 -x ${_defs}
       "-I${PROJECT_SOURCE_DIR}/src/vk/shaders" --depfile "${_out}.d" -o "${_out}" "${src}"
     DEPENDS "${src}"
     DEPFILE "${_out}.d"
@@ -421,6 +431,11 @@ if(JB_HAVE_VULKAN)
       "${_jb_vk_spv_dir}")
     list(APPEND _jb_vk_spv "${_inc}")
   endforeach()
+  # draw.comp again with depth export's code, for the DEPTH pipelines
+  # (shaders.c), apart so that the others' module is no larger for it.
+  jb_vk_shader(_inc "${CMAKE_CURRENT_SOURCE_DIR}/src/vk/shaders/draw.comp" "${_jb_vk_spv_dir}"
+    NAME draw_depth DEFINES JB_DEPTH_EXPORT)
+  list(APPEND _jb_vk_spv "${_inc}")
   set(_jb_vk_sources
     src/vk/batch.c
     src/vk/devices.c

@@ -61,7 +61,9 @@ uint persp_word(uint p, uint w)
 }
 
 #include "persp.glsl"
+#ifdef JB_DEPTH_EXPORT
 #include "depth.glsl"
+#endif
 
 layout(local_size_x = 128) in;
 
@@ -120,9 +122,18 @@ layout(constant_id = 2) const bool SCALED = false;
 // DEPTH: the pipeline writes depth export's depth (depth.glsl, below):
 // the pass displayed's records' (JBI_RM_ZCONST, JBI_RM_ZINTERP) and every
 // fill's +INFINITY. draw.c binds a DEPTH pipeline to every dispatch while
-// depth export is on and to none while it is off; without it, as for
-// PERSP, the code is compiled out.
-layout(constant_id = 3) const bool DEPTH = false;
+// depth export is on and to none while it is off. Not a specialisation
+// but a module of its own (draw_depth, this file compiled with
+// JB_DEPTH_EXPORT: CMakeLists.txt, shaders.c), so that the module the
+// other pipelines are made from is no larger for it, nor slower to make
+// (a driver compiles a whole module before it drops what constants rule
+// out: shaders.c); without it the depth functions below are stubs that
+// nothing reaches.
+#ifdef JB_DEPTH_EXPORT
+const bool DEPTH = true;
+#else
+const bool DEPTH = false;
+#endif
 // jbi_tri_rec's perspective record (draw.c checks it).
 #define TRI_PERSP 62u
 
@@ -220,6 +231,8 @@ uint plane_word(uint k)
 
 // ---------------------------------------------------------------------------
 // Depth (src/raster/depth.h, setup.h's "Depth")
+
+#ifdef JB_DEPTH_EXPORT
 
 // The words of a record's depth part (draw.c checks them): after a
 // triangle's record (TRI_Z, HT_Z) a jbi_depth_rec, its W plane as a
@@ -359,6 +372,28 @@ bool depth_line_bits(uint base, uint tail, int f, out uint z)
     z = depth_bits(depth_line_at(base + tail, f), rec_int(base + tail, ZL_FRAC));
     return true;
 }
+#else
+// Without JB_DEPTH_EXPORT (above): what the drawing functions name, never
+// reached (DEPTH is false).
+#define LINE_Z 42u
+#define TRI_Z 96u
+#define HTRI_Z 132u
+#define ZD_FRAC 40u
+#define DEPTH_FAR 0x7f800000u
+struct zseg {
+    int s0, s1, e;
+    int64_t a, st, b;
+};
+void zput(uint i, uint z) {}
+uint depth_bits(uint v, int frac) { return 0u; }
+uint depth_tri_value(uint p, int y, int xl, int xr, int x, inout zseg z) { return 0u; }
+bool depth_line_bits(uint base, uint tail, int f, out uint z)
+{
+    z = 0u;
+    return false;
+}
+void depth_store(uint x, uint y, uint zw, uint z) {}
+#endif
 
 #include "rect_line.glsl"
 

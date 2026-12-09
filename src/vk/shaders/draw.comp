@@ -61,6 +61,7 @@ uint persp_word(uint p, uint w)
 }
 
 #include "persp.glsl"
+#include "depth.glsl"
 
 layout(local_size_x = 128) in;
 
@@ -76,6 +77,7 @@ layout(push_constant) uniform Push {
     int col0;    // serial: the groups of eight drawn, from column col0
     int col1;    // to before col1
     uint shift;  // tiled: a bin's side, 1 << shift pixels of the plane (5 to 7)
+    uint zw;     // DEPTH: the depth plane's pixels a row (depth.glsl)
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -90,6 +92,10 @@ layout(push_constant) uniform Push {
 #define RM_CHECK_MASK 16u
 #define RM_PERSP 32u
 #define RM_WIDE 64u
+#define RM_ZCONST 128u
+#define RM_ZINTERP 256u
+// jbi_rec_draw.zbits
+#define REC_ZBITS 21u
 // Tests only (jbi_vk_options.force_wide, shaders.c): every affine scaled
 // triangle drawn by the 128-bit route, as raster_hires.c's
 // JBI_HIRES_FORCE_WIDE, against which the 64-bit route is checked
@@ -111,6 +117,12 @@ layout(constant_id = 0) const bool FORCE_WIDE = false;
 // quarter of the waves or less. shaders.c sets both for every pipeline.
 layout(constant_id = 1) const bool PERSP = true;
 layout(constant_id = 2) const bool SCALED = false;
+// DEPTH: the pipeline writes depth export's depth (depth.glsl, below):
+// the pass displayed's records' (JBI_RM_ZCONST, JBI_RM_ZINTERP) and every
+// fill's +INFINITY. draw.c binds a DEPTH pipeline to every dispatch while
+// depth export is on and to none while it is off; without it, as for
+// PERSP, the code is compiled out.
+layout(constant_id = 3) const bool DEPTH = false;
 // jbi_tri_rec's perspective record (draw.c checks it).
 #define TRI_PERSP 62u
 
@@ -123,6 +135,12 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 uint px[8];
 uint px_at;
 bool px_serial;
+// DEPTH: the eight pixels' column and row in the plane, the depths
+// written to them (zpx, those in zmask), each written at once when
+// serial and else after the dispatch's records (main).
+int px_x, px_y;
+uint zpx[8];
+uint zmask;
 
 int rec_int(uint base, uint w)
 {
@@ -198,6 +216,148 @@ void put(uint i, uint p)
 uint plane_word(uint k)
 {
     return SCALED ? hvram[px_at + k] : vram[px_at + k];
+}
+
+// ---------------------------------------------------------------------------
+// Depth (src/raster/depth.h, setup.h's "Depth")
+
+// The words of a record's depth part (draw.c checks them): after a
+// triangle's record (TRI_Z, HT_Z) a jbi_depth_rec, its W plane as a
+// jbi_persp_rec (persp.glsl's words) and then these; after a line's (LN_Z)
+// a jbi_depth_line.
+#define TRI_Z 96u
+#define HTRI_Z 132u
+#define LINE_Z 42u
+#define ZD_N 34u
+#define ZD_LO 38u
+#define ZD_HI 39u
+#define ZD_FRAC 40u
+#define ZD_C 41u
+#define ZL_N 0u
+#define ZL_ZA 2u
+#define ZL_ZB 3u
+#define ZL_DEN 4u
+#define ZL_LO 5u
+#define ZL_HI 6u
+#define ZL_FRAC 7u
+#define ZL_C 8u
+
+// Pixel i of px gets depth bits z (only where DEPTH: callers test it).
+void zput(uint i, uint z)
+{
+    zpx[i] = z;
+    zmask |= 1u << i;
+    if (px_serial)
+        depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
+}
+
+// depth.h's quotient (jbi_depth_quot) for M = m and Zc = n, shift c, held
+// to [lo, hi]: persp.glsl's normalisation, reciprocal and quotient
+// (persp_norm, persp_recip, persp_quot), whose bounds N' < 2^40 and
+// 2^30 <= M' < 2^31 it keeps, with N' = Zc >> (s + c).
+uint depth_quot(jbi_w128 m, jbi_w128 n, int c, uint lo, uint hi)
+{
+    if (!jbi_w2_pos(m))
+        return hi;
+    int s = jbi_w2_bitlen(m) - 31;
+    uint mn = uint(persp_norm(m, s));
+
+    if (!jbi_w2_pos(n))
+        return lo;
+    int sh = s + c;
+    // N' >= 2^40 exactly when Zc >= 2^(40 + sh), tested before a shift
+    if (jbi_w2_bitlen(n) > 40 + sh)
+        return hi;
+    return clamp(persp_quot(persp_norm(n, sh), mn, persp_recip(mn)), lo, hi);
+}
+
+// A triangle's depth v at pixel (x, y) of its pass, from its depth part at
+// word p (jbi_depth_eval of jbi_depth_rec_m): M by three 64x64-bit
+// products, as persp_at's W.
+uint depth_tri_at(uint p, int x, int y)
+{
+    int64_t dx = jbi_w_from32(x - int(persp_word(p, PERSP_XA)));
+    int64_t dy = jbi_w_from32(y - int(persp_word(p, PERSP_YA)));
+    jbi_w128 m = jbi_w2_from64(jbi_w_from32(0));
+
+    for (uint i = 0u; i < 3u; ++i) {
+        int64_t d = jbi_w_addw64(
+            jbi_w_addw64(persp_wide(p, PERSP_D0 + 2u * i),
+                         jbi_w_mulw64(persp_wide(p, PERSP_DDX + 2u * i), dx)),
+            jbi_w_mulw64(persp_wide(p, PERSP_DDY + 2u * i), dy));
+
+        m = jbi_w2_add(m, jbi_w2_mul64(persp_wide(p, PERSP_ZETA + 2u * i), d));
+    }
+    return depth_quot(m, jbi_w2_join(staging[p + ZD_N], staging[p + ZD_N + 1u],
+                                     staging[p + ZD_N + 2u], staging[p + ZD_N + 3u]),
+                      rec_int(p, ZD_C), staging[p + ZD_LO], staging[p + ZD_HI]);
+}
+
+// The depth segment a triangle's pixels take theirs from (setup.h's
+// "Depth": the row's span [xl, xr) cut every span pixels from xl, the
+// exact values A at the segment's start s0 and B at its end e, s0 + span
+// or xr - 1 for the last, and A + (x - s0) trunc((B - A) / (e - s0))
+// between), as soft's jbi_zrow_resolve steps it: [s0, s1) the segment
+// held, a and st its start and step, b at e kept for the next one's A
+// where e is its start.
+struct zseg {
+    int s0, s1, e;
+    int64_t a, st, b;
+};
+
+// The depth v at x of row y of the triangle whose depth part is at p,
+// [xl, xr) the row's span: from z's segment, made anew where x leaves it.
+uint depth_tri_value(uint p, int y, int xl, int xr, int x, inout zseg z)
+{
+    if (x < z.s0 || x >= z.s1) {
+        int span = rec_int(p, PERSP_SPAN);
+        int s0 = xl + ((x - xl) / span) * span;
+        int s1 = min(s0 + span, xr), e = s1 < xr ? s1 : xr - 1;
+        // the last segment's B where it ended at this one's start
+        int64_t a = z.e == s0 && z.s1 == s0 ? z.b : jbi_w_from32(int(depth_tri_at(p, s0, y)));
+        int64_t b = e > s0 ? jbi_w_from32(int(depth_tri_at(p, e, y))) : a;
+        int len = max(e - s0, 1);
+
+        // |B - A| < 2^31, a length of at most 64: persp_step's bounds
+        z.st = persp_step(jbi_w_subw64(b, a), len, persp_step_rcp(len));
+        z.s0 = s0;
+        z.s1 = s1;
+        z.e = e;
+        z.a = a;
+        z.b = b;
+    }
+    return uint(jbi_w_addw64(z.a, jbi_w_mulw64(z.st, jbi_w_from32(x - z.s0))));
+}
+
+// A line's depth v at fraction f of its depth part at word p
+// (jbi_depth_line_at).
+uint depth_line_at(uint p, int f)
+{
+    int den = rec_int(p, ZL_DEN);
+    int ff = clamp(f, 0, den);
+    int64_t m = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(den - ff), jbi_w_from32(rec_int(p, ZL_ZB))),
+                             jbi_w_mulw64(jbi_w_from32(ff), jbi_w_from32(rec_int(p, ZL_ZA))));
+
+    return depth_quot(jbi_w2_from64(m), jbi_w2_from64(rec_wide(p, ZL_N)), rec_int(p, ZL_C),
+                      staging[p + ZL_LO], staging[p + ZL_HI]);
+}
+
+// A line's (or a rectangle's, which is never interpolated) depth bits at
+// fraction f, the line's depth part after its record at word base: false
+// where the record writes none.
+bool depth_line_bits(uint base, uint tail, int f, out uint z)
+{
+    uint mode = staging[base + 1u];
+
+    z = 0u;
+    if ((mode & RM_ZCONST) != 0u) {
+        z = staging[base + REC_ZBITS];
+        return true;
+    }
+    if ((mode & RM_ZINTERP) == 0u)
+        return false;
+    z = depth_bits(depth_line_at(base + tail, f), rec_int(base + tail, ZL_FRAC));
+    return true;
 }
 
 #include "rect_line.glsl"
@@ -314,6 +474,7 @@ void apply_tri(uint base, int y, int x0)
     bool held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
     int64_t v[5], step[5], ends[5];
+    zseg zs = zseg(0, 0, -1, jbi_w_from32(0), jbi_w_from32(0), jbi_w_from32(0));
 
     // Affine: attribute k (r, g, b where Gouraud, u, v where textured) at
     // (lo, y), start + dx (lo - ax) + dy (y - ay), then dx a pixel (exact,
@@ -371,10 +532,16 @@ void apply_tri(uint base, int y, int x0)
                         ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
                 }
                 if (!keep) {
-                    uint out_px = (mode & RM_SEMI) != 0u && (!textured || stp != 0u)
-                                      ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
-                                      : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
+                    bool blends = (mode & RM_SEMI) != 0u && (!textured || stp != 0u);
+                    uint out_px = blends ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+                                         : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
+
                     put(i, (out_px | stp | set_mask) & 0xffffu);
+                    if (DEPTH && !blends && (mode & RM_ZCONST) != 0u)
+                        zput(i, staging[base + REC_ZBITS]);
+                    else if (DEPTH && !blends && (mode & RM_ZINTERP) != 0u)
+                        zput(i, depth_bits(depth_tri_value(base + TRI_Z, y, xl, xr, x, zs),
+                                           rec_int(base + TRI_Z, ZD_FRAC)));
                 }
             }
             for (uint k = 0u; k < 5u; ++k)
@@ -394,8 +561,11 @@ void apply_fill(uint base, int y, int x0)
     if (((uint(y) - fy) & (VRAM_H - 1u)) >= fh)
         return;
     for (uint i = 0u; i < 8u; ++i)
-        if (((uint(x0) + i - fx) & (VRAM_W - 1u)) < fw)
+        if (((uint(x0) + i - fx) & (VRAM_W - 1u)) < fw) {
             put(i, color);
+            if (DEPTH)
+                zput(i, DEPTH_FAR);
+        }
 }
 
 #include "scaled.glsl"
@@ -445,6 +615,8 @@ void draw_serial()
             continue;
         for (int x0 = max(xl & ~7, pc.col0); x0 < min(xr, pc.col1); x0 += 8) {
             px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
+            px_x = x0;
+            px_y = y;
             for (uint i = 0u; i < 4u; ++i) {
                 uint word = plane_word(i);
 
@@ -475,6 +647,9 @@ void main()
 
     px_serial = false;
     px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
+    px_x = x0;
+    px_y = y;
+    zmask = 0u;
     for (uint i = 0u; i < 4u; ++i) {
         words[i] = plane_word(i);
         px[2u * i] = half_of(words[i], 0u);
@@ -492,4 +667,8 @@ void main()
         else
             vram[px_at + i] = w;
     }
+    if (DEPTH)
+        for (uint i = 0u; i < 8u; ++i)
+            if ((zmask & (1u << i)) != 0u)
+                depth_store(uint(x0) + i, uint(y), pc.zw, zpx[i]);
 }

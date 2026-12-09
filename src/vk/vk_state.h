@@ -110,6 +110,11 @@ enum {
     JBI_VK_SCRATCH_BYTES = JBI_VK_VRAM_BYTES,
     JBI_VK_SCRATCH_AT = JBI_VK_POOL_ENTRIES * 2,
     JBI_VK_POOL_BYTES = JBI_VK_SCRATCH_AT + JBI_VK_SCRATCH_BYTES,
+    /* Depth export's plane (vk.c, "Depth"; depth.glsl): the pool's buffer
+       after scratch, from this byte, while depth export is on (the buffer
+       is made again to hold it), so that the descriptor set keeps its
+       four storage buffers. */
+    JBI_VK_DEPTH_AT = JBI_VK_POOL_BYTES,
     /* The descriptor set's bindings (bindings.glsl), storage buffers all. */
     JBI_VK_BINDINGS = 4,
     /* Push constants every pipeline may have. */
@@ -122,17 +127,24 @@ _Static_assert((int)JBI_VK_SCRATCH_BYTES >= JBI_VRAM_W * JBI_MAX_SCALE * 4,
 _Static_assert(JBI_VK_SCRATCH_AT / 4 == 33024 && JBI_VK_SCRATCH_AT % 4 == 0,
                "scratch.glsl: SCRATCH_WORD");
 _Static_assert(JBI_VK_BINDINGS <= 4, "Vulkan's maxPerStageDescriptorStorageBuffers minimum");
+_Static_assert(JBI_VK_DEPTH_AT / 4 == 295168 && JBI_VK_DEPTH_AT % 4 == 0,
+               "depth.glsl: DEPTH_WORD");
 _Static_assert(JBI_VK_SNAPS_MAX <= 4096, "a run's dispatch: loader.c checks maxComputeWorkGroupCount[0]");
 
-/* The pipelines (shaders.c). draw.comp's four, each a pass (the 1x one,
+/* The pipelines (shaders.c). draw.comp's eight, each a pass (the 1x one,
    or the scaled one) with or without the perspective-correct code
-   (draw.comp, PERSP and SCALED), in the order jbi_vk_draw_pipe counts
-   them. */
+   (draw.comp, PERSP and SCALED), and without or with depth export's
+   (DEPTH: made only while it is on), in the order draw.c's draw_pipe
+   counts them. */
 enum {
     JBI_VK_PIPE_DRAW_1X,
     JBI_VK_PIPE_DRAW_1X_PERSP,
     JBI_VK_PIPE_DRAW_SCALED,
     JBI_VK_PIPE_DRAW_SCALED_PERSP,
+    JBI_VK_PIPE_DRAW_1X_Z,
+    JBI_VK_PIPE_DRAW_1X_PERSP_Z,
+    JBI_VK_PIPE_DRAW_SCALED_Z,
+    JBI_VK_PIPE_DRAW_SCALED_PERSP_Z,
     JBI_VK_PIPE_LOAD,
     JBI_VK_PIPE_COPY,
     JBI_VK_PIPE_COPY_ROWS,
@@ -257,6 +269,10 @@ struct jbi_vk {
 
     int threads, dither;
     int persp_span, persp_span_1x; /* jbi_config's, after their defaults */
+    /* Depth export (vk.c, "Depth"): the window's 1x columns, its plane in
+       the pool's buffer at the scale; 0 off. zpaused: a checkpoint is
+       active, and nothing writes depth (backend.h, depth). */
+    int zwin, zpaused;
     jbi_backend_test test;         /* the test-only operations (vk.c) */
     long unsupported;
     int phantom_rects; /* jbi_vk_options' (tests only) */
@@ -275,6 +291,13 @@ struct jbi_vk {
     uint64_t snapshots, snapshot_dispatches; /* vk.c, "Palettes": the second of dispatches */
     VkResult fail_result; /* the first failure's (jbi_vk_fail) */
 };
+
+/* The window's columns depth is written in now: 0 with depth export off
+   or a checkpoint active (vk.c, "Depth"). */
+static inline int jbi_vk_zwin(const jbi_vk *s)
+{
+    return s->zpaused ? 0 : s->zwin;
+}
 
 /* batch.c */
 
@@ -350,6 +373,10 @@ void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset
    above 1x (the same). Kept until jbi_vk_pipelines_destroy. */
 int jbi_vk_pipelines_create(jbi_vk *s, int scaled);
 int jbi_vk_pipelines_scaled(jbi_vk *s);
+/* Depth export's DEPTH pipelines (draw.comp): the 1x pass's two, and the
+   scaled pass's with scaled, those not made yet: JBI_VK_OK or why not
+   (logged). Kept like the others. */
+int jbi_vk_pipelines_depth(jbi_vk *s, int scaled);
 void jbi_vk_pipelines_destroy(jbi_vk *s);
 
 /* draw.c: the queue of records (vk.c, "Drawing"). */
@@ -391,6 +418,9 @@ void jbi_vk_read_raw(jbi_vk *s, int plane, int x, int y, int w, int h, uint16_t 
 void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const uint16_t *src);
 int jbi_vk_op_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
                       void *pixels, int *width, int *height, int *stride);
+/* Depth export (backend.h, depth_scanout; read_depth). */
+void jbi_vk_op_depth_scanout(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst);
+void jbi_vk_read_depth(jbi_vk *s, int x, int y, int w, int h, uint32_t *dst);
 /* n regions of buffer `from` copied into the readback buffer once
    everything recorded before has run, bytes of it (from its start) then
    visible to the host. Returns 1, or 0 once the device failed. Waits. */

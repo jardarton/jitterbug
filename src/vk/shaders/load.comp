@@ -15,9 +15,13 @@
 // first and last pixels share a word, gives that word one owner, which
 // writes both. At an odd b a word may hold the last pixel of one staged
 // pixel's block and the first of the next one's: each half finds its own.
+// With pc.zw (depth export, depth.glsl: the plane displayed's depth plane
+// is zw pixels a row; 0 for none), each plane pixel written gets depth
+// +INFINITY, where it is in the window.
 
 #include "vram.glsl"
 #include "bindings.glsl"
+#include "depth.glsl"
 
 layout(local_size_x = 128) in;
 
@@ -31,6 +35,7 @@ layout(push_constant) uniform Push {
     uint plane;  // 0 the 1x plane, 1 the scaled one
     uint b;      // plane pixels a staged pixel covers, each way
     uint pw, ph; // the plane's size in pixels
+    uint zw;     // the depth plane's pixels a row, or 0
 } pc;
 
 void main()
@@ -51,6 +56,8 @@ void main()
         if (pc.check != 0u && (half_of(out_word, hw) & 0x8000u) != 0u)
             continue;
         out_word = with_half(out_word, hw, staged_pixel(row + i / pc.b) | pc.set);
+        if (pc.zw != 0u)
+            depth_store(wx * 2u + hw, (pc.y * pc.b + j) % pc.ph, pc.zw, DEPTH_FAR);
     }
     if (out_word != word)
         plane_set(pc.plane, at, out_word);

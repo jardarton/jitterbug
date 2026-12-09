@@ -35,6 +35,8 @@
  *     copy's row, a scaled store's averaged pixels (scratch.glsl). In the
  *     pool's buffer so that the backend binds four storage buffers, the
  *     most every device has for a stage.
+ *   - with depth export on, its plane, after scratch in the pool's
+ *     buffer for the same reason ("Depth").
  *   - the saved planes, device-local, made by the first checkpoint_begin
  *     (the scaled one by the first at that scale) and kept until the
  *     backend goes (the scaled one until the scale changes): what a
@@ -635,6 +637,9 @@ static int vk_checkpoint_begin(jbi_backend *b)
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; no checkpoint begun");
         return 0;
     }
+    /* No depth written until the rollback (backend.h, depth), after what
+       came before it, a pending load too (recorded by the copies above). */
+    s->zpaused = 1;
     return 1;
 }
 
@@ -652,6 +657,7 @@ static void vk_checkpoint_rollback(jbi_backend *b)
     if (s->failed)
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; the checkpoint was not "
                             "rolled back");
+    s->zpaused = 0;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -697,18 +703,151 @@ static void vk_flush(jbi_backend *b)
     jbi_vk_submit(s);
 }
 
+/* ------------------------------------------------------------------------ */
+/*
+ * Depth
+ * -----
+ * Depth export (backend.h, depth; src/raster/depth.h): a plane of the
+ * window's columns (zwin 1x pixels, at the scale) by all of the plane's
+ * rows, a binary32's bits a pixel, which the pass displayed's draw.comp
+ * dispatches write (their DEPTH pipelines: draw.c, draw_pipe) and loads
+ * and copies into the plane displayed (load.comp, copy.comp,
+ * copy_rows.comp: +INFINITY), and nothing reads but a depth scanout
+ * (transfer.c). It lives in the pool's buffer after scratch
+ * (JBI_VK_DEPTH_AT), so that every shader still binds four storage
+ * buffers: that buffer is made again, larger, when depth export is turned
+ * on and at each change of scale while it is on (pool_resize), its
+ * entries and scratch copied over, the plane filled with +INFINITY, and
+ * smaller again when it is turned off. The whole buffer is one binding,
+ * so it must fit maxStorageBufferRange: a plane that would not is refused
+ * as unsupported (a W of 1024 at 8x is 128 MiB, past the 2^27 every device
+ * has, with the entries; 320 at 8x is 40 MiB).
+ */
+
+/* The pool's buffer's size with a plane of zwin columns at scale n. */
+static VkDeviceSize pool_size(int zwin, int n)
+{
+    return (VkDeviceSize)JBI_VK_DEPTH_AT +
+           (VkDeviceSize)zwin * n * (VkDeviceSize)JBI_VRAM_H * n * 4;
+}
+
+/* A pool buffer for a plane of zwin columns at scale n (0: none) made, its
+   entries and scratch copied from the old one and the plane all
+   +INFINITY, and put in its place: JBI_CREATE_OK, or why not with nothing
+   changed (a limit or the driver: JBI_CREATE_UNSUPPORTED; memory:
+   JBI_CREATE_NO_MEMORY). Waits for the device; only with nothing queued. */
+static int pool_resize(jbi_vk *s, int zwin, int n)
+{
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkDeviceSize size = pool_size(zwin, n);
+    jbi_vk_buffer fresh;
+    VkBufferCopy head;
+    VkCommandBuffer c;
+    uint32_t off;
+    int r;
+
+    if (s->failed)
+        return JBI_CREATE_UNSUPPORTED;
+    if (size > s->dev.props.limits.maxStorageBufferRange) {
+        jbi_vk_log(&s->dev,
+                   "jitterbug: a depth plane %d wide at %dx is more than the device's storage "
+                   "buffers hold (%u bytes with the palettes)",
+                   zwin, n, (unsigned)s->dev.props.limits.maxStorageBufferRange);
+        return JBI_CREATE_UNSUPPORTED;
+    }
+    memset(&fresh, 0, sizeof fresh);
+    r = jbi_vk_buffer_create(&s->dev, &fresh, size, usage, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (r != JBI_VK_OK) {
+        jbi_vk_log(&s->dev, "jitterbug: %s for a depth plane at %dx",
+                   r == JBI_VK_NO_MEMORY ? "no memory" : "the Vulkan driver refused the buffer",
+                   n);
+        return r == JBI_VK_NO_MEMORY ? JBI_CREATE_NO_MEMORY : JBI_CREATE_UNSUPPORTED;
+    }
+    /* After everything recorded so far (the policy's events, released
+       draws), in order: the old buffer's head copied, the plane filled. */
+    if (!jbi_vk_reserve(s, 0, &off) || (c = jbi_vk_cmd(s)) == VK_NULL_HANDLE) {
+        jbi_vk_buffer_destroy(&s->dev, &fresh);
+        return JBI_CREATE_UNSUPPORTED;
+    }
+    head.srcOffset = 0;
+    head.dstOffset = 0;
+    head.size = JBI_VK_DEPTH_AT;
+    s->dev.vk.CmdCopyBuffer(c, s->pool.buf, fresh.buf, 1, &head);
+    if (size > JBI_VK_DEPTH_AT)
+        s->dev.vk.CmdFillBuffer(c, fresh.buf, JBI_VK_DEPTH_AT, size - JBI_VK_DEPTH_AT,
+                                0x7f800000u);
+    ++s->copies;
+    s->barrier_due = 1;
+    /* The old buffer, and the descriptor sets that name it, only once
+       nothing in flight uses them. */
+    jbi_vk_finish(s);
+    if (s->failed) {
+        jbi_vk_buffer_destroy(&s->dev, &fresh);
+        return JBI_CREATE_UNSUPPORTED;
+    }
+    jbi_vk_buffer_destroy(&s->dev, &s->pool);
+    s->pool = fresh;
+    s->zwin = zwin;
+    jbi_vk_batches_bind(s);
+    return JBI_CREATE_OK;
+}
+
+static int vk_depth(jbi_backend *b, int width)
+{
+    jbi_vk *s = (jbi_vk *)b;
+    int r;
+
+    if (s->failed)
+        return JBI_CREATE_UNSUPPORTED;
+    /* Everything queued drawn as it was sent (without depth, or with). */
+    jbi_policy_flush(&s->policy);
+    jbi_vk_draw_queue(s);
+    if (width > 0 && pool_size(width, s->scale) > s->dev.props.limits.maxStorageBufferRange)
+        return pool_resize(s, width, s->scale); /* refused there, logged */
+    if (width > 0) {
+        r = jbi_vk_pipelines_depth(s, s->scale > 1);
+        if (r != JBI_VK_OK)
+            return r == JBI_VK_NO_MEMORY ? JBI_CREATE_NO_MEMORY : JBI_CREATE_UNSUPPORTED;
+    }
+    return pool_resize(s, width > 0 ? width : 0, s->scale);
+}
+
 /* As soft_configure: everything queued drawn and every stale tile filled
    in (the policy's configure, with the scaled plane in use), then the
    scaled plane made again from the 1x one at the new scale, or the old
-   scale kept when there is no memory for it ("The scaled plane"). */
+   scale kept when there is no memory for it ("The scaled plane"); with
+   depth export on, its plane at the new scale too ("Depth"), which is
+   made before the scale changes (a pool buffer for the old scale's and
+   the new one's at once: refused as a scale the plane cannot hold is). */
 static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
 {
     jbi_vk *s = (jbi_vk *)b;
+    int old = s->scale, want = scale < 1 ? 1 : scale > JBI_MAX_SCALE ? JBI_MAX_SCALE : scale;
 
     jbi_policy_configure(&s->policy);
     s->threads = threads_for(threads);
     s->dither = dither;
+    if (s->zwin > 0 && want != old) {
+        int r = pool_resize(s, s->zwin, want);
+
+        if (r != JBI_CREATE_OK) {
+            s->base.refused = r;
+            jbi_vk_log(&s->dev, "jitterbug: no depth plane for %dx; drawing at %dx", want, old);
+            set_mode(s);
+            return old;
+        }
+    }
     scale = jbi_vk_scaled_set(s, scale);
+    if (s->zwin > 0 && scale != want && scale == old && want != old &&
+        pool_resize(s, s->zwin, old) != JBI_CREATE_OK) {
+        /* The scale kept, but its plane cannot be had again: depth export
+           stops (its depths read +INFINITY). */
+        jbi_vk_log(&s->dev, "jitterbug: no depth plane at %dx again; no depth from now on", old);
+        (void)pool_resize(s, 0, old);
+        s->zwin = 0;
+    }
     set_mode(s);
     return scale;
 }
@@ -834,6 +973,19 @@ static void test_lowres_mark(jbi_backend *b, int x, int y, int w, int h)
 static void test_replicate(jbi_backend *b)
 {
     jbi_vk_scaled_replicate((jbi_vk *)b);
+}
+
+static void test_depth_size(const jbi_backend *b, int *width, int *height)
+{
+    const jbi_vk *s = (const jbi_vk *)b;
+
+    *width = s->zwin * s->scale;
+    *height = s->zwin > 0 ? JBI_VRAM_H * s->scale : 0;
+}
+
+static void test_read_depth(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst)
+{
+    jbi_vk_read_depth((jbi_vk *)b, x, y, w, h, dst);
 }
 
 static void test_persp_spans(const jbi_backend *b, int *span, int *span_1x)
@@ -985,6 +1137,8 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->base.checkpoint_begin = vk_checkpoint_begin;
     s->base.checkpoint_rollback = vk_checkpoint_rollback;
     s->base.scanout = jbi_vk_op_scanout;
+    s->base.depth = vk_depth;
+    s->base.depth_scanout = jbi_vk_op_depth_scanout;
     s->test.plane_size = test_plane_size;
     s->test.read_raw = test_read_raw;
     s->test.write_raw = test_write_raw;
@@ -993,6 +1147,8 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->test.lowres_mark = test_lowres_mark;
     s->test.replicate = test_replicate;
     s->test.persp_spans = test_persp_spans;
+    s->test.depth_size = test_depth_size;
+    s->test.read_depth = test_read_depth;
     s->base.test = &s->test;
     s->base.kind = JBI_BACKEND_VULKAN;
     s->base.device = s->dev.props.deviceName;

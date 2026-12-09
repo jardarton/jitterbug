@@ -33,9 +33,9 @@ static const uint32_t spv_scanout[] = {
 #include "scanout.spv.inc"
 };
 
-/* draw.comp's specialisation constants (its constant_ids 0 to 2). */
+/* draw.comp's specialisation constants (its constant_ids 0 to 3). */
 typedef struct {
-    VkBool32 force_wide, persp, scaled;
+    VkBool32 force_wide, persp, scaled, depth;
 } draw_spec;
 
 /*
@@ -49,7 +49,7 @@ static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, const dr
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
-    VkSpecializationMapEntry entries[3];
+    VkSpecializationMapEntry entries[4];
     VkSpecializationInfo special;
     VkShaderModule m;
     VkResult r;
@@ -70,12 +70,12 @@ static VkResult pipeline(jbi_vk *s, const uint32_t *code, size_t bytes, const dr
     info.stage.module = m;
     info.stage.pName = "main";
     if (spec != NULL) {
-        for (uint32_t i = 0; i < 3; ++i) {
+        for (uint32_t i = 0; i < 4; ++i) {
             entries[i].constantID = i;
             entries[i].offset = i * (uint32_t)sizeof(VkBool32);
             entries[i].size = sizeof(VkBool32);
         }
-        special.mapEntryCount = 3;
+        special.mapEntryCount = 4;
         special.pMapEntries = entries;
         special.dataSize = sizeof *spec;
         special.pData = spec;
@@ -104,6 +104,10 @@ static int make(jbi_vk *s, int i)
         [JBI_VK_PIPE_DRAW_1X_PERSP] = {spv_draw, sizeof spv_draw},
         [JBI_VK_PIPE_DRAW_SCALED] = {spv_draw, sizeof spv_draw},
         [JBI_VK_PIPE_DRAW_SCALED_PERSP] = {spv_draw, sizeof spv_draw},
+        [JBI_VK_PIPE_DRAW_1X_Z] = {spv_draw, sizeof spv_draw},
+        [JBI_VK_PIPE_DRAW_1X_PERSP_Z] = {spv_draw, sizeof spv_draw},
+        [JBI_VK_PIPE_DRAW_SCALED_Z] = {spv_draw, sizeof spv_draw},
+        [JBI_VK_PIPE_DRAW_SCALED_PERSP_Z] = {spv_draw, sizeof spv_draw},
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
         [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
         [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},
@@ -122,7 +126,8 @@ static int make(jbi_vk *s, int i)
     spec.force_wide = s->force_wide ? VK_TRUE : VK_FALSE;
     spec.persp = (draw & 1) ? VK_TRUE : VK_FALSE;
     spec.scaled = (draw & 2) ? VK_TRUE : VK_FALSE;
-    r = pipeline(s, shaders[i].code, shaders[i].bytes, draw >= 0 && draw < 4 ? &spec : NULL,
+    spec.depth = (draw & 4) ? VK_TRUE : VK_FALSE;
+    r = pipeline(s, shaders[i].code, shaders[i].bytes, draw >= 0 && draw < 8 ? &spec : NULL,
                  &s->pipes[i], &call);
     if (r == VK_SUCCESS)
         return JBI_VK_OK;
@@ -155,6 +160,8 @@ int jbi_vk_pipelines_create(jbi_vk *s, int scaled)
 
         if (!scaled && (i == JBI_VK_PIPE_DRAW_SCALED || i == JBI_VK_PIPE_DRAW_SCALED_PERSP))
             continue; /* by a change of scale, if one comes */
+        if (i >= JBI_VK_PIPE_DRAW_1X_Z && i <= JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
+            continue; /* by depth export, if it is turned on */
         r = make(s, i);
         if (r != JBI_VK_OK)
             return r;
@@ -166,7 +173,18 @@ int jbi_vk_pipelines_scaled(jbi_vk *s)
 {
     int r = make(s, JBI_VK_PIPE_DRAW_SCALED);
 
-    return r == JBI_VK_OK ? make(s, JBI_VK_PIPE_DRAW_SCALED_PERSP) : r;
+    r = r == JBI_VK_OK ? make(s, JBI_VK_PIPE_DRAW_SCALED_PERSP) : r;
+    /* with depth export on, its pipelines of the scaled pass too */
+    return r == JBI_VK_OK && s->zwin > 0 ? jbi_vk_pipelines_depth(s, 1) : r;
+}
+
+int jbi_vk_pipelines_depth(jbi_vk *s, int scaled)
+{
+    int r = make(s, JBI_VK_PIPE_DRAW_1X_Z);
+
+    r = r == JBI_VK_OK ? make(s, JBI_VK_PIPE_DRAW_1X_PERSP_Z) : r;
+    r = r == JBI_VK_OK && scaled ? make(s, JBI_VK_PIPE_DRAW_SCALED_Z) : r;
+    return r == JBI_VK_OK && scaled ? make(s, JBI_VK_PIPE_DRAW_SCALED_PERSP_Z) : r;
 }
 
 void jbi_vk_pipelines_destroy(jbi_vk *s)

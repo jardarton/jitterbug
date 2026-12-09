@@ -13,6 +13,7 @@
 #include "vram.glsl"
 #include "bindings.glsl"
 #include "scratch.glsl"
+#include "depth.glsl"
 
 layout(local_size_x = 128) in;
 
@@ -22,6 +23,7 @@ layout(push_constant) uniform Push {
     uint words;
     uint plane;
     uint pw, ph;
+    uint zw; // copy.comp's
 } pc;
 
 void main()
@@ -51,6 +53,8 @@ void main()
                 if (pc.check != 0u && (half_of(out_word, hw) & 0x8000u) != 0u)
                     continue;
                 out_word = with_half(out_word, hw, scratch_get(i) | pc.set);
+                if (pc.zw != 0u)
+                    depth_store(wx * 2u + hw, (pc.dy + j) % pc.ph, pc.zw, DEPTH_FAR);
             }
             if (out_word != word)
                 plane_set(pc.plane, drow + wx, out_word);

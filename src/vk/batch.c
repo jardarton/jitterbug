@@ -418,7 +418,7 @@ static uint32_t row_words(uint32_t x, uint32_t w, uint32_t wpr)
    of its pixels. */
 static void load_plane(jbi_vk *s, const jbi_vk_load *l, uint32_t plane, uint32_t n, uint32_t b)
 {
-    uint32_t push[13];
+    uint32_t push[14];
 
     push[0] = l->x;
     push[1] = l->y;
@@ -433,6 +433,12 @@ static void load_plane(jbi_vk *s, const jbi_vk_load *l, uint32_t plane, uint32_t
     push[10] = b;
     push[11] = JBI_VRAM_W * n;
     push[12] = JBI_VRAM_H * n;
+    /* Depth export (vk.c, "Depth"): a load into the plane displayed (not
+       a raw write) puts +INFINITY on every pixel it writes there. */
+    push[13] = jbi_vk_zwin(s) > 0 && l->target == JBI_VK_LOAD_PLANES &&
+                       (plane == 1) == (s->scale > 1)
+                   ? (uint32_t)jbi_vk_zwin(s) * n
+                   : 0;
     jbi_vk_dispatch(s, JBI_VK_PIPE_LOAD, push, sizeof push, (push[8] + 127) / 128, l->h * b);
 }
 

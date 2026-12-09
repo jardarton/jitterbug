@@ -9,10 +9,12 @@
 // coordinate and size times N (soft copies its N rows per 1x row in
 // order, each read before it is written, which is the scaled rows in
 // order). Invocation (k, j) owns destination word k of row j, as in
+// load.comp. With pc.zw, every pixel written gets depth +INFINITY, as in
 // load.comp.
 
 #include "vram.glsl"
 #include "bindings.glsl"
+#include "depth.glsl"
 
 layout(local_size_x = 128) in;
 
@@ -22,6 +24,7 @@ layout(push_constant) uniform Push {
     uint words;  // destination words a row touches, at most pw / 2
     uint plane;  // 0 the 1x plane, 1 the scaled one
     uint pw, ph; // the plane's size in pixels
+    uint zw;     // the depth plane's pixels a row, or 0
 } pc;
 
 void main()
@@ -44,6 +47,8 @@ void main()
         uint sxx = (pc.sx + i) % pc.pw;
         out_word = with_half(out_word, hw,
                              half_of(plane_get(pc.plane, srow + (sxx >> 1)), sxx & 1u) | pc.set);
+        if (pc.zw != 0u)
+            depth_store(wx * 2u + hw, (pc.dy + j) % pc.ph, pc.zw, DEPTH_FAR);
     }
     if (out_word != word)
         plane_set(pc.plane, at, out_word);

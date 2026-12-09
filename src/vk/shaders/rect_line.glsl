@@ -40,6 +40,8 @@ void draw_rect(uint base, int y, int x0)
             continue;
         if (!textured) {
             put(i, rl_write(dst, c[0] >> 3, c[1] >> 3, c[2] >> 3, semi, semi_mode, 0u, set_mask));
+            if (DEPTH && !semi && (mode & RM_ZCONST) != 0u)
+                zput(i, staging[base + REC_ZBITS]);
             continue;
         }
         uint texel = tex_fetch(base, uint(u + (x - ox) * du), tv), stp = texel & 0x8000u;
@@ -53,6 +55,8 @@ void draw_rect(uint base, int y, int x0)
             ch[k] = (mode & RM_RAW) != 0u ? t : min((t * c[k]) >> 7, 31);
         }
         put(i, rl_write(dst, ch[0], ch[1], ch[2], semi && stp != 0u, semi_mode, stp, set_mask));
+        if (DEPTH && !(semi && stp != 0u) && (mode & RM_ZCONST) != 0u)
+            zput(i, staging[base + REC_ZBITS]);
     }
 }
 
@@ -86,6 +90,18 @@ uint line_pixel(uint base, int i, int x, int y, uint dst)
                     staging[base + 8u]);
 }
 
+// Step i's pixel at x (in px), and its depth (depth.glsl) where the
+// pipeline writes depth and the pixel is written without a blend.
+void line_put(uint base, int i, int x, int y, int x0)
+{
+    uint xi = uint(x - x0), mode = staging[base + 1u], z;
+    bool kept = (mode & RM_CHECK_MASK) != 0u && (px[xi] & 0x8000u) != 0u;
+
+    put(xi, line_pixel(base, i, x, y, px[xi]));
+    if (DEPTH && !kept && (mode & RM_SEMI) == 0u && depth_line_bits(base, LINE_Z, i, z))
+        zput(xi, z);
+}
+
 // A line: one pixel a step, step i at major coordinate a + sgn i, so a
 // pixel's step is fixed by its major coordinate; drawn if its minor
 // coordinate is the step's and it is in the bounds. Along x, each of the
@@ -104,7 +120,7 @@ void draw_line(uint base, int y, int x0)
             int i = sgn * (x - ax);
 
             if (i >= 0 && i <= steps && ay + rl_line_minor(i * dy, steps, true) == y)
-                put(uint(x - x0), line_pixel(base, i, x, y, px[x - x0]));
+                line_put(base, i, x, y, x0);
         }
         return;
     }
@@ -113,5 +129,5 @@ void draw_line(uint base, int y, int x0)
     int x = steps > 0 ? ax + rl_line_minor(i * dx, steps, false) : ax;
 
     if (i >= 0 && i <= steps && (steps > 0 || y == ay) && x >= xl && x < xr)
-        put(uint(x - x0), line_pixel(base, i, x, y, px[x - x0]));
+        line_put(base, i, x, y, x0);
 }

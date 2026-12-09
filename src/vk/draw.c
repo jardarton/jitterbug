@@ -22,17 +22,38 @@ enum {
     RECT_WORDS = sizeof(jbi_rect_rec) / 4,
     HTRI_WORDS = sizeof(jbi_htri_rec) / 4,
     HLINE_WORDS = sizeof(jbi_hline_rec) / 4,
+    /* Depth export's parts after a record with JBI_RM_ZINTERP (setup.h):
+       a triangle's, a line's. */
+    ZTRI_WORDS = sizeof(jbi_depth_rec) / 4,
+    ZLINE_WORDS = sizeof(jbi_depth_line) / 4,
+    /* The most one record and its depth part take: a scaled triangle's. */
+    REC_WORDS = HTRI_WORDS + ZTRI_WORDS,
     /* A dispatch's bin headers: the bin, the first of its entries in
        the record lists, and how many. */
     HEAD_WORDS = 3,
-    /* The most one primitive's records take: a triangle's in both passes. */
-    PRIM_WORDS = TRI_WORDS + HTRI_WORDS,
+    /* The most one primitive's records take: a triangle's in both passes,
+       with their depth parts. */
+    PRIM_WORDS = TRI_WORDS + HTRI_WORDS + 2 * ZTRI_WORDS,
     /* rec_flags: the record is the scaled pass's; it is drawn serially. */
     REC_SCALED = 1,
     REC_SERIAL = 2,
 };
 
-/* draw.comp reads the records by these word offsets and kinds. */
+/* draw.comp reads the records by these word offsets and kinds; and its
+   depth parts (depth.glsl, draw.comp's "Depth") after them. */
+_Static_assert(TRI_WORDS == 96 && HTRI_WORDS == 132 && LINE_WORDS == 42 && HLINE_WORDS == 42,
+               "draw.comp: TRI_Z, HTRI_Z, LINE_Z");
+_Static_assert(offsetof(jbi_rec_draw, zbits) == 21 * 4, "draw.comp: REC_ZBITS");
+_Static_assert(offsetof(jbi_depth_rec, n) == 34 * 4 && offsetof(jbi_depth_rec, lo) == 38 * 4 &&
+                   offsetof(jbi_depth_rec, hi) == 39 * 4 &&
+                   offsetof(jbi_depth_rec, frac) == 40 * 4 && offsetof(jbi_depth_rec, c) == 41 * 4,
+               "draw.comp: ZD_*");
+_Static_assert(offsetof(jbi_depth_line, n) == 0 && offsetof(jbi_depth_line, za) == 2 * 4 &&
+                   offsetof(jbi_depth_line, zb) == 3 * 4 && offsetof(jbi_depth_line, den) == 4 * 4 &&
+                   offsetof(jbi_depth_line, lo) == 5 * 4 && offsetof(jbi_depth_line, hi) == 6 * 4 &&
+                   offsetof(jbi_depth_line, frac) == 7 * 4 && offsetof(jbi_depth_line, c) == 8 * 4,
+               "draw.comp: ZL_*");
+_Static_assert(JBI_RM_ZCONST == 128 && JBI_RM_ZINTERP == 256, "draw.comp: RM_ZCONST, RM_ZINTERP");
 #define WORD(T, m, w) _Static_assert(offsetof(T, m) == (w) * 4, "draw.comp: " #T "." #m)
 WORD(jbi_fill_rec, kind, 0);
 WORD(jbi_fill_rec, x, 1);
@@ -657,11 +678,15 @@ void jbi_vk_rec_bins(const void *rec, jbi_vk_bins *out)
 static uint32_t add_line(uint32_t *at, const jbi_prim *p, const jbi_pass *ps)
 {
     jbi_line_rec r;
+    jbi_depth_line z;
 
     if (!jbi_rec_line(&r, p, ps))
         return 0;
     memcpy(at, &r, sizeof r);
-    return LINE_WORDS;
+    if (!jbi_rec_line_z(&z, &r, p))
+        return LINE_WORDS;
+    memcpy(at + LINE_WORDS, &z, sizeof z);
+    return LINE_WORDS + ZLINE_WORDS;
 }
 
 /* A rectangle's, at either scale. A textured one's palette is the pool
@@ -723,7 +748,8 @@ static void pass_scaled(const jbi_vk *s, jbi_pass *ps)
 }
 
 /*
- * p's 1x record into rec (TRI_WORDS words at most). slot is the pool slot
+ * p's 1x record into rec (TRI_WORDS words at most, and ZTRI_WORDS more for
+ * its depth part where it has one: setup.h, JBI_RM_ZINTERP). slot is the pool slot
  * of its palette, the policy's (QUEUE, ALONE, DRAW), or -1 for none: the
  * record names it (jbi_rec_draw.clut) where the software backend's names
  * its place in its own pool. Returns the record's words, 0 if it draws
@@ -749,18 +775,23 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
         jbi_tri_rec r;
         jbi_prim q = *p;
 
+        jbi_depth_rec z;
+
         q.tex.clut = NULL; /* no pointer into a pool on the CPU */
         if (!jbi_rec_tri(&r, &q, &ps))
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         memcpy(rec, &r, sizeof r);
-        return TRI_WORDS;
+        if (!jbi_rec_tri_z(&z, &r, &q, &ps))
+            return TRI_WORDS;
+        memcpy(rec + TRI_WORDS, &z, sizeof z);
+        return TRI_WORDS + ZTRI_WORDS;
     }
     return 0;
 }
 
-/* The same in the scaled pass (HTRI_WORDS words at most), above 1x. */
+/* The same in the scaled pass (REC_WORDS words at most), above 1x. */
 static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec)
 {
     jbi_pass ps;
@@ -775,11 +806,15 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
     }
     if (p->kind == JBI_PRIM_LINE) {
         jbi_hline_rec r;
+        jbi_depth_line z;
 
         if (!jbi_rec_hline(&r, p, &ps))
             return 0;
         memcpy(rec, &r, sizeof r);
-        return HLINE_WORDS;
+        if (!jbi_rec_hline_z(&z, &r, p))
+            return HLINE_WORDS;
+        memcpy(rec + HLINE_WORDS, &z, sizeof z);
+        return HLINE_WORDS + ZLINE_WORDS;
     }
     if (p->kind == JBI_PRIM_RECT)
         return add_rect(rec, p, &ps, slot);
@@ -787,13 +822,18 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         jbi_htri_rec r;
         jbi_prim q = *p;
 
+        jbi_depth_rec z;
+
         q.tex.clut = NULL;
         if (!jbi_rec_htri(&r, &q, &ps))
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         memcpy(rec, &r, sizeof r);
-        return HTRI_WORDS;
+        if (!jbi_rec_htri_z(&z, &r, &q, &ps))
+            return HTRI_WORDS;
+        memcpy(rec + HTRI_WORDS, &z, sizeof z);
+        return HTRI_WORDS + ZTRI_WORDS;
     }
     return 0;
 }
@@ -809,7 +849,7 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
  * policy counts them; the same tiles of the 1x VRAM hold both planes'
  * texels). Returns how many there are.
  */
-static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t (*rec)[HTRI_WORDS],
+static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t (*rec)[REC_WORDS],
                    uint32_t *words, jbi_tiles *writes, jbi_tiles *reads)
 {
     int n = 0, paletted = (p->flags & JBI_F_TEXTURED) && (p->depth == 4 || p->depth == 8);
@@ -881,9 +921,13 @@ enum {
 
 static uint64_t persp_weight(const jbi_rec_draw *d, int scaled)
 {
+    /* a triangle's interpolated depth (depth export) costs as a
+       perspective-correct one's exact values, once more */
+    uint64_t z = d->kind == JBI_PRIM_TRI && (d->mode & JBI_RM_ZINTERP) ? 2 : 1;
+
     if (d->kind != JBI_PRIM_TRI || !(d->mode & JBI_RM_PERSP))
-        return 1;
-    return scaled ? WORK_PERSP : WORK_PERSP_1X;
+        return z == 1 ? 1 : scaled ? WORK_PERSP : WORK_PERSP_1X;
+    return z * (scaled ? WORK_PERSP : WORK_PERSP_1X);
 }
 
 /* A queued record's work, drawn tiled: its bins' pixels. */
@@ -931,10 +975,21 @@ static int rec_persp(const uint32_t *rec)
     return rec[0] == JBI_PRIM_TRI && (rec[1] & JBI_RM_PERSP) != 0;
 }
 
+/* With depth export on, every dispatch takes a DEPTH pipeline (draw.comp),
+   so that fills too write their +INFINITY; with it off none does. */
 static int draw_pipe(jbi_vk *s, int scaled, int persp)
 {
     s->persp_dispatches += persp != 0;
-    return JBI_VK_PIPE_DRAW_1X + 2 * (scaled != 0) + (persp != 0);
+    return JBI_VK_PIPE_DRAW_1X + 2 * (scaled != 0) + (persp != 0) + (s->zwin > 0 ? 4 : 0);
+}
+
+/* draw.comp's pc.zw: the depth plane's pixels a row in the pass, where it
+   is the pass displayed and depth export is on; else 0. */
+static uint32_t depth_zw(const jbi_vk *s, int scaled)
+{
+    return jbi_vk_zwin(s) > 0 && (scaled != 0) == (s->scale > 1)
+               ? (uint32_t)jbi_vk_zwin(s) * (uint32_t)(scaled ? s->scale : 1)
+               : 0;
 }
 
 /* One serial dispatch of a record staged in its batch: rows y0..y1, and
@@ -942,7 +997,7 @@ static int draw_pipe(jbi_vk *s, int scaled, int persp)
 static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int scaled,
                             uint64_t work, int y0, int y1, int c0, int c1)
 {
-    uint32_t push[11], off;
+    uint32_t push[12], off;
 
     if (!jbi_vk_reserve_work(s, (size_t)words * 4, work, &off))
         return;
@@ -958,6 +1013,7 @@ static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int 
     push[8] = (uint32_t)c0;
     push[9] = (uint32_t)c1;
     push[10] = 0;
+    push[11] = depth_zw(s, scaled);
     jbi_vk_dispatch(s, draw_pipe(s, scaled, rec_persp(rec)), push, sizeof push, 1, 1);
     ++s->serial_dispatches;
 }
@@ -1022,7 +1078,7 @@ static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words, int scal
    before its scaled pass, as one thread of the software backend draws
    them (soft.c, run_worker), whose 4- and 8-bit texels then come from
    the 1x plane as the 1x pass left it. */
-static void draw_serials(jbi_vk *s, uint32_t (*rec)[HTRI_WORDS], const uint32_t *words)
+static void draw_serials(jbi_vk *s, uint32_t (*rec)[REC_WORDS], const uint32_t *words)
 {
     for (int i = 0; i < 2; ++i)
         if (words[i] != 0)
@@ -1050,7 +1106,7 @@ static void draw_serials(jbi_vk *s, uint32_t (*rec)[HTRI_WORDS], const uint32_t 
  */
 void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
 {
-    uint32_t rec[2][HTRI_WORDS], words[2];
+    uint32_t rec[2][REC_WORDS], words[2];
     jbi_tiles writes[2], reads, all;
     int self;
 
@@ -1111,7 +1167,7 @@ int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot)
 
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
 {
-    uint32_t rec[2][HTRI_WORDS], words[2];
+    uint32_t rec[2][REC_WORDS], words[2];
     jbi_tiles writes[2], reads;
 
     jbi_vk_draw_queue(s); /* released draws before a change of mode */
@@ -1157,7 +1213,7 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
 static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint32_t heads,
                            uint32_t nheads)
 {
-    uint32_t push[11], n = scaled ? (uint32_t)s->scale : 1;
+    uint32_t push[12], n = scaled ? (uint32_t)s->scale : 1;
     int shift = jbi_vk_bin_shift((int)n);
 
     push[0] = recs;
@@ -1171,6 +1227,7 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
     push[8] = 0;
     push[9] = 0;
     push[10] = (uint32_t)shift;
+    push[11] = depth_zw(s, scaled);
     jbi_vk_dispatch(s, draw_pipe(s, scaled, persp), push, sizeof push, nheads,
                     1u << (2 * shift - 10));
 }

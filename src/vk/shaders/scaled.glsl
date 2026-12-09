@@ -191,7 +191,7 @@ int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
 // and mask bit) with values e[] (r, g, b, u, v at 40 bits, held to their
 // ranges): textured, modulated, dithered, mask checked and blended.
 void htri_pixel(uint base, int x, int y, int x0, int64_t e[5], uint mode, bool gouraud,
-                bool textured, int semi_mode, uint set_mask)
+                bool textured, int semi_mode, uint set_mask, int xl, int xr, inout zseg zs)
 {
     uint i = uint(x - x0), dst = px[i];
 
@@ -224,10 +224,16 @@ void htri_pixel(uint base, int x, int y, int x0, int64_t e[5], uint mode, bool g
             ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
     }
     if (!keep) {
-        uint out_px = (mode & RM_SEMI) != 0u && (!textured || stp != 0u)
-                          ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
-                          : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
+        bool blends = (mode & RM_SEMI) != 0u && (!textured || stp != 0u);
+        uint out_px = blends ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+                             : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
+
         put(i, (out_px | stp | set_mask) & 0xffffu);
+        if (DEPTH && !blends && (mode & RM_ZCONST) != 0u)
+            zput(i, staging[base + REC_ZBITS]);
+        else if (DEPTH && !blends && (mode & RM_ZINTERP) != 0u)
+            zput(i, depth_bits(depth_tri_value(base + HTRI_Z, y, xl, xr, x, zs),
+                               rec_int(base + HTRI_Z, ZD_FRAC)));
     }
 }
 
@@ -270,6 +276,7 @@ void apply_htri(uint base, int y, int x0)
     int semi_mode = rec_int(base, 7u);
     // 64 bits: perspective's values and steps, or a narrow triangle's
     int64_t pv[5], pst[5], e[5];
+    zseg zs = zseg(0, 0, -1, jbi_w_from32(0), jbi_w_from32(0), jbi_w_from32(0));
 
     for (uint k = 0u; k < 5u; ++k) {
         pv[k] = jbi_w_from32(0);
@@ -288,7 +295,8 @@ void apply_htri(uint base, int y, int x0)
         for (int x = lo; x < hi;) {
             persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends);
             for (int stop = min(next, hi); x < stop; ++x) {
-                htri_pixel(base, x, y, x0, pv, mode, gouraud, textured, semi_mode, set_mask);
+                htri_pixel(base, x, y, x0, pv, mode, gouraud, textured, semi_mode, set_mask, xl,
+                           xr, zs);
                 for (uint k = 0u; k < 5u; ++k)
                     pv[k] = jbi_w_addw64(pv[k], pst[k]);
             }
@@ -328,7 +336,7 @@ void apply_htri(uint base, int y, int x0)
             // held to [a, b] (a <= b): the 64-bit value, or the 128-bit one
             e[k] = wide ? jbi_w2_clamp64(v[k], a, b) : (pv[k] < a ? a : pv[k] > b ? b : pv[k]);
         }
-        htri_pixel(base, x, y, x0, e, mode, gouraud, textured, semi_mode, set_mask);
+        htri_pixel(base, x, y, x0, e, mode, gouraud, textured, semi_mode, set_mask, xl, xr, zs);
         for (uint k = 0u; k < 5u; ++k) {
             if (wide)
                 v[k] = jbi_w2_add(v[k], st[k]);
@@ -369,6 +377,8 @@ void draw_hrect(uint base, int y, int x0)
             continue;
         if (!textured) {
             put(i, rl_write(dst, c[0] >> 3, c[1] >> 3, c[2] >> 3, semi, semi_mode, 0u, set_mask));
+            if (DEPTH && !semi && (mode & RM_ZCONST) != 0u)
+                zput(i, staging[base + REC_ZBITS]);
             continue;
         }
         int rx = x - ox, tx = div_n(rx), sx = rx - tx * n;
@@ -384,6 +394,8 @@ void draw_hrect(uint base, int y, int x0)
             ch[k] = (mode & RM_RAW) != 0u ? t : min((t * c[k]) >> 7, 31);
         }
         put(i, rl_write(dst, ch[0], ch[1], ch[2], semi && stp != 0u, semi_mode, stp, set_mask));
+        if (DEPTH && !(semi && stp != 0u) && (mode & RM_ZCONST) != 0u)
+            zput(i, staging[base + REC_ZBITS]);
     }
 }
 
@@ -468,6 +480,25 @@ uint hline_pixel(uint base, int m, int x, int y, uint dst)
                     staging[base + 8u]);
 }
 
+// The scaled line's pixel (x, y) at major pixel m into px, and its depth
+// (depth.glsl) at the colour's fraction where the pipeline writes depth
+// and the pixel is written without a blend.
+void hline_put(uint base, int m, int x, int y, int x0)
+{
+    uint xi = uint(x - x0), mode = staging[base + 1u], z;
+    bool kept = (mode & RM_CHECK_MASK) != 0u && (px[xi] & 0x8000u) != 0u;
+
+    put(xi, hline_pixel(base, m, x, y, px[xi]));
+    if (DEPTH && !kept && (mode & RM_SEMI) == 0u) {
+        int n = int(pc.n), den = 2 * rec_int(base, 36u);
+        int num = 2 * (m - rec_int(base, 34u)) - (n - 1);
+        int from = rec_int(base, 33u) != 0 ? den - clamp(num, 0, max(den, 0)) : num;
+
+        if (depth_line_bits(base, LINE_Z, from, z))
+            zput(xi, z);
+    }
+}
+
 // A scaled line: at each major pixel m in [ms, me], the n minor pixels
 // from the one nearest the line there (setup.h, "Lines scaled"), in the
 // bounds. Along x, each of the eight columns is a major pixel of its own;
@@ -488,7 +519,7 @@ void draw_hline(uint base, int y, int x0)
                                    2 * (x - ms) - (n - 1), den, true);
 
             if (y >= lo && y < lo + n)
-                put(uint(x - x0), hline_pixel(base, x, x, y, px[x - x0]));
+                hline_put(base, x, x, y, x0);
         }
         return;
     }
@@ -498,7 +529,7 @@ void draw_hline(uint base, int y, int x0)
                            false);
 
     for (int x = max(xl, lo); x < min(xr, lo + n); ++x)
-        put(uint(x - x0), hline_pixel(base, y, x, y, px[x - x0]));
+        hline_put(base, y, x, y, x0);
 }
 
 // ---------------------------------------------------------------------------
@@ -518,8 +549,11 @@ void apply_hfill(uint base, int y, int x0)
     if (((uint(div_n(y)) - fy) & (VRAM_H - 1u)) >= fh)
         return;
     for (int i = 0; i < 8; ++i)
-        if (((uint(div_n(x0 + i)) - fx) & (VRAM_W - 1u)) < fw)
+        if (((uint(div_n(x0 + i)) - fx) & (VRAM_W - 1u)) < fw) {
             put(uint(i), color);
+            if (DEPTH)
+                zput(uint(i), DEPTH_FAR);
+        }
 }
 
 // ---------------------------------------------------------------------------

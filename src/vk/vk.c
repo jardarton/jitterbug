@@ -731,23 +731,18 @@ static VkDeviceSize pool_size(int zwin, int n)
            (VkDeviceSize)zwin * n * (VkDeviceSize)JBI_VRAM_H * n * 4;
 }
 
-/* A pool buffer for a plane of zwin columns at scale n (0: none) made, its
-   entries and scratch copied from the old one and the plane all
-   +INFINITY, and put in its place: JBI_CREATE_OK, or why not with nothing
-   changed (a limit or the driver: JBI_CREATE_UNSUPPORTED; memory:
-   JBI_CREATE_NO_MEMORY). Waits for the device; only with nothing queued. */
-static int pool_resize(jbi_vk *s, int zwin, int n)
+/* A pool buffer for a plane of zwin columns at scale n (0: none) made into
+   *fresh, nothing else changed: JBI_CREATE_OK, or why not (a limit or the
+   driver: JBI_CREATE_UNSUPPORTED; memory: JBI_CREATE_NO_MEMORY). */
+static int pool_make(jbi_vk *s, int zwin, int n, jbi_vk_buffer *fresh)
 {
     const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     VkDeviceSize size = pool_size(zwin, n);
-    jbi_vk_buffer fresh;
-    VkBufferCopy head;
-    VkCommandBuffer c;
-    uint32_t off;
     int r;
 
+    memset(fresh, 0, sizeof *fresh);
     if (s->failed)
         return JBI_CREATE_UNSUPPORTED;
     if (size > s->dev.props.limits.maxStorageBufferRange) {
@@ -757,26 +752,39 @@ static int pool_resize(jbi_vk *s, int zwin, int n)
                    zwin, n, (unsigned)s->dev.props.limits.maxStorageBufferRange);
         return JBI_CREATE_UNSUPPORTED;
     }
-    memset(&fresh, 0, sizeof fresh);
-    r = jbi_vk_buffer_create(&s->dev, &fresh, size, usage, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    r = jbi_vk_buffer_create(&s->dev, fresh, size, usage, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (r != JBI_VK_OK) {
         jbi_vk_log(&s->dev, "jitterbug: %s for a depth plane at %dx",
                    r == JBI_VK_NO_MEMORY ? "no memory" : "the Vulkan driver refused the buffer",
                    n);
         return r == JBI_VK_NO_MEMORY ? JBI_CREATE_NO_MEMORY : JBI_CREATE_UNSUPPORTED;
     }
+    return JBI_CREATE_OK;
+}
+
+/* A pool buffer from pool_make, for a plane of zwin columns, put in the
+   old one's place: its entries and scratch copied from the old one, the
+   plane all +INFINITY. Fails only once the device has failed
+   (JBI_CREATE_UNSUPPORTED), the fresh buffer gone and the old one kept.
+   Waits for the device; only with nothing queued. */
+static int pool_commit(jbi_vk *s, jbi_vk_buffer *fresh, int zwin)
+{
+    VkBufferCopy head;
+    VkCommandBuffer c;
+    uint32_t off;
+
     /* After everything recorded so far (the policy's events, released
        draws), in order: the old buffer's head copied, the plane filled. */
     if (!jbi_vk_reserve(s, 0, &off) || (c = jbi_vk_cmd(s)) == VK_NULL_HANDLE) {
-        jbi_vk_buffer_destroy(&s->dev, &fresh);
+        jbi_vk_buffer_destroy(&s->dev, fresh);
         return JBI_CREATE_UNSUPPORTED;
     }
     head.srcOffset = 0;
     head.dstOffset = 0;
     head.size = JBI_VK_DEPTH_AT;
-    s->dev.vk.CmdCopyBuffer(c, s->pool.buf, fresh.buf, 1, &head);
-    if (size > JBI_VK_DEPTH_AT)
-        s->dev.vk.CmdFillBuffer(c, fresh.buf, JBI_VK_DEPTH_AT, size - JBI_VK_DEPTH_AT,
+    s->dev.vk.CmdCopyBuffer(c, s->pool.buf, fresh->buf, 1, &head);
+    if (fresh->size > JBI_VK_DEPTH_AT)
+        s->dev.vk.CmdFillBuffer(c, fresh->buf, JBI_VK_DEPTH_AT, fresh->size - JBI_VK_DEPTH_AT,
                                 0x7f800000u);
     ++s->copies;
     s->barrier_due = 1;
@@ -784,14 +792,24 @@ static int pool_resize(jbi_vk *s, int zwin, int n)
        nothing in flight uses them. */
     jbi_vk_finish(s);
     if (s->failed) {
-        jbi_vk_buffer_destroy(&s->dev, &fresh);
+        jbi_vk_buffer_destroy(&s->dev, fresh);
         return JBI_CREATE_UNSUPPORTED;
     }
     jbi_vk_buffer_destroy(&s->dev, &s->pool);
-    s->pool = fresh;
+    s->pool = *fresh;
     s->zwin = zwin;
     jbi_vk_batches_bind(s);
     return JBI_CREATE_OK;
+}
+
+/* Both: the pool's buffer for a plane of zwin columns at scale n (0:
+   none), JBI_CREATE_OK or why not with nothing changed. */
+static int pool_resize(jbi_vk *s, int zwin, int n)
+{
+    jbi_vk_buffer fresh;
+    int r = pool_make(s, zwin, n, &fresh);
+
+    return r == JBI_CREATE_OK ? pool_commit(s, &fresh, zwin) : r;
 }
 
 static int vk_depth(jbi_backend *b, int width)
@@ -818,9 +836,10 @@ static int vk_depth(jbi_backend *b, int width)
    in (the policy's configure, with the scaled plane in use), then the
    scaled plane made again from the 1x one at the new scale, or the old
    scale kept when there is no memory for it ("The scaled plane"); with
-   depth export on, its plane at the new scale too ("Depth"), which is
-   made before the scale changes (a pool buffer for the old scale's and
-   the new one's at once: refused as a scale the plane cannot hold is). */
+   depth export on, its plane at the new scale too ("Depth"). Everything
+   the new scale needs is made before anything changes (the depth plane's
+   pool buffer, then the scaled plane and its pipelines), so that a scale
+   refused leaves the old one's picture and depths as they were. */
 static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
 {
     jbi_vk *s = (jbi_vk *)b;
@@ -830,7 +849,8 @@ static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
     s->threads = threads_for(threads);
     s->dither = dither;
     if (s->zwin > 0 && want != old) {
-        int r = pool_resize(s, s->zwin, want);
+        jbi_vk_buffer fresh;
+        int r = pool_make(s, s->zwin, want, &fresh);
 
         if (r != JBI_CREATE_OK) {
             s->base.refused = r;
@@ -838,16 +858,20 @@ static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
             set_mode(s);
             return old;
         }
+        scale = jbi_vk_scaled_set(s, want);
+        if (scale != want) {
+            /* refused there, nothing changed (logged, refused set) */
+            jbi_vk_buffer_destroy(&s->dev, &fresh);
+        } else if (pool_commit(s, &fresh, s->zwin) != JBI_CREATE_OK) {
+            /* The device failed (jbi_vk_failed): nothing is drawn from now
+               on, and no depth is written or read, the old plane too small
+               for the new scale. */
+            s->zwin = 0;
+        }
+        set_mode(s);
+        return scale;
     }
     scale = jbi_vk_scaled_set(s, scale);
-    if (s->zwin > 0 && scale != want && scale == old && want != old &&
-        pool_resize(s, s->zwin, old) != JBI_CREATE_OK) {
-        /* The scale kept, but its plane cannot be had again: depth export
-           stops (its depths read +INFINITY). */
-        jbi_vk_log(&s->dev, "jitterbug: no depth plane at %dx again; no depth from now on", old);
-        (void)pool_resize(s, 0, old);
-        s->zwin = 0;
-    }
     set_mode(s);
     return scale;
 }

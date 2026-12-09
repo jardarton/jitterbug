@@ -76,7 +76,9 @@
  * 1x, configure keeps the old scale and picture, and a checkpoint is not
  * begun; the device really ran the work (submissions, dispatches
  * and the timeline's value); creation fails cleanly and says why (no
- * loader, no such device, every allocation failing in turn).
+ * loader, no such device, every allocation failing in turn); with depth
+ * export on, a change of scale refused (its device memory or pipelines
+ * failing) keeps the old scale's depths.
  *
  *   test_vk_backend [--validation] [--expect-device NAME]
  *
@@ -6957,6 +6959,137 @@ static void test_checkpoint_device_fault(void)
     quiet_log = 0;
 }
 
+/*
+ * Depth export across a change of scale that fails (src/vk/vk.c,
+ * vk_configure; include/jitterbug.h, jb_set_depth_export): a context at 1x
+ * with a depth plane 320 wide, a rectangle drawn in front (0.0f) over
+ * part of it, then a change to 2x with the k-th allocation of device
+ * memory from there failing, k counting up until the change succeeds, and
+ * the scaled pipelines' creation failing once. Each failure keeps 1x and
+ * the plane as it was, its depths too (the plane's buffer is made before
+ * the scaled plane, and put in place only once that is); the change that
+ * succeeds gives the plane at 2x, every depth +INFINITY.
+ */
+static int depth_rect_ctx(jb_context *ctx)
+{
+    const uint32_t area[3] = {0xe3000000u, 0xe4000000u | 1023u | 511u << 10, 0xe5000000u};
+    const uint32_t rect[3] = {0x60123456u, 10u | 20u << 16, 40u | 30u << 16};
+
+    if (jbi_set_depth(ctx, 320) != JBI_CREATE_OK)
+        return 0;
+    jbi_gp0(ctx, area, 3);
+    jbi_set_zclass(ctx, JBI_ZC_FRONT, 0, 0);
+    jbi_gp0(ctx, rect, 3);
+    jbi_set_zclass(ctx, JBI_ZC_CONSOLE, 0, 0);
+    jbi_flush(ctx);
+    return 1;
+}
+
+/* The plane at 1x: 0.0f in the rectangle, +INFINITY elsewhere. */
+static int depth_as_drawn(jb_context *ctx)
+{
+    jbi_backend *b = jbi_context_backend(ctx);
+    static uint32_t z[320 * 512];
+    int w = 0, h = 0, bad = 0;
+
+    b->test->depth_size(b, &w, &h);
+    if (w != 320 || h != 512)
+        return 0;
+    b->test->read_depth(b, 0, 0, 320, 512, z);
+    for (int y = 0; y < 512; ++y)
+        for (int x = 0; x < 320; ++x)
+            bad += z[y * 320 + x] !=
+                   (x >= 10 && x < 50 && y >= 20 && y < 50 ? 0u : 0x7f800000u);
+    return bad == 0;
+}
+
+static void test_depth_scale_faults(void)
+{
+    jb_context *ctx;
+    int base, k, done = 0;
+    char what[200];
+
+    quiet_log = 1;
+    /* the allocations before the change, counted by a fault that never
+       fails */
+    ctx = faulty_context("vkAllocateMemory", 1 << 30, VK_OOM);
+    if (ctx == NULL || !depth_rect_ctx(ctx)) {
+        fail("depth scale faults: no context");
+        if (ctx != NULL)
+            jbi_context_destroy(ctx);
+        quiet_log = 0;
+        return;
+    }
+    base = jbi_vk_fault_calls(jbi_vk_from(jbi_context_backend(ctx)), 0);
+    jbi_context_destroy(ctx);
+    for (k = 0; k < 8 && !done; ++k) {
+        int got;
+
+        ctx = faulty_context("vkAllocateMemory", base + k, VK_OOM);
+        if (ctx == NULL || !depth_rect_ctx(ctx)) {
+            snprintf(what, sizeof what, "depth scale faults: no context for allocation %d", k);
+            fail(what);
+            if (ctx != NULL)
+                jbi_context_destroy(ctx);
+            continue;
+        }
+        got = jbi_configure(ctx, 2, -1, 1);
+        ++checks;
+        if (got == 1) {
+            if (!depth_as_drawn(ctx)) {
+                snprintf(what, sizeof what, "depth scale faults: allocation %d failing: the "
+                         "depths at 1x changed", k);
+                fail(what);
+            }
+        } else if (got == 2) {
+            uint32_t z[4];
+            jbi_backend *b = jbi_context_backend(ctx);
+            int w = 0, h = 0;
+
+            done = 1;
+            b->test->depth_size(b, &w, &h);
+            b->test->read_depth(b, 20, 40, 2, 2, z);
+            if (k < 2 || w != 640 || h != 1024 || z[0] != 0x7f800000u || z[3] != 0x7f800000u) {
+                snprintf(what, sizeof what, "depth scale faults: at 2x after %d failing: a %d x "
+                         "%d plane, 0x%08x", k, w, h, z[0]);
+                fail(what);
+            }
+        } else {
+            fail("depth scale faults: a scale neither 1x nor 2x");
+        }
+        if (jbi_vk_failed(jbi_vk_from(jbi_context_backend(ctx))))
+            fail("depth scale faults: the device failed");
+        jbi_context_destroy(ctx);
+    }
+    if (!done)
+        fail("depth scale faults: 2x never made");
+    /* the scaled pipelines refused, after the plane's buffer was made */
+    ctx = faulty_context("vkCreateComputePipelines", 0, VK_OOM);
+    ++checks;
+    if (ctx == NULL) {
+        /* creation makes pipelines too: count them first */
+        ctx = faulty_context("vkCreateComputePipelines", 1 << 30, VK_OOM);
+        if (ctx != NULL && depth_rect_ctx(ctx)) {
+            int made = jbi_vk_fault_calls(jbi_vk_from(jbi_context_backend(ctx)), 0);
+
+            jbi_context_destroy(ctx);
+            ctx = faulty_context("vkCreateComputePipelines", made, VK_OOM);
+        } else if (ctx != NULL) {
+            jbi_context_destroy(ctx);
+            ctx = NULL;
+        }
+    }
+    if (ctx == NULL || !depth_rect_ctx(ctx)) {
+        fail("depth scale faults: no context for the pipelines");
+    } else if (jbi_configure(ctx, 2, -1, 1) != 1 || !depth_as_drawn(ctx) ||
+               jbi_vk_failed(jbi_vk_from(jbi_context_backend(ctx)))) {
+        fail("depth scale faults: the scaled pipelines refused: the depths at 1x changed");
+    }
+    if (ctx != NULL)
+        jbi_context_destroy(ctx);
+    quiet_log = 0;
+}
+
 /* The work ran on the device: submissions made and finished, dispatches
    and copies recorded, and a store's pixels can only have come back from
    it. */
@@ -7206,6 +7339,7 @@ int main(int argc, char **argv)
     PART(test_sync_ranges());
     PART(test_scanout_bands());
     PART(test_readback_faults());
+    PART(test_depth_scale_faults());
 
     free(buf_a);
     free(buf_b);

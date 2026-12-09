@@ -539,3 +539,36 @@ The first three bullets summarise the historical software tables (0.1.0 desktop 
   - Desktop (0.1.0): 4x on 1 thread (10.8 ms), 8x on 4+ threads (11.2 ms on 4); wasm32 under Node holds 1x–3x (9.0 ms at 3x).
   - Laptop (pre-0.1): 3x on 1 thread (14.7 ms), 4x on 2+ threads (13.7 ms on 2, 7.8 ms on 4), 6x on 4–8 threads (16.0 / 13.9 ms), while 8x peaks at 42 fps (23.8 ms); wasm32 under Node holds 1x and 2x (12.3 ms at 2x), not 3x (21.3 ms).
 - **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, the 0.5.0 vs 0.5.1 and 0.5.3 desktop WebAssembly measurements, and the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1) — with no arm64 hardware, no macOS machine, no Firefox/Safari browser and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included in the Node runs (the headless Chromium 157 demo table includes the page's canvas draw loop); the 0.1.0 desktop software `jb-bench` runs, the 0.5.0 vs 0.5.1 comparison and the 0.5.3 WebAssembly thread runs were taken while the machine carried other background work (load average ~3–5 on 0.1.0, ~5–6 on 0.5.0 vs 0.5.1, and 6–12 on 0.5.3 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.
+
+## Depth export (0.6.0)
+
+`jb-bench` (`--depth` turns depth export on and times `jb_frame_depth` after `jb_frame`) and `examples/demo` (`demo-headless --depth 1`) on the AMD Ryzen 7 7700X (load average 7–14 from other work on the machine, so differences under about 3% are noise), against 0.5.3 built the same way. Best of three runs of `--frames 80`, ms/frame.
+
+**Off costs nothing measurable:** with depth export off, every workload at 1x and 3x on 1 and 8 threads, options off and on, is within −3% to +2% of 0.5.3 (one +4% outlier, `heavy` options off at 3x on one thread, not reproduced in other rounds), on the software backend and on Vulkan (radv and lavapipe, within ±5% with lavapipe's own noise). The draw pipelines' module is as large as before but for 9%, so making a context on lavapipe takes 3–5% longer (the depth code is a second module, made only when depth export is turned on).
+
+**Software backend, depth on against off** (the cost is the interpolated depth's exact values, one quotient every perspective span of each row, and its binary32 conversion a pixel; `jb_frame_depth` at 3x is about 0.3 ms more than `jb_frame` alone):
+
+| workload | options | 1x, 1 thread | 1x, 8 threads | 3x, 1 thread | 3x, 8 threads |
+|---|---|---|---|---|---|
+| `first-light` | off | 0.392 → 0.608 (+55%) | 0.158 → 0.223 (+41%) | 2.369 → 4.365 (+84%) | 0.727 → 1.296 (+78%) |
+| `first-light` | on | 0.624 → 0.821 (+32%) | 0.226 → 0.278 (+23%) | 3.450 → 5.443 (+58%) | 0.972 → 1.610 (+66%) |
+| `heavy` | off | 1.181 → 1.754 (+49%) | 0.735 → 0.987 (+34%) | 7.768 → 11.387 (+47%) | 2.402 → 3.579 (+49%) |
+| `heavy` | on | 2.008 → 2.510 (+25%) | 1.068 → 1.246 (+17%) | 9.900 → 13.501 (+36%) | 3.062 → 4.076 (+33%) |
+| `fill` | off | 1.671 → 2.604 (+56%) | 0.442 → 0.660 (+49%) | 10.960 → 18.419 (+68%) | 2.856 → 4.767 (+67%) |
+| `fill` | on | 3.231 → 4.068 (+26%) | 0.845 → 1.042 (+23%) | 17.927 → 25.532 (+42%) | 4.385 → 6.788 (+55%) |
+
+**Vulkan, depth on against off, one thread:** radv (the 7700X's Radeon 610M) +35–51% with options on and +80–256% with them off (every dispatch then runs the depth pipelines, whose interpolation costs registers as the perspective-correct ones do; `jb_frame_depth`'s readback adds 0.1 ms at 1x and 0.45 ms at 3x); lavapipe +21–58% (options on) and +35–113% (off).
+
+**`examples/demo`, 240 ticks, s for the run (start-up included):**
+
+| backend | scale, threads | 0.5.3 | off | on |
+|---|---|---|---|---|
+| soft | 1x, 1 | 1.335 | 1.348 | 1.533 (+14%) |
+| soft | 1x, 8 | 1.195 | 1.213 | 1.277 (+5%) |
+| soft | 3x, 1 | 3.761 | 3.768 | 4.918 (+31%) |
+| soft | 3x, 8 | 2.202 | 2.221 | 2.525 (+14%) |
+| Vulkan, radv | 1x | 2.197 | 2.297 | 3.197 (+39%) |
+| Vulkan, radv | 3x | 4.613 | 4.647 | 6.898 (+48%) |
+| Vulkan, lavapipe | 1x | 2.030 | 2.075 | 2.828 (+36%) |
+| Vulkan, lavapipe | 3x | 4.953 | 4.998 | 6.965 (+39%) |
+

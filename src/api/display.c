@@ -390,23 +390,44 @@ jb_result jb_set_depth_export(jb_context *jb, int on)
     if (on == a->depth_export)
         return JB_OK;
     status = jbi_set_depth(jb, on ? depth_window(a) : 0);
-    if (status == JBI_CREATE_UNSUPPORTED)
+    if (status == JBI_CREATE_OK) {
+        a->depth_export = on;
+        if (!on) {
+            jbi_free(&jb->alloc, a->zframe);
+            a->zframe = NULL;
+            a->zframe_bytes = 0;
+        }
+        jbi_api_apply_options(jb);
+    }
+    /* A device that failed while changing (the plane's buffer made, and
+       the wait for its fill failed) is that failure, whatever the backend
+       says of the plane (jb_set_scale). */
+    if (jbi_context_backend(jb)->lost)
+        return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
+                            "jb_set_depth_export: the backend's device failed; depth export "
+                            "is %s",
+                            a->depth_export ? "on" : "off");
+    /* Otherwise a failure leaves it as it was: off when turning it on, on
+       when turning it off (on Vulkan, the palette pool's buffer made
+       again without the plane: src/vk/vk.c, "Depth"). */
+    if (status == JBI_CREATE_UNSUPPORTED && on)
         return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
                             "jb_set_depth_export: the device cannot hold the depth plane at "
                             "%dx (the log says why); depth export stays off",
                             jbi_scale(jb));
-    if (status != JBI_CREATE_OK)
+    if (status == JBI_CREATE_UNSUPPORTED)
+        return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
+                            "jb_set_depth_export: the device refused the buffer without the "
+                            "depth plane (the log says why); depth export stays on");
+    if (status != JBI_CREATE_OK && on)
         return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                             "jb_set_depth_export: no memory for the depth plane at %dx; depth "
                             "export stays off",
                             jbi_scale(jb));
-    a->depth_export = on;
-    if (!on) {
-        jbi_free(&jb->alloc, a->zframe);
-        a->zframe = NULL;
-        a->zframe_bytes = 0;
-    }
-    jbi_api_apply_options(jb);
+    if (status != JBI_CREATE_OK)
+        return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                            "jb_set_depth_export: no memory for the buffer without the depth "
+                            "plane; depth export stays on");
     return JB_OK;
 }
 
@@ -446,6 +467,9 @@ const float *jb_frame_depth(jb_context *jb, int *width, int *height)
         a->zframe_bytes = size;
     }
     n = (size_t)w * scale * (size_t)h * scale;
+    /* What is drawn finished first, whatever is shown, so that a device
+       that fails on it is seen below (a depth scanout finishes it too). */
+    jbi_flush(jb);
     /* Nothing shown (a disabled display, a failed device): +INFINITY; a
        24-bit picture, as its A is 255: in front. Else the plane. */
     if (a->display_off || jbi_context_backend(jb)->lost)

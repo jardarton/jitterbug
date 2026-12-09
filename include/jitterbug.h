@@ -1497,7 +1497,10 @@ JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
  * (JB_ERROR_INVALID_ARGUMENT); no memory for the plane
  * (JB_ERROR_OUT_OF_MEMORY); a backend's device that cannot hold it (on
  * Vulkan, past maxStorageBufferRange: the log says which;
- * JB_ERROR_UNSUPPORTED); a failed device (JB_ERROR_DEVICE_LOST).
+ * JB_ERROR_UNSUPPORTED); a failed device (JB_ERROR_DEVICE_LOST), also
+ * when it fails during the call. Turning it off fails only on Vulkan,
+ * whose palette buffer is made again without the plane: with no memory
+ * for that buffer or the driver refusing it, as above, it stays on.
  *
  * The plane covers a fixed window of VRAM: the columns the frame's
  * buffers cover (jb_config.width and height; The frame: width w, or 2w

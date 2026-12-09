@@ -35,6 +35,10 @@
  *     abandoning them;
  *   - the device lost while jb_set_scale makes the scaled plane:
  *     JB_ERROR_DEVICE_LOST from it and from jb_check after it;
+ *   - with depth export, the device lost while jb_set_depth_export makes
+ *     the plane: JB_ERROR_DEVICE_LOST, depth export still off; and lost by
+ *     work queued before jb_frame_depth on a 24-bit display: that work
+ *     finished first, so +INFINITY, as a failed device gives, not 0.0f;
  *   - a readback whose submission did not run (jbi_vk_options.
  *     drop_readbacks: as amdgpu drops a lost context's work while every
  *     wait succeeds; src/vk/transfer.c, "the mark"): the read gives zeros,
@@ -463,6 +467,56 @@ static void test_scale_lost(void)
     }
 }
 
+/* Depth export on a device lost (include/jitterbug.h, jb_set_depth_export,
+   jb_frame_depth; every vkQueueSubmit after creation's failing):
+   - lost while jb_set_depth_export makes the plane (its fill's
+     submission): JB_ERROR_DEVICE_LOST, not JB_ERROR_UNSUPPORTED, with
+     depth export still off;
+   - lost by work queued before jb_frame_depth on a 24-bit display (which
+     reads no plane): the work is finished first and the loss seen,
+     +INFINITY everywhere as for any failed device, not 0.0f, and
+     JB_ERROR_DEVICE_LOST from jb_check. */
+static void test_depth_lost(void)
+{
+    jb_result r = JB_OK;
+    jb_context *jb;
+
+    set_fault("vkQueueSubmit", 1, VK_LOST);
+    jb = create(0, &r);
+    check("lost in jb_set_depth_export: created", jb != NULL, 1);
+    if (jb != NULL) {
+        check("lost in jb_set_depth_export", jb_set_depth_export(jb, 1), JB_ERROR_DEVICE_LOST);
+        check("lost in jb_set_depth_export: said",
+              said("jb_set_depth_export: the backend's device failed; depth export is off"), 1);
+        check("lost in jb_set_depth_export: off", jb_frame_depth(jb, NULL, NULL) == NULL, 1);
+        logged[0] = '\0';
+        jb_destroy(jb);
+    }
+    /* creation's submission, then depth export's */
+    set_fault("vkQueueSubmit", 2, VK_LOST);
+    jb = create(0, &r);
+    check("lost before jb_frame_depth: created", jb != NULL, 1);
+    if (jb != NULL) {
+        const float *z;
+        uint32_t bits = 0;
+        int w = 0, h = 0;
+
+        check("lost before jb_frame_depth: on", jb_set_depth_export(jb, 1), JB_OK);
+        jb_gp1(jb, 0x03000000u);
+        jb_gp1(jb, 0x08000010u);
+        jb_vram_fill(jb, 0, 0, 64, 64, JB_RGB(0, 255, 0));
+        z = jb_frame_depth(jb, &w, &h);
+        if (z != NULL)
+            memcpy(&bits, &z[0], sizeof bits);
+        check("lost before jb_frame_depth: a frame", z != NULL && w > 0 && h > 0, 1);
+        check("lost before jb_frame_depth: +INFINITY", bits, 0x7f800000u);
+        check("lost before jb_frame_depth: jb_check", jb_check(jb, NULL), JB_ERROR_DEVICE_LOST);
+        logged[0] = '\0';
+        jb_destroy(jb);
+    }
+    check("depth export lost: every allocation freed", live, 0);
+}
+
 /* The submissions the context's Vulkan backend has made. */
 static unsigned long long submits(jb_context *jb)
 {
@@ -671,6 +725,7 @@ int main(int argc, char **argv)
     test_readback_lost(0);
     test_readback_lost(1);
     test_scale_lost();
+    test_depth_lost();
     test_pipelines();
     test_loader();
     test_devices();

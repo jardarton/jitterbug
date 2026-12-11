@@ -1,6 +1,6 @@
 # first-light
 
-A compact example built on jitterbug's friendly API ([include/jitterbug.h](../../include/jitterbug.h)): a lit, textured cube spinning over a checkered floor and shadow, an orbiting glowing star on a ring of additive lines, a starry sky and a status panel. All art is generated in code (`scene.c`, 304 lines), and motion uses only `jb_sinf` and `jb_cosf`, so its frames hash identically across every tested native and WebAssembly build ([expected.txt](expected.txt); see [docs/determinism.md](../../docs/determinism.md)).
+A compact example built on jitterbug's friendly API ([include/jitterbug.h](../../include/jitterbug.h)): a lit, textured cube spinning over a checkered floor and shadow, an orbiting glowing star on a ring of additive lines, a starry sky and a status panel. All art is generated in code (`scene.c`, 326 lines), and motion uses only `jb_sinf` and `jb_cosf`, so its frames hash identically across every tested native and WebAssembly build ([expected.txt](expected.txt); see [docs/determinism.md](../../docs/determinism.md)). `scene.h` also exposes `fl_scene_camera`, `fl_scene_cube` and the solid-placement constants (`FL_CUBE`, `FL_CUBE_Z`, `FL_FLOOR_*`) so host examples sharing `first_light_scene` — such as [raylib-settings](../raylib-settings/README.md) — can composite their own 3D geometry against the scene.
 
 An equivalent console-level version (manual GTE calls, custom ordering table, `jb_prim_*` and manual VRAM layout, 877 lines) is kept as a test in `tests/console_scene/`.
 

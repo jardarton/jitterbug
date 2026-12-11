@@ -360,7 +360,7 @@ In a real game or tool, pass `rgba` directly to an SDL3 streaming texture (`SDL_
 ## Next steps
 
 - [examples/first-light/README.md](../examples/first-light/README.md) — a small, self-contained 3D scene (spinning lit cube, animated palette, checkered floor, billboard star, 3D lines, HUD panel) with SDL3, headless and WebAssembly front-ends.
-- [examples/raylib-settings/README.md](../examples/raylib-settings/README.md) — `first-light` inside a raylib 6 window with a live raygui settings menu for backend, Vulkan GPU selection, scale, threads and drawing switches.
+- [examples/raylib-settings/README.md](../examples/raylib-settings/README.md) — `first-light` inside a raylib 6 window with a live raygui settings menu (backend, Vulkan GPU selection, scale, threads and drawing switches) and raylib 3D shapes depth-tested against `jb_frame_depth`.
 - [examples/demo/README.md](../examples/demo/README.md) — a larger 3D archipelago scene using `.jbt` textures, `.jbm` meshes, fog, palette-animated water and every runtime switch.
 - [docs/api.md](api.md) — guided tour of the API by task.
 - [docs/tools.md](tools.md) and [docs/formats.md](formats.md) — converting PNGs and OBJ/glTF models into `.jbt` and `.jbm` assets.

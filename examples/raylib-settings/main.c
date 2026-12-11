@@ -12,17 +12,31 @@
  * new backend or device. A frame that fails is not shown (the last good
  * one stays) and the menu says why.
  *
+ * With depth export on (the menu's "Composite raylib geometry", on at the
+ * start) raylib draws shapes of its own among the scene's, depth-tested
+ * against it (composite.h): into a render texture the frame's size, first
+ * the frame's colours with its depths (jb_frame_depth) as each pixel's
+ * depth, through raylib's projection, then the shapes, lit, with an
+ * ordinary depth test; the render texture is then shown as the frame is.
+ * The menu can show the depths instead, in grey.
+ *
  * Keys: Tab or Esc opens and closes the menu (the mouse drives it, the
  * wheel scrolls it where the window is too small for it); the window's
  * close button quits.
  *
- *   raylib-settings [--vulkan] [--menu] [--frames N] [--screenshot PATH]
+ *   raylib-settings [--vulkan] [--menu] [--scale N] [--widescreen]
+ *                   [--no-composite] [--depth-view] [--frames N]
+ *                   [--screenshot PATH]
  *   raylib-settings --self-test [--require-vulkan]
  * --vulkan starts on Vulkan (automatic device); --menu starts with the menu
- * open; --frames N quits after N frames, and --screenshot PATH then saves
- * the last one, menu and all (a PNG). --self-test tests the settings layer
+ * open; --scale N and --widescreen start at that scale and 16:9;
+ * --no-composite starts with depth export and raylib's shapes off;
+ * --depth-view starts showing the depths; --frames N quits after N frames,
+ * and --screenshot PATH then saves the last one, menu and all (a PNG).
+ * --self-test tests the settings layer and the composite's arithmetic
  * without a window (selftest.c) and exits.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,43 +46,287 @@
 #include <raygui.h>
 #include <rlgl.h>
 
+#include "composite.h"
 #include "selftest.h"
 #include "settings.h"
 
-/* The frame, as a texture. */
+/* The frame, as a texture; with depth export its depths as another
+   (R32F, one float a pixel) and the render texture they are composited
+   in, all the frame's size. */
 typedef struct view {
-    Texture2D tex;
+    Texture2D tex, depth;
+    RenderTexture2D target; /* colour and a depth buffer */
     int w, h;
+    int has_depth;   /* depth holds the frame on show's depths */
+    int composited;  /* target holds the composite, shown instead of tex */
+    unsigned frame;  /* the scene frame on show */
+    int scale, geometry; /* the context's scale and geometry path when drawn */
     char error[128]; /* why the last frame could not be uploaded, or "" */
 } view;
 
-/* Copies the frame's bytes into the texture. A new size needs a new
-   texture: the old one stays (and is shown) until the new one exists. */
-static void upload(view *v, const uint8_t *px, int w, int h)
+/* Copies the frame's bytes into the texture, and its depths (NULL: none)
+   into the depth texture. A new size needs new textures: the old ones
+   stay (and are shown) until the new ones exist. */
+static void upload(view *v, const uint8_t *px, const float *z, int w, int h, unsigned frame)
 {
     /* jb_frame's bytes are R, G, B, A: raylib's R8G8B8A8. */
     Image img = {(void *)px, w, h, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
-    Texture2D t;
+    Image zimg = {(void *)z, w, h, 1, PIXELFORMAT_UNCOMPRESSED_R32};
+    Texture2D t, d;
+    RenderTexture2D rt;
+    unsigned fmt, glf, glt;
 
-    if (v->tex.id != 0 && v->w == w && v->h == h) {
+    v->has_depth = 0;
+    if (v->tex.id == 0 || v->w != w || v->h != h) {
+        if ((t = LoadTextureFromImage(img)).id == 0) {
+            snprintf(v->error, sizeof v->error, "cannot make a %d x %d texture", w, h);
+            return;
+        }
+        SetTextureFilter(t, TEXTURE_FILTER_POINT);
+        if (v->tex.id != 0)
+            UnloadTexture(v->tex);
+        if (v->depth.id != 0)
+            UnloadTexture(v->depth);
+        if (v->target.id != 0)
+            UnloadRenderTexture(v->target);
+        memset(&v->depth, 0, sizeof v->depth);
+        memset(&v->target, 0, sizeof v->target);
+        v->tex = t, v->w = w, v->h = h;
+    } else {
         UpdateTexture(v->tex, px);
-        v->error[0] = 0;
-        return;
     }
-    t = LoadTextureFromImage(img);
-    if (t.id == 0) {
-        snprintf(v->error, sizeof v->error, "cannot make a %d x %d texture", w, h);
-        return;
-    }
-    SetTextureFilter(t, TEXTURE_FILTER_POINT);
-    if (v->tex.id != 0)
-        UnloadTexture(v->tex);
-    v->tex = t, v->w = w, v->h = h;
+    v->frame = frame;
     v->error[0] = 0;
+    if (z == NULL)
+        return;
+    /* The depths: an R32F texture, sampled by the frame shader texel for
+       pixel, and the render texture they go into. */
+    if (v->depth.id == 0) {
+        rlGetGlTextureFormats(PIXELFORMAT_UNCOMPRESSED_R32, &fmt, &glf, &glt);
+        if (fmt == 0 || (d = LoadTextureFromImage(zimg)).id == 0) {
+            snprintf(v->error, sizeof v->error, "no float textures here: nothing composited");
+            return;
+        }
+        SetTextureFilter(d, TEXTURE_FILTER_POINT);
+        v->depth = d;
+    } else {
+        UpdateTexture(v->depth, z);
+    }
+    if (v->target.id == 0) {
+        rt = LoadRenderTexture(w, h);
+        if (rt.id == 0 || rt.depth.id == 0) {
+            snprintf(v->error, sizeof v->error, "cannot make a %d x %d render texture", w, h);
+            if (rt.id != 0)
+                UnloadRenderTexture(rt);
+            return;
+        }
+        SetTextureFilter(rt.texture, TEXTURE_FILTER_POINT);
+        v->target = rt;
+    }
+    v->has_depth = 1;
+}
+
+/* The composite's shaders (GLSL 330, raylib's desktop OpenGL), sharing
+   the depth view's shading. ndc: OpenGL's z_ndc = ndc.x + ndc.y / d for
+   a view depth d (rs_view's projection). */
+#define SHADE_GLSL                                                                               \
+    "uniform vec2 ndc;\n"                                                                        \
+    "uniform vec2 range;\n" /* z_near, z_far: the depth view's grey */                           \
+    "uniform int depth_view;\n"                                                                  \
+    "out vec4 finalColor;\n"                                                                     \
+    /* The depth view: 0.0f (in front: the HUD) white, +INFINITY dark violet, \
+       surfaces from light grey near to dark far. */                                            \
+    "vec3 shade(float d) {\n"                                                                    \
+    "    if (!(d <= 1e30)) return vec3(0.16, 0.06, 0.28);\n"                                     \
+    "    if (d <= 0.0) return vec3(1.0);\n"                                                      \
+    "    return vec3(0.9 * (1.0 - sqrt(clamp((d - range.x) / (range.y - range.x), 0.0, 1.0))));\n" \
+    "}\n"
+
+/* The frame: its colours (or its depths in grey), and its depths through
+   the projection as the window depth: +INFINITY (and anything past 1e30)
+   the far plane, 0.0f and below the near one, decided before any divide
+   (as rs_view_window_depth). */
+static const char frame_fs[] =
+    "#version 330\n"
+    "in vec2 fragTexCoord;\n"
+    "in vec4 fragColor;\n"
+    "uniform sampler2D texture0;\n"
+    "uniform sampler2D depth;\n" SHADE_GLSL
+    "void main() {\n"
+    "    float d = texture(depth, fragTexCoord).r, z;\n"
+    "    if (!(d <= 1e30)) z = 1.0;\n"
+    "    else if (d <= 0.0) z = 0.0;\n"
+    "    else z = clamp(0.5 * (ndc.x + ndc.y / d) + 0.5, 0.0, 1.0);\n"
+    "    gl_FragDepth = z;\n"
+    "    finalColor = depth_view != 0 ? vec4(shade(d), 1.0) : texture(texture0, fragTexCoord);\n"
+    "}\n";
+
+/* raylib's shapes, lit simply by first-light's lights (its scene.c): a
+   warm key light 1.6 times full, a blue rim light and a dim ambient. */
+static const char shape_vs[] =
+    "#version 330\n"
+    "in vec3 vertexPosition;\n"
+    "in vec3 vertexNormal;\n"
+    "uniform mat4 mvp;\n"
+    "uniform mat4 matNormal;\n"
+    "out vec3 normal;\n"
+    "void main() {\n"
+    "    normal = (matNormal * vec4(vertexNormal, 0.0)).xyz;\n"
+    "    gl_Position = mvp * vec4(vertexPosition, 1.0);\n"
+    "}\n";
+static const char shape_fs[] =
+    "#version 330\n"
+    "in vec3 normal;\n"
+    "uniform vec4 colDiffuse;\n" SHADE_GLSL
+    "void main() {\n"
+    "    vec3 n = normalize(normal);\n"
+    "    vec3 key = normalize(vec3(0.45, -0.65, -0.61)), rim = normalize(vec3(-0.8, 0.2, 0.56));\n"
+    "    vec3 light = vec3(19.0, 19.0, 29.0) / 255.0\n"
+    "        + 1.6 * vec3(1.0, 236.0 / 255.0, 204.0 / 255.0) * max(dot(n, -key), 0.0)\n"
+    "        + vec3(56.0, 96.0, 191.0) / 255.0 * max(dot(n, -rim), 0.0);\n"
+    "    float d = ndc.y / (2.0 * gl_FragCoord.z - 1.0 - ndc.x);\n"
+    "    finalColor = depth_view != 0 ? vec4(shade(d), 1.0)\n"
+    "                                 : vec4(min(colDiffuse.rgb * light, vec3(1.0)), 1.0);\n"
+    "}\n";
+
+/* What the composite draws with, made once the window is open. */
+typedef struct composite {
+    Shader frame, shape;
+    int frame_depth, frame_ndc, frame_range, frame_view;
+    int shape_ndc, shape_range, shape_view;
+    Mesh mesh[RS_SHAPES];
+    Material material;
+    int ready;
+    char error[128]; /* why there is no composite, or "" */
+} composite;
+
+static void composite_load(composite *c)
+{
+    memset(c, 0, sizeof *c);
+    c->frame = LoadShaderFromMemory(NULL, frame_fs);
+    c->shape = LoadShaderFromMemory(shape_vs, shape_fs);
+    if (!IsShaderValid(c->frame) || !IsShaderValid(c->shape) ||
+        c->frame.id == rlGetShaderIdDefault() || c->shape.id == rlGetShaderIdDefault()) {
+        snprintf(c->error, sizeof c->error, "the composite's shaders did not compile");
+        return;
+    }
+    c->frame_depth = GetShaderLocation(c->frame, "depth");
+    c->frame_ndc = GetShaderLocation(c->frame, "ndc");
+    c->frame_range = GetShaderLocation(c->frame, "range");
+    c->frame_view = GetShaderLocation(c->frame, "depth_view");
+    c->shape_ndc = GetShaderLocation(c->shape, "ndc");
+    c->shape_range = GetShaderLocation(c->shape, "range");
+    c->shape_view = GetShaderLocation(c->shape, "depth_view");
+    /* Unit shapes (composite.h), placed by rs_shapes' matrices. */
+    c->mesh[RS_SHAPE_BAR] = GenMeshCube(1, 1, 1);
+    c->mesh[RS_SHAPE_BALL] = GenMeshSphere(1, 16, 24);
+    c->mesh[RS_SHAPE_POST] = GenMeshCylinder(1, 1, 20);
+    c->material = LoadMaterialDefault();
+    c->material.shader = c->shape;
+    c->ready = 1;
+}
+
+static void composite_unload(composite *c)
+{
+    int i;
+
+    if (!c->ready)
+        return;
+    for (i = 0; i < RS_SHAPES; ++i)
+        UnloadMesh(c->mesh[i]);
+    c->material.shader = (Shader){rlGetShaderIdDefault(), rlGetShaderLocsDefault()};
+    UnloadMaterial(c->material);
+    UnloadShader(c->frame);
+    UnloadShader(c->shape);
+}
+
+/* A jb_mat4 (column-major) as raylib's Matrix, whose mN is element N of
+   the column-major array. */
+static Matrix matrix(const jb_mat4 *a)
+{
+    const float *m = a->m;
+    Matrix r = {m[0], m[4], m[8], m[12], m[1], m[5], m[9], m[13],
+                m[2], m[6], m[10], m[14], m[3], m[7], m[11], m[15]};
+
+    return r;
+}
+
+/*
+ * The composite of the frame on show (v->has_depth) into v->target: the
+ * frame with its depths, then raylib's shapes in scene frame v->frame
+ * through the same camera (cam, at v's scale and geometry path),
+ * depth-tested. depth_view: the depths in grey instead of the colours.
+ * Leaves v->composited 0 where it cannot.
+ */
+static void draw_composite(view *v, const composite *c, const jb_camera *cam, int depth_view)
+{
+    rs_view rv;
+    rs_shape shapes[RS_SHAPES];
+    Camera3D c3;
+    float ndc[2], range[2];
+    int i, dv = depth_view != 0;
+
+    v->composited = 0;
+    if (!c->ready || !v->has_depth ||
+        !rs_view_make(&rv, cam, v->geometry, v->w, v->h, v->scale))
+        return;
+    /* z_ndc = -p10 + p14 / d (composite.c, rs_view_window_depth) */
+    ndc[0] = -rv.proj.m[10], ndc[1] = rv.proj.m[14];
+    range[0] = rv.camera.z_near, range[1] = rv.camera.z_far;
+
+    BeginTextureMode(v->target);
+    ClearBackground(BLACK); /* the depth buffer too, to 1 */
+    /* The frame, writing its depths: the depth test on (it passes: the
+       buffer was cleared to 1 and the test is <=), as OpenGL writes depth
+       only with it on. */
+    rlDrawRenderBatchActive();
+    rlEnableDepthTest();
+    BeginShaderMode(c->frame);
+    SetShaderValueTexture(c->frame, c->frame_depth, v->depth);
+    SetShaderValue(c->frame, c->frame_ndc, ndc, SHADER_UNIFORM_VEC2);
+    SetShaderValue(c->frame, c->frame_range, range, SHADER_UNIFORM_VEC2);
+    SetShaderValue(c->frame, c->frame_view, &dv, SHADER_UNIFORM_INT);
+    DrawTexture(v->tex, 0, 0, WHITE);
+    EndShaderMode();
+
+    /* The shapes: raylib's 3D mode for its state (the depth test, the
+       matrix stack), with rs_view's matrices in place of the ones
+       BeginMode3D makes from the Camera3D, which would miss the half
+       pixel and round fov_y differently. The Camera3D is the same camera
+       all the same: position, target, up, and the vertical field of view
+       of H over the frame's 1x height. */
+    memset(&c3, 0, sizeof c3);
+    c3.position = (Vector3){rv.camera.eye.x, rv.camera.eye.y, rv.camera.eye.z};
+    c3.target = (Vector3){rv.camera.target.x, rv.camera.target.y, rv.camera.target.z};
+    c3.up = (Vector3){rv.camera.up.x, rv.camera.up.y, rv.camera.up.z};
+    c3.fovy = (float)(2 * atan(0.5 * (v->h / v->scale) / rv.h) * RAD2DEG);
+    c3.projection = CAMERA_PERSPECTIVE;
+    rlSetClipPlanes(rv.camera.z_near, rv.camera.z_far);
+    BeginMode3D(c3);
+    rlSetMatrixProjection(matrix(&rv.proj));
+    rlSetMatrixModelview(matrix(&rv.view));
+    SetShaderValue(c->shape, c->shape_ndc, ndc, SHADER_UNIFORM_VEC2);
+    SetShaderValue(c->shape, c->shape_range, range, SHADER_UNIFORM_VEC2);
+    SetShaderValue(c->shape, c->shape_view, &dv, SHADER_UNIFORM_INT);
+    rs_shapes(v->frame, shapes);
+    for (i = 0; i < RS_SHAPES; ++i) {
+        Material m = c->material;
+        uint32_t col = shapes[i].color;
+
+        m.maps[MATERIAL_MAP_DIFFUSE].color =
+            (Color){(unsigned char)(col & 255), (unsigned char)(col >> 8 & 255),
+                    (unsigned char)(col >> 16 & 255), 255};
+        DrawMesh(c->mesh[shapes[i].kind], m, matrix(&shapes[i].model));
+    }
+    EndMode3D(); /* the depth test off again */
+    rlSetClipPlanes(RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR);
+    EndTextureMode();
+    v->composited = 1;
 }
 
 /* As large as a whole multiple fits, or for a frame larger than the
-   window, shrunk to fit; centred, on whole pixels. */
+   window, shrunk to fit; centred, on whole pixels. The composite where
+   there is one (a render texture, upside down to raylib's 2D drawing). */
 static void show(const view *v)
 {
     int sw = GetScreenWidth(), sh = GetScreenHeight(), k, dw, dh;
@@ -86,7 +344,12 @@ static void show(const view *v)
         dh = sh, dw = sh * v->w / v->h;
     dst.x = (float)((sw - dw) / 2), dst.y = (float)((sh - dh) / 2);
     dst.width = (float)dw, dst.height = (float)dh;
-    DrawTexturePro(v->tex, src, dst, (Vector2){0, 0}, 0, WHITE);
+    if (v->composited) {
+        src.height = -src.height;
+        DrawTexturePro(v->target.texture, src, dst, (Vector2){0, 0}, 0, WHITE);
+    } else {
+        DrawTexturePro(v->tex, src, dst, (Vector2){0, 0}, 0, WHITE);
+    }
 }
 
 typedef struct menu {
@@ -98,6 +361,7 @@ typedef struct menu {
     bool edit_scale, edit_threads;
     int scale_draft, threads_draft;
     int retry; /* make the selection again (Retry, or its row clicked) */
+    int depth_view; /* the composite's depths in grey instead of colours */
     Vector2 scroll;
     float content_h; /* the content's height, as last drawn */
 } menu;
@@ -287,7 +551,7 @@ static void gpu_list(layout *l, menu *m, rs_app *a)
 
 /* The menu, drawn and clicked; m->ui changes as it is. v: the frame on
    show. 1 to quit. */
-static int draw_menu(menu *m, rs_app *a, const view *v, double frame_ms)
+static int draw_menu(menu *m, rs_app *a, const view *v, const composite *comp, double frame_ms)
 {
     const int sw = GetScreenWidth(), sh = GetScreenHeight(), u = sw >= 700 && sh >= 560 ? 2 : 1;
     const float sbw = (float)GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH);
@@ -373,6 +637,12 @@ static int draw_menu(menu *m, rs_app *a, const view *v, double frame_ms)
     check(&l, "CLUT cache", &m->ui.sw.clut_cache);
     check(&l, "Widescreen (16:9)", &m->ui.sw.widescreen);
     check(&l, "Subdivision (faces over 32 px)", &m->ui.subdivide);
+    /* Depth export, for raylib's shapes among the scene's. */
+    check(&l, "Composite raylib geometry", &m->ui.depth);
+    if (!m->ui.depth)
+        GuiDisable();
+    check(&l, "Show depth (greyscale)", &m->depth_view);
+    GuiEnable();
     label(&l, "Geometry");
     GuiToggleGroup(rect(l.cx, l.y, half, l.row - 2 * u), "GTE;Float", &m->ui.sw.geometry);
     l.y += l.row + l.pad / 2;
@@ -389,7 +659,7 @@ static int draw_menu(menu *m, rs_app *a, const view *v, double frame_ms)
         rs_settings c;
 
         rs_settings_console(&c);
-        c.backend = m->ui.backend, c.threads = m->ui.threads;
+        c.backend = m->ui.backend, c.threads = m->ui.threads, c.depth = m->ui.depth;
         memcpy(c.device, m->ui.device, sizeof c.device);
         m->ui = c;
     }
@@ -421,6 +691,8 @@ static int draw_menu(menu *m, rs_app *a, const view *v, double frame_ms)
         para(&l, a->frame_error, RED);
     if (v->error[0])
         para(&l, v->error, RED);
+    if (a->now.depth && comp->error[0])
+        para(&l, comp->error, RED);
 
     EndScissorMode();
     GuiUnlock();
@@ -446,6 +718,8 @@ static int draw_menu(menu *m, rs_app *a, const view *v, double frame_ms)
 int main(int argc, char **argv)
 {
     static rs_app app; /* its scenes must not move (settings.h): it stays here */
+    static composite comp;
+    const jb_camera camera = fl_scene_camera();
     const double step = 1.0 / 60;
     rs_settings start;
     menu m;
@@ -457,6 +731,7 @@ int main(int argc, char **argv)
     int i, quit = 0, redraw = 1;
 
     rs_settings_console(&start);
+    start.depth = 1; /* the composite, at once */
     memset(&m, 0, sizeof m);
     memset(&v, 0, sizeof v);
     m.content_h = 1000; /* until it is first drawn */
@@ -470,6 +745,14 @@ int main(int argc, char **argv)
             start.backend = RS_VULKAN;
         else if (strcmp(argv[i], "--menu") == 0)
             m.open = 1;
+        else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc)
+            start.sw.scale = (int)strtol(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--widescreen") == 0)
+            start.sw.widescreen = 1;
+        else if (strcmp(argv[i], "--no-composite") == 0)
+            start.depth = 0;
+        else if (strcmp(argv[i], "--depth-view") == 0)
+            m.depth_view = 1;
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
             max_frames = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc)
@@ -478,8 +761,9 @@ int main(int argc, char **argv)
             break;
     }
     if (i < argc || argc == 0) {
-        fprintf(stderr, "usage: raylib-settings [--vulkan] [--menu] [--frames N] "
-                        "[--screenshot PATH]\n"
+        fprintf(stderr, "usage: raylib-settings [--vulkan] [--menu] [--scale N] [--widescreen]\n"
+                        "                       [--no-composite] [--depth-view] [--frames N]\n"
+                        "                       [--screenshot PATH]\n"
                         "       raylib-settings --self-test [--require-vulkan]\n");
         return 2;
     }
@@ -500,6 +784,9 @@ int main(int argc, char **argv)
         return 1;
     }
     SetWindowMinSize(320, 240);
+    composite_load(&comp);
+    if (comp.error[0])
+        fprintf(stderr, "raylib-settings: %s\n", comp.error);
     SetExitKey(KEY_NULL); /* Esc is the menu's */
     SetTargetFPS(240);    /* a bound where vsync is not to be had */
     last = GetTime();
@@ -525,11 +812,14 @@ int main(int argc, char **argv)
         if (redraw) {
             double t0 = GetTime();
             const uint8_t *px;
+            const float *z;
             int w, h;
 
             /* A frame that failed is not shown: the last good one stays. */
-            if (rs_draw(&app, frame, &px, NULL, &w, &h) == JB_OK)
-                upload(&v, px, w, h);
+            if (rs_draw(&app, frame, &px, &z, &w, &h) == JB_OK) {
+                upload(&v, px, z, w, h, frame);
+                v.scale = app.now.sw.scale, v.geometry = app.now.sw.geometry;
+            }
             frame_ms = frame_ms * 0.9 + (GetTime() - t0) * 1000 * 0.1;
             redraw = 0;
             /* The menu shows a failure; stderr gets it once, not each frame. */
@@ -540,11 +830,18 @@ int main(int argc, char **argv)
             }
         }
 
+        /* The composite, at the frame's own resolution, before the window's
+           drawing; only while depth export is on (off, the example is as
+           it was without it). */
+        v.composited = 0;
+        if (app.now.depth)
+            draw_composite(&v, &comp, &camera, m.depth_view);
+
         BeginDrawing();
         ClearBackground(BLACK);
         show(&v);
         if (m.open) {
-            quit = draw_menu(&m, &app, &v, frame_ms);
+            quit = draw_menu(&m, &app, &v, &comp, frame_ms);
         } else if (app.frame_error[0] || v.error[0]) {
             DrawText("A frame failed: Tab for why", 8, GetScreenHeight() - 28, 20, RED);
         } else if (app.fallback[0]) {
@@ -583,6 +880,11 @@ int main(int argc, char **argv)
 
     if (v.tex.id != 0)
         UnloadTexture(v.tex);
+    if (v.depth.id != 0)
+        UnloadTexture(v.depth);
+    if (v.target.id != 0)
+        UnloadRenderTexture(v.target);
+    composite_unload(&comp);
     CloseWindow();
     rs_stop(&app);
     return 0;

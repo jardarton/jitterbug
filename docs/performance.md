@@ -1,6 +1,6 @@
 # Performance
 
-Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as `wasm32` under Node and in headless Chromium, single-threaded and threaded) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; [Automatic polygon subdivision](#automatic-polygon-subdivision) was measured on 0.5.0; [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) compares 0.5.0 against 0.5.1 (with and without SIMD, plus the native effect on `jb-bench` and the demo); [WebAssembly threads (0.5.3)](#webassembly-threads-053) compares single-threaded and threaded WebAssembly across 1–8 threads (`examples/demo` under Node and headless Chromium 157, and `jb-bench` under Node); the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1); and [Depth export (0.6.0)](#depth-export-060) compares 0.5.3 against 0.6.0 with depth export off and on (software, Vulkan `radv` and lavapipe).
+Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as `wasm32` under Node and in headless Chromium, single-threaded and threaded) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; [Automatic polygon subdivision](#automatic-polygon-subdivision) was measured on 0.5.0; [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) compares 0.5.0 against 0.5.1 (with and without SIMD, plus the native effect on `jb-bench` and the demo); [WebAssembly threads (0.5.3)](#webassembly-threads-053) compares single-threaded and threaded WebAssembly across 1–8 threads (`examples/demo` under Node and headless Chromium 157, and `jb-bench` under Node); the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1 or 0.6.2); [Depth export (0.6.0)](#depth-export-060) compares 0.5.3 against 0.6.0 with depth export off and on (software, Vulkan `radv` and lavapipe); and [Vulkan performance (0.6.2)](#vulkan-performance-062) compares 0.6.1 against 0.6.2 on AMD `radv` and Mesa lavapipe with depth export off and on.
 
 > **Note (0.2.0 / 0.5.1 / 0.5.3):** the desktop tables below were measured on 0.1.0 (without WebAssembly SIMD or threads) and the laptop tables on a pre-0.1 build; neither has been re-measured as a full matrix since. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged. For current WebAssembly figures (SIMD, no-SIMD, threaded, and the 2.1–7.2% single-threaded native speedup with options on in 0.5.1), see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) and [WebAssembly threads (0.5.3)](#webassembly-threads-053).
 
@@ -516,19 +516,20 @@ Earlier 0.3.0 figures measured on this laptop (commit `eb75596`, same driver) ar
 
 ### Why Vulkan is not faster yet
 
-0.3.2 removed the earlier shader and batching bottlenecks (1x single-threaded CLUT snapshot dispatch splits, 128-bit arithmetic for ordinary scaled triangles, 64-bit integer divisions in scaled edges/lines and perspective texturing, monolithic draw shader register pressure, per-snapshot copies, and unconditional banded scanout read-backs — scanout now normally takes one read-back a frame, falling back to bands only if read-back buffer growth is refused). 0.4.1 then largely solved the coarse-binning bottleneck by binning tiled dispatches into `32x32`-pixel bins of their own plane (cutting record evaluations per covered pixel on `heavy` at 8x from about 19.7 with `32x32` 1x tiles to about 2.7 with bins, a 7.3x reduction) and hoisting `persp_segment` out of the per-pixel loop so lanes of a wave evaluate perspective segments together (cutting `fill` options on at 8x on `radv` from `132` to `79.5` ms on its own). What remains:
+0.3.2 removed the earlier shader and batching bottlenecks (1x single-threaded CLUT snapshot dispatch splits, 128-bit arithmetic for ordinary scaled triangles, 64-bit integer divisions in scaled edges/lines and perspective texturing, monolithic draw shader register pressure, per-snapshot copies, and unconditional banded scanout read-backs — scanout now normally takes one read-back a frame, falling back to bands only if read-back buffer growth is refused). 0.4.1 then largely solved the coarse-binning bottleneck by binning tiled dispatches into `32x32`-pixel bins of their own plane (cutting record evaluations per covered pixel on `heavy` at 8x from about 19.7 with `32x32` 1x tiles to about 2.7 with bins, a 7.3x reduction) and hoisting `persp_segment` out of the per-pixel loop so lanes of a wave evaluate perspective segments together (cutting `fill` options on at 8x on `radv` from `132` to `79.5` ms on its own). 0.6.2 then tackled the remaining per-pixel shader arithmetic, depth-export arithmetic and read-back copies (workgroup-memory pixels on GPUs, a 32-bit scaled-triangle fast path, confining `draw_serial` to `PERSP` pipelines, segment-wise depth and W-plane sharing, direct `scanout_rgba` widening and coalesced depth copies), speeding up `radv` at 2x–8x by 22–37% with depth off and options off, 8–13% with depth off and options on, and 24–37% with depth on ([Vulkan performance (0.6.2)](#vulkan-performance-062)). What remains:
 
-- **Integrated GPU vs multi-threaded CPU (and unmeasured discrete 0.4.1):** on the Ryzen 7 7700X + integrated Radeon 610M (`radv`, two compute units), Vulkan 0.4.1 now beats the 0.3.2 single-threaded software figures on the same machine across every `fill` and `first-light` scale (options off and on) and on `heavy` at 4x (`8.16` vs `10.62` ms) and 8x (`19.68` vs `35.74` ms) with options off, and matches 1 thread on `heavy` at 8x with options on (`51.06` vs `51.16` ms), while 16-thread software (`soft auto`) is still faster on every row on this integrated GPU. The discrete GTX 1050 Ti has not yet been re-measured for 0.4.1: on 0.3.2 it already beat all 12 CPU threads on `fill` with options on at 4x (`14.24` vs `16.07` ms; `13.73` ms on `auto`) and 8x (`52.96` vs `62.94` ms; `54.23` ms on `auto`) and was much faster than one CPU thread on fill-heavy work (`fill` on 8x: `52.96` vs `377.61` ms), while `heavy` remained about level with one CPU thread and 3–5x slower than 12 threads; 0.4.1's finer binning and wave-coherent perspective segments are expected to narrow that `heavy` gap as well, though how much of it came from coarse binning has not yet been measured on the GTX 1050 Ti.
+- **Integrated GPU vs multi-threaded CPU (and unmeasured discrete 0.4.1 / 0.6.2):** on the Ryzen 7 7700X + integrated Radeon 610M (`radv`, two compute units), Vulkan 0.6.2 (`heavy` off 2x `3.453` ms, 4x `6.221` ms, 8x `14.519` ms; `heavy` on 8x `46.655` ms; `fill` off 8x `16.085` ms; `first-light` off 8x `7.611` ms) beats the 0.3.2 single-threaded software figures on the same machine across every `fill` and `first-light` scale (options off and on), every scaled `heavy` row (2x–8x) with options off, and `heavy` at 8x with options on (`46.655` vs `51.16` ms), while 16-thread software (`soft auto`) is still faster on every row on this 2-CU integrated GPU. The discrete GTX 1050 Ti has not yet been re-measured since 0.3.2: on 0.3.2 it already beat all 12 CPU threads on `fill` with options on at 4x (`14.24` vs `16.07` ms; `13.73` ms on `auto`) and 8x (`52.96` vs `62.94` ms; `54.23` ms on `auto`) and was much faster than one CPU thread on fill-heavy work (`fill` on 8x: `52.96` vs `377.61` ms), while `heavy` remained about level with one CPU thread and 3–5x slower than 12 threads; 0.4.1's finer binning and 0.6.2's shader and read-back changes have not yet been measured on the GTX 1050 Ti.
 - **Per-bin serial ordering:** coarse `32x32` 1x-tile binning is no longer the main gap (`heavy` at 8x is down to about 2.7 record evaluations per covered pixel), but each `32x32` bin's invocations still evaluate every record touching that bin serially in queue order to preserve PS1 draw order without atomics or a depth buffer. Wider bin shapes trade a ~10% gain on `first-light` options off at 8x for a 10–14% cost on `heavy`, and smaller bins would require one workgroup to cover several bins if the current 128-invocation, eight-pixels-per-invocation layout (`draw.comp`) is kept.
-- **Synchronous read-back with no frame overlap yet:** `jb_frame` still reads pixels back to CPU memory and waits for the GPU before returning. Overlapping frames via asynchronous read-back (for example, an opt-in `jb_frame_submit` / `jb_frame_get` API) could hide the GPU's idle time between frames (in 0.3.2 profiling on `radv` `heavy` with options off, GPU idle time was about 1.2 / 1.4 / 1.6 / 4.3 ms at 1x / 2x / 4x / 8x; if similar in 0.4.1, that idle time would be a larger share of a shorter 0.4.1 frame, though idle time has not been re-profiled for 0.4.1).
+- **Synchronous read-back with no frame overlap yet:** 0.6.2 widens 15-bit frames straight from the Vulkan read-back buffer (`scanout_rgba`) and coalesces contiguous rows in `jb_frame_depth`, removing the intermediate frame copy and per-row copy regions, but `jb_frame` still reads pixels back to CPU memory and waits for the GPU before returning — and with depth export on, `jb_frame_depth` takes a second synchronous round trip — leaving 2–4.3 ms of GPU idle time at 8x on `radv`. Overlapping frames via asynchronous read-back (for example, an opt-in `jb_frame_submit` / `jb_frame_get` API) could hide that idle time.
 - **No zero-copy `VkImage` hand-off yet:** frames are still read back to CPU memory and widened to RGBA8 on the CPU rather than handed straight to a Vulkan host renderer.
+- **Remaining per-pixel shader work with perspective texturing or depth export on:** with perspective-correct texturing off, turning depth export on still adds +72–166% at 2x–8x on `radv` because depth evaluation adds per-segment quotients and per-pixel binary32 conversion to a shader that otherwise does no perspective arithmetic; and `persp_at` is still evaluated about 2.9 times per 8 pixels against once on software (subgroup-shuffle endpoint sharing between lanes was not attempted because of bit-exactness risk across varying wave sizes).
 - **Serial self-sampling draws:** primitives that sample their own destination tiles still run on a single GPU lane to preserve exact pixel order.
 
 Remaining planned Vulkan performance work (see [todo.md](../todo.md)):
 
 1. Overlap frames / asynchronous read-back behind an opt-in API (such as `jb_frame_submit` / `jb_frame_get`).
 2. Expose a zero-copy `VkImage` hand-off for Vulkan host renderers.
-3. Reduce depth-on overhead via a constant-depth pipeline (for dispatches with no interpolated depths) and device-packed depth read-back.
+3. Reduce the remaining per-pixel depth cost with perspective-correct texturing off, and revisit dropped ideas only if hardware or shader structure changes.
 
 ## Summary and limits
 
@@ -539,7 +540,7 @@ The first three bullets summarise the historical software tables (0.1.0 desktop 
 - **60 fps envelope (16.7 ms budget, `heavy`, options off, historical software tables):**
   - Desktop (0.1.0): 4x on 1 thread (10.8 ms), 8x on 4+ threads (11.2 ms on 4); wasm32 under Node holds 1x–3x (9.0 ms at 3x).
   - Laptop (pre-0.1): 3x on 1 thread (14.7 ms), 4x on 2+ threads (13.7 ms on 2, 7.8 ms on 4), 6x on 4–8 threads (16.0 / 13.9 ms), while 8x peaks at 42 fps (23.8 ms); wasm32 under Node holds 1x and 2x (12.3 ms at 2x), not 3x (21.3 ms).
-- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, the 0.5.0 vs 0.5.1 and 0.5.3 desktop WebAssembly measurements, the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1, and the 0.6.0 depth-export runs on software, `radv` and lavapipe) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1 or 0.6.0) — with no arm64 hardware, no macOS machine, no Firefox/Safari browser and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included in the Node runs (the headless Chromium 157 demo table includes the page's canvas draw loop); the 0.1.0 desktop software `jb-bench` runs, the 0.5.0 vs 0.5.1 comparison, the 0.5.3 WebAssembly thread runs and the 0.6.0 depth-export runs were taken while the machine carried other background work (load average ~3–5 on 0.1.0, ~5–6 on 0.5.0 vs 0.5.1, 6–12 on 0.5.3, and 7–14 on 0.6.0 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.
+- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, the 0.5.0 vs 0.5.1 and 0.5.3 desktop WebAssembly measurements, the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1, the 0.6.0 depth-export runs on software, `radv` and lavapipe, and the 0.6.1 vs 0.6.2 Vulkan comparison on `radv` and lavapipe) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1, 0.6.0 or 0.6.2) — with no arm64 hardware, no macOS machine, no Firefox/Safari browser and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included in the Node runs (the headless Chromium 157 demo table includes the page's canvas draw loop); the 0.1.0 desktop software `jb-bench` runs, the 0.5.0 vs 0.5.1 comparison, the 0.5.3 WebAssembly thread runs, the 0.6.0 depth-export runs and the 0.6.1 vs 0.6.2 Vulkan runs were taken while the machine carried other background work (load average ~3–5 on 0.1.0, ~5–6 on 0.5.0 vs 0.5.1, 6–12 on 0.5.3, 7–14 on 0.6.0, and 1-minute load average 5.7–9.0 on 0.6.2 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.
 
 ## Depth export (0.6.0)
 
@@ -559,6 +560,8 @@ Measured with `jb-bench` (`--depth` enables depth export and times `jb_frame_dep
 
 - **Vulkan, depth on vs off (1 thread):** on `radv` (the 7700X's Radeon 610M), depth on adds **+35–51%** with options on and **+80–256%** with options off (every dispatch runs the depth pipelines, whose depth interpolation adds register pressure like the perspective-correct pipelines; `jb_frame_depth` read-back adds 0.1 ms at 1x and 0.45 ms at 3x). On lavapipe, depth on adds **+21–58%** (options on) and **+35–113%** (options off). Planned ways to reduce the Vulkan depth-on cost are tracked in [todo.md](../todo.md).
 
+> **Correction (0.6.2):** the 0.6.0 numbers above remain as measured, but the diagnosis in that bullet (blaming every dispatch running the depth pipelines and register pressure, with a constant-depth pipeline as the fix) was wrong. Profiling in 0.6.2 showed constant-depth dispatches account for under 10% of the depth-on cost; the real causes were per-pixel 64-bit depth evaluation inside the triangle loop, a duplicate W-plane evaluation alongside perspective-correct texturing, and a `draw_pipe` bug that bound depth pipelines to the 1x pass above 1x. See [Vulkan performance (0.6.2)](#vulkan-performance-062) for the fix and updated figures.
+
 ### `examples/demo` (240 ticks, total seconds including start-up)
 
 | Backend | Scale, threads | 0.5.3 | Depth off | Depth on |
@@ -571,4 +574,97 @@ Measured with `jb-bench` (`--depth` enables depth export and times `jb_frame_dep
 | Vulkan, radv | 3x | 4.613 | 4.647 | 6.898 (+48%) |
 | Vulkan, lavapipe | 1x | 2.030 | 2.075 | 2.828 (+36%) |
 | Vulkan, lavapipe | 3x | 4.953 | 4.998 | 6.965 (+39%) |
+
+## Vulkan performance (0.6.2)
+
+0.6.2 speeds up the Vulkan backend (`jitterbug_vk`) across scaled workloads and depth export without changing the public API, ABI, stored pixels, hashes or exported depth values (`jb-bench --backend vk --check`, depth off and on, produces the same hashes as 0.6.1).
+
+### Why Vulkan was slow and what changed
+
+Profiling 0.6.1 on the Ryzen 7 7700X's integrated Radeon 610M (`radv`, 2 CUs) showed where time went:
+
+1. **Shader arithmetic took 65–96% of frame time above 1x.** Per-invocation 8-pixel arrays indexed by a computed column compiled to select trees; scaled triangles ran 64-bit arithmetic per pixel; dithering ran even when dithering was off; `draw_serial` was inlined into all eight tiled pipelines (`42–107 KB` of code, up to `150` scalar-register spills, with `DRAW_SCALED_PERSP_Z` using 128 VGPRs); and `persp_at` ran about 2.9 times per 8 pixels against once on software.
+2. **Depth export cost was per-pixel depth work, not constant-depth dispatches.** Constant-depth dispatches accounted for under 10% of the depth-on cost. The real causes were evaluating depth per pixel inside the triangle loop with 64-bit steps, evaluating a duplicate W plane alongside perspective-correct texturing, and a `draw_pipe` bug that tested `s->zwin > 0` instead of the active pass's depth window (`depth_zw`), binding depth pipelines to the 1x pass above 1x even though it writes no depths there.
+3. **Read-back overhead:** `jb_frame` copied the 15-bit frame out of the Vulkan read-back buffer and then widened it in place to RGBA8; `jb_frame_depth` added a second synchronous round trip with one `VkBufferCopy` region per row (`1,920` regions for 240 rows at 8x), leaving 2–4.3 ms of GPU idle time at 8x.
+4. **Refuted or dropped:** removing `coherent` changed ~0% above 1x, Wave32 changed under 1.5%, and on lavapipe barriers take 15–45% of frame time. Starting the depth copy inside `jb_frame`'s submission (−2 to −6% at 1x, +1 to +3% at 8x, larger read-back buffer), a fill-only shader (±3% on `radv`, mixed on lavapipe; memory writes dominate), a larger submission work budget (`JBI_VK_BATCH_WORK` `2^25`/`2^26`, no gain beyond noise, cuts timeout margin from 20x to 5x) and deriving scaled tiles from the bin mask (no gain) were all dropped.
+
+0.6.2 addresses the measured causes with five changes:
+
+- **Workgroup memory for pixels (`PX_SHARED`):** `draw.comp` stores each invocation's 8 pixels (and 8 depths when depth export is on) in workgroup memory on GPUs (`4 KiB` per workgroup, `8 KiB` with depth, within Vulkan's 16 KiB minimum), avoiding register select trees. CPU devices (lavapipe) keep per-invocation arrays because workgroup memory slowed lavapipe by up to 16%.
+- **Scaled-triangle fast path (`scaled.glsl`):** the 64-bit route keeps colours and 4/8-bit texel coordinates in 32 bits, moves the 128-bit wide route into its own function, computes sub-texel offsets only for 15-bit textures, skips dithering when off, and reuses 4/8-bit texels from pixel to pixel when the coordinate repeats.
+- **Serial path confined to `PERSP` pipelines:** `draw_serial` is compiled only into the perspective-correct pipelines (which all serial dispatches now take), roughly halving the non-`PERSP` pipelines and removing their register spills without adding new pipelines (~0.2 s of cold `jb_create` each on `radv`).
+- **Segment-wise depth, W-plane sharing and `draw_pipe` fix:** triangle depth is evaluated a segment at a time alongside perspective-correct values, stepped in 32 bits instead of 64 per pixel, and converted to binary32 without branches where the exponent stays in range. When a perspective-correct triangle's depth planes are exact `2^k` multiples of its texture-perspective planes (checked per triangle on the CPU, always true for console triangles), the shader derives the depth quotient from the already-normalised W plane (`depth_quot_w`). The 1x pass above 1x now uses non-depth pipelines (bit-identical, ±1%).
+- **Direct widening and coalesced depth copies:** `jb_frame` widens 15-bit frames straight from the Vulkan read-back buffer into RGBA8 (`scanout_rgba`), removing the intermediate copy (cutting 8x depth-off `jb_frame` on `radv` from `2.51–2.61` to `2.09–2.17` ms), and `jb_frame_depth` coalesces contiguous rows into one copy region instead of one per row (cutting 8x depth-on `jb_frame` + `jb_frame_depth` on `radv` from `5.48–6.48` to `4.46–5.57` ms, and 1x from `0.17–0.21` to `0.12–0.15` ms).
+
+### Method and headline numbers
+
+- **Builds:** 0.6.1 (`a601cd4`) against 0.6.2 (`0e827fc`), `jb-bench` built Release with GCC 16.2.0 (`-O3 -DNDEBUG`) on Linux 6.18.66 x86-64.
+- **Devices:** AMD Radeon 610M (the Ryzen 7 7700X's iGPU, `"RADV RAPHAEL_MENDOCINO"`, Mesa 26.3.0 `radv`, 2 CUs) and Mesa lavapipe (`llvmpipe`, LLVM 21.1.8, 256 bits).
+- **Settings & conditions:** `threads = 1`, `--frames 60 --warmup 5 --max-time 3`, three interleaved rounds, reporting the median of the per-round medians in ms/frame (with `jb_frame`'s own median ms in brackets — scanout and widening, plus `jb_frame_depth` when depth export is on). Scales `1x`, `2x`, `4x`, `8x` on `radv` and `1x`, `2x`, `3x` on lavapipe; options `off` and `on`; depth export `off` and `on`. Measured on a shared machine carrying background work (1-minute load average `5.7–9.0` across runs; 5–15 minute averages ~7–12). Round-to-round spread was at most `5.5%` on `radv` and up to `18.4%` on lavapipe (lavapipe's 1x rows are noise).
+
+Headline results on `radv`:
+
+- **Depth export off:** **−22% to −37%** at 2x–8x with options off, **−8% to −13%** at 2x–8x with options on, and level at 1x (**−1% to −4%**).
+- **Depth export on:** **−11% to −28%** at 1x and **−24% to −37%** at 2x–8x across every workload and option setting.
+- **Depth export cost (depth on vs depth off):**
+  - **Options on, 2x–8x:** fell from **+34%–49%** in 0.6.1 to **+9%–29%** in 0.6.2 (at 1x, from **+36%–51%** to **+9%–19%**; for example, `first-light` options on at 8x: `19.459 → 28.439` ms in 0.6.1 vs `16.902 → 21.727` ms in 0.6.2; `heavy` options on at 8x: `52.132 → 72.710` ms vs `46.655 → 54.477` ms).
+  - **Options off, 2x–8x:** moved from **+82%–168%** in 0.6.1 to **+72%–166%** in 0.6.2 (at 1x, from **+113%–249%** to **+86%–159%**; for example, `first-light` options off at 8x: `10.451 → 22.561` ms in 0.6.1 vs `7.611 → 16.107` ms in 0.6.2). Both depth-off and depth-on frames sped up by 22–37%, so the relative percentage barely moved at 2x–8x even though absolute depth-on time dropped 26–37% in every options-off row (`heavy` 8x: `44.018 → 30.434` ms; `fill` 8x: `68.090 → 42.751` ms).
+
+Headline results on lavapipe: depth off **−2% to −31%** at 2x–3x and level at 1x (noise); depth on **−1% to −20%** across 1x–3x (**−9% to −19%** at 2x–3x); no row regressed beyond noise.
+
+### `radv` (Radeon 610M), median of 3 interleaved rounds, ms/frame (`jb_frame` share in brackets), `threads = 1`
+
+| Workload | Options | Scale | Depth off 0.6.1 | Depth off 0.6.2 | Δ | Depth on 0.6.1 | Depth on 0.6.2 | Δ |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `first-light` | off | 1x | 0.212 (0.06) | 0.209 (0.06) | -1% | 0.509 (0.17) | 0.388 (0.12) | -24% |
+| `first-light` | off | 2x | 0.843 (0.16) | 0.658 (0.16) | -22% | 1.707 (0.40) | 1.184 (0.30) | -31% |
+| `first-light` | off | 4x | 2.588 (0.58) | 1.939 (0.56) | -25% | 5.502 (1.35) | 3.917 (1.15) | -29% |
+| `first-light` | off | 8x | 10.451 (2.51) | 7.611 (2.09) | -27% | 22.561 (6.48) | 16.107 (5.57) | -29% |
+| `first-light` | on | 1x | 0.539 (0.07) | 0.531 (0.07) | -1% | 0.813 (0.18) | 0.633 (0.13) | -22% |
+| `first-light` | on | 2x | 1.534 (0.17) | 1.378 (0.17) | -10% | 2.283 (0.40) | 1.683 (0.30) | -26% |
+| `first-light` | on | 4x | 5.061 (0.62) | 4.448 (0.57) | -12% | 7.496 (1.38) | 5.724 (1.19) | -24% |
+| `first-light` | on | 8x | 19.459 (2.54) | 16.902 (2.12) | -13% | 28.439 (5.49) | 21.727 (4.50) | -24% |
+| `heavy` | off | 1x | 1.486 (0.07) | 1.428 (0.08) | -4% | 3.163 (0.19) | 2.815 (0.14) | -11% |
+| `heavy` | off | 2x | 4.403 (0.20) | 3.453 (0.19) | -22% | 8.001 (0.48) | 5.944 (0.36) | -26% |
+| `heavy` | off | 4x | 8.269 (0.68) | 6.221 (0.59) | -25% | 15.910 (1.45) | 11.675 (1.23) | -27% |
+| `heavy` | off | 8x | 20.901 (2.57) | 14.519 (2.12) | -31% | 44.018 (5.49) | 30.434 (4.58) | -31% |
+| `heavy` | on | 1x | 5.060 (0.09) | 5.019 (0.09) | -1% | 7.010 (0.21) | 5.651 (0.15) | -19% |
+| `heavy` | on | 2x | 9.229 (0.24) | 8.335 (0.21) | -10% | 12.489 (0.50) | 9.492 (0.36) | -24% |
+| `heavy` | on | 4x | 19.161 (0.70) | 17.663 (0.61) | -8% | 26.379 (1.44) | 19.961 (1.21) | -24% |
+| `heavy` | on | 8x | 52.132 (2.61) | 46.655 (2.17) | -11% | 72.710 (5.54) | 54.477 (4.61) | -25% |
+| `fill` | off | 1x | 0.343 (0.07) | 0.332 (0.07) | -3% | 1.197 (0.18) | 0.861 (0.13) | -28% |
+| `fill` | off | 2x | 1.903 (0.17) | 1.355 (0.17) | -29% | 4.632 (0.45) | 2.932 (0.33) | -37% |
+| `fill` | off | 4x | 6.561 (0.66) | 4.335 (0.58) | -34% | 16.827 (1.44) | 10.517 (1.23) | -37% |
+| `fill` | off | 8x | 25.435 (2.58) | 16.085 (2.13) | -37% | 68.090 (5.48) | 42.751 (4.46) | -37% |
+| `fill` | on | 1x | 1.844 (0.08) | 1.811 (0.08) | -2% | 2.509 (0.19) | 1.970 (0.14) | -21% |
+| `fill` | on | 2x | 5.444 (0.20) | 5.033 (0.19) | -8% | 7.312 (0.47) | 5.508 (0.35) | -25% |
+| `fill` | on | 4x | 20.124 (0.70) | 18.439 (0.61) | -8% | 27.375 (1.45) | 20.772 (1.23) | -24% |
+| `fill` | on | 8x | 80.049 (2.58) | 72.700 (2.12) | -9% | 107.811 (5.60) | 81.787 (4.76) | -24% |
+
+Max round-to-round spread: 5.5%.
+
+### Lavapipe (`llvmpipe`, LLVM 21.1.8, 256 bits), median of 3 interleaved rounds, ms/frame (`jb_frame` share in brackets), `threads = 1`
+
+| Workload | Options | Scale | Depth off 0.6.1 | Depth off 0.6.2 | Δ | Depth on 0.6.1 | Depth on 0.6.2 | Δ |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `first-light` | off | 1x | 0.324 (0.08) | 0.331 (0.08) | +2% | 0.500 (0.14) | 0.451 (0.11) | -10% |
+| `first-light` | off | 2x | 1.259 (0.22) | 1.093 (0.22) | -13% | 1.894 (0.38) | 1.552 (0.30) | -18% |
+| `first-light` | off | 3x | 2.545 (0.45) | 1.943 (0.42) | -24% | 3.865 (0.81) | 3.182 (0.66) | -18% |
+| `first-light` | on | 1x | 0.480 (0.09) | 0.483 (0.08) | +1% | 0.671 (0.14) | 0.555 (0.11) | -17% |
+| `first-light` | on | 2x | 1.679 (0.23) | 1.550 (0.21) | -8% | 2.354 (0.40) | 1.915 (0.32) | -19% |
+| `first-light` | on | 3x | 3.336 (0.47) | 2.982 (0.43) | -11% | 4.809 (0.86) | 3.977 (0.68) | -17% |
+| `heavy` | off | 1x | 1.668 (0.09) | 1.638 (0.09) | -2% | 2.416 (0.15) | 2.308 (0.12) | -4% |
+| `heavy` | off | 2x | 5.005 (0.24) | 4.394 (0.22) | -12% | 6.737 (0.46) | 6.120 (0.35) | -9% |
+| `heavy` | off | 3x | 7.868 (0.49) | 6.411 (0.43) | -19% | 10.786 (0.90) | 9.850 (0.72) | -9% |
+| `heavy` | on | 1x | 2.724 (0.09) | 2.704 (0.09) | -1% | 3.606 (0.16) | 3.319 (0.13) | -8% |
+| `heavy` | on | 2x | 6.941 (0.25) | 6.782 (0.23) | -2% | 8.905 (0.46) | 7.930 (0.36) | -11% |
+| `heavy` | on | 3x | 11.088 (0.51) | 10.866 (0.45) | -2% | 14.713 (0.93) | 12.966 (0.76) | -12% |
+| `fill` | off | 1x | 0.500 (0.09) | 0.503 (0.09) | +1% | 1.077 (0.15) | 1.061 (0.12) | -1% |
+| `fill` | off | 2x | 2.846 (0.24) | 2.023 (0.22) | -29% | 4.515 (0.42) | 3.720 (0.34) | -18% |
+| `fill` | off | 3x | 5.706 (0.49) | 3.936 (0.44) | -31% | 9.524 (0.87) | 7.817 (0.72) | -18% |
+| `fill` | on | 1x | 1.317 (0.10) | 1.314 (0.09) | -0% | 1.917 (0.16) | 1.533 (0.12) | -20% |
+| `fill` | on | 2x | 4.479 (0.24) | 4.336 (0.22) | -3% | 6.482 (0.44) | 5.406 (0.35) | -17% |
+| `fill` | on | 3x | 9.582 (0.50) | 9.196 (0.43) | -4% | 15.268 (0.91) | 12.887 (0.75) | -16% |
+
+Max round-to-round spread: 18.4% (lavapipe's 1x rows are noise).
 

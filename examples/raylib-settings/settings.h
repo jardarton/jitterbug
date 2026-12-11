@@ -4,8 +4,9 @@
  * tests this layer without a window).
  *
  * What a jb_set_* call changes on a running context is changed with it:
- * the scale, the threads, the drawing switches (fl_scene_set_switches) and
- * subdivision (jb_set_subdivision).
+ * the scale, the threads, the drawing switches (fl_scene_set_switches),
+ * subdivision (jb_set_subdivision) and depth export (jb_set_depth_export,
+ * for raylib's geometry composited with the frame: composite.h).
  * The backend and the Vulkan device are fixed when a context is made, so
  * changing either makes a new context, with the same switches; the scene
  * follows from its frame number alone (first-light's scene.h), so the
@@ -40,10 +41,11 @@ typedef struct rs_settings {
     int threads;     /* jb_config.threads asked for: 0 for one per CPU */
     fl_switches sw;  /* the scale and the drawing switches (log: the layer's) */
     int subdivide;   /* jb_set_subdivision at RS_SUBDIVISION (not 0), or off */
+    int depth;       /* jb_set_depth_export: on (not 0) or off */
 } rs_settings;
 
 /* The settings of a fresh console-like context: software, every switch as
-   the console has it, a thread per CPU. */
+   the console has it, no depth export, a thread per CPU. */
 void rs_settings_console(rs_settings *s);
 
 /* Where a selection stands in the device list (rs_device_state). */
@@ -123,12 +125,16 @@ jb_result rs_apply(rs_app *a, const rs_settings *want);
 jb_result rs_retry(rs_app *a);
 
 /* Draws scene frame `frame` and reads it back: *pixels (jb_frame's, valid
-   until the next call here or rs_apply, rs_retry or rs_stop), *w x *h.
-   JB_OK; or, with *pixels NULL and a->frame_error saying why, a frame that
-   failed, which the caller does not show. A device that fails here
+   until the next call here or rs_apply, rs_retry or rs_stop), *w x *h,
+   and with depth export on *depth, its depths (jb_frame_depth's, as
+   long), the same size; NULL with it off. JB_OK; or, with *pixels and
+   *depth NULL and a->frame_error saying why, a frame that failed, which
+   the caller does not show. A device that fails here
    (JB_ERROR_DEVICE_LOST) is replaced by a software context with the same
-   settings, a->fallback saying so, which draws the frame instead. */
-jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, int *w, int *h);
+   settings, a->fallback saying so, which draws the frame instead. depth
+   may be NULL (the depths are not read). */
+jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, const float **depth, int *w,
+                  int *h);
 
 void rs_stop(rs_app *a);
 

@@ -153,6 +153,8 @@ static jb_result recreate(rs_app *a, const rs_settings *want, const char *softwa
     }
     if (r == JB_OK)
         r = jb_set_subdivision(next->jb, s.subdivide ? RS_SUBDIVISION : 0);
+    if (r == JB_OK && s.depth)
+        r = jb_set_depth_export(next->jb, 1);
     if (r == JB_OK)
         r = fl_scene_draw(next, a->frame);
     if (r == JB_OK && fl_scene_frame(next, NULL, NULL) == NULL)
@@ -203,6 +205,21 @@ jb_result rs_retry(rs_app *a)
     return recreate(a, &a->now, NULL);
 }
 
+/* jb_set_depth_export, a->now.depth following it; a refusal leaves it as
+   it was (include/jitterbug.h), a->message saying why. */
+static jb_result set_depth(rs_app *a, int on)
+{
+    jb_result r = jb_set_depth_export(a->scene->jb, on);
+
+    if (r != JB_OK) {
+        snprintf(a->message, sizeof a->message, "depth export %s: %s", on ? "on" : "off",
+                 jb_error_string(a->scene->jb));
+        return r;
+    }
+    a->now.depth = on;
+    return JB_OK;
+}
+
 jb_result rs_apply(rs_app *a, const rs_settings *want)
 {
     rs_settings s = *want;
@@ -214,9 +231,14 @@ jb_result rs_apply(rs_app *a, const rs_settings *want)
         return recreate(a, &s, NULL);
     clamp(a, &s);
     if (s.threads == a->now.threads && same_switches(&s.sw, &a->now.sw) &&
-        !s.subdivide == !a->now.subdivide)
+        !s.subdivide == !a->now.subdivide && !s.depth == !a->now.depth)
         return JB_OK;
     a->message[0] = 0;
+    /* Depth export off first and on last, so that a new scale is never
+       made with a plane it is about to lose, nor without the plane it is
+       about to gain. */
+    if (!s.depth && a->now.depth && (r = set_depth(a, 0)) != JB_OK)
+        return r;
     if (!s.subdivide != !a->now.subdivide) {
         /* Only a threshold out of range is refused, and this one is not. */
         if ((r = jb_set_subdivision(a->scene->jb, s.subdivide ? RS_SUBDIVISION : 0)) != JB_OK) {
@@ -251,14 +273,20 @@ jb_result rs_apply(rs_app *a, const rs_settings *want)
         }
         a->now.sw = s.sw;
     }
+    if (s.depth && !a->now.depth && (r = set_depth(a, 1)) != JB_OK)
+        return r;
     return JB_OK;
 }
 
-jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, int *w, int *h)
+jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, const float **depth, int *w,
+                  int *h)
 {
     jb_result r;
+    int dw, dh;
 
     *pixels = NULL, *w = *h = 0;
+    if (depth != NULL)
+        *depth = NULL;
     if (a->stalled)
         return JB_ERROR_DEVICE_LOST;
     r = fl_scene_draw(a->scene, frame);
@@ -286,6 +314,27 @@ jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, int *w, int
         snprintf(a->frame_error, sizeof a->frame_error, "frame %u not read back: %s", frame,
                  jb_error_string(a->scene->jb));
         return JB_ERROR_OUT_OF_MEMORY;
+    }
+    /* Its depths, read right after it (jb_frame_depth reads the plane
+       when it is called): the same size as the frame, or the composite
+       could not use them. */
+    if (depth != NULL && a->now.depth) {
+        *depth = jb_frame_depth(a->scene->jb, &dw, &dh);
+        if (*depth == NULL || dw != *w || dh != *h) {
+            if (*depth == NULL) {
+                const char *why;
+
+                r = jb_check(a->scene->jb, &why);
+                snprintf(a->frame_error, sizeof a->frame_error, "frame %u: no depths: %s",
+                         frame, why[0] ? why : jb_error_string(a->scene->jb));
+            } else {
+                r = JB_ERROR_UNSUPPORTED;
+                snprintf(a->frame_error, sizeof a->frame_error,
+                         "frame %u: depths %d x %d for a frame %d x %d", frame, dw, dh, *w, *h);
+            }
+            *pixels = NULL, *depth = NULL, *w = *h = 0;
+            return r != JB_OK ? r : JB_ERROR_OUT_OF_MEMORY;
+        }
     }
     a->frame_error[0] = 0;
     return JB_OK;

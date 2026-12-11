@@ -528,7 +528,7 @@ int main(int argc, char **argv)
             int w, h;
 
             /* A frame that failed is not shown: the last good one stays. */
-            if (rs_draw(&app, frame, &px, &w, &h) == JB_OK)
+            if (rs_draw(&app, frame, &px, NULL, &w, &h) == JB_OK)
                 upload(&v, px, w, h);
             frame_ms = frame_ms * 0.9 + (GetTime() - t0) * 1000 * 0.1;
             redraw = 0;

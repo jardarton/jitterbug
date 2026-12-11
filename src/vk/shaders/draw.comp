@@ -29,7 +29,8 @@
 // from a division and remainder by the scale; tests/vk_miscompile keeps
 // that shader, and parity_lines*_lp256_vk guard against its like.)
 //
-// Serial (pc.serial 1). One record that samples pixels it writes itself
+// Serial (pc.serial 1, in a PERSP pipeline alone). One record that
+// samples pixels it writes itself
 // (the policy's ALONE, or a released draw that does, or a queued one
 // above 1x on one thread: draw.c): invocation 0 alone draws it as one
 // thread of the software backend does, rows top to bottom and each row's
@@ -668,7 +669,11 @@ void main()
 {
     uint lid = gl_LocalInvocationID.x;
 
-    if (pc.serial != 0u) {
+    // Serially only in the PERSP pipelines (draw.c, draw_pipe), whose
+    // code draws every record rightly: the others hold no copy of
+    // draw_serial, which a driver inlines with apply again (over half of
+    // their code, and spilled scalar registers).
+    if (PERSP && pc.serial != 0u) {
         if (lid == 0u && gl_WorkGroupID.x == 0u)
             draw_serial();
         return;

@@ -971,11 +971,14 @@ static uint64_t tiled_work(const jbi_vk *s, int k, uint32_t bins)
  * fifth of the size or less and runs four to six times the waves at once
  * (radv's statistics on the integrated Radeon: 40 or 64 registers a lane
  * against 256), but draws a JBI_RM_PERSP triangle wrongly (as an affine
- * one). So every dispatch
+ * one). So every tiled dispatch
  * of draw.comp takes its pipeline from the records it is given, by
  * rec_persp: the one without only when none of them is a perspective-
- * correct triangle. Both kinds of dispatch come through here, a serial
- * one (serial_dispatch: its one record) and a tiled one (tiled_dispatch,
+ * correct triangle; and a serial one the one with, whatever its record,
+ * as the serial path is compiled into those alone (draw.comp's main), for
+ * the others' size and registers. Both kinds of dispatch come through
+ * draw_pipe, a serial one (serial_dispatch: its one record) and a tiled
+ * one (tiled_dispatch,
  * from dispatch_pass: every record of its pass among those staged,
  * whichever bins it draws, or draw_bins_apart: its one record), so every
  * route to the device does: a queued chunk at a FLUSH (and so at a
@@ -1007,11 +1010,13 @@ static uint32_t depth_zw(const jbi_vk *s, int scaled)
    fills too write their +INFINITY; every other takes one without, which a
    DEPTH one with pc.zw 0 would match pixel for pixel (its depth_store
    writes nothing then) at a larger shader's cost: the 1x pass above 1x
-   among them. */
-static int draw_pipe(jbi_vk *s, int scaled, int persp)
+   among them. A serial dispatch takes the pass's PERSP pipeline whatever
+   its record, as only those hold draw.comp's serial path; persp counts
+   the dispatches given a perspective-correct record (jbi_vk_stats). */
+static int draw_pipe(jbi_vk *s, int scaled, int persp, int serial)
 {
     s->persp_dispatches += persp != 0;
-    return JBI_VK_PIPE_DRAW_1X + 2 * (scaled != 0) + (persp != 0) +
+    return JBI_VK_PIPE_DRAW_1X + 2 * (scaled != 0) + (persp != 0 || serial != 0) +
            (depth_zw(s, scaled) > 0 ? 4 : 0);
 }
 
@@ -1037,7 +1042,7 @@ static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int 
     push[9] = (uint32_t)c1;
     push[10] = 0;
     push[11] = depth_zw(s, scaled);
-    jbi_vk_dispatch(s, draw_pipe(s, scaled, rec_persp(rec)), push, sizeof push, 1, 1);
+    jbi_vk_dispatch(s, draw_pipe(s, scaled, rec_persp(rec), 1), push, sizeof push, 1, 1);
     ++s->serial_dispatches;
 }
 
@@ -1251,7 +1256,7 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
     push[9] = 0;
     push[10] = (uint32_t)shift;
     push[11] = depth_zw(s, scaled);
-    jbi_vk_dispatch(s, draw_pipe(s, scaled, persp), push, sizeof push, nheads,
+    jbi_vk_dispatch(s, draw_pipe(s, scaled, persp, 0), push, sizeof push, nheads,
                     1u << (2 * shift - 10));
 }
 

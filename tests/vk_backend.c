@@ -4293,9 +4293,10 @@ static long planes_differ(jbi_backend *a, jbi_backend *b, int plane)
  * cut by their groups of eight; at a checkpoint's begin (its FLUSH) and
  * after its rollback; above 1x the 1x pass (never perspective there) and
  * the scaled pass in dispatches of their own. First mixes with no
- * perspective-correct triangle, which no dispatch may give a pipeline
- * with the perspective code (jbi_vk_stats.persp_dispatches, or the
- * pipelines without it would be made for nothing), then mixes with them,
+ * perspective-correct triangle, which no dispatch may give a
+ * perspective-correct record (jbi_vk_stats.persp_dispatches: no tiled one
+ * a pipeline with the perspective code, or the pipelines without it would
+ * be made for nothing; a serial one has it always), then mixes with them,
  * which must be drawn as soft draws them.
  */
 static void pipeline_mixes(int n, int threads, const char *how)

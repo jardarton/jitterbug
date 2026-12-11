@@ -233,8 +233,9 @@ int jbi_vk_read_pool(jbi_vk *v, int at, int n, uint16_t *dst);
 typedef struct jbi_vk_stats {
     uint64_t submits, dispatches, copies, staged, completed;
     uint64_t serial_dispatches; /* of dispatches, those drawing serially */
-    /* of dispatches, draw.comp's with the perspective-correct code (draw.c,
-       "Pipelines"): those given a perspective-correct triangle */
+    /* of dispatches, draw.comp's given a perspective-correct triangle,
+       which have the perspective-correct code (draw.c, "Pipelines"; a
+       serial one has it whatever its record) */
     uint64_t persp_dispatches;
     /* CLUT snapshots recorded, and the dispatches that recorded them (of
        dispatches: src/vk/vk.c, "Palettes") */

@@ -279,6 +279,7 @@ struct jbi_vk {
     int phantom_rects; /* jbi_vk_options' (tests only) */
     int force_wide;    /* jbi_vk_options' (tests only) */
     int px_shared;     /* jbi_vk_options' (tests only) */
+    int no_depth_share; /* jbi_vk_options' (tests only) */
     int drop_readbacks; /* jbi_vk_options' (tests only) */
     int readback_fixed; /* jbi_vk_options' (tests only) */
     VkDeviceSize readback_refused; /* the least size the readback buffer was refused (transfer.c) */

@@ -148,6 +148,12 @@ typedef struct jbi_vk_options {
        that a CPU device's tests run that code too (backend_select.h,
        vk-px-shared). */
     int px_shared;
+    /* Tests only: nonzero, no triangle's depth is taken from its
+       perspective-correct W plane (draw.c, depth_share), so that the
+       depth's own evaluation beside perspective-correct values, which
+       the console's depths never reach, is tested too
+       (backend_select.h, vk-no-depth-share). */
+    int no_depth_share;
 } jbi_vk_options;
 
 /*

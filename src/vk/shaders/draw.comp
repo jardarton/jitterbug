@@ -294,6 +294,9 @@ struct zrun {
 #define ZD_HI 39u
 #define ZD_FRAC 40u
 #define ZD_C 41u
+// draw.c's (depth_share): 1 + k where the W plane is 2^k times a
+// perspective-correct triangle's, else 0 (depth_quot_w)
+#define ZD_SHARE 33u
 #define ZL_N 0u
 #define ZL_ZA 2u
 #define ZL_ZB 3u
@@ -315,24 +318,57 @@ void zput(uint i, uint z)
         depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
 }
 
-// depth.h's quotient (jbi_depth_quot) for M = m and Zc = n, shift c, held
-// to [lo, hi]: persp.glsl's normalisation, reciprocal and quotient
-// (persp_norm, persp_recip, persp_quot), whose bounds N' < 2^40 and
-// 2^30 <= M' < 2^31 it keeps, with N' = Zc >> (s + c).
-uint depth_quot(jbi_w128 m, jbi_w128 n, int c, uint lo, uint hi)
+// depth.h's quotient (jbi_depth_quot) for Zc = n, shift c, held to [lo,
+// hi], from M's normalisation: mpos whether M > 0, and then its shift s,
+// M' = M >> s (mn) and M''s reciprocal (r, persp_recip): persp.glsl's
+// quotient (persp_norm, persp_quot), whose bounds N' < 2^40 and 2^30 <= M'
+// < 2^31 it keeps, with N' = Zc >> (s + c).
+uint depth_quot_n(bool mpos, int s, uint mn, uint r, jbi_w128 n, int c, uint lo, uint hi)
 {
-    if (!jbi_w2_pos(m))
+    if (!mpos)
         return hi;
-    int s = jbi_w2_bitlen(m) - 31;
-    uint mn = uint(persp_norm(m, s));
-
     if (!jbi_w2_pos(n))
         return lo;
     int sh = s + c;
     // N' >= 2^40 exactly when Zc >= 2^(40 + sh), tested before a shift
     if (jbi_w2_bitlen(n) > 40 + sh)
         return hi;
-    return clamp(persp_quot(persp_norm(n, sh), mn, persp_recip(mn)), lo, hi);
+    return clamp(persp_quot(persp_norm(n, sh), mn, r), lo, hi);
+}
+
+// The same for M = m, normalised here.
+uint depth_quot(jbi_w128 m, jbi_w128 n, int c, uint lo, uint hi)
+{
+    bool mpos = jbi_w2_pos(m);
+    int s = 0;
+    uint mn = 0u, r = 0u;
+
+    if (mpos) {
+        s = jbi_w2_bitlen(m) - 31;
+        mn = uint(persp_norm(m, s));
+        r = persp_recip(mn);
+    }
+    return depth_quot_n(mpos, s, mn, r, n, c, lo, hi);
+}
+
+// The same for the triangle whose depth part is at word p, from the
+// normalisation of the W plane (mpos, s, mn, r) of a perspective-correct
+// triangle's record whose W is 2^k times this one's M at every point:
+// with ZD_SHARE 1 + k (draw.c, depth_share: the same D_i planes, and
+// each zeta_i of the depth's 2^k times the triangle's), called with s + k.
+// Exactly depth_tri_at's value: M = 2^k W as integers (|M| < 2^104 at a
+// point, depth.h, so neither wraps modulo 2^128), so both have the same
+// sign; bitlen(M) = bitlen(W) + k, so M's shift is W's s plus k; and M'
+// is W's: for s >= 0, floor(2^k W / 2^(s + k)) = floor(W / 2^s), and for
+// s < 0, W 2^-s, a whole number, whether reached by shifting M right by
+// s + k (where that is not negative) or left by its negation. So M' and
+// its reciprocal are W's, and only Zc's shift, s + k + c, is the depth's.
+uint depth_quot_w(bool mpos, int s, uint mn, uint r, uint p)
+{
+    return depth_quot_n(mpos, s, mn, r,
+                        jbi_w2_join(staging[p + ZD_N], staging[p + ZD_N + 1u],
+                                    staging[p + ZD_N + 2u], staging[p + ZD_N + 3u]),
+                        rec_int(p, ZD_C), staging[p + ZD_LO], staging[p + ZD_HI]);
 }
 
 // A triangle's depth v at pixel (x, y) of its pass, from its depth part at
@@ -456,8 +492,10 @@ bool depth_line_bits(uint base, uint tail, int f, out uint z)
 #define HTRI_Z 132u
 #define ZD_FRAC 40u
 #define DEPTH_FAR 0x7f800000u
+#define ZD_SHARE 33u
 void zput(uint i, uint z) {}
 uint depth_bits(uint v, int frac) { return 0u; }
+uint depth_quot_w(bool mpos, int s, uint mn, uint r, uint p) { return 0u; }
 uint depth_tri_at(uint p, int x, int y) { return 0u; }
 void zrun_set(inout zrun z, uint a, uint b, int len, uint c, int dx) {}
 void depth_segment(uint p, int y, int xl, int xr, int x, out int next, inout bool held,
@@ -528,12 +566,14 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // at a span of 8 (scaled) at most three, not four.
 //
 // With zon (DEPTH, the triangle's depth part at word zp) its depths too,
-// z (zrun_set), from exact values at the same points (depth_tri_at): its
-// depth part's span is the record's (setup.c: both the pass's
-// persp_span), so its segments are these, and z.b is held as ends is.
-// All five attributes are stepped, persp_at's 0 for those past the
-// record's count: skipping them took radv 32 more registers a lane in the
-// scaled pass's pipeline.
+// z (zrun_set), from exact values at the same points: its depth part's
+// span is the record's (setup.c: both the pass's persp_span), so its
+// segments are these, and z.b is held as ends is. Each from the W plane's
+// normalisation persp_at made at that point where draw.c found the
+// depth's W 2^k times it (ZD_SHARE, depth_quot_w), else on its own
+// (depth_tri_at). All five attributes are stepped, persp_at's 0 for
+// those past the record's count: skipping them took radv 32 more
+// registers a lane in the scaled pass's pipeline.
 void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
                    inout int64_t step[5], out int next, inout bool held, inout int64_t ends[5],
                    uint zp, bool zon, inout zrun z)
@@ -542,6 +582,7 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     int s0 = xl + ((x - xl) / span) * span;
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
+    int share = DEPTH && zon ? rec_int(zp, ZD_SHARE) : 0;
     int64_t a[5], b[5];
     uint za = z.b, zb = 0u;
 
@@ -552,12 +593,14 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         a = ends;
     for (int at = held ? 1 : 0; at < (e > s0 ? 2 : 1); ++at) {
         int64_t q[5];
-        int xe = at == 0 ? s0 : e;
-        uint zq = 0u;
+        int xe = at == 0 ? s0 : e, ws;
+        bool wpos;
+        uint wn, wr, zq = 0u;
 
-        persp_at(p, frac, xe, y, q);
+        persp_at_w(p, frac, xe, y, q, wpos, ws, wn, wr);
         if (DEPTH && zon)
-            zq = depth_tri_at(zp, xe, y);
+            zq = share > 0 ? depth_quot_w(wpos, ws + share - 1, wn, wr, zp)
+                           : depth_tri_at(zp, xe, y);
         if (at == 0) {
             a = q;
             za = zq;

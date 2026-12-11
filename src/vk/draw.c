@@ -56,6 +56,7 @@ _Static_assert(offsetof(jbi_depth_line, n) == 0 && offsetof(jbi_depth_line, za) 
                    offsetof(jbi_depth_line, frac) == 7 * 4 && offsetof(jbi_depth_line, c) == 8 * 4,
                "draw.comp: ZL_*");
 _Static_assert(JBI_RM_ZCONST == 128 && JBI_RM_ZINTERP == 256, "draw.comp: RM_ZCONST, RM_ZINTERP");
+_Static_assert(offsetof(jbi_depth_rec, w.pad) == 33 * 4, "draw.comp: ZD_SHARE");
 #define WORD(T, m, w) _Static_assert(offsetof(T, m) == (w) * 4, "draw.comp: " #T "." #m)
 WORD(jbi_fill_rec, kind, 0);
 WORD(jbi_fill_rec, x, 1);
@@ -766,6 +767,42 @@ static void pass_scaled(const jbi_vk *s, jbi_pass *ps)
 }
 
 /*
+ * Depth export's W plane (depth.h: jbi_depth_rec.w) as draw.comp may take
+ * it from a perspective-correct triangle's (persp.h: its record p), into
+ * z->w.pad, a word the shader alone reads (ZD_SHARE; setup.h leaves it 0):
+ * 1 + k where both have the same D_i planes (d0, ddx, ddy, the anchor xa,
+ * ya) and span, and each zeta_i of the depth's is the triangle's times
+ * 2^k exactly; else 0. Then M, the depth's W at any point, is 2^k times
+ * the triangle's (draw.comp, depth_quot_w, has why its quotient then needs
+ * only the triangle's normalised W). At the console's level of the API
+ * the depths are 256 times the texture's (gp0.c, zq_of_sz), so k is 16
+ * there; checked here, whatever made them, rather than assumed. Never
+ * with jbi_vk_options.no_depth_share (tests).
+ */
+static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *p)
+{
+    z->w.pad = 0;
+    if (s->no_depth_share || memcmp(z->w.d0, p->d0, sizeof p->d0) != 0 ||
+        memcmp(z->w.ddx, p->ddx, sizeof p->ddx) != 0 ||
+        memcmp(z->w.ddy, p->ddy, sizeof p->ddy) != 0 || z->w.xa != p->xa || z->w.ya != p->ya ||
+        z->w.span != p->span)
+        return;
+    /* |zeta_i| of the depth's is under 2^48 (depth.h) and the triangle's
+       at least 1, so k is at most 47; each product checked in range */
+    for (int k = 0; k < 48; ++k) {
+        int i = 0;
+
+        while (i < 3 && p->zeta[i] != 0 && p->zeta[i] <= (INT64_MAX >> k) &&
+               p->zeta[i] >= -(INT64_MAX >> k) && p->zeta[i] * ((int64_t)1 << k) == z->w.zeta[i])
+            ++i;
+        if (i == 3) {
+            z->w.pad = 1 + k;
+            return;
+        }
+    }
+}
+
+/*
  * p's 1x record into rec (TRI_WORDS words at most, and ZTRI_WORDS more for
  * its depth part where it has one: setup.h, JBI_RM_ZINTERP). slot is the pool slot
  * of its palette, the policy's (QUEUE, ALONE, DRAW), or -1 for none: the
@@ -803,6 +840,8 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
         memcpy(rec, &r, sizeof r);
         if (!jbi_rec_tri_z(&z, &r, &q, &ps))
             return TRI_WORDS;
+        if (r.d.mode & JBI_RM_PERSP)
+            depth_share(s, &z, &r.persp);
         memcpy(rec + TRI_WORDS, &z, sizeof z);
         return TRI_WORDS + ZTRI_WORDS;
     }
@@ -850,6 +889,8 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         memcpy(rec, &r, sizeof r);
         if (!jbi_rec_htri_z(&z, &r, &q, &ps))
             return HTRI_WORDS;
+        if (r.d.mode & JBI_RM_PERSP)
+            depth_share(s, &z, &r.persp);
         memcpy(rec + HTRI_WORDS, &z, sizeof z);
         return HTRI_WORDS + ZTRI_WORDS;
     }

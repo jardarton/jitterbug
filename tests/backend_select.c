@@ -367,17 +367,21 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
         return 0;
     }
     if (strcmp(name, "vk") == 0 || strcmp(name, "vk-phantom-undrawn") == 0 ||
-        strcmp(name, "vk-wide") == 0 || strcmp(name, "vk-px-shared") == 0) {
+        strcmp(name, "vk-wide") == 0 || strcmp(name, "vk-px-shared") == 0 ||
+        strcmp(name, "vk-no-depth-share") == 0) {
 #ifdef JB_TEST_VK
         static const jbi_vk_options phantom = {.phantom_rects = 1};
         static const jbi_vk_options wide = {.force_wide = 1};
         static const jbi_vk_options px_shared = {.px_shared = 1};
+        static const jbi_vk_options no_share = {.no_depth_share = 1};
 
         *factory = jbi_vk_factory;
         if (strcmp(name, "vk-wide") == 0)
             *user = (void *)&wide;
         else if (strcmp(name, "vk-px-shared") == 0)
             *user = (void *)&px_shared;
+        else if (strcmp(name, "vk-no-depth-share") == 0)
+            *user = (void *)&no_share;
         else if (name[2] != '\0')
             *user = (void *)&phantom;
         return 0;
@@ -388,7 +392,7 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
     }
     *why = "unknown backend; the backends are soft, vk, soft-broken-copy, "
            "soft-drop-last-fill, soft-merged-loads, soft-phantom-undrawn, "
-           "vk-phantom-undrawn, vk-wide and vk-px-shared";
+           "vk-phantom-undrawn, vk-wide, vk-px-shared and vk-no-depth-share";
     return -1;
 }
 

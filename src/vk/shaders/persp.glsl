@@ -162,16 +162,20 @@ int64_t persp_step(int64_t n, int d, uint c)
 // (jbi_persp_rec_at): out[0] u, out[1] v, out[2..4] r, g, b when its
 // count is 5. D_i(p) in int64, w_i = zeta_i D_i(p) by three 64x64-bit
 // products, M and N_k their sums, then the normalised quotient, from M''s
-// reciprocal (persp_recip, persp_quot).
-void persp_at(uint p, int frac, int x, int y, out int64_t res[5])
+// reciprocal (persp_recip, persp_quot). Also M's normalisation there, for
+// draw.comp's depth (depth_quot_w): mpos whether M > 0, and then its
+// shift s, M' (mn) and M''s reciprocal (r).
+void persp_at_w(uint p, int frac, int x, int y, out int64_t res[5], out bool mpos, out int s,
+                out uint mn, out uint r)
 {
     int count = int(persp_word(p, PERSP_COUNT));
     int64_t dx = jbi_w_from32(x - int(persp_word(p, PERSP_XA)));
     int64_t dy = jbi_w_from32(y - int(persp_word(p, PERSP_YA)));
     jbi_w128 w[3], m, n;
-    uint mn = 0u, r = 0u;
-    int s = 0;
-    bool mpos;
+
+    mn = 0u;
+    r = 0u;
+    s = 0;
 
     for (uint i = 0u; i < 3u; ++i) {
         int64_t d = jbi_w_addw64(
@@ -220,4 +224,13 @@ void persp_at(uint p, int frac, int x, int y, out int64_t res[5])
                        jbi_w_join64(0u, uint(lo) << uint(frac - 32)),
                        jbi_w_join64(0u, uint(hi) << uint(frac - 32)));
     }
+}
+
+void persp_at(uint p, int frac, int x, int y, out int64_t res[5])
+{
+    bool mpos;
+    int s;
+    uint mn, r;
+
+    persp_at_w(p, frac, x, y, res, mpos, s, mn, r);
 }

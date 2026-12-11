@@ -43,7 +43,12 @@
  *                     (jbi_vk_options.px_shared), as it does on a GPU, so
  *                     that a CPU device (lavapipe, which keeps them in
  *                     arrays of each invocation's own) tests that code
- *                     too (parity_px_shared_*_vk).
+ *                     too (parity_px_shared_*_vk);
+ *   vk-no-depth-share the Vulkan backend evaluating every triangle's depth
+ *                     on its own, never from its perspective-correct W
+ *                     plane (jbi_vk_options.no_depth_share), as for depths
+ *                     not 2^k times the texture's, which the console's
+ *                     never are (parity_no_depth_share_*_vk).
  * Any other name, or a backend that cannot be created (with why:
  * unsupported or out of memory), also fails with exit status 2.
  *

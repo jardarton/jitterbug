@@ -19,6 +19,20 @@
 
 #include <jitterbug.h>
 
+/* Where the scene's solids stand, in world units (scene.c), for a host
+   that draws its own geometry among them (raylib-settings): the cube,
+   FL_CUBE on each side of its centre, which is FL_CUBE_Z in front of the
+   eye and bobs near y 40 (fl_scene_cube); the floor at y FL_FLOOR_Y, from
+   x -FL_FLOOR_X to FL_FLOOR_X and z FL_FLOOR_NEAR to FL_FLOOR_FAR. */
+enum {
+    FL_CUBE = 128,
+    FL_CUBE_Z = 700,
+    FL_FLOOR_Y = -200,
+    FL_FLOOR_X = 640,
+    FL_FLOOR_NEAR = -360,
+    FL_FLOOR_FAR = -2200
+};
+
 /* The switches a front-end can flip at run time. */
 typedef struct fl_switches {
     int scale;       /* internal resolution, 1 to 8 (the front-ends offer 1-4) */
@@ -61,6 +75,14 @@ jb_result fl_scene_init(fl_scene *s, const fl_switches *sw, int threads);
    backend_fallback, say. scale, the log and widescreen still come from
    sw and the scene, as there. */
 jb_result fl_scene_init_config(fl_scene *s, const fl_switches *sw, const jb_config *config);
+
+/* The camera fl_scene_init sets (jb_set_camera): at the origin looking
+   down -z, H 256, the default planes. */
+jb_camera fl_scene_camera(void);
+
+/* The cube's model matrix in frame number `frame`, as fl_scene_draw draws
+   it: its centre and its turn. */
+jb_mat4 fl_scene_cube(unsigned frame);
 
 /* Applies new switches; they take effect with the next frame drawn. */
 jb_result fl_scene_set_switches(fl_scene *s, const fl_switches *sw);

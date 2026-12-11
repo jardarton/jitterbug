@@ -9,7 +9,7 @@
 
 #include <string.h>
 
-enum { TEX = 64, CUBE = 128, CUBE_Z = 700, FLOOR_Y = -200, ORBIT = 260, RING = 16 };
+enum { TEX = 64, CUBE = FL_CUBE, CUBE_Z = FL_CUBE_Z, FLOOR_Y = FL_FLOOR_Y, ORBIT = 260, RING = 16 };
 enum { STAR_ROW = 48, SEMI = 0x8000 }; /* the star texture: 32 x 32 and 16 x 16 */
 #define TURN 6.2831853f                /* radians */
 #define SN(turns) jb_sinf((turns) * TURN)
@@ -106,7 +106,8 @@ static void make_meshes(fl_scene *s)
 {
     static const signed char corner[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
     static const jb_gte_vec floor_pos[4] = {
-        {-640, FLOOR_Y, -360}, {640, FLOOR_Y, -360}, {640, FLOOR_Y, -2200}, {-640, FLOOR_Y, -2200}};
+        {-FL_FLOOR_X, FLOOR_Y, FL_FLOOR_NEAR}, {FL_FLOOR_X, FLOOR_Y, FL_FLOOR_NEAR},
+        {FL_FLOOR_X, FLOOR_Y, FL_FLOOR_FAR}, {-FL_FLOOR_X, FLOOR_Y, FL_FLOOR_FAR}};
     static const uint32_t floor_col[4] = {JB_RGB(160, 160, 160), JB_RGB(160, 160, 160),
                                           JB_RGB(40, 40, 48), JB_RGB(40, 40, 48)};
     static const uint8_t floor_uv[8] = {0, 255, 255, 255, 255, 0, 0, 0};
@@ -176,11 +177,32 @@ static void panel(fl_scene *s, unsigned frame)
     }
 }
 
+jb_camera fl_scene_camera(void)
+{
+    jb_camera camera = {.projection = 256}; /* otherwise the default camera */
+
+    return camera;
+}
+
+/* The cube's height and turn in frame `frame`. */
+static float cube_y(unsigned frame)
+{
+    return 40 - 20 * SN(frame / 128.0f);
+}
+
+jb_mat4 fl_scene_cube(unsigned frame)
+{
+    float spin = frame * 4 / 1024.0f;
+    jb_vec3 centre = {0, cube_y(frame), -CUBE_Z}, one = {1, 1, 1};
+    jb_vec3 tilt = {(frame * 2 + 96) / 1024.0f * TURN, spin * TURN, 0};
+
+    return jb_mat4_trs(centre, tilt, one);
+}
+
 jb_result fl_scene_draw(fl_scene *s, unsigned frame)
 {
-    float spin = frame * 4 / 1024.0f, a = frame * 6 / 1024.0f, cy = 40 - 20 * SN(frame / 128.0f);
-    jb_vec3 centre = {0, cy, -CUBE_Z}, ground = {0, FLOOR_Y, -CUBE_Z}, one = {1, 1, 1};
-    jb_vec3 tilt = {(frame * 2 + 96) / 1024.0f * TURN, spin * TURN, 0}, turn = {0, spin * TURN, 0};
+    float spin = frame * 4 / 1024.0f, a = frame * 6 / 1024.0f, cy = cube_y(frame);
+    jb_vec3 ground = {0, FLOOR_Y, -CUBE_Z}, one = {1, 1, 1}, turn = {0, spin * TURN, 0};
     int i, w, glow = 104 + (int)(24 * SN(frame / 64.0f));
     int in_front = SN(a) < 0; /* the star in front of the cube */
     jb_billboard star = {&s->star, {ORBIT * CS(a), cy + 30 * SN(2 * a), -CUBE_Z - ORBIT * SN(a)},
@@ -221,7 +243,7 @@ jb_result fl_scene_draw(fl_scene *s, unsigned frame)
     jb_draw_mesh(s->jb, &s->floor_mesh, NULL);
     m = jb_mat4_trs(ground, turn, one);
     jb_draw_mesh(s->jb, &s->shadow, &m);
-    m = jb_mat4_trs(centre, tilt, one);
+    m = fl_scene_cube(frame);
     jb_draw_mesh(s->jb, &s->cube, &m);
     for (i = 0; i < RING; ++i) {
         float t0 = i / (float)RING, t1 = (i + 1) / (float)RING;
@@ -268,7 +290,7 @@ jb_result fl_scene_init_config(fl_scene *s, const fl_switches *sw, const jb_conf
        dim blue ambient. The console version's projection distance, 256. */
     jb_light key = {{0.45f, -0.65f, -0.61f}, JB_RGB(255, 236, 204), 1.6f};
     jb_light rim = {{-0.8f, 0.2f, 0.56f}, JB_RGB(56, 96, 191), 0};
-    jb_camera camera = {.projection = 256}; /* otherwise the default camera */
+    jb_camera camera = fl_scene_camera();
     jb_config c;
     jb_result r;
 

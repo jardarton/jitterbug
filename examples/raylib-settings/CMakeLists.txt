@@ -2,7 +2,8 @@
 # settings menu drawn by raygui (README.md here).
 #   raylib-settings      the window; --self-test tests the settings layer
 #                        without one (selftest.c), as the test
-#                        raylib_settings does
+#                        raylib_settings does; --gl-test the composite's
+#                        pixels in a hidden window (raylib_settings_gl)
 # Built when raylib 6 (its CMake package) and raygui.h 5.0 or later are
 # found and jitterbug_vk is built (the menu lists its devices); not for
 # emscripten.
@@ -67,6 +68,11 @@ if(JB_TESTS)
   endif()
   set_tests_properties(raylib_settings PROPERTIES
     FAIL_REGULAR_EXPRESSION "Vulkan validation error")
+  # The composite drawn by OpenGL and its pixels checked, in a hidden
+  # window: skipped where no window opens (no display), as in nix develop
+  # without one; the flake's package runs it under Xvfb.
+  add_test(NAME raylib_settings_gl COMMAND raylib-settings --gl-test)
+  set_tests_properties(raylib_settings_gl PROPERTIES SKIP_RETURN_CODE 77)
   if(COMMAND jb_vk_force_tests)
     get_property(_rs_env GLOBAL PROPERTY JB_VK_TEST_ENV)
     get_property(_rs_mod GLOBAL PROPERTY JB_VK_TEST_ENV_MOD)

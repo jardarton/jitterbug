@@ -28,13 +28,15 @@
  *                   [--no-composite] [--depth-view] [--frames N]
  *                   [--screenshot PATH]
  *   raylib-settings --self-test [--require-vulkan]
+ *   raylib-settings --gl-test
  * --vulkan starts on Vulkan (automatic device); --menu starts with the menu
  * open; --scale N and --widescreen start at that scale and 16:9;
  * --no-composite starts with depth export and raylib's shapes off;
  * --depth-view starts showing the depths; --frames N quits after N frames,
  * and --screenshot PATH then saves the last one, menu and all (a PNG).
  * --self-test tests the settings layer and the composite's arithmetic
- * without a window (selftest.c) and exits.
+ * without a window (selftest.c) and exits; --gl-test draws composites in
+ * a hidden window and checks their pixels (gl_test, below).
  */
 #include <math.h>
 #include <stdio.h>
@@ -743,6 +745,231 @@ static int draw_menu(menu *m, rs_app *a, const view *v, const composite *comp, d
     return quit;
 }
 
+/*
+ * --gl-test: the composite drawn by OpenGL, checked pixel by pixel, in a
+ * hidden window. --self-test checks the arithmetic; this checks that the
+ * GL path uses it: the frame's depths written (gl_FragDepth, with the
+ * depth test on) and raylib's shapes depth-tested against them.
+ *
+ * For fixed scene frames on a software context (so every machine has the
+ * same picture; Vulkan's depths are software's, --self-test checks that),
+ * at 1x 4:3 and at 2x 16:9 with precise vertices: points along each
+ * shape's axis (rs_shapes; short of its ends, whose pixels can fall at
+ * its silhouette's edge), projected by rs_view to a pixel, compared
+ * with the depth jitterbug exported there. A point in front of that
+ * depth (by 10 units: the pixel's centre is up to a pixel from the point)
+ * puts its shape on the pixel, whose surface along that ray is no
+ * farther than the point: the composite's pixel is not the frame's. A
+ * point behind it (by 10 units too) by more than the shape can come
+ * towards the eye along the ray (its half-width over the sine of the
+ * ray's angle with the axis; the ball's radius and the point's height in
+ * it) leaves the shape hidden: the pixel is the frame's own. With the
+ * frame's depths not written (no depth test while the frame is drawn) or
+ * the shapes not depth-tested, the hidden points fail. Most other pixels, where no shape is, are the frame's too
+ * (which also checks the render texture's rows are read the right way
+ * up). Each setting needs some points of each kind.
+ *
+ * Exit status 0 when every check passes, 1 otherwise, 77 (skipped) when
+ * no window opens (no display).
+ */
+static int gl_failures;
+
+static void gl_fail(const char *what)
+{
+    printf("FAIL %s\n", what);
+    ++gl_failures;
+}
+
+static void gl_check(const view *v, const Image *img, const uint8_t *px, const float *z,
+                     const char *name, int *hidden, int *shown)
+{
+    static const struct {
+        int kind, axis;  /* the unit mesh's axis: 0 x, 1 y, -1 none (the ball) */
+        float lo, hi, r; /* along it, and how far its surface is from it */
+    } part[] = {{RS_SHAPE_BAR, 0, -0.45f, 0.45f, 22.7f},
+                {RS_SHAPE_POST, 1, 0.05f, 0.95f, 36.0f},
+                {RS_SHAPE_BALL, 1, -0.6f, 0.6f, 0.0f}};
+    const unsigned char *out = img->data;
+    rs_shape shapes[RS_SHAPES];
+    rs_view rv;
+    const jb_camera cam = fl_scene_camera();
+    char text[256];
+    long same = 0;
+    int i, k, x, y;
+
+    if (!rs_view_make(&rv, &cam, v->geometry, v->w, v->h, v->scale)) {
+        gl_fail("no view");
+        return;
+    }
+    rs_shapes(v->frame, shapes);
+    for (i = 0; i < 3; ++i) {
+        const rs_shape *s = &shapes[part[i].kind];
+        jb_vec3 dir;
+        double al;
+
+        dir.x = s->model.m[part[i].axis * 4], dir.y = s->model.m[part[i].axis * 4 + 1];
+        dir.z = s->model.m[part[i].axis * 4 + 2];
+        al = sqrt((double)dir.x * dir.x + (double)dir.y * dir.y + (double)dir.z * dir.z);
+        for (k = 0; k <= 40; ++k) {
+            float t = part[i].lo + (part[i].hi - part[i].lo) * (float)k / 40.0f;
+            jb_vec3 p = {0, 0, 0};
+            double win[4], dj, reach, sn, rx, ry, rz, rl, cx, cy, cz;
+            const unsigned char *o;
+            const uint8_t *f;
+            int differs;
+
+            if (part[i].axis == 0)
+                p.x = t;
+            else
+                p.y = t;
+            p = jb_mat4_transform_point(&s->model, p);
+            rs_view_project(&rv, p, win);
+            x = (int)floor(win[0]), y = (int)floor(win[1]);
+            if (x < 0 || y < 0 || x >= v->w || y >= v->h || win[3] <= rv.camera.z_near)
+                continue;
+            dj = z[(size_t)y * (size_t)v->w + (size_t)x];
+            /* How much nearer than p the shape's surface can be on this
+               pixel's ray: the ball's radius and p's height in it; for
+               the bar and the post their half-width over the sine of the
+               ray's angle with their axis. */
+            rx = p.x - rv.camera.eye.x, ry = p.y - rv.camera.eye.y, rz = p.z - rv.camera.eye.z;
+            rl = sqrt(rx * rx + ry * ry + rz * rz);
+            if (part[i].kind == RS_SHAPE_BALL) {
+                reach = 90.0 * (1 + fabs(t));
+            } else {
+                cx = (ry * dir.z - rz * dir.y) / (rl * al);
+                cy = (rz * dir.x - rx * dir.z) / (rl * al);
+                cz = (rx * dir.y - ry * dir.x) / (rl * al);
+                sn = sqrt(cx * cx + cy * cy + cz * cz);
+                if (sn < 0.2)
+                    continue;
+                reach = part[i].r / sn;
+            }
+            o = out + ((size_t)(v->h - 1 - y) * (size_t)v->w + (size_t)x) * 4;
+            f = px + ((size_t)y * (size_t)v->w + (size_t)x) * 4;
+            differs = o[0] != f[0] || o[1] != f[1] || o[2] != f[2];
+            if (win[3] < dj - 10) {
+                ++*shown;
+                if (!differs) {
+                    snprintf(text, sizeof text,
+                             "%s frame %u: shape %d at pixel (%d, %d), depth %.1f, in front of "
+                             "%.1f, not drawn",
+                             name, v->frame, part[i].kind, x, y, win[3], dj);
+                    gl_fail(text);
+                }
+            } else if (dj < 1e30 && win[3] - reach > dj + 10) {
+                ++*hidden;
+                if (differs) {
+                    snprintf(text, sizeof text,
+                             "%s frame %u: shape %d at pixel (%d, %d), depth %.1f (at least %.1f), "
+                             "behind %.1f, drawn over it",
+                             name, v->frame, part[i].kind, x, y, win[3], win[3] - reach, dj);
+                    gl_fail(text);
+                }
+            }
+        }
+    }
+    for (y = 0; y < v->h; ++y)
+        for (x = 0; x < v->w; ++x) {
+            const unsigned char *o = out + ((size_t)(v->h - 1 - y) * (size_t)v->w + (size_t)x) * 4;
+            const uint8_t *f = px + ((size_t)y * (size_t)v->w + (size_t)x) * 4;
+
+            same += o[0] == f[0] && o[1] == f[1] && o[2] == f[2];
+        }
+    if (same * 10 < (long)v->w * v->h * 7) {
+        snprintf(text, sizeof text, "%s frame %u: only %ld of %d pixels are the frame's", name,
+                 v->frame, same, v->w * v->h);
+        gl_fail(text);
+    }
+}
+
+static int gl_test(void)
+{
+    static rs_app app; /* its scenes must not move (settings.h) */
+    static composite comp;
+    static const unsigned frames[] = {60, 200, 330, 470};
+    const jb_camera camera = fl_scene_camera();
+    rs_settings s;
+    view v;
+    int c, hidden, shown;
+    unsigned fi;
+
+    SetTraceLogLevel(LOG_WARNING);
+    SetConfigFlags(FLAG_WINDOW_HIDDEN);
+    InitWindow(320, 240, "raylib-settings --gl-test");
+    if (!IsWindowReady()) {
+        printf("SKIP: no window (no display)\n");
+        return 77;
+    }
+    composite_load(&comp);
+    if (!comp.ready) {
+        printf("FAIL %s\n", comp.error);
+        CloseWindow();
+        return 1;
+    }
+    rs_settings_console(&s);
+    s.threads = 1, s.depth = 1;
+    app.log_stderr = 1;
+    memset(&v, 0, sizeof v);
+    if (rs_start(&app, &s) != JB_OK) {
+        printf("FAIL start: %s\n", app.message);
+        composite_unload(&comp);
+        CloseWindow();
+        return 1;
+    }
+    for (c = 0; c < 2; ++c) {
+        const char *name = c ? "2x 16:9 precise" : "1x";
+
+        s.sw.scale = c ? 2 : 1, s.sw.widescreen = c, s.sw.precise = c;
+        if (rs_apply(&app, &s) != JB_OK) {
+            gl_fail(app.message);
+            continue;
+        }
+        hidden = shown = 0;
+        for (fi = 0; fi < sizeof frames / sizeof frames[0]; ++fi) {
+            const uint8_t *px;
+            const float *z;
+            Image img;
+            int w, h;
+
+            if (rs_draw(&app, frames[fi], &px, &z, &w, &h) != JB_OK || z == NULL) {
+                gl_fail(app.frame_error);
+                continue;
+            }
+            upload(&v, px, z, w, h, frames[fi]);
+            v.scale = app.now.sw.scale, v.geometry = app.now.sw.geometry;
+            draw_composite(&v, &comp, &camera, 0);
+            if (!v.composited) {
+                gl_fail(v.error[0] ? v.error : "not composited");
+                continue;
+            }
+            img = LoadImageFromTexture(v.target.texture);
+            if (img.data == NULL || img.width != w || img.height != h ||
+                img.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
+                gl_fail("the composite not read back");
+            } else {
+                gl_check(&v, &img, px, z, name, &hidden, &shown);
+            }
+            UnloadImage(img);
+        }
+        printf("%s   %-16s %d points hidden behind the frame, %d in front of it\n",
+               hidden >= 3 && shown >= 3 ? "ok" : "FAIL", name, hidden, shown);
+        if (hidden < 3 || shown < 3)
+            ++gl_failures;
+    }
+    if (v.tex.id != 0)
+        UnloadTexture(v.tex);
+    if (v.depth.id != 0)
+        UnloadTexture(v.depth);
+    if (v.target.id != 0)
+        UnloadRenderTexture(v.target);
+    composite_unload(&comp);
+    rs_stop(&app);
+    CloseWindow();
+    printf("%s: %d failure(s)\n", gl_failures ? "FAIL" : "PASS", gl_failures);
+    return gl_failures != 0;
+}
+
 int main(int argc, char **argv)
 {
     static rs_app app; /* its scenes must not move (settings.h): it stays here */
@@ -768,6 +995,8 @@ int main(int argc, char **argv)
             return rs_self_test(argc == 3);
         argc = 0; /* the usage, below */
     }
+    if (argc == 2 && strcmp(argv[1], "--gl-test") == 0)
+        return gl_test();
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--vulkan") == 0)
             start.backend = RS_VULKAN;
@@ -792,7 +1021,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: raylib-settings [--vulkan] [--menu] [--scale N] [--widescreen]\n"
                         "                       [--no-composite] [--depth-view] [--frames N]\n"
                         "                       [--screenshot PATH]\n"
-                        "       raylib-settings --self-test [--require-vulkan]\n");
+                        "       raylib-settings --self-test [--require-vulkan]\n"
+                        "       raylib-settings --gl-test\n");
         return 2;
     }
 

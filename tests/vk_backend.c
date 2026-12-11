@@ -238,9 +238,70 @@ static void compare_vram(const char *what)
     lap(what);
 }
 
-/* Frames up to 8x's (backend.h: at most w N x 3 by h N bytes). */
-static uint8_t *frame_a, *frame_b;
+/* Frames up to 8x's (backend.h: at most w N x 3 by h N bytes), and as
+   RGBA8 (scanout_rgba: w N x 4 by h N bytes). */
+static uint8_t *frame_a, *frame_b, *rgba_a, *rgba_b;
 enum { FRAME_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2 * JBI_MAX_SCALE * JBI_MAX_SCALE };
+
+/* backend.h's jbi_widen_fn written out a pixel at a time, as
+   jbi_frame_rgba widens (display.c; frame_widen checks it). */
+static void widen_each(const uint8_t *src, uint8_t *dst, size_t n, unsigned opaque)
+{
+    for (size_t i = 0; i < n; ++i) {
+        unsigned p = (unsigned)src[2 * i] | (unsigned)src[2 * i + 1] << 8;
+
+        dst[4 * i] = (uint8_t)((p & 31) << 3 | (p & 31) >> 2);
+        dst[4 * i + 1] = (uint8_t)(((p >> 5) & 31) << 3 | ((p >> 5) & 31) >> 2);
+        dst[4 * i + 2] = (uint8_t)(((p >> 10) & 31) << 3 | ((p >> 10) & 31) >> 2);
+        dst[4 * i + 3] = (uint8_t)(opaque | (p >> 15) * 255u);
+    }
+}
+
+/*
+ * The Vulkan backend's scanout_rgba against soft's scanout widened (as
+ * jb_frame did before it: scanout, then jbi_frame_rgba), opaque and in the
+ * mask mode, for a shown area; a 24-bit one it declines (0), as jb_frame
+ * then scans out.
+ */
+static void compare_scanout_rgba(int x, int y, int w, int h, int rgb24, const char *what)
+{
+    char msg[200];
+    int wa, ha, sa;
+
+    if (vk->scanout_rgba == NULL) {
+        fail("scanout_rgba: none on the Vulkan backend");
+        return;
+    }
+    if (soft->scanout(soft, x, y, w, h, rgb24, 1, frame_a, &wa, &ha, &sa) != JBI_SCANOUT_BGR555) {
+        int wb, hb;
+
+        ++checks;
+        if (vk->scanout_rgba(vk, x, y, w, h, rgb24, widen_each, 255u, rgba_b, &wb, &hb) != 0) {
+            snprintf(msg, sizeof msg, "%s: scanout_rgba (%d, %d) %dx%d rgb24 %d: a 24-bit area "
+                     "not declined", what, x, y, w, h, rgb24);
+            fail(msg);
+        }
+        return;
+    }
+    for (unsigned opaque = 0; opaque <= 255u; opaque += 255u) {
+        size_t n = (size_t)wa * ha;
+        int wb = -1, hb = -1, r;
+
+        widen_each(frame_a, rgba_a, n, opaque);
+        memset(rgba_b, 0xa5, n * 4);
+        r = vk->scanout_rgba(vk, x, y, w, h, rgb24, widen_each, opaque, rgba_b, &wb, &hb);
+        ++checks;
+        if (r != 1 || wb != wa || hb != ha) {
+            snprintf(msg, sizeof msg, "%s: scanout_rgba (%d, %d) %dx%d rgb24 %d opaque %u: %d %dx%d, "
+                     "want 1 %dx%d", what, x, y, w, h, rgb24, opaque, r, wb, hb, wa, ha);
+            fail(msg);
+        } else if (memcmp(rgba_a, rgba_b, n * 4) != 0) {
+            snprintf(msg, sizeof msg, "%s: scanout_rgba (%d, %d) %dx%d rgb24 %d opaque %u: bytes "
+                     "differ", what, x, y, w, h, rgb24, opaque);
+            fail(msg);
+        }
+    }
+}
 
 static void compare_scanout(int x, int y, int w, int h, int rgb24, int enabled, const char *what)
 {
@@ -6112,6 +6173,7 @@ static void scan_areas_compare(int n, const char *how)
 
             snprintf(what, sizeof what, "%dx scanout%s, area %d", n, how, i);
             compare_scanout(a[0], a[1], a[2], a[3], rgb24, 1, what);
+            compare_scanout_rgba(a[0], a[1], a[2], a[3], rgb24, what);
         }
 }
 
@@ -6188,6 +6250,7 @@ static void test_scanout_bands(void)
                          (unsigned long long)(st1.submits - st0.submits));
                 fail(what);
             }
+            compare_scanout_rgba(0, 0, 1024, 512, 0, "scanout bands: all of VRAM");
             scan_areas_compare(n, " in bands");
         }
         if (soft != NULL)
@@ -6623,6 +6686,26 @@ static int black(const uint8_t *frame, size_t bytes)
  *     mark still run: the dropped one's batch mark is missing, so the
  *     backend is lost and the frame black.
  */
+/* scanout_rgba on a failed backend: every pixel black, A opaque (as
+   scanout's zeros widened), in both alpha modes. */
+static int failed_rgba_black(jbi_backend *b)
+{
+    for (unsigned opaque = 0; opaque <= 255u; opaque += 255u) {
+        int w = 0, h = 0;
+
+        memset(rgba_b, 0xa5, (size_t)640 * 480 * 4);
+        if (b->scanout_rgba == NULL ||
+            b->scanout_rgba(b, 0, 0, 320, 240, 0, widen_each, opaque, rgba_b, &w, &h) != 1 ||
+            w != 640 || h != 480)
+            return 0;
+        for (size_t i = 0; i < (size_t)w * h; ++i)
+            if (rgba_b[4 * i] != 0 || rgba_b[4 * i + 1] != 0 || rgba_b[4 * i + 2] != 0 ||
+                rgba_b[4 * i + 3] != opaque)
+                return 0;
+    }
+    return 1;
+}
+
 static void test_readback_faults(void)
 {
     jbi_backend *main_soft = soft, *main_vk = vk, *b; /* NULL after main's */
@@ -6709,7 +6792,8 @@ static void test_readback_faults(void)
         (void)b->scanout(b, 0, 0, 1024, 512, 0, 1, frame_b, &fw, &fh, &fs);
         ++checks;
         if (!jbi_vk_failed(v) || jbi_vk_fault_calls(v, 0) != calls ||
-            jbi_vk_readback_bytes(v) != (uint64_t)1 << 20 || !black(frame_b, 2048u * 1024 * 2)) {
+            jbi_vk_readback_bytes(v) != (uint64_t)1 << 20 || !black(frame_b, 2048u * 1024 * 2) ||
+            !failed_rgba_black(b)) {
             snprintf(what, sizeof what, "readback faults: a frame on a failed backend made %d "
                      "allocations, a buffer of %llu", jbi_vk_fault_calls(v, 0) - calls,
                      (unsigned long long)jbi_vk_readback_bytes(v));
@@ -7332,7 +7416,10 @@ int main(int argc, char **argv)
     pixels = calloc(JBI_VRAM_W * JBI_VRAM_H, sizeof *pixels);
     frame_a = calloc(FRAME_BYTES, 1);
     frame_b = calloc(FRAME_BYTES, 1);
-    if (buf_a == NULL || buf_b == NULL || pixels == NULL || frame_a == NULL || frame_b == NULL)
+    rgba_a = calloc(FRAME_BYTES, 2);
+    rgba_b = calloc(FRAME_BYTES, 2);
+    if (buf_a == NULL || buf_b == NULL || pixels == NULL || frame_a == NULL || frame_b == NULL ||
+        rgba_a == NULL || rgba_b == NULL)
         return 1;
 
     jbi_config_default(&cfg);

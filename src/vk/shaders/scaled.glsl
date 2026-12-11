@@ -324,7 +324,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
                           z.v, zfrac, last_uv, last_texel);
             for (uint k = 0u; k < 5u; ++k)
                 v[k] = jbi_w2_add(v[k], st[k]);
-            z.v = uint(int(z.v) + z.st);
+            z.v += uint(z.st);
         }
     }
 }
@@ -397,7 +397,7 @@ void apply_htri(uint base, int y, int x0)
     // give registers for at once; and a segment at a time, so that a
     // wave's lanes call persp_segment together (draw.comp, apply_tri).
     if (persp) {
-        int64_t ends[5]; // the last exact values (persp_segment)
+        int64_t ends[5] = int64_t[5](0L, 0L, 0L, 0L, 0L); // the last exact values (persp_segment), zeroed as its a
 
         for (int x = lo; x < hi;) {
             persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends,
@@ -407,7 +407,7 @@ void apply_htri(uint base, int y, int x0)
                               zon, z.v, zfrac, last_uv, last_texel);
                 for (uint k = 0u; k < 5u; ++k)
                     pv[k] = jbi_w_addw64(pv[k], pst[k]);
-                z.v = uint(int(z.v) + z.st);
+                z.v += uint(z.st);
             }
         }
         return;
@@ -462,7 +462,7 @@ void apply_htri(uint base, int y, int x0)
                        mode, tdepth, semi_mode, set_mask, zon, z.v, zfrac, last_uv, last_texel);
             for (uint k = 0u; k < 5u; ++k)
                 pv[k] = jbi_w_addw64(pv[k], pst[k]);
-            z.v = uint(int(z.v) + z.st);
+            z.v += uint(z.st);
         }
     }
 }

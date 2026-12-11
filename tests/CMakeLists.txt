@@ -2596,15 +2596,9 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
   # parity_px_shared_<n>x_vk: draw.comp keeping its pixels in workgroup
   # memory on any device (vk-px-shared, backend_select.h), as on a GPU,
   # where lavapipe keeps them in each invocation's own arrays: soft
-  # against it with every feature but depth export at 1x and the drawing
-  # streams at 3x with it. Not depth at 1x: lavapipe (Mesa 26.3) draws
-  # some of those streams' perspective-correct triangles wrongly, or
-  # never finishes, with the 1x pass's DEPTH pipeline in workgroup memory
-  # since its depths come from the W plane's normalisation (draw.comp,
-  # depth_quot_w), where radv draws the same streams as soft does and
-  # lavapipe's own arrays do too; a CPU device never takes it otherwise.
+  # against it with every feature at 1x and the drawing streams at 3x.
   add_test(NAME parity_px_shared_1x_vk
-    COMMAND test_parity --backend vk-px-shared fuzz 3101 3108 300 all,rescale)
+    COMMAND test_parity --backend vk-px-shared fuzz 3101 3108 300 all,depth,rescale)
   add_test(NAME parity_px_shared_3x_vk
     COMMAND test_parity --backend vk-px-shared --scale 3 fuzz 3109 3116 300
       phase4,checkpoint,stale,rescale,depth,precise,preload)

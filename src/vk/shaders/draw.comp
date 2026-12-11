@@ -353,7 +353,7 @@ uint depth_quot(jbi_w128 m, jbi_w128 n, int c, uint lo, uint hi)
 
 // The same for the triangle whose depth part is at word p, from the
 // normalisation of the W plane (mpos, s, mn, r) of a perspective-correct
-// triangle's record whose W is 2^k times this one's M at every point:
+// triangle's record whose W times 2^k is this one's M at every point:
 // with ZD_SHARE 1 + k (draw.c, depth_share: the same D_i planes, and
 // each zeta_i of the depth's 2^k times the triangle's), called with s + k.
 // Exactly depth_tri_at's value: M = 2^k W as integers (|M| < 2^104 at a
@@ -413,7 +413,9 @@ int depth_step(int n, int d, uint c)
 // steps it, in 32 bits. A and B are in [lo, hi], under 2^31 (depth.h:
 // hi = max zq 2^(22 - c) < 2^9 2^22), so |B - A| < 2^31; the step is at
 // most |B - A| / len in magnitude, and dx at most len, so every value
-// the run takes lies between A and B: no int overflows.
+// the run takes up to its last pixel lies between A and B: no int
+// overflows (the step past the last pixel, never used, may wrap, so it
+// is taken unsigned).
 void zrun_set(inout zrun z, uint a, uint b, int len, uint c, int dx)
 {
     z.st = depth_step(int(b) - int(a), len, c);
@@ -583,7 +585,11 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
     int share = DEPTH && zon ? rec_int(zp, ZD_SHARE) : 0;
-    int64_t a[5], b[5];
+    // a and b zeroed though every lane writes them before reading: left
+    // undefined they reach LLVM as undef across the loop below, which
+    // lavapipe (Mesa 26.3) miscompiled in the 1x DEPTH pipeline in
+    // workgroup memory, drawing wrongly or never finishing.
+    int64_t a[5] = int64_t[5](0L, 0L, 0L, 0L, 0L), b[5] = int64_t[5](0L, 0L, 0L, 0L, 0L);
     uint za = z.b, zb = 0u;
 
     // persp_at at s0 unless held (then the last segment's B, at its e =
@@ -654,7 +660,7 @@ void apply_tri(uint base, int y, int x0)
     bool held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
     int zfrac = zon ? rec_int(base + TRI_Z, ZD_FRAC) : 0;
-    int64_t v[5], step[5], ends[5];
+    int64_t v[5], step[5], ends[5] = int64_t[5](0L, 0L, 0L, 0L, 0L); // ends zeroed as persp_segment's a
     zrun z = zrun(0u, 0u, 0);
 
     // Affine: attribute k (r, g, b where Gouraud, u, v where textured) at
@@ -730,7 +736,7 @@ void apply_tri(uint base, int y, int x0)
             }
             for (uint k = 0u; k < 5u; ++k)
                 v[k] = jbi_w_addw64(v[k], step[k]);
-            z.v = uint(int(z.v) + z.st);
+            z.v += uint(z.st);
         }
     }
 }

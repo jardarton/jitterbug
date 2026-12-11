@@ -24,7 +24,15 @@ void depth_store(uint x, uint y, uint zw, uint z)
 
 // jbi_depth_bits: v 2^-frac (0 < v < 2^31) as binary32 bits, rounded to
 // the nearest, ties to even, held to FLT_MIN..FLT_MAX; integers only, so
-// the same bits as the CPU's on any device.
+// the same bits as the CPU's on any device. The mantissa m (2^23..2^24)
+// is v rounded to 24 bits, ties to even, by adding half less one plus the
+// kept part's low bit (no carry out: v < 2^31). For frac in -96..126
+// (depth.h, JBI_DEPTH_FAST_LO..HI, which every record's is at the
+// console's level) every such v is a normal binary32 that does not round
+// to 2^128, and adding m - 2^23 to the exponent's field lets m = 2^24
+// carry into it, as the round up to the next power of two must
+// (jbi_depth_bits_fast): no more branches. Otherwise m = 2^24 moves to
+// the next exponent, which is then held to the range.
 uint depth_bits(uint v, int frac)
 {
     if (v == 0u)
@@ -32,18 +40,18 @@ uint depth_bits(uint v, int frac)
     int l = findMSB(v) + 1, e;
     uint m;
 
-    if (l <= 24) {
-        m = v << uint(24 - l);
-    } else {
-        uint sh = uint(l - 24), rem = v & ((1u << sh) - 1u), half_ = 1u << (sh - 1u);
+    if (l > 24) {
+        uint sh = uint(l - 24);
 
-        m = v >> sh;
-        if (rem > half_ || (rem == half_ && (m & 1u) != 0u))
-            ++m;
-        if (m == (1u << 24)) {
-            m >>= 1;
-            ++l;
-        }
+        m = (v + ((1u << (sh - 1u)) - 1u) + ((v >> sh) & 1u)) >> sh;
+    } else {
+        m = v << uint(24 - l);
+    }
+    if (frac >= -96 && frac <= 126)
+        return (uint(l - 1 - frac + 127) << 23) + m - 0x800000u;
+    if (m == (1u << 24)) {
+        m >>= 1;
+        ++l;
     }
     e = l - 1 - frac + 127;
     if (e >= 255)

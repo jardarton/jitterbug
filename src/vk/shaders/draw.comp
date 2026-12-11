@@ -271,6 +271,15 @@ uint plane_word(uint k)
 // ---------------------------------------------------------------------------
 // Depth (src/raster/depth.h, setup.h's "Depth")
 
+// A triangle's depths along the segment of a row the pixel being drawn is
+// in (setup.h's "Depth"; depth_segment, persp_segment): v the pixel's, st
+// the step to the next, and b the exact value at the segment's end, which
+// is the next segment's start where persp_segment's held says so.
+struct zrun {
+    uint v, b;
+    int st;
+};
+
 #ifdef JB_DEPTH_EXPORT
 
 // The words of a record's depth part (draw.c checks them): after a
@@ -348,40 +357,65 @@ uint depth_tri_at(uint p, int x, int y)
                       rec_int(p, ZD_C), staging[p + ZD_LO], staging[p + ZD_HI]);
 }
 
-// The depth segment a triangle's pixels take theirs from (setup.h's
-// "Depth": the row's span [xl, xr) cut every span pixels from xl, the
-// exact values A at the segment's start s0 and B at its end e, s0 + span
-// or xr - 1 for the last, and A + (x - s0) trunc((B - A) / (e - s0))
-// between), as soft's jbi_zrow_resolve steps it: [s0, s1) the segment
-// held, a and st its start and step, b at e kept for the next one's A
-// where e is its start.
-struct zseg {
-    int s0, s1, e;
-    int64_t a, st, b;
-};
-
-// The depth v at x of row y of the triangle whose depth part is at p,
-// [xl, xr) the row's span: from z's segment, made anew where x leaves it.
-uint depth_tri_value(uint p, int y, int xl, int xr, int x, inout zseg z)
+// trunc(n / d) for |n| < 2^31 and 1 <= d <= 64, from c =
+// persp_step_rcp(d): persp_step's argument for a numerator under 2^32,
+// floor(|n| c / 2^32) is floor(|n| / d) or one less, which the exact
+// remainder, in [0, 2d), says.
+int depth_step(int n, int d, uint c)
 {
-    if (x < z.s0 || x >= z.s1) {
-        int span = rec_int(p, PERSP_SPAN);
-        int s0 = xl + ((x - xl) / span) * span;
-        int s1 = min(s0 + span, xr), e = s1 < xr ? s1 : xr - 1;
-        // the last segment's B where it ended at this one's start
-        int64_t a = z.e == s0 && z.s1 == s0 ? z.b : jbi_w_from32(int(depth_tri_at(p, s0, y)));
-        int64_t b = e > s0 ? jbi_w_from32(int(depth_tri_at(p, e, y))) : a;
-        int len = max(e - s0, 1);
+    uint an = uint(abs(n)), q, lo;
 
-        // |B - A| < 2^31, a length of at most 64: persp_step's bounds
-        z.st = persp_step(jbi_w_subw64(b, a), len, persp_step_rcp(len));
-        z.s0 = s0;
-        z.s1 = s1;
-        z.e = e;
-        z.a = a;
-        z.b = b;
+    umulExtended(an, c, q, lo);
+    if (an - q * uint(d) >= uint(d))
+        ++q;
+    return n < 0 ? -int(q) : int(q);
+}
+
+// The segment's run of depths (zrun) from its exact values a at s0 and b
+// at its end, len pixels on (at least 1), c = persp_step_rcp(len), at dx
+// pixels from s0: A + dx trunc((B - A) / len), as soft's jbi_zrow_resolve
+// steps it, in 32 bits. A and B are in [lo, hi], under 2^31 (depth.h:
+// hi = max zq 2^(22 - c) < 2^9 2^22), so |B - A| < 2^31; the step is at
+// most |B - A| / len in magnitude, and dx at most len, so every value
+// the run takes lies between A and B: no int overflows.
+void zrun_set(inout zrun z, uint a, uint b, int len, uint c, int dx)
+{
+    z.st = depth_step(int(b) - int(a), len, c);
+    z.v = uint(int(a) + z.st * dx);
+    z.b = b;
+}
+
+// The depth segment of a triangle without perspective-correct values,
+// as persp_segment's (below) is: its depth part at p, row y, the row's
+// span [xl, xr), x the pixel to draw (in the segment), held and z.b as
+// persp_segment's held and ends, next the first pixel of the next
+// segment. The exact values A and B (depth_tri_at) at the segment's
+// start s0 and its end e; z set for x (zrun_set).
+void depth_segment(uint p, int y, int xl, int xr, int x, out int next, inout bool held,
+                   inout zrun z)
+{
+    int span = rec_int(p, PERSP_SPAN);
+    int s0 = xl + ((x - xl) / span) * span;
+    int s1 = min(s0 + span, xr);
+    int e = s1 < xr ? s1 : xr - 1;
+    uint a = z.b, b = 0u;
+
+    // one call in a loop, as persp_segment's
+    for (int at = held ? 1 : 0; at < (e > s0 ? 2 : 1); ++at) {
+        uint q = depth_tri_at(p, at == 0 ? s0 : e, y);
+
+        if (at == 0)
+            a = q;
+        else
+            b = q;
     }
-    return uint(jbi_w_addw64(z.a, jbi_w_mulw64(z.st, jbi_w_from32(x - z.s0))));
+    if (e <= s0)
+        b = a;
+    int len = max(e - s0, 1);
+
+    zrun_set(z, a, b, len, persp_step_rcp(len), x - s0);
+    held = s1 < xr;
+    next = s1;
 }
 
 // A line's depth v at fraction f of its depth part at word p
@@ -422,13 +456,15 @@ bool depth_line_bits(uint base, uint tail, int f, out uint z)
 #define HTRI_Z 132u
 #define ZD_FRAC 40u
 #define DEPTH_FAR 0x7f800000u
-struct zseg {
-    int s0, s1, e;
-    int64_t a, st, b;
-};
 void zput(uint i, uint z) {}
 uint depth_bits(uint v, int frac) { return 0u; }
-uint depth_tri_value(uint p, int y, int xl, int xr, int x, inout zseg z) { return 0u; }
+uint depth_tri_at(uint p, int x, int y) { return 0u; }
+void zrun_set(inout zrun z, uint a, uint b, int len, uint c, int dx) {}
+void depth_segment(uint p, int y, int xl, int xr, int x, out int next, inout bool held,
+                   inout zrun z)
+{
+    next = xr;
+}
 bool depth_line_bits(uint base, uint tail, int f, out uint z)
 {
     z = 0u;
@@ -490,14 +526,24 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // (x == next == s0), and only its B is new: a group of eight pixels at a
 // span of 4 (the 1x default) evaluates at most four values, not six, and
 // at a span of 8 (scaled) at most three, not four.
+//
+// With zon (DEPTH, the triangle's depth part at word zp) its depths too,
+// z (zrun_set), from exact values at the same points (depth_tri_at): its
+// depth part's span is the record's (setup.c: both the pass's
+// persp_span), so its segments are these, and z.b is held as ends is.
+// All five attributes are stepped, persp_at's 0 for those past the
+// record's count: skipping them took radv 32 more registers a lane in the
+// scaled pass's pipeline.
 void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
-                   inout int64_t step[5], out int next, inout bool held, inout int64_t ends[5])
+                   inout int64_t step[5], out int next, inout bool held, inout int64_t ends[5],
+                   uint zp, bool zon, inout zrun z)
 {
     int span = rec_int(p, PERSP_SPAN);
     int s0 = xl + ((x - xl) / span) * span;
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
     int64_t a[5], b[5];
+    uint za = z.b, zb = 0u;
 
     // persp_at at s0 unless held (then the last segment's B, at its e =
     // s0), then at e unless e = s0; one call in a loop, not two, so that
@@ -506,15 +552,24 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         a = ends;
     for (int at = held ? 1 : 0; at < (e > s0 ? 2 : 1); ++at) {
         int64_t q[5];
+        int xe = at == 0 ? s0 : e;
+        uint zq = 0u;
 
-        persp_at(p, frac, at == 0 ? s0 : e, y, q);
-        if (at == 0)
+        persp_at(p, frac, xe, y, q);
+        if (DEPTH && zon)
+            zq = depth_tri_at(zp, xe, y);
+        if (at == 0) {
             a = q;
-        else
+            za = zq;
+        } else {
             b = q;
+            zb = zq;
+        }
     }
-    if (e <= s0)
+    if (e <= s0) {
         b = a;
+        zb = za;
+    }
     // e - s0 is at most the span, 64 (JBI_PERSP_SPAN_MAX), and B - A under
     // 2^48 in magnitude (both in [0, 255 2^frac]): persp_step's bounds. A
     // segment of one pixel (e = s0, B = A) divides 0 by 1, for steps of 0;
@@ -529,6 +584,8 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         step[j] = persp_step(jbi_w_subw64(b[k], a[k]), len, c);
         v[j] = jbi_w_addw64(a[k], jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
     }
+    if (DEPTH && zon)
+        zrun_set(z, za, zb, len, c, x - s0);
     ends = b;
     held = s1 < xr;
     next = s1;
@@ -548,10 +605,14 @@ void apply_tri(uint base, int y, int x0)
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     bool textured = staging[base + REC_DEPTH] != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
+    // its depths interpolated where any pixel may take one: not where
+    // every pixel blends (untextured and semi-transparent)
+    bool zon = DEPTH && (mode & RM_ZINTERP) != 0u && (textured || (mode & RM_SEMI) == 0u);
     bool held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
+    int zfrac = zon ? rec_int(base + TRI_Z, ZD_FRAC) : 0;
     int64_t v[5], step[5], ends[5];
-    zseg zs = zseg(0, 0, -1, jbi_w_from32(0), jbi_w_from32(0), jbi_w_from32(0));
+    zrun z = zrun(0u, 0u, 0);
 
     // Affine: attribute k (r, g, b where Gouraud, u, v where textured) at
     // (lo, y), start + dx (lo - ax) + dy (y - ay), then dx a pixel (exact,
@@ -570,16 +631,20 @@ void apply_tri(uint base, int y, int x0)
                              jbi_w_from32(y - rec_int(base, 53u))));
         }
     }
-    // A segment at a time where perspective-correct, the whole of [lo, hi)
-    // in one pass where affine: persp_segment comes at the top of a pass,
-    // so the lanes of a wave call it together, once a segment, wherever
-    // their rows' segments start among their eight pixels (rows start
-    // them at different columns), rather than each at its own column.
-    // Each lane's values are the same either way.
+    // A segment at a time where perspective-correct or with depths, the
+    // whole of [lo, hi) in one pass where neither: persp_segment (or
+    // depth_segment) comes at the top of a pass, so the lanes of a wave
+    // call it together, once a segment, wherever their rows' segments
+    // start among their eight pixels (rows start them at different
+    // columns), rather than each at its own column. Each lane's values are
+    // the same either way.
     for (int x = lo; x < hi;) {
         if (persp)
-            persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next, held, ends);
-        for (int stop = persp ? min(next, hi) : hi; x < stop; ++x) {
+            persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next, held, ends,
+                          base + TRI_Z, zon, z);
+        else if (zon)
+            depth_segment(base + TRI_Z, y, xl, xr, x, next, held, z);
+        for (int stop = persp || zon ? min(next, hi) : hi; x < stop; ++x) {
             uint i = uint(x - x0), dst = px_get(i);
 
             if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
@@ -616,13 +681,13 @@ void apply_tri(uint base, int y, int x0)
                     put(i, (out_px | stp | set_mask) & 0xffffu);
                     if (DEPTH && !blends && (mode & RM_ZCONST) != 0u)
                         zput(i, staging[base + REC_ZBITS]);
-                    else if (DEPTH && !blends && (mode & RM_ZINTERP) != 0u)
-                        zput(i, depth_bits(depth_tri_value(base + TRI_Z, y, xl, xr, x, zs),
-                                           rec_int(base + TRI_Z, ZD_FRAC)));
+                    else if (zon && !blends)
+                        zput(i, depth_bits(z.v, zfrac));
                 }
             }
             for (uint k = 0u; k < 5u; ++k)
                 v[k] = jbi_w_addw64(v[k], step[k]);
+            z.v = uint(int(z.v) + z.st);
         }
     }
 }

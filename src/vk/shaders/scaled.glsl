@@ -198,15 +198,16 @@ int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
 // its values where Gouraud, else its flat colour) and, textured, the
 // texel at (u, v), the integer parts of its values, and for a 15-bit
 // texture the sub-texel (su, sv) (hf_sub): textured, modulated, dithered,
-// mask checked and blended. A 4- or 8-bit texel is kept in last_texel,
+// mask checked and blended; with zon, its depth bits (zput) from zv, the
+// depth there (zrun), 2^-zfrac. A 4- or 8-bit texel is kept in last_texel,
 // keyed by (u, v) modulo 256 in last_uv (~0u: none yet), as
 // raster_hires.c keeps it: the next pixel of the record that takes the
 // same one takes it from there. Its texels and CLUT come from the 1x
 // plane or the palette pool, which the scaled pass never writes, so the
 // texel kept is the one a fetch would read again.
 void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u, uint v, int su,
-                int sv, uint mode, uint tdepth, int semi_mode, uint set_mask, int xl, int xr,
-                inout zseg zs, inout uint last_uv, inout uint last_texel)
+                int sv, uint mode, uint tdepth, int semi_mode, uint set_mask, bool zon, uint zv,
+                int zfrac, inout uint last_uv, inout uint last_texel)
 {
     uint i = uint(x - x0), dst = px_get(i);
 
@@ -253,17 +254,16 @@ void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u,
         put(i, (out_px | stp | set_mask) & 0xffffu);
         if (DEPTH && !blends && (mode & RM_ZCONST) != 0u)
             zput(i, staging[base + REC_ZBITS]);
-        else if (DEPTH && !blends && (mode & RM_ZINTERP) != 0u)
-            zput(i, depth_bits(depth_tri_value(base + HTRI_Z, y, xl, xr, x, zs),
-                               rec_int(base + HTRI_Z, ZD_FRAC)));
+        else if (zon && !blends)
+            zput(i, depth_bits(zv, zfrac));
     }
 }
 
 // htri_pixel from 40-bit values e[] (r, g, b, u, v: each held to its range,
 // or perspective-correct), fc[] the flat colour.
 void htri_pixel_hf(uint base, int x, int y, int x0, int64_t e[5], int fc[3], uint mode,
-                   bool gouraud, uint tdepth, int semi_mode, uint set_mask, int xl, int xr,
-                   inout zseg zs, inout uint last_uv, inout uint last_texel)
+                   bool gouraud, uint tdepth, int semi_mode, uint set_mask, bool zon, uint zv,
+                   int zfrac, inout uint last_uv, inout uint last_texel)
 {
     int n = int(pc.n);
     bool sub = tdepth == 15u;
@@ -271,7 +271,7 @@ void htri_pixel_hf(uint base, int x, int y, int x0, int64_t e[5], int fc[3], uin
     htri_pixel(base, x, y, x0, gouraud ? hf_int(e[0]) : fc[0], gouraud ? hf_int(e[1]) : fc[1],
                gouraud ? hf_int(e[2]) : fc[2], uint(hf_int(e[3])), uint(hf_int(e[4])),
                sub ? hf_sub(e[3], n) : 0, sub ? hf_sub(e[4], n) : 0, mode, tdepth, semi_mode,
-               set_mask, xl, xr, zs, last_uv, last_texel);
+               set_mask, zon, zv, zfrac, last_uv, last_texel);
 }
 
 // The values a0 2^40 + 2^39 + 2^20 (half a unit, and HBIAS) of attribute
@@ -287,7 +287,8 @@ int64_t htri_at0(uint base, uint k)
 // others' code (a driver gives a shader the registers of its largest
 // path).
 void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, uint mode,
-                     bool gouraud, uint tdepth, int fc[3], int semi_mode, uint set_mask)
+                     bool gouraud, uint tdepth, int fc[3], int semi_mode, uint set_mask, bool zon,
+                     int zfrac)
 {
     int n = int(pc.n);
     jbi_w128 v[5], st[5];
@@ -295,7 +296,9 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
     int dxq = lo * 256 + 128 - 128 * n - rec_int(base, HT_AX);
     int dyq = y * 256 + 128 - 128 * n - rec_int(base, HT_AY);
     uint last_uv = ~0u, last_texel = 0u;
-    zseg zs = zseg(0, 0, -1, jbi_w_from32(0), jbi_w_from32(0), jbi_w_from32(0));
+    zrun z = zrun(0u, 0u, 0);
+    bool held = false;
+    int next = hi;
 
     for (uint k = 0u; k < 5u; ++k) {
         v[k] = jbi_w2_from64(jbi_w_from32(0));
@@ -308,14 +311,21 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
                                      8),
                           jbi_w2_from64(htri_at0(base, k)));
     }
-    for (int x = lo; x < hi; ++x) {
-        // held to [lo_k, hi_k] (lo_k <= hi_k)
-        for (uint k = 0u; k < 5u; ++k)
-            e[k] = jbi_w2_clamp64(v[k], rec_wide(base, HT_LO + 2u * k), rec_wide(base, HT_HI + 2u * k));
-        htri_pixel_hf(base, x, y, x0, e, fc, mode, gouraud, tdepth, semi_mode, set_mask, xl, xr, zs,
-                      last_uv, last_texel);
-        for (uint k = 0u; k < 5u; ++k)
-            v[k] = jbi_w2_add(v[k], st[k]);
+    // by depth segments where it has depths (apply_tri)
+    for (int x = lo; x < hi;) {
+        if (zon)
+            depth_segment(base + HTRI_Z, y, xl, xr, x, next, held, z);
+        for (int stop = zon ? min(next, hi) : hi; x < stop; ++x) {
+            // held to [lo_k, hi_k] (lo_k <= hi_k)
+            for (uint k = 0u; k < 5u; ++k)
+                e[k] = jbi_w2_clamp64(v[k], rec_wide(base, HT_LO + 2u * k),
+                                      rec_wide(base, HT_HI + 2u * k));
+            htri_pixel_hf(base, x, y, x0, e, fc, mode, gouraud, tdepth, semi_mode, set_mask, zon,
+                          z.v, zfrac, last_uv, last_texel);
+            for (uint k = 0u; k < 5u; ++k)
+                v[k] = jbi_w2_add(v[k], st[k]);
+            z.v = uint(int(z.v) + z.st);
+        }
     }
 }
 
@@ -368,10 +378,15 @@ void apply_htri(uint base, int y, int x0)
     bool wide = !persp && (FORCE_WIDE || (mode & RM_WIDE) != 0u);
     int semi_mode = rec_int(base, 7u);
     int fc[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u)); // flat
+    // its depths interpolated where any pixel may take one (apply_tri)
+    bool zon = DEPTH && (mode & RM_ZINTERP) != 0u && (textured || (mode & RM_SEMI) == 0u);
+    int zfrac = zon ? rec_int(base + HTRI_Z, ZD_FRAC) : 0;
     // 64 bits: perspective's values and steps, or a narrow triangle's
     int64_t pv[5], pst[5];
     uint last_uv = ~0u, last_texel = 0u;
-    zseg zs = zseg(0, 0, -1, jbi_w_from32(0), jbi_w_from32(0), jbi_w_from32(0));
+    zrun z = zrun(0u, 0u, 0);
+    bool held = false;
+    int next = lo;
 
     for (uint k = 0u; k < 5u; ++k) {
         pv[k] = jbi_w_from32(0);
@@ -382,24 +397,24 @@ void apply_htri(uint base, int y, int x0)
     // give registers for at once; and a segment at a time, so that a
     // wave's lanes call persp_segment together (draw.comp, apply_tri).
     if (persp) {
-        int next = lo;
-        bool held = false;
         int64_t ends[5]; // the last exact values (persp_segment)
 
         for (int x = lo; x < hi;) {
-            persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends);
+            persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends,
+                          base + HTRI_Z, zon, z);
             for (int stop = min(next, hi); x < stop; ++x) {
                 htri_pixel_hf(base, x, y, x0, pv, fc, mode, gouraud, tdepth, semi_mode, set_mask,
-                              xl, xr, zs, last_uv, last_texel);
+                              zon, z.v, zfrac, last_uv, last_texel);
                 for (uint k = 0u; k < 5u; ++k)
                     pv[k] = jbi_w_addw64(pv[k], pst[k]);
+                z.v = uint(int(z.v) + z.st);
             }
         }
         return;
     }
     if (wide) {
         apply_htri_wide(base, y, x0, xl, xr, lo, hi, mode, gouraud, tdepth, fc, semi_mode,
-                        set_mask);
+                        set_mask, zon, zfrac);
         return;
     }
 
@@ -422,27 +437,33 @@ void apply_htri(uint base, int y, int x0)
         lo_v = rec_wide(base, HT_LO + 8u);
         hi_v = rec_wide(base, HT_HI + 8u);
     }
-    for (int x = lo; x < hi; ++x) {
-        uint u = 0u, v = 0u;
-        int su = 0, sv = 0;
+    // by depth segments where it has depths (apply_tri)
+    for (int x = lo; x < hi;) {
+        if (zon)
+            depth_segment(base + HTRI_Z, y, xl, xr, x, next, held, z);
+        for (int stop = zon ? min(next, hi) : hi; x < stop; ++x) {
+            uint u = 0u, v = 0u;
+            int su = 0, sv = 0;
 
-        if (tdepth == 15u) {
-            int64_t eu = clamp(pv[3], lo_u, hi_u), ev = clamp(pv[4], lo_v, hi_v);
+            if (tdepth == 15u) {
+                int64_t eu = clamp(pv[3], lo_u, hi_u), ev = clamp(pv[4], lo_v, hi_v);
 
-            u = uint(hf_int(eu));
-            v = uint(hf_int(ev));
-            su = hf_sub(eu, n);
-            sv = hf_sub(ev, n);
-        } else if (textured) {
-            u = uint(clamp(hf_int(pv[3]), lo_i[3], hi_i[3]));
-            v = uint(clamp(hf_int(pv[4]), lo_i[4], hi_i[4]));
+                u = uint(hf_int(eu));
+                v = uint(hf_int(ev));
+                su = hf_sub(eu, n);
+                sv = hf_sub(ev, n);
+            } else if (textured) {
+                u = uint(clamp(hf_int(pv[3]), lo_i[3], hi_i[3]));
+                v = uint(clamp(hf_int(pv[4]), lo_i[4], hi_i[4]));
+            }
+            htri_pixel(base, x, y, x0, gouraud ? clamp(hf_int(pv[0]), lo_i[0], hi_i[0]) : fc[0],
+                       gouraud ? clamp(hf_int(pv[1]), lo_i[1], hi_i[1]) : fc[1],
+                       gouraud ? clamp(hf_int(pv[2]), lo_i[2], hi_i[2]) : fc[2], u, v, su, sv,
+                       mode, tdepth, semi_mode, set_mask, zon, z.v, zfrac, last_uv, last_texel);
+            for (uint k = 0u; k < 5u; ++k)
+                pv[k] = jbi_w_addw64(pv[k], pst[k]);
+            z.v = uint(int(z.v) + z.st);
         }
-        htri_pixel(base, x, y, x0, gouraud ? clamp(hf_int(pv[0]), lo_i[0], hi_i[0]) : fc[0],
-                   gouraud ? clamp(hf_int(pv[1]), lo_i[1], hi_i[1]) : fc[1],
-                   gouraud ? clamp(hf_int(pv[2]), lo_i[2], hi_i[2]) : fc[2], u, v, su, sv, mode,
-                   tdepth, semi_mode, set_mask, xl, xr, zs, last_uv, last_texel);
-        for (uint k = 0u; k < 5u; ++k)
-            pv[k] = jbi_w_addw64(pv[k], pst[k]);
     }
 }
 

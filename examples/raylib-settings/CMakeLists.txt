@@ -51,7 +51,7 @@ target_link_libraries(raylib_settings_gui PUBLIC raylib)
 target_compile_definitions(raylib_settings_gui PUBLIC RAYGUI_WINDOWBOX_STATUSBAR_HEIGHT=24)
 set_target_properties(raylib_settings_gui PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 
-add_executable(raylib-settings main.c settings.c selftest.c)
+add_executable(raylib-settings main.c settings.c selftest.c composite.c)
 target_link_libraries(raylib-settings PRIVATE first_light_scene jitterbug_vk raylib_settings_gui)
 jb_raylib_c99(raylib-settings)
 

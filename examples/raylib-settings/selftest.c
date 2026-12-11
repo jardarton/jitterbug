@@ -388,10 +388,15 @@ static void camera_match(void)
                            centres. */
                         for (k = 0; k < 6; ++k) {
                             jb_vec3 c = {0, 0, 0}, o = {0, 0, 0}, n;
-                            float *cv = &c.x;
+                            float half = k & 1 ? (float)-FL_CUBE : (float)FL_CUBE;
 
-                            cv[k >> 1] = k & 1 ? -FL_CUBE : FL_CUBE;
-                            c = jb_mat4_transform_point(&cube, c);
+                            if (k >> 1 == 0)
+                                c.x = half;
+                            else if (k >> 1 == 1)
+                                c.y = half;
+                            else
+                                c.z = half;
+                            c =jb_mat4_transform_point(&cube, c);
                             o = jb_mat4_transform_point(&cube, o);
                             n.x = c.x - o.x, n.y = c.y - o.y, n.z = c.z - o.z;
                             /* the eye at the origin: facing when -c . n is

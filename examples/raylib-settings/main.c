@@ -113,8 +113,11 @@ static void upload(view *v, const uint8_t *px, const float *z, int w, int h, uns
         UpdateTexture(v->depth, z);
     }
     if (v->target.id == 0) {
+        /* Complete, with its depth buffer, or nothing is composited (the
+           colour frame is shown as it is without depth export). */
         rt = LoadRenderTexture(w, h);
-        if (rt.id == 0 || rt.depth.id == 0) {
+        if (rt.id == 0 || rt.texture.id == 0 || rt.depth.id == 0 ||
+            !rlFramebufferComplete(rt.id)) {
             snprintf(v->error, sizeof v->error, "cannot make a %d x %d render texture", w, h);
             if (rt.id != 0)
                 UnloadRenderTexture(rt);

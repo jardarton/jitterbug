@@ -121,8 +121,9 @@ layout(constant_id = 1) const bool PERSP = true;
 layout(constant_id = 2) const bool SCALED = false;
 // DEPTH: the pipeline writes depth export's depth (depth.glsl, below):
 // the pass displayed's records' (JBI_RM_ZCONST, JBI_RM_ZINTERP) and every
-// fill's +INFINITY. draw.c binds a DEPTH pipeline to every dispatch while
-// depth export is on and to none while it is off. Not a specialisation
+// fill's +INFINITY. draw.c binds a DEPTH pipeline to every dispatch of the
+// pass displayed while depth export is on (and not paused), and to no
+// other (draw_pipe). Not a specialisation
 // but a module of its own (draw_depth, this file compiled with
 // JB_DEPTH_EXPORT: CMakeLists.txt, shaders.c), so that the module the
 // other pipelines are made from is no larger for it, nor slower to make

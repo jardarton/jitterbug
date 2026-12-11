@@ -993,14 +993,6 @@ static int rec_persp(const uint32_t *rec)
     return rec[0] == JBI_PRIM_TRI && (rec[1] & JBI_RM_PERSP) != 0;
 }
 
-/* With depth export on, every dispatch takes a DEPTH pipeline (draw.comp),
-   so that fills too write their +INFINITY; with it off none does. */
-static int draw_pipe(jbi_vk *s, int scaled, int persp)
-{
-    s->persp_dispatches += persp != 0;
-    return JBI_VK_PIPE_DRAW_1X + 2 * (scaled != 0) + (persp != 0) + (s->zwin > 0 ? 4 : 0);
-}
-
 /* draw.comp's pc.zw: the depth plane's pixels a row in the pass, where it
    is the pass displayed and depth export is on; else 0. */
 static uint32_t depth_zw(const jbi_vk *s, int scaled)
@@ -1008,6 +1000,19 @@ static uint32_t depth_zw(const jbi_vk *s, int scaled)
     return jbi_vk_zwin(s) > 0 && (scaled != 0) == (s->scale > 1)
                ? (uint32_t)jbi_vk_zwin(s) * (uint32_t)(scaled ? s->scale : 1)
                : 0;
+}
+
+/* A dispatch that writes depths (depth_zw: the pass displayed, with depth
+   export on and not paused) takes a DEPTH pipeline (draw.comp), so that
+   fills too write their +INFINITY; every other takes one without, which a
+   DEPTH one with pc.zw 0 would match pixel for pixel (its depth_store
+   writes nothing then) at a larger shader's cost: the 1x pass above 1x
+   among them. */
+static int draw_pipe(jbi_vk *s, int scaled, int persp)
+{
+    s->persp_dispatches += persp != 0;
+    return JBI_VK_PIPE_DRAW_1X + 2 * (scaled != 0) + (persp != 0) +
+           (depth_zw(s, scaled) > 0 ? 4 : 0);
 }
 
 /* One serial dispatch of a record staged in its batch: rows y0..y1, and

@@ -41,6 +41,8 @@ uint scaled_pixel(uint x, uint y)
 
 // A 40-bit value's integer part, and its sub-texel at scale n,
 // floor(fract(a) n) (setup.h): a is in [0, 256 2^40), held to its range.
+// fract(a) 2^40 is a's low 40 bits (a modulo 2^40, whatever its sign), and
+// times n (at most 8) under 2^43: one unsigned product, no wider value.
 int hf_int(int64_t a)
 {
     return int(jbi_w_sar64(a, HF));
@@ -48,19 +50,17 @@ int hf_int(int64_t a)
 
 int hf_sub(int64_t a, int n)
 {
-    int64_t f = jbi_w_subw64(a, jbi_w_mulw64(jbi_w_sar64(a, HF), jbi_w_join64(0u, 256u)));
+    uint64_t f = uint64_t(a) & 0xffffffffffUL;
 
-    return int(jbi_w_sar64(jbi_w_mulw64(f, jbi_w_from32(n)), HF));
+    return int((f * uint64_t(n)) >> 40);
 }
 
 // The texel at (u, v) of the record at word base in the scaled pass (u
 // and v modulo 256, then through the window): 15-bit ones from the
 // scaled plane, sub-texel (su, sv) of the 1x texel's n x n block, as
 // raster_hires.c's fetch_15_hires; 4- and 8-bit ones as at 1x.
-uint tex_fetch_hi(uint base, uint u, uint v, int su, int sv)
+uint tex_fetch_15hi(uint base, uint u, uint v, int su, int sv)
 {
-    if (staging[base + REC_DEPTH] != 15u)
-        return tex_fetch(base, u, v);
     uint n = pc.n;
     uint row = (staging[base + REC_TPY] + (((v & 0xffu) & staging[base + REC_AND_Y]) |
                                            staging[base + REC_OR_Y])) &
@@ -70,6 +70,12 @@ uint tex_fetch_hi(uint base, uint u, uint v, int su, int sv)
                (VRAM_W - 1u);
 
     return scaled_pixel(col * n + uint(su), row * n + uint(sv));
+}
+
+uint tex_fetch_hi(uint base, uint u, uint v, int su, int sv)
+{
+    return staging[base + REC_DEPTH] == 15u ? tex_fetch_15hi(base, u, v, su, sv)
+                                            : tex_fetch(base, u, v);
 }
 
 // floor(v / n) for 0 <= v < 2^13 (a scaled coordinate, or one less
@@ -187,26 +193,42 @@ int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
 }
 
 // Scaled pixel x of row y, px[x - x0], drawn by the triangle at word base
-// (its mode, its flags gouraud and textured, its semi-transparency mode
-// and mask bit) with values e[] (r, g, b, u, v at 40 bits, held to their
-// ranges): textured, modulated, dithered, mask checked and blended.
-void htri_pixel(uint base, int x, int y, int x0, int64_t e[5], uint mode, bool gouraud,
-                bool textured, int semi_mode, uint set_mask, int xl, int xr, inout zseg zs)
+// (its mode, its texture depth tdepth, 0 untextured, its semi-transparency
+// mode and mask bit) with colour c0, c1, c2 (r, g, b: the integer parts of
+// its values where Gouraud, else its flat colour) and, textured, the
+// texel at (u, v), the integer parts of its values, and for a 15-bit
+// texture the sub-texel (su, sv) (hf_sub): textured, modulated, dithered,
+// mask checked and blended. A 4- or 8-bit texel is kept in last_texel,
+// keyed by (u, v) modulo 256 in last_uv (~0u: none yet), as
+// raster_hires.c keeps it: the next pixel of the record that takes the
+// same one takes it from there. Its texels and CLUT come from the 1x
+// plane or the palette pool, which the scaled pass never writes, so the
+// texel kept is the one a fetch would read again.
+void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u, uint v, int su,
+                int sv, uint mode, uint tdepth, int semi_mode, uint set_mask, int xl, int xr,
+                inout zseg zs, inout uint last_uv, inout uint last_texel)
 {
     uint i = uint(x - x0), dst = px[i];
 
     if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
         return;
-    int n = int(pc.n), ch[3];
+    int ch[3] = int[3](c0, c1, c2);
     uint texel = 0u, stp = 0u;
-    bool keep = false;
-    int d = hdither(x, y);
+    bool keep = false, dither = (mode & RM_DITHER) != 0u;
+    int d = dither ? hdither(x, y) : 0;
 
-    for (uint k = 0u; k < 3u; ++k)
-        ch[k] = gouraud ? hf_int(e[k]) : rec_int(base, 9u + k); // flat r, g, b
-    if (textured) {
-        texel = tex_fetch_hi(base, uint(hf_int(e[3])), uint(hf_int(e[4])), hf_sub(e[3], n),
-                             hf_sub(e[4], n));
+    if (tdepth != 0u) {
+        if (tdepth == 15u) {
+            texel = tex_fetch_15hi(base, u, v, su, sv);
+        } else {
+            uint uv = (u & 0xffu) | (v & 0xffu) << 8;
+
+            if (uv != last_uv) {
+                last_uv = uv;
+                last_texel = tex_fetch(base, u, v);
+            }
+            texel = last_texel;
+        }
         keep = texel == 0u; // transparent
         stp = texel & 0x8000u;
         for (uint k = 0u; k < 3u; ++k) {
@@ -214,17 +236,17 @@ void htri_pixel(uint base, int x, int y, int x0, int64_t e[5], uint mode, bool g
 
             if ((mode & RM_RAW) != 0u)
                 ch[k] = t;
-            else if ((mode & RM_DITHER) != 0u)
+            else if (dither)
                 ch[k] = clamp(((t * ch[k]) >> 4) + d, 0, 255) >> 3;
             else
                 ch[k] = min((t * ch[k]) >> 7, 31);
         }
     } else {
         for (uint k = 0u; k < 3u; ++k)
-            ch[k] = ((mode & RM_DITHER) != 0u ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
+            ch[k] = (dither ? clamp(ch[k] + d, 0, 255) : ch[k]) >> 3;
     }
     if (!keep) {
-        bool blends = (mode & RM_SEMI) != 0u && (!textured || stp != 0u);
+        bool blends = (mode & RM_SEMI) != 0u && (tdepth == 0u || stp != 0u);
         uint out_px = blends ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
                              : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
 
@@ -234,6 +256,66 @@ void htri_pixel(uint base, int x, int y, int x0, int64_t e[5], uint mode, bool g
         else if (DEPTH && !blends && (mode & RM_ZINTERP) != 0u)
             zput(i, depth_bits(depth_tri_value(base + HTRI_Z, y, xl, xr, x, zs),
                                rec_int(base + HTRI_Z, ZD_FRAC)));
+    }
+}
+
+// htri_pixel from 40-bit values e[] (r, g, b, u, v: each held to its range,
+// or perspective-correct), fc[] the flat colour.
+void htri_pixel_hf(uint base, int x, int y, int x0, int64_t e[5], int fc[3], uint mode,
+                   bool gouraud, uint tdepth, int semi_mode, uint set_mask, int xl, int xr,
+                   inout zseg zs, inout uint last_uv, inout uint last_texel)
+{
+    int n = int(pc.n);
+    bool sub = tdepth == 15u;
+
+    htri_pixel(base, x, y, x0, gouraud ? hf_int(e[0]) : fc[0], gouraud ? hf_int(e[1]) : fc[1],
+               gouraud ? hf_int(e[2]) : fc[2], uint(hf_int(e[3])), uint(hf_int(e[4])),
+               sub ? hf_sub(e[3], n) : 0, sub ? hf_sub(e[4], n) : 0, mode, tdepth, semi_mode,
+               set_mask, xl, xr, zs, last_uv, last_texel);
+}
+
+// The values a0 2^40 + 2^39 + 2^20 (half a unit, and HBIAS) of attribute
+// k's vertex 0 (apply_htri).
+int64_t htri_at0(uint base, uint k)
+{
+    return jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(rec_int(base, HT_A0 + k)), jbi_w_join64(0u, 256u)),
+                        jbi_w_join64(1u << 20, 128u));
+}
+
+// apply_htri's 128-bit route, for the pixels [lo, hi) of row y: a
+// function of its own, so that its 128-bit values are not live in the
+// others' code (a driver gives a shader the registers of its largest
+// path).
+void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, uint mode,
+                     bool gouraud, uint tdepth, int fc[3], int semi_mode, uint set_mask)
+{
+    int n = int(pc.n);
+    jbi_w128 v[5], st[5];
+    int64_t e[5];
+    int dxq = lo * 256 + 128 - 128 * n - rec_int(base, HT_AX);
+    int dyq = y * 256 + 128 - 128 * n - rec_int(base, HT_AY);
+    uint last_uv = ~0u, last_texel = 0u;
+    zseg zs = zseg(0, 0, -1, jbi_w_from32(0), jbi_w_from32(0), jbi_w_from32(0));
+
+    for (uint k = 0u; k < 5u; ++k) {
+        v[k] = jbi_w2_from64(jbi_w_from32(0));
+        st[k] = v[k];
+        if (!(k < 3u ? gouraud : tdepth != 0u))
+            continue;
+        st[k] = rec_w128(base, HT_SX + 4u * k);
+        v[k] = jbi_w2_add(jbi_w2_sar(jbi_w2_add(jbi_w2_mul32(st[k], dxq),
+                                                jbi_w2_mul32(rec_w128(base, HT_SY + 4u * k), dyq)),
+                                     8),
+                          jbi_w2_from64(htri_at0(base, k)));
+    }
+    for (int x = lo; x < hi; ++x) {
+        // held to [lo_k, hi_k] (lo_k <= hi_k)
+        for (uint k = 0u; k < 5u; ++k)
+            e[k] = jbi_w2_clamp64(v[k], rec_wide(base, HT_LO + 2u * k), rec_wide(base, HT_HI + 2u * k));
+        htri_pixel_hf(base, x, y, x0, e, fc, mode, gouraud, tdepth, semi_mode, set_mask, xl, xr, zs,
+                      last_uv, last_texel);
+        for (uint k = 0u; k < 5u; ++k)
+            v[k] = jbi_w2_add(v[k], st[k]);
     }
 }
 
@@ -248,12 +330,22 @@ void htri_pixel(uint base, int x, int y, int x0, int64_t e[5], uint mode, bool g
 // (setup.c: each interpolated attribute's gradients under 2^18 a 1x pixel
 // in magnitude, which every integer-vertex triangle's are), and in 128
 // bits for the rest, or for every affine one with FORCE_WIDE (draw.comp;
-// the tests' check of the 64-bit route). A record's route is the same in
-// every invocation of the dispatch. Perspective (JBI_RM_PERSP, its set-up
-// done; only in a pipeline with PERSP, draw.comp): per segment
-// (persp_segment at 40 bits), not held again, by neither route, in a
-// loop of its own (below); a textured triangle without depths, or whose
-// perspective set-up failed, is affine and routed as any other.
+// the tests' check of the 64-bit route): apply_htri_wide. A record's
+// route is the same in every invocation of the dispatch. Perspective
+// (JBI_RM_PERSP, its set-up done; only in a pipeline with PERSP,
+// draw.comp): per segment (persp_segment at 40 bits), not held again, by
+// neither route, in a loop of its own (below); a textured triangle
+// without depths, or whose perspective set-up failed, is affine and
+// routed as any other.
+//
+// The 64-bit route holds only what it uses to the range: of r, g, b and
+// of a 4- or 8-bit texture's u, v the integer part, floor(v / 2^40), held
+// to [floor(lo_k / 2^40), floor(hi_k / 2^40)], in 32 bits; which is the
+// integer part of the value held to [lo_k, hi_k], as the floor is
+// monotonic (v < lo_k: floor(v) <= floor(lo_k), and the floor of lo_k is
+// both; likewise above hi_k; between, floor(v) is between the bounds'
+// floors). |v| < 2^63, so floor(v / 2^40) fits an int. A 15-bit texture's
+// u and v are held in 64 bits, as its sub-texel takes their fractions.
 void apply_htri(uint base, int y, int x0)
 {
     int xl, xr;
@@ -270,23 +362,25 @@ void apply_htri(uint base, int y, int x0)
 
     int n = int(pc.n);
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
-    bool textured = staging[base + REC_DEPTH] != 0u;
+    uint tdepth = staging[base + REC_DEPTH];
+    bool textured = tdepth != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
     bool wide = !persp && (FORCE_WIDE || (mode & RM_WIDE) != 0u);
     int semi_mode = rec_int(base, 7u);
+    int fc[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u)); // flat
     // 64 bits: perspective's values and steps, or a narrow triangle's
-    int64_t pv[5], pst[5], e[5];
+    int64_t pv[5], pst[5];
+    uint last_uv = ~0u, last_texel = 0u;
     zseg zs = zseg(0, 0, -1, jbi_w_from32(0), jbi_w_from32(0), jbi_w_from32(0));
 
     for (uint k = 0u; k < 5u; ++k) {
         pv[k] = jbi_w_from32(0);
         pst[k] = pv[k];
     }
-    // Perspective: a loop of its own, so that the affine routes' values,
-    // 128-bit ones among them, are not live across persp_segment, which
-    // the device would otherwise give registers for at once; and a
-    // segment at a time, so that a wave's lanes call persp_segment
-    // together (draw.comp, apply_tri).
+    // Perspective: a loop of its own, so that the affine routes' values
+    // are not live across persp_segment, which the device would otherwise
+    // give registers for at once; and a segment at a time, so that a
+    // wave's lanes call persp_segment together (draw.comp, apply_tri).
     if (persp) {
         int next = lo;
         bool held = false;
@@ -295,54 +389,60 @@ void apply_htri(uint base, int y, int x0)
         for (int x = lo; x < hi;) {
             persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends);
             for (int stop = min(next, hi); x < stop; ++x) {
-                htri_pixel(base, x, y, x0, pv, mode, gouraud, textured, semi_mode, set_mask, xl,
-                           xr, zs);
+                htri_pixel_hf(base, x, y, x0, pv, fc, mode, gouraud, tdepth, semi_mode, set_mask,
+                              xl, xr, zs, last_uv, last_texel);
                 for (uint k = 0u; k < 5u; ++k)
                     pv[k] = jbi_w_addw64(pv[k], pst[k]);
             }
         }
         return;
     }
+    if (wide) {
+        apply_htri_wide(base, y, x0, xl, xr, lo, hi, mode, gouraud, tdepth, fc, semi_mode,
+                        set_mask);
+        return;
+    }
 
-    jbi_w128 v[5], st[5];
     int dxq = lo * 256 + 128 - 128 * n - rec_int(base, HT_AX);
     int dyq = y * 256 + 128 - 128 * n - rec_int(base, HT_AY);
+    int lo_i[5], hi_i[5];
+    int64_t lo_u = jbi_w_from32(0), hi_u = lo_u, lo_v = lo_u, hi_v = lo_u;
 
     for (uint k = 0u; k < 5u; ++k) {
-        v[k] = jbi_w2_from64(jbi_w_from32(0));
-        st[k] = v[k];
+        lo_i[k] = hf_int(rec_wide(base, HT_LO + 2u * k));
+        hi_i[k] = hf_int(rec_wide(base, HT_HI + 2u * k));
         if (!(k < 3u ? gouraud : textured))
             continue;
-        // a0 2^40 + 2^39 (half a unit) + 2^20 (HBIAS)
-        int64_t at0 = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(rec_int(base, HT_A0 + k)),
-                                                jbi_w_join64(0u, 256u)),
-                                   jbi_w_join64(1u << 20, 128u));
-
-        if (!wide) {
-            pst[k] = rec_wide(base, HT_SX + 4u * k);
-            pv[k] = hvalue64(at0, pst[k], rec_wide(base, HT_SY + 4u * k), dxq, dyq);
-            continue;
-        }
-        st[k] = rec_w128(base, HT_SX + 4u * k);
-        v[k] = jbi_w2_add(jbi_w2_sar(jbi_w2_add(jbi_w2_mul32(st[k], dxq),
-                                                jbi_w2_mul32(rec_w128(base, HT_SY + 4u * k), dyq)),
-                                     8),
-                          jbi_w2_from64(at0));
+        pst[k] = rec_wide(base, HT_SX + 4u * k);
+        pv[k] = hvalue64(htri_at0(base, k), pst[k], rec_wide(base, HT_SY + 4u * k), dxq, dyq);
+    }
+    if (tdepth == 15u) {
+        lo_u = rec_wide(base, HT_LO + 6u);
+        hi_u = rec_wide(base, HT_HI + 6u);
+        lo_v = rec_wide(base, HT_LO + 8u);
+        hi_v = rec_wide(base, HT_HI + 8u);
     }
     for (int x = lo; x < hi; ++x) {
-        for (uint k = 0u; k < 5u; ++k) {
-            int64_t a = rec_wide(base, HT_LO + 2u * k), b = rec_wide(base, HT_HI + 2u * k);
+        uint u = 0u, v = 0u;
+        int su = 0, sv = 0;
 
-            // held to [a, b] (a <= b): the 64-bit value, or the 128-bit one
-            e[k] = wide ? jbi_w2_clamp64(v[k], a, b) : (pv[k] < a ? a : pv[k] > b ? b : pv[k]);
+        if (tdepth == 15u) {
+            int64_t eu = clamp(pv[3], lo_u, hi_u), ev = clamp(pv[4], lo_v, hi_v);
+
+            u = uint(hf_int(eu));
+            v = uint(hf_int(ev));
+            su = hf_sub(eu, n);
+            sv = hf_sub(ev, n);
+        } else if (textured) {
+            u = uint(clamp(hf_int(pv[3]), lo_i[3], hi_i[3]));
+            v = uint(clamp(hf_int(pv[4]), lo_i[4], hi_i[4]));
         }
-        htri_pixel(base, x, y, x0, e, mode, gouraud, textured, semi_mode, set_mask, xl, xr, zs);
-        for (uint k = 0u; k < 5u; ++k) {
-            if (wide)
-                v[k] = jbi_w2_add(v[k], st[k]);
-            else
-                pv[k] = jbi_w_addw64(pv[k], pst[k]);
-        }
+        htri_pixel(base, x, y, x0, gouraud ? clamp(hf_int(pv[0]), lo_i[0], hi_i[0]) : fc[0],
+                   gouraud ? clamp(hf_int(pv[1]), lo_i[1], hi_i[1]) : fc[1],
+                   gouraud ? clamp(hf_int(pv[2]), lo_i[2], hi_i[2]) : fc[2], u, v, su, sv, mode,
+                   tdepth, semi_mode, set_mask, xl, xr, zs, last_uv, last_texel);
+        for (uint k = 0u; k < 5u; ++k)
+            pv[k] = jbi_w_addw64(pv[k], pst[k]);
     }
 }
 

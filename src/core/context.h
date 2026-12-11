@@ -275,5 +275,9 @@ void jbi_set_zclass(jb_context *ctx, int zclass, int zexp, int zrect);
 size_t jbi_scanout_bytes(const jb_context *ctx);
 int jbi_scanout(jb_context *ctx, int x, int y, int w, int h, int rgb24, int enabled,
                 void *pixels, int *width, int *height, int *stride);
+/* backend.h's scanout_rgba, shown: 0 where the backend has none or the
+   area is 24-bit, having done nothing. */
+int jbi_scanout_rgba(jb_context *ctx, int x, int y, int w, int h, int rgb24, jbi_widen_fn widen,
+                     unsigned opaque, uint8_t *rgba, int *width, int *height);
 
 #endif

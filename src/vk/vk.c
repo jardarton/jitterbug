@@ -1174,6 +1174,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->base.checkpoint_begin = vk_checkpoint_begin;
     s->base.checkpoint_rollback = vk_checkpoint_rollback;
     s->base.scanout = jbi_vk_op_scanout;
+    s->base.scanout_rgba = jbi_vk_op_scanout_rgba;
     s->base.depth = vk_depth;
     s->base.depth_scanout = jbi_vk_op_depth_scanout;
     s->test.plane_size = test_plane_size;

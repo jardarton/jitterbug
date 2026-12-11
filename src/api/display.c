@@ -245,6 +245,16 @@ static void widen555_mask(const uint8_t *restrict src, uint8_t *restrict dst, si
     widen555(src, dst, n, 0u);
 }
 
+/* backend.h's jbi_widen_fn, for a backend that widens as it reads a frame
+   out (scanout_rgba): the same bytes as jbi_frame_rgba's. */
+static void widen_rows(const uint8_t *src, uint8_t *dst, size_t n, unsigned opaque)
+{
+    if (opaque)
+        widen555_opaque(src, dst, n);
+    else
+        widen555_mask(src, dst, n);
+}
+
 void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
 {
     unsigned opaque = mode == JB_FRAME_ALPHA_MASK ? 0u : 255u;
@@ -332,12 +342,18 @@ const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
     }
     /* The backend writes 2 (15-bit) or 3 (24-bit) bytes a pixel into the
        start of the buffer (backend.h, scanout), widened here in place
-       (jbi_frame_rgba), with A by the frame alpha mode. */
+       (jbi_frame_rgba), with A by the frame alpha mode; or, shown and
+       15-bit, widens them itself as it reads them out where it can
+       (scanout_rgba: no copy of the 15-bit frame first). */
     f = a->frame;
-    format = jbi_scanout(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
-                         !a->display_off, f, &fw, &fh, &stride);
-    jbi_frame_rgba(f, (size_t)fw * (size_t)fh, format, !a->display_off, a->frame_alpha);
-    (void)stride; /* fw x 2 or x 3: the rows are not padded */
+    if (a->display_off ||
+        !jbi_scanout_rgba(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24, widen_rows,
+                          a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u, f, &fw, &fh)) {
+        format = jbi_scanout(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
+                             !a->display_off, f, &fw, &fh, &stride);
+        jbi_frame_rgba(f, (size_t)fw * (size_t)fh, format, !a->display_off, a->frame_alpha);
+        (void)stride; /* fw x 2 or x 3: the rows are not padded */
+    }
     if (width != NULL)
         *width = fw;
     if (height != NULL)

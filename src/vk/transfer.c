@@ -457,8 +457,10 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
  * 3w bytes of 1x row (y + r) mod 512 from the byte address of x,
  * wrapping at the row's 2048 bytes, as the display fetch reads them. The
  * CPU copies the rows into the frame (one copy where no row was rounded
- * up), and in 24-bit mode above 1x repeats each byte triple N times and
- * each row N times, as soft does.
+ * up), or for jb_frame widens 15-bit ones to RGBA8 straight from the
+ * readback buffer (scanout_rgba: one pass over the frame, not a copy and
+ * then another), and in 24-bit mode above 1x repeats each byte triple N
+ * times and each row N times, as soft does.
  *
  * The readback buffer is 1 MiB at first, and grows to hold a frame the
  * first time one needs more (rounded up to whole MiB: a 320 x 240 one at
@@ -557,6 +559,130 @@ static void scanout_dispatch(jbi_vk *s, const uint32_t *push, uint32_t push_size
     ++s->dispatches;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Depth (vk.c, "Depth") */
+
+/*
+ * The depth plane's rows y..y + rows - 1 of the pass displayed (its own
+ * rows, wrapping at its 512N), each the w pixels from column x (wrapping
+ * at 1024N): the pixels inside the window copied from the pool's buffer
+ * straight into the readback buffer from byte at, rows w pixels apart,
+ * at their places (two runs a row at most, where the row wraps; runs that
+ * follow on in both buffers, whole rows of a window the area's width,
+ * one copy), the rest left for depth_out to fill; its rows copied in
+ * pieces of as many as a submission's work holds (as pack's dispatches,
+ * below: a unit for every two bytes copied, so 2^24 units are some 1,600
+ * rows of an 8x frame 5,120 wide), each its own copy command. Leaves the
+ * last command buffer recorded in *c. 0 once the device failed.
+ */
+static int depth_record(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t rows,
+                        VkDeviceSize at, VkCommandBuffer *c)
+{
+    enum { REGIONS = 256 };
+    uint32_t n = (uint32_t)s->scale, pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n;
+    uint32_t zw = (uint32_t)s->zwin * n;
+    VkDeviceSize row = (VkDeviceSize)w * 4;
+    /* work: a unit a pixel copied, two bytes each (draw.c, "Work") */
+    uint64_t work = (uint64_t)w * 2 * JBI_VK_WORK_MOVE;
+    VkBufferCopy regions[REGIONS];
+
+    for (uint32_t j = 0; j < rows;) {
+        uint32_t pieces = jbi_vk_pieces(s, work, rows - j), nr = 0, off;
+
+        if (pieces == 0 || !jbi_vk_reserve_work(s, 0, (uint64_t)pieces * work, &off))
+            return 0;
+        *c = jbi_vk_cmd(s);
+        if (*c == VK_NULL_HANDLE)
+            return 0;
+        s->batches[s->open].reads_back = 1;
+        for (uint32_t k = j; k < j + pieces; ++k) {
+            uint32_t pr = (y + k) % ph;
+            /* the row's runs: [x, pw) then [0, ...) where it wraps */
+            uint32_t first = w < pw - x ? w : pw - x;
+            uint32_t run_x[2] = {x, 0}, run_c[2] = {0, first}, run_n[2] = {first, w - first};
+
+            for (int q = 0; q < 2; ++q) {
+                uint32_t len = run_n[q];
+                VkDeviceSize src, dst;
+
+                if (run_x[q] >= zw || len == 0)
+                    continue;
+                if (run_x[q] + len > zw)
+                    len = zw - run_x[q];
+                src = JBI_VK_DEPTH_AT + ((VkDeviceSize)pr * zw + run_x[q]) * 4;
+                dst = at + (VkDeviceSize)k * row + (VkDeviceSize)run_c[q] * 4;
+                if (nr > 0 && regions[nr - 1].srcOffset + regions[nr - 1].size == src &&
+                    regions[nr - 1].dstOffset + regions[nr - 1].size == dst) {
+                    regions[nr - 1].size += (VkDeviceSize)len * 4;
+                    continue;
+                }
+                if (nr == REGIONS) {
+                    if (!s->drop_readbacks)
+                        s->dev.vk.CmdCopyBuffer(*c, s->pool.buf, s->readback.buf, nr, regions);
+                    nr = 0;
+                }
+                regions[nr].srcOffset = src;
+                regions[nr].dstOffset = dst;
+                regions[nr].size = (VkDeviceSize)len * 4;
+                ++nr;
+            }
+        }
+        if (nr > 0 && !s->drop_readbacks)
+            s->dev.vk.CmdCopyBuffer(*c, s->pool.buf, s->readback.buf, nr, regions);
+        ++s->copies;
+        j += pieces;
+    }
+    return 1;
+}
+
+/* depth_record's rows read back, from `from`, into dst (w apart): the
+   runs' pixels inside the window as they are, the rest +INFINITY. */
+static void depth_out(const jbi_vk *s, uint32_t x, uint32_t w, uint32_t rows,
+                      const uint32_t *from, uint32_t *dst)
+{
+    uint32_t n = (uint32_t)s->scale, pw = JBI_VRAM_W * n, zw = (uint32_t)s->zwin * n;
+    uint32_t first = w < pw - x ? w : pw - x;
+
+    for (uint32_t k = 0; k < rows; ++k, from += w, dst += w)
+        for (int q = 0; q < 2; ++q) {
+            uint32_t px = q == 0 ? x : 0, at = q == 0 ? 0 : first;
+            uint32_t len = q == 0 ? first : w - first;
+            uint32_t in = px >= zw ? 0 : px + len <= zw ? len : zw - px;
+
+            memcpy(dst + at, from + at, (size_t)in * sizeof *dst);
+            for (uint32_t i = in; i < len; ++i)
+                dst[at + i] = 0x7f800000u;
+        }
+}
+
+/*
+ * depth_record's rows read back into dst, in bands of the rows the
+ * readback buffer holds (grown to the whole where it can be, as a
+ * scanout's), a readback each. 0 once the device failed. Waits.
+ */
+static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t rows,
+                      uint32_t *dst)
+{
+    uint32_t ph = JBI_VRAM_H * (uint32_t)s->scale, band;
+    VkDeviceSize row = (VkDeviceSize)w * 4;
+
+    (void)readback_hold(s, row * rows);
+    band = (uint32_t)(s->readback.size / row);
+    for (uint32_t r = 0; r < rows; r += band) {
+        uint32_t count = rows - r < band ? rows - r : band;
+        VkCommandBuffer c = VK_NULL_HANDLE;
+
+        if (!depth_record(s, x, (y + r) % ph, w, count, 0, &c) ||
+            !readback_wait(s, c, row * count))
+            return 0;
+        depth_out(s, x, w, count, s->readback.map, dst + (size_t)r * w);
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Scanout's frames */
+
 /* A frame's packed rows (above): `rows` of `pitch` words each, of `width`
    pixels (15-bit) or bytes (24-bit) from (x, y) in the plane, wrapping,
    each row `work` units. Calls out(user, r, count, from) for each pass's
@@ -608,6 +734,8 @@ typedef struct {
     size_t stride; /* the frame's row, in bytes */
     uint32_t pitch; /* the readback buffer's, in words */
     uint32_t n, w;  /* the scale; 24-bit: the display pixels a row */
+    jbi_widen_fn widen; /* scanout_rgba's, with opaque */
+    unsigned opaque;
 } frame_rows;
 
 /* 15-bit rows, as they are. */
@@ -622,6 +750,23 @@ static void out_15(void *user, uint32_t r, uint32_t count, const uint8_t *from)
     }
     for (uint32_t k = 0; k < count; ++k, d += f->stride, from += f->pitch * 4)
         memcpy(d, from, f->stride);
+}
+
+/* 15-bit rows widened to RGBA8 as they are read (scanout_rgba): rows of
+   f->stride bytes, w N pixels each, in one run where no row was rounded
+   up. */
+static void out_rgba(void *user, uint32_t r, uint32_t count, const uint8_t *from)
+{
+    const frame_rows *f = user;
+    size_t wn = (size_t)f->w * f->n;
+    uint8_t *d = f->frame + r * f->stride;
+
+    if ((size_t)f->pitch * 2 == wn) {
+        f->widen(from, d, count * wn, f->opaque);
+        return;
+    }
+    for (uint32_t k = 0; k < count; ++k, d += f->stride, from += f->pitch * 4)
+        f->widen(from, d, wn, f->opaque);
 }
 
 /* 24-bit 1x rows: above 1x each display pixel's three bytes N times, and
@@ -645,6 +790,17 @@ static void out_24(void *user, uint32_t r, uint32_t count, const uint8_t *from)
     }
 }
 
+/* A 15-bit frame of the display area w x h at 1x pixel (x, y) (wrapped)
+   through out, from the scaled plane above 1x, the 1x plane at 1x. */
+static int pack_15(jbi_vk *s, uint32_t x, uint32_t y, int w, int h, rows_out out, frame_rows *f)
+{
+    uint32_t n = (uint32_t)s->scale, wn = (uint32_t)w * n;
+
+    f->pitch = (wn + 1) / 2;
+    return pack(s, 0, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, x * n, y * n, wn, (uint32_t)h * n,
+                f->pitch, wn * JBI_VK_WORK_MOVE, out, f);
+}
+
 /* As src/soft/scanout.c: the default area and limits shared with it
    (jbi_display_area); a 15-bit frame from the scaled plane above 1x, a
    24-bit one (and any at 1x) from the 1x plane, packed on the device
@@ -665,12 +821,7 @@ int jbi_vk_op_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_
     f.n = (uint32_t)n;
     f.w = (uint32_t)w;
     if (enabled && !rgb24) {
-        uint32_t wn = (uint32_t)(w * n);
-
-        f.pitch = (wn + 1) / 2;
-        ok = pack(s, 0, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, x * (uint32_t)n,
-                  y * (uint32_t)n, wn, (uint32_t)(h * n), f.pitch, wn * JBI_VK_WORK_MOVE, out_15,
-                  &f);
+        ok = pack_15(s, x, y, w, h, out_15, &f);
     } else if (enabled) {
         uint32_t bytes = (uint32_t)w * 3;
 
@@ -686,99 +837,40 @@ int jbi_vk_op_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_
     return rgb24 ? JBI_SCANOUT_RGB24 : JBI_SCANOUT_BGR555;
 }
 
-/* ------------------------------------------------------------------------ */
-/* Depth (vk.c, "Depth") */
-
-/*
- * The depth plane's rows y..y + rows - 1 of the pass displayed (its own
- * rows, wrapping at its 512N), each the w pixels from column x (wrapping
- * at 1024N), into dst (w apart): the pixels inside the window from the
- * pool's buffer, copied straight into the readback buffer at their places
- * (two runs a row at most, where the row wraps), the rest +INFINITY; in
- * bands of the rows the readback buffer holds (grown to the whole where
- * it can be, as a scanout's), a readback each, its rows copied in pieces
- * of as many as a submission's work holds (as pack's dispatches: a unit
- * for every two bytes copied, so 2^24 units are some 1,600 rows of an 8x
- * frame 5,120 wide). 0 once the device failed. Waits.
- */
-static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t rows,
-                      uint32_t *dst)
+/* backend.h's scanout_rgba: jbi_vk_op_scanout's 15-bit frame, shown,
+   widened as its rows are read back (out_rgba), black (A opaque) where
+   the device failed, as scanout's zeros widened. */
+int jbi_vk_op_scanout_rgba(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_mode,
+                           jbi_widen_fn widen, unsigned opaque, uint8_t *rgba, int *width,
+                           int *height)
 {
-    enum { REGIONS = 256 };
-    uint32_t n = (uint32_t)s->scale, pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n;
-    uint32_t zw = (uint32_t)s->zwin * n, band;
-    VkDeviceSize row = (VkDeviceSize)w * 4;
-    /* work: a unit a pixel copied, two bytes each (draw.c, "Work") */
-    uint64_t work = (uint64_t)w * 2 * JBI_VK_WORK_MOVE;
-    VkBufferCopy regions[REGIONS];
+    jbi_vk *s = (jbi_vk *)b;
+    frame_rows f;
+    int w, h, rgb24, n = s->scale;
+    uint32_t x = (uint32_t)x0 & (JBI_VRAM_W - 1), y = (uint32_t)y0 & (JBI_VRAM_H - 1);
 
-    (void)readback_hold(s, row * rows);
-    band = (uint32_t)(s->readback.size / row);
-    for (uint32_t r = 0; r < rows; r += band) {
-        uint32_t count = rows - r < band ? rows - r : band;
-        VkCommandBuffer c = VK_NULL_HANDLE;
-
-        /* The band's rows in pieces of as many as the open batch has room
-           for (draw.c, "Work"), each its own copy command. */
-        for (uint32_t j = 0; j < count;) {
-            uint32_t pieces = jbi_vk_pieces(s, work, count - j), nr = 0, off;
-
-            if (pieces == 0 || !jbi_vk_reserve_work(s, 0, (uint64_t)pieces * work, &off))
-                return 0;
-            c = jbi_vk_cmd(s);
-            if (c == VK_NULL_HANDLE)
-                return 0;
-            s->batches[s->open].reads_back = 1;
-            for (uint32_t k = j; k < j + pieces; ++k) {
-                uint32_t pr = (y + r + k) % ph;
-                /* the row's runs: [x, pw) then [0, ...) where it wraps */
-                uint32_t first = w < pw - x ? w : pw - x;
-                uint32_t run_x[2] = {x, 0}, run_c[2] = {0, first}, run_n[2] = {first, w - first};
-
-                for (int q = 0; q < 2; ++q) {
-                    uint32_t len = run_n[q];
-
-                    if (run_x[q] >= zw || len == 0)
-                        continue;
-                    if (run_x[q] + len > zw)
-                        len = zw - run_x[q];
-                    regions[nr].srcOffset =
-                        JBI_VK_DEPTH_AT + ((VkDeviceSize)pr * zw + run_x[q]) * 4;
-                    regions[nr].dstOffset = (VkDeviceSize)k * row + (VkDeviceSize)run_c[q] * 4;
-                    regions[nr].size = (VkDeviceSize)len * 4;
-                    if (++nr == REGIONS) {
-                        if (!s->drop_readbacks)
-                            s->dev.vk.CmdCopyBuffer(c, s->pool.buf, s->readback.buf, nr, regions);
-                        nr = 0;
-                    }
-                }
-            }
-            if (nr > 0 && !s->drop_readbacks)
-                s->dev.vk.CmdCopyBuffer(c, s->pool.buf, s->readback.buf, nr, regions);
-            ++s->copies;
-            j += pieces;
+    jbi_display_area(w0, h0, rgb24_mode, &w, &h, &rgb24);
+    if (rgb24)
+        return 0;
+    jbi_policy_scanout(&s->policy, x0, y0, w, h, 0, 1);
+    f.frame = rgba;
+    f.stride = (size_t)w * n * 4;
+    f.n = (uint32_t)n;
+    f.w = (uint32_t)w;
+    f.widen = widen;
+    f.opaque = opaque;
+    if (!pack_15(s, x, y, w, h, out_rgba, &f))
+        for (size_t i = 0; i < (size_t)w * n * h * n; ++i) {
+            rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = 0;
+            rgba[4 * i + 3] = (uint8_t)opaque;
         }
-        if (!readback_wait(s, c, row * count))
-            return 0;
-        for (uint32_t k = 0; k < count; ++k) {
-            const uint32_t *from = (const uint32_t *)s->readback.map + (size_t)k * w;
-            uint32_t *d = dst + (size_t)(r + k) * w;
-            uint32_t first = w < pw - x ? w : pw - x;
-
-            /* the runs' pixels in the window from the readback, the rest far */
-            for (int q = 0; q < 2; ++q) {
-                uint32_t px = q == 0 ? x : 0, at = q == 0 ? 0 : first;
-                uint32_t len = q == 0 ? first : w - first;
-                uint32_t in = px >= zw ? 0 : px + len <= zw ? len : zw - px;
-
-                memcpy(d + at, from + at, (size_t)in * sizeof *d);
-                for (uint32_t i = in; i < len; ++i)
-                    d[at + i] = 0x7f800000u;
-            }
-        }
-    }
+    *width = w * n;
+    *height = h * n;
     return 1;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Depth scanouts */
 
 /* As soft's jbi_soft_depth_scanout: the display area's rows of 1x pixels,
    each N rows of the plane, and its columns each N of it, wrapping at the
@@ -788,13 +880,13 @@ void jbi_vk_op_depth_scanout(jbi_backend *b, int x0, int y0, int w, int h, uint3
 {
     jbi_vk *s = (jbi_vk *)b;
     uint32_t n = (uint32_t)s->scale, wn = (uint32_t)w * n;
-    size_t count = (size_t)wn * (size_t)h * n;
+    uint32_t x = ((uint32_t)x0 & (JBI_VRAM_W - 1)) * n, y = ((uint32_t)y0 & (JBI_VRAM_H - 1)) * n;
+    uint32_t rows = (uint32_t)h * n;
+    size_t count = (size_t)wn * rows;
 
     jbi_policy_flush(&s->policy);
     jbi_vk_draw_queue(s);
-    if (s->zwin <= 0 ||
-        !depth_rows(s, ((uint32_t)x0 & (JBI_VRAM_W - 1)) * n,
-                    ((uint32_t)y0 & (JBI_VRAM_H - 1)) * n, wn, (uint32_t)h * n, dst))
+    if (s->zwin <= 0 || !depth_rows(s, x, y, wn, rows, dst))
         for (size_t i = 0; i < count; ++i)
             dst[i] = 0x7f800000u;
 }

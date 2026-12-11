@@ -231,3 +231,11 @@ int jbi_scanout(jb_context *ctx, int x, int y, int w, int h, int rgb24, int enab
     return ctx->backend->scanout(ctx->backend, x, y, w, h, rgb24, enabled, pixels, width, height,
                                  stride);
 }
+
+int jbi_scanout_rgba(jb_context *ctx, int x, int y, int w, int h, int rgb24, jbi_widen_fn widen,
+                     unsigned opaque, uint8_t *rgba, int *width, int *height)
+{
+    return ctx->backend->scanout_rgba != NULL &&
+           ctx->backend->scanout_rgba(ctx->backend, x, y, w, h, rgb24, widen, opaque, rgba, width,
+                                      height);
+}

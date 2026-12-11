@@ -753,7 +753,9 @@
       # first-light in a raylib window with a settings menu. Its
       # --self-test (the settings layer, without a window) runs as it
       # builds, on lavapipe with Khronos' validation layer, and must
-      # compare frames drawn on Vulkan (--require-vulkan). The only build
+      # compare frames drawn on Vulkan (--require-vulkan); then its
+      # --gl-test (raylib's shapes composited with the frame by OpenGL, in
+      # a hidden window), on Mesa's llvmpipe under Xvfb. The only build
       # with raylib and raygui (checks.raylib-settings); the library's
       # builds leave the example out. Running the window needs the
       # system's OpenGL driver (on NixOS, /run/opengl-driver).
@@ -783,7 +785,10 @@
           ];
           ninjaFlags = [ "raylib-settings" ];
           doCheck = true;
-          nativeCheckInputs = [ pkgs.vulkan-validation-layers ];
+          nativeCheckInputs = [
+            pkgs.vulkan-validation-layers
+            pkgs.xvfb-run
+          ];
           checkPhase = ''
             runHook preCheck
             HOME=$TMPDIR VK_DRIVER_FILES=${lavapipeIcd pkgs} VK_LOADER_LAYERS_DISABLE='~implicit~' \
@@ -792,6 +797,14 @@
               | tee self-test.log
             [ "''${PIPESTATUS[0]}" = 0 ]
             if grep -q "Vulkan validation error" self-test.log; then exit 1; fi
+            # The composite's pixels on OpenGL: Mesa's GLX (llvmpipe) for
+            # libglvnd, on Xvfb; it must run here, not skip (77).
+            HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR LD_LIBRARY_PATH=${pkgs.mesa}/lib \
+              __GLX_VENDOR_LIBRARY_NAME=mesa \
+              LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri \
+              xvfb-run -a -s "-screen 0 640x480x24" \
+              examples/raylib-settings/raylib-settings --gl-test 2>&1 | tee gl-test.log
+            [ "''${PIPESTATUS[0]}" = 0 ]
             runHook postCheck
           '';
           installPhase = ''

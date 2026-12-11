@@ -837,9 +837,14 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
-        memcpy(rec, &r, sizeof r);
-        if (!jbi_rec_tri_z(&z, &r, &q, &ps))
+        /* no depth part, so no depths: the shader would read one past
+         * the record (a set-up that failed above fails here first) */
+        if (!jbi_rec_tri_z(&z, &r, &q, &ps)) {
+            r.d.mode &= ~JBI_RM_ZINTERP;
+            memcpy(rec, &r, sizeof r);
             return TRI_WORDS;
+        }
+        memcpy(rec, &r, sizeof r);
         if (r.d.mode & JBI_RM_PERSP)
             depth_share(s, &z, &r.persp);
         memcpy(rec + TRI_WORDS, &z, sizeof z);
@@ -886,9 +891,14 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
-        memcpy(rec, &r, sizeof r);
-        if (!jbi_rec_htri_z(&z, &r, &q, &ps))
+        /* no depth part, so no depths: the shader would read one past
+         * the record (a set-up that failed above fails here first) */
+        if (!jbi_rec_htri_z(&z, &r, &q, &ps)) {
+            r.d.mode &= ~JBI_RM_ZINTERP;
+            memcpy(rec, &r, sizeof r);
             return HTRI_WORDS;
+        }
+        memcpy(rec, &r, sizeof r);
         if (r.d.mode & JBI_RM_PERSP)
             depth_share(s, &z, &r.persp);
         memcpy(rec + HTRI_WORDS, &z, sizeof z);

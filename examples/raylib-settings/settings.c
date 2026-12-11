@@ -100,10 +100,59 @@ static void clamp(const rs_app *a, rs_settings *s)
 }
 
 /*
+ * Reads back the frame sc drew: *pixels (jb_frame's), *w x *h, and with
+ * depth its depths (jb_frame_depth's, the same size; depth NULL: not
+ * read), then takes the context's sticky error (jb_check), so that a
+ * readback that failed, or a device lost while reading (whose buffers are
+ * still there, black and +INFINITY), is not taken for a frame. JB_OK; or
+ * the failure, why it in why, and nothing in *pixels and *depth.
+ */
+static jb_result read_back(fl_scene *sc, int with_depth, const uint8_t **pixels,
+                           const float **depth, int *w, int *h, char *why, size_t n)
+{
+    const char *detail = "";
+    jb_result r = JB_OK;
+    int dw, dh;
+
+    if (depth != NULL)
+        *depth = NULL;
+    if ((*pixels = fl_scene_frame(sc, w, h)) == NULL) {
+        r = JB_ERROR_OUT_OF_MEMORY;
+        snprintf(why, n, "not read back");
+    } else if (with_depth && depth != NULL &&
+               ((*depth = jb_frame_depth(sc->jb, &dw, &dh)) == NULL || dw != *w || dh != *h)) {
+        if (*depth == NULL) {
+            r = JB_ERROR_OUT_OF_MEMORY;
+            snprintf(why, n, "no depths");
+        } else {
+            r = JB_ERROR_UNSUPPORTED;
+            snprintf(why, n, "depths %d x %d for a frame %d x %d", dw, dh, *w, *h);
+        }
+    }
+    /* Whatever failed is latched; and a device lost reading back is
+       latched too (from then on), the reads themselves being "done". */
+    {
+        jb_result c = jb_check(sc->jb, &detail);
+
+        if (c != JB_OK) {
+            r = c;
+            snprintf(why, n, "%s", detail[0] ? detail : jb_result_string(c));
+        }
+    }
+    if (r != JB_OK) {
+        *pixels = NULL, *w = *h = 0;
+        if (depth != NULL)
+            *depth = NULL;
+    }
+    return r;
+}
+
+/*
  * A new context with want, in the slot the scene is not in. It is made at
  * 1x, so the scale cannot decide which backend it gets, then given want's
  * switches, the scale capped by the device it is on, then it draws and
- * reads back the current frame. Only then does it replace the old one;
+ * reads back the current frame, and its depths with depth export
+ * (read_back). Only then does it replace the old one;
  * on any failure it is freed and the old one goes on as it was, a->message
  * saying why. software_why: make a software context whatever want's
  * backend, and that is the fallback's reason (a lost device).
@@ -116,8 +165,10 @@ static jb_result recreate(rs_app *a, const rs_settings *want, const char *softwa
     jb_vulkan_device dev;
     jb_config c;
     jb_result r;
-    int vulkan = s.backend == RS_VULKAN && software_why == NULL, on_vulkan, cap;
-    char note[160] = "";
+    int vulkan = s.backend == RS_VULKAN && software_why == NULL, on_vulkan, cap, w, h;
+    char note[160] = "", why[256] = "";
+    const uint8_t *px;
+    const float *z;
 
     clamp(a, &s);
     memset(&c, 0, sizeof c);
@@ -157,13 +208,15 @@ static jb_result recreate(rs_app *a, const rs_settings *want, const char *softwa
         r = jb_set_depth_export(next->jb, 1);
     if (r == JB_OK)
         r = fl_scene_draw(next, a->frame);
-    if (r == JB_OK && fl_scene_frame(next, NULL, NULL) == NULL)
-        r = JB_ERROR_OUT_OF_MEMORY;
+    if (r != JB_OK)
+        snprintf(why, sizeof why, "%s", jb_error_string(next->jb));
+    else
+        r = read_back(next, s.depth, &px, &z, &w, &h, why, sizeof why);
     a->capturing = 0;
     if (r != JB_OK) {
         snprintf(a->message, sizeof a->message,
                  "the new context could not draw (%s: %s); the old one goes on",
-                 jb_result_string(r), jb_error_string(next->jb));
+                 jb_result_string(r), why);
         fl_scene_free(next);
         return r;
     }
@@ -282,7 +335,7 @@ jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, const float
                   int *h)
 {
     jb_result r;
-    int dw, dh;
+    char why[256] = "";
 
     *pixels = NULL, *w = *h = 0;
     if (depth != NULL)
@@ -291,50 +344,30 @@ jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, const float
         return JB_ERROR_DEVICE_LOST;
     r = fl_scene_draw(a->scene, frame);
     a->frame = frame;
+    if (r != JB_OK)
+        snprintf(why, sizeof why, "%s", jb_error_string(a->scene->jb));
+    else
+        /* The frame, and its depths read right after it (jb_frame_depth
+           reads the plane when it is called). */
+        r = read_back(a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why);
     if (r == JB_ERROR_DEVICE_LOST && a->on_vulkan) {
-        char why[512];
+        char lost[512];
 
-        snprintf(why, sizeof why,
+        snprintf(lost, sizeof lost,
                  "%.256s failed while drawing (device lost): drawing in software; "
                  "Retry tries it again", a->on.name);
-        if (recreate(a, &a->now, why) != JB_OK) {
+        if (recreate(a, &a->now, lost) != JB_OK) {
             snprintf(a->frame_error, sizeof a->frame_error,
                      "device lost, and no software context instead: %.200s", a->message);
             a->stalled = 1;
             return r;
         }
-        r = JB_OK; /* recreate drew this frame on the new context */
+        /* recreate drew this frame on the new context and read it back */
+        r = read_back(a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why);
     }
     if (r != JB_OK) {
-        snprintf(a->frame_error, sizeof a->frame_error, "frame %u: %s", frame,
-                 jb_error_string(a->scene->jb));
+        snprintf(a->frame_error, sizeof a->frame_error, "frame %u: %s", frame, why);
         return r;
-    }
-    if ((*pixels = fl_scene_frame(a->scene, w, h)) == NULL) {
-        snprintf(a->frame_error, sizeof a->frame_error, "frame %u not read back: %s", frame,
-                 jb_error_string(a->scene->jb));
-        return JB_ERROR_OUT_OF_MEMORY;
-    }
-    /* Its depths, read right after it (jb_frame_depth reads the plane
-       when it is called): the same size as the frame, or the composite
-       could not use them. */
-    if (depth != NULL && a->now.depth) {
-        *depth = jb_frame_depth(a->scene->jb, &dw, &dh);
-        if (*depth == NULL || dw != *w || dh != *h) {
-            if (*depth == NULL) {
-                const char *why;
-
-                r = jb_check(a->scene->jb, &why);
-                snprintf(a->frame_error, sizeof a->frame_error, "frame %u: no depths: %s",
-                         frame, why[0] ? why : jb_error_string(a->scene->jb));
-            } else {
-                r = JB_ERROR_UNSUPPORTED;
-                snprintf(a->frame_error, sizeof a->frame_error,
-                         "frame %u: depths %d x %d for a frame %d x %d", frame, dw, dh, *w, *h);
-            }
-            *pixels = NULL, *depth = NULL, *w = *h = 0;
-            return r != JB_OK ? r : JB_ERROR_OUT_OF_MEMORY;
-        }
     }
     a->frame_error[0] = 0;
     return JB_OK;

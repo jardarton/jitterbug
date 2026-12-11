@@ -34,7 +34,7 @@ void draw_rect(uint base, int y, int x0)
     uint tv = uint(rec_int(base, 25u) + (y - rec_int(base, 23u)) * rec_int(base, 27u));
 
     for (int x = xl; x < xr; ++x) {
-        uint i = uint(x - x0), dst = px[i];
+        uint i = uint(x - x0), dst = px_get(i);
 
         if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
             continue;
@@ -95,9 +95,9 @@ uint line_pixel(uint base, int i, int x, int y, uint dst)
 void line_put(uint base, int i, int x, int y, int x0)
 {
     uint xi = uint(x - x0), mode = staging[base + 1u], z;
-    bool kept = (mode & RM_CHECK_MASK) != 0u && (px[xi] & 0x8000u) != 0u;
+    bool kept = (mode & RM_CHECK_MASK) != 0u && (px_get(xi) & 0x8000u) != 0u;
 
-    put(xi, line_pixel(base, i, x, y, px[xi]));
+    put(xi, line_pixel(base, i, x, y, px_get(xi)));
     if (DEPTH && !kept && (mode & RM_SEMI) == 0u && depth_line_bits(base, LINE_Z, i, z))
         zput(xi, z);
 }

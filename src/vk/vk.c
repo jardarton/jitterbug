@@ -1108,6 +1108,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->alloc = cfg->alloc;
     s->phantom_rects = opt != NULL && opt->phantom_rects;
     s->force_wide = opt != NULL && opt->force_wide;
+    s->px_shared = opt != NULL && opt->px_shared;
     s->drop_readbacks = opt != NULL && opt->drop_readbacks;
     s->readback_fixed = opt != NULL && opt->readback_fixed;
     s->batch_work = opt != NULL && opt->batch_work > 0 ? (uint64_t)opt->batch_work

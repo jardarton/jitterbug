@@ -142,6 +142,12 @@ typedef struct jbi_vk_options {
        scanout goes in bands of rows, a readback each (src/vk/transfer.c,
        "Scanout"), as where there is no memory for more. */
     int readback_fixed;
+    /* Tests only: where draw.comp keeps the pixels it draws (its
+       PX_SHARED): 0 by the device (workgroup memory, but on a CPU device
+       its own arrays: shaders.c), 1 workgroup memory on any device, so
+       that a CPU device's tests run that code too (backend_select.h,
+       vk-px-shared). */
+    int px_shared;
 } jbi_vk_options;
 
 /*

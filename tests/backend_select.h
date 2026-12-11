@@ -37,7 +37,13 @@
  *                     (jbi_vk_options.force_wide), the reference the
  *                     64-bit route (records not JBI_RM_WIDE) is compared
  *                     with on the device (parity_vk_wide_*), as
- *                     hires_wide compares soft's two.
+ *                     hires_wide compares soft's two;
+ *   vk-px-shared      the Vulkan backend keeping draw.comp's pixels in
+ *                     workgroup memory on any device
+ *                     (jbi_vk_options.px_shared), as it does on a GPU, so
+ *                     that a CPU device (lavapipe, which keeps them in
+ *                     arrays of each invocation's own) tests that code
+ *                     too (parity_px_shared_*_vk).
  * Any other name, or a backend that cannot be created (with why:
  * unsupported or out of memory), also fails with exit status 2.
  *

@@ -66,7 +66,10 @@ uint persp_word(uint p, uint w)
 #include "depth.glsl"
 #endif
 
-layout(local_size_x = 128) in;
+// A workgroup's invocations (main, and draw.c's dispatches: 1024 pixels of
+// a bin a workgroup, eight an invocation).
+#define GROUP 128u
+layout(local_size_x = GROUP) in;
 
 layout(push_constant) uniform Push {
     uint recs;   // word of the first record in staging
@@ -120,6 +123,9 @@ layout(constant_id = 0) const bool FORCE_WIDE = false;
 // quarter of the waves or less. shaders.c sets both for every pipeline.
 layout(constant_id = 1) const bool PERSP = true;
 layout(constant_id = 2) const bool SCALED = false;
+// Where the pixels being drawn are kept (px_get, below): workgroup memory,
+// or the invocation's own arrays (shaders.c chooses).
+layout(constant_id = 3) const bool PX_SHARED = true;
 // DEPTH: the pipeline writes depth export's depth (depth.glsl, below):
 // the pass displayed's records' (JBI_RM_ZCONST, JBI_RM_ZINTERP) and every
 // fill's +INFINITY. draw.c binds a DEPTH pipeline to every dispatch of the
@@ -142,18 +148,49 @@ const bool DEPTH = false;
 // jbi_dither_matrix (src/soft/raster.c), row-major.
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
 
-// The eight pixels being drawn, from px_at, the word of the first, in the
-// plane of the pass (SCALED); serial: each pixel changed goes to that
-// plane at once (above).
+// The eight pixels being drawn (px_get, px_set), from px_at, the word of
+// the first, in the plane of the pass (SCALED); serial: each pixel changed
+// goes to that plane at once (above). DEPTH: the eight pixels' column and
+// row in the plane, the depths written to them (zpx, those in zmask),
+// each written at once when serial and else after the dispatch's records
+// (main).
+//
+// With PX_SHARED, both in workgroup memory, not in arrays of the
+// invocation's own: the drawing functions index them by a pixel's column,
+// not a constant, and a GPU's driver keeps a small array in registers and
+// reads one entry by selecting among all eight (radv: a run of
+// conditional moves for every read and write), where workgroup memory is
+// one load or store. Pixel i of invocation l is word i GROUP + l, so that
+// a wave's invocations, which index the same i, read consecutive words.
+// 4 KiB (8 KiB with depth), within the 16 KiB every Vulkan device gives a
+// workgroup (maxComputeSharedMemorySize). Each invocation reads only its
+// own words (a serial dispatch's invocation 0 alone), so no barrier is
+// needed. Without PX_SHARED (a CPU device: shaders.c), the arrays px and
+// zpx; either way the same values, and the other's storage is compiled
+// out.
+shared uint px_shared[8u * GROUP];
 uint px[8];
 uint px_at;
 bool px_serial;
-// DEPTH: the eight pixels' column and row in the plane, the depths
-// written to them (zpx, those in zmask), each written at once when
-// serial and else after the dispatch's records (main).
 int px_x, px_y;
+#ifdef JB_DEPTH_EXPORT
+shared uint zpx_shared[8u * GROUP];
 uint zpx[8];
+#endif
 uint zmask;
+
+uint px_get(uint i)
+{
+    return PX_SHARED ? px_shared[i * GROUP + gl_LocalInvocationID.x] : px[i];
+}
+
+void px_set(uint i, uint p)
+{
+    if (PX_SHARED)
+        px_shared[i * GROUP + gl_LocalInvocationID.x] = p;
+    else
+        px[i] = p;
+}
 
 int rec_int(uint base, uint w)
 {
@@ -214,9 +251,9 @@ uint blend(uint back, int r, int g, int b, int mode)
 // Pixel i of px becomes p; serial, its word goes to its plane at once.
 void put(uint i, uint p)
 {
-    px[i] = p;
+    px_set(i, p);
     if (px_serial) {
-        uint w = px[i & ~1u] | px[i | 1u] << 16;
+        uint w = px_get(i & ~1u) | px_get(i | 1u) << 16;
 
         if (SCALED)
             hvram[px_at + (i >> 1u)] = w;
@@ -260,7 +297,10 @@ uint plane_word(uint k)
 // Pixel i of px gets depth bits z (only where DEPTH: callers test it).
 void zput(uint i, uint z)
 {
-    zpx[i] = z;
+    if (PX_SHARED)
+        zpx_shared[i * GROUP + gl_LocalInvocationID.x] = z;
+    else
+        zpx[i] = z;
     zmask |= 1u << i;
     if (px_serial)
         depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
@@ -540,7 +580,7 @@ void apply_tri(uint base, int y, int x0)
         if (persp)
             persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next, held, ends);
         for (int stop = persp ? min(next, hi) : hi; x < stop; ++x) {
-            uint i = uint(x - x0), dst = px[i];
+            uint i = uint(x - x0), dst = px_get(i);
 
             if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
                 int ch[3];
@@ -657,8 +697,8 @@ void draw_serial()
             for (uint i = 0u; i < 4u; ++i) {
                 uint word = plane_word(i);
 
-                px[2u * i] = half_of(word, 0u);
-                px[2u * i + 1u] = half_of(word, 1u);
+                px_set(2u * i, half_of(word, 0u));
+                px_set(2u * i + 1u, half_of(word, 1u));
             }
             apply(base, y, x0);
         }
@@ -693,13 +733,13 @@ void main()
     zmask = 0u;
     for (uint i = 0u; i < 4u; ++i) {
         words[i] = plane_word(i);
-        px[2u * i] = half_of(words[i], 0u);
-        px[2u * i + 1u] = half_of(words[i], 1u);
+        px_set(2u * i, half_of(words[i], 0u));
+        px_set(2u * i + 1u, half_of(words[i], 1u));
     }
     for (uint n = 0u; n < count; ++n)
         apply(pc.recs + staging[pc.index + first + n], y, x0);
     for (uint i = 0u; i < 4u; ++i) {
-        uint w = px[2u * i] | px[2u * i + 1u] << 16;
+        uint w = px_get(2u * i) | px_get(2u * i + 1u) << 16;
 
         if (w == words[i])
             continue;
@@ -708,8 +748,10 @@ void main()
         else
             vram[px_at + i] = w;
     }
-    if (DEPTH)
-        for (uint i = 0u; i < 8u; ++i)
-            if ((zmask & (1u << i)) != 0u)
-                depth_store(uint(x0) + i, uint(y), pc.zw, zpx[i]);
+#ifdef JB_DEPTH_EXPORT
+    for (uint i = 0u; i < 8u; ++i)
+        if ((zmask & (1u << i)) != 0u)
+            depth_store(uint(x0) + i, uint(y), pc.zw,
+                        PX_SHARED ? zpx_shared[i * GROUP + lid] : zpx[i]);
+#endif
 }

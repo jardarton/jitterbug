@@ -2593,6 +2593,19 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
     endforeach()
   endforeach()
   set_tests_properties(${_jb_vk_depth} PROPERTIES LABELS "backend;parity;vk")
+  # parity_px_shared_<n>x_vk: draw.comp keeping its pixels in workgroup
+  # memory on any device (vk-px-shared, backend_select.h), as on a GPU,
+  # where lavapipe keeps them in each invocation's own arrays: soft
+  # against it with every feature at 1x and the drawing streams at 3x,
+  # depth export among them.
+  add_test(NAME parity_px_shared_1x_vk
+    COMMAND test_parity --backend vk-px-shared fuzz 3101 3108 300 all,depth,rescale)
+  add_test(NAME parity_px_shared_3x_vk
+    COMMAND test_parity --backend vk-px-shared --scale 3 fuzz 3109 3116 300
+      phase4,checkpoint,stale,rescale,depth,precise,preload)
+  set_tests_properties(parity_px_shared_1x_vk parity_px_shared_3x_vk
+    PROPERTIES LABELS "backend;parity;vk")
+  list(APPEND _jb_vk_depth parity_px_shared_1x_vk parity_px_shared_3x_vk)
   # Phase 6, the full matrix on Vulkan (docs/plan.md): every test on the
   # backend selection in full, at every scale it plays (the scaled seed
   # scenes, the sequences as recorded and with threads forced, at 3x, 4x

@@ -192,7 +192,7 @@ int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
                         jbi_w_addw64(at0, jbi_w_from32(low)));
 }
 
-// Scaled pixel x of row y, px[x - x0], drawn by the triangle at word base
+// Scaled pixel x of row y, pixel x - x0 of px, drawn by the triangle at word base
 // (its mode, its texture depth tdepth, 0 untextured, its semi-transparency
 // mode and mask bit) with colour c0, c1, c2 (r, g, b: the integer parts of
 // its values where Gouraud, else its flat colour) and, textured, the
@@ -208,7 +208,7 @@ void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u,
                 int sv, uint mode, uint tdepth, int semi_mode, uint set_mask, int xl, int xr,
                 inout zseg zs, inout uint last_uv, inout uint last_texel)
 {
-    uint i = uint(x - x0), dst = px[i];
+    uint i = uint(x - x0), dst = px_get(i);
 
     if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
         return;
@@ -471,7 +471,7 @@ void draw_hrect(uint base, int y, int x0)
     if (dv < 0)
         sv = n - 1 - sv;
     for (int x = xl; x < xr; ++x) {
-        uint i = uint(x - x0), dst = px[i];
+        uint i = uint(x - x0), dst = px_get(i);
 
         if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
             continue;
@@ -586,9 +586,9 @@ uint hline_pixel(uint base, int m, int x, int y, uint dst)
 void hline_put(uint base, int m, int x, int y, int x0)
 {
     uint xi = uint(x - x0), mode = staging[base + 1u], z;
-    bool kept = (mode & RM_CHECK_MASK) != 0u && (px[xi] & 0x8000u) != 0u;
+    bool kept = (mode & RM_CHECK_MASK) != 0u && (px_get(xi) & 0x8000u) != 0u;
 
-    put(xi, hline_pixel(base, m, x, y, px[xi]));
+    put(xi, hline_pixel(base, m, x, y, px_get(xi)));
     if (DEPTH && !kept && (mode & RM_SEMI) == 0u) {
         int n = int(pc.n), den = 2 * rec_int(base, 36u);
         int num = 2 * (m - rec_int(base, 34u)) - (n - 1);

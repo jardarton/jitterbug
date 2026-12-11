@@ -203,14 +203,39 @@ typedef struct composite {
     char error[128]; /* why there is no composite, or "" */
 } composite;
 
+/* A shader that loaded (raylib gives its default one, which is not to be
+   unloaded, for one that did not compile), unloaded. */
+static void unload_shader(Shader sh)
+{
+    if (sh.id != 0 && sh.id != rlGetShaderIdDefault())
+        UnloadShader(sh);
+}
+
 static void composite_load(composite *c)
 {
+    int gl = rlGetVersion();
+
     memset(c, 0, sizeof *c);
+    /* The shaders are GLSL 330: raylib built for desktop OpenGL 3.3 (or
+       4.3, which raylib drives with GLSL 330); one built for OpenGL 2.1
+       or ES passes the build's version check but cannot run them. */
+    if (gl != RL_OPENGL_33 && gl != RL_OPENGL_43) {
+        snprintf(c->error, sizeof c->error,
+                 "raylib is built for %s, and the composite's shaders need OpenGL 3.3 "
+                 "(GLSL 330): nothing composited",
+                 gl == RL_OPENGL_21 ? "OpenGL 2.1" : gl == RL_OPENGL_ES_20 ? "OpenGL ES 2.0"
+                 : gl == RL_OPENGL_ES_30 ? "OpenGL ES 3.0" : "OpenGL 1.1");
+        return;
+    }
     c->frame = LoadShaderFromMemory(NULL, frame_fs);
     c->shape = LoadShaderFromMemory(shape_vs, shape_fs);
     if (!IsShaderValid(c->frame) || !IsShaderValid(c->shape) ||
         c->frame.id == rlGetShaderIdDefault() || c->shape.id == rlGetShaderIdDefault()) {
         snprintf(c->error, sizeof c->error, "the composite's shaders did not compile");
+        unload_shader(c->frame);
+        unload_shader(c->shape);
+        memset(&c->frame, 0, sizeof c->frame);
+        memset(&c->shape, 0, sizeof c->shape);
         return;
     }
     c->frame_depth = GetShaderLocation(c->frame, "depth");
@@ -239,8 +264,8 @@ static void composite_unload(composite *c)
         UnloadMesh(c->mesh[i]);
     c->material.shader = (Shader){rlGetShaderIdDefault(), rlGetShaderLocsDefault()};
     UnloadMaterial(c->material);
-    UnloadShader(c->frame);
-    UnloadShader(c->shape);
+    unload_shader(c->frame);
+    unload_shader(c->shape);
 }
 
 /* A jb_mat4 (column-major) as raylib's Matrix, whose mN is element N of

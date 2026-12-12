@@ -4071,8 +4071,201 @@ static void subdivision_cases(void)
     magnified_cases();
 }
 
+/* ------------------------------------------------------------------------ */
+/* Billboard sort points (jb_billboard.sort_point) */
+
+/* A quad face of one flat colour, its corners c[0..3] anticlockwise from
+   its front. */
+typedef struct quad_mesh {
+    jb_gte_vec pos[4];
+    jb_mesh_face face;
+    jb_material mat;
+    jb_mesh mesh;
+} quad_mesh;
+
+static void quad(quad_mesh *q, const int c[4][3], uint32_t color, int double_sided)
+{
+    int i;
+
+    memset(q, 0, sizeof *q);
+    for (i = 0; i < 4; i++) {
+        q->pos[i].x = (int16_t)c[i][0];
+        q->pos[i].y = (int16_t)c[i][1];
+        q->pos[i].z = (int16_t)c[i][2];
+        q->face.v[i] = (uint16_t)i;
+    }
+    q->face.vertices = 4;
+    q->mat.unlit = 1;
+    q->mat.double_sided = double_sided;
+    q->mat.color = color;
+    q->mesh.vertex_count = 4;
+    q->mesh.positions = q->pos;
+    q->mesh.face_count = 1;
+    q->mesh.faces = &q->face;
+    q->mesh.material_count = 1;
+    q->mesh.materials = &q->mat;
+}
+
+static int count_red(jb_context *jb)
+{
+    int w, h, i, n = 0;
+    const uint8_t *px = jb_frame(jb, &w, &h);
+
+    for (i = 0; i < w * h; i++)
+        n += is_red(px + 4 * i);
+    return n;
+}
+
+/* The camera looking down at the ground (y 0) from 300 above. */
+static void ground_camera(jb_context *jb)
+{
+    jb_camera cam;
+
+    memset(&cam, 0, sizeof cam);
+    cam.eye.y = 300.0f;
+    cam.target.z = -700.0f;
+    jb_set_camera(jb, &cam);
+}
+
+/* A red tuft standing on the ground at z, 60 x 60, its sort point sp
+   (NULL for its centre), drawn after the ground faces given. */
+static int tuft_frame(jb_context *jb, const quad_mesh *const *faces, int nf, float z,
+                      const jb_vec3 *sp)
+{
+    jb_billboard b;
+    int i;
+
+    memset(&b, 0, sizeof b);
+    b.position.y = 30.0f;
+    b.position.z = z;
+    b.width = 60.0f;
+    b.tint = JB_RGB(255, 0, 0);
+    b.sort_point = sp;
+    jb_begin_frame(jb, 0);
+    for (i = 0; i < nf; i++)
+        jb_draw_mesh(jb, &faces[i]->mesh, NULL);
+    jb_draw_billboard(jb, &b);
+    if (jb_end_frame(jb) != JB_OK)
+        return -1;
+    return count_red(jb);
+}
+
+static void sort_point_cases(int mode, int scale, int precise)
+{
+    static const int ground[4][3] = {
+        {-200, 0, -400}, {200, 0, -400}, {200, 0, -1200}, {-200, 0, -1200}};
+    /* The ground face the tuft stands on, 40 deep, and a wall in front of
+       it facing the camera: a crest hiding it. */
+    static const int small[4][3] = {
+        {-200, 0, -860}, {200, 0, -860}, {200, 0, -900}, {-200, 0, -900}};
+    static const int wall[4][3] = {
+        {-100, 0, -700}, {100, 0, -700}, {100, 200, -700}, {-100, 200, -700}};
+    static quad_mesh g, s, wl;
+    const quad_mesh *list[2];
+    jb_context *jb = make(scale, 1, precise, 0);
+    jb_vec3 corner = {-200.0f, 0.0f, -400.0f}, centre = {0.0f, 30.0f, -880.0f};
+    jb_vec3 behind = {0.0f, 0.0f, 1e6f}, before_near = {0.0f, 299.0f, -1.0f};
+    jb_vec3 far_away = {0.0f, 0.0f, -1e30f}, bad = {0.0f, 0.0f, 0.0f};
+    const char *path = mode == JB_GEOMETRY_GTE ? "GTE" : "float";
+    char what[160];
+    uint8_t *ref, *got;
+    int alone, n, w, h, w2, h2;
+
+    jb_set_geometry(jb, mode);
+    ground_camera(jb);
+    quad(&g, ground, JB_RGB(0, 255, 0), 1);
+    quad(&s, small, JB_RGB(0, 255, 0), 1);
+    quad(&wl, wall, JB_RGB(0, 0, 255), 0);
+    list[0] = &g;
+    alone = tuft_frame(jb, list, 0, -880.0f, NULL);
+    snprintf(what, sizeof what, "sort point %s %dx: the tuft alone shows", path, scale);
+    check(what, alone > 100, 1);
+    /* Its centre (depth about 915) is farther than the ground face's
+       average (about 853): sorted behind the face it stands on. */
+    n = tuft_frame(jb, list, 1, -880.0f, NULL);
+    snprintf(what, sizeof what, "sort point %s %dx: by its centre, behind its own face (%d of %d)",
+             path, scale, n, alone);
+    check(what, n < alone / 2, 1);
+    printf("sort point (%s, %dx%s): the tuft %d pixels alone, %d on the ground by its centre\n",
+           path, scale, precise ? ", precise" : "", alone, n);
+    /* The face's nearest corner (about 486): in front of it, whole. */
+    n = tuft_frame(jb, list, 1, -880.0f, &corner);
+    snprintf(what, sizeof what, "sort point %s %dx: by the nearest corner, in front (%d of %d)",
+             path, scale, n, alone);
+    check(what, n, alone);
+    /* The sort point at the centre itself: the same pixels as none. */
+    n = tuft_frame(jb, list, 1, -880.0f, NULL);
+    ref = copy_frame(jb, &w, &h);
+    check("sort point: the centre as its sort point", tuft_frame(jb, list, 1, -880.0f, &centre),
+          n);
+    got = copy_frame(jb, &w2, &h2);
+    snprintf(what, sizeof what, "sort point %s %dx: centre the same frame as NULL", path, scale);
+    check(what, w == w2 && h == h2 && memcmp(ref, got, (size_t)w * (size_t)h * 4) == 0, 1);
+    free(got);
+    /* A crest: the tuft on a small face (nearest corner about 909) behind a
+       wall (average about 722) still hidden by the wall. */
+    list[0] = &s;
+    list[1] = &wl;
+    n = tuft_frame(jb, list, 2, -880.0f, &(jb_vec3){-200.0f, 0.0f, -860.0f});
+    snprintf(what, sizeof what, "sort point %s %dx: a crest in front still hides it (%d)", path,
+             scale, n);
+    check(what, n, 0);
+    n = tuft_frame(jb, list, 1, -880.0f, &(jb_vec3){-200.0f, 0.0f, -860.0f});
+    snprintf(what, sizeof what, "sort point %s %dx: on its small face, in front (%d of %d)", path,
+             scale, n, alone);
+    check(what, n, alone);
+    /* Behind the eye, nearer than the near plane: the near plane, drawn
+       last (over the wall too), never culled; the two the same. Beyond the
+       far plane: the far one, behind the ground. */
+    list[0] = &g;
+    list[1] = &wl;
+    n = tuft_frame(jb, list, 2, -880.0f, &behind);
+    snprintf(what, sizeof what, "sort point %s %dx: behind the eye, in front of all (%d of %d)",
+             path, scale, n, alone);
+    check(what, n, alone);
+    memcpy(ref, jb_frame(jb, &w, &h), (size_t)w * (size_t)h * 4);
+    tuft_frame(jb, list, 2, -880.0f, &before_near);
+    snprintf(what, sizeof what, "sort point %s %dx: behind the eye and before the near plane alike",
+             path, scale);
+    check(what, memcmp(ref, jb_frame(jb, &w, &h), (size_t)w * (size_t)h * 4) == 0, 1);
+    tuft_frame(jb, list, 2, -880.0f, &behind);
+    snprintf(what, sizeof what, "sort point %s %dx: behind the eye, the same again", path, scale);
+    check(what, memcmp(ref, jb_frame(jb, &w, &h), (size_t)w * (size_t)h * 4) == 0, 1);
+    n = tuft_frame(jb, list, 1, -880.0f, &far_away);
+    snprintf(what, sizeof what, "sort point %s %dx: beyond the far plane, behind the ground (%d)",
+             path, scale, n);
+    check(what, n < alone / 2, 1);
+    free(ref);
+    /* Errors: not finite, with nothing drawn. */
+    {
+        jb_billboard b;
+
+        memset(&b, 0, sizeof b);
+        b.position.z = -300.0f;
+        b.width = 10.0f;
+        b.sort_point = &bad;
+        jb_begin_frame(jb, 0);
+        bad.y = 1e30f * 1e30f;
+        check("sort point: infinity refused", jb_draw_billboard(jb, &b),
+              JB_ERROR_INVALID_ARGUMENT);
+        check_str("sort point: infinity's detail", jb_error_string(jb),
+                  "jb_draw_billboard: sort_point is not finite");
+        bad.y = 0.0f;
+        bad.z = bad.y * (1e30f * 1e30f);
+        check("sort point: NaN refused", jb_draw_billboard(jb, &b), JB_ERROR_INVALID_ARGUMENT);
+        bad.z = 0.0f;
+        check("sort point: at the eye accepted", jb_draw_billboard(jb, &b), JB_OK);
+        jb_end_frame(jb);
+    }
+    jb_destroy(jb);
+}
+
 int main(void)
 {
+    sort_point_cases(JB_GEOMETRY_GTE, 1, 0);
+    sort_point_cases(JB_GEOMETRY_FLOAT, 1, 0);
+    sort_point_cases(JB_GEOMETRY_GTE, 2, 1);
+    sort_point_cases(JB_GEOMETRY_FLOAT, 3, 1);
     equivalence(1, 1, 0, 0, 0);
     equivalence(1, 1, 0, 0, 1);
     equivalence(2, 1, 1, 0, 0);

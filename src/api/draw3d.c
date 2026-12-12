@@ -470,6 +470,8 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
                             "%s: position, size and depth_bias must be finite, width above 0 "
                             "and height 0 or more",
                             fn);
+    if (b->sort_point != NULL && !finite3(*b->sort_point))
+        return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: sort_point is not finite", fn);
     if (b->tint > 0xffffffu && b->tint != JB_TINT_BLACK)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: tint 0x%lx is above 0xFFFFFF", fn,
                             (unsigned long)b->tint);
@@ -509,7 +511,11 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
     cy = (double)c.sy / 256.0;
     tint = b->tint == 0 ? JB_NEUTRAL : b->tint == JB_TINT_BLACK ? 0 : b->tint;
     tint = jbi_geom_fog(&jb->api->scene.gte, &d, tint, &c);
-    bucket = jbi_geom_bucket(&d, &c);
+    /* Sorted by its centre's depth, or its sort point's (held within the
+       planes, its position on the screen no matter); everything else by
+       the centre. */
+    bucket = b->sort_point != NULL ? jbi_geom_sort_bucket(&d, *b->sort_point)
+                                   : jbi_geom_bucket(&d, &c);
     memset(&tmpl, 0, sizeof tmpl);
     /* Depth export: the billboard's depth, the same at every corner. */
     tmpl.zexp = (int16_t)jb->api->draw_zexp;

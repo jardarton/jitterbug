@@ -447,6 +447,15 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
  * with that depth's IR0), or color itself without fog.
  */
 int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v);
+/*
+ * For a billboard's sort point (jb_billboard.sort_point): the bucket of
+ * model-space point p's depth, as jbi_geom_bucket gives it for a centre
+ * there, with the depth first held within the near and far planes
+ * (near_f..far_f on the GTE path, fnear..ffar on the float path), where a
+ * face's corner beyond them is cut; a point behind the eye counts as at
+ * the near plane. Its screen position plays no part: never culled.
+ */
+int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p);
 uint32_t jbi_geom_fog(jbi_gte *g, const jbi_geom_draw *d, uint32_t color,
                       const jbi_geom_vertex *v);
 

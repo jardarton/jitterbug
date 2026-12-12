@@ -2577,6 +2577,38 @@ int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v)
     return bucket(d, otz_of(d, order_depth(d, v), 1));
 }
 
+int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p)
+{
+    jbi_geom_vertex v;
+    double z, lo, hi, at[3] = {0.0, 0.0, 0.0};
+
+    /* The depth row alone, as view_d computes it (an x or y says nothing
+       of the depth). Finite floats through the finite float matrix cannot
+       overflow a double, but a depth that is not finite would be held as
+       a cut-away face's corner is (jbi_geom_mesh_face): at the far plane
+       when positive, else the near (NaN too). */
+    z = (double)d->g[2][0] * (double)p.x;
+    z = z + (double)d->g[2][1] * (double)p.y;
+    z = z + (double)d->g[2][2] * (double)p.z;
+    z = z + (double)d->g[2][3];
+    if (d->mode == JB_GEOMETRY_GTE) {
+        lo = d->near_f;
+        hi = d->far_f;
+    } else {
+        lo = (double)d->fnear;
+        hi = (double)d->ffar;
+    }
+    /* Held within the near and far planes, where a face's corner beyond
+       them is cut (cut_point puts the new vertex on the plane exactly);
+       behind the eye is nearer than the near plane. Within them, the depth
+       is a billboard centre's: project_gte's SZ, or the float path's
+       unrounded depth. */
+    at[2] = !(z >= lo) ? lo : z > hi ? hi : z;
+    memset(&v, 0, sizeof v);
+    project_any(d, at, &v);
+    return jbi_geom_bucket(d, &v);
+}
+
 uint32_t jbi_geom_fog(jbi_gte *g, const jbi_geom_draw *d, uint32_t color,
                       const jbi_geom_vertex *v)
 {

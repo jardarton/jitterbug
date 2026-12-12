@@ -2572,7 +2572,9 @@ typedef struct jb_mesh {
  * its nearest (The frame), each bucket in the order of the calls. The
  * scene has jb_config.ot_size buckets over the camera's near to far
  * distance; a face, billboard or line goes in the bucket of the average of
- * its vertices' depths (a billboard's centre's), each a whole number of
+ * its vertices' depths (a billboard's centre's, or its sort point's:
+ * jb_billboard says how billboards standing on a face sort with it), each
+ * a whole number of
  * the GTE's depth units rounded down (SZ on the GTE path, the same
  * rounding of the unrounded depth on the float path), one scale for all of
  * them in both paths: a deeper average never sorts nearer, also where the
@@ -2917,13 +2919,40 @@ JB_API jb_result jb_mesh_destroy(jb_context *jb, const jb_mesh *mesh);
  * friendly fields (u, v, width, height, repeat) must be as
  * jb_texture_create makes them, or 0 for a hand-made texture. Sorted by
  * the depth of its centre plus depth_bias (world units, as
- * jb_mesh_draw's). Culled when its centre is nearer than the near plane,
- * beyond the far one, or far off the screen. Errors (above): position,
- * width, height or depth_bias not finite, width not above 0, height
- * negative, tint above 0xFFFFFF (but JB_TINT_BLACK), a blend mode, the
- * texels outside the
- * texture (checked so that no size overflows), a texture's friendly field
- * out of range.
+ * jb_mesh_draw's), or with sort_point not NULL by the depth of that world
+ * point plus depth_bias, computed as a centre's would be (on the GTE path
+ * its SZ, on the float path its unrounded depth, the bias added as for a
+ * centre on each). Only the bucket moves: it is drawn, culled, sized,
+ * fogged and given its depth for depth export by its centre whatever
+ * sort_point says. A sort point nearer than the near plane (behind the
+ * eye too) or beyond the far one counts as on that plane, where a face's
+ * corner there is cut, and where it lies on the screen plays no part (a
+ * face's corner far off the screen is cut at a band around it, 3D drawing,
+ * which moves the face's average; a sort point is never moved so), so it
+ * never culls the billboard. Culled when its centre is nearer than the
+ * near plane, beyond the far one, or far off the screen. Errors (above):
+ * position, width, height, depth_bias or sort_point's coordinates not
+ * finite, width not above 0, height negative, tint above 0xFFFFFF (but
+ * JB_TINT_BLACK), a blend mode, the texels outside the texture (checked
+ * so that no size overflows), a texture's friendly field out of range.
+ *
+ * Billboards standing on the ground: a face goes in the bucket of its
+ * corners' average depth and a billboard in its centre's, so a tuft of
+ * grass standing in the far half of a large ground face, its centre
+ * nearer than the face's farthest corners but farther than their
+ * average, sorts behind the face it stands on and is hidden by it; near
+ * a tie, the whole units and buckets the depths are rounded to make it
+ * come and go as the camera moves. Give it as sort_point the corner of
+ * that face nearest the eye (by view depth): no deeper than the face's
+ * average, it sorts no farther than the face (into the same bucket, where
+ * the later call draws over, at worst: draw the ground first), nor than
+ * any face whose corners are all at least as far, and behind any face
+ * whose average depth is nearer than that corner, such as a crest in front
+ * hiding it. On the GTE path the point's depth comes from the camera in
+ * float, a face's corners from the GTE's rounded registers, so the two can
+ * differ by a unit or so; where a face's corners are all at almost one
+ * depth (seen from straight above), a small negative depth_bias as well
+ * keeps the billboard in front of it.
  */
 typedef struct jb_billboard {
     const jb_texture *texture; /* NULL: untextured */
@@ -2934,6 +2963,8 @@ typedef struct jb_billboard {
     int blend;                 /* JB_BLEND_* */
     int raw;                   /* textured: texels not multiplied by tint */
     float depth_bias;          /* world units added to its sorting depth */
+    const jb_vec3 *sort_point; /* NULL: its centre; else the world point its
+                                  sorting depth is taken from */
 } jb_billboard;
 
 JB_API jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *billboard);

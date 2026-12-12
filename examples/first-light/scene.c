@@ -207,7 +207,7 @@ jb_result fl_scene_draw(fl_scene *s, unsigned frame)
     int in_front = SN(a) < 0; /* the star in front of the cube */
     jb_billboard star = {&s->star, {ORBIT * CS(a), cy + 30 * SN(2 * a), -CUBE_Z - ORBIT * SN(a)},
                          80, 0, in_front ? 0 : 32, 0, in_front ? 32 : 16, in_front ? 32 : 16,
-                         JB_RGB(glow, glow, glow), JB_BLEND_ADD, 0, 0};
+                         JB_RGB(glow, glow, glow), JB_BLEND_ADD, 0, 0, NULL};
     uint16_t pal[256];
     jb_mat4 m;
 

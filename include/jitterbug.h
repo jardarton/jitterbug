@@ -1493,7 +1493,9 @@ JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
  * Turning it on finishes what is queued and makes the depth plane, every
  * depth +INFINITY; turning it off frees the plane and jb_frame_depth's
  * floats (its pointer becomes invalid). The same value as now does
- * nothing. It is no part of the console's state: GP1(00h) and
+ * nothing. While debug draw IDs are on (Debug draw IDs) the plane is
+ * theirs, and the setting alone changes, to hold once they are off. It is
+ * no part of the console's state: GP1(00h) and
  * jb_set_scale leave it on or off, and GP1(00h) keeps the depths as it
  * keeps VRAM. Errors, with it left as it was: jb NULL
  * (JB_ERROR_INVALID_ARGUMENT); no memory for the plane
@@ -1571,9 +1573,9 @@ JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
  * and stay valid until the next jb_frame_depth, GP1(00h),
  * jb_set_depth_export(jb, 0) or jb_destroy; as for jb_frame, only a
  * larger frame than any before (or than the reserved size at the scale)
- * allocates. With depth export off it returns NULL, with *width and
- * *height 0, and that is no error; without memory NULL with
- * JB_ERROR_OUT_OF_MEMORY. width and height may be NULL.
+ * allocates. With depth export off, or debug draw IDs on, it returns
+ * NULL, with *width and *height 0, and that is no error; without memory
+ * NULL with JB_ERROR_OUT_OF_MEMORY. width and height may be NULL.
  */
 JB_API jb_result jb_set_depth_export(jb_context *jb, int on);
 JB_API const float *jb_frame_depth(jb_context *jb, int *width, int *height);
@@ -2992,6 +2994,145 @@ typedef struct jb_line3d {
 } jb_line3d;
 
 JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
+
+/* ------------------------------------------------------------------------ */
+/*
+ * Debug draw IDs
+ *
+ * Which friendly draw painted each pixel of a frame, and how it was
+ * sorted: for finding out why one thing is drawn over another (3D drawing:
+ * depth is sorted, not tested). A debugging aid; it changes no pixel.
+ *
+ * jb_set_debug_ids: on for any value but 0; off (the default) keeps
+ *   nothing, allocates nothing and changes nothing. With them on, depth
+ *   export's plane (jb_set_depth_export: its window of VRAM, its size and
+ *   memory, jb_set_scale's need of it, and its rule of which pixels write)
+ *   holds each pixel's ID in place of its depth. Turning them on makes the
+ *   plane, every pixel JB_DEBUG_ID_NONE (made again if depth export has it
+ *   already); turning them off drops it, or with depth export on makes it
+ *   again for that, every depth +INFINITY until drawn again. Depth export's
+ *   own setting is kept meanwhile: jb_set_depth_export changes the setting
+ *   and leaves the plane to them, jb_frame_depth gives NULL, and the
+ *   setting is what holds once they are off. They change only between
+ *   frames, IDs being given as draws are recorded. The same value as now
+ *   does nothing. Errors, with them left as they were: jb NULL, or a frame
+ *   begun and not ended (JB_ERROR_INVALID_ARGUMENT); no memory
+ *   (JB_ERROR_OUT_OF_MEMORY), a device that cannot hold the plane
+ *   (JB_ERROR_UNSUPPORTED) or a failed device (JB_ERROR_DEVICE_LOST), as
+ *   for jb_set_depth_export.
+ *
+ * IDs. Every friendly draw of a frame that records something is given the
+ * next ID, 1, 2, ... in the order of the calls: a jb_draw_poly,
+ * jb_draw_line, jb_draw_polyline, jb_draw_rect, jb_draw_sprite,
+ * jb_draw_text or jb_draw_text_blended call, a billboard, a 3D line, and
+ * each face of a mesh draw in face order, all of the face's pieces and
+ * polygons sharing its ID. A draw that records nothing (culled whole, or
+ * dropped by a full frame) has none. A frame records at most
+ * jb_config.max_primitives records, each draw one or more, so IDs never
+ * pass 2^22. Every primitive of a draw writes its ID, exactly (the plane's
+ * binary32 holds every integer below 2^24), on every backend, at every
+ * scale and thread count. Besides those:
+ *   JB_DEBUG_ID_NONE (0): no drawing primitive wrote there: where depth
+ *     export gives +INFINITY (what the clear of jb_begin_frame, fills,
+ *     loads and copies leave, and a pixel shown from outside the plane);
+ *   JB_DEBUG_ID_CONSOLE (0xFFFFFFFF): a drawing primitive of no friendly
+ *     draw: the console level (jb_gp0, jb_prim_*, jb_ot_draw), also
+ *     during a frame, whatever depth export would give it.
+ * A pixel holds the ID of the last primitive that wrote it, in the order
+ * things are drawn, as its colour does, by depth export's rule: a pixel
+ * left as it was (the mask bit kept it, or a transparent texel) writes
+ * none, nor does a semi-transparent pixel (blended): the ID beneath stays,
+ * so a blended billboard over a face shows the face's ID there, and its
+ * opaque texels (bit 15 clear) their own.
+ *
+ * jb_frame_ids: the ID of each pixel of the display area as jb_frame shows
+ *   it at that moment, width x height values with the same size, rows and
+ *   wrapping as jb_frame's frame, finishing what is drawn first, from the
+ *   plane as jb_frame_depth reads it: right after jb_end_frame and
+ *   jb_frame, that frame's. A disabled display, and a failed device, give
+ *   JB_DEBUG_ID_NONE everywhere, a 24-bit display (GP1(08h) bit 4)
+ *   JB_DEBUG_ID_CONSOLE. The values belong to the context and stay valid
+ *   until the next jb_frame_ids, GP1(00h), jb_set_debug_ids(jb, 0) or
+ *   jb_destroy; as for jb_frame, only a larger frame than any before (or
+ *   than the reserved size at the scale) allocates. NULL, with *width and
+ *   *height 0, with debug IDs off (no error), or without memory
+ *   (JB_ERROR_OUT_OF_MEMORY). width and height may be NULL.
+ *
+ * jb_debug_label: label (copied) names the friendly draws recorded after
+ *   it in this frame, until the next call (NULL: none); each frame starts
+ *   with none. With debug IDs off it does nothing and returns JB_OK, so
+ *   labels may stay in a program. Errors: jb NULL; with debug IDs on, no
+ *   frame begun (JB_ERROR_INVALID_ARGUMENT); no memory for the copy
+ *   (JB_ERROR_OUT_OF_MEMORY), the draws after it then without one.
+ *
+ * jb_debug_record: *out describes draw id of the frame jb_end_frame ended
+ *   last (the one jb_frame shows after it, in whichever buffer):
+ *     id: id itself.
+ *     kind: JB_DEBUG_MESH_FACE, JB_DEBUG_BILLBOARD, JB_DEBUG_LINE3D or
+ *       JB_DEBUG_2D.
+ *     label: jb_debug_label's at the draw, or NULL.
+ *     bucket: the scene's bucket it was sorted into (0..jb_config.ot_size
+ *       - 1, larger farther; 3D drawing); -1 for a 2D draw.
+ *     otz: the OTZ the bucket came from, before it was mapped onto the
+ *       buckets (on both paths the AVSZ3 / AVSZ4 scale of 3D drawing, the
+ *       depth bias included: on the float path in the depths, on the GTE
+ *       path added to it); 0 for a 2D draw.
+ *     depth_bias: the draw's; 0 for a 2D draw.
+ *     face: the face's index in its mesh; -1 for other draws.
+ *     flags: JB_DEBUG_CLIPPED, a face (or a piece of one) drawn as 3D
+ *       drawing's Clipped (cut at the near or far plane or the band, or on
+ *       the GTE path past what the GTE holds); JB_DEBUG_SUBDIVIDED, a face
+ *       subdivision cut into pieces; JB_DEBUG_SORT_POINT, a billboard
+ *       sorted by its sort_point; JB_DEBUG_BUCKETS, a face whose polygons
+ *       went into more than one bucket (a clipped quad's two triangles,
+ *       each by its own vertices' average), bucket and otz then its first
+ *       polygon's.
+ *     layer: a 2D draw's layer (JB_LAYER_*); -1 for a 3D draw.
+ *     records: the frame's records it took (The frame, Capacity).
+ *   The label's characters stay valid until the next jb_end_frame,
+ *   jb_set_debug_ids(jb, 0) or jb_destroy. Errors, with *out all 0: jb or
+ *   out NULL; debug IDs off; id not one of that frame's (0,
+ *   JB_DEBUG_ID_CONSOLE, above jb_debug_record_count)
+ *   (JB_ERROR_INVALID_ARGUMENT).
+ * jb_debug_record_count: the IDs of the frame jb_end_frame ended last (its
+ *   last ID); 0 before the first jb_end_frame with them on, with them off,
+ *   or for jb NULL.
+ */
+#define JB_DEBUG_ID_NONE 0u
+#define JB_DEBUG_ID_CONSOLE 0xFFFFFFFFu
+
+enum {
+    JB_DEBUG_MESH_FACE = 1,
+    JB_DEBUG_BILLBOARD = 2,
+    JB_DEBUG_LINE3D = 3,
+    JB_DEBUG_2D = 4
+};
+
+enum {
+    JB_DEBUG_CLIPPED = 1,
+    JB_DEBUG_SUBDIVIDED = 2,
+    JB_DEBUG_SORT_POINT = 4,
+    JB_DEBUG_BUCKETS = 8
+};
+
+typedef struct jb_debug_draw {
+    uint32_t id;
+    int kind;          /* JB_DEBUG_MESH_FACE ... */
+    const char *label; /* NULL: none */
+    int bucket;        /* -1 for 2D */
+    int32_t otz;
+    float depth_bias;
+    int face;          /* -1 but for a mesh face */
+    unsigned flags;    /* JB_DEBUG_CLIPPED ... */
+    int layer;         /* JB_LAYER_*, -1 for 3D */
+    int records;
+} jb_debug_draw;
+
+JB_API jb_result jb_set_debug_ids(jb_context *jb, int on);
+JB_API const uint32_t *jb_frame_ids(jb_context *jb, int *width, int *height);
+JB_API jb_result jb_debug_label(jb_context *jb, const char *label);
+JB_API jb_result jb_debug_record(jb_context *jb, uint32_t id, jb_debug_draw *out);
+JB_API uint32_t jb_debug_record_count(const jb_context *jb);
 
 #ifdef __cplusplus
 }

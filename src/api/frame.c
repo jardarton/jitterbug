@@ -114,6 +114,7 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, jb_resul
 {
     struct jbi_api *a = jb->api;
     jbi_record *r;
+    uint32_t id;
     int bucket;
 
     *res = JB_ERROR_INVALID_ARGUMENT;
@@ -132,6 +133,15 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, jb_resul
                      where, a->ot_size - 1);
         return NULL;
     }
+    /* Its draw's debug ID, the draw's first record giving it one; only
+       where the record fits, so that a draw dropped whole has none. */
+    id = 0;
+    if (a->debug_ids && a->frame_ot->count < a->frame_ot->max_records) {
+        *res = jbi_debug_attach_on(jb, fn, bucket >= 1 && bucket <= a->ot_size ? bucket - 1 : -1,
+                                   &id);
+        if (*res != JB_OK)
+            return NULL;
+    }
     r = jbi_ot_add(a->frame_ot, bucket);
     if (r == NULL) {
         *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
@@ -145,6 +155,7 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, jb_resul
         r->zclass = where == JBI_FRAME_BACKGROUND ? JBI_ZC_FAR
                     : where == JBI_FRAME_OVERLAY  ? JBI_ZC_FRONT
                                                   : JBI_ZC_VERTS;
+        r->id = id;
     }
     return r;
 }
@@ -176,15 +187,18 @@ static jbi_record *copy_at(jb_context *jb, const char *fn, int where, const jbi_
 {
     jbi_record *rec = record_at(jb, fn, where, res);
     int32_t next;
+    uint32_t id;
     uint8_t zclass;
 
     if (rec == NULL)
         return NULL;
     next = rec->next;
     zclass = rec->zclass;
+    id = rec->id;
     *rec = *tmpl;
     rec->next = next;
     rec->zclass = zclass;
+    rec->id = id;
     return rec;
 }
 
@@ -531,7 +545,7 @@ static void clear_back(jb_context *jb, uint32_t color)
             clear_columns(jb, 0, 0, a0 - x0, h, color);
         if (x1 > a1)
             clear_columns(jb, a1 - x0, 0, x1 - a1, h, color);
-        jbi_set_zclass(jb, JBI_ZC_CONSOLE, 0, 0);
+        jbi_api_zrest(jb);
         word(jb, mask);
     }
 }
@@ -592,6 +606,8 @@ jb_result jb_begin_frame(jb_context *jb, uint32_t clear_color)
     jbi_ot_clear(a->frame_ot);
     a->layer = JB_LAYER_OVERLAY;
     jbi_precise_begin_frame(a->precise);
+    if (a->debug_ids)
+        jbi_debug_frame_begin(jb);
     a->in_frame = 1;
     return JB_OK;
 }
@@ -612,6 +628,8 @@ jb_result jb_end_frame(jb_context *jb)
     window = a->env[0];
     area_words(jb, 0, 0, a->frame_w - 1, a->res_h - 1, &e3, &e4);
     jbi_ot_draw_area(jb, a->frame_ot, e3, e4);
+    if (a->debug_ids)
+        jbi_debug_frame_end(jb);
     if (a->env[0] != window)
         word(jb, 0xe2000000u | window);
     b = &a->buffer[a->back];
@@ -755,6 +773,7 @@ jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly)
     r = jbi_check_poly(jb, fn, poly, 0);
     if (r != JB_OK)
         return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     memset(&t, 0, sizeof t);
     t.kind = JBI_REC_POLY;
     t.u.poly = *poly;
@@ -817,6 +836,7 @@ jb_result jb_draw_line(jb_context *jb, const jb_line *line)
     r = jbi_check_line(jb, fn, line->gouraud, line->blend, line->v, 2, 0);
     if (r != JB_OK)
         return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     return draw_line(jb, fn, line);
 }
 
@@ -835,6 +855,7 @@ jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)
     r = jbi_check_polyline(jb, fn, line, 0);
     if (r != JB_OK)
         return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     for (i = 0; i + 1 < line->count; ++i) {
         jb_line s = jbi_polyline_segment(line, i);
 
@@ -860,6 +881,7 @@ jb_result jb_draw_rect(jb_context *jb, const jb_rect *rect)
     r = jbi_check_rect(jb, fn, rect, 0);
     if (r != JB_OK)
         return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     memset(&t, 0, sizeof t);
     t.kind = JBI_REC_RECT;
     t.u.rect = *rect;

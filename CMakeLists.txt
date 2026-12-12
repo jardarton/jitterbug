@@ -290,6 +290,7 @@ endif()
 # own internals (src/api), which a shared library hides.
 set(JB_API_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/create.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/api/debug.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/display.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/draw2d.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/draw3d.c

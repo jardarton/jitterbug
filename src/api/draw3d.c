@@ -250,6 +250,16 @@ static int sink_face(void *user, const jbi_geom_poly *p, int count)
 {
     face_sink *s = (face_sink *)user;
 
+    if (s->jb->api->debug_ids) {
+        /* Debug IDs: its first polygon's bucket and OTZ, and what the
+           pipeline did to it. */
+        unsigned flags = p[0].piece ? JB_DEBUG_SUBDIVIDED : 0u;
+        int k;
+
+        for (k = 0; k < count; k++)
+            flags |= p[k].exact ? 0u : (unsigned)JB_DEBUG_CLIPPED;
+        jbi_debug_sort_on(s->jb, p[0].bucket, p[0].otz, flags);
+    }
     s->r = jbi_draw3d_add_face(s->jb, s->fn, p, count);
     return s->r != JB_OK;
 }
@@ -299,9 +309,11 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     sink.jb = jb;
     sink.fn = fn;
     sink.r = JB_OK;
-    for (i = 0; i < mesh->face_count; i++)
+    for (i = 0; i < mesh->face_count; i++) {
+        jbi_debug_begin(jb, JB_DEBUG_MESH_FACE, i, draw->depth_bias);
         if (jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, i, sink_face, &sink) != 0)
             return sink.r;
+    }
     return JB_OK;
 }
 
@@ -449,6 +461,7 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
     jbi_record tmpl;
     jb_result r;
     double k, depth, pw, ph, cx, cy, hei;
+    int32_t otz;
     int u0 = 0, v0 = 0, tw = 1, th = 1, bucket, fw, fh;
     uint32_t tint;
 
@@ -514,8 +527,10 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
     /* Sorted by its centre's depth, or its sort point's (held within the
        planes, its position on the screen no matter); everything else by
        the centre. */
-    bucket = b->sort_point != NULL ? jbi_geom_sort_bucket(&d, *b->sort_point, NULL)
-                                   : jbi_geom_bucket(&d, &c, NULL);
+    bucket = b->sort_point != NULL ? jbi_geom_sort_bucket(&d, *b->sort_point, &otz)
+                                   : jbi_geom_bucket(&d, &c, &otz);
+    jbi_debug_begin(jb, JB_DEBUG_BILLBOARD, -1, b->depth_bias);
+    jbi_debug_sort(jb, bucket, otz, b->sort_point != NULL ? JB_DEBUG_SORT_POINT : 0u);
     memset(&tmpl, 0, sizeof tmpl);
     /* Depth export: the billboard's depth, the same at every corner. */
     tmpl.zexp = (int16_t)jb->api->draw_zexp;
@@ -604,6 +619,7 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     jbi_split_vertex a, b;
     jbi_record tmpl;
     jb_result r;
+    int32_t otz;
     int bucket;
 
     if (jb == NULL)
@@ -626,8 +642,10 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     if (r != JB_OK)
         return r;
     if (!jbi_geom_segment(&jb->api->scene.gte, &d, line->a, line->b, line->color_a,
-                          line->color_b, e, &bucket, NULL))
+                          line->color_b, e, &bucket, &otz))
         return JB_OK;
+    jbi_debug_begin(jb, JB_DEBUG_LINE3D, -1, line->depth_bias);
+    jbi_debug_sort(jb, bucket, otz, 0u);
     split_vertex(&e[0], NULL, &a);
     split_vertex(&e[1], NULL, &b);
     memset(&tmpl, 0, sizeof tmpl);

@@ -362,6 +362,7 @@ void jb_destroy(jb_context *jb)
     jbi_frame_free(jb);
     jbi_free(&jb->alloc, jb->api->frame);
     jbi_free(&jb->alloc, jb->api->zframe);
+    jbi_debug_free(jb);
     jbi_free(&jb->alloc, jb->api->rd_pix);
     jbi_free(&jb->alloc, jb->api->precise);
     jbi_free(&jb->alloc, jb->api);
@@ -413,10 +414,10 @@ jb_result jb_set_scale(jb_context *jb, int scale)
         return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
                             "jb_set_scale: the device cannot hold the %dx scaled VRAM%s (the log "
                             "says why); still drawing at %dx",
-                            want, jb->api->depth_export ? " or depth plane" : "", old);
+                            want, jbi_depth_width(jb) > 0 ? " or depth plane" : "", old);
     return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                         "jb_set_scale: no memory for the %dx scaled VRAM%s; still drawing at %dx",
-                        want, jb->api->depth_export ? " and depth plane" : "", old);
+                        want, jbi_depth_width(jb) > 0 ? " and depth plane" : "", old);
 }
 
 jb_result jb_set_threads(jb_context *jb, int threads)

@@ -757,6 +757,11 @@ endforeach()
 #                billboards and of console polygons the GTE projected, the
 #                pixels that write none, colours unchanged by it, the same
 #                depths at every thread count
+#   api_debug    debug draw IDs (jb_set_debug_ids, jb_frame_ids,
+#                jb_debug_record): a scene's IDs and descriptions at every
+#                scale, path, option and thread count, the pixels that write
+#                none, the flags, depth export's setting kept, and memory
+#                failures (also on Vulkan: api_debug_vk)
 #   api_stream  one word list fed whole, word by word and in random
 #                chunks, and against the core decoder; random streams too
 #   api_robust   a seeded random GP0/GP1 stream at 1x and 2x (under the
@@ -791,6 +796,8 @@ jb_api_test(api_frame_alpha)
 add_test(NAME api_frame_alpha COMMAND test_api_frame_alpha)
 jb_api_test(api_depth)
 add_test(NAME api_depth COMMAND test_api_depth)
+jb_api_test(api_debug)
+add_test(NAME api_debug COMMAND test_api_debug)
 # frame_widen: jb_frame's 15-bit to RGBA widening (display.c,
 # jbi_frame_rgba) against a reference, every BGR555 value, every length to
 # 80 pixels, misaligned starts: the WebAssembly SIMD path and the loop give
@@ -2733,6 +2740,13 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
       C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     add_test(NAME api_depth_vk COMMAND test_api_depth_vk --short)
     list(APPEND _jb_vk_api api_depth_vk)
+    # api_debug's checks on Vulkan: the IDs through its depth plane.
+    add_executable(test_api_debug_vk api_debug.c)
+    target_link_libraries(test_api_debug_vk PRIVATE jb_vk_force jb_build_flags)
+    set_target_properties(test_api_debug_vk PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    add_test(NAME api_debug_vk COMMAND test_api_debug_vk --short)
+    list(APPEND _jb_vk_api api_debug_vk)
     if(JB_THREADS)
       add_test(NAME console_scene_4t_vk
         COMMAND test_console_scene_vk --threads 4

@@ -27,6 +27,8 @@
  *   frame.c    the frame: jb_begin_frame, jb_end_frame, layers, the
  *              buffers, widescreen, the options without a home elsewhere,
  *              the sticky error's jb_check, and the 2D draws (frame.h)
+ *   debug.c    debug draw IDs: jb_set_debug_ids, jb_frame_ids, labels and
+ *              the draws' descriptions (jb_debug_record)
  */
 #ifndef JBI_API_API_H
 #define JBI_API_API_H
@@ -96,6 +98,13 @@ struct jbi_api {
     int depth_export;
     float *zframe;
     size_t zframe_bytes;
+    /* Debug draw IDs (jb_set_debug_ids, debug.c): on (the depth plane
+       then holds IDs, whatever depth_export says), the draws' descriptions
+       (made when turned on, NULL while off) and jb_frame_ids's buffer. */
+    int debug_ids;
+    struct jbi_debug *debug;
+    uint32_t *idframe;
+    size_t idframe_bytes;
     /* The exponent of the 3D draw being recorded (draw3d.c, begin):
        depths in GTE units x 256 are world units x 2^draw_zexp. */
     int draw_zexp;
@@ -226,6 +235,55 @@ void jbi_emit_rect(jb_context *jb, const jb_rect *r);
  * bytes are not read.
  */
 void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode);
+
+/*
+ * Debug draw IDs (debug.c). Every friendly draw calls jbi_debug_begin
+ * before its first record (kind JB_DEBUG_*, face its mesh face or -1,
+ * bias its depth_bias), and a 3D draw jbi_debug_sort with the bucket and
+ * OTZ of its first polygon (the pipeline's) and the flags its polygons
+ * add (JB_DEBUG_CLIPPED ...), as often as it has more; with debug IDs on,
+ * the frame's record_at calls jbi_debug_attach_on for every record it
+ * makes, which gives the draw its ID at its first record (in call order:
+ * a draw that records nothing has none) and counts the rest. The first
+ * two do nothing while debug IDs are off, at the cost of one test.
+ * jbi_debug_attach_on fails (through jbi_api_fail with fn) only without
+ * memory for the description, and the record is then not made. where is
+ * the record's scene bucket, or below 0 for a layer.
+ */
+void jbi_debug_begin_on(jb_context *jb, int kind, int face, float bias);
+void jbi_debug_sort_on(jb_context *jb, int bucket, int32_t otz, unsigned flags);
+jb_result jbi_debug_attach_on(jb_context *jb, const char *fn, int where, uint32_t *id);
+
+static inline void jbi_debug_begin(jb_context *jb, int kind, int face, float bias)
+{
+    if (jb->api->debug_ids)
+        jbi_debug_begin_on(jb, kind, face, bias);
+}
+
+static inline void jbi_debug_sort(jb_context *jb, int bucket, int32_t otz, unsigned flags)
+{
+    if (jb->api->debug_ids)
+        jbi_debug_sort_on(jb, bucket, otz, flags);
+}
+
+/* The frame's part (frame.c): jb_begin_frame starts the frame's
+   descriptions afresh, jb_end_frame keeps them as the shown frame's. */
+void jbi_debug_frame_begin(jb_context *jb);
+void jbi_debug_frame_end(jb_context *jb);
+
+/* The depth class the context rests in between records (record.c,
+   frame.c): the console's rule, or with debug IDs on in front, so that
+   every primitive with no ID of its own gives JB_DEBUG_ID_CONSOLE. */
+void jbi_api_zrest(jb_context *jb);
+
+/* The depth plane as debug IDs switched on or off need it (display.c):
+   made, or made again all +INFINITY when depth export has it already; or
+   made again for depth export, or dropped. JB_OK, or the failure (through
+   jbi_api_fail, as jb_set_depth_export's) with nothing changed. */
+jb_result jbi_set_debug_plane(jb_context *jb, int on);
+
+/* jb_destroy's part: everything debug IDs hold. */
+void jbi_debug_free(jb_context *jb);
 
 /* The frame's part of jb_create (frame.c): the buffers and capacities
    from the configuration, which create.c has checked. */

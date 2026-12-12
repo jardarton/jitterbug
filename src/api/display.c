@@ -391,6 +391,28 @@ static int depth_window(const struct jbi_api *a)
     return w < 1 ? 1 : w > JBI_VRAM_W ? JBI_VRAM_W : w;
 }
 
+/* Why the depth plane could not be made or dropped (status, a
+   jbi_create_status), as a failure of fn's; what stays is said by what. */
+static jb_result plane_fail(jb_context *jb, const char *fn, int status, int on, const char *what)
+{
+    if (status == JBI_CREATE_UNSUPPORTED && on)
+        return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
+                            "%s: the device cannot hold the depth plane at %dx (the log says "
+                            "why); %s",
+                            fn, jbi_scale(jb), what);
+    if (status == JBI_CREATE_UNSUPPORTED)
+        return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
+                            "%s: the device refused the buffer without the depth plane (the log "
+                            "says why); %s",
+                            fn, what);
+    if (on)
+        return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                            "%s: no memory for the depth plane at %dx; %s", fn, jbi_scale(jb),
+                            what);
+    return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                        "%s: no memory for the buffer without the depth plane; %s", fn, what);
+}
+
 jb_result jb_set_depth_export(jb_context *jb, int on)
 {
     struct jbi_api *a;
@@ -405,7 +427,9 @@ jb_result jb_set_depth_export(jb_context *jb, int on)
                             "jb_set_depth_export: the backend's device failed");
     if (on == a->depth_export)
         return JB_OK;
-    status = jbi_set_depth(jb, on ? depth_window(a) : 0);
+    /* With debug IDs on the plane is theirs: the setting alone changes,
+       and holds once they are off (jbi_set_debug_plane). */
+    status = a->debug_ids ? JBI_CREATE_OK : jbi_set_depth(jb, on ? depth_window(a) : 0);
     if (status == JBI_CREATE_OK) {
         a->depth_export = on;
         if (!on) {
@@ -426,61 +450,61 @@ jb_result jb_set_depth_export(jb_context *jb, int on)
     /* Otherwise a failure leaves it as it was: off when turning it on, on
        when turning it off (on Vulkan, the palette pool's buffer made
        again without the plane: src/vk/vk.c, "Depth"). */
-    if (status == JBI_CREATE_UNSUPPORTED && on)
-        return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
-                            "jb_set_depth_export: the device cannot hold the depth plane at "
-                            "%dx (the log says why); depth export stays off",
-                            jbi_scale(jb));
-    if (status == JBI_CREATE_UNSUPPORTED)
-        return jbi_api_fail(jb, JB_ERROR_UNSUPPORTED,
-                            "jb_set_depth_export: the device refused the buffer without the "
-                            "depth plane (the log says why); depth export stays on");
-    if (status != JBI_CREATE_OK && on)
-        return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                            "jb_set_depth_export: no memory for the depth plane at %dx; depth "
-                            "export stays off",
-                            jbi_scale(jb));
     if (status != JBI_CREATE_OK)
-        return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                            "jb_set_depth_export: no memory for the buffer without the depth "
-                            "plane; depth export stays on");
+        return plane_fail(jb, "jb_set_depth_export", status, on,
+                          on ? "depth export stays off" : "depth export stays on");
     return JB_OK;
 }
 
-const float *jb_frame_depth(jb_context *jb, int *width, int *height)
+jb_result jbi_set_debug_plane(jb_context *jb, int on)
 {
-    struct jbi_api *a;
+    struct jbi_api *a = jb->api;
+    int status;
+
+    if (jbi_context_backend(jb)->lost)
+        return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
+                            "jb_set_debug_ids: the backend's device failed");
+    /* Depth export's plane made again either way (every pixel +INFINITY:
+       no depth read as an ID, no ID as a depth); else made or dropped. */
+    status = a->depth_export ? jbi_reset_depth(jb) : jbi_set_depth(jb, on ? depth_window(a) : 0);
+    if (jbi_context_backend(jb)->lost)
+        return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
+                            "jb_set_debug_ids: the backend's device failed; debug IDs are %s",
+                            status == JBI_CREATE_OK ? (on ? "on" : "off") : (on ? "off" : "on"));
+    if (status != JBI_CREATE_OK)
+        return plane_fail(jb, "jb_set_debug_ids", status, on || a->depth_export,
+                          on ? "debug IDs stay off" : "debug IDs stay on");
+    return JB_OK;
+}
+
+/* The plane's bits for the display area as jb_frame shows it, into
+   *buf (grown to the frame's size and the reserved one, *bytes its size):
+   the count of values, *wout and *hout their frame's size, or 0 without
+   memory (failed with fn's name, the frame called a what frame). */
+static size_t plane_frame(jb_context *jb, const char *fn, const char *what, void **buf,
+                          size_t *bytes, int *wout, int *hout)
+{
+    struct jbi_api *a = jb->api;
     size_t need, reserved, n, i;
-    int scale, w, h, rgb24;
+    int scale = jbi_scale(jb), w, h, rgb24;
     uint32_t fillv = 0;
 
-    if (width != NULL)
-        *width = 0;
-    if (height != NULL)
-        *height = 0;
-    if (jb == NULL)
-        return NULL;
-    a = jb->api;
-    if (!a->depth_export)
-        return NULL;
-    scale = jbi_scale(jb);
     /* The display area as jb_frame shows it (its default and limits). */
     jbi_display_area(a->disp_w, a->disp_h, a->rgb24, &w, &h, &rgb24);
-    need = (size_t)w * scale * (size_t)h * scale * sizeof(float);
-    reserved = (size_t)a->res_w * scale * (size_t)a->res_h * scale * sizeof(float);
-    if (need > a->zframe_bytes || reserved > a->zframe_bytes) {
+    need = (size_t)w * scale * (size_t)h * scale * 4;
+    reserved = (size_t)a->res_w * scale * (size_t)a->res_h * scale * 4;
+    if (need > *bytes || reserved > *bytes) {
         size_t size = need > reserved ? need : reserved;
-        float *bigger = jbi_calloc(&jb->alloc, size, 1);
+        void *bigger = jbi_calloc(&jb->alloc, size, 1);
 
         if (bigger == NULL) {
-            jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                         "jb_frame_depth: no memory for a %d x %d depth frame", w * scale,
-                         h * scale);
-            return NULL;
+            jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY, "%s: no memory for a %d x %d %s frame", fn,
+                         w * scale, h * scale, what);
+            return 0;
         }
-        jbi_free(&jb->alloc, a->zframe);
-        a->zframe = bigger;
-        a->zframe_bytes = size;
+        jbi_free(&jb->alloc, *buf);
+        *buf = bigger;
+        *bytes = size;
     }
     n = (size_t)w * scale * (size_t)h * scale;
     /* What is drawn finished first, whatever is shown, so that a device
@@ -495,13 +519,39 @@ const float *jb_frame_depth(jb_context *jb, int *width, int *height)
     else
         fillv = 1;
     if (fillv == 1) {
-        jbi_depth_scanout(jb, a->disp_x, a->disp_y, w, h, (uint32_t *)(void *)a->zframe);
+        jbi_depth_scanout(jb, a->disp_x, a->disp_y, w, h, (uint32_t *)*buf);
     } else {
-        uint32_t *z = (uint32_t *)(void *)a->zframe;
+        uint32_t *z = (uint32_t *)*buf;
 
         for (i = 0; i < n; ++i)
             z[i] = fillv;
     }
+    *wout = w * scale;
+    *hout = h * scale;
+    return n;
+}
+
+const float *jb_frame_depth(jb_context *jb, int *width, int *height)
+{
+    struct jbi_api *a;
+    void *buf;
+    size_t n, i;
+    int w, h;
+
+    if (width != NULL)
+        *width = 0;
+    if (height != NULL)
+        *height = 0;
+    if (jb == NULL)
+        return NULL;
+    a = jb->api;
+    if (!a->depth_export || a->debug_ids)
+        return NULL;
+    buf = a->zframe;
+    n = plane_frame(jb, "jb_frame_depth", "depth", &buf, &a->zframe_bytes, &w, &h);
+    a->zframe = (float *)buf;
+    if (n == 0)
+        return NULL;
     /* The bits stored as floats, so that the buffer's values are floats
        (C's effective type rules), not integers read as floats. */
     for (i = 0; i < n; ++i) {
@@ -513,8 +563,53 @@ const float *jb_frame_depth(jb_context *jb, int *width, int *height)
         a->zframe[i] = f;
     }
     if (width != NULL)
-        *width = w * scale;
+        *width = w;
     if (height != NULL)
-        *height = h * scale;
+        *height = h;
     return a->zframe;
+}
+
+/* A debug draw ID from the plane's bits (debug.c): +INFINITY none, 0.0f
+   the console's, else the integer the float is (1..2^24 - 1, exact);
+   anything else, which nothing writes while IDs are on, none. Integers
+   alone. */
+static uint32_t id_of(uint32_t bits)
+{
+    uint32_t e = bits >> 23;
+
+    if (bits == 0)
+        return JB_DEBUG_ID_CONSOLE;
+    if (e < 127 || e > 150)
+        return JB_DEBUG_ID_NONE; /* +INFINITY, the sign bit, or not an ID */
+    return ((bits & 0x7fffffu) | 0x800000u) >> (150 - e);
+}
+
+const uint32_t *jb_frame_ids(jb_context *jb, int *width, int *height)
+{
+    struct jbi_api *a;
+    void *buf;
+    size_t n, i;
+    int w, h;
+
+    if (width != NULL)
+        *width = 0;
+    if (height != NULL)
+        *height = 0;
+    if (jb == NULL)
+        return NULL;
+    a = jb->api;
+    if (!a->debug_ids)
+        return NULL;
+    buf = a->idframe;
+    n = plane_frame(jb, "jb_frame_ids", "ID", &buf, &a->idframe_bytes, &w, &h);
+    a->idframe = (uint32_t *)buf;
+    if (n == 0)
+        return NULL;
+    for (i = 0; i < n; ++i)
+        a->idframe[i] = id_of(a->idframe[i]);
+    if (width != NULL)
+        *width = w;
+    if (height != NULL)
+        *height = h;
+    return a->idframe;
 }

@@ -47,6 +47,9 @@
  *            the console's rule (0, as a jb_ot's records), in front (the
  *            overlay's 2D draws), far (the background's) or its vertices'
  *            sp.zq at zexp (the scene's; a rectangle's in sp.zq[0]).
+ *   id       (the frame's records, debug draw IDs on) the ID of the draw
+ *            that made it (src/api/debug.c), 0 for none: drawn with it
+ *            as its depth (JBI_ZC_CONST at exponent 0) in place of zclass.
  *   area     (the frame's records) e3 and e4 are GP0(E3h) and GP0(E4h)
  *            words: the drawing area the record is drawn with, a tile of
  *            the back buffer for a piece that must be clipped to it
@@ -78,6 +81,7 @@ typedef struct jbi_record {
        of its depths (sp.zq, a rectangle's in sp.zq[0]). */
     uint8_t zclass;
     int16_t zexp;
+    uint32_t id;      /* debug draw ID, 0 for none */
     uint32_t tw;      /* GP0(E2h) word */
     uint32_t e3, e4;  /* GP0(E3h), GP0(E4h) words */
     int32_t next;     /* the next record in its bucket, or -1 (record.c) */

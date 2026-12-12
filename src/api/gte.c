@@ -38,8 +38,9 @@ static unsigned source_lookup_poly(void *user, const uint32_t *sxy, int n, jbi_p
 void jbi_api_apply_options(jb_context *jb)
 {
     struct jbi_api *a = jb->api;
-    /* Depth export (display.c) matches polygons with the projections too. */
-    int on = a->precise_vertices || a->perspective_correct || a->depth_export;
+    /* Depth export (display.c) matches polygons with the projections too,
+       but not while debug IDs have its plane (debug.c): those need none. */
+    int on = a->precise_vertices || a->perspective_correct || (a->depth_export && !a->debug_ids);
 
     jbi_precise_enable(a->precise, on);
     if (on) {

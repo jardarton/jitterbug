@@ -50,7 +50,11 @@ void jbi_record_draw(jb_context *jb, const jbi_record *r)
         sp.skip = skip;
         s = &sp;
     }
-    if (r->zclass != JBI_ZC_CONSOLE)
+    /* Its depth class: its draw's ID (debug draw IDs: the same constant
+       depth at every vertex), else its own; the resting class after. */
+    if (r->id != 0)
+        jbi_set_zclass(jb, JBI_ZC_CONST, 0, (int)r->id);
+    else if (r->zclass != JBI_ZC_CONSOLE)
         jbi_set_zclass(jb, r->zclass, r->zexp, r->sp.zq[0]);
     switch (r->kind) {
     case JBI_REC_POLY: {
@@ -76,8 +80,8 @@ void jbi_record_draw(jb_context *jb, const jbi_record *r)
     default:
         break;
     }
-    if (r->zclass != JBI_ZC_CONSOLE)
-        jbi_set_zclass(jb, JBI_ZC_CONSOLE, 0, 0);
+    if (r->id != 0 || r->zclass != JBI_ZC_CONSOLE)
+        jbi_api_zrest(jb);
 }
 
 /* ------------------------------------------------------------------------ */

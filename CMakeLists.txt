@@ -780,6 +780,7 @@ if(JB_EXAMPLES)
   add_subdirectory(examples/first-light)
   add_subdirectory(examples/demo)
   add_subdirectory(examples/header-images)
+  add_subdirectory(examples/sort-debug)
   # first-light's scene in a raylib window, when raylib and raygui are found.
   add_subdirectory(examples/raylib-settings)
 endif()

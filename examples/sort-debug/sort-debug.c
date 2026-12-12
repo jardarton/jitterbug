@@ -8,8 +8,10 @@
  *              [--buckets FILE.png] [--at X,Y]...
  *
  *   --sort-point  sort each tuft by the corner of its ground quad nearest
- *                 the eye, not by its centre: tufts in the far half of
- *                 their quad then stop hiding behind it
+ *                 the eye where the quad faces the eye, moving towards its
+ *                 centre as the quad turns edge on or away (the recipe in
+ *                 jb_billboard's comment): tufts in the far half of their
+ *                 quad then stop hiding behind it
  *   --float       the float geometry path (default: the GTE path)
  *   --scale N     draw at N x (1..8; default 1)
  *   --ids F       the frame's draw IDs in false colour: a colour of its
@@ -20,7 +22,9 @@
  *   --at X,Y      the draw at pixel (X, Y) of the frame (at the scale):
  *                 its ID, kind, label, bucket, OTZ, bias, face and flags
  *
- * It always prints how many tuft pixels show. Strict C99 on <jitterbug.h>;
+ * It writes the PNGs, then prints how many tuft pixels show and the
+ * draws asked for with --at, and exits with status 1 (printing nothing)
+ * when it cannot. Strict C99 on <jitterbug.h>;
  * the PNGs come from the vendored stb_image_write (png.c).
  */
 #include <jitterbug.h>
@@ -117,6 +121,24 @@ static jb_vec3 grid_point(int i, int j)
     return v;
 }
 
+static jb_vec3 sub(jb_vec3 p, jb_vec3 q)
+{
+    jb_vec3 r;
+
+    r.x = p.x - q.x;
+    r.y = p.y - q.y;
+    r.z = p.z - q.z;
+    return r;
+}
+
+static float smoothstep(float e0, float e1, float x)
+{
+    float t = (x - e0) / (e1 - e0);
+
+    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+    return t * t * (3.0f - 2.0f * t);
+}
+
 static void draw_tufts(jb_context *jb, int sort_point)
 {
     static jb_vec3 corner[TUFTS];
@@ -140,14 +162,29 @@ static void draw_tufts(jb_context *jb, int sort_point)
         bb.height = 14.0f;
         bb.tint = JB_RGB(230, 220, 60);
         if (sort_point) {
-            /* the corner of its quad nearest the eye */
-            jb_vec3 cs[4];
+            /* The corner of its quad nearest the eye, where the quad faces
+               the eye; towards the tuft's centre as the quad turns edge on
+               or away (k from the cosine between the quad's normal and the
+               way to the eye), where a bank in front of it, its own quad or
+               a neighbour, must still hide it. */
+            jb_vec3 cs[4], n, to, base;
+            float k;
 
             cs[0] = a, cs[1] = b, cs[2] = d, cs[3] = e;
             corner[t] = cs[0];
             for (c = 1; c < 4; ++c)
                 if (view_depth(cs[c]) < view_depth(corner[t]))
                     corner[t] = cs[c];
+            n = jb_vec3_normalize(jb_vec3_cross(sub(e, a), sub(d, b)));
+            base = bb.position;
+            base.y = y;
+            to = jb_vec3_normalize(sub(eye, base));
+            k = smoothstep(0.04f, 0.14f, jb_vec3_dot(n, to));
+            if (k < 1.0f) {
+                corner[t].x = bb.position.x + k * (corner[t].x - bb.position.x);
+                corner[t].y = bb.position.y + k * (corner[t].y - bb.position.y);
+                corner[t].z = bb.position.z + k * (corner[t].z - bb.position.z);
+            }
             bb.sort_point = &corner[t];
         }
         jb_draw_billboard(jb, &bb);
@@ -288,6 +325,13 @@ int main(int argc, char **argv)
         jb_destroy(jb);
         return 1;
     }
+    /* The PNGs first: what is printed after says they were written. */
+    if ((ids_png != NULL && !write_png(ids_png, ids, w, h, jb, 0)) ||
+        (buckets_png != NULL && !write_png(buckets_png, ids, w, h, jb, 1))) {
+        fprintf(stderr, "sort-debug: cannot write a PNG\n");
+        jb_destroy(jb);
+        return 1;
+    }
     for (i = 0; i < w * h; ++i) {
         jb_debug_draw d;
 
@@ -297,7 +341,7 @@ int main(int argc, char **argv)
     }
     printf("%s path, %dx, tufts sorted by %s: %lu draws, %ld tuft pixels\n",
            geometry == JB_GEOMETRY_GTE ? "GTE" : "float", scale,
-           sort_point ? "their ground's nearest corner" : "their centres",
+           sort_point ? "sort points (the facing ground quad's nearest corner)" : "their centres",
            (unsigned long)jb_debug_record_count(jb), tuft_pixels);
     for (i = 0; i < nat; ++i) {
         int x = at[i][0], y = at[i][1];
@@ -323,12 +367,6 @@ int main(int argc, char **argv)
                    d.flags & JB_DEBUG_SORT_POINT ? " sort-point" : "",
                    d.flags & JB_DEBUG_BUCKETS ? " buckets" : "", d.flags ? "" : " none");
         }
-    }
-    if ((ids_png != NULL && !write_png(ids_png, ids, w, h, jb, 0)) ||
-        (buckets_png != NULL && !write_png(buckets_png, ids, w, h, jb, 1))) {
-        fprintf(stderr, "sort-debug: cannot write a PNG\n");
-        jb_destroy(jb);
-        return 1;
     }
     jb_destroy(jb);
     return 0;

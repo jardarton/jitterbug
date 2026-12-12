@@ -24,7 +24,8 @@ endif()
 if(JB_TESTS)
   # A tuft in the far half of its ground quad, at pixel (124, 192): hidden
   # by the quad when sorted by its centre, shown with its sort point, on
-  # both geometry paths, and at 2x with both PNGs written.
+  # both geometry paths, and at 2x with both PNGs written (the facing-
+  # weighted corner of jb_billboard's recipe: --sort-point).
   add_test(NAME sort_debug COMMAND sort-debug --at 124,192)
   set_tests_properties(sort_debug PROPERTIES
     PASS_REGULAR_EXPRESSION "\\(124, 192\\): id [0-9]+, mesh face \"terrain\"")
@@ -40,4 +41,9 @@ if(JB_TESTS)
       --buckets ${CMAKE_CURRENT_BINARY_DIR}/sort-debug-buckets.png)
   set_tests_properties(sort_debug_2x PROPERTIES
     PASS_REGULAR_EXPRESSION "\\(249, 385\\): id [0-9]+, billboard \"tufts\".* sort-point")
+  # The marker above is printed only once the PNGs are written: a PNG that
+  # cannot be written fails the run, before anything is printed.
+  add_test(NAME sort_debug_png_refused
+    COMMAND sort-debug --at 0,0 --ids ${CMAKE_CURRENT_BINARY_DIR}/no-such-directory/ids.png)
+  set_tests_properties(sort_debug_png_refused PROPERTIES WILL_FAIL TRUE)
 endif()

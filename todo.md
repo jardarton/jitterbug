@@ -1,8 +1,8 @@
 # Todo
 
-Planned work after 0.6.0. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
+Planned work after 0.7.0. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
 
-## Planned after 0.6.0
+## Planned after 0.7.0
 
 Roughly in priority order:
 
@@ -30,6 +30,9 @@ Roughly in priority order:
     - *Deriving scaled-triangle tiles from the bin mask:* removing that pass entirely showed no gain.
     - Smaller CPU-side items still open: binning computes `htri_blocks` twice per triangle, and submission splitting.
   - **Real-hardware Vulkan coverage:** depth export, the GPU workgroup-memory path (`PX_SHARED`) and the depth-from-W-plane path have been verified on Mesa lavapipe and AMD Linux `radv` only; re-verify on NVIDIA, Intel and Windows GPUs.
+- **Debug draw IDs and sort diagnostics (deferred from 0.7.0).**
+  - **Sort-error overlay:** a reference pass with real depth testing that marks pixels where the painter's-order winner differs from the depth-tested winner. Design: replay the frame's records into a private software context with a depth test added only to the software backend's depth-writing span variants, using integer comparison of depth bits with a tolerance; Vulkan contexts get it from the CPU since IDs match identically across backends (~1,000 lines across 8–10 files). Deferred until debug draw IDs have been used on real scenes.
+  - **`JB_DEBUG_CLIPPED` for 3D lines:** set `JB_DEBUG_CLIPPED` on `jb_debug_draw.flags` when `jb_draw_line3d` clips a line against the near/far planes or the frame (in 0.7.0, only mesh faces set it).
 - **MDEC-style video decoder.** A decoder for full-motion video matching the console's 15-bit/24-bit look.
 - **Language bindings.** Idiomatic bindings for Rust, Zig and Odin once the C API stabilises towards 1.0.
 - **Real-PS1 backend via PSn00bSDK.** A separate implementation of the low-level calls targeting actual PlayStation hardware directly.

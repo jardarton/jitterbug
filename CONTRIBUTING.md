@@ -45,7 +45,7 @@ You can also configure and build directly with CMake 3.24+ and a C11 compiler (G
 |---|---|---|
 | `JB_TESTS` | `ON` (top-level) | Build and register the CTest suite |
 | `JB_TOOLS` | `OFF` | Build `jb-bench`, `jb-tex` and `jb-mesh` (`jb-tex` and `jb-mesh` are also built when `JB_TESTS=ON`) |
-| `JB_EXAMPLES` | `OFF` | Build `examples/first-light` and `examples/demo` (SDL3 windows when SDL3 is found), plus `examples/raylib-settings` (native builds when raylib 6, raygui 5.0+ and `jitterbug_vk` are found) |
+| `JB_EXAMPLES` | `OFF` | Build `examples/first-light`, `examples/demo` (SDL3 windows when SDL3 is found) and `examples/sort-debug` (headless), plus `examples/raylib-settings` (native builds when raylib 6, raygui 5.0+ and `jitterbug_vk` are found) |
 | `JB_SANITIZE` | `OFF` | Enable AddressSanitizer, UndefinedBehaviorSanitizer and `float-cast-overflow` (with install rules enabled — `JB_INSTALL=ON` at the root, and `JB_INSTALL=ON` with `JB_TOOLS=ON` for tools — refuses `cmake --install` before copying any files, including when installing a tool directory alone) |
 | `JB_WERROR` | `OFF` | Treat compiler warnings as errors |
 | `JB_THREADS` | `ON` | Enable worker threads for rasterisation (under Emscripten, follows `JB_WASM_THREADS`: forced `OFF` by default, `ON` when `JB_WASM_THREADS=ON`) |
@@ -126,7 +126,7 @@ src/geom/               GTE, deterministic float maths, 3D pipeline, screen-spac
 src/api/                jb_* entry points, 2D/3D friendly layer, bitmap font, .jbt/.jbm loaders
 cmake/                  installed CMake config and pkg-config templates (jitterbug.pc, jitterbug_vk.pc)
 tools/                  jb-tex, jb-mesh, jb-bench, plus test/conformance/fuzzing/probe tools and tools/windows/ (Windows package script and run.ps1)
-examples/               first-light, demo (SDL3, headless, and WebAssembly pages) and raylib-settings (raylib 6 + raygui)
+examples/               first-light, demo (SDL3, headless, and WebAssembly pages), sort-debug (headless) and raylib-settings (raylib 6 + raygui)
 tests/                  unit tests, seed traces, conformance fixtures, GTE cases, file/package tests
 third_party/            vendored code and console test data (cgltf, stb, ps1-tests, coi-serviceworker)
 docs/                   guides, design, conformance, determinism, performance, testing, probe

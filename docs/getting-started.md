@@ -33,7 +33,7 @@ Useful CMake options (defined in [CMakeLists.txt](../CMakeLists.txt)):
 | `JB_WASM_THREADS` | `OFF` (Emscripten only) | Build WebAssembly targets with threads (`-pthread`, Web Workers from a pre-created pool; forces `JB_THREADS=ON` and adds `-pthread` to the installed target and `jitterbug.pc`). Requires a cross-origin isolated page (`SharedArrayBuffer`, COOP/COEP headers) in browsers; ignored elsewhere. |
 | `JB_WASM_SIMD` | `ON` (Emscripten only) | Enable fixed-width WebAssembly SIMD (`-msimd128`, requiring Chrome 91+, Firefox 89+ or Safari 16.4+); ignored on native builds. Pass `OFF` for a scalar module targeting older engines with identical pixels. |
 | `JB_TOOLS` | `OFF` | Build and install `jb-tex`, `jb-mesh` and `jb-bench`. |
-| `JB_EXAMPLES` | `OFF` | Build `first-light` and `demo` (headless, plus SDL3 windows if SDL3 is found), and `raylib-settings` (native builds when raylib 6, raygui 5.0+ and `jitterbug_vk` are found). |
+| `JB_EXAMPLES` | `OFF` | Build `first-light` and `demo` (headless, plus SDL3 windows if SDL3 is found), `sort-debug` (headless), and `raylib-settings` (native builds when raylib 6, raygui 5.0+ and `jitterbug_vk` are found). |
 | `JB_TESTS` | `ON` (top-level), `OFF` (subproject) | Build and register the CTest suite. |
 | `JB_INSTALL` | `ON` (top-level), `OFF` (subproject) | Install the library (and `jitterbug_vk` when built), headers, CMake config, `.pc` files, licences and (with `JB_TOOLS`) tools. |
 
@@ -79,7 +79,7 @@ else()
 endif()
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.7.x` satisfies `find_package(jitterbug 0.7)` while `0.6`, `0.8` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.7`. The 0.6 API is purely additive (two depth-export functions, no struct layout changes), so 0.5 code compiles unchanged; when upgrading from 0.5, update any versioned `find_package(jitterbug 0.6)` request and rebuild consumers. Keep zero-initialising `jb_config` and `jb_mesh_draw` whole (`= {0}`, a designated initialiser, or `memset`) before setting fields.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.7.x` satisfies `find_package(jitterbug 0.7)` while `0.6`, `0.8` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.7`. In 0.7, `jb_billboard` grew at its end with `sort_point` (an ABI break); positional initialisers of `jb_billboard` will trigger `-Wmissing-field-initializers` warnings, so when upgrading from 0.6, update any versioned `find_package(jitterbug 0.7)` request and rebuild consumers. Keep zero-initialising `jb_config`, `jb_mesh_draw` and `jb_billboard` whole (`= {0}`, a designated initialiser, or `memset`) before setting fields.
 
 ### pkg-config
 
@@ -121,7 +121,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.6.0
+  GIT_TAG v0.7.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -220,7 +220,7 @@ Treat `jb_vulkan_device.id` (32 lowercase hex digits from Vulkan's `deviceUUID`)
 
 ### Checking for device loss
 
-A GPU device can fail after context creation (for example after a driver reset or out-of-memory error in a submission). When that happens, `jitterbug_vk` logs the failure once and latches `JB_ERROR_DEVICE_LOST`: subsequent calls stay harmless (reads return zeros, `jb_frame` returns a black frame, `jb_frame_depth` returns `+INFINITY`), `jb_set_scale` and `jb_set_depth_export` fail with `JB_ERROR_DEVICE_LOST`, and both `jb_check` and `jb_end_frame` report `JB_ERROR_DEVICE_LOST` whenever no other error is latched.
+A GPU device can fail after context creation (for example after a driver reset or out-of-memory error in a submission). When that happens, `jitterbug_vk` logs the failure once and latches `JB_ERROR_DEVICE_LOST`: subsequent calls stay harmless (reads return zeros, `jb_frame` returns a black frame, `jb_frame_depth` returns `+INFINITY`, `jb_frame_ids` returns `JB_DEBUG_ID_NONE`), `jb_set_scale`, `jb_set_depth_export` and `jb_set_debug_ids` fail with `JB_ERROR_DEVICE_LOST`, and both `jb_check` and `jb_end_frame` report `JB_ERROR_DEVICE_LOST` whenever no other error is latched.
 
 ```c
 const char *detail = NULL;
@@ -362,5 +362,6 @@ In a real game or tool, pass `rgba` directly to an SDL3 streaming texture (`SDL_
 - [examples/first-light/README.md](../examples/first-light/README.md) — a small, self-contained 3D scene (spinning lit cube, animated palette, checkered floor, billboard star, 3D lines, HUD panel) with SDL3, headless and WebAssembly front-ends.
 - [examples/raylib-settings/README.md](../examples/raylib-settings/README.md) — `first-light` inside a raylib 6 window with a live raygui settings menu (backend, Vulkan GPU selection, scale, threads and drawing switches) and raylib 3D shapes depth-tested against `jb_frame_depth`.
 - [examples/demo/README.md](../examples/demo/README.md) — a larger 3D archipelago scene using `.jbt` textures, `.jbm` meshes, fog, palette-animated water and every runtime switch.
+- [examples/sort-debug/README.md](../examples/sort-debug/README.md) — a headless terrain-and-billboards scene demonstrating `jb_billboard.sort_point`, debug draw IDs (`jb_set_debug_ids`, `jb_frame_ids`) and false-colour ID/bucket PNGs.
 - [docs/api.md](api.md) — guided tour of the API by task.
 - [docs/tools.md](tools.md) and [docs/formats.md](formats.md) — converting PNGs and OBJ/glTF models into `.jbt` and `.jbm` assets.

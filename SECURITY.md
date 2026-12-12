@@ -2,11 +2,12 @@
 
 ## Supported versions
 
-Security fixes are provided for the current `0.6.x` release line.
+Security fixes are provided for the current `0.7.x` release line.
 
 | Version | Supported |
 |---|---|
-| `0.6.x` | Yes |
+| `0.7.x` | Yes |
+| `0.6.x` | No |
 | `0.5.x` | No |
 | `0.4.x` | No |
 | `0.3.x` | No |

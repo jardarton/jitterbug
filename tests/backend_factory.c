@@ -23,7 +23,9 @@
  *     jb_config.backend_fallback gives the software backend for
  *     unsupported alone, never for out of memory nor for a scale given
  *     up; jb_backend and jb_backend_name say which backend a context got.
- * It is built from the library's sources, as api_records is, to reach
+ * And jb_set_debug_ids on a backend whose device fails during the change
+ * of its depth plane, after making or dropping it: switched, and saying
+ * so. It is built from the library's sources, as api_records is, to reach
  * jbi_api_create.
  */
 #include <stdio.h>
@@ -474,8 +476,79 @@ static void entry(void)
     check("entry: all memory freed", probe.live, 0);
 }
 
+
+/* A software backend whose device "fails" during the next change of its
+   depth plane once armed, after the plane is made or dropped (as a
+   device lost while waiting for the plane's fill would): debug IDs then
+   switched, the error saying so, and the state agreeing with it. */
+static int (*soft_depth_fn)(jbi_backend *b, int width);
+static int lose_in_depth;
+
+static int losing_depth(jbi_backend *b, int width)
+{
+    int r = soft_depth_fn(b, width);
+
+    if (lose_in_depth) {
+        lose_in_depth = 0;
+        b->lost = 1;
+    }
+    return r;
+}
+
+static jbi_backend *losing_factory(const jbi_config *cfg, void *user, int *scale,
+                                   jbi_create_status *status)
+{
+    jbi_backend *b = jbi_soft_factory(cfg, user, scale, status);
+
+    if (b != NULL) {
+        soft_depth_fn = b->depth;
+        b->depth = losing_depth;
+    }
+    return b;
+}
+
+static void debug_ids_lost(void)
+{
+    static const struct {
+        int export_on, then_off;
+    } cases[3] = {{0, 0}, {1, 0}, {0, 1}};
+    jb_config c;
+    jb_result r = JB_OK;
+    int k;
+
+    memset(&c, 0, sizeof c);
+    c.log = log_fn;
+    for (k = 0; k < 3; ++k) {
+        jb_context *jb = jbi_api_create(&c, losing_factory, NULL, &r);
+        const char *detail = "";
+        char what[96];
+        int want_on = !cases[k].then_off;
+
+        check("debug IDs lost: context", jb != NULL, 1);
+        if (jb == NULL)
+            continue;
+        if (cases[k].export_on)
+            check("debug IDs lost: export on", jb_set_depth_export(jb, 1), JB_OK);
+        if (cases[k].then_off)
+            check("debug IDs lost: on first", jb_set_debug_ids(jb, 1), JB_OK);
+        lose_in_depth = 1;
+        snprintf(what, sizeof what, "debug IDs lost (case %d): the device's failure", k);
+        check(what, jb_set_debug_ids(jb, want_on), JB_ERROR_DEVICE_LOST);
+        detail = jb_error_string(jb);
+        snprintf(what, sizeof what, "debug IDs lost (case %d): the detail says %s", k,
+                 want_on ? "on" : "off");
+        check(what,
+              strstr(detail, want_on ? "debug IDs are on" : "debug IDs are off") != NULL, 1);
+        snprintf(what, sizeof what, "debug IDs lost (case %d): switched", k);
+        check(what, jb_frame_ids(jb, NULL, NULL) != NULL, want_on);
+        jb_check(jb, NULL);
+        jb_destroy(jb);
+    }
+}
+
 int main(void)
 {
+    debug_ids_lost();
     internal();
     api();
     entry();

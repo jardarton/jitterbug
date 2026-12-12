@@ -305,9 +305,7 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     sink.fn = fn;
     sink.r = JB_OK;
     for (i = 0; i < mesh->face_count; i++) {
-        r = jbi_debug_begin(jb, fn, JB_DEBUG_MESH_FACE, i, draw->depth_bias);
-        if (r != JB_OK)
-            return r;
+        jbi_debug_begin(jb, JB_DEBUG_MESH_FACE, i, draw->depth_bias);
         if (jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, i, sink_face, &sink) != 0)
             return sink.r;
     }
@@ -526,9 +524,7 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
        the centre. */
     bucket = b->sort_point != NULL ? jbi_geom_sort_bucket(&d, *b->sort_point, &otz)
                                    : jbi_geom_bucket(&d, &c, &otz);
-    r = jbi_debug_begin(jb, fn, JB_DEBUG_BILLBOARD, -1, b->depth_bias);
-    if (r != JB_OK)
-        return r;
+    jbi_debug_begin(jb, JB_DEBUG_BILLBOARD, -1, b->depth_bias);
     memset(&tmpl, 0, sizeof tmpl);
     tmpl.otz = otz;
     tmpl.dflags = b->sort_point != NULL ? (uint8_t)JB_DEBUG_SORT_POINT : 0u;
@@ -644,9 +640,7 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     if (!jbi_geom_segment(&jb->api->scene.gte, &d, line->a, line->b, line->color_a,
                           line->color_b, e, &bucket, &otz))
         return JB_OK;
-    r = jbi_debug_begin(jb, fn, JB_DEBUG_LINE3D, -1, line->depth_bias);
-    if (r != JB_OK)
-        return r;
+    jbi_debug_begin(jb, JB_DEBUG_LINE3D, -1, line->depth_bias);
     split_vertex(&e[0], NULL, &a);
     split_vertex(&e[1], NULL, &b);
     memset(&tmpl, 0, sizeof tmpl);

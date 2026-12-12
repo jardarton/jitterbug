@@ -3029,7 +3029,9 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  *   begun and not ended (JB_ERROR_INVALID_ARGUMENT); no memory
  *   (JB_ERROR_OUT_OF_MEMORY), a device that cannot hold the plane
  *   (JB_ERROR_UNSUPPORTED) or a failed device (JB_ERROR_DEVICE_LOST), as
- *   for jb_set_depth_export.
+ *   for jb_set_depth_export; a device that fails during the call after
+ *   the plane was made or dropped leaves them switched, and the error's
+ *   detail (jb_error_string) says on or off.
  *
  * IDs. Every friendly draw of a frame that records something is given the
  * next ID, 1, 2, ... in the order of the calls: a jb_draw_poly,
@@ -3037,11 +3039,12 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  * jb_draw_text or jb_draw_text_blended call, a billboard, a 3D line, and
  * each face of a mesh draw in face order, all of the face's pieces and
  * polygons sharing its ID. A draw that records nothing (culled whole, or
- * dropped by a full frame) has none. With IDs on, each draw first makes
- * room for its description, and without memory for it fails
- * (JB_ERROR_OUT_OF_MEMORY, latched as a draw's failures are) before it
- * changes anything (no record, no VRAM: not the font text would place);
- * a mesh draw so stops at that face. A frame records at most
+ * dropped by a full frame) has none. With IDs on, a draw about to make its
+ * first record (text: before it places the font) makes room for its
+ * description, and without memory for it fails (JB_ERROR_OUT_OF_MEMORY,
+ * latched as a draw's failures are) with nothing of it recorded and VRAM
+ * untouched, a mesh draw stopping at that face; a draw that records
+ * nothing never needs it. A frame records at most
  * jb_config.max_primitives records, each draw one or more, so IDs never
  * pass 2^22. Every primitive of a draw writes its ID, exactly (the plane's
  * binary32 holds every integer below 2^24), on every backend, at every

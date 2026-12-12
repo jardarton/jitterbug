@@ -33,8 +33,14 @@
  *                +INFINITY after; a change of scale; a 24-bit and a
  *                disabled display
  *   memory       the context's allocator failing in jb_set_debug_ids, in
- *                a draw's description (that draw fails and takes no ID),
- *                in jb_debug_label and in jb_frame_ids
+ *                a draw's description (that draw fails and takes no ID,
+ *                text with VRAM untouched; draws that record nothing never
+ *                fail), in jb_debug_label (the label before kept) and in
+ *                jb_frame_ids
+ *   regressions  a polygon the splitter leaves out tells nothing of its
+ *                face's description; the other buffer's IDs are
+ *                JB_DEBUG_ID_OTHER; the recipe's near tie between corners
+ *                and its depth_bias
  */
 #include "api_test.h"
 
@@ -714,6 +720,19 @@ static void out_of_memory(int scale)
         r.x = 2 * i;
         jb_draw_rect(jb, &r);
     }
+    /* Draws that record nothing need no room, and never fail for it: an
+       off-screen rectangle, empty text, text off the frame, a mesh whose
+       face is behind the eye, with the next allocation failing. */
+    f.count = 0, f.fail_at = 1;
+    r.x = -100;
+    check("no room: an off-screen rect", jb_draw_rect(jb, &r), JB_OK);
+    check("no room: empty text", jb_draw_text(jb, 10, 10, JB_RGB(255, 255, 255), ""), JB_OK);
+    check("no room: text off the frame",
+          jb_draw_text(jb, -100, -100, JB_RGB(255, 255, 255), "A"), JB_OK);
+    draw_quad(jb, 0.0f, 100.0f, 0.5f, JB_BLEND_NONE);
+    check("no room: nothing allocated", f.count, 0);
+    f.fail_at = 0;
+    check("no room: no error", jb_check(jb, NULL), JB_OK);
     /* The 65th: the frame's first text, which would place the font in
        VRAM; failing for its description first, it changes nothing. */
     jb_vram_read(jb, 0, 0, 1024, 512, vram0);
@@ -857,6 +876,69 @@ static void other_buffer(int scale)
     jb_destroy(jb);
 }
 
+/* jb_billboard's recipe at a near tie: the quad's corners (50, -20, -610)
+   and (50, 620, -1090) are at one view depth in float, but the GTE's SZ
+   puts the second a step farther than the quad's average: the billboard
+   sorts a bucket behind the quad, and a small negative depth_bias (one
+   world unit) puts it in front, as the header says. GTE path, far 3000,
+   65536 buckets. */
+static void near_tie(void)
+{
+    static const jb_gte_vec pos[4] = {
+        {-50, -20, -610}, {50, -20, -610}, {50, 620, -1090}, {-50, 620, -1090}};
+    static const jb_mesh_face face[1] = {{{0, 1, 2, 3}, 4, 0}};
+    jb_config c;
+    jb_context *jb;
+    jb_camera cam;
+    jb_material m;
+    jb_mesh mesh;
+    jb_billboard bb;
+    jb_vec3 corner = {50.0f, 620.0f, -1090.0f};
+    jb_debug_draw q, a, b;
+
+    memset(&c, 0, sizeof c);
+    c.ot_size = 65536;
+    jb = must_create(&c);
+    memset(&cam, 0, sizeof cam);
+    cam.eye.y = 600.0f;
+    cam.eye.z = -450.0f;
+    cam.target.y = 597.0f;
+    cam.target.z = -454.0f;
+    cam.z_far = 3000.0f;
+    jb_set_camera(jb, &cam);
+    jb_set_debug_ids(jb, 1);
+    memset(&m, 0, sizeof m);
+    m.unlit = 1;
+    m.double_sided = 1;
+    memset(&mesh, 0, sizeof mesh);
+    mesh.vertex_count = 4;
+    mesh.positions = pos;
+    mesh.face_count = 1;
+    mesh.faces = face;
+    mesh.material_count = 1;
+    mesh.materials = &m;
+    memset(&bb, 0, sizeof bb);
+    bb.position.y = 300.0f;
+    bb.position.z = -850.0f;
+    bb.width = 10.0f;
+    bb.sort_point = &corner;
+    jb_begin_frame(jb, 0);
+    check("near tie: the quad", jb_draw_mesh(jb, &mesh, NULL), JB_OK);
+    check("near tie: the billboard", jb_draw_billboard(jb, &bb), JB_OK);
+    bb.depth_bias = -1.0f;
+    check("near tie: the billboard biased", jb_draw_billboard(jb, &bb), JB_OK);
+    jb_end_frame(jb);
+    check("near tie: three draws", (long long)jb_debug_record_count(jb), 3);
+    q = record(jb, 1);
+    a = record(jb, 2);
+    b = record(jb, 3);
+    check("near tie: the quad unclipped", (long long)q.flags, 0);
+    if (!check("near tie: the corner a step behind", a.bucket > q.bucket, 1) ||
+        !check("near tie: biased in front", b.bucket < q.bucket, 1))
+        printf("  (quad %d, billboard %d, biased %d)\n", q.bucket, a.bucket, b.bucket);
+    jb_destroy(jb);
+}
+
 /* api_debug [--short]: --short (the Vulkan run, on lavapipe) checks 1x and
    3x, on one thread but where threads are compared. */
 int main(int argc, char **argv)
@@ -884,6 +966,7 @@ int main(int argc, char **argv)
     two_buckets(JB_GEOMETRY_FLOAT);
     dropped_polygon(JB_GEOMETRY_GTE);
     dropped_polygon(JB_GEOMETRY_FLOAT);
+    near_tie();
     for (si = 0; si < ns; ++si)
         other_buffer(scales[si]);
     return finish("api_debug");

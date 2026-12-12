@@ -103,22 +103,10 @@ void jbi_api_zrest(jb_context *jb)
     jbi_set_zclass(jb, jb->api->debug_ids ? JBI_ZC_FRONT : JBI_ZC_CONSOLE, 0, 0);
 }
 
-jb_result jbi_debug_begin_on(jb_context *jb, const char *fn, int kind, int face, float bias)
+void jbi_debug_begin_on(jb_context *jb, int kind, int face, float bias)
 {
     struct jbi_debug *g = jb->api->debug;
 
-    /* Room for its description now, before the draw changes anything, so
-       that attaching it cannot fail. */
-    if ((size_t)g->rec.count + 1 > g->rec.cap) {
-        size_t cap = g->rec.cap;
-        void *e = grow(&jb->alloc, g->rec.e, &cap, (size_t)g->rec.count + 1, sizeof *g->rec.e);
-
-        if (e == NULL)
-            return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                                "%s: no memory for the draw's debug description", fn);
-        g->rec.e = (jbi_debug_entry *)e;
-        g->rec.cap = (uint32_t)cap;
-    }
     g->active = 1;
     g->cur = 0;
     memset(&g->pend, 0, sizeof g->pend);
@@ -128,6 +116,23 @@ jb_result jbi_debug_begin_on(jb_context *jb, const char *fn, int kind, int face,
     g->pend.bias = bias;
     g->pend.label = g->label;
     g->pend.layer = (int8_t)(kind == JB_DEBUG_2D ? jb->api->layer : -1);
+}
+
+jb_result jbi_debug_reserve_on(jb_context *jb, const char *fn)
+{
+    struct jbi_debug *g = jb->api->debug;
+    size_t cap = g->rec.cap;
+    void *e;
+
+    /* A draw with its ID already, or room for one more: nothing to do. */
+    if (!g->active || g->cur != 0 || (size_t)g->rec.count + 1 <= g->rec.cap)
+        return JB_OK;
+    e = grow(&jb->alloc, g->rec.e, &cap, (size_t)g->rec.count + 1, sizeof *g->rec.e);
+    if (e == NULL)
+        return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                            "%s: no memory for the draw's debug description", fn);
+    g->rec.e = (jbi_debug_entry *)e;
+    g->rec.cap = (uint32_t)cap;
     return JB_OK;
 }
 
@@ -258,6 +263,7 @@ jb_result jb_set_debug_ids(jb_context *jb, int on)
 {
     struct jbi_api *a;
     jb_result r;
+    int made;
 
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -274,20 +280,22 @@ jb_result jb_set_debug_ids(jb_context *jb, int on)
             return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                                 "jb_set_debug_ids: no memory for the draws' descriptions");
     }
-    r = jbi_set_debug_plane(jb, on);
-    if (r != JB_OK) {
+    r = jbi_set_debug_plane(jb, on, &made);
+    if (!made) {
         if (on) {
             jbi_free(&jb->alloc, a->debug);
             a->debug = NULL;
         }
         return r;
     }
+    /* The plane is as they need it: switched, also when the device failed
+       during the change (r then says so, and that they are switched). */
     a->debug_ids = on;
     if (!on)
         jbi_debug_free(jb);
     jbi_api_zrest(jb);
     jbi_api_apply_options(jb);
-    return JB_OK;
+    return r;
 }
 
 jb_result jb_debug_label(jb_context *jb, const char *label)

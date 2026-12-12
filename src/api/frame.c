@@ -138,9 +138,13 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jb
        what the record's template tells of it; only where the record fits,
        so that a draw dropped whole has none. */
     id = 0;
-    if (a->debug_ids && a->frame_ot->count < a->frame_ot->max_records)
+    if (a->debug_ids && a->frame_ot->count < a->frame_ot->max_records) {
+        *res = jbi_debug_reserve_on(jb, fn);
+        if (*res != JB_OK)
+            return NULL;
         id = jbi_debug_attach_on(jb, bucket >= 1 && bucket <= a->ot_size ? bucket - 1 : -1,
                                  tmpl != NULL ? tmpl->otz : 0, tmpl != NULL ? tmpl->dflags : 0u);
+    }
     r = jbi_ot_add(a->frame_ot, bucket);
     if (r == NULL) {
         *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
@@ -772,9 +776,7 @@ jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly)
     r = jbi_check_poly(jb, fn, poly, 0);
     if (r != JB_OK)
         return r;
-    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
-    if (r != JB_OK)
-        return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     memset(&t, 0, sizeof t);
     t.kind = JBI_REC_POLY;
     t.u.poly = *poly;
@@ -837,9 +839,7 @@ jb_result jb_draw_line(jb_context *jb, const jb_line *line)
     r = jbi_check_line(jb, fn, line->gouraud, line->blend, line->v, 2, 0);
     if (r != JB_OK)
         return r;
-    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
-    if (r != JB_OK)
-        return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     return draw_line(jb, fn, line);
 }
 
@@ -858,9 +858,7 @@ jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)
     r = jbi_check_polyline(jb, fn, line, 0);
     if (r != JB_OK)
         return r;
-    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
-    if (r != JB_OK)
-        return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     for (i = 0; i + 1 < line->count; ++i) {
         jb_line s = jbi_polyline_segment(line, i);
 
@@ -886,9 +884,7 @@ jb_result jb_draw_rect(jb_context *jb, const jb_rect *rect)
     r = jbi_check_rect(jb, fn, rect, 0);
     if (r != JB_OK)
         return r;
-    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
-    if (r != JB_OK)
-        return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     memset(&t, 0, sizeof t);
     t.kind = JBI_REC_RECT;
     t.u.rect = *rect;

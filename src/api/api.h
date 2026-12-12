@@ -239,24 +239,34 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode);
 /*
  * Debug draw IDs (debug.c). Every friendly draw calls jbi_debug_begin
  * (kind JB_DEBUG_*, face its mesh face or -1, bias its depth_bias) before
- * it changes anything (a record, or VRAM: the font): it makes sure the
- * description has room, and fails through jbi_api_fail with fn, with
- * nothing changed, when there is no memory for it. With debug IDs on, the
- * frame's record_at calls jbi_debug_attach_on for every record it makes,
- * with the record's scene bucket (below 0 for a layer) and its template's
- * otz and dflags: the draw's first record gives it its ID (in call order:
- * a draw that records nothing has none) and its description's bucket,
- * OTZ and flags, the rest add flags (JB_DEBUG_BUCKETS for a bucket of
- * their own) and are counted; it cannot fail. jbi_debug_begin does
- * nothing while debug IDs are off, at the cost of one test.
+ * its first record. jbi_debug_reserve makes sure the draw's description
+ * has room, failing through jbi_api_fail with fn when there is no memory
+ * for it; it does nothing once the draw has its ID, and is called when
+ * the draw's first record is about to be made (record_at, before the
+ * record), or earlier where the draw would change VRAM before it (text:
+ * the font), never for a draw that records nothing, so culled draws never
+ * fail. With debug IDs on, the frame's record_at then calls
+ * jbi_debug_attach_on for every record it makes, with the record's scene
+ * bucket (below 0 for a layer) and its template's otz and dflags: the
+ * draw's first record gives it its ID (in call order) and its
+ * description's bucket, OTZ and flags, the rest add flags
+ * (JB_DEBUG_BUCKETS for a bucket of their own) and are counted; it cannot
+ * fail. The inline ones do nothing while debug IDs are off, at the cost
+ * of one test.
  */
-jb_result jbi_debug_begin_on(jb_context *jb, const char *fn, int kind, int face, float bias);
+void jbi_debug_begin_on(jb_context *jb, int kind, int face, float bias);
+jb_result jbi_debug_reserve_on(jb_context *jb, const char *fn);
 uint32_t jbi_debug_attach_on(jb_context *jb, int where, int32_t otz, unsigned flags);
 
-static inline jb_result jbi_debug_begin(jb_context *jb, const char *fn, int kind, int face,
-                                        float bias)
+static inline void jbi_debug_begin(jb_context *jb, int kind, int face, float bias)
 {
-    return jb->api->debug_ids ? jbi_debug_begin_on(jb, fn, kind, face, bias) : JB_OK;
+    if (jb->api->debug_ids)
+        jbi_debug_begin_on(jb, kind, face, bias);
+}
+
+static inline jb_result jbi_debug_reserve(jb_context *jb, const char *fn)
+{
+    return jb->api->debug_ids ? jbi_debug_reserve_on(jb, fn) : JB_OK;
 }
 
 /* The frame's part (frame.c): jb_begin_frame starts the frame's
@@ -271,9 +281,12 @@ void jbi_api_zrest(jb_context *jb);
 
 /* The depth plane as debug IDs switched on or off need it (display.c):
    made, or made again all +INFINITY when depth export has it already; or
-   made again for depth export, or dropped. JB_OK, or the failure (through
-   jbi_api_fail, as jb_set_depth_export's) with nothing changed. */
-jb_result jbi_set_debug_plane(jb_context *jb, int on);
+   made again for depth export, or dropped. *made says whether that was
+   done (the caller then switches, whatever the result). JB_OK, or the
+   failure through jbi_api_fail, as jb_set_depth_export's: nothing changed,
+   or a device that failed during the change (JB_ERROR_DEVICE_LOST, with
+   *made as the plane is). */
+jb_result jbi_set_debug_plane(jb_context *jb, int on, int *made);
 
 /* jb_frame_ids's values from the plane's bits of the display area as
    jb_frame shows it now, w x h at the scale (debug.c), in place. */

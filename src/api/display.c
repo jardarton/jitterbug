@@ -456,21 +456,25 @@ jb_result jb_set_depth_export(jb_context *jb, int on)
     return JB_OK;
 }
 
-jb_result jbi_set_debug_plane(jb_context *jb, int on)
+jb_result jbi_set_debug_plane(jb_context *jb, int on, int *made)
 {
     struct jbi_api *a = jb->api;
     int status;
 
+    *made = 0;
     if (jbi_context_backend(jb)->lost)
         return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
                             "jb_set_debug_ids: the backend's device failed");
     /* Depth export's plane made again either way (every pixel +INFINITY:
        no depth read as an ID, no ID as a depth); else made or dropped. */
     status = a->depth_export ? jbi_reset_depth(jb) : jbi_set_depth(jb, on ? depth_window(a) : 0);
+    *made = status == JBI_CREATE_OK;
+    /* A device that failed during the change is that failure, the switch
+       made or not as the plane was (the caller makes it when *made). */
     if (jbi_context_backend(jb)->lost)
         return jbi_api_fail(jb, JB_ERROR_DEVICE_LOST,
                             "jb_set_debug_ids: the backend's device failed; debug IDs are %s",
-                            status == JBI_CREATE_OK ? (on ? "on" : "off") : (on ? "off" : "on"));
+                            *made == on ? "on" : "off");
     if (status != JBI_CREATE_OK)
         return plane_fail(jb, "jb_set_debug_ids", status, on || a->depth_export,
                           on ? "debug IDs stay off" : "debug IDs stay on");

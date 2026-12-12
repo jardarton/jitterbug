@@ -98,9 +98,7 @@ jb_result jb_draw_sprite(jb_context *jb, const jb_sprite *s)
     r = jbi_check_rect(jb, fn, &check, 0);
     if (r != JB_OK)
         return r;
-    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
-    if (r != JB_OK)
-        return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     /* The friendly fields, each in its range before any sum: u, v 0..255,
        width, height 0..256 (0, a texture made by hand: its page from u, v),
        and the rectangle within the page. */
@@ -281,9 +279,7 @@ static jb_result draw_text(jb_context *jb, const char *fn, int x, int y, uint32_
     r = jbi_check_rect(jb, fn, &check, 0);
     if (r != JB_OK)
         return r;
-    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
-    if (r != JB_OK)
-        return r;
+    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
     memset(&rec, 0, sizeof rec);
     rec.kind = JBI_REC_RECT;
     rec.u.rect.w = JBI_FONT_CELL;
@@ -312,6 +308,10 @@ static jb_result draw_text(jb_context *jb, const char *fn, int x, int y, uint32_
                    is partly in the frame), so it is one record as it is. */
                 if (!jbi_frame_has_room(jb, fn))
                     return JB_ERROR_OUT_OF_MEMORY; /* the frame is full: recorded */
+                /* and the room for its debug description, before the font
+                   changes VRAM */
+                if ((r = jbi_debug_reserve(jb, fn)) != JB_OK)
+                    return r;
                 font = jbi_font(jb, fn);
                 if (font == NULL)
                     return JB_ERROR_OUT_OF_MEMORY; /* recorded by jbi_font */

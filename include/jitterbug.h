@@ -1502,7 +1502,9 @@ JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
  * (JB_ERROR_OUT_OF_MEMORY); a backend's device that cannot hold it (on
  * Vulkan, past maxStorageBufferRange: the log says which;
  * JB_ERROR_UNSUPPORTED); a failed device (JB_ERROR_DEVICE_LOST), also
- * when it fails during the call. Turning it off fails only on Vulkan,
+ * when it fails during the call, where a plane already made or dropped
+ * leaves it switched and the error's detail (jb_error_string) says on or
+ * off. Turning it off fails only on Vulkan,
  * whose palette buffer is made again without the plane: with no memory
  * for that buffer or the driver refusing it, as above, it stays on.
  *
@@ -3030,8 +3032,9 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  *   own setting is kept meanwhile: jb_set_depth_export changes the setting
  *   and leaves the plane to them, jb_frame_depth gives NULL, and the
  *   setting is what holds once they are off. They change only between
- *   frames, IDs being given as draws are recorded. The same value as now
- *   does nothing. Errors, with them left as they were: jb NULL, or a frame
+ *   frames, IDs being given as draws are recorded: during a frame every
+ *   call is refused, the same value too; between frames the same value as
+ *   now does nothing (also on a failed device). Errors, with them left as they were: jb NULL, or a frame
  *   begun and not ended (JB_ERROR_INVALID_ARGUMENT); no memory
  *   (JB_ERROR_OUT_OF_MEMORY), a device that cannot hold the plane
  *   (JB_ERROR_UNSUPPORTED) or a failed device (JB_ERROR_DEVICE_LOST), as
@@ -3118,9 +3121,10 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  *     layer: a 2D draw's layer (JB_LAYER_*); -1 for a 3D draw.
  *     records: the frame's records it took (The frame, Capacity).
  *   The label's characters stay valid until the next jb_end_frame,
- *   jb_set_debug_ids(jb, 0) or jb_destroy. Errors, with *out all 0: jb or
- *   out NULL; debug IDs off; id not one of that frame's (0,
- *   JB_DEBUG_ID_CONSOLE, above jb_debug_record_count)
+ *   jb_set_debug_ids(jb, 0) or jb_destroy. Errors, with *out all 0 (when
+ *   out is not NULL): jb or out NULL; debug IDs off; id not one of that
+ *   frame's (0, JB_DEBUG_ID_CONSOLE, JB_DEBUG_ID_OTHER, above
+ *   jb_debug_record_count)
  *   (JB_ERROR_INVALID_ARGUMENT).
  * jb_debug_record_count: the IDs of the frame jb_end_frame ended last (its
  *   last ID); 0 before the first jb_end_frame with them on, with them off,

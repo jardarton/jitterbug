@@ -194,7 +194,7 @@ where `n` is the ground face's unit normal and `base` is the point the billboard
 | Centre sorting (`sort_point == NULL`) | 177 | Far-half tufts disappear and blink |
 | Hand-tuned `depth_bias` workaround | 60 | Needs per-scene tuning |
 | Plain nearest corner | 1 | Buried bases draw over a near bank |
-| Facing-weighted `sort_point` (recipe above) | 32 | No crest or near-bank artefacts |
+| Facing-weighted `sort_point` (recipe above) | 33 | No crest or near-bank artefacts; the rest are billboards swapping with each other at tied depths |
 
 ```c
 static float smoothstepf(float e0, float e1, float x)

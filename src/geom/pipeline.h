@@ -150,6 +150,8 @@ typedef struct jbi_geom_vertex {
 typedef struct jbi_geom_poly {
     int n;      /* 3..JBI_GEOM_POLY_MAX */
     int bucket; /* 0..ot_size-1, larger farther */
+    int32_t otz; /* the OTZ bucket came from, with the bias (debug IDs) */
+    int piece;   /* a piece of a face subdivision cut (jbi_geom_mesh_face) */
     /* 1 when the face needed no clipping (GTE path: every vertex inside
        the near and far planes and nothing saturated): its vertices are
        then exactly the GTE's results. */
@@ -433,20 +435,23 @@ int jbi_geom_point(const jbi_geom_draw *d, jb_vec3 p, jbi_geom_vertex *out);
  * A segment from a to b (model space, float) with colours ca and cb
  * (JB_RGB), for 3D lines: clipped to the near and far planes and the
  * guard band, projected as jbi_geom_point, fogged (GTE path: by DPCS on
- * g), into out[0..1] with *bucket from its average depth. 1, or 0 when
- * nothing is left.
+ * g), into out[0..1] with *bucket from its average depth (and *otz, otz
+ * not NULL, the OTZ it came from with the bias). 1, or 0 when nothing is
+ * left.
  */
 int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, uint32_t ca,
-                     uint32_t cb, jbi_geom_vertex out[2], int *bucket);
+                     uint32_t cb, jbi_geom_vertex out[2], int *bucket, int32_t *otz);
 
 /*
  * For billboards: the bucket of something at v's depth (as jbi_geom_point
  * gives it: SZ in the GTE path, the unrounded depth in the float path), as
  * a face whose vertices are all there gets it, with d->bias; and color
  * (JB_RGB) fogged at that depth as a vertex there is (GTE path: DPCS on g
- * with that depth's IR0), or color itself without fog.
+ * with that depth's IR0), or color itself without fog. *otz (otz not
+ * NULL) gets the OTZ the bucket came from, with the bias, as
+ * jbi_geom_poly.otz.
  */
-int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v);
+int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v, int32_t *otz);
 /*
  * For a billboard's sort point (jb_billboard.sort_point): the bucket of
  * model-space point p's depth, as jbi_geom_bucket gives it for a centre
@@ -455,7 +460,7 @@ int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v);
  * face's corner beyond them is cut; a point behind the eye counts as at
  * the near plane. Its screen position plays no part: never culled.
  */
-int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p);
+int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p, int32_t *otz);
 uint32_t jbi_geom_fog(jbi_gte *g, const jbi_geom_draw *d, uint32_t color,
                       const jbi_geom_vertex *v);
 

@@ -1000,11 +1000,11 @@ static void points(int mode)
     check("point behind", jbi_geom_point(&d, b, &v), 0);
     check("point far to the side", jbi_geom_point(&d, side, &v), 0);
     check("segment through the near plane",
-          jbi_geom_segment(&s.gte, &d, a, b, 0x0000ff, 0xff0000, seg, &bucket), 1);
+          jbi_geom_segment(&s.gte, &d, a, b, 0x0000ff, 0xff0000, seg, &bucket, NULL), 1);
     check("segment: clipped end at the near plane",
           seg[1].z == (mode == JB_GEOMETRY_GTE ? d.near_z : 128), 1);
     check("segment: colour between", seg[1].color != 0xff0000 && seg[0].color == 0x0000ff, 1);
-    check("segment behind", jbi_geom_segment(&s.gte, &d, b, b, 0, 0, seg, &bucket), 0);
+    check("segment behind", jbi_geom_segment(&s.gte, &d, b, b, 0, 0, seg, &bucket, NULL), 0);
 }
 
 static void meshes(void)
@@ -1516,7 +1516,7 @@ static void fog_to_flt_max(void)
           JB_OK);
     jbi_geom_begin(&o.d, &o.s, NULL, 320, 240, 1024, 0, "t", detail, sizeof detail);
     check("fog to flt max: segment",
-          jbi_geom_segment(NULL, &o.d, a, b, 0xffffff, 0xffffff, e, &bucket), 1);
+          jbi_geom_segment(NULL, &o.d, a, b, 0xffffff, 0xffffff, e, &bucket, NULL), 1);
     ch = (int)(e[0].color & 0xff);
     check("fog to flt max: half fogged, not black", ch >= 127 && ch <= 128, 1);
 }
@@ -1749,7 +1749,7 @@ static void huge_line_halves(void)
         one_face_init(&o, k == 0 ? JB_GEOMETRY_GTE : JB_GEOMETRY_FLOAT, 3);
         jbi_geom_begin(&o.d, &o.s, NULL, 320, 240, 1024, 0, "t", detail, sizeof detail);
         snprintf(what, sizeof what, "huge line halves: %s: drawn", path_name(k == 0 ? 0 : 1));
-        check(what, jbi_geom_segment(&o.s.gte, &o.d, a, b, 0xff, 0xff, e, &bucket), 1);
+        check(what, jbi_geom_segment(&o.s.gte, &o.d, a, b, 0xff, 0xff, e, &bucket, NULL), 1);
         snprintf(what, sizeof what, "huge line halves: %s: both sides of the centre",
                  path_name(k == 0 ? 0 : 1));
         if (!check(what, e[0].x <= JBI_GEOM_GUARD_MIN + 2 && e[1].x >= JBI_GEOM_GUARD_MAX - 2, 1))
@@ -1823,7 +1823,7 @@ static void wide_frame_edge(void)
         jbi_geom_begin(&o.d, &o.s, NULL, 1024, 240, 1024, 0, "t", detail, sizeof detail);
         snprintf(what, sizeof what, "wide frame edge: %s: line at x 1019 drawn",
                  path_name(k ? 1 : 0));
-        check(what, jbi_geom_segment(&o.s.gte, &o.d, a, b, 0xff, 0xff, e, &bucket), 1);
+        check(what, jbi_geom_segment(&o.s.gte, &o.d, a, b, 0xff, 0xff, e, &bucket, NULL), 1);
         snprintf(what, sizeof what, "wide frame edge: %s: at x 1019", path_name(k ? 1 : 0));
         check(what, iabs(e[0].x - 1019) <= 1, 1);
         put(&o.pos[0], 243, -10, -100);
@@ -2123,13 +2123,13 @@ static void ordering_property(void)
                 if (!jbi_geom_point(&f.d, p, &v))
                     continue;
                 o[n].key = ord_key(&f.d, ord_depth(&f.d, &v), 1);
-                o[n].bucket = jbi_geom_bucket(&f.d, &v);
+                o[n].bucket = jbi_geom_bucket(&f.d, &v, NULL);
             } else { /* a segment */
                 jbi_geom_vertex e[2];
                 jb_vec3 a = {-5.0f, 0.0f, z}, b = {5.0f, 0.0f, z - (float)rnd_below(&g, 50)};
                 int bucket;
 
-                if (!jbi_geom_segment(&f.s.gte, &f.d, a, b, 0xff, 0xff, e, &bucket))
+                if (!jbi_geom_segment(&f.s.gte, &f.d, a, b, 0xff, 0xff, e, &bucket, NULL))
                     continue;
                 o[n].key = ord_key(&f.d, ord_depth(&f.d, &e[0]) + ord_depth(&f.d, &e[1]), 2);
                 o[n].bucket = bucket;
@@ -2304,7 +2304,7 @@ static void clipped_lines_property(void)
             if (dist < 4.0)
                 continue;
         }
-        got = jbi_geom_segment(&f.s.gte, &f.d, a, b, 0xff, 0xff00, e, &bucket);
+        got = jbi_geom_segment(&f.s.gte, &f.d, a, b, 0xff, 0xff00, e, &bucket, NULL);
         vis = clip_segment(&f.d, v1, v2, lo, hi, -2.0, &l0, &l1);
         vis_wide = clip_segment(&f.d, v1, v2, lo, hi, 2.0, &m0, &m1);
         if (vis) {

@@ -354,7 +354,7 @@ jb_result jbi_geom_begin(jbi_geom_draw *d, const jbi_scene *s, const jb_mat4 *mo
        triangles and quads (and for clipped polygons, points and segments,
        computed the same way); k as large as keeps OTZ for the far plane
        within 16 bits and ZSF3 within 15. OTZ is then mapped linearly onto
-       the buckets between the near and far planes' OTZ (bucket()). */
+       the buckets between the near and far planes' OTZ (bucket_otz()). */
     zk = fz > 0 ? (65535 * (s64)4096) / (12 * fz) : 8191;
     zk = zk > 8191 ? 8191 : zk < 1 ? 1 : zk;
     d->r.zsf3 = (int16_t)(4 * zk);
@@ -800,7 +800,7 @@ static void unpack(uint32_t c, double out[3])
 /* OTZ (12 k x average depth / 4096: jbi_geom_begin) mapped linearly onto
    the buckets between the near and far planes' OTZ. Monotonic, so a
    deeper average never sorts nearer, whatever the vertex count. */
-static int bucket(const jbi_geom_draw *d, s64 otz)
+static int bucket_otz(const jbi_geom_draw *d, s64 otz, int32_t *otz_out)
 {
     s64 range = (s64)d->otz_far - d->otz_near + 1, b;
 
@@ -810,6 +810,8 @@ static int bucket(const jbi_geom_draw *d, s64 otz)
     if (d->bias != 0.0 && d->mode == JB_GEOMETRY_GTE)
         otz = otz + round_d(d->bias * (double)(3 * d->r.zsf3) / 4096.0);
     otz = clamp64(otz, -0x40000000, 0x40000000);
+    if (otz_out != NULL)
+        *otz_out = (int32_t)otz; /* for debug draw IDs (jb_debug_draw.otz) */
     b = (otz - d->otz_near) * d->ot_size;
 
     if (b <= 0)
@@ -840,7 +842,7 @@ static s64 order_depth(const jbi_geom_draw *d, const jbi_geom_vertex *v)
     if (d->mode == JB_GEOMETRY_GTE)
         return v->z;
     /* Negative where a bias brings it nearer than the eye: kept, so the
-       average is the biased depths' (otz_of rounds it down, bucket()
+       average is the biased depths' (otz_of rounds it down, bucket_otz()
        limits the result). */
     return clamp64(floor_d(v->zf + d->bias), -0x40000000, 0x40000000);
 }
@@ -1101,7 +1103,7 @@ static void finish(jbi_gte *g, const jbi_geom_draw *d, cvert *cv, int n, int lit
         v->pv = (int)clamp64(round_d(q->puv[1]), 0, 255);
         sum += order_depth(d, v);
     }
-    out->bucket = bucket(d, otz_of(d, sum, n));
+    out->bucket = bucket_otz(d, otz_of(d, sum, n), &out->otz);
 }
 
 /* The triple product of three points: the sign NCLIP gives in front of
@@ -1134,6 +1136,7 @@ static void to_cvert(cvert *o, const double p[3], const fvert *f)
    face is sorted by. */
 typedef struct inherit {
     int bucket;
+    int32_t otz;
 } inherit;
 
 /*
@@ -1166,8 +1169,10 @@ static int clipped(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, c
         out[count].exact = 0;
         out[count].passes = 0;
         finish(g, d, cv, m, !mat->unlit, &out[count]);
-        if (in != NULL)
+        if (in != NULL) {
             out[count].bucket = in->bucket;
+            out[count].otz = in->otz;
+        }
         count++;
     }
     return count;
@@ -1395,7 +1400,12 @@ static int poly_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, 
         return 0;
     out[0].material = mat;
     out[0].exact = 1;
-    out[0].bucket = in != NULL ? in->bucket : bucket(d, jbi_gte_read_data(g, JBI_GTE_OTZ));
+    if (in != NULL) {
+        out[0].bucket = in->bucket;
+        out[0].otz = in->otz;
+    } else {
+        out[0].bucket = bucket_otz(d, jbi_gte_read_data(g, JBI_GTE_OTZ), &out[0].otz);
+    }
     for (k = 0; k < n; k++) {
         jbi_geom_vertex *v = &out[0].v[n == 4 ? (k == 2 ? 3 : k == 3 ? 2 : k) : k];
         uint32_t c = fv[k].color;
@@ -1477,6 +1487,7 @@ static int poly_float(const jbi_geom_draw *d, const jb_material *mat, const fver
     finish(NULL, d, cv, n, !mat->unlit, &out[0]);
     if (in != NULL) {
         out[0].bucket = in->bucket;
+        out[0].otz = in->otz;
         return piece_passes(out, mat->double_sided);
     }
     if ((out[0].passes = facing(out[0].v, n, faces_away(out[0].v, n), mat->double_sided)) < 0)
@@ -1498,9 +1509,11 @@ int jbi_geom_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int f
     const jb_mesh_face *f = &mesh->faces[face];
     const jb_material *mat = &mesh->materials[f->material];
     fvert fv[4];
-    int n = gather(d, mesh, f, mat, fv);
+    int n = gather(d, mesh, f, mat, fv), count = poly_any(g, d, mat, fv, n, NULL, out), k;
 
-    return poly_any(g, d, mat, fv, n, NULL, out);
+    for (k = 0; k < count; k++)
+        out[k].piece = 0;
+    return count;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2119,6 +2132,8 @@ static int mesh_piece(void *user, const jbi_geom_piece *piece)
     for (i = 0; i < piece->n; i++)
         fv[zpos(piece->n, i)] = piece->v[i];
     count = poly_any(mp->g, mp->d, mp->mat, fv, piece->n, &mp->in, p);
+    for (i = 0; i < count; i++)
+        p[i].piece = 1;
     return count > 0 ? mp->emit(mp->user, p, count) : 0;
 }
 
@@ -2207,9 +2222,10 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
             }
             sum += order_depth(d, &v);
         }
-        mp.in.bucket = bucket(d, otz_of(d, sum, n));
+        mp.in.bucket = bucket_otz(d, otz_of(d, sum, n), &mp.in.otz);
     } else {
         mp.in.bucket = p[0].bucket;
+        mp.in.otz = p[0].otz;
     }
     if (count == 2) {
         s64 sum = 0;
@@ -2218,7 +2234,7 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
         for (k = 0; k < count; k++)
             for (i = 0; i < p[k].n; i++, nv++)
                 sum += order_depth(d, &p[k].v[i]);
-        mp.in.bucket = bucket(d, otz_of(d, sum, nv));
+        mp.in.bucket = bucket_otz(d, otz_of(d, sum, nv), &mp.in.otz);
     }
     mp.g = g;
     mp.d = d;
@@ -2487,7 +2503,7 @@ static void line_point(const jbi_geom_draw *d, const line3 *l, double pl[PLANES]
 }
 
 int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, uint32_t ca,
-                     uint32_t cb, jbi_geom_vertex out[2], int *bucket_out)
+                     uint32_t cb, jbi_geom_vertex out[2], int *bucket_out, int32_t *otz_out)
 {
     double pa[3], pb[3], pl[PLANES][4], c0[3], c1[3];
     double n0, n1, s[2], pn[2][3], cn[2][3];
@@ -2512,8 +2528,8 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
             out[i].color = out[i].pcolor = shade(g, d, i ? c1 : c0, zero, pa[2], &out[i], 0);
         }
         if (bucket_out != NULL)
-            *bucket_out =
-                bucket(d, otz_of(d, (s64)order_depth(d, &out[0]) + order_depth(d, &out[1]), 2));
+            *bucket_out = bucket_otz(
+                d, otz_of(d, (s64)order_depth(d, &out[0]) + order_depth(d, &out[1]), 2), otz_out);
         return 1;
     }
     n0 = l.ta;
@@ -2564,20 +2580,20 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
                             : shade(g, d, pcol, zero, p[2], &out[i], 0);
     }
     if (bucket_out != NULL)
-        *bucket_out = bucket(d, otz_of(d, (s64)order_depth(d, &out[0]) + order_depth(d, &out[1]),
-                                       2));
+        *bucket_out = bucket_otz(
+            d, otz_of(d, (s64)order_depth(d, &out[0]) + order_depth(d, &out[1]), 2), otz_out);
     return 1;
 }
 
 /* ------------------------------------------------------------------------ */
 /* Single depths, for billboards */
 
-int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v)
+int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v, int32_t *otz)
 {
-    return bucket(d, otz_of(d, order_depth(d, v), 1));
+    return bucket_otz(d, otz_of(d, order_depth(d, v), 1), otz);
 }
 
-int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p)
+int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p, int32_t *otz)
 {
     jbi_geom_vertex v;
     double z, lo, hi, at[3] = {0.0, 0.0, 0.0};
@@ -2606,7 +2622,7 @@ int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p)
     at[2] = !(z >= lo) ? lo : z > hi ? hi : z;
     memset(&v, 0, sizeof v);
     project_any(d, at, &v);
-    return jbi_geom_bucket(d, &v);
+    return jbi_geom_bucket(d, &v, otz);
 }
 
 uint32_t jbi_geom_fog(jbi_gte *g, const jbi_geom_draw *d, uint32_t color,

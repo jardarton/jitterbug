@@ -514,8 +514,8 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
     /* Sorted by its centre's depth, or its sort point's (held within the
        planes, its position on the screen no matter); everything else by
        the centre. */
-    bucket = b->sort_point != NULL ? jbi_geom_sort_bucket(&d, *b->sort_point)
-                                   : jbi_geom_bucket(&d, &c);
+    bucket = b->sort_point != NULL ? jbi_geom_sort_bucket(&d, *b->sort_point, NULL)
+                                   : jbi_geom_bucket(&d, &c, NULL);
     memset(&tmpl, 0, sizeof tmpl);
     /* Depth export: the billboard's depth, the same at every corner. */
     tmpl.zexp = (int16_t)jb->api->draw_zexp;
@@ -626,7 +626,7 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     if (r != JB_OK)
         return r;
     if (!jbi_geom_segment(&jb->api->scene.gte, &d, line->a, line->b, line->color_a,
-                          line->color_b, e, &bucket))
+                          line->color_b, e, &bucket, NULL))
         return JB_OK;
     split_vertex(&e[0], NULL, &a);
     split_vertex(&e[1], NULL, &b);

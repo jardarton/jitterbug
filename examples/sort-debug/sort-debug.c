@@ -214,6 +214,36 @@ static void id_colour(uint32_t id, uint8_t *p)
     }
 }
 
+/* stb_image_write's output into a file, every write checked (its own
+   file writer ignores fwrite's and fclose's failures). */
+typedef struct sink {
+    FILE *f;
+    int ok;
+} sink;
+
+static void sink_write(void *user, void *data, int size)
+{
+    sink *s = user;
+
+    if (s->ok && size > 0 && fwrite(data, 1, (size_t)size, s->f) != (size_t)size)
+        s->ok = 0;
+}
+
+static int write_file(const char *path, int w, int h, const uint8_t *rgb)
+{
+    sink s;
+
+    s.f = fopen(path, "wb");
+    if (s.f == NULL)
+        return 0;
+    s.ok = 1;
+    if (!stbi_write_png_to_func(sink_write, &s, w, h, 3, rgb, w * 3))
+        s.ok = 0;
+    if (fclose(s.f) != 0)
+        s.ok = 0;
+    return s.ok;
+}
+
 static int write_png(const char *path, const uint32_t *ids, int w, int h, jb_context *jb,
                      int buckets)
 {
@@ -247,7 +277,7 @@ static int write_png(const char *path, const uint32_t *ids, int w, int h, jb_con
             p[0] = p[1] = p[2] = 0;
         }
     }
-    ok = stbi_write_png(path, w, h, 3, rgb, w * 3);
+    ok = write_file(path, w, h, rgb);
     free(rgb);
     return ok;
 }

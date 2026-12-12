@@ -46,4 +46,12 @@ if(JB_TESTS)
   add_test(NAME sort_debug_png_refused
     COMMAND sort-debug --at 0,0 --ids ${CMAKE_CURRENT_BINARY_DIR}/no-such-directory/ids.png)
   set_tests_properties(sort_debug_png_refused PROPERTIES WILL_FAIL TRUE)
+  # A device that takes no bytes: every write checked, the run fails
+  # (where /dev/full exists; not on Windows nor under Node).
+  if(EXISTS /dev/full AND NOT WIN32 AND NOT EMSCRIPTEN)
+    add_test(NAME sort_debug_png_full
+      COMMAND sort-debug --at 0,0 --ids /dev/full
+        --buckets ${CMAKE_CURRENT_BINARY_DIR}/sort-debug-full-buckets.png)
+    set_tests_properties(sort_debug_png_full PROPERTIES WILL_FAIL TRUE)
+  endif()
 endif()

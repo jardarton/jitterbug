@@ -2585,8 +2585,9 @@ typedef struct jb_mesh {
  * rounded down (so a bias of any size orders the draw as if it were that
  * much nearer or farther; a biased depth nearer than the eye counts in
  * the average as it is, negative), and on the GTE path to OTZ on its
- * scale, rounded, as console code adds an offset (so there a bias smaller
- * than an OTZ step does nothing). (ZSF3 and ZSF4 in the ratio 4 : 3, so
+ * scale, rounded to the nearest (halves away from zero), as console code
+ * adds an offset (so there a bias under half an OTZ step does nothing,
+ * and one that moves OTZ need not change the bucket). (ZSF3 and ZSF4 in the ratio 4 : 3, so
  * AVSZ3 and AVSZ4 give one OTZ scale, OTZ = 12 k x average / 4096, and
  * OTZ is mapped linearly onto
  * the buckets between the near and far planes' OTZ.) Depth is sorted, not
@@ -2825,7 +2826,8 @@ JB_API jb_result jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4
  *     the camera by a little more than the depths the two can differ by,
  *     is drawn after the surface. The same units in both geometry paths:
  *     on the float path added to each depth before it is rounded down (3D
- *     drawing), on the GTE path added to OTZ on its scale, rounded.
+ *     drawing), on the GTE path added to OTZ on its scale, rounded to the
+ *     nearest.
  *   tint: JB_RGB multiplying the colour of each vertex (the material's or
  *     its vertex colour) by tint / 128 a channel, saturated at 255, before
  *     lighting; 0 (or JB_NEUTRAL) for none, JB_TINT_BLACK for black.
@@ -2955,11 +2957,15 @@ JB_API jb_result jb_mesh_destroy(jb_context *jb, const jb_mesh *mesh);
  * faces the eye, give it as sort_point the face's corner nearest the eye
  * (by view depth): no deeper than the face's average, it sorts no farther
  * than the face (into the same bucket at worst, where the later call
- * draws over: draw the ground first). But it then also sorts in front of
- * every face whose average is farther than that corner, which is wrong
- * where its face is seen edge on or from behind: a tuft on a slope
- * turning away just behind a bank would draw its base over the bank (its
- * own face or a neighbour) that should hide it. So move the sort point
+ * draws over: draw the ground first). That holds for the corner nearest
+ * in the depths the renderer rounds (SZ, or float): corners within a
+ * rounding of each other in view depth can pick one a step farther,
+ * sorting behind the face, which a small negative depth_bias covers. But
+ * it then also sorts in front of every face whose average is farther than
+ * that corner, which is wrong where its face is seen edge on or from
+ * behind: a tuft on a slope turning away just behind a bank would draw
+ * its base over the bank (its own face or a neighbour) that should hide
+ * it. So move the sort point
  * back towards the centre as the face turns away: with k = smoothstep(0.04,
  * 0.14, dot(n, normalize(eye - base))), n the face's unit normal and base
  * the point the tuft stands on, sort_point = centre + k (corner - centre)

@@ -55,35 +55,37 @@ struct jbi_debug {
     int active;
     uint32_t cur;
     jbi_debug_entry pend;
-    int sorted; /* pend's bucket and otz are set (jbi_debug_sort_on) */
     uint32_t label; /* the sticky label, as an entry's */
+    /* The VRAM rectangle the frame of shown was drawn in (jb_frame_ids:
+       an ID outside it is an earlier frame's), w 0 for none. */
+    int sx, sy, sw, sh;
 };
 
 /* ------------------------------------------------------------------------ */
 /* Growing arrays (the allocator has no realloc) */
 
-static int grow(const jbi_allocator *al, void **p, size_t *cap, size_t need, size_t size)
+/* old (cap elements of size) copied into new memory for need or more:
+   the new memory, its capacity in *cap, and old freed; NULL without
+   memory, old kept. */
+static void *grow(const jbi_allocator *al, void *old, size_t *cap, size_t need, size_t size)
 {
     size_t n = *cap > 0 ? *cap : 64;
     void *q;
 
-    if (need <= *cap)
-        return 1;
     while (n < need) {
         if (n > ((size_t)-1) / 2 / size)
-            return 0;
+            return NULL;
         n *= 2;
     }
     q = jbi_calloc(al, n, size);
     if (q == NULL)
-        return 0;
-    if (*p != NULL) {
-        memcpy(q, *p, *cap * size);
-        jbi_free(al, *p);
+        return NULL;
+    if (old != NULL) {
+        memcpy(q, old, *cap * size);
+        jbi_free(al, old);
     }
-    *p = q;
     *cap = n;
-    return 1;
+    return q;
 }
 
 static void set_free(const jbi_allocator *al, jbi_debug_set *s)
@@ -101,13 +103,24 @@ void jbi_api_zrest(jb_context *jb)
     jbi_set_zclass(jb, jb->api->debug_ids ? JBI_ZC_FRONT : JBI_ZC_CONSOLE, 0, 0);
 }
 
-void jbi_debug_begin_on(jb_context *jb, int kind, int face, float bias)
+jb_result jbi_debug_begin_on(jb_context *jb, const char *fn, int kind, int face, float bias)
 {
     struct jbi_debug *g = jb->api->debug;
 
+    /* Room for its description now, before the draw changes anything, so
+       that attaching it cannot fail. */
+    if ((size_t)g->rec.count + 1 > g->rec.cap) {
+        size_t cap = g->rec.cap;
+        void *e = grow(&jb->alloc, g->rec.e, &cap, (size_t)g->rec.count + 1, sizeof *g->rec.e);
+
+        if (e == NULL)
+            return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                                "%s: no memory for the draw's debug description", fn);
+        g->rec.e = (jbi_debug_entry *)e;
+        g->rec.cap = (uint32_t)cap;
+    }
     g->active = 1;
     g->cur = 0;
-    g->sorted = 0;
     memset(&g->pend, 0, sizeof g->pend);
     g->pend.kind = (int8_t)kind;
     g->pend.face = face;
@@ -115,51 +128,38 @@ void jbi_debug_begin_on(jb_context *jb, int kind, int face, float bias)
     g->pend.bias = bias;
     g->pend.label = g->label;
     g->pend.layer = (int8_t)(kind == JB_DEBUG_2D ? jb->api->layer : -1);
+    return JB_OK;
 }
 
-void jbi_debug_sort_on(jb_context *jb, int bucket, int32_t otz, unsigned flags)
-{
-    struct jbi_debug *g = jb->api->debug;
-
-    if (!g->sorted) {
-        g->sorted = 1;
-        g->pend.bucket = bucket;
-        g->pend.otz = otz;
-    }
-    g->pend.flags = (uint16_t)(g->pend.flags | flags);
-    if (g->cur != 0)
-        g->rec.e[g->cur - 1].flags = (uint16_t)(g->rec.e[g->cur - 1].flags | flags);
-}
-
-jb_result jbi_debug_attach_on(jb_context *jb, const char *fn, int where, uint32_t *id)
+uint32_t jbi_debug_attach_on(jb_context *jb, int where, int32_t otz, unsigned flags)
 {
     struct jbi_debug *g = jb->api->debug;
     jbi_debug_entry *e;
 
-    if (!g->active) {
-        /* A record no draw began: none is made so (every friendly draw
-           begins), but it would otherwise take the last draw's ID. */
-        jbi_debug_begin_on(jb, JB_DEBUG_2D, -1, 0.0f);
-    }
+    /* A record no draw began (every friendly draw begins): an ID of no
+       draw's rather than the last draw's, in front as the console's. */
+    if (!g->active || (g->cur == 0 && g->rec.count >= g->rec.cap))
+        return 0;
     if (g->cur == 0) {
-        size_t cap = g->rec.cap;
-
-        if (!grow(&jb->alloc, (void **)&g->rec.e, &cap, (size_t)g->rec.count + 1,
-                  sizeof *g->rec.e))
-            return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                                "%s: no memory for the draw's debug description", fn);
-        g->rec.cap = (uint32_t)cap;
-        g->rec.e[g->rec.count] = g->pend;
+        /* The first record accepted: the draw's ID, and the bucket, OTZ
+           and flags of the polygon it comes from (a polygon the splitter
+           left out tells nothing). */
+        e = &g->rec.e[g->rec.count];
+        *e = g->pend;
+        e->bucket = where;
+        e->otz = otz;
+        e->flags = (uint16_t)flags;
         g->cur = ++g->rec.count;
+    } else {
+        e = &g->rec.e[g->cur - 1];
+        e->flags = (uint16_t)(e->flags | flags);
+        /* A record in a bucket other than the first's: a clipped quad's
+           two triangles, each by its own vertices. */
+        if (where != e->bucket)
+            e->flags = (uint16_t)(e->flags | JB_DEBUG_BUCKETS);
     }
-    e = &g->rec.e[g->cur - 1];
     e->records++;
-    /* Records in a bucket other than its first polygon's: a clipped quad's
-       two triangles, each by its own vertices. */
-    if (e->kind != JB_DEBUG_2D && where >= 0 && where != e->bucket)
-        e->flags = (uint16_t)(e->flags | JB_DEBUG_BUCKETS);
-    *id = g->cur;
-    return JB_OK;
+    return g->cur;
 }
 
 void jbi_debug_frame_begin(jb_context *jb)
@@ -175,9 +175,14 @@ void jbi_debug_frame_begin(jb_context *jb)
 
 void jbi_debug_frame_end(jb_context *jb)
 {
-    struct jbi_debug *g = jb->api->debug;
+    struct jbi_api *a = jb->api;
+    struct jbi_debug *g = a->debug;
     jbi_debug_set t = g->shown;
 
+    g->sx = a->buffer[a->back].x;
+    g->sy = a->buffer[a->back].y;
+    g->sw = a->frame_w;
+    g->sh = a->res_h;
     g->shown = g->rec;
     g->rec = t;
     g->rec.count = 0;
@@ -200,6 +205,50 @@ void jbi_debug_free(jb_context *jb)
     jbi_free(&jb->alloc, a->idframe);
     a->idframe = NULL;
     a->idframe_bytes = 0;
+}
+
+/* A debug draw ID from the plane's bits: +INFINITY none, 0.0f the
+   console's, else the integer the float is (1..2^24 - 1, exact); anything
+   else, which nothing writes while IDs are on, none. Integers alone. */
+static uint32_t id_of(uint32_t bits)
+{
+    uint32_t e = bits >> 23;
+
+    if (bits == 0)
+        return JB_DEBUG_ID_CONSOLE;
+    if (e < 127 || e > 150)
+        return JB_DEBUG_ID_NONE; /* +INFINITY, the sign bit, or not an ID */
+    return ((bits & 0x7fffffu) | 0x800000u) >> (150 - e);
+}
+
+/* Each pixel's ID; a friendly draw's outside the VRAM rectangle the last
+   ended frame was drawn in is an earlier frame's (the other buffer, or
+   columns past a narrower frame), whose number may name a draw of this
+   one: JB_DEBUG_ID_OTHER. Pixel (x, y) of the area shows VRAM
+   ((disp_x + x / scale) mod 1024, (disp_y + y / scale) mod 512). */
+void jbi_debug_ids(jb_context *jb, uint32_t *bits, int w, int h)
+{
+    const struct jbi_api *a = jb->api;
+    const struct jbi_debug *g = a->debug;
+    int scale = jbi_scale(jb), x, y;
+
+    for (y = 0; y < h; ++y) {
+        int vy = (a->disp_y + y / scale) & (JBI_VRAM_H - 1);
+        int iny = vy >= g->sy && vy < g->sy + g->sh;
+        uint32_t *row = bits + (size_t)y * (size_t)w;
+
+        for (x = 0; x < w; ++x) {
+            uint32_t id = id_of(row[x]);
+
+            if (id != JB_DEBUG_ID_NONE && id != JB_DEBUG_ID_CONSOLE) {
+                int vx = (a->disp_x + x / scale) & (JBI_VRAM_W - 1);
+
+                if (!iny || vx < g->sx || vx >= g->sx + g->sw)
+                    id = JB_DEBUG_ID_OTHER;
+            }
+            row[x] = id;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -265,12 +314,19 @@ jb_result jb_debug_label(jb_context *jb, const char *label)
         return JB_OK;
     n = strlen(label);
     need = g->rec.len + n + 1;
-    if (need < n || need > 0xffffffffu ||
-        !grow(&jb->alloc, (void **)&g->rec.labels, &g->rec.lcap, need, 1)) {
-        g->label = 0;
-        return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                            "jb_debug_label: no memory for a label of %lu bytes",
-                            (unsigned long)n);
+    if (need > g->rec.lcap) {
+        size_t cap = g->rec.lcap;
+        void *l = need < n || need > 0xffffffffu
+                      ? NULL
+                      : grow(&jb->alloc, g->rec.labels, &cap, need, 1);
+
+        /* Without memory the label stays the one before. */
+        if (l == NULL)
+            return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                                "jb_debug_label: no memory for a label of %lu bytes",
+                                (unsigned long)n);
+        g->rec.labels = (char *)l;
+        g->rec.lcap = cap;
     }
     memcpy(g->rec.labels + g->rec.len, label, n + 1);
     g->label = (uint32_t)(g->rec.len + 1);

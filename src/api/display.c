@@ -569,26 +569,11 @@ const float *jb_frame_depth(jb_context *jb, int *width, int *height)
     return a->zframe;
 }
 
-/* A debug draw ID from the plane's bits (debug.c): +INFINITY none, 0.0f
-   the console's, else the integer the float is (1..2^24 - 1, exact);
-   anything else, which nothing writes while IDs are on, none. Integers
-   alone. */
-static uint32_t id_of(uint32_t bits)
-{
-    uint32_t e = bits >> 23;
-
-    if (bits == 0)
-        return JB_DEBUG_ID_CONSOLE;
-    if (e < 127 || e > 150)
-        return JB_DEBUG_ID_NONE; /* +INFINITY, the sign bit, or not an ID */
-    return ((bits & 0x7fffffu) | 0x800000u) >> (150 - e);
-}
-
 const uint32_t *jb_frame_ids(jb_context *jb, int *width, int *height)
 {
     struct jbi_api *a;
     void *buf;
-    size_t n, i;
+    size_t n;
     int w, h;
 
     if (width != NULL)
@@ -605,8 +590,7 @@ const uint32_t *jb_frame_ids(jb_context *jb, int *width, int *height)
     a->idframe = (uint32_t *)buf;
     if (n == 0)
         return NULL;
-    for (i = 0; i < n; ++i)
-        a->idframe[i] = id_of(a->idframe[i]);
+    jbi_debug_ids(jb, a->idframe, w, h);
     if (width != NULL)
         *width = w;
     if (height != NULL)

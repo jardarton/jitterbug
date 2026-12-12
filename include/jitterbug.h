@@ -3027,7 +3027,11 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  * jb_draw_text or jb_draw_text_blended call, a billboard, a 3D line, and
  * each face of a mesh draw in face order, all of the face's pieces and
  * polygons sharing its ID. A draw that records nothing (culled whole, or
- * dropped by a full frame) has none. A frame records at most
+ * dropped by a full frame) has none. With IDs on, each draw first makes
+ * room for its description, and without memory for it fails
+ * (JB_ERROR_OUT_OF_MEMORY, latched as a draw's failures are) before it
+ * changes anything (no record, no VRAM: not the font text would place);
+ * a mesh draw so stops at that face. A frame records at most
  * jb_config.max_primitives records, each draw one or more, so IDs never
  * pass 2^22. Every primitive of a draw writes its ID, exactly (the plane's
  * binary32 holds every integer below 2^24), on every backend, at every
@@ -3037,7 +3041,12 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  *     loads and copies leave, and a pixel shown from outside the plane);
  *   JB_DEBUG_ID_CONSOLE (0xFFFFFFFF): a drawing primitive of no friendly
  *     draw: the console level (jb_gp0, jb_prim_*, jb_ot_draw), also
- *     during a frame, whatever depth export would give it.
+ *     during a frame, whatever depth export would give it;
+ *   JB_DEBUG_ID_OTHER (0xFFFFFFFE): a friendly draw of an earlier frame:
+ *     a pixel shown from outside the VRAM rectangle the frame jb_end_frame
+ *     ended last was drawn in (its buffer at the width it was drawn at),
+ *     such as the other buffer under a display mode taller than the frame
+ *     (GP1(08h)), whose numbers are not this frame's.
  * A pixel holds the ID of the last primitive that wrote it, in the order
  * things are drawn, as its colour does, by depth export's rule: a pixel
  * left as it was (the mask bit kept it, or a transparent texel) writes
@@ -3063,7 +3072,7 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  *   with none. With debug IDs off it does nothing and returns JB_OK, so
  *   labels may stay in a program. Errors: jb NULL; with debug IDs on, no
  *   frame begun (JB_ERROR_INVALID_ARGUMENT); no memory for the copy
- *   (JB_ERROR_OUT_OF_MEMORY), the draws after it then without one.
+ *   (JB_ERROR_OUT_OF_MEMORY), the label before it then staying.
  *
  * jb_debug_record: *out describes draw id of the frame jb_end_frame ended
  *   last (the one jb_frame shows after it, in whichever buffer):
@@ -3100,6 +3109,7 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  */
 #define JB_DEBUG_ID_NONE 0u
 #define JB_DEBUG_ID_CONSOLE 0xFFFFFFFFu
+#define JB_DEBUG_ID_OTHER 0xFFFFFFFEu
 
 enum {
     JB_DEBUG_MESH_FACE = 1,

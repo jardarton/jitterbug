@@ -238,32 +238,25 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode);
 
 /*
  * Debug draw IDs (debug.c). Every friendly draw calls jbi_debug_begin
- * before its first record (kind JB_DEBUG_*, face its mesh face or -1,
- * bias its depth_bias), and a 3D draw jbi_debug_sort with the bucket and
- * OTZ of its first polygon (the pipeline's) and the flags its polygons
- * add (JB_DEBUG_CLIPPED ...), as often as it has more; with debug IDs on,
- * the frame's record_at calls jbi_debug_attach_on for every record it
- * makes, which gives the draw its ID at its first record (in call order:
- * a draw that records nothing has none) and counts the rest. The first
- * two do nothing while debug IDs are off, at the cost of one test.
- * jbi_debug_attach_on fails (through jbi_api_fail with fn) only without
- * memory for the description, and the record is then not made. where is
- * the record's scene bucket, or below 0 for a layer.
+ * (kind JB_DEBUG_*, face its mesh face or -1, bias its depth_bias) before
+ * it changes anything (a record, or VRAM: the font): it makes sure the
+ * description has room, and fails through jbi_api_fail with fn, with
+ * nothing changed, when there is no memory for it. With debug IDs on, the
+ * frame's record_at calls jbi_debug_attach_on for every record it makes,
+ * with the record's scene bucket (below 0 for a layer) and its template's
+ * otz and dflags: the draw's first record gives it its ID (in call order:
+ * a draw that records nothing has none) and its description's bucket,
+ * OTZ and flags, the rest add flags (JB_DEBUG_BUCKETS for a bucket of
+ * their own) and are counted; it cannot fail. jbi_debug_begin does
+ * nothing while debug IDs are off, at the cost of one test.
  */
-void jbi_debug_begin_on(jb_context *jb, int kind, int face, float bias);
-void jbi_debug_sort_on(jb_context *jb, int bucket, int32_t otz, unsigned flags);
-jb_result jbi_debug_attach_on(jb_context *jb, const char *fn, int where, uint32_t *id);
+jb_result jbi_debug_begin_on(jb_context *jb, const char *fn, int kind, int face, float bias);
+uint32_t jbi_debug_attach_on(jb_context *jb, int where, int32_t otz, unsigned flags);
 
-static inline void jbi_debug_begin(jb_context *jb, int kind, int face, float bias)
+static inline jb_result jbi_debug_begin(jb_context *jb, const char *fn, int kind, int face,
+                                        float bias)
 {
-    if (jb->api->debug_ids)
-        jbi_debug_begin_on(jb, kind, face, bias);
-}
-
-static inline void jbi_debug_sort(jb_context *jb, int bucket, int32_t otz, unsigned flags)
-{
-    if (jb->api->debug_ids)
-        jbi_debug_sort_on(jb, bucket, otz, flags);
+    return jb->api->debug_ids ? jbi_debug_begin_on(jb, fn, kind, face, bias) : JB_OK;
 }
 
 /* The frame's part (frame.c): jb_begin_frame starts the frame's
@@ -281,6 +274,10 @@ void jbi_api_zrest(jb_context *jb);
    made again for depth export, or dropped. JB_OK, or the failure (through
    jbi_api_fail, as jb_set_depth_export's) with nothing changed. */
 jb_result jbi_set_debug_plane(jb_context *jb, int on);
+
+/* jb_frame_ids's values from the plane's bits of the display area as
+   jb_frame shows it now, w x h at the scale (debug.c), in place. */
+void jbi_debug_ids(jb_context *jb, uint32_t *bits, int w, int h);
 
 /* jb_destroy's part: everything debug IDs hold. */
 void jbi_debug_free(jb_context *jb);

@@ -217,6 +217,11 @@ jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_pol
     for (k = 0; k < count; k++) {
         face_poly(&p[k], v[k], &tmpl[k]);
         tmpl[k].zexp = (int16_t)jb->api->draw_zexp;
+        /* For debug IDs, the polygon's own OTZ and what the pipeline did
+           to it, told by each record the splitter makes of it. */
+        tmpl[k].otz = p[k].otz;
+        tmpl[k].dflags = (uint8_t)((p[k].exact ? 0u : (unsigned)JB_DEBUG_CLIPPED) |
+                                   (p[k].piece ? (unsigned)JB_DEBUG_SUBDIVIDED : 0u));
         pv[k] = v[k];
         pt[k] = &tmpl[k];
         n[k] = p[k].n;
@@ -250,16 +255,6 @@ static int sink_face(void *user, const jbi_geom_poly *p, int count)
 {
     face_sink *s = (face_sink *)user;
 
-    if (s->jb->api->debug_ids) {
-        /* Debug IDs: its first polygon's bucket and OTZ, and what the
-           pipeline did to it. */
-        unsigned flags = p[0].piece ? JB_DEBUG_SUBDIVIDED : 0u;
-        int k;
-
-        for (k = 0; k < count; k++)
-            flags |= p[k].exact ? 0u : (unsigned)JB_DEBUG_CLIPPED;
-        jbi_debug_sort_on(s->jb, p[0].bucket, p[0].otz, flags);
-    }
     s->r = jbi_draw3d_add_face(s->jb, s->fn, p, count);
     return s->r != JB_OK;
 }
@@ -310,7 +305,9 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     sink.fn = fn;
     sink.r = JB_OK;
     for (i = 0; i < mesh->face_count; i++) {
-        jbi_debug_begin(jb, JB_DEBUG_MESH_FACE, i, draw->depth_bias);
+        r = jbi_debug_begin(jb, fn, JB_DEBUG_MESH_FACE, i, draw->depth_bias);
+        if (r != JB_OK)
+            return r;
         if (jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, i, sink_face, &sink) != 0)
             return sink.r;
     }
@@ -529,9 +526,12 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
        the centre. */
     bucket = b->sort_point != NULL ? jbi_geom_sort_bucket(&d, *b->sort_point, &otz)
                                    : jbi_geom_bucket(&d, &c, &otz);
-    jbi_debug_begin(jb, JB_DEBUG_BILLBOARD, -1, b->depth_bias);
-    jbi_debug_sort(jb, bucket, otz, b->sort_point != NULL ? JB_DEBUG_SORT_POINT : 0u);
+    r = jbi_debug_begin(jb, fn, JB_DEBUG_BILLBOARD, -1, b->depth_bias);
+    if (r != JB_OK)
+        return r;
     memset(&tmpl, 0, sizeof tmpl);
+    tmpl.otz = otz;
+    tmpl.dflags = b->sort_point != NULL ? (uint8_t)JB_DEBUG_SORT_POINT : 0u;
     /* Depth export: the billboard's depth, the same at every corner. */
     tmpl.zexp = (int16_t)jb->api->draw_zexp;
     tmpl.sp.zq[0] = zq_of(&c);
@@ -644,12 +644,14 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     if (!jbi_geom_segment(&jb->api->scene.gte, &d, line->a, line->b, line->color_a,
                           line->color_b, e, &bucket, &otz))
         return JB_OK;
-    jbi_debug_begin(jb, JB_DEBUG_LINE3D, -1, line->depth_bias);
-    jbi_debug_sort(jb, bucket, otz, 0u);
+    r = jbi_debug_begin(jb, fn, JB_DEBUG_LINE3D, -1, line->depth_bias);
+    if (r != JB_OK)
+        return r;
     split_vertex(&e[0], NULL, &a);
     split_vertex(&e[1], NULL, &b);
     memset(&tmpl, 0, sizeof tmpl);
     tmpl.zexp = (int16_t)jb->api->draw_zexp;
+    tmpl.otz = otz;
     tmpl.kind = JBI_REC_LINE;
     tmpl.u.line.gouraud = e[0].color != e[1].color;
     tmpl.u.line.blend = line->blend;

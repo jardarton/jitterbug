@@ -110,7 +110,8 @@ static int not_in_frame(jb_context *jb, const char *fn)
 }
 
 /* jbi_frame_record, with the failure's result in *res. */
-static jbi_record *record_at(jb_context *jb, const char *fn, int where, jb_result *res)
+static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jbi_record *tmpl,
+                             jb_result *res)
 {
     struct jbi_api *a = jb->api;
     jbi_record *r;
@@ -133,15 +134,13 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, jb_resul
                      where, a->ot_size - 1);
         return NULL;
     }
-    /* Its draw's debug ID, the draw's first record giving it one; only
-       where the record fits, so that a draw dropped whole has none. */
+    /* Its draw's debug ID, the draw's first record giving it one, with
+       what the record's template tells of it; only where the record fits,
+       so that a draw dropped whole has none. */
     id = 0;
-    if (a->debug_ids && a->frame_ot->count < a->frame_ot->max_records) {
-        *res = jbi_debug_attach_on(jb, fn, bucket >= 1 && bucket <= a->ot_size ? bucket - 1 : -1,
-                                   &id);
-        if (*res != JB_OK)
-            return NULL;
-    }
+    if (a->debug_ids && a->frame_ot->count < a->frame_ot->max_records)
+        id = jbi_debug_attach_on(jb, bucket >= 1 && bucket <= a->ot_size ? bucket - 1 : -1,
+                                 tmpl != NULL ? tmpl->otz : 0, tmpl != NULL ? tmpl->dflags : 0u);
     r = jbi_ot_add(a->frame_ot, bucket);
     if (r == NULL) {
         *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
@@ -178,14 +177,14 @@ jbi_record *jbi_frame_record(jb_context *jb, const char *fn, int where)
 {
     jb_result r;
 
-    return record_at(jb, fn, where, &r);
+    return record_at(jb, fn, where, NULL, &r);
 }
 
 /* A record where that is a copy of tmpl, or NULL with *res. */
 static jbi_record *copy_at(jb_context *jb, const char *fn, int where, const jbi_record *tmpl,
                            jb_result *res)
 {
-    jbi_record *rec = record_at(jb, fn, where, res);
+    jbi_record *rec = record_at(jb, fn, where, tmpl, res);
     int32_t next;
     uint32_t id;
     uint8_t zclass;
@@ -773,7 +772,9 @@ jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly)
     r = jbi_check_poly(jb, fn, poly, 0);
     if (r != JB_OK)
         return r;
-    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
+    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
+    if (r != JB_OK)
+        return r;
     memset(&t, 0, sizeof t);
     t.kind = JBI_REC_POLY;
     t.u.poly = *poly;
@@ -836,7 +837,9 @@ jb_result jb_draw_line(jb_context *jb, const jb_line *line)
     r = jbi_check_line(jb, fn, line->gouraud, line->blend, line->v, 2, 0);
     if (r != JB_OK)
         return r;
-    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
+    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
+    if (r != JB_OK)
+        return r;
     return draw_line(jb, fn, line);
 }
 
@@ -855,7 +858,9 @@ jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)
     r = jbi_check_polyline(jb, fn, line, 0);
     if (r != JB_OK)
         return r;
-    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
+    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
+    if (r != JB_OK)
+        return r;
     for (i = 0; i + 1 < line->count; ++i) {
         jb_line s = jbi_polyline_segment(line, i);
 
@@ -881,7 +886,9 @@ jb_result jb_draw_rect(jb_context *jb, const jb_rect *rect)
     r = jbi_check_rect(jb, fn, rect, 0);
     if (r != JB_OK)
         return r;
-    jbi_debug_begin(jb, JB_DEBUG_2D, -1, 0.0f);
+    r = jbi_debug_begin(jb, fn, JB_DEBUG_2D, -1, 0.0f);
+    if (r != JB_OK)
+        return r;
     memset(&t, 0, sizeof t);
     t.kind = JBI_REC_RECT;
     t.u.rect = *rect;

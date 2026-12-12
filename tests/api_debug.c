@@ -685,6 +685,7 @@ static void out_of_memory(int scale)
     jb_rect r;
     int k, i, w = 0, h = 0, before = api_t.failures;
     jb_result got = JB_ERROR_UNSUPPORTED;
+    uint16_t *vram0 = must_alloc((size_t)1024 * 512 * 2), *vram1 = must_alloc((size_t)1024 * 512 * 2);
 
     memset(&c, 0, sizeof c);
     c.scale = scale;
@@ -713,16 +714,24 @@ static void out_of_memory(int scale)
         r.x = 2 * i;
         jb_draw_rect(jb, &r);
     }
+    /* The 65th: the frame's first text, which would place the font in
+       VRAM; failing for its description first, it changes nothing. */
+    jb_vram_read(jb, 0, 0, 1024, 512, vram0);
     f.count = 0, f.fail_at = 1;
-    r.x = 200;
-    r.y = 100;
-    got = jb_draw_rect(jb, &r);
+    got = jb_draw_text(jb, 200, 100, JB_RGB(255, 255, 255), "A");
     f.fail_at = 0;
     check("a draw without memory for its description", got, JB_ERROR_OUT_OF_MEMORY);
+    jb_vram_read(jb, 0, 0, 1024, 512, vram1);
+    check("a draw without memory: VRAM as it was",
+          memcmp(vram0, vram1, (size_t)1024 * 512 * sizeof *vram0) == 0, 1);
     r.x = 220;
+    r.y = 100;
     check("the next draw", jb_draw_rect(jb, &r), JB_OK);
+    /* A label without memory keeps the one before. */
+    check("a label", jb_debug_label(jb, "first"), JB_OK);
     f.count = 0, f.fail_at = 1;
-    got = jb_debug_label(jb, "a label");
+    got = jb_debug_label(jb, "a label far too long to fit in the room the first label left "
+                             "in the frame's strings, which were made for sixty-four bytes");
     f.fail_at = 0;
     check("jb_debug_label without memory", got, JB_ERROR_OUT_OF_MEMORY);
     r.x = 240;
@@ -741,10 +750,110 @@ static void out_of_memory(int scale)
     {
         jb_debug_draw d = record(jb, 66);
 
-        check("the draw after the label: none", d.label == NULL, 1);
+        check("the draw after the label: the label before", same_label(d.label, "first"), 1);
     }
     if (api_t.failures > before)
         printf("  (without memory at %dx)\n", scale);
+    free(vram0);
+    free(vram1);
+    jb_destroy(jb);
+}
+
+
+/* ------------------------------------------------------------------------ */
+/* Regressions */
+
+/* A quad the near plane cuts into its two GPU triangles, one of which the
+   frame's splitter leaves out (off the frame): the face's description is
+   the drawn triangle's (its bucket and OTZ, one bucket), as that triangle
+   drawn alone gives. 512 buckets. */
+static void dropped_polygon(int geometry)
+{
+    static const jb_gte_vec pos[4] = {
+        {-900, 0, 100}, {-850, -180, -1000}, {-400, 0, -1000}, {-850, 180, -1000}};
+    static const jb_mesh_face quad[1] = {{{0, 1, 2, 3}, 4, 0}};
+    static const jb_mesh_face tris[2] = {{{0, 1, 3, 0}, 3, 0}, {{1, 2, 3, 0}, 3, 0}};
+    jb_config c;
+    jb_context *jb;
+    jb_material m;
+    jb_mesh mesh;
+    jb_debug_draw q, t;
+    char what[96];
+
+    memset(&c, 0, sizeof c);
+    c.ot_size = 512;
+    jb = must_create(&c);
+    jb_set_geometry(jb, geometry);
+    jb_set_debug_ids(jb, 1);
+    memset(&m, 0, sizeof m);
+    m.unlit = 1;
+    m.double_sided = 1;
+    memset(&mesh, 0, sizeof mesh);
+    mesh.vertex_count = 4;
+    mesh.positions = pos;
+    mesh.face_count = 1;
+    mesh.faces = quad;
+    mesh.material_count = 1;
+    mesh.materials = &m;
+    jb_begin_frame(jb, 0);
+    check("dropped polygon: the quad", jb_draw_mesh(jb, &mesh, NULL), JB_OK);
+    jb_end_frame(jb);
+    check("dropped polygon: one draw", (long long)jb_debug_record_count(jb), 1);
+    q = record(jb, 1);
+    mesh.faces = tris;
+    mesh.face_count = 2;
+    jb_begin_frame(jb, 0);
+    check("dropped polygon: its triangles", jb_draw_mesh(jb, &mesh, NULL), JB_OK);
+    jb_end_frame(jb);
+    snprintf(what, sizeof what, "dropped polygon (geometry %d): one triangle drawn", geometry);
+    check(what, (long long)jb_debug_record_count(jb), 1);
+    t = record(jb, 1);
+    snprintf(what, sizeof what, "dropped polygon (geometry %d): the drawn one's bucket",
+             geometry);
+    check(what, q.bucket, t.bucket);
+    snprintf(what, sizeof what, "dropped polygon (geometry %d): its OTZ", geometry);
+    check(what, q.otz, t.otz);
+    snprintf(what, sizeof what, "dropped polygon (geometry %d): one bucket, clipped", geometry);
+    check(what, (long long)q.flags, JB_DEBUG_CLIPPED);
+    check("dropped polygon: its records", q.records, t.records);
+    jb_destroy(jb);
+}
+
+/* A display mode taller than the frame shows the other buffer too: its
+   IDs are an earlier frame's (JB_DEBUG_ID_OTHER), never read as this
+   frame's draws of the same number. Buffers at (0, 0) and (0, 240); the
+   second frame is shown from row 240, so display row 272 + k shows VRAM
+   row k, the first frame's. */
+static void other_buffer(int scale)
+{
+    jb_context *jb = make(scale, 1);
+    jb_rect r;
+    jb_debug_draw d;
+    int w = 0, h = 0;
+
+    jb_set_debug_ids(jb, 1);
+    gp1(jb, JB_GP1_DISPLAY_MODE(320, 480));
+    memset(&r, 0, sizeof r);
+    r.w = 20;
+    r.h = 40;
+    jb_begin_frame(jb, 0);
+    jb_debug_label(jb, "old");
+    r.x = 10;
+    jb_draw_rect(jb, &r);
+    jb_end_frame(jb);
+    jb_begin_frame(jb, 0);
+    jb_debug_label(jb, "new");
+    r.x = 100;
+    r.y = 10;
+    jb_draw_rect(jb, &r);
+    jb_end_frame(jb);
+    check("other buffer: the frame shown 480 high",
+          jb_frame_ids(jb, &w, &h) != NULL && h == 480 * scale, 1);
+    check_id("other buffer: this frame's rect", jb, scale, 105, 20, 1);
+    check_id("other buffer: the earlier frame's rect", jb, scale, 15, 280, JB_DEBUG_ID_OTHER);
+    check_id("other buffer: the earlier frame's clear", jb, scale, 200, 300, JB_DEBUG_ID_NONE);
+    d = record(jb, 1);
+    check("other buffer: ID 1 is this frame's", same_label(d.label, "new"), 1);
     jb_destroy(jb);
 }
 
@@ -773,5 +882,9 @@ int main(int argc, char **argv)
     flags(JB_GEOMETRY_FLOAT);
     two_buckets(JB_GEOMETRY_GTE);
     two_buckets(JB_GEOMETRY_FLOAT);
+    dropped_polygon(JB_GEOMETRY_GTE);
+    dropped_polygon(JB_GEOMETRY_FLOAT);
+    for (si = 0; si < ns; ++si)
+        other_buffer(scales[si]);
     return finish("api_debug");
 }

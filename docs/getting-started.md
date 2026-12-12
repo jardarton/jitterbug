@@ -79,7 +79,7 @@ else()
 endif()
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.7.x` satisfies `find_package(jitterbug 0.7)` while `0.6`, `0.8` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.7`. In 0.7, `jb_billboard` grew at its end with `sort_point` (an ABI break); positional initialisers of `jb_billboard` will trigger `-Wmissing-field-initializers` warnings, so when upgrading from 0.6, update any versioned `find_package(jitterbug 0.7)` request and rebuild consumers. Keep zero-initialising `jb_config`, `jb_mesh_draw` and `jb_billboard` whole (`= {0}`, a designated initialiser, or `memset`) before setting fields.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.7.x` satisfies `find_package(jitterbug 0.7)` while `0.6`, `0.8` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.7`. In 0.7, `jb_billboard` grew at its end with `sort_point` (an ABI break); positional initialisers of `jb_billboard` may trigger `-Wmissing-field-initializers` warnings depending on compiler flags (such as `-Wextra`), so when upgrading from 0.6, update `find_package(jitterbug 0.6)` to `find_package(jitterbug 0.7)`, rebuild consumers, and zero-initialise `jb_config`, `jb_mesh_draw` and `jb_billboard` whole (`= {0}`, a designated initialiser, or `memset`) before setting fields so `sort_point` starts `NULL`.
 
 ### pkg-config
 
@@ -121,7 +121,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.7.0
+  GIT_TAG v0.7.0   # release tag (available once v0.7.0 is published)
 )
 FetchContent_MakeAvailable(jitterbug)
 

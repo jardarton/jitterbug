@@ -76,7 +76,7 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.7.0
+  GIT_TAG v0.7.0   # release tag (available once v0.7.0 is published)
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -91,15 +91,15 @@ When built as a subproject, tests, tools, examples and install rules default to 
 What jitterbug does not do, by design or not yet (planned work is tracked in [todo.md](todo.md)):
 
 - **A renderer, not an engine.** No windowing, input, audio, physics or scene graph; it produces an RGBA8 frame buffer for your own loop.
-- **No depth buffer for drawing.** Ordering is by back-to-front depth sorting (an ordering table), just as on the console, so intersecting polygons can sort imperfectly. `jb_billboard.sort_point` fixes ground-standing billboards, per-pixel debug draw IDs (`jb_set_debug_ids` / `jb_frame_ids`) show which draw won any pixel ([docs/api.md](docs/api.md#debug-draw-ids), [examples/sort-debug](examples/sort-debug/README.md)), and export-only per-pixel depth (`jb_set_depth_export` / `jb_frame_depth`) lets a host renderer depth-test its own geometry against jitterbug's picture without changing how jitterbug draws ([docs/api.md](docs/api.md#depth-export), [examples/raylib-settings](examples/raylib-settings/README.md)).
+- **No depth buffer for drawing.** Ordering is by back-to-front depth sorting (an ordering table), just as on the console, so intersecting polygons can sort imperfectly. `jb_billboard.sort_point` (paired with a facing-weighted nearest-corner heuristic) helps keep ground-standing billboards in front of their face, per-pixel debug draw IDs (`jb_set_debug_ids` / `jb_frame_ids`) show which draw made the last non-blended write to any pixel ([docs/api.md](docs/api.md#debug-draw-ids), [examples/sort-debug](examples/sort-debug/README.md)), and export-only per-pixel depth (`jb_set_depth_export` / `jb_frame_depth`) lets a host renderer depth-test its own geometry against jitterbug's picture without changing how jitterbug draws ([docs/api.md](docs/api.md#depth-export), [examples/raylib-settings](examples/raylib-settings/README.md)).
 - **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.7.
 - **Vulkan backend scope in 0.7.** `jitterbug_vk` matches the software backend's pixels, exported depths and debug draw IDs at 1x–8x and moves drawing off the CPU, but reads frames back to CPU memory and is not yet faster than multi-threaded software on most workloads ([docs/performance.md](docs/performance.md)). 16x scaling and a zero-copy `VkImage` hand-off are not in 0.7.
-- **Platforms.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`), WebAssembly (Emscripten, single-threaded and threaded), and Windows x86-64 (MinGW-w64 UCRT under Wine — 356 tests at 0.3.1 — plus native Windows 10 GPU runs on NVIDIA and Intel, and native MSVC 19.44 on Windows 10 — 331 tests at 0.3.1 — both using native Win32 threads). macOS is not yet built or tested.
+- **Platforms.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`), WebAssembly (Emscripten, single-threaded and threaded), and Windows x86-64 (MinGW-w64 UCRT under Wine — 356 tests at 0.3.1 — plus historical native Windows 10 GPU runs on NVIDIA at 0.3.2 and Intel at 0.3.0, and native MSVC 19.44 on Windows 10 — 331 tests at 0.3.1 — both using native Win32 threads). macOS is not yet built or tested.
 - **Not a console emulator.** Does not emulate a PlayStation CPU, BIOS, CD-ROM, DMA or GPU timing, and does not run existing PlayStation software — it is a rendering backend you link into your own C/C++ game or native port.
 
 ## Status
 
-**0.7.0** — adds billboard sort points (`jb_billboard.sort_point`) and per-pixel debug draw IDs (`jb_set_debug_ids`, `jb_frame_ids`, `jb_debug_record`). No ABI stability promise before 1.0: `jb_billboard` grew and shared-library soversion bumped to `0.7`, so update any versioned `find_package(jitterbug 0.7)` request and rebuild consumers. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.7.0** — adds billboard sort points (`jb_billboard.sort_point`) and per-pixel debug draw IDs (`jb_set_debug_ids`, `jb_frame_ids`, `jb_debug_record`). No ABI stability promise before 1.0: `jb_billboard` grew with `sort_point` and shared-library soversion bumped to `0.7`, so when upgrading from 0.6, update `find_package(jitterbug 0.6)` to `find_package(jitterbug 0.7)`, rebuild consumers, and zero-initialise `jb_billboard` whole (`= {0}`, designated initialiser, or `memset`) so `sort_point` starts `NULL`. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

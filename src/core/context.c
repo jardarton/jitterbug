@@ -193,6 +193,15 @@ int jbi_set_depth(jb_context *ctx, int width)
     return status;
 }
 
+int jbi_reset_depth(jb_context *ctx)
+{
+    if (ctx->depth_width <= 0)
+        return JBI_CREATE_OK;
+    if (ctx->checkpoint_active || ctx->backend->depth == NULL)
+        return JBI_CREATE_UNSUPPORTED;
+    return ctx->backend->depth(ctx->backend, ctx->depth_width);
+}
+
 int jbi_depth_width(const jb_context *ctx)
 {
     return ctx->depth_width;

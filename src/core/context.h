@@ -258,16 +258,25 @@ void jbi_set_precise_source(jb_context *ctx, const jbi_precise_source *src);
  */
 int jbi_set_depth(jb_context *ctx, int width);
 int jbi_depth_width(const jb_context *ctx);
+/* The plane made again at its width, every pixel +INFINITY (backend.h,
+   depth), for debug draw IDs switched (src/api/debug.c): a
+   jbi_create_status, the old plane kept on a failure; nothing without one. */
+int jbi_reset_depth(jb_context *ctx);
 void jbi_depth_scanout(jb_context *ctx, int x, int y, int w, int h, uint32_t *dst);
 
 /*
  * The depth class of what is decoded next (the friendly level's records,
  * src/api/record.h): JBI_ZC_CONSOLE, the console's rule; JBI_ZC_FRONT,
- * JBI_ZC_FAR; or JBI_ZC_VERTS, a polygon's or single line's given data's
+ * JBI_ZC_FAR; JBI_ZC_VERTS, a polygon's or single line's given data's
  * zq (jbi_subpixel) where all its vertices have one, else in front, and a
- * rectangle at zrect (in front if 0), all at exponent zexp.
+ * rectangle at zrect (in front if 0), all at exponent zexp; or
+ * JBI_ZC_CONST, every polygon, line and rectangle at zq zrect for each
+ * vertex (1..JBI_ZQ_MAX) and exponent zexp, whatever given data says: the
+ * debug draw IDs (src/api/debug.c), which with zexp 0 are written as the
+ * float of the integer zrect exactly (src/raster/setup.c, depth_state:
+ * equal depths are a constant, jbi_depth_bits of zrect, exact below 2^24).
  */
-enum { JBI_ZC_CONSOLE = 0, JBI_ZC_FRONT = 1, JBI_ZC_FAR = 2, JBI_ZC_VERTS = 3 };
+enum { JBI_ZC_CONSOLE = 0, JBI_ZC_FRONT = 1, JBI_ZC_FAR = 2, JBI_ZC_VERTS = 3, JBI_ZC_CONST = 4 };
 void jbi_set_zclass(jb_context *ctx, int zclass, int zexp, int zrect);
 
 /* Display output (backend.h, scanout): the bytes a frame may need at the

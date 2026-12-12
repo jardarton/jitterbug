@@ -133,7 +133,9 @@
  * triangles' given depths by the console's rule, and now and then
  * untextured triangles and single lines with depths of their own at an
  * exponent of their own, as the friendly level's records give them
- * (JBI_ZC_VERTS), or a whole operation's primitives far). And sets: phase2 (fill,
+ * (JBI_ZC_VERTS), a whole operation's primitives far, or all at one
+ * integer depth at exponent 0, as debug draw IDs give them, JBI_ZC_CONST,
+ * whatever their own). And sets: phase2 (fill,
  * load, store, copy, mask, scanout), phase3 (phase2, tri and config),
  * phase4 (tri, line, rect, tex, cache and phase3), all (phase4 and
  * checkpoint) and vram (phase2, checkpoint, config, stale, raw, rescale
@@ -1835,13 +1837,14 @@ static int fuzz_zq(jbi_subpixel *sp, int verts)
     return below(4) == 0 ? below(271) - 135 : below(214) - 105;
 }
 
-/* The depth class of what both draw next (jbi_set_zclass). */
-static void zclass_both(Pair *p, int zclass, int zexp)
+/* The depth class of what both draw next (jbi_set_zclass), zrect the
+   one depth of JBI_ZC_CONST. */
+static void zclass_both(Pair *p, int zclass, int zexp, int zrect)
 {
     int k;
 
     for (k = 0; k < 2; ++k)
-        jbi_set_zclass(p->ctx[k], zclass, zexp, 0);
+        jbi_set_zclass(p->ctx[k], zclass, zexp, zrect);
 }
 
 static void subpixel_both(Pair *p, const uint32_t *w, int n, const jbi_subpixel *sp)
@@ -2573,7 +2576,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
             jbi_subpixel sp = {0};
             int prim_at, persp = 0, starts[64], nprims, depth_at = -1;
             /* depth streams: the class the op's primitives are drawn in */
-            int zclass = JBI_ZC_CONSOLE, zexp = 0;
+            int zclass = JBI_ZC_CONSOLE, zexp = 0, zrect = 0;
 
             if (kind == F_TEX && below(16) == 0) {
                 x = below(2);
@@ -2711,11 +2714,21 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 }
             }
             /* depth streams: now and then every primitive of the op far
-               (as the friendly level's background), unless its own */
-            if (stream_depth && zclass == JBI_ZC_CONSOLE && below(8) == 0)
-                zclass = JBI_ZC_FAR;
+               (as the friendly level's background), unless its own; or
+               every one at one integer depth at exponent 0, whatever its
+               own (JBI_ZC_CONST: a debug draw ID, src/api/debug.c), which
+               must come out as exactly that float on both */
+            if (stream_depth && zclass == JBI_ZC_CONSOLE) {
+                k = below(16);
+                if (k < 2) {
+                    zclass = JBI_ZC_FAR;
+                } else if (k == 2) {
+                    zclass = JBI_ZC_CONST;
+                    zrect = below(4) == 0 ? JBI_ZQ_MAX - below(4) : 1 + below(JBI_ZQ_MAX);
+                }
+            }
             if (zclass != JBI_ZC_CONSOLE)
-                zclass_both(p, zclass, zexp);
+                zclass_both(p, zclass, zexp, zrect);
             if (stream_precise) {
                 set_what(p, "op %u of seed %u: GP0 %d words, 0x%08x 0x%08x ..., with positions%s, "
                             "depth class %d (exponent %d)",
@@ -2737,7 +2750,7 @@ static void fuzz_run(Pair *p, uint32_t seed, int ops, unsigned features)
                 gp0_both(p, w, n);
             }
             if (zclass != JBI_ZC_CONSOLE)
-                zclass_both(p, JBI_ZC_CONSOLE, 0);
+                zclass_both(p, JBI_ZC_CONSOLE, 0, 0);
             break;
         }
         case F_CONFIG: {

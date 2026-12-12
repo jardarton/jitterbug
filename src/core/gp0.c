@@ -383,6 +383,8 @@ static void draw_polygon(jb_context *ctx, const uint32_t *w, uint32_t cmd,
     /* Depth export by the console's rule (context.h): the vertices'
        depths from the lookup or given data. */
     int zconsole = ctx->depth_width > 0 && ctx->zclass == JBI_ZC_CONSOLE;
+    /* Or the class's one depth for every vertex (debug draw IDs). */
+    int zconst = ctx->depth_width > 0 && ctx->zclass == JBI_ZC_CONST;
     int32_t zq[4] = {0, 0, 0, 0};
     int zexp = 8;
     const uint32_t *p = w;
@@ -446,12 +448,16 @@ static void draw_polygon(jb_context *ctx, const uint32_t *w, uint32_t cmd,
     if (zconsole) {
         for (i = 0; i < verts; ++i)
             zq[i] = zq_of_sz(persp_depth(&pv[i], sp != NULL || ((hits >> i) & 1)));
+    } else if (zconst) {
+        for (i = 0; i < verts; ++i)
+            zq[i] = ctx->zrect;
+        zexp = ctx->zexp;
     } else if (ctx->depth_width > 0 && ctx->zclass == JBI_ZC_VERTS && sp != NULL) {
         for (i = 0; i < verts; ++i)
             zq[i] = sp->zq[i];
         zexp = ctx->zexp;
     }
-    if (ctx->depth_width > 0 && !zconsole && ctx->zclass != JBI_ZC_VERTS)
+    if (ctx->depth_width > 0 && !zconsole && !zconst && ctx->zclass != JBI_ZC_VERTS)
         depth_mode(ctx, &prim, class_mode(ctx));
     else
         depth_triangle(ctx, &prim, zq, zexp, 0, 1, 2);
@@ -459,7 +465,7 @@ static void draw_polygon(jb_context *ctx, const uint32_t *w, uint32_t cmd,
     if (verts == 4) {
         if (textured && ctx->texture_perspective)
             persp_triangle(&prim, z, (const uint8_t(*)[5])pa, 1, 2, 3);
-        if (ctx->depth_width > 0 && (zconsole || ctx->zclass == JBI_ZC_VERTS))
+        if (ctx->depth_width > 0 && (zconsole || zconst || ctx->zclass == JBI_ZC_VERTS))
             depth_triangle(ctx, &prim, zq, zexp, 1, 2, 3);
         submit_triangle(ctx, &prim, v, qx, qy, 1, 2, 3);
     }
@@ -496,10 +502,17 @@ static void submit_line(jb_context *ctx, const jbi_vertex *a, const jbi_vertex *
     jbi_prim prim;
 
     prim_state(&ctx->draw, &prim, JBI_PRIM_LINE, flags, 0, 0);
-    /* Depth: given data's with JBI_ZC_VERTS (a single line), else in front
-       (console lines are depthless) or the class's. */
+    /* Depth: the class's one depth with JBI_ZC_CONST; given data's with
+       JBI_ZC_VERTS (a single line), else in front (console lines are
+       depthless) or the class's. */
     if (ctx->depth_width > 0) {
-        if (ctx->zclass == JBI_ZC_VERTS && sp != NULL && zq_ok(sp->zq[0]) && zq_ok(sp->zq[1])) {
+        if (ctx->zclass == JBI_ZC_CONST && zq_ok(ctx->zrect)) {
+            prim.flags |= JBI_F_DEPTH;
+            prim.zmode = JBI_Z_VERTS;
+            prim.zexp = (int16_t)ctx->zexp;
+            prim.zq[0] = prim.zq[1] = ctx->zrect;
+        } else if (ctx->zclass == JBI_ZC_VERTS && sp != NULL && zq_ok(sp->zq[0]) &&
+                   zq_ok(sp->zq[1])) {
             prim.flags |= JBI_F_DEPTH;
             prim.zmode = JBI_Z_VERTS;
             prim.zexp = (int16_t)ctx->zexp;
@@ -605,10 +618,11 @@ static void draw_rect(jb_context *ctx, const uint32_t *w, uint32_t cmd)
         wd = ht = fixed_size[size];
     }
     prim_state(d, &prim, JBI_PRIM_RECT, flags, clut_x, clut_y);
-    /* Depth: the class's constant (a billboard drawn as a rectangle), else
-       in front (console rectangles are depthless) or the class's. */
+    /* Depth: the class's constant (a billboard drawn as a rectangle, or
+       the debug draw IDs' JBI_ZC_CONST), else in front (console rectangles
+       are depthless) or the class's. */
     if (ctx->depth_width > 0) {
-        if (ctx->zclass == JBI_ZC_VERTS && zq_ok(ctx->zrect)) {
+        if ((ctx->zclass == JBI_ZC_VERTS || ctx->zclass == JBI_ZC_CONST) && zq_ok(ctx->zrect)) {
             prim.flags |= JBI_F_DEPTH;
             prim.zmode = JBI_Z_VERTS;
             prim.zexp = (int16_t)ctx->zexp;

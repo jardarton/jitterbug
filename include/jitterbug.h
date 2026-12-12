@@ -2922,39 +2922,49 @@ JB_API jb_result jb_mesh_destroy(jb_context *jb, const jb_mesh *mesh);
  * jb_texture_create makes them, or 0 for a hand-made texture. Sorted by
  * the depth of its centre plus depth_bias (world units, as
  * jb_mesh_draw's), or with sort_point not NULL by the depth of that world
- * point plus depth_bias, computed as a centre's would be (on the GTE path
- * its SZ, on the float path its unrounded depth, the bias added as for a
- * centre on each). Only the bucket moves: it is drawn, culled, sized,
- * fogged and given its depth for depth export by its centre whatever
- * sort_point says. A sort point nearer than the near plane (behind the
- * eye too) or beyond the far one counts as on that plane, where a face's
- * corner there is cut, and where it lies on the screen plays no part (a
- * face's corner far off the screen is cut at a band around it, 3D drawing,
- * which moves the face's average; a sort point is never moved so), so it
- * never culls the billboard. Culled when its centre is nearer than the
- * near plane, beyond the far one, or far off the screen. Errors (above):
- * position, width, height, depth_bias or sort_point's coordinates not
- * finite, width not above 0, height negative, tint above 0xFFFFFF (but
- * JB_TINT_BLACK), a blend mode, the texels outside the texture (checked
- * so that no size overflows), a texture's friendly field out of range.
+ * point plus depth_bias (added as for a centre on each path), computed as
+ * a mesh drawn in world coordinates (model NULL) computes its vertex's: on
+ * the GTE path, for whole-number coordinates within -32767..32767 that
+ * such a mesh's registers can hold, by the GTE's own sum with those
+ * registers, its SZ exactly the vertex's (else in double, as a centre's);
+ * on the float path in float, as a vertex's (in double where float
+ * overflows). So a sort point at a corner of a face drawn in world
+ * coordinates sorts by exactly that corner's depth (a face with a model
+ * matrix of its own: within the rounding of it), and the centre given as
+ * sort_point can sort a rounding apart from NULL. Only the bucket moves:
+ * it is drawn, culled, sized, fogged and given its depth for depth export
+ * by its centre whatever sort_point says. A sort point nearer than the
+ * near plane (behind the eye too) or beyond the far one counts as on that
+ * plane, where a face's corner there is cut, and where it lies on the
+ * screen plays no part (a face's corner far off the screen is cut at a
+ * band around it, 3D drawing, which moves the face's average; a sort
+ * point is never moved so), so it never culls the billboard. Culled when
+ * its centre is nearer than the near plane, beyond the far one, or far
+ * off the screen. Errors (above): position, width, height, depth_bias or
+ * sort_point's coordinates not finite, width not above 0, height
+ * negative, tint above 0xFFFFFF (but JB_TINT_BLACK), a blend mode, the
+ * texels outside the texture (checked so that no size overflows), a
+ * texture's friendly field out of range.
  *
  * Billboards standing on the ground: a face goes in the bucket of its
  * corners' average depth and a billboard in its centre's, so a tuft of
- * grass standing in the far half of a large ground face, its centre
- * nearer than the face's farthest corners but farther than their
- * average, sorts behind the face it stands on and is hidden by it; near
- * a tie, the whole units and buckets the depths are rounded to make it
- * come and go as the camera moves. Give it as sort_point the corner of
- * that face nearest the eye (by view depth): no deeper than the face's
- * average, it sorts no farther than the face (into the same bucket, where
- * the later call draws over, at worst: draw the ground first), nor than
- * any face whose corners are all at least as far, and behind any face
- * whose average depth is nearer than that corner, such as a crest in front
- * hiding it. On the GTE path the point's depth comes from the camera in
- * float, a face's corners from the GTE's rounded registers, so the two can
- * differ by a unit or so; where a face's corners are all at almost one
- * depth (seen from straight above), a small negative depth_bias as well
- * keeps the billboard in front of it.
+ * grass standing in the far half of a large ground face (its centre
+ * farther than the face's average) sorts behind the face it stands on and
+ * is hidden by it; near a tie, the whole units and buckets the depths are
+ * rounded to make it come and go as the camera moves. Where that face
+ * faces the eye, give it as sort_point the face's corner nearest the eye
+ * (by view depth): no deeper than the face's average, it sorts no farther
+ * than the face (into the same bucket at worst, where the later call
+ * draws over: draw the ground first). But it then also sorts in front of
+ * every face whose average is farther than that corner, which is wrong
+ * where its face is seen edge on or from behind: a tuft on a slope
+ * turning away just behind a bank would draw its base over the bank (its
+ * own face or a neighbour) that should hide it. So move the sort point
+ * back towards the centre as the face turns away: with k = smoothstep(0.04,
+ * 0.14, dot(n, normalize(eye - base))), n the face's unit normal and base
+ * the point the tuft stands on, sort_point = centre + k (corner - centre)
+ * (examples/sort-debug does this). A face sorted into a nearer bucket
+ * than the sort point's still hides it.
  */
 typedef struct jb_billboard {
     const jb_texture *texture; /* NULL: untextured */

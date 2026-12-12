@@ -454,8 +454,11 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
 int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v, int32_t *otz);
 /*
  * For a billboard's sort point (jb_billboard.sort_point): the bucket of
- * model-space point p's depth, as jbi_geom_bucket gives it for a centre
- * there, with the depth first held within the near and far planes
+ * model-space point p's depth, as jbi_geom_bucket gives it for a vertex
+ * there, the depth computed as a mesh drawn with model NULL computes its
+ * vertex's (the GTE path: the GTE's sum with that mesh's registers, for a
+ * point such a mesh can hold, else in double; the float path: in float,
+ * else in double), and held within the near and far planes
  * (near_f..far_f on the GTE path, fnear..ffar on the float path), where a
  * face's corner beyond them is cut; a point behind the eye counts as at
  * the near plane. Its screen position plays no part: never culled.

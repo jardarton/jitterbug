@@ -4260,12 +4260,149 @@ static void sort_point_cases(int mode, int scale, int precise)
     jb_destroy(jb);
 }
 
+/* A sort point at a face's corner sorts by the corner's own depth: for
+   faces of a world-space mesh that need no clipping, at many cameras, on
+   both paths, the sort point's bucket and OTZ are a billboard's whose
+   centre has that corner's depth (the GTE path's SZ from the mesh's own
+   registers; the float path's depth in float), exactly. */
+static void sort_point_corners(int mode)
+{
+    jb_context *jb = make(1, 1, 0, 0);
+    struct jbi_api *a = jb->api;
+    int i, j, k, compared = 0, differ = 0;
+    char what[96];
+
+    for (i = 0; i < 200; i++) {
+        jb_camera cam;
+        jbi_geom_draw d, dp;
+        char det[200];
+
+        memset(&cam, 0, sizeof cam);
+        cam.eye.x = (float)((i * 37) % 200 - 100);
+        cam.eye.y = 20.0f + (float)((i * 13) % 300);
+        cam.eye.z = (float)((i * 71) % 500);
+        cam.target.x = cam.eye.x * 0.5f;
+        cam.target.z = cam.eye.z - 600.0f;
+        cam.fov_y = 40.0f + (float)(i % 50);
+        jb_set_camera(jb, &cam);
+        jb_set_geometry(jb, mode);
+        if (jbi_geom_begin(&dp, &a->scene, NULL, 320, 240, 4096, JBI_GEOM_NO_MESH, "t", det,
+                           sizeof det) != JB_OK)
+            continue;
+        for (j = 0; j < 30; j++) {
+            int x0 = -400 + j * 27 % 800, z0 = -100 - (j * 53 % 900), y0 = (j * 7) % 60 - 30;
+            jb_gte_vec pos[4] = {{(int16_t)x0, (int16_t)y0, (int16_t)z0},
+                                 {(int16_t)(x0 + 40), (int16_t)y0, (int16_t)z0},
+                                 {(int16_t)(x0 + 40), (int16_t)(y0 + 9), (int16_t)(z0 - 40)},
+                                 {(int16_t)x0, (int16_t)(y0 + 9), (int16_t)(z0 - 40)}};
+            jb_mesh_face f = {{0, 1, 2, 3}, 4, 0};
+            jb_material mat;
+            jb_mesh m;
+            jbi_geom_poly p[2];
+
+            memset(&mat, 0, sizeof mat);
+            mat.unlit = 1;
+            mat.double_sided = 1;
+            memset(&m, 0, sizeof m);
+            m.vertex_count = 4;
+            m.positions = pos;
+            m.face_count = 1;
+            m.faces = &f;
+            m.material_count = 1;
+            m.materials = &mat;
+            if (jbi_geom_begin(&d, &a->scene, NULL, 320, 240, 4096, 500, "t", det, sizeof det) !=
+                JB_OK)
+                continue;
+            jbi_geom_load(&a->scene.gte, &d);
+            if (jbi_geom_face(&a->scene.gte, &d, &m, 0, p) != 1 || !p[0].exact)
+                continue;
+            for (k = 0; k < 4; k++) {
+                /* p[0].v in the face's cyclic order */
+                jb_vec3 w;
+                int32_t o1 = 0, o2 = 0;
+                int b1, b2;
+
+                w.x = (float)pos[k].x;
+                w.y = (float)pos[k].y;
+                w.z = (float)pos[k].z;
+                b1 = jbi_geom_sort_bucket(&dp, w, &o1);
+                b2 = jbi_geom_bucket(&dp, &p[0].v[k], &o2);
+                differ += b1 != b2 || o1 != o2;
+                compared++;
+            }
+        }
+    }
+    snprintf(what, sizeof what, "sort point corners (%s): compared",
+             mode == JB_GEOMETRY_GTE ? "GTE" : "float");
+    check(what, compared > 1000, 1);
+    snprintf(what, sizeof what, "sort point corners (%s): the corner's own depth",
+             mode == JB_GEOMETRY_GTE ? "GTE" : "float");
+    check(what, differ, 0);
+    printf("sort point corners (%s): %d corners, %d differ\n",
+           mode == JB_GEOMETRY_GTE ? "GTE" : "float", compared, differ);
+    jb_destroy(jb);
+}
+
+/* The float path far from the origin: a quad facing the camera, its
+   corners all at one depth, and a billboard drawn after it with a corner
+   as its sort point shows whole at 65536 buckets (the sort point's depth
+   in double sorted it a few OTZ behind the quad's float corners). */
+static void sort_point_far_float(void)
+{
+    static const int corners[4][3] = {{-17683, -200, -23675},
+                                      {-17707, -200, -23651},
+                                      {-17707, 200, -23651},
+                                      {-17683, 200, -23675}};
+    static quad_mesh q;
+    jb_config c;
+    jb_context *jb;
+    jb_camera cam;
+    jb_billboard b;
+    jb_vec3 corner = {-17683.0f, -200.0f, -23675.0f};
+    int alone, shown;
+
+    memset(&c, 0, sizeof c);
+    c.ot_size = 65536;
+    jb = must_create(&c);
+    jb_set_geometry(jb, JB_GEOMETRY_FLOAT);
+    memset(&cam, 0, sizeof cam);
+    cam.eye.x = -17000.0f;
+    cam.eye.z = -23000.0f;
+    cam.target.x = -17001.0f;
+    cam.target.z = -23001.0f;
+    jb_set_camera(jb, &cam);
+    quad(&q, corners, JB_RGB(0, 0, 255), 1);
+    memset(&b, 0, sizeof b);
+    b.position.x = -17695.0f;
+    b.position.z = -23663.0f;
+    b.width = 20.0f; /* within the quad on the screen */
+    b.height = 200.0f;
+    b.tint = JB_RGB(255, 0, 0);
+    jb_begin_frame(jb, 0);
+    jb_draw_billboard(jb, &b);
+    jb_end_frame(jb);
+    alone = count_red(jb);
+    b.sort_point = &corner;
+    jb_begin_frame(jb, 0);
+    jb_draw_mesh(jb, &q.mesh, NULL);
+    jb_draw_billboard(jb, &b);
+    check("sort point far float: frame", jb_end_frame(jb), JB_OK);
+    shown = count_red(jb);
+    check("sort point far float: the billboard alone shows", alone > 50, 1);
+    if (!check("sort point far float: shown whole in front of its quad", shown, alone))
+        printf("  (%d of %d)\n", shown, alone);
+    jb_destroy(jb);
+}
+
 int main(void)
 {
     sort_point_cases(JB_GEOMETRY_GTE, 1, 0);
     sort_point_cases(JB_GEOMETRY_FLOAT, 1, 0);
     sort_point_cases(JB_GEOMETRY_GTE, 2, 1);
     sort_point_cases(JB_GEOMETRY_FLOAT, 3, 1);
+    sort_point_corners(JB_GEOMETRY_GTE);
+    sort_point_corners(JB_GEOMETRY_FLOAT);
+    sort_point_far_float();
     equivalence(1, 1, 0, 0, 0);
     equivalence(1, 1, 0, 0, 1);
     equivalence(2, 1, 1, 0, 0);

@@ -2593,20 +2593,64 @@ int jbi_geom_bucket(const jbi_geom_draw *d, const jbi_geom_vertex *v, int32_t *o
     return bucket_otz(d, otz_of(d, order_depth(d, v), 1), otz);
 }
 
+/* A whole number a mesh's int16 position can hold (sort points). */
+static int mesh_coord(float c)
+{
+    return c >= -32767.0f && c <= 32767.0f && (float)(int)c == c;
+}
+
 int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p, int32_t *otz)
 {
     jbi_geom_vertex v;
     double z, lo, hi, at[3] = {0.0, 0.0, 0.0};
+    int done = 0;
 
-    /* The depth row alone, as view_d computes it (an x or y says nothing
-       of the depth). Finite floats through the finite float matrix cannot
-       overflow a double, but a depth that is not finite would be held as
-       a cut-away face's corner is (jbi_geom_mesh_face): at the far plane
-       when positive, else the near (NaN too). */
-    z = (double)d->g[2][0] * (double)p.x;
-    z = z + (double)d->g[2][1] * (double)p.y;
-    z = z + (double)d->g[2][2] * (double)p.z;
-    z = z + (double)d->g[2][3];
+    /* The depth row alone (an x or y says nothing of the depth), computed
+       as a mesh drawn in world coordinates (model NULL) computes its
+       vertex's, so that a sort point at a face's corner sorts with the
+       corner's own depth: */
+    if (d->mode == JB_GEOMETRY_GTE && mesh_coord(p.x) && mesh_coord(p.y) && mesh_coord(p.z)) {
+        /* the GTE path, a point a mesh can hold: RTPS's depth sum with the
+           registers such a mesh gets (quantise: the same g, so the same
+           rotation, shift and translation), TRZ x 4096 + RT3 . (V << shift),
+           whose >> 12 is the vertex's SZ (exact in a double, below 2^53) */
+        jbi_geom_draw q = *d;
+        char detail[8];
+        int i, ext = 0, c[3];
+
+        c[0] = (int)p.x, c[1] = (int)p.y, c[2] = (int)p.z;
+        for (i = 0; i < 3; i++)
+            ext = c[i] > ext ? c[i] : -c[i] > ext ? -c[i] : ext;
+        if (quantise(&q, ext, q.scale, "", detail, sizeof detail) == JB_OK) {
+            s64 sum = (s64)q.r.tr[2] * 4096;
+
+            for (i = 0; i < 3; i++)
+                sum += (s64)q.r.rt.m[2][i] * ((s64)c[i] * ((s64)1 << q.shift));
+            z = (double)sum / 4096.0;
+            done = 1;
+        }
+    } else if (d->mode != JB_GEOMETRY_GTE) {
+        /* the float path: in float, as float_view does */
+        float f = d->g[2][0] * p.x;
+
+        f = f + d->g[2][1] * p.y;
+        f = f + d->g[2][2] * p.z;
+        f = f + d->g[2][3];
+        z = (double)f;
+        done = finite_d(z);
+    }
+    if (!done) {
+        /* Otherwise (and where float overflows) in double, as view_d does
+           for a billboard's centre. Finite floats through the finite float
+           matrix cannot overflow a double, but a depth that is not finite
+           would be held as a cut-away face's corner is
+           (jbi_geom_mesh_face): at the far plane when positive, else the
+           near (NaN too). */
+        z = (double)d->g[2][0] * (double)p.x;
+        z = z + (double)d->g[2][1] * (double)p.y;
+        z = z + (double)d->g[2][2] * (double)p.z;
+        z = z + (double)d->g[2][3];
+    }
     if (d->mode == JB_GEOMETRY_GTE) {
         lo = d->near_f;
         hi = d->far_f;
@@ -2617,8 +2661,8 @@ int jbi_geom_sort_bucket(const jbi_geom_draw *d, jb_vec3 p, int32_t *otz)
     /* Held within the near and far planes, where a face's corner beyond
        them is cut (cut_point puts the new vertex on the plane exactly);
        behind the eye is nearer than the near plane. Within them, the depth
-       is a billboard centre's: project_gte's SZ, or the float path's
-       unrounded depth. */
+       is rounded as a vertex's: project_gte's SZ (floor), or the float
+       path's unrounded depth. */
     at[2] = !(z >= lo) ? lo : z > hi ? hi : z;
     memset(&v, 0, sizeof v);
     project_any(d, at, &v);

@@ -363,7 +363,7 @@ When developing headlessly — in automated tests, CI or with a coding agent —
 
 - **Save a frame as PNG:** replace the manual PPM loop above with `jb_frame_save_png(jb, "first-frame.png")` right after `jb_end_frame(jb)` (uses jitterbug's own dependency-free, byte-deterministic PNG encoder; `jb_png_write` writes any RGBA8 buffer without a context). See [docs/api.md](api.md#saving-frames-as-png).
 - **Check frame statistics:** call `jb_frame_stats(jb, &stats)` after `jb_end_frame(jb)` to see draw counts, refused calls (with the first refusal's function and detail), why items recorded nothing (`culled_back`, `culled_near`, `culled_far`, `culled_outside`, `empty`, `dropped_full`), record usage by layer and the ordering-table bucket range. Counting is always on, allocates nothing and changes no pixels ([docs/api.md](api.md#frame-statistics)).
-- **Inspect assets from the command line:** build with `-DJB_TOOLS=ON` and run `jb-view png`, `jb-view sheet` or `jb-view inspect` (text or `--json`, plus `--ids`, `--buckets`, `--at X,Y` and `--fail-on-undrawn`) on any `.jbm` mesh or `.jbt` texture ([docs/tools.md](tools.md#jb-view)).
+- **Inspect assets from the command line:** build with `-DJB_TOOLS=ON` and run `jb-view png`, `jb-view sheet` or `jb-view inspect` (text or `--json`, plus `--ids`, `--buckets`, `--at X,Y`, `--fail-on-undrawn` and `--strict`) on any `.jbm` mesh or `.jbt` texture ([docs/tools.md](tools.md#jb-view)).
 
 ## Next steps
 

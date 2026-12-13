@@ -619,6 +619,23 @@ static void range_test(const jv_cli *cli)
     jv_ui_close(&ui);
 }
 
+/* On Vulkan: what differs there, kept short (lavapipe is slow): the
+   switches and a view mode drawn on Vulkan and saved, and the backend
+   switched to software and back, the same pixels. */
+static void vk_test(jv_ui *ui)
+{
+    expect(update(ui), "the first frame drawn");
+    keys(ui, "2dpc");
+    update(ui);
+    round_trip(ui, "vk");
+    keys(ui, "v");
+    update(ui);
+    round_trip(ui, "vk-ids");
+    keys(ui, "v");
+    update(ui);
+    backends(ui, 1);
+}
+
 int jv_show_self_test(const jv_cli *cli)
 {
     jv_ui ui;
@@ -631,12 +648,12 @@ int jv_show_self_test(const jv_cli *cli)
     printf("jb-view show --self-test %s: %s, %s\n", cli->input,
            ui.assets.kind == JV_MESH ? "a mesh" : "a texture", jb_backend_name(ui.view.jb));
     mesh = ui.assets.kind == JV_MESH;
-    if (mesh) {
-        mesh_test(&ui, cli->setup.require_backend);
-        if (!cli->setup.require_backend) {
-            failure_test(&ui);
-            save_test(&ui);
-        }
+    if (mesh && cli->setup.require_backend) {
+        vk_test(&ui);
+    } else if (mesh) {
+        mesh_test(&ui, 0);
+        failure_test(&ui);
+        save_test(&ui);
     } else {
         texture_test(&ui);
     }

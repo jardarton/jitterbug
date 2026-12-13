@@ -177,9 +177,11 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       (JB_VULKAN_LOADER naming none, or a build without
 #                       jitterbug_vk): Vulkan asked for, software drawing,
 #                       and the viewer says so
-#   jb_view_show_vk     on Vulkan (jb_vk_force_tests): the self-test begun
-#                       on Vulkan (--require-vulkan), switched to software
-#                       and back, the same pixels
+#   jb_view_show_vk     on Vulkan (jb_vk_force_tests): a short self-test
+#                       begun on Vulkan (--require-vulkan): switches and the
+#                       IDs drawn there and saved (their commands on Vulkan
+#                       the same bytes), then switched to software and back,
+#                       the same pixels
 #   jb_view_show_keys   show --keys with a character that is no key:
 #                       status 2
 #   jb_view_show_window show --window-test: frames drawn with switches and

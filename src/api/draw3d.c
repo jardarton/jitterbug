@@ -9,7 +9,9 @@
  * the perspective-correct attributes where the pipeline's guard band cut
  * a face. A mesh draw's faces go through jbi_geom_mesh_face, which cuts
  * those too long on the screen into pieces at the draw's subdivision
- * threshold (jb_mesh_draw.subdivision, else the context's).
+ * threshold (jb_mesh_draw.subdivision, else the context's). And
+ * jb_frame_projection, the projection those draws would use, from the
+ * same per-draw set-up.
  */
 #include <string.h>
 
@@ -710,4 +712,71 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
         return JB_ERROR_INVALID_ARGUMENT;
     jbi_stats_draw_begin(jb, JB_DEBUG_LINE3D);
     return jbi_stats_draw_end(jb, draw_line3d(jb, line));
+}
+
+/* ------------------------------------------------------------------------ */
+/* The projection (jb_frame_projection) */
+
+/* The perspective matrix of jb_projection: view space to clip space, the
+   half pixel in its third column, depth -1..1 (zo 0) or 0..1 (zo 1). */
+static jb_mat4 clip_matrix(const jb_projection *p, int zo)
+{
+    double n = p->clip_near, f = p->clip_far;
+    jb_mat4 m;
+
+    memset(&m, 0, sizeof m);
+    m.m[0] = (float)(2.0 * p->h / (double)p->width);
+    m.m[5] = (float)(2.0 * p->h / (double)p->height);
+    /* x: (2 center_x / width - 1) + 2 pixel_offset / frame_width at w 1,
+       times w = -z; center_x is width / 2. y likewise, up. */
+    m.m[8] = (float)(-2.0 * p->pixel_offset / (double)p->frame_width);
+    m.m[9] = (float)(2.0 * p->pixel_offset / (double)p->frame_height);
+    m.m[10] = (float)(zo ? -f / (f - n) : -(f + n) / (f - n));
+    m.m[11] = -1.0f;
+    m.m[14] = (float)(zo ? -f * n / (f - n) : -2.0 * f * n / (f - n));
+    return m;
+}
+
+jb_result jb_frame_projection(const jb_context *jb, jb_projection *out)
+{
+    jbi_scene s;
+    jbi_geom_draw d;
+    char detail[200];
+    int w, h, gte;
+
+    if (out != NULL)
+        memset(out, 0, sizeof *out);
+    if (jb == NULL || out == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    /* The set-up a 3D draw made now would have (begin, above), for no
+       mesh, so that no model matrix or mesh limits it, and without fog,
+       whose registers refuse a draw but play no part in where it lands. */
+    jb_frame_size(jb, &w, &h);
+    s = jb->api->scene;
+    s.fog = 0;
+    if (jbi_geom_begin(&d, &s, NULL, w, h, jbi_frame_ot_size(jb), JBI_GEOM_NO_MESH,
+                       "jb_frame_projection", detail, sizeof detail) != JB_OK)
+        return JB_ERROR_INVALID_ARGUMENT;
+    gte = d.mode == JB_GEOMETRY_GTE;
+    out->view = s.view;
+    out->camera = s.camera;
+    out->geometry = d.mode;
+    out->width = w;
+    out->height = h;
+    out->scale = jbi_scale(jb);
+    out->frame_width = w * out->scale;
+    out->frame_height = h * out->scale;
+    out->subpixel = out->scale > 1 && jb->api->precise_vertices;
+    /* The focal length each path's planes and positions use (pipeline.c,
+       focal()); the centre its OFX and OFY, and fofx, fofy. */
+    out->h = gte ? (double)d.r.h : d.fh;
+    out->center_x = (double)w * 0.5;
+    out->center_y = (double)h * 0.5;
+    out->pixel_offset = 0.5;
+    out->gte_scale = (double)d.scale;
+    out->clip_near = (gte ? d.near_f : (double)d.fnear) / out->gte_scale;
+    out->clip_far = (gte ? d.far_f : (double)d.ffar) / out->gte_scale;
+    out->proj = clip_matrix(out, 0);
+    out->proj_zo = clip_matrix(out, 1);
+    return JB_OK;
 }

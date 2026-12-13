@@ -1,8 +1,8 @@
 # Todo
 
-Planned work after 0.7.0. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
+Planned work after 0.8.0. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
 
-## Planned after 0.7.0
+## Planned after 0.8.0
 
 Roughly in priority order:
 

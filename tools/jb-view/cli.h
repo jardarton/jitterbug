@@ -36,7 +36,7 @@ typedef struct jv_cli {
     int json, fail_undrawn, limit;
     int at[JV_MAX_AT][2];
     int at_count;
-    /* png, inspect: how the frame is drawn (--only-face, --opaque,
+    /* png, inspect, show: how the frame is drawn (--only-face, --opaque,
        --unblend-face) */
     jv_draw draw;
     /* sheet */
@@ -44,11 +44,27 @@ typedef struct jv_cli {
     int cell_count;
     const char *rows, *cols;
     int columns, cell_scale;
+    /* show (its --at is at[0]) */
+    int self_test, window_test, frames;
+    int window_w, window_h;
+    const char *keys, *screenshot;
 } jv_cli;
 
 int jv_png(const jv_cli *cli);
 int jv_inspect(const jv_cli *cli);
 int jv_sheet(const jv_cli *cli);
+/* show.c: the window (built with JB_VIEW_WINDOW; without it jb-view.c's
+   says so and fails); show_test.c: --self-test, the viewer's state
+   (ui.h) driven without a window. */
+int jv_show(const jv_cli *cli);
+int jv_show_self_test(const jv_cli *cli);
+
+/* The command line (jb-view.c): JV_EXIT_OK with cli filled in and *verb
+   the verb (1 png, 2 sheet, 4 inspect, 8 show), -1 when it asked for help
+   (printed), or the status to exit with (the message on stderr). cli
+   points into argv. show --self-test reads back the commands it gives. */
+int jv_parse(int argc, char **argv, jv_cli *cli, int *verb);
+
 /* The --only-face, --opaque and --unblend-face asked for, against the
    mesh loaded (a texture ignores them): 1, or 0 with a message. */
 int jv_draw_ok(const jv_cli *cli, const jv_view *v);

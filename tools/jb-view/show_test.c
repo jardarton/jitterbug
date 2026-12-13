@@ -1,0 +1,437 @@
+/*
+ * jb-view show --self-test: the viewer's state (ui.c) driven as the window
+ * drives it, with no window, in every build of jb-view. On a mesh: every
+ * switch's key and the context's state after it, drags, the wheel and the
+ * camera keys, a frame drawn only when something drawn changed, the view
+ * modes, the readout and the probes taken from it, the backend switched
+ * and back (on Vulkan the same pixels as software's; else the fallback
+ * said); on a texture: its palettes stepped round and its zoom. At each of
+ * several states the view is saved and the png command printed for it is
+ * read back by jb-view's own parser and run, and must write the same bytes;
+ * the inspect command must parse and pin the same pixel.
+ *
+ *   jb-view show --self-test INPUT [TEXTURE.jbt]... -o BASE [--require-vulkan]
+ *
+ * Saves go to BASE-NAME.png. With --require-vulkan (or --backend vulkan
+ * --require-vulkan) the test starts on Vulkan and must come back to it.
+ * Exit status 0 when every check passes, 1 otherwise.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "ui.h"
+
+static int checks, failures;
+static const char *base;
+
+static void expect(int ok, const char *what)
+{
+    ++checks;
+    if (!ok) {
+        ++failures;
+        printf("FAIL %s\n", what);
+    }
+}
+
+static void expectf(int ok, const char *fmt, const char *arg)
+{
+    char what[700];
+
+    snprintf(what, sizeof what, fmt, arg);
+    expect(ok, what);
+}
+
+static double seconds(void)
+{
+    return (double)clock() / CLOCKS_PER_SEC;
+}
+
+/* The update, which must succeed; whether it drew a new frame. */
+static int update(jv_ui *ui)
+{
+    unsigned long before = ui->drawn;
+    int r = jv_ui_update(ui);
+
+    expectf(r >= 0, "update: %s", ui->message);
+    return ui->drawn != before;
+}
+
+static void keys(jv_ui *ui, const char *k)
+{
+    for (; *k; ++k) {
+        char what[64];
+
+        snprintf(what, sizeof what, "key '%c' known", *k);
+        expect(jv_ui_key(ui, (unsigned char)*k, 0), what);
+    }
+}
+
+/* A file's bytes, or NULL. */
+static unsigned char *slurp(const char *path, long *size)
+{
+    FILE *f = fopen(path, "rb");
+    unsigned char *p = NULL;
+
+    *size = 0;
+    if (f == NULL)
+        return NULL;
+    if (fseek(f, 0, SEEK_END) == 0 && (*size = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 &&
+        (p = malloc((size_t)*size)) != NULL && fread(p, 1, (size_t)*size, f) != (size_t)*size) {
+        free(p);
+        p = NULL;
+    }
+    fclose(f);
+    return p;
+}
+
+/* A command line as a POSIX shell splits it: words between spaces, '...'
+   quoted, \x escaped. Into buf (as large as line); argv up to max. */
+static int split(const char *line, char *buf, char **argv, int max)
+{
+    int argc = 0, quoted = 0, in = 0;
+
+    for (; *line; ++line) {
+        if (!quoted && *line == ' ') {
+            if (in)
+                *buf++ = '\0', in = 0;
+            continue;
+        }
+        if (!in) {
+            if (argc == max)
+                return -1;
+            argv[argc++] = buf;
+            in = 1;
+        }
+        if (*line == '\'')
+            quoted = !quoted;
+        else if (!quoted && *line == '\\' && line[1])
+            *buf++ = *++line;
+        else
+            *buf++ = *line;
+    }
+    *buf = '\0';
+    return quoted ? -1 : argc;
+}
+
+/* The view saved as BASE-name.png, and the png command printed for it run
+   through jb-view's parser and png verb: the same bytes. Its inspect
+   command parses, with the pixel pinned. */
+static void round_trip(jv_ui *ui, const char *name)
+{
+    static char path[1024], kept[1100], buf[4096];
+    char *argv[64], what[5200];
+    unsigned char *a, *b;
+    long na, nb;
+    jv_cli c;
+    int argc, verb = 0;
+
+    snprintf(path, sizeof path, "%s-%s.png", base, name);
+    snprintf(kept, sizeof kept, "%s-%s.saved.png", base, name);
+    remove(path);
+    remove(kept);
+    snprintf(what, sizeof what, "%s: saved", name);
+    expect(jv_ui_save(ui, path), what);
+    expect(rename(path, kept) == 0, "the saved file renamed");
+    argc = split(ui->png_cmd, buf, argv, 64);
+    snprintf(what, sizeof what, "%s: the png command parses: %s", name, ui->png_cmd);
+    expect(argc > 2 && jv_parse(argc, argv, &c, &verb) == JV_EXIT_OK && verb == 1, what);
+    if (failures > 0 && verb != 1)
+        return;
+    snprintf(what, sizeof what, "%s: the png command runs", name);
+    expect(jv_png(&c) == JV_EXIT_OK, what);
+    a = slurp(kept, &na);
+    b = slurp(path, &nb);
+    snprintf(what, sizeof what, "%s: the png command's file is the saved file, byte for byte",
+             name);
+    expect(a != NULL && b != NULL && na == nb && memcmp(a, b, (size_t)na) == 0, what);
+    free(a);
+    free(b);
+    argc = split(ui->inspect_cmd, buf, argv, 64);
+    snprintf(what, sizeof what, "%s: the inspect command parses: %s", name, ui->inspect_cmd);
+    expect(argc > 2 && jv_parse(argc, argv, &c, &verb) == JV_EXIT_OK && verb == 4, what);
+    if (ui->pinned)
+        expect(c.at_count == 1 && c.at[0][0] == ui->pin_x && c.at[0][1] == ui->pin_y,
+               "the inspect command is --at the pixel pinned");
+    printf("ok   round trip %s\n", name);
+}
+
+static int same_image(const jv_image *a, const jv_image *b)
+{
+    return a->width == b->width && a->height == b->height &&
+           memcmp(a->rgba, b->rgba, (size_t)a->width * (size_t)a->height * 4) == 0;
+}
+
+static void copy_image(jv_image *dst, const jv_image *src)
+{
+    if (jv_image_alloc(dst, src->width, src->height, 0))
+        memcpy(dst->rgba, src->rgba, (size_t)src->width * (size_t)src->height * 4);
+}
+
+/* The face at the middle of the frame, pinned: -1 if none. */
+static int pin_middle(jv_ui *ui)
+{
+    jv_ui_pin(ui, ui->cap.width / 2, ui->cap.height / 2);
+    return jv_ui_face(ui);
+}
+
+/* The backend switched (b) and back: the same image, or the fallback said. */
+static void backends(jv_ui *ui, int require)
+{
+    int start = jb_backend(ui->view.jb), other;
+    jv_image before;
+    char what[800];
+
+    copy_image(&before, &ui->image);
+    keys(ui, "b");
+    update(ui);
+    other = jb_backend(ui->view.jb);
+    if (other == start) {
+        snprintf(what, sizeof what, "the fallback said: %s", ui->message);
+        expect(start == JB_BACKEND_SOFTWARE && strstr(ui->message, "software") != NULL, what);
+        expect(!require, "Vulkan reached (--require-vulkan)");
+        printf("ok   backend: Vulkan asked for, %s (%s)\n", jb_backend_name(ui->view.jb),
+               ui->message);
+    } else {
+        snprintf(what, sizeof what, "%s and %s draw the same pixels", start ? "Vulkan" : "software",
+                 other ? "Vulkan" : "software");
+        expect(same_image(&before, &ui->image), what);
+        expect(ui->sw.scale == ui->view.on.scale && ui->view.on.dither == ui->sw.dither,
+               "the switches kept in the new context");
+        printf("ok   backend: %s, same pixels\n", jb_backend_name(ui->view.jb));
+        keys(ui, "b");
+        update(ui);
+        expect(jb_backend(ui->view.jb) == start, "the backend switched back");
+        expect(same_image(&before, &ui->image), "the same pixels after switching back");
+    }
+    jv_image_free(&before);
+}
+
+static void mesh_test(jv_ui *ui, int require)
+{
+    const jv_cli *cli = ui->cli;
+    jv_image colour;
+    jv_orbit o;
+    int f, i;
+
+    expect(update(ui), "the first frame drawn");
+    expect(ui->frame_ms >= 0.0, "the frame timed");
+    expect(!update(ui) && !jv_ui_pending(ui), "nothing drawn again while nothing changes");
+    expect(ui->image.width == 320 && ui->image.height == 240, "320 x 240 at 1x");
+    round_trip(ui, "start");
+
+    /* Each switch's key, onto the live context. */
+    keys(ui, "d2pc");
+    expect(jv_ui_pending(ui), "a switch changed: a frame due");
+    expect(update(ui), "drawn again");
+    expect(ui->view.on.dither && ui->view.on.scale == 2 && ui->view.on.precise &&
+               ui->view.on.perspective,
+           "dither, 2x, precise and perspective on the context");
+    expect(ui->image.width == 640 && ui->image.height == 480, "640 x 480 at 2x");
+    keys(ui, "w");
+    update(ui);
+    expect(ui->view.on.widescreen && ui->image.width == 854, "16:9: 854 wide at 2x");
+    keys(ui, "ssS");
+    update(ui);
+    expect(ui->view.on.subdivision == 8, "subdivision 8 (s, s, S)");
+    keys(ui, "gtt");
+    update(ui);
+    expect(ui->view.on.geometry == JB_GEOMETRY_FLOAT && ui->view.on.threads == 2,
+           "float geometry, 2 threads");
+    round_trip(ui, "switches");
+    keys(ui, "0");
+    update(ui);
+    expect(ui->view.on.scale == 1 && !ui->view.on.dither && !ui->view.on.widescreen &&
+               ui->view.on.subdivision == 0 && ui->view.on.geometry == JB_GEOMETRY_GTE &&
+               ui->view.on.threads == 2,
+           "0: the console's switches, threads kept");
+
+    /* The camera: drags, the wheel and keys. */
+    o = ui->scene.orbit;
+    jv_ui_drag(ui, JV_DRAG_ORBIT, 10.0f, 1000.0f, 3.0f);
+    expect(ui->scene.orbit.yaw == o.yaw - 4.0f && ui->scene.orbit.pitch == 89.0f,
+           "a drag: yaw 4 degrees, pitch held at 89");
+    jv_ui_drag(ui, JV_DRAG_ORBIT, 0.0f, -100.0f, 3.0f);
+    jv_ui_wheel(ui, 2.0f);
+    expect(ui->scene.orbit.distance > 0.0f, "the wheel: a distance");
+    jv_ui_drag(ui, JV_DRAG_PAN, 30.0f, 10.0f, 2.0f);
+    expect(ui->scene.orbit.has_target, "a pan: a target");
+    keys(ui, "xyZ");
+    expect(ui->scene.orbit.rotate.x == 15.0f && ui->scene.orbit.rotate.y == 15.0f &&
+               ui->scene.orbit.rotate.z == -15.0f,
+           "x y Z: the model turned");
+    expect(update(ui), "the camera moved: drawn again");
+    round_trip(ui, "camera");
+    expect(jv_ui_key(ui, JV_KEY_LEFT, 0) && jv_ui_key(ui, JV_KEY_UP, JV_MOD_SHIFT) &&
+               jv_ui_key(ui, JV_KEY_PAGE_DOWN, 0),
+           "arrows, Shift+arrows and PgDn known");
+    keys(ui, "f");
+    expect(ui->scene.orbit.distance == 0.0f && !ui->scene.orbit.has_target, "f: framed again");
+    keys(ui, "r");
+    expect(memcmp(&ui->scene.orbit, &cli->scene.orbit, sizeof o) == 0, "r: the start's camera");
+    update(ui);
+    copy_image(&colour, &ui->image);
+
+    /* The view modes: no frame drawn again, the images png makes. */
+    keys(ui, "v");
+    expect(!update(ui) && ui->fresh, "v: the IDs, from the same frame");
+    expect(!same_image(&colour, &ui->image), "the IDs differ from the colours");
+    round_trip(ui, "ids");
+    keys(ui, "v");
+    expect(!update(ui), "v: the first-bucket map, from the same frame");
+    round_trip(ui, "buckets");
+    keys(ui, "v");
+    update(ui);
+    expect(same_image(&colour, &ui->image), "v: the colours again, as they were");
+
+    /* The readout, and the probes it gives. */
+    keys(ui, "a");
+    update(ui);
+    f = pin_middle(ui);
+    {
+        char text[600];
+
+        jv_ui_readout(ui, text, sizeof text);
+        expectf(f >= 0 && strstr(text, "mesh face") != NULL, "the middle: a face (%s)", text);
+        printf("ok   readout %s\n", text);
+    }
+    keys(ui, "o");
+    expect(ui->draw.only_face == f, "o: that face alone");
+    update(ui);
+    expect(ui->cap.count == 1 && ui->cap.records[1].face == f,
+           "one draw, described as that face of the mesh");
+    expect(jv_ui_face(ui) == f, "the readout: the same face");
+    round_trip(ui, "alone");
+    keys(ui, "o");
+    expect(ui->draw.only_face == -1, "o again: every face");
+    keys(ui, "a");
+    update(ui);
+    expect(!ui->draw.opaque, "a again: the materials as they are");
+    if (jv_face_blends(&ui->view, f)) {
+        unsigned long before = 0, after = 0;
+        size_t n = (size_t)ui->cap.width * (size_t)ui->cap.height, k;
+        uint32_t id;
+
+        for (id = 1; id <= ui->cap.count; ++id)
+            if (ui->cap.records[id].face == f)
+                for (k = 0; k < n; ++k)
+                    before += ui->cap.ids[k] == id;
+        keys(ui, "u");
+        expect(ui->draw.unblend_face == f, "u: the face pinned unblended");
+        update(ui);
+        for (id = 1; id <= ui->cap.count; ++id)
+            if (ui->cap.records[id].face == f)
+                for (k = 0; k < n; ++k)
+                    after += ui->cap.ids[k] == id;
+        expect(before == 0 && after > 0, "a blended face shows its ID unblended alone");
+        round_trip(ui, "unblend");
+        keys(ui, "n");
+        expect(ui->draw.unblend_face == -1 && ui->draw.only_face == -1 && !ui->draw.opaque,
+               "n: no probes");
+    } else {
+        keys(ui, "u");
+        expect(ui->draw.unblend_face == -1 && strstr(ui->message, "does not blend") != NULL,
+               "u on a face that does not blend: refused, said");
+    }
+
+    /* The clear and the lights. */
+    keys(ui, "kl");
+    expect(update(ui), "the clear and the lights: drawn again");
+    round_trip(ui, "clear-lights");
+    keys(ui, "kkkl");
+    update(ui);
+    expect(same_image(&colour, &ui->image), "the clear and the lights back as they were");
+
+    /* The panel and the help, which draw nothing. */
+    keys(ui, "mh");
+    expect(!ui->panel && ui->help && !jv_ui_pending(ui), "m and h: the window's alone");
+    jv_ui_key(ui, JV_KEY_ESCAPE, 0);
+    jv_ui_key(ui, JV_KEY_ESCAPE, 0);
+    expect(!ui->help && !ui->pinned && !ui->quit, "Esc closes the help, then unpins");
+    keys(ui, "m");
+
+    /* Scales 1..8, the pinned pixel kept on the same place. */
+    jv_ui_pin(ui, 100, 50);
+    for (i = 8; i >= 1; --i) {
+        char k[2] = {0, 0}, what[64];
+
+        k[0] = (char)('0' + i);
+        keys(ui, k);
+        update(ui);
+        snprintf(what, sizeof what, "%dx: a %d x %d frame", i, 320 * i, 240 * i);
+        expect(ui->view.on.scale == i && ui->image.width == 320 * i, what);
+    }
+    expect(ui->pin_x == 100 && ui->pin_y == 50, "the pin back where it was at 1x");
+
+    backends(ui, require);
+    keys(ui, "2d");
+    update(ui);
+    backends(ui, require);
+    round_trip(ui, "backend");
+    jv_image_free(&colour);
+}
+
+static void texture_test(jv_ui *ui)
+{
+    jv_image first;
+    int z, p;
+
+    expect(update(ui), "the first frame drawn");
+    copy_image(&first, &ui->image);
+    keys(ui, "o");
+    expect(strstr(ui->message, "texture") != NULL, "o on a texture: said");
+    if (ui->view.palettes > 1) {
+        for (p = 1; p <= ui->view.palettes; ++p) {
+            char what[64];
+
+            keys(ui, "]");
+            snprintf(what, sizeof what, "]: palette %d", p % ui->view.palettes);
+            expect(ui->scene.palette == p % ui->view.palettes, what);
+            update(ui);
+            if (p < ui->view.palettes)
+                expect(!same_image(&first, &ui->image), "another palette, other pixels");
+        }
+        expect(same_image(&first, &ui->image), "round the palettes: palette 0 again");
+        keys(ui, "[");
+        expect(ui->scene.palette == ui->view.palettes - 1, "[: the last palette");
+        update(ui);
+        round_trip(ui, "palette");
+    } else {
+        keys(ui, "]");
+        expect(strstr(ui->message, "one palette") != NULL, "] with one palette: said");
+    }
+    z = jv_view_zoom(&ui->view, &ui->scene);
+    jv_ui_wheel(ui, 1.0f);
+    expect(ui->scene.zoom == z + 1, "the wheel: zoomed in by one");
+    keys(ui, "--");
+    expect(ui->scene.zoom == z - 1 || (z == 1 && ui->scene.zoom == 1), "-: zoomed out");
+    update(ui);
+    round_trip(ui, "zoom");
+    keys(ui, "f");
+    expect(ui->scene.zoom == 0, "f: the zoom that fits");
+    keys(ui, "2v");
+    update(ui);
+    round_trip(ui, "texture-ids");
+    jv_image_free(&first);
+}
+
+int jv_show_self_test(const jv_cli *cli)
+{
+    jv_ui ui;
+    int status;
+
+    base = cli->out != NULL ? cli->out : "jb-view-self-test";
+    status = jv_ui_open(&ui, cli, seconds);
+    if (status != JV_EXIT_OK)
+        return status;
+    printf("jb-view show --self-test %s: %s, %s\n", cli->input,
+           ui.assets.kind == JV_MESH ? "a mesh" : "a texture", jb_backend_name(ui.view.jb));
+    if (ui.assets.kind == JV_MESH)
+        mesh_test(&ui, cli->setup.require_backend);
+    else
+        texture_test(&ui);
+    jv_ui_close(&ui);
+    printf("%s: %d checks, %d failed\n", failures ? "FAIL" : "PASS", checks, failures);
+    return failures ? JV_EXIT_FAIL : JV_EXIT_OK;
+}

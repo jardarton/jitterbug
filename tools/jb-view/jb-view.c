@@ -2,11 +2,14 @@
  * jb-view: draws a .jbm mesh or a .jbt texture with jitterbug and, without
  * a window, writes what it drew or reports on it, for checking jitterbug
  * output in automated tests and by coding agents (which can read an image
- * or a report, but cannot watch a window).
+ * or a report, but cannot watch a window); or shows it in a window to
+ * explore (show), which prints the png and inspect commands that draw what
+ * it shows.
  *
  *   jb-view png     [options] INPUT [TEXTURE.jbt]... -o FILE.png
  *   jb-view sheet   [options] INPUT [TEXTURE.jbt]... -o FILE.png
  *   jb-view inspect [options] INPUT [TEXTURE.jbt]...
+ *   jb-view show    [options] INPUT [TEXTURE.jbt]...
  *   jb-view help [VERB]
  *
  * `jb-view --help` (the usage text below) says what each verb and option
@@ -30,9 +33,17 @@
  *   image.c          false colours, the first-bucket map, rescaling, and
  *                    PNGs written with the library's own writer
  *                    (jb_png_write)
+ *   ui.h, ui.c       show's state, without a window: the keys and the
+ *                    mouse's drags turned into switches, camera and probes,
+ *                    the frame drawn again when they change, the readout,
+ *                    saving and the commands that draw the same frame
+ *   show.c           show's window (raylib and raygui), built only with
+ *                    JB_VIEW_WINDOW
+ *   show_test.c      show --self-test: ui.c driven as the window drives it
  *
  * Strict C99 against <jitterbug.h> (and <jitterbug_vk.h> where the Vulkan
- * backend is built, JB_VIEW_VK), with no other library.
+ * backend is built, JB_VIEW_VK), with no other library but, for show's
+ * window alone, raylib and raygui.
  */
 #include <errno.h>
 #include <stdarg.h>
@@ -41,11 +52,13 @@
 #include <string.h>
 
 #include "cli.h"
+#include "ui.h"
 
 static const char usage_head[] =
     "usage: jb-view png     [options] INPUT [TEXTURE.jbt]... -o FILE.png\n"
     "       jb-view sheet   [options] INPUT [TEXTURE.jbt]... -o FILE.png\n"
     "       jb-view inspect [options] INPUT [TEXTURE.jbt]...\n"
+    "       jb-view show    [options] INPUT [TEXTURE.jbt]...\n"
     "       jb-view help [VERB]       (or VERB --help)\n"
     "Options and files may come in any order; after \"--\" every argument is a\n"
     "file, also one whose name starts with '-'. An option's value may not look\n"
@@ -55,7 +68,9 @@ static const char usage_intro[] =
     "\n"
     "Draws a .jbm mesh or a .jbt texture with jitterbug, without a window, and\n"
     "writes what it drew or reports on it: for checking jitterbug's output in\n"
-    "automated tests and CI, and by coding agents.\n"
+    "automated tests and CI, and by coding agents. Or shows it in a window to\n"
+    "explore (show), which gives the png and inspect commands for what it\n"
+    "shows, so that what is found there can be checked by a script.\n"
     "\n"
     "Verbs:\n"
     "  png      one frame as a PNG (-o), and its debug draw IDs (--ids) and\n"
@@ -64,6 +79,9 @@ static const char usage_intro[] =
     "           labelled cells in one PNG\n"
     "  inspect  a report on one frame: refused calls, what was culled and why,\n"
     "           each draw's pixels and the draws left undrawn (text or --json)\n"
+    "  show     a window: every switch, the camera and the probes on keys and\n"
+    "           a panel, what each pixel is, and the png and inspect commands\n"
+    "           for the frame on show\n"
     "\n"
     "Input:\n"
     "  INPUT is a .jbm mesh (jb-mesh) or a .jbt texture (jb-tex), told apart by\n"
@@ -102,7 +120,7 @@ static const char usage_switches[] =
     "  --strict            fail with status 5 when a texture slot fell back to\n"
     "                      the checker or nothing was drawn (Exit status); the\n"
     "                      frame is drawn with debug draw IDs on, as inspect\n"
-    "                      draws it, so every verb gives one answer\n"
+    "                      draws it, so every verb gives one answer (not show)\n"
     "\n"
     "Camera (a mesh; ignored for a texture). By default the mesh's bounding\n"
     "sphere is framed whole (in the 4:3 frame; 16:9 shows more beside it),\n"
@@ -135,7 +153,7 @@ static const char usage_switches[] =
 
 static const char usage_probes[] =
     "\n"
-    "Probes (png and inspect; a mesh, ignored for a texture):\n"
+    "Probes (png, inspect and show; a mesh, ignored for a texture):\n"
     "  --only-face N       mesh face N alone (0 the file's first)\n"
     "  --opaque            every material with its blending off\n"
     "  --unblend-face N    face N with its blending off, every other face as it\n"
@@ -244,6 +262,42 @@ static const char usage_inspect[] =
     "  that is not valid UTF-8 written as \\u00XX, XX its value (so such a\n"
     "  byte reads back as U+00XX), as are control characters.\n";
 
+static const char usage_show[] =
+    "\n"
+    "show: a window to explore the frame in, built where raylib 6 and raygui\n"
+    "5 are found (not for WebAssembly); without them show says so and exits\n"
+    "with status 1. Every runtime switch, the backend, the camera, the view\n"
+    "and the probes are on keys (below) and in a panel beside the frame. The\n"
+    "frame shows in colour, as debug draw IDs or as the first-bucket map (as\n"
+    "png's --ids and --buckets), at the largest whole multiple of its size\n"
+    "the window holds; under it, what the pixel under the mouse (or pinned)\n"
+    "is, as inspect --at says it; the panel has the frame's statistics and\n"
+    "the time jitterbug took to draw and read it back. jitterbug draws only\n"
+    "when something changes. A texture slot without a .jbt gets the checker.\n"
+    "Saving (Ctrl+S, or the panel's Save) writes the view on show as a PNG\n"
+    "and prints, and shows, the png command that writes the same bytes and\n"
+    "the inspect command (--at the pixel pinned or under the mouse) that\n"
+    "reports that frame. 16:9 can always be switched on (the context is made\n"
+    "with room for it, which changes no pixel).\n"
+    "  -o FILE             where a save writes (default jb-view-N.png in the\n"
+    "                      working directory, N the first number not taken)\n"
+    "  --at X,Y            pin the pixel at (X, Y) of the frame at the scale: the\n"
+    "                      readout stays on it (a click pins another)\n"
+    "  --keys KEYS         keys pressed at the start, each character a key as\n"
+    "                      listed below (\"v2d\": the IDs, at 2x, dithered)\n"
+    "  --window WxH        the window's size at the start (default: the frame\n"
+    "                      at 2x, and the panel)\n"
+    "  --frames N          close after showing N frames (for scripts)\n"
+    "  --screenshot FILE   with --frames, then write what the window shows,\n"
+    "                      panel and all, as a PNG\n"
+    "  --self-test         for jb-view's tests: the viewer's keys, drags,\n"
+    "                      commands, backend switch and palettes driven\n"
+    "                      without a window on INPUT, saves under -o's name\n"
+    "                      (in every build)\n"
+    "  --window-test       for jb-view's tests: frames drawn in a hidden\n"
+    "                      window, and what it shows checked (status 77 where\n"
+    "                      no window opens)\n";
+
 static const char usage_tail[] =
     "\n"
     "Exit status:\n"
@@ -268,9 +322,9 @@ static const char usage_tail[] =
     "inputs and options on every platform, at every thread count and on\n"
     "either backend (the report names the backend; nothing else differs).\n";
 
-enum { V_PNG = 1, V_SHEET = 2, V_INSPECT = 4, V_ALL = 7 };
+enum { V_PNG = 1, V_SHEET = 2, V_INSPECT = 4, V_SHOW = 8, V_ALL = 15 };
 
-static const char *const verb_names[] = {"png", "sheet", "inspect"};
+static const char *const verb_names[] = {"png", "sheet", "inspect", "show"};
 
 void jv_error(const char *fmt, ...)
 {
@@ -415,6 +469,16 @@ int jv_draw_ok(const jv_cli *cli, const jv_view *v)
     return 1;
 }
 
+#ifndef JB_VIEW_WINDOW
+int jv_show(const jv_cli *cli)
+{
+    (void)cli;
+    jv_error("show: this build of jb-view has no window: it was built without raylib 6 and "
+             "raygui 5 (or for WebAssembly). png, sheet and inspect draw the same frames");
+    return JV_EXIT_FAIL;
+}
+#endif
+
 /* ------------------------------------------------------------------------ */
 /* The command line */
 
@@ -429,7 +493,18 @@ static void print_usage(FILE *f, int verbs)
         fputs(usage_sheet, f);
     if (verbs & V_INSPECT)
         fputs(usage_inspect, f);
-    if (verbs & (V_PNG | V_INSPECT))
+    if (verbs & V_SHOW) {
+        fputs(usage_show, f);
+        fprintf(f, "  This build %s a window.\nKeys (and the mouse):\n",
+#ifdef JB_VIEW_WINDOW
+                "has"
+#else
+                "has no"
+#endif
+        );
+        jv_ui_print_keys(f);
+    }
+    if (verbs & (V_PNG | V_INSPECT | V_SHOW))
         fputs(usage_probes, f);
     fputs(usage_switches, f);
     fputs(usage_tail, f);
@@ -551,14 +626,17 @@ static const option options[] = {
     {"--no-lights", 0, V_ALL},      {"--palette", 1, V_ALL},
     {"--zoom", 1, V_ALL},           {"-o", 1, V_ALL},
     {"--ids", 1, V_PNG | V_INSPECT}, {"--buckets", 1, V_PNG | V_INSPECT},
-    {"--json", 0, V_INSPECT},       {"--at", 1, V_INSPECT},
+    {"--json", 0, V_INSPECT},       {"--at", 1, V_INSPECT | V_SHOW},
     {"--fail-on-undrawn", 0, V_INSPECT}, {"--limit", 1, V_INSPECT},
     {"--cell", 1, V_SHEET},         {"--rows", 1, V_SHEET},
     {"--cols", 1, V_SHEET},         {"--columns", 1, V_SHEET},
-    {"--cell-scale", 1, V_SHEET},   {"--strict", 0, V_ALL},
-    {"--only-face", 1, V_PNG | V_INSPECT},
-    {"--opaque", 0, V_PNG | V_INSPECT},
-    {"--unblend-face", 1, V_PNG | V_INSPECT},
+    {"--cell-scale", 1, V_SHEET},   {"--strict", 0, V_PNG | V_SHEET | V_INSPECT},
+    {"--only-face", 1, V_PNG | V_INSPECT | V_SHOW},
+    {"--opaque", 0, V_PNG | V_INSPECT | V_SHOW},
+    {"--unblend-face", 1, V_PNG | V_INSPECT | V_SHOW},
+    {"--keys", 1, V_SHOW},          {"--window", 1, V_SHOW},
+    {"--frames", 1, V_SHOW},        {"--screenshot", 1, V_SHOW},
+    {"--self-test", 0, V_SHOW},     {"--window-test", 0, V_SHOW},
 };
 
 /* A value that looks like an option (a typo such as "-o --ids"): "-" and
@@ -717,6 +795,18 @@ static int set_option(jv_cli *cli, const char *o, const char *val)
         return cli->draw.opaque = 1;
     if (strcmp(o, "--unblend-face") == 0)
         return get_int(o, val, 0, 1 << 30, &cli->draw.unblend_face);
+    if (strcmp(o, "--keys") == 0)
+        return (cli->keys = val) != NULL;
+    if (strcmp(o, "--window") == 0)
+        return get_pair(o, val, 'x', 64, 16384, 64, 16384, &cli->window_w, &cli->window_h);
+    if (strcmp(o, "--frames") == 0)
+        return get_int(o, val, 1, 1 << 30, &cli->frames);
+    if (strcmp(o, "--screenshot") == 0)
+        return (cli->screenshot = val) != NULL;
+    if (strcmp(o, "--self-test") == 0)
+        return cli->self_test = 1;
+    if (strcmp(o, "--window-test") == 0)
+        return cli->window_test = 1;
     return bad("%s: not an option", o);
 }
 
@@ -724,14 +814,13 @@ static int verb_bit(const char *name)
 {
     int i;
 
-    for (i = 0; i < 3; ++i)
+    for (i = 0; i < 4; ++i)
         if (strcmp(name, verb_names[i]) == 0)
             return 1 << i;
     return 0;
 }
 
-/* JV_EXIT_OK to run the verb, or the status to exit with. */
-static int parse(int argc, char **argv, jv_cli *cli, int *verb)
+int jv_parse(int argc, char **argv, jv_cli *cli, int *verb)
 {
     int i, help = 0, rest = 0;
 
@@ -755,7 +844,7 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
         int v = argc > 2 ? verb_bit(argv[2]) : V_ALL;
 
         if (argc > 3 || v == 0) {
-            bad("help %s: the verbs are png, sheet and inspect", argc > 2 ? argv[2] : "");
+            bad("help %s: the verbs are png, sheet, inspect and show", argc > 2 ? argv[2] : "");
             return JV_EXIT_USAGE;
         }
         print_usage(stdout, v);
@@ -763,7 +852,7 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
     }
     *verb = verb_bit(argv[1]);
     if (*verb == 0) {
-        bad("%s: not a verb; the verbs are png, sheet and inspect", argv[1]);
+        bad("%s: not a verb; the verbs are png, sheet, inspect and show", argv[1]);
         return JV_EXIT_USAGE;
     }
     cli->verb = argv[1];
@@ -824,6 +913,14 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
         bad("sheet: no -o FILE");
         return JV_EXIT_USAGE;
     }
+    if (*verb == V_SHOW && cli->screenshot != NULL && cli->frames == 0) {
+        bad("show: --screenshot FILE needs --frames N");
+        return JV_EXIT_USAGE;
+    }
+    if (*verb == V_SHOW && cli->self_test && cli->window_test) {
+        bad("show: --self-test or --window-test, not both");
+        return JV_EXIT_USAGE;
+    }
     if (*verb == V_SHEET && cli->cell_count > 0 && (cli->rows != NULL || cli->cols != NULL)) {
         bad("sheet: --cell, or --rows and --cols, not both");
         return JV_EXIT_USAGE;
@@ -871,12 +968,16 @@ int main(int argc, char **argv)
     int verb = 0, status;
 
     jv_platform_init();
-    status = parse(argc, argv, &cli, &verb);
+    status = jv_parse(argc, argv, &cli, &verb);
     if (status < 0)
         return stdout_ok() ? JV_EXIT_OK : JV_EXIT_FAIL;
     if (status != JV_EXIT_OK)
         return status;
-    status = verb == V_PNG ? jv_png(&cli) : verb == V_SHEET ? jv_sheet(&cli) : jv_inspect(&cli);
+    status = verb == V_PNG       ? jv_png(&cli)
+             : verb == V_SHEET   ? jv_sheet(&cli)
+             : verb == V_INSPECT ? jv_inspect(&cli)
+             : cli.self_test     ? jv_show_self_test(&cli)
+                                 : jv_show(&cli);
     /* A failure to write stdout wins over any other status but 1. */
     if (!stdout_ok())
         status = JV_EXIT_FAIL;

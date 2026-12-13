@@ -1,15 +1,38 @@
 # tools/jb-view: a .jbm mesh or a .jbt texture drawn without a window, and
-# written as PNGs (png, sheet) or reported on (inspect); jb-view.c says what
-# each file does and `jb-view --help` how to use it. Strict C99 against
-# <jitterbug.h> and the .jbm header's layout (src/api/formats.h), with
-# jitterbug_vk where the Vulkan backend is built (--backend vulkan). Built
-# with JB_TOOLS, and with JB_TESTS for its tests; added after tests/ so that
-# its Vulkan test can use jb_vk_force_tests.
-add_executable(jb-view jb-view.c view.c inspect.c sheet.c image.c platform.c)
+# written as PNGs (png, sheet) or reported on (inspect), or shown in a window
+# (show); jb-view.c says what each file does and `jb-view --help` how to use
+# it. Strict C99 against <jitterbug.h> and the .jbm header's layout
+# (src/api/formats.h), with jitterbug_vk where the Vulkan backend is built
+# (--backend vulkan). Built with JB_TOOLS, and with JB_TESTS for its tests;
+# added after tests/ so that its Vulkan test can use jb_vk_force_tests.
+#
+# show's window (show.c, JB_VIEW_WINDOW) is built in where raylib 6 and
+# raygui 5 are found (cmake/raylib.cmake; not for emscripten), with
+# JB_VIEW_WINDOW AUTO, the default; ON requires them, OFF leaves the window
+# out. Without it `jb-view show` says so and exits 1; the other verbs, and
+# show --self-test (ui.c, show_test.c), are the same in every build.
+set(JB_VIEW_WINDOW AUTO CACHE STRING "jb-view show's window (raylib and raygui): AUTO, ON or OFF")
+set_property(CACHE JB_VIEW_WINDOW PROPERTY STRINGS AUTO ON OFF)
+add_executable(jb-view jb-view.c view.c inspect.c sheet.c image.c platform.c ui.c show_test.c)
 target_link_libraries(jb-view PRIVATE jb_tools)
 set_target_properties(jb-view PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(NOT MSVC)
   target_compile_options(jb-view PRIVATE -pedantic-errors)
+endif()
+set(_jv_window FALSE)
+if(NOT JB_VIEW_WINDOW STREQUAL "OFF")
+  include(${PROJECT_SOURCE_DIR}/cmake/raylib.cmake)
+  jb_find_raylib(_jv_window)
+  if(_jv_window)
+    target_sources(jb-view PRIVATE show.c)
+    target_link_libraries(jb-view PRIVATE jb_raygui)
+    target_compile_definitions(jb-view PRIVATE JB_VIEW_WINDOW)
+    message(STATUS "jb-view show: with its window (raylib and raygui)")
+  elseif(JB_VIEW_WINDOW STREQUAL "ON")
+    message(FATAL_ERROR "JB_VIEW_WINDOW=ON: ${_jv_window_WHY}")
+  else()
+    message(STATUS "jb-view show: no window (${_jv_window_WHY})")
+  endif()
 endif()
 # sqrtf.
 if(UNIX AND NOT APPLE)
@@ -108,6 +131,38 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       --unblend-face: one face alone (described by its
 #                       index in the mesh), blended faces' IDs showing,
 #                       faces out of range refused (status 1)
+#   jb_view_show, jb_view_show_blended, jb_view_show_texture
+#                       show --self-test (show_test.c, in every build: no
+#                       window): the viewer's keys, drags and wheel turned
+#                       into switches on the live context, camera and
+#                       probes; a frame drawn only when something drawn
+#                       changed; the view modes, the readout and the probes
+#                       it gives (on the textured box, and on the two
+#                       blended quads for the unblend probe); a texture's
+#                       palettes stepped round and its zoom; the backend
+#                       switched and back (the same pixels on Vulkan, or
+#                       the fallback said). Each view saved is drawn again
+#                       from the png command printed for it, by jb-view's
+#                       own parser and png verb in the test, then by
+#                       show_check.cmake as a process, and must be the
+#                       same bytes; the printed inspect command must report
+#                       the pixel pinned as the save did
+#   jb_view_show_fallback  the same with no Vulkan loader to be had
+#                       (JB_VULKAN_LOADER naming none, or a build without
+#                       jitterbug_vk): Vulkan asked for, software drawing,
+#                       and the viewer says so
+#   jb_view_show_vk     on Vulkan (jb_vk_force_tests): the self-test begun
+#                       on Vulkan (--require-vulkan), switched to software
+#                       and back, the same pixels
+#   jb_view_show_keys   show --keys with a character that is no key:
+#                       status 2
+#   jb_view_show_window show --window-test: frames drawn with switches and
+#                       views changed in a hidden window (with JB_VIEW_WINDOW),
+#                       what the window shows read back and the frame found
+#                       there pixel for pixel; skipped (77) where no window
+#                       opens (no display), and run under Xvfb by the
+#                       flake's checks.jb-view. Without JB_VIEW_WINDOW,
+#                       jb_view_show_nowindow instead: status 1, saying so
 set(_jv_dir ${CMAKE_CURRENT_BINARY_DIR}/test)
 set(_jv_a ${_jv_dir}/assets)
 set(_jv_in ${PROJECT_SOURCE_DIR}/tests/files/inputs)
@@ -435,5 +490,55 @@ add_test(NAME jb_view_probes
     --then ${_jv} png ${_jv_box} --only-face 9 -o ${_jv_dir}/probes/never.png
     --then ${_jv} png ${_jv_a}/translucent.jbm --unblend-face 2 -o ${_jv_dir}/probes/never.png)
 list(APPEND _jv_tests jb_view_probes)
+
+# show: the viewer's state without a window, and the window where built.
+set(_jv_show ${CMAKE_COMMAND} -DJV=$<TARGET_FILE:jb-view>)
+if(CMAKE_CROSSCOMPILING_EMULATOR)
+  list(APPEND _jv_show "-DEMU=${CMAKE_CROSSCOMPILING_EMULATOR}")
+endif()
+set(_jv_show_check -P ${CMAKE_CURRENT_SOURCE_DIR}/show_check.cmake --)
+add_test(NAME jb_view_show
+  COMMAND ${_jv_show} -DDIR=${_jv_dir}/show "-DOUTPUT=PASS: [0-9]+ checks, 0 failed"
+    ${_jv_show_check} ${_jv_box} -o ${_jv_dir}/show/v)
+add_test(NAME jb_view_show_blended
+  COMMAND ${_jv_show} -DDIR=${_jv_dir}/show-blended
+    "-DOUTPUT=round trip unblend.*PASS: [0-9]+ checks, 0 failed"
+    ${_jv_show_check} ${_jv_a}/translucent.jbm -o ${_jv_dir}/show-blended/v)
+add_test(NAME jb_view_show_texture
+  COMMAND ${_jv_show} -DDIR=${_jv_dir}/show-texture
+    "-DOUTPUT=round trip palette.*PASS: [0-9]+ checks, 0 failed"
+    ${_jv_show_check} ${_jv_a}/water4.jbt -o ${_jv_dir}/show-texture/v)
+jb_expect_status(jb_view_show_keys 2 "--keys 2j: 'j' is no key of show's"
+  ${_jv_ok} COMMAND jb-view show --self-test ${_jv_box} --keys 2j)
+list(APPEND _jv_tests jb_view_show jb_view_show_blended jb_view_show_texture jb_view_show_keys)
+if(NOT EMSCRIPTEN)
+  add_test(NAME jb_view_show_fallback
+    COMMAND ${_jv_show} -DDIR=${_jv_dir}/show-fallback
+      "-DOUTPUT=backend: Vulkan asked for, software .*PASS: [0-9]+ checks, 0 failed"
+      ${_jv_show_check} ${_jv_box} -o ${_jv_dir}/show-fallback/v)
+  set_tests_properties(jb_view_show_fallback PROPERTIES
+    ENVIRONMENT "JB_VULKAN_LOADER=${_jv_dir}/no-such-libvulkan.so")
+  list(APPEND _jv_tests jb_view_show_fallback)
+endif()
+if(TARGET jitterbug_vk AND NOT EMSCRIPTEN AND COMMAND jb_vk_force_tests)
+  add_test(NAME jb_view_show_vk
+    COMMAND ${_jv_show} -DDIR=${_jv_dir}/show-vk
+      "-DOUTPUT=: a mesh, Vulkan.*backend: software, same pixels.*PASS: [0-9]+ checks, 0 failed"
+      ${_jv_show_check} ${_jv_box} --require-vulkan -o ${_jv_dir}/show-vk/v)
+  jb_vk_force_tests(jb_view_show_vk)
+  list(APPEND _jv_tests jb_view_show_vk)
+endif()
+if(_jv_window)
+  add_test(NAME jb_view_show_window COMMAND jb-view show --window-test ${_jv_box})
+  set_tests_properties(jb_view_show_window PROPERTIES SKIP_RETURN_CODE 77
+    PASS_REGULAR_EXPRESSION "PASS: 0 failure|SKIP: no window")
+else()
+  jb_expect_status(jb_view_show_nowindow 1 "show: this build of jb-view has no window"
+    ${_jv_ok} COMMAND jb-view show ${_jv_box})
+  list(APPEND _jv_tests jb_view_show_nowindow)
+endif()
+if(_jv_window)
+  list(APPEND _jv_tests jb_view_show_window)
+endif()
 
 set_tests_properties(${_jv_tests} PROPERTIES FIXTURES_REQUIRED jb_view)

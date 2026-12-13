@@ -205,6 +205,7 @@ static int open_view(jv_ui *ui, int require, char *err, size_t n)
         jv_view_close(&ui->view);
         return 0;
     }
+    ui->backend_asked = s.backend;
     ui->backend = backend_now(ui);
     ui->have_frame = 0;
     return 1;
@@ -282,6 +283,7 @@ void jv_ui_close(jv_ui *ui)
 {
     jv_capture_free(&ui->cap);
     jv_image_free(&ui->image);
+    free(ui->pixels);
     if (ui->view.jb != NULL)
         jv_view_close(&ui->view);
     jv_assets_free(&ui->assets);
@@ -390,8 +392,7 @@ void jv_ui_pin(jv_ui *ui, int x, int y)
     ui->pin_y = y;
 }
 
-/* The pixel the readout is of: pinned, or else under the mouse. */
-static int picked(const jv_ui *ui, int *x, int *y)
+int jv_ui_picked(const jv_ui *ui, int *x, int *y)
 {
     if (ui->pinned) {
         *x = ui->pin_x;
@@ -409,7 +410,7 @@ int jv_ui_face(const jv_ui *ui)
     int x, y;
     uint32_t id;
 
-    if (!ui->have_frame || c->ids == NULL || !picked(ui, &x, &y) || x < 0 || y < 0 ||
+    if (!ui->have_frame || c->ids == NULL || !jv_ui_picked(ui, &x, &y) || x < 0 || y < 0 ||
         x >= c->width || y >= c->height)
         return -1;
     id = c->ids[(size_t)y * (size_t)c->width + (size_t)x];
@@ -447,7 +448,7 @@ static int blended_face(jv_ui *ui)
     uint32_t id;
     char err[512];
 
-    if (!ui->have_frame || !picked(ui, &x, &y) || x < 0 || y < 0 || x >= ui->cap.width ||
+    if (!ui->have_frame || !jv_ui_picked(ui, &x, &y) || x < 0 || y < 0 || x >= ui->cap.width ||
         y >= ui->cap.height)
         return -1;
     d.opaque = 1;
@@ -743,22 +744,23 @@ static int make_image(jv_ui *ui)
 static void count(jv_ui *ui)
 {
     const jv_capture *c = &ui->cap;
-    unsigned long *px = calloc((size_t)c->count + 1, sizeof *px), other = 0;
+    unsigned long *px = calloc((size_t)c->count + 1, sizeof *px);
     uint32_t id;
 
-    ui->px_none = ui->px_console = ui->px_id = 0;
+    free(ui->pixels);
+    ui->pixels = px;
+    ui->px_none = ui->px_console = ui->px_other = ui->px_id = 0;
     ui->unseen = ui->unseen_blended = 0;
     if (px == NULL)
         return;
-    jv_capture_pixels(c, px, &ui->px_none, &ui->px_console, &other);
-    ui->px_id =
-        (unsigned long)c->width * (unsigned long)c->height - ui->px_none - ui->px_console - other;
+    jv_capture_pixels(c, px, &ui->px_none, &ui->px_console, &ui->px_other);
+    ui->px_id = (unsigned long)c->width * (unsigned long)c->height - ui->px_none - ui->px_console -
+                ui->px_other;
     for (id = 1; id <= c->count; ++id)
         if (px[id] == 0) {
             ++ui->unseen;
             ui->unseen_blended += (uint32_t)jv_face_blends(&ui->view, c->records[id].face);
         }
-    free(px);
 }
 
 int jv_ui_update(jv_ui *ui)
@@ -840,17 +842,11 @@ int jv_ui_update(jv_ui *ui)
 
 void jv_ui_readout(const jv_ui *ui, char *out, size_t size)
 {
-    char text[400];
-    int x, y, s = ui->view.on.scale;
+    int x, y;
 
     out[0] = '\0';
-    if (!ui->have_frame || !picked(ui, &x, &y))
-        return;
-    jv_pixel_text(&ui->view, &ui->cap, x, y, text, sizeof text);
-    if (s > 1 && x >= 0 && y >= 0)
-        snprintf(out, size, "at (%d, %d), 1x (%d, %d): %s", x, y, x / s, y / s, text);
-    else
-        snprintf(out, size, "at (%d, %d): %s", x, y, text);
+    if (ui->have_frame && jv_ui_picked(ui, &x, &y))
+        jv_at_line(&ui->view, &ui->cap, x, y, out, size);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1027,7 +1023,7 @@ int jv_ui_command(const jv_ui *ui, int inspect, const char *path, char *out, siz
             add(&t, " --zoom %d", sc->zoom);
     }
     if (inspect) {
-        if (picked(ui, &x, &y) && x >= 0 && y >= 0)
+        if (jv_ui_picked(ui, &x, &y) && x >= 0 && y >= 0)
             add(&t, " --at %d,%d", x, y);
     } else {
         add(&t, " %s",
@@ -1043,11 +1039,166 @@ int jv_ui_command(const jv_ui *ui, int inspect, const char *path, char *out, siz
     return !t.over;
 }
 
+int jv_ui_split(const char *line, char *buf, char **argv, int max)
+{
+    int argc = 0, quoted = 0, in = 0;
+
+    for (; *line; ++line) {
+        if (!quoted && *line == ' ') {
+            if (in)
+                *buf++ = '\0', in = 0;
+            continue;
+        }
+        if (!in) {
+            if (argc == max)
+                return -1;
+            argv[argc++] = buf;
+            in = 1;
+        }
+        if (*line == '\'')
+            quoted = !quoted;
+        else if (!quoted && *line == '\\' && line[1])
+            *buf++ = *++line;
+        else
+            *buf++ = *line;
+    }
+    *buf = '\0';
+    return quoted ? -1 : argc;
+}
+
+/* A command as JSON: {"argv": [...], "line": "..."}. */
+static void json_command(FILE *f, const char *line)
+{
+    static char buf[4096];
+    char *argv[128];
+    int argc = jv_ui_split(line, buf, argv, 128), i;
+
+    fputs("{\"argv\": [", f);
+    for (i = 0; i < argc; ++i) {
+        fputs(i ? ", " : "", f);
+        jv_json_str(f, argv[i]);
+    }
+    fputs("], \"line\": ", f);
+    jv_json_str(f, line);
+    fputs("}", f);
+}
+
+static void json_number(FILE *f, float v)
+{
+    char n[32];
+
+    number(v, n, sizeof n);
+    fputs(n, f);
+}
+
+static void json_vec(FILE *f, const jb_vec3 *v)
+{
+    fputs("[", f);
+    json_number(f, v->x);
+    fputs(", ", f);
+    json_number(f, v->y);
+    fputs(", ", f);
+    json_number(f, v->z);
+    fputs("]", f);
+}
+
+/* What was on show when it was saved, as one line of JSON: the keys and
+   values inspect --json has where it has them. */
+static void json_state(const jv_ui *ui, FILE *f, const char *png)
+{
+    static const char *const views[] = {"colour", "ids", "buckets"};
+    const jv_view *v = &ui->view;
+    const jv_scene *sc = &ui->drawn_scene;
+    const jv_capture *cap = &ui->cap;
+    jv_cli clear = *ui->cli;
+    int x, y;
+
+    clear.scene.clear = sc->clear;
+    fputs("{\"tool\": \"jb-view\", \"version\": ", f);
+    jv_json_str(f, jb_version_string());
+    fprintf(f, ", \"jb_view_show\": %d, \"png\": ", JV_UI_JSON_VERSION);
+    jv_json_str(f, png);
+    fprintf(f, ", \"view\": \"%s\", \"input\": ", views[ui->drawn_mode]);
+    jv_json_input(f, v, ui->cli->input, sc->palette);
+    fputs(", \"settings\": ", f);
+    jv_json_settings(f, v, sc->clear);
+    fprintf(f, ", \"threads\": %d, \"lights\": %s, \"probes\": ", v->on.threads,
+            jv_json_bool(sc->lights));
+    jv_json_probes(f, v, &ui->drawn_draw);
+    fprintf(f, ", \"backend_asked\": \"%s\", \"backend\": ",
+            ui->backend_asked == JV_BACKEND_VULKAN ? "vulkan" : "software");
+    jv_json_str(f, jb_backend_name(v->jb));
+    fprintf(f, ", \"frame\": {\"width\": %d, \"height\": %d}", cap->width, cap->height);
+    if (mesh(ui)) {
+        const jv_orbit *o = &sc->orbit;
+        jv_camera cam;
+
+        fputs(", \"orbit\": {\"yaw\": ", f);
+        json_number(f, o->yaw);
+        fputs(", \"pitch\": ", f);
+        json_number(f, o->pitch);
+        fputs(", \"distance\": ", f);
+        if (o->distance > 0.0f)
+            json_number(f, o->distance);
+        else
+            fputs("null", f);
+        fputs(", \"target\": ", f);
+        if (o->has_target)
+            json_vec(f, &o->target);
+        else
+            fputs("null", f);
+        fputs(", \"fov\": ", f);
+        if (o->fov > 0.0f)
+            json_number(f, o->fov);
+        else
+            fputs("null", f);
+        fputs(", \"rotate\": ", f);
+        json_vec(f, &o->rotate);
+        fputs("}", f);
+        if (jv_view_camera(v, o, &cam, NULL, 0)) {
+            fputs(", \"camera\": ", f);
+            jv_json_camera(f, &cam);
+        }
+    } else {
+        fprintf(f, ", \"zoom\": %d, \"zoom_asked\": %d", jv_view_zoom(v, sc), sc->zoom);
+    }
+    fputs(", \"stats\": ", f);
+    jv_json_stats(f, &cap->stats, ", ");
+    fputs(", \"pixels\": ", f);
+    jv_json_pixels(f, (unsigned long)cap->width * (unsigned long)cap->height, ui->px_none,
+                   ui->px_console, ui->px_other, jv_coloured_pixels(&clear, cap));
+    fprintf(f, ", \"pinned\": %s, \"at\": ", jv_json_bool(ui->pinned));
+    if (jv_ui_picked(ui, &x, &y) && x >= 0 && y >= 0 && ui->pixels != NULL)
+        jv_json_at(f, v, cap, x, y, ui->pixels, NULL);
+    else
+        fputs("null", f);
+    fputs(", \"commands\": {\"png\": ", f);
+    json_command(f, ui->png_cmd);
+    fputs(", \"inspect\": ", f);
+    json_command(f, ui->inspect_cmd);
+    fputs("}}\n", f);
+}
+
+/* path with .png (or nothing) replaced by .json. */
+static int json_path(const char *path, char *out, size_t size)
+{
+    size_t n = strlen(path);
+
+    if (n >= 4 && strcmp(path + n - 4, ".png") == 0)
+        n -= 4;
+    if (n + 6 > size)
+        return 0;
+    memcpy(out, path, n);
+    strcpy(out + n, ".json");
+    return 1;
+}
+
 int jv_ui_save(jv_ui *ui, const char *path)
 {
     static const char *const what[] = {"colour", "draw IDs", "first-bucket map"};
-    char name[64], text[400];
-    int n, x, y;
+    char name[64], text[600], json[1100];
+    FILE *f;
+    int n;
 
     if (!ui->have_frame) {
         say(ui, "nothing drawn to save");
@@ -1056,8 +1207,6 @@ int jv_ui_save(jv_ui *ui, const char *path)
     if (path == NULL)
         path = ui->cli->out;
     for (n = 1; path == NULL && n < 100000; ++n) {
-        FILE *f;
-
         snprintf(name, sizeof name, "jb-view-%d.png", n);
         f = fopen(name, "rb");
         if (f == NULL)
@@ -1079,14 +1228,22 @@ int jv_ui_save(jv_ui *ui, const char *path)
         say(ui, "%.400s written; its commands are too long to give", path);
         return 0;
     }
-    printf("saved %s: %d x %d, %s\n", path, ui->image.width, ui->image.height,
-           what[ui->drawn_mode]);
-    if (picked(ui, &x, &y) && x >= 0 && y >= 0) {
-        /* As inspect --at gives it. */
-        jv_pixel_text(&ui->view, &ui->cap, x, y, text, sizeof text);
-        printf("at (%d, %d): %s\n", x, y, text);
+    if (!json_path(path, json, sizeof json) || (f = fopen(json, "w")) == NULL) {
+        say(ui, "%.400s written; no file for its JSON beside it", path);
+        return 0;
     }
+    json_state(ui, f, path);
+    if (fclose(f) != 0) {
+        say(ui, "%.400s: cannot write it", json);
+        return 0;
+    }
+    printf("saved %s: %d x %d, %s (and %s)\n", path, ui->image.width, ui->image.height,
+           what[ui->drawn_mode], json);
+    jv_ui_readout(ui, text, sizeof text);
+    if (text[0] != '\0')
+        printf("%s\n", text); /* inspect --at's line */
     printf("%s\n%s\n", ui->png_cmd, ui->inspect_cmd);
+    json_state(ui, stdout, path);
     fflush(stdout);
     say(ui, "saved %.400s", path);
     ++ui->saves;

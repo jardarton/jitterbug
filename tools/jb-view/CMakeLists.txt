@@ -147,7 +147,11 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       own parser and png verb in the test, then by
 #                       show_check.cmake as a process, and must be the
 #                       same bytes; the printed inspect command must report
-#                       the pixel pinned as the save did
+#                       the pixel pinned in the readout's words (one
+#                       function makes both); and, where python3 is, the
+#                       JSON saved beside each view must read back, name its
+#                       commands as printed and agree with the inspect
+#                       --json its inspect command gives (show_json_check.py)
 #   jb_view_show_fallback  the same with no Vulkan loader to be had
 #                       (JB_VULKAN_LOADER naming none, or a build without
 #                       jitterbug_vk): Vulkan asked for, software drawing,
@@ -496,6 +500,9 @@ list(APPEND _jv_tests jb_view_probes)
 set(_jv_show ${CMAKE_COMMAND} -DJV=$<TARGET_FILE:jb-view>)
 if(CMAKE_CROSSCOMPILING_EMULATOR)
   list(APPEND _jv_show "-DEMU=${CMAKE_CROSSCOMPILING_EMULATOR}")
+endif()
+if(JB_VIEW_PYTHON)
+  list(APPEND _jv_show "-DJSON=${JB_VIEW_PYTHON}")
 endif()
 set(_jv_show_check -P ${CMAKE_CURRENT_SOURCE_DIR}/show_check.cmake --)
 add_test(NAME jb_view_show

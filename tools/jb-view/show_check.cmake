@@ -2,10 +2,12 @@
 # --self-test run, then each view it saved checked again from outside: the
 # png command it printed for it, run as a process, must write the saved
 # file's bytes, and the inspect command it printed must report the pixel
-# pinned as the save did.
+# pinned as the save did (the readout's line, inspect --at's). With JSON, a
+# python3, each saved view's JSON is read back and compared with inspect
+# --json's (show_json_check.py).
 #
 #   cmake -DJV=<jb-view> [-DEMU=<emulator>] -DDIR=<directory> [-DOUTPUT=REGEX]
-#         -P show_check.cmake -- ARGS...
+#         [-DJSON=<python3>] -P show_check.cmake -- ARGS...
 #
 # ARGS are show --self-test's after the verb (the files, -o DIR/... and
 # any switches). DIR is emptied first. The commands' "jb-view" is JV,
@@ -34,6 +36,16 @@ if(NOT _rc EQUAL 0)
 endif()
 if(DEFINED OUTPUT AND NOT "${_out}${_err}" MATCHES "${OUTPUT}")
   message(FATAL_ERROR "show_check.cmake: the self-test's output does not match: ${OUTPUT}")
+endif()
+file(WRITE "${DIR}/stdout.txt" "${_out}")
+if(DEFINED JSON)
+  execute_process(COMMAND "${JSON}" -I ${CMAKE_CURRENT_LIST_DIR}/show_json_check.py
+      "${DIR}/stdout.txt" ${EMU} ${JV}
+    RESULT_VARIABLE _rc OUTPUT_VARIABLE _o ERROR_VARIABLE _e)
+  message("${_o}${_e}")
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "show_check.cmake: the saved views' JSON (show_json_check.py)")
+  endif()
 endif()
 
 # Each save: "saved PATH: ...", then "at (X, Y): ..." for a pixel pinned,

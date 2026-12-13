@@ -43,9 +43,13 @@ static void expectf(int ok, const char *fmt, const char *arg)
     expect(ok, what);
 }
 
+/* The processor's time, or -1 where there is no clock (as under
+   WebAssembly with threads): not timed. */
 static double seconds(void)
 {
-    return (double)clock() / CLOCKS_PER_SEC;
+    clock_t c = clock();
+
+    return c == (clock_t)-1 ? -1.0 : (double)c / CLOCKS_PER_SEC;
 }
 
 /* The update, which must succeed; whether it drew a new frame. */
@@ -86,35 +90,6 @@ static unsigned char *slurp(const char *path, long *size)
     return p;
 }
 
-/* A command line as a POSIX shell splits it: words between spaces, '...'
-   quoted, \x escaped. Into buf (as large as line); argv up to max. */
-static int split(const char *line, char *buf, char **argv, int max)
-{
-    int argc = 0, quoted = 0, in = 0;
-
-    for (; *line; ++line) {
-        if (!quoted && *line == ' ') {
-            if (in)
-                *buf++ = '\0', in = 0;
-            continue;
-        }
-        if (!in) {
-            if (argc == max)
-                return -1;
-            argv[argc++] = buf;
-            in = 1;
-        }
-        if (*line == '\'')
-            quoted = !quoted;
-        else if (!quoted && *line == '\\' && line[1])
-            *buf++ = *++line;
-        else
-            *buf++ = *line;
-    }
-    *buf = '\0';
-    return quoted ? -1 : argc;
-}
-
 /* The view saved as BASE-name.png, and the png command printed for it run
    through jb-view's parser and png verb: the same bytes. Its inspect
    command parses, with the pixel pinned. */
@@ -134,7 +109,23 @@ static void round_trip(jv_ui *ui, const char *name)
     snprintf(what, sizeof what, "%s: saved", name);
     expect(jv_ui_save(ui, path), what);
     expect(rename(path, kept) == 0, "the saved file renamed");
-    argc = split(ui->png_cmd, buf, argv, 64);
+    {
+        /* Its JSON beside it, one line, the commands in it. */
+        char json[1100], line[8192];
+        FILE *f;
+
+        snprintf(json, sizeof json, "%s-%s.json", base, name);
+        f = fopen(json, "r");
+        snprintf(what, sizeof what, "%s: %s written, one line with the commands", name, json);
+        expect(f != NULL && fgets(line, sizeof line, f) != NULL &&
+                   strncmp(line, "{\"tool\": \"jb-view\", ", 20) == 0 &&
+                   strstr(line, "\"jb_view_show\": 1,") != NULL &&
+                   strchr(line, '\n') == line + strlen(line) - 1 && fgetc(f) == EOF,
+               what);
+        if (f != NULL)
+            fclose(f);
+    }
+    argc = jv_ui_split(ui->png_cmd, buf, argv, 64);
     snprintf(what, sizeof what, "%s: the png command parses: %s", name, ui->png_cmd);
     expect(argc > 2 && jv_parse(argc, argv, &c, &verb) == JV_EXIT_OK && verb == 1, what);
     if (failures > 0 && verb != 1)
@@ -148,7 +139,7 @@ static void round_trip(jv_ui *ui, const char *name)
     expect(a != NULL && b != NULL && na == nb && memcmp(a, b, (size_t)na) == 0, what);
     free(a);
     free(b);
-    argc = split(ui->inspect_cmd, buf, argv, 64);
+    argc = jv_ui_split(ui->inspect_cmd, buf, argv, 64);
     snprintf(what, sizeof what, "%s: the inspect command parses: %s", name, ui->inspect_cmd);
     expect(argc > 2 && jv_parse(argc, argv, &c, &verb) == JV_EXIT_OK && verb == 4, what);
     if (ui->pinned)
@@ -216,7 +207,7 @@ static void mesh_test(jv_ui *ui, int require)
     int f, i;
 
     expect(update(ui), "the first frame drawn");
-    expect(ui->frame_ms >= 0.0, "the frame timed");
+    expect(ui->frame_ms >= 0.0 || seconds() < 0.0, "the frame timed (where there is a clock)");
     expect(!update(ui) && !jv_ui_pending(ui), "nothing drawn again while nothing changes");
     expect(ui->image.width == 320 && ui->image.height == 240, "320 x 240 at 1x");
     round_trip(ui, "start");
@@ -292,7 +283,15 @@ static void mesh_test(jv_ui *ui, int require)
     {
         char text[600];
 
+        char at[600];
+        int x, y;
+
         jv_ui_readout(ui, text, sizeof text);
+        expect(jv_ui_picked(ui, &x, &y) && x == ui->cap.width / 2, "the pixel pinned picked");
+        jv_pixel_text(&ui->view, &ui->cap, x, y, at, sizeof at);
+        expect(strncmp(text, "at (", 4) == 0 && strstr(text, at) != NULL &&
+                   strlen(strstr(text, at)) == strlen(at),
+               "the readout: inspect --at's line");
         expectf(f >= 0 && strstr(text, "mesh face") != NULL, "the middle: a face (%s)", text);
         printf("ok   readout %s\n", text);
     }

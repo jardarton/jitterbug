@@ -177,11 +177,17 @@ static void draw_frame(win *w, const jv_ui *ui)
     }
     /* The readout, and why not when there is none. */
     DrawRectangle(0, w->area_h, w->area_w, BAR_H, (Color){24, 24, 28, 255});
+    /* inspect --at's line for the pixel, then where it is at 1x. */
     jv_ui_readout(ui, text, sizeof text);
     if (text[0] == '\0')
         snprintf(text, sizeof text, "%s",
                  "the mouse over the frame says what each pixel is; a "
                  "click pins it. h: help, Tab: panel");
+    else if (jv_ui_picked(ui, &x, &y) && ui->view.on.scale > 1 && x >= 0 && y >= 0)
+        snprintf(text + strlen(text), sizeof text - strlen(text), "   [1x (%d, %d)%s]",
+                 x / ui->view.on.scale, y / ui->view.on.scale, ui->pinned ? ", pinned" : "");
+    else if (ui->pinned)
+        snprintf(text + strlen(text), sizeof text - strlen(text), "   [pinned]");
     wrapped(text, 6, w->area_h + 5, w->area_w - 12, 10, ui->pinned ? YELLOW : RAYWHITE, 1);
 }
 

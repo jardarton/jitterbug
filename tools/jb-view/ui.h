@@ -45,7 +45,8 @@ typedef struct jv_ui {
 
     /* Asked for. */
     jv_switches sw;
-    int backend; /* JV_BACKEND_* */
+    int backend;       /* JV_BACKEND_*: asked for, then the one drawing */
+    int backend_asked; /* asked for when the context was made */
     jv_scene scene;
     jv_draw draw;
     int mode;                 /* JV_SHOW_* */
@@ -62,7 +63,8 @@ typedef struct jv_ui {
                               back; -1 without a clock */
     double (*clock)(void); /* seconds; NULL, or below 0: not timed */
     /* The frame's pixels by ID, as inspect counts them. */
-    unsigned long px_id, px_none, px_console;
+    unsigned long px_id, px_none, px_console, px_other;
+    unsigned long *pixels;                 /* [cap.count + 1]: pixels showing each ID */
     uint32_t unseen, unseen_blended;       /* draws showing no pixel */
     char message[600];                     /* the latest refusal, fallback or save */
     char png_cmd[4096], inspect_cmd[4096]; /* the last save's */
@@ -107,8 +109,12 @@ int jv_ui_pending(const jv_ui *ui);
    left (a backend that could not be made, nor the one before it). */
 int jv_ui_update(jv_ui *ui);
 
-/* What the pixel pinned, or else under the mouse, is: "(x, y), at 1x (a, b):
-   " and inspect --at's words. "" for none. */
+/* The pixel the readout is of, pinned or else under the mouse (at the
+   scale): 1, or 0 for none. */
+int jv_ui_picked(const jv_ui *ui, int *x, int *y);
+
+/* What that pixel is: the line inspect --at prints for it, "at (X, Y):
+   colour ..." (jv_at_line, the one function for both). "" for none. */
 void jv_ui_readout(const jv_ui *ui, char *out, size_t size);
 
 /* The command that draws the frame on show (inspect: 0, png; 1, inspect,
@@ -117,9 +123,27 @@ void jv_ui_readout(const jv_ui *ui, char *out, size_t size);
 int jv_ui_command(const jv_ui *ui, int inspect, const char *path, char *out, size_t size);
 
 /* Writes the image on show to path (NULL: -o, or jb-view-N.png, N the
-   first free) and prints what was saved and the png and inspect commands
-   to stdout (kept in png_cmd, inspect_cmd). 1, or 0 with message. */
+   first free) and, beside it, what was on show as one line of JSON
+   (path's .png replaced by .json); then prints to stdout "saved PATH: W x
+   H, VIEW (and JSON)", the readout's line (inspect --at's) when a pixel is
+   pinned or under the mouse, the png and the inspect commands (kept in
+   png_cmd, inspect_cmd) and the JSON line. 1, or 0 with message.
+   The JSON: an object with "tool", "version", "jb_view_show" (the
+   version of what follows, JV_UI_JSON_VERSION), "png", "view" (colour,
+   ids or buckets), "input", "settings", "probes", "backend", "frame",
+   "camera", "stats", "pixels" as inspect --json has them, "threads",
+   "lights", "backend_asked" (software or vulkan), a mesh's "orbit"
+   (yaw, pitch, distance, target, fov, rotate; null where framed or the
+   default) or a texture's "zoom" and "zoom_asked" (0: fits), "pinned"
+   and "at" (inspect's "at" for the pixel, or null), and "commands": "png"
+   and "inspect", each {"argv": [...], "line": "..."}. */
+enum { JV_UI_JSON_VERSION = 1 };
 int jv_ui_save(jv_ui *ui, const char *path);
+
+/* A command line split as a POSIX shell splits jv_ui_command's: words
+   between spaces, '...' quoted, \\x escaped; into buf (as large as line)
+   and argv (up to max). The words, or -1. */
+int jv_ui_split(const char *line, char *buf, char **argv, int max);
 
 /* The keys, as help lists them: the i-th line's keys and what they do, 1;
    0 past the last. */

@@ -12,6 +12,9 @@
  *       from X0 to X1 inclusive); a rectangle defaults to the whole image
  *   jb-view-probe head N IN OUT
  *       writes IN's first N bytes to OUT (a truncated file)
+ *   jb-view-probe pad IN.jbm OUT.jbm COUNT
+ *       writes IN with its materials made COUNT (1..65536) by copies of its
+ *       first (unused by any face), its sections laid out again in order
  *
  * Exit status 0, or 1 with a message. Strict C99; PNGs read by the
  * vendored stb_image (jb_tools_png), RGB(A) as 8 bits a channel.
@@ -20,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "api/formats.h"
 #include "stb_image.h"
 
 static int fail(const char *what)
@@ -142,11 +146,88 @@ static int head(char **argv)
     return 0;
 }
 
+static unsigned long get32(const unsigned char *p)
+{
+    return (unsigned long)p[0] | (unsigned long)p[1] << 8 | (unsigned long)p[2] << 16 |
+           (unsigned long)p[3] << 24;
+}
+
+static void put32(unsigned char *p, unsigned long v)
+{
+    p[0] = (unsigned char)(v & 0xff);
+    p[1] = (unsigned char)(v >> 8 & 0xff);
+    p[2] = (unsigned char)(v >> 16 & 0xff);
+    p[3] = (unsigned char)(v >> 24 & 0xff);
+}
+
+static int pad(char **argv)
+{
+    static const int record[JBI_JBM_SECTIONS] = {JBI_JBM_POSITION, JBI_JBM_NORMAL,
+                                                 JBI_JBM_COLOR,    JBI_JBM_UVREC,
+                                                 JBI_JBM_FACE,     JBI_JBM_MATERIAL,
+                                                 JBI_JBM_SLOT};
+    long count = strtol(argv[4], NULL, 10);
+    FILE *f = fopen(argv[2], "rb");
+    unsigned char *in, *out;
+    unsigned long n[JBI_JBM_SECTIONS], size, at = JBI_JBM_HEADER, total = JBI_JBM_HEADER;
+    long got;
+    int k;
+
+    if (f == NULL)
+        return fail("cannot open the input");
+    in = malloc(16u << 20);
+    got = in ? (long)fread(in, 1, 16u << 20, f) : 0;
+    fclose(f);
+    if (in == NULL || got < JBI_JBM_HEADER || memcmp(in, JBI_JBM_MAGIC, 4) != 0)
+        return free(in), fail("not a .jbm");
+    size = (unsigned long)got;
+    n[0] = n[1] = n[2] = n[3] = get32(in + JBI_JBM_O_VERTICES);
+    n[4] = get32(in + JBI_JBM_O_FACES);
+    n[5] = get32(in + JBI_JBM_O_MATERIALS);
+    n[6] = get32(in + JBI_JBM_O_SLOTS);
+    if (count < (long)n[5] || count > JBI_JBM_MAX_MATERIALS || n[5] == 0)
+        return free(in), fail("COUNT: from the materials there are to 65536");
+    for (k = 0; k < JBI_JBM_SECTIONS; ++k)
+        total += ((k == JBI_JBM_S_MATERIALS ? (unsigned long)count : n[k]) * record[k] + 3) & ~3ul;
+    out = calloc(total, 1);
+    if (out == NULL)
+        return free(in), fail("no memory");
+    memcpy(out, in, JBI_JBM_HEADER);
+    for (k = 0; k < JBI_JBM_SECTIONS; ++k) {
+        unsigned long o = get32(in + JBI_JBM_O_SECTIONS + 4 * k), len = n[k] * record[k];
+        unsigned long i;
+
+        if (o == 0) {
+            continue; /* absent stays absent */
+        }
+        if (o + len > size)
+            return free(in), free(out), fail("a section outside the file");
+        put32(out + JBI_JBM_O_SECTIONS + 4 * k, at);
+        memcpy(out + at, in + o, len);
+        if (k == JBI_JBM_S_MATERIALS) {
+            for (i = n[k]; i < (unsigned long)count; ++i)
+                memcpy(out + at + i * JBI_JBM_MATERIAL, in + o, JBI_JBM_MATERIAL);
+            len = (unsigned long)count * JBI_JBM_MATERIAL;
+        }
+        at += (len + 3) & ~3ul;
+    }
+    put32(out + JBI_JBM_O_SIZE, at);
+    put32(out + JBI_JBM_O_MATERIALS, (unsigned long)count);
+    free(in);
+    f = fopen(argv[3], "wb");
+    if (f == NULL || fwrite(out, 1, at, f) != at || fclose(f) != 0)
+        return free(out), fail("cannot write the output");
+    free(out);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 3 && strcmp(argv[1], "png") == 0)
         return png(argc, argv);
     if (argc == 5 && strcmp(argv[1], "head") == 0)
         return head(argv);
-    return fail("usage: jb-view-probe png FILE [queries] | head N IN OUT");
+    if (argc == 5 && strcmp(argv[1], "pad") == 0)
+        return pad(argv);
+    return fail("usage: jb-view-probe png FILE [queries] | head N IN OUT | pad IN OUT COUNT");
 }

@@ -84,7 +84,14 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       a file named with a '-', an input that is not a
 #                       .jbm or .jbt and a palette it lacks (status 1), and
 #                       the usage text
-#   jb_view_stdout_full stdout that takes nothing (/dev/full): status 1
+#   jb_view_stdout_full, jb_view_sigpipe
+#                       stdout that takes nothing (/dev/full), and a pipe
+#                       whose reader has gone: status 1
+#   jb_view_camera_up   a camera the renderer refuses once in float (up
+#                       parallel to the view): status 2, naming the options
+#   jb_view_strict_ids  --strict the same with and without --ids, and in a
+#                       sheet; not_clear_colour counting colours alone
+#   jb_view_materials   probes in meshes of 65535 and 65536 materials
 #   jb_view_fallback, jb_view_require_fails
 #                       without a Vulkan backend (the emscripten stub, or
 #                       a build without jitterbug_vk): --backend vulkan
@@ -251,23 +258,79 @@ jb_expect_status(jb_view_strict 5 "--strict: 1 texture slot drawn with the check
   ${_jv_ok} COMMAND jb-view inspect --strict ${_jv_a}/box.jbm)
 jb_expect_status(jb_view_strict_empty 5 "--strict: nothing drawn"
   ${_jv_ok} COMMAND jb-view png --strict ${_jv_box} --distance 1 -o ${_jv_dir}/strict.png)
+jb_expect_status(jb_view_camera_up 2
+  "no camera can be made: --target 1e\\+20,1e\\+20,1e\\+20 --distance 1e\\+13 --yaw 0 --pitch 89: .*up is parallel"
+  ${_jv_ok}
+  COMMAND jb-view png ${_jv_box} --target 1e20,1e20,1e20 --distance 1e13 --pitch 89 --yaw 0
+    -o ${_jv_dir}/never.png)
+# One frame, one answer: the quad lit to the clear colour exactly, so only
+# its IDs say it was drawn; --strict draws with them whatever else is
+# asked, and inspect counts no pixel off the clear colour.
+add_test(NAME jb_view_strict_ids
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/strict-ids "-DSTATUS=0|0|0|0"
+    "-DOUTPUT_3=\"drawn\": [1-9][0-9]*, .*\"not_clear_colour\": 0}"
+    ${_jv_check}
+    ${_jv} png ${_jv_a}/hidden.jbm --clear adadad --strict -o ${_jv_dir}/strict-ids/a.png
+    --then ${_jv} png ${_jv_a}/hidden.jbm --clear adadad --strict -o ${_jv_dir}/strict-ids/b.png
+      --ids ${_jv_dir}/strict-ids/b-ids.png
+    --then ${_jv} sheet ${_jv_a}/hidden.jbm --clear adadad --strict --cell base
+      -o ${_jv_dir}/strict-ids/s.png
+    --then ${_jv} inspect --json ${_jv_a}/hidden.jbm --clear adadad)
+# Blended faces probed in a mesh of 65535 and of 65536 materials (padded
+# with unused ones): one slot more, or an unused one taken.
+add_test(NAME jb_view_materials
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/materials "-DSTATUS=0|0|0|0"
+    "-DOUTPUT_1=65535 materials.*16006 with its blending off.*785 with its blending off.*undrawn:  0 draws.*status:   0"
+    "-DOUTPUT_3=65536 materials.*16006 with its blending off.*785 with its blending off.*undrawn:  0 draws.*status:   0"
+    ${_jv_check}
+    ${_jv_probe} pad ${_jv_a}/translucent.jbm ${_jv_dir}/materials/m65535.jbm 65535
+    --then ${_jv} inspect --fail-on-undrawn ${_jv_dir}/materials/m65535.jbm
+    --then ${_jv_probe} pad ${_jv_a}/translucent.jbm ${_jv_dir}/materials/m65536.jbm 65536
+    --then ${_jv} inspect --fail-on-undrawn ${_jv_dir}/materials/m65536.jbm)
 list(APPEND _jv_tests jb_view_truncated_jbm jb_view_truncated_jbt jb_view_camera_fov
-  jb_view_camera_far jb_view_strict jb_view_strict_empty)
+  jb_view_camera_far jb_view_camera_up jb_view_strict jb_view_strict_empty jb_view_strict_ids
+  jb_view_materials)
 
 # The command line.
 jb_expect_status(jb_view_usage 2 "--bogus: not an option"
   ${_jv_ok} COMMAND jb-view png --bogus ${_jv_box} -o ${_jv_dir}/never.png)
 jb_expect_status(jb_view_option_value 2 "-o needs a value, not the option \"--ids\""
   ${_jv_ok} COMMAND jb-view png ${_jv_box} -o --ids ${_jv_dir}/never.png)
-jb_expect_status(jb_view_same_path 2 "-o and --ids are the same file"
-  ${_jv_ok} COMMAND jb-view png ${_jv_box} -o ${_jv_dir}/never.png --ids ${_jv_dir}/never.png)
+# One file named two ways: refused before anything is written. The same
+# string; "./"; "sub/../"; and, where there are symbolic links, a link to a
+# file already written and a link to one not written yet.
+set(_p ${_jv_dir}/same-path)
+set(_jv_same_status "0|2|2|2")
+set(_jv_same_links)
+if(NOT WIN32)
+  set(_jv_same_status "0|2|2|2|0|2|0|2")
+  set(_jv_same_links
+    --then ${CMAKE_COMMAND} -E create_symlink same.png ${_p}/alias.png
+    --then ${_jv} png ${_jv_box} -o ${_p}/same.png --ids ${_p}/alias.png
+    --then ${CMAKE_COMMAND} -E create_symlink new.png ${_p}/dangling.png
+    --then ${_jv} png ${_jv_box} -o ${_p}/new.png --ids ${_p}/dangling.png)
+endif()
+add_test(NAME jb_view_same_path
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_p} "-DSTATUS=${_jv_same_status}"
+    "-DOUTPUT_1=-o .* and --ids .* are the same file"
+    "-DOUTPUT_2=-o .* and --buckets .*/\./same\.png are the same file"
+    "-DOUTPUT_3=--ids .* and --buckets .*/sub/\.\./same\.png are the same file"
+    ${_jv_check}
+    ${CMAKE_COMMAND} -E make_directory ${_p}/sub
+    --then ${_jv} png ${_jv_box} -o ${_p}/same.png --ids ${_p}/same.png
+    --then ${_jv} png ${_jv_box} -o ${_p}/same.png --buckets ${_p}/./same.png
+    --then ${_jv} png ${_jv_box} --ids ${_p}/same.png --buckets ${_p}/sub/../same.png
+    ${_jv_same_links})
 jb_expect_status(jb_view_require_conflict 2 "--require-vulkan and --backend software"
   ${_jv_ok} COMMAND jb-view inspect --require-vulkan --backend software ${_jv_box})
 jb_expect_status(jb_view_require_conflict2 2 "--require-vulkan and --backend software"
   ${_jv_ok} COMMAND jb-view inspect --backend software --require-vulkan ${_jv_box})
-jb_expect_status(jb_view_dashdash 0 "dash\\.png: 320 x 240"
-  ${_jv_ok}
-  COMMAND jb-view png -o ${_jv_dir}/dash.png -- ${_jv_a}/-box.jbm ${_jv_a}/rocks8.jbt)
+# "--" before a file named with a '-', given as it is in its directory.
+add_test(NAME jb_view_dashdash
+  COMMAND ${CMAKE_COMMAND} -DSTATUS=0 "-DOUTPUT=dash\\.png: 320 x 240"
+    -P ${PROJECT_SOURCE_DIR}/tests/conformance/expect-status.cmake --
+    ${_jv} png -o ${_jv_dir}/dash.png -- -box.jbm rocks8.jbt
+  WORKING_DIRECTORY ${_jv_a})
 jb_expect_status(jb_view_bad_input 1 "box\\.obj: neither a \\.jbm mesh nor a \\.jbt texture"
   ${_jv_ok} COMMAND jb-view png ${_jv_in}/box.obj -o ${_jv_dir}/never.png)
 jb_expect_status(jb_view_bad_palette 1 "--palette 3: .*water4\\.jbt has 3 palettes \\(0\\.\\.2\\)"
@@ -287,6 +350,21 @@ if(EXISTS /dev/full AND NOT WIN32 AND NOT EMSCRIPTEN)
       ${_jv} inspect ${_jv_box}
       --then ${_jv} inspect --max-primitives 2 ${_jv_box})
   list(APPEND _jv_tests jb_view_stdout_full)
+endif()
+
+# A reader that has gone (a pipe closed before jb-view writes): the write
+# fails and jb-view exits 1, rather than SIGPIPE ending it (where there is
+# a shell: not on Windows nor under Node).
+find_program(JB_VIEW_SH NAMES sh)
+if(JB_VIEW_SH AND NOT WIN32 AND NOT EMSCRIPTEN)
+  set(_q ${_jv_dir}/sigpipe)
+  add_test(NAME jb_view_sigpipe
+    COMMAND ${CMAKE_COMMAND} -DDIR=${_q} "-DOUTPUT_1=^1"
+      "-DOUTPUT_0=cannot write to stdout" ${_jv_check}
+      ${JB_VIEW_SH} -c "{ sleep 1; \"$0\" inspect \"$1\" \"$2\"; echo $? > \"$3\"; } | true"
+        $<TARGET_FILE:jb-view> ${_jv_box} ${_q}/status.txt
+      --then ${CMAKE_COMMAND} -E cat ${_q}/status.txt)
+  list(APPEND _jv_tests jb_view_sigpipe)
 endif()
 
 if(EMSCRIPTEN OR NOT TARGET jitterbug_vk)

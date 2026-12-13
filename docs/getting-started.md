@@ -355,7 +355,7 @@ int main(void)
 }
 ```
 
-In a real game or tool, pass `rgba` directly to an SDL3 streaming texture (`SDL_PIXELFORMAT_RGBA32` / `SDL_PIXELFORMAT_ABGR8888`, see `examples/first-light/main_sdl.c`), a raylib texture (`examples/raylib-settings/main.c`), or a browser canvas `ImageData` (`examples/first-light/web/index.html`). To depth-test host 3D geometry against jitterbug's frame, enable `jb_set_depth_export(jb, 1)`, read matching linear view-space depth floats with `jb_frame_depth` right after `jb_frame`, and call `jb_frame_projection` for jitterbug's matching view and clip matrices ([docs/api.md](api.md#depth-export)).
+In a real game or tool, pass `rgba` directly to an SDL3 streaming texture (`SDL_PIXELFORMAT_RGBA32` / `SDL_PIXELFORMAT_ABGR8888`, see `examples/first-light/main_sdl.c`), a raylib texture (`examples/raylib-settings/main.c`), or a browser canvas `ImageData` (`examples/first-light/web/index.html`). To depth-test host 3D geometry against jitterbug's frame, enable `jb_set_depth_export(jb, 1)`, read matching linear view-space depth floats with `jb_frame_depth` right after `jb_frame`, and call `jb_frame_projection` under the same camera, geometry path and frame settings as the captured depth — checking its returned `jb_result` directly (it takes `const jb_context *`, does not latch into `jb_check`, and still returns `JB_OK` on a failed device, so it is not a device-health check; [docs/api.md](api.md#depth-export)).
 
 ## Checking your output
 

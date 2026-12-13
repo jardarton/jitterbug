@@ -57,12 +57,25 @@ jb_destroy(jb);
 
 ### Colour Scales
 
-- **Opaque/untextured primitives, fills, text, lights, ambient, fog:**
-  `JB_RGB(r, g, b)` with `255` = full (`0..0xFFFFFF`).
-- **Textured modulation (materials, tints):** `JB_NEUTRAL` (`JB_RGB(128, 128, 128)`)
-  leaves texels unchanged (`texel * color / 128`). In fields where `0` means
-  `JB_NEUTRAL` (`jb_material.color`, `jb_mesh_draw.tint`, `jb_billboard.tint`,
-  `jb_sprite.tint`), pass `JB_TINT_BLACK` (`0xFF000000u`) for black.
+- **Untextured draws (`0..255` scale, `255` = full):** fills, untextured 2D
+  primitives, 3D lines, text, lights, ambient, fog, **and untextured
+  `jb_material.color` / untextured `jb_billboard.tint` (`texture == NULL`)**
+  take direct `JB_RGB(r, g, b)` values (`0..0xFFFFFF`) where `255` is full
+  brightness. Note: in `jb_material.color` and `jb_billboard.tint`, `0` still
+  defaults to `JB_NEUTRAL` (`128, 128, 128`, mid-grey), so pass `JB_TINT_BLACK`
+  (`0xFF000000u`) for black and `JB_RGB(255, ...)` for full brightness.
+- **Textured modulation (`128` = `1.0x`):** textured `jb_material.color`,
+  textured `jb_billboard.tint`, `jb_sprite.tint`, and `jb_mesh_draw.tint`
+  (which multiplies any mesh's material or vertex colours before lighting) use
+  `JB_NEUTRAL` (`JB_RGB(128, 128, 128)`) to leave texels/colours unchanged
+  (`value * color / 128`, saturated at `255`; `255` brightens by ~2x). In all
+  four fields (`jb_material.color`, `jb_mesh_draw.tint`, `jb_billboard.tint`,
+  `jb_sprite.tint`), `0` means `JB_NEUTRAL` and `JB_TINT_BLACK` (`0xFF000000u`)
+  means black. Set `raw = 1` on a textured draw to skip colour modulation.
+- **15-bit quantisation on readback:** 15-bit VRAM keeps each channel's top 5
+  bits (`c >> 3`), and `jb_frame` widens 5-bit channels back to 8-bit via
+  `(c5 << 3) | (c5 >> 2)` (e.g. untextured `JB_RGB(255, 210, 80)` reads back as
+  `(255, 214, 82)`).
 - **15-bit VRAM texels & palette entries:** `JB_RGB15(r, g, b)` (5-bit channels
   `0..31`). `JB_TEXEL_TRANSPARENT` (`0x0000`) is never drawn;
   `JB_TEXEL_BLACK` (`0x8000`) is opaque black (blends when the primitive
@@ -174,8 +187,14 @@ jb_draw_text_blended(jb, 320 - tw - 8, 8, JB_RGB(255, 224, 128), JB_BLEND_HALF, 
 
 World space is right-handed with `+y` up; in view space the camera looks down
 `-z`. All `jb_sinf`, `jb_cosf`, `jb_tanf`, `jb_vec3_*`, and `jb_mat4_*` helpers
-are deterministic across platforms (`jb_mat4` is column-major, `p' = M * p`;
-`jb_mat4_trs(t, r, s)` applies `T * Rz * Ry * Rx * S`, radians).
+are deterministic across platforms. `jb_mat4` is column-major (`p' = M * p`):
+`jb_mat4_identity(void)`, `jb_mat4_translate(float x, float y, float z)`,
+`jb_mat4_scale(float x, float y, float z)`, `jb_mat4_rotate_x(float radians)`,
+`jb_mat4_rotate_y(float radians)`, `jb_mat4_rotate_z(float radians)`,
+`jb_mat4_mul(const jb_mat4 *a, const jb_mat4 *b)` (`NULL` = identity; applies
+`b` then `a`), `jb_mat4_trs(jb_vec3 t, jb_vec3 r, jb_vec3 s)` (`T * Rz * Ry *
+Rx * S`, radians), `jb_mat4_look_at(jb_vec3 eye, jb_vec3 target, jb_vec3 up)`,
+and `jb_mat4_transform_point(const jb_mat4 *m, jb_vec3 p)`.
 
 - **Camera (`jb_set_camera`):** defaults are `eye = (0,0,0)`, `target = (0,0,0)`
   (looks down `-z`), `up = (0,1,0)`, `fov_y = 60`, `z_near = 32`, `z_far = 4096`.
@@ -193,16 +212,48 @@ are deterministic across platforms (`jb_mat4` is column-major, `p' = M * p`;
   `1/z`; `end = 0` disables fog. On the GTE path, overly sharp fog (`start` too
   close to `end`) can overflow `DQA`/`DQB` and make 3D draws fail.
 - **Meshes (`jb_draw_mesh`, `jb_draw_mesh_ex`):**
-  - `jb_mesh`: `positions` (`jb_gte_vec`, `int16_t`), optional `normals` (4.12
-    length 4096; `NULL` = flat face normals), optional `colors` (`JB_RGB`,
-    replaces material colour), optional `uv` (`u, v` byte pairs within texture),
-    `faces` (`jb_mesh_face`, 3 or 4 CCW vertex indices), `materials`
-    (`jb_material`).
-  - `jb_draw_mesh_ex(jb, &draw)` adds `depth_bias` (world units; negative =
-    nearer), `tint` (`0` = `JB_NEUTRAL`, `JB_TINT_BLACK` = black), and
-    `subdivision` (`0` = inherit context threshold, `JB_SUBDIVISION_OFF` (`-1`) =
-    off, `8..1023` = edge-length threshold in 1x pixels). Zero `jb_mesh_draw`
-    whole before setting fields.
+  - `jb_mesh`:
+    - `int vertex_count` (`1..65536`), `const jb_gte_vec *positions` (`int16_t x, y, z` model-space positions)
+    - `const jb_gte_vec *normals` (optional; 4.12 unit vectors of length `JB_GTE_ONE` = `4096`; `NULL` = flat face normals)
+    - `const uint32_t *colors` (optional; per-vertex `JB_RGB`, replaces `jb_material.color`; `NULL` = use material colour)
+    - `const uint8_t *uv` (optional; flat per-vertex byte array of `2 * vertex_count` bytes: `u = uv[2*i]`, `v = uv[2*i+1]`; `NULL` = `(0, 0)`)
+    - `int face_count` (`>= 0`), `const jb_mesh_face *faces`
+    - `int material_count` (`1..65536` when `face_count > 0`), `const jb_material *materials`
+  - `jb_mesh_face`: `uint16_t v[4]` (vertex indices), `uint16_t vertices` (`3` or `4`), `uint16_t material` (index into `materials`).
+  - `jb_material`: `const jb_texture *texture` (`NULL` = untextured), `uint32_t color` (`JB_RGB`; `0` = `JB_NEUTRAL`, `JB_TINT_BLACK` = black), `int blend` (`JB_BLEND_*`), `int unlit` (non-zero skips lighting), `int raw` (textured only: skips colour modulation), `int double_sided` (non-zero disables backface culling).
+  - **Per-vertex UVs, UV bounds, and winding:**
+    - `uv` is per-vertex (`uv[2*i]`, `uv[2*i+1]`), not per face-corner — so a textured cube whose faces need independent UVs (or hard normals) needs **24 vertices** (4 per face), not 8 shared corners.
+    - For a non-repeat texture (`repeat == 0`), every referenced vertex must satisfy `u < texture->width` and `v < texture->height` (e.g. `0..15` for a 16x16 texture; `16` is out of range), or `jb_draw_mesh` / `jb_draw_mesh_ex` **refuses the draw** with `JB_ERROR_INVALID_ARGUMENT`. Repeat textures accept `0..255` and wrap via the texture window.
+    - **Winding:** `jb_mesh_face` vertices go **anticlockwise (CCW)** as seen from the front/outside; for quads, jitterbug converts CCW `v[0], v[1], v[2], v[3]` into hardware Z-order `v[0], v[1], v[3], v[2]` (unlike 2D `jb_poly` which takes Z-order directly). Clockwise faces on single-sided materials are backface-culled (`culled_back`).
+  - `jb_draw_mesh_ex(jb, &draw)` adds `depth_bias` (world units; any finite float; negative = nearer, positive = farther — e.g. positive bias on a large ground mesh to keep it behind objects standing on it), `tint` (`0` = `JB_NEUTRAL`, `JB_TINT_BLACK` = black), and `subdivision` (`0` = inherit context threshold, `JB_SUBDIVISION_OFF` (`-1`) = off, `8..1023` = edge-length threshold in 1x pixels). Zero `jb_mesh_draw` whole before setting fields.
+
+```c
+/* Hand-built textured quad (CCW from +z; for a 16x16 non-repeat texture,
+ * valid UVs are 0..15, not 16. A textured cube needs 24 vertices: 4/face). */
+static const jb_gte_vec quad_pos[4] = {
+    {-64, -64, 0}, { 64, -64, 0}, { 64,  64, 0}, {-64,  64, 0}
+};
+static const jb_gte_vec quad_nrm[4] = {
+    {0, 0, JB_GTE_ONE}, {0, 0, JB_GTE_ONE},
+    {0, 0, JB_GTE_ONE}, {0, 0, JB_GTE_ONE}
+};
+static const uint8_t quad_uv[4 * 2] = {
+    0, 15,  15, 15,  15, 0,  0, 0
+};
+static const jb_mesh_face quad_faces[1] = {
+    {.v = {0, 1, 2, 3}, .vertices = 4, .material = 0}
+};
+jb_material quad_mat = {
+    .texture = &tex, .color = JB_NEUTRAL, .blend = JB_BLEND_NONE,
+    .unlit = 0, .raw = 0, .double_sided = 0
+};
+jb_mesh quad_mesh = {
+    .vertex_count = 4, .positions = quad_pos, .normals = quad_nrm,
+    .colors = NULL, .uv = quad_uv,
+    .face_count = 1, .faces = quad_faces,
+    .material_count = 1, .materials = &quad_mat
+};
+```
 - **Billboards (`jb_draw_billboard`):** camera-facing quad/rectangle at
   `position` sized `width x height` world units (`height = 0` derives aspect from
   `tw x th`; `tw`/`th = 0` = rest of texture). Zero `jb_billboard` whole before

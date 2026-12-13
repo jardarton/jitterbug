@@ -1,16 +1,17 @@
 # Tools
 
-jitterbug includes three command-line tools:
+jitterbug includes four command-line tools:
 
 - **`jb-tex`** — converts a PNG image into a `.jbt` texture (`4`-, `8`- or `15`-bit, with quantisation, optional Floyd-Steinberg dithering and palette-animation frames).
 - **`jb-mesh`** — converts an OBJ or glTF 2.0 model into a `.jbm` mesh with integer positions, 4.12 normals, vertex colours, texel coordinates and texture slots.
+- **`jb-view`** — draws a `.jbm` mesh or `.jbt` texture headlessly and writes PNGs (`png`), switch-comparison contact sheets (`sheet`) or diagnostic text/JSON reports (`inspect`).
 - **`jb-bench`** — times the software renderer (or, with `--backend vk`, the Vulkan backend) across fixed workloads, internal scales, thread counts and runtime options.
 
 The binary formats written by `jb-tex` and `jb-mesh` are documented in [docs/formats.md](formats.md).
 
 ## Building and installing
 
-Pass `-DJB_TOOLS=ON` when configuring CMake (`jb-tex` and `jb-mesh` are also built automatically when `JB_TESTS=ON`):
+Pass `-DJB_TOOLS=ON` when configuring CMake (`jb-tex`, `jb-mesh` and `jb-view` are also built automatically when `JB_TESTS=ON`):
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJB_TOOLS=ON
@@ -19,10 +20,10 @@ cmake --install build   # installs into <prefix>/bin/
 ```
 
 With Nix:
-- `nix build` (`packages.default`) installs the library and all three tools under `result/bin/`.
+- `nix build` (`packages.default`) installs the library and all four tools under `result/bin/`.
 - `nix build .#bench` installs a Release `jb-bench` binary on its own.
 
-All three tools also compile under Emscripten and run under Node (`node jb-tex.js ...`).
+All four tools also compile under Emscripten and run under Node (`node jb-tex.js ...`).
 
 ## `jb-tex`
 
@@ -102,6 +103,70 @@ If a material references a texture in its MTL or glTF file but is given no `--te
 ### Determinism
 
 `jb-mesh` uses jitterbug's own decimal number parser built from IEEE 754 `double` arithmetic (also plugged into `cgltf` via `CGLTF_ATOF`) instead of the C library's `strtod`/`atof`, compiles with `-ffp-contract=off`, and uses only `sqrt` from libm. The same inputs produce identical `.jbm` bytes across compilers and architectures (verified by the `convert_*` tests in `tests/files/`).
+
+## `jb-view`
+
+Draws a `.jbm` mesh (with optional `.jbt` textures for its slots) or a `.jbt` texture headlessly through jitterbug and writes PNGs or diagnostic reports, for automated checks, CI and coding agents. Written in strict C99 against `<jitterbug.h>` (and `<jitterbug_vk.h>` when `jitterbug_vk` is built) with no external image libraries (uses jitterbug's own `jb_png_write`).
+
+```sh
+jb-view png     [options] INPUT [TEXTURE.jbt]... -o FILE.png
+jb-view sheet   [options] INPUT [TEXTURE.jbt]... -o FILE.png
+jb-view inspect [options] INPUT [TEXTURE.jbt]...
+jb-view help [VERB]   # or jb-view VERB --help
+```
+
+### Inputs, lighting and framing
+
+- **Input detection:** `INPUT` is a `.jbm` mesh or a `.jbt` texture, identified by its magic bytes (up to 64 MB per file).
+- **Mesh texture slots:** trailing `.jbt` files bind to the mesh's texture slots in slot order (up to 256 files; `jb-mesh` prints the slot order). Any slot left unbound is drawn with a 4-bit two-colour checker of that slot's size (reported on `stderr`). By default a mesh is lit with ambient `JB_RGB(72, 72, 72)` and one directional light (`JB_RGB(184, 184, 184)`) from the viewer's upper left; `--no-lights` uses context defaults (full ambient, no directional light).
+- **Mesh camera framing:** by default the camera frames the mesh's bounding sphere whole inside the 4:3 frame (so `--widescreen` reveals more at the sides rather than zooming closer), looking at the bounds' centre from `--yaw 35` degrees round (`+y`, `0` looking down `-z` at `+z`) and `--pitch 25` degrees up (`-89..89`), `--fov 60` degrees, with `z_near` and `z_far` fitted just around the bounds. Override with `--yaw A`, `--pitch A`, `--distance D`, `--target X,Y,Z`, `--fov A`, `--rotate X,Y,Z` (turns the model about its bounds' centre in x, y, z order) and `--no-lights` (all ignored for textures).
+- **Textures:** a `.jbt` input is drawn alone as a centred 2D raw, unblended sprite. `--palette K` selects animation palette `K` (default `0`, for `jb-tex --frame`); `--zoom N` (`1..64`) sets `N x N` pixels per texel (default: the largest integer fitting nine tenths of the frame; `1` draws a 1:1 rectangle, larger zooms draw a scaled quad as `jb_draw_sprite` does).
+
+### Runtime switches (all verbs)
+
+The console look (`1x`, GTE path, switches off) is the default:
+
+| Option | Default | Effect |
+|---|---|---|
+| `--scale N` | `1` | Internal resolution (`1..8`). |
+| `--dither` | off | Enable 4x4 dithering (`jb_set_dither`). |
+| `--perspective` | off | Perspective-correct texturing. |
+| `--precise` | off | Precise sub-pixel vertices (above 1x). |
+| `--subdivision T` | `0` | Cut mesh edges longer than `T` 1x pixels (`0` off, or `8..1023`). |
+| `--widescreen` | off | 16:9 display width (`427 x 240` for 240 lines). |
+| `--geometry gte\|float` | `gte` | Friendly 3D geometry path. |
+| `--backend software\|vulkan` | `software` | Backend; falls back to software with a message on `stderr` if `jitterbug_vk` or a Vulkan device is unavailable. |
+| `--require-vulkan` | off | Require Vulkan with no fallback (exit status `1` if unavailable). |
+| `--threads N` | `0` | Rasterising threads (`0` auto, or `1..64`); output is identical at every count. |
+| `--size WxH` | `320x240` | Display size in 1x pixels (up to `1024x512`). |
+| `--clear RRGGBB` | `202838` | Frame clear colour in hex (optional leading `#`). |
+| `--max-primitives N` | `8192` | `jb_config.max_primitives` (`1..4194304`); smaller limits test full-frame refusals. |
+| `--ot-size N` | `1024` | `jb_config.ot_size` (`1..65536`). |
+
+### Verbs
+
+- **`png`:** writes one frame as PNGs — at least one of `-o FILE` (RGB frame at the active scale), `--ids FILE` (debug draw IDs in false colour: a per-ID hashed colour for each draw, black for clear/`JB_DEBUG_ID_NONE`, white for `JB_DEBUG_ID_CONSOLE` or `JB_DEBUG_ID_OTHER`), and `--buckets FILE` (3D bucket heatmap across the frame's used buckets: nearest red, through green, to farthest blue; black where no 3D draw is). Prints each written file and its dimensions.
+- **`sheet`:** renders one frame per cell across multiple runtime-switch combinations into a single PNG (`-o FILE` required), with each cell labelled above it in jitterbug's 8x8 bitmap font (for example `"2x gte precise"`). Without `--cell` or `--rows`/`--cols`, it draws 8 default cells in 4 columns: `base`, `dither`, `perspective`, `subdivision=32`, `2x`, `2x,precise`, `float`, `widescreen`.
+  - Pass `--cell SPEC` up to 64 times, or a grid via `--rows LIST --cols LIST` (specs separated by `/`, up to 64 cells total; cannot be combined with `--cell`), `--columns N` (default `4`, or the `--cols` count) and `--cell-scale N` (`1..8`, default `1`).
+  - A `SPEC` is a comma-separated list of changes over the command-line switches: `base` (or `-`), `Nx` or `scale=N`, `dither`, `precise`, `perspective` (`persp`), `widescreen` (`16:9`) — each boolean also accepting `=on`, `=1`, `=off`, `=0` or `no-NAME` — `subdivision=T` (`subdiv=T`, `off`/`0` or `8..1023`), `gte`, `float`, `geometry=gte|float`.
+  - Cells are rescaled to `--cell-scale`: higher-scale cells whose scale is a multiple of `--cell-scale` average whole `k x k` blocks, lower-scale cells repeat pixels, and non-multiples take the nearest pixel. Columns expand to their widest cell (such as a `16:9` cell), left-aligned. Prints the output file, dimensions and cell count.
+- **`inspect`:** draws the frame with debug draw IDs enabled (changing no pixels) and writes a structured report to `stdout` (and optional `-o`, `--ids`, `--buckets` PNGs):
+  - Options: `--json` (JSON instead of text), `--at X,Y` (up to 64 pixel probes at scaled frame coordinates, printing colour and the draw that wrote it), `--fail-on-undrawn` (exit status `4` when any recorded draw shows no pixel), and `--limit N` (draws and undrawn entries listed in text output; default `40`, `0` for all; JSON always lists all).
+  - The report covers: input and texture slots, settings, frame size and clear colour, backend, camera and model bounds (for meshes), full `jb_frame_stats` counts (draw calls, refusals by result with the first refusal's function and detail, mesh faces given/recorded/clipped/subdivided, unrecorded counts by reason with the unexamined-faces note when the frame filled, records by layer, bucket range), pixel totals by writer, every draw with an ID (`id`, `kind`, `face`, `material`, `bucket`, `otz`, `records`, `pixels`, flags `clipped`/`subdivided`/`sort-point`/`buckets`/`blended`), and undrawn draws.
+  - Because semi-transparent pixels write no debug ID, a mesh with blended materials is rendered a second time with blending off to report `unblended` pixel counts; a draw is counted undrawn only if it shows in neither. Up to the first 256 undrawn mesh faces are each drawn alone with blending off and classified as `"hidden"` (draws pixels alone: overdrawn or sorted behind) or `"no pixels"` (too small/thin to cover a pixel or only transparent texels; beyond 256: `"not drawn alone"`).
+  - `--json` emits one JSON object with keys `tool`, `version`, `input`, `settings`, `backend`, `frame`, `camera` (present for meshes), `stats`, `pixels`, `draws`, `undrawn`, `at` and `status`.
+
+### Exit statuses and determinism
+
+| Status | Meaning |
+|---|---|
+| `0` | Done. |
+| `1` | Input could not be read or loaded, output could not be written, or no context/frame could be made (message on `stderr`). |
+| `2` | Invalid command line. |
+| `3` | Library refused calls while drawing (in any cell of a `sheet`; new failures only, as `jb_frame_stats` counts them). Outputs and report are still written; `stderr` names the first refusal. |
+| `4` | `inspect --fail-on-undrawn` found draws that recorded primitives but showed no pixel (`3` takes precedence over `4`). |
+
+All PNGs and reports are byte-for-byte deterministic for the same inputs and options across platforms, thread counts and backends (only the backend name in the report differs between software and Vulkan).
 
 ## `jb-bench`
 

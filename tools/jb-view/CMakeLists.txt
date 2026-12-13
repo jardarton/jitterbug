@@ -29,10 +29,26 @@ if(NOT JB_TESTS)
   return()
 endif()
 
+# jb-view-probe (probe.c): the tests' look at the PNGs, pixel by pixel, and
+# their truncated files.
+add_executable(jb-view-probe probe.c)
+target_link_libraries(jb-view-probe PRIVATE jb_tools jb_tools_png)
+set_target_properties(jb-view-probe PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+
+# jb_view_image (test_image.c): image.c's rescaling and allocation, pixel
+# by pixel.
+add_executable(test_jb_view_image test_image.c image.c)
+target_link_libraries(test_jb_view_image PRIVATE jb_tools)
+set_target_properties(test_jb_view_image PROPERTIES
+  C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+add_test(NAME jb_view_image COMMAND test_jb_view_image)
+
 # The tests, on assets made from tests/files/inputs by jb-tex and jb-mesh
-# (jb_view_assets, the fixture every other test needs), each command run
-# by check.cmake or jb_expect_status (tests/CMakeLists.txt) through
-# CMAKE_CROSSCOMPILING_EMULATOR where there is one (Node):
+# and from the OBJs written below (jb_view_assets, the fixture the others
+# need), each command run by check.cmake (which empties its directory
+# first, so no stale output can pass) or jb_expect_status
+# (tests/CMakeLists.txt), through CMAKE_CROSSCOMPILING_EMULATOR where there
+# is one (Node). jb-view-probe reads back the PNGs' pixels.
 #   jb_view_png, jb_view_png_texture, jb_view_sheet, jb_view_sheet_grid,
 #   jb_view_inspect, jb_view_inspect_texture
 #                       each verb on a mesh with its texture and on a
@@ -41,117 +57,245 @@ endif()
 #                       twice, at 1 thread and at 4, with every switch on
 #   jb_view_refused     a frame too small for the mesh (--max-primitives):
 #                       jb_draw_mesh refused, status 3
-#   jb_view_undrawn     a quad hidden behind another (hidden.obj, below):
-#                       reported as hidden, and --fail-on-undrawn gives
-#                       status 4
-#   jb_view_usage, jb_view_bad_input, jb_view_bad_palette, jb_view_help
-#                       the command line's refusals (status 2), an input
-#                       that is not a .jbm or .jbt and a palette it lacks
-#                       (status 1), and the usage text
-#   jb_view_fallback    --backend vulkan without a Vulkan backend (the
-#                       emscripten stub, or a build without jitterbug_vk):
-#                       drawn on the software one, said so on stderr
-#   jb_view_json        inspect --json is valid JSON (python3 -m json.tool;
-#                       where python3 is found)
+#   jb_view_undrawn     a quad hidden behind another (hidden.obj): reported
+#                       as hidden, and --fail-on-undrawn gives status 4
+#   jb_view_nopixels    a sliver that covers no pixel (nopix.obj): reported
+#                       as having no pixels, status 4
+#   jb_view_translucent the two quads, both blended: neither is undrawn
+#                       (each shows with its own blending off, the other
+#                       still blended), the pixel in the middle has no ID
+#   jb_view_buckets     the first-bucket map: a ramp of colours, and a
+#                       face cut into polygons of several buckets hatched
+#   jb_view_sheet_large a sheet over the 256 MiB budget, refused before
+#                       anything is drawn (on wasm32 too)
+#   jb_view_sheet_labels  a 1 x 1 display: the labels still drawn whole
+#   jb_view_truncated_jbm, jb_view_truncated_jbt
+#                       files with the right magic, cut short: status 1
+#   jb_view_camera_fov, jb_view_camera_far
+#                       a field of view too narrow to frame (status 2,
+#                       naming --fov); a target and distance far out but
+#                       representable in float, which draws
+#   jb_view_strict, jb_view_strict_empty
+#                       --strict: a slot given the checker, nothing drawn
+#   jb_view_usage, jb_view_option_value, jb_view_same_path,
+#   jb_view_require_conflict, jb_view_require_conflict2, jb_view_dashdash,
+#   jb_view_bad_input, jb_view_bad_palette, jb_view_help
+#                       the command line: refusals (status 2), "--" before
+#                       a file named with a '-', an input that is not a
+#                       .jbm or .jbt and a palette it lacks (status 1), and
+#                       the usage text
+#   jb_view_stdout_full stdout that takes nothing (/dev/full): status 1
+#   jb_view_fallback, jb_view_require_fails
+#                       without a Vulkan backend (the emscripten stub, or
+#                       a build without jitterbug_vk): --backend vulkan
+#                       draws on software and says so; --require-vulkan
+#                       fails
+#   jb_view_json, jb_view_json_values
+#                       inspect --json is valid JSON, and its values read
+#                       back (a UTF-8 path among them), where python3 is
 #   jb_view_vk          on Vulkan (--require-vulkan, in the Vulkan tests'
-#                       environment: jb_vk_force_tests), the same PNGs as the
-#                       software backend's
+#                       environment: jb_vk_force_tests), the same PNGs,
+#                       first-bucket map and JSON report (but for its
+#                       backend) as the software backend's
 set(_jv_dir ${CMAKE_CURRENT_BINARY_DIR}/test)
+set(_jv_a ${_jv_dir}/assets)
 set(_jv_in ${PROJECT_SOURCE_DIR}/tests/files/inputs)
 set(_jv_check ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/check.cmake --)
 set(_jv ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:jb-view>)
+set(_jv_probe ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:jb-view-probe>)
 set(_jv_tex ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:jb-tex>)
 set(_jv_mesh ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:jb-mesh>)
-set(_jv_box ${_jv_dir}/box.jbm ${_jv_dir}/rocks8.jbt)
+set(_jv_box ${_jv_a}/box.jbm ${_jv_a}/rocks8.jbt)
 set(_jv_tests)
+set(_jv_ok NOT "Sanitizer|runtime error")
 
-# A quad wholly behind a larger one from the default view, for the undrawn
-# report: written here, as text, and converted by jb_view_assets.
-file(WRITE ${_jv_dir}/hidden.obj
+# The OBJs, written here as text and converted by jb_view_assets: a quad
+# wholly behind a larger one from the default view, and a sliver beside a
+# quad that covers no pixel.
+file(WRITE ${_jv_dir}/src/hidden.obj
   "# jb-view's tests: a small quad hidden behind a large one\n"
   "v -40 -40 0\nv 40 -40 0\nv 40 40 0\nv -40 40 0\n"
   "v -10 -10 -20\nv 10 -10 -20\nv 10 10 -20\nv -10 10 -20\n"
   "usemtl front\nf 1 2 3 4\nusemtl back\nf 5 6 7 8\n")
+file(WRITE ${_jv_dir}/src/nopix.obj
+  "# jb-view's tests: a quad, and a sliver that covers no pixel\n"
+  "v -40 -40 0\nv 40 -40 0\nv 40 40 0\nv -40 40 0\n"
+  "v 60 10 0\nv 100 11 0\nv 80 11 0\n"
+  "usemtl quad\nf 1 2 3 4\nusemtl speck\nf 5 6 7\n")
 
 add_test(NAME jb_view_assets
-  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/assets ${_jv_check}
-    ${_jv_tex} ${_jv_in}/rocks.png ${_jv_dir}/rocks8.jbt
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_a} ${_jv_check}
+    ${_jv_tex} ${_jv_in}/rocks.png ${_jv_a}/rocks8.jbt
     --then ${_jv_tex} --depth 4 --frame ${_jv_in}/water1.png --frame ${_jv_in}/water2.png
-      ${_jv_in}/water0.png ${_jv_dir}/water4.jbt
-    --then ${_jv_mesh} --texture stone=${_jv_dir}/rocks8.jbt ${_jv_in}/box.obj ${_jv_dir}/box.jbm
-    --then ${_jv_mesh} ${_jv_dir}/hidden.obj ${_jv_dir}/hidden.jbm)
+      ${_jv_in}/water0.png ${_jv_a}/water4.jbt
+    --then ${_jv_mesh} --texture stone=${_jv_a}/rocks8.jbt ${_jv_in}/box.obj ${_jv_a}/box.jbm
+    --then ${_jv_mesh} ${_jv_dir}/src/hidden.obj ${_jv_a}/hidden.jbm
+    --then ${_jv_mesh} --blend *=half ${_jv_dir}/src/hidden.obj ${_jv_a}/translucent.jbm
+    --then ${_jv_mesh} --double-sided * ${_jv_dir}/src/nopix.obj ${_jv_a}/nopix.jbm
+    --then ${_jv_probe} head 100 ${_jv_a}/box.jbm ${_jv_a}/truncated.jbm
+    --then ${_jv_probe} head 40 ${_jv_a}/water4.jbt ${_jv_a}/truncated.jbt
+    --then ${CMAKE_COMMAND} -E copy ${_jv_a}/box.jbm ${_jv_a}/-box.jbm
+    --then ${CMAKE_COMMAND} -E copy ${_jv_a}/box.jbm "${_jv_a}/bé.jbm")
 set_tests_properties(jb_view_assets PROPERTIES FIXTURES_SETUP jb_view)
 
+# Each verb.
 add_test(NAME jb_view_png
-  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/png "-DOUTPUT=box\\.png: 320 x 240" ${_jv_check}
-    ${_jv} png ${_jv_box} -o ${_jv_dir}/box.png --ids ${_jv_dir}/box-ids.png
-      --buckets ${_jv_dir}/box-buckets.png)
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/png
+    "-DOUTPUT_0=box\\.png: 320 x 240\n.*box-ids\\.png: 320 x 240 \\(draw IDs\\)\n.*box-buckets\\.png: 320 x 240 \\(first-bucket map\\)"
+    "-DOUTPUT_1=size 320 x 240\nat 160,120 [0-9a-f]+\ncount 000000 [1-9]"
+    ${_jv_check}
+    ${_jv} png ${_jv_box} -o ${_jv_dir}/png/box.png --ids ${_jv_dir}/png/box-ids.png
+      --buckets ${_jv_dir}/png/box-buckets.png
+    --then ${_jv_probe} png ${_jv_dir}/png/box-ids.png --at 160,120 --count 000000)
 add_test(NAME jb_view_png_texture
-  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/png-texture "-DOUTPUT=water\\.png: 320 x 240"
-    ${_jv_check} ${_jv} png ${_jv_dir}/water4.jbt --palette 2 -o ${_jv_dir}/water.png)
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/png-texture "-DOUTPUT_0=water\\.png: 320 x 240"
+    ${_jv_check} ${_jv} png ${_jv_a}/water4.jbt --palette 2 -o ${_jv_dir}/png-texture/water.png)
 add_test(NAME jb_view_sheet
   COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/sheet "-DOUTPUT=sheet\\.png: [0-9]+ x [0-9]+, 8 cells"
-    ${_jv_check} ${_jv} sheet ${_jv_box} -o ${_jv_dir}/sheet.png)
+    ${_jv_check} ${_jv} sheet ${_jv_box} -o ${_jv_dir}/sheet/sheet.png)
 add_test(NAME jb_view_sheet_grid
-  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/sheet-grid "-DOUTPUT=grid\\.png: [0-9]+ x [0-9]+, 6 cells"
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/sheet-grid
+    "-DOUTPUT=grid\\.png: [0-9]+ x [0-9]+, 6 cells"
     ${_jv_check} ${_jv} sheet ${_jv_box} --rows 1x/2x,precise --cols base/dither/persp,subdiv=16
-      --cell-scale 2 -o ${_jv_dir}/grid.png)
+      --cell-scale 2 -o ${_jv_dir}/sheet-grid/grid.png)
 add_test(NAME jb_view_inspect
   COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/inspect
-    "-DOUTPUT=refused:  0 calls.*undrawn:  0 draws.*at \\(160, 120\\): colour [0-9a-f]+, id [0-9]+, mesh face.*status:   0"
-    ${_jv_check} ${_jv} inspect ${_jv_box} --at 160,120)
+    "-DOUTPUT=refused:  0 calls.*no ID \\(the clear, or only blended writes\\).*undrawn:  0 draws.*at \\(160, 120\\): colour [0-9a-f]+, id [0-9]+, mesh face.*at \\(2, 2\\): colour [0-9a-f]+, no ID.*status:   0"
+    ${_jv_check} ${_jv} inspect ${_jv_box} --at 160,120 --at 2,2)
 add_test(NAME jb_view_inspect_texture
   COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/inspect-texture
     "-DOUTPUT=texture, 16 x 16, 4-bit, 3 palettes \\(showing 1\\).*1 with an ID"
-    ${_jv_check} ${_jv} inspect ${_jv_dir}/water4.jbt --palette 1)
+    ${_jv_check} ${_jv} inspect ${_jv_a}/water4.jbt --palette 1)
 list(APPEND _jv_tests jb_view_png jb_view_png_texture jb_view_sheet jb_view_sheet_grid
   jb_view_inspect jb_view_inspect_texture)
 
 # Determinism: every switch on, run at 1 thread and at 4.
 set(_jv_all --scale 2 --dither --perspective --precise --subdivision 16 --geometry float
   --widescreen --rotate 10,20,0)
+set(_s ${_jv_dir}/same)
 add_test(NAME jb_view_same
-  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/same
-    "-DSAME=${_jv_dir}/same/a.png|${_jv_dir}/same/b.png|${_jv_dir}/same/a-ids.png|${_jv_dir}/same/b-ids.png|${_jv_dir}/same/stdout-1.txt|${_jv_dir}/same/stdout-3.txt|${_jv_dir}/same/a-sheet.png|${_jv_dir}/same/b-sheet.png"
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_s}
+    "-DSAME=${_s}/a.png|${_s}/b.png|${_s}/a-ids.png|${_s}/b-ids.png|${_s}/a-b.png|${_s}/b-b.png|${_s}/stdout-1.txt|${_s}/stdout-3.txt|${_s}/a-sheet.png|${_s}/b-sheet.png"
     ${_jv_check}
-    ${_jv} png ${_jv_box} ${_jv_all} --threads 1 -o ${_jv_dir}/same/a.png
-      --ids ${_jv_dir}/same/a-ids.png
+    ${_jv} png ${_jv_box} ${_jv_all} --threads 1 -o ${_s}/a.png --ids ${_s}/a-ids.png
+      --buckets ${_s}/a-b.png
     --then ${_jv} inspect --json ${_jv_box} ${_jv_all} --threads 1 --at 300,200
-    --then ${_jv} png ${_jv_box} ${_jv_all} --threads 4 -o ${_jv_dir}/same/b.png
-      --ids ${_jv_dir}/same/b-ids.png
+    --then ${_jv} png ${_jv_box} ${_jv_all} --threads 4 -o ${_s}/b.png --ids ${_s}/b-ids.png
+      --buckets ${_s}/b-b.png
     --then ${_jv} inspect --json ${_jv_box} ${_jv_all} --threads 4 --at 300,200
-    --then ${_jv} sheet ${_jv_box} --threads 1 -o ${_jv_dir}/same/a-sheet.png
-    --then ${_jv} sheet ${_jv_box} --threads 4 -o ${_jv_dir}/same/b-sheet.png)
+    --then ${_jv} sheet ${_jv_box} --threads 1 -o ${_s}/a-sheet.png
+    --then ${_jv} sheet ${_jv_box} --threads 4 -o ${_s}/b-sheet.png)
 list(APPEND _jv_tests jb_view_same)
 
+# What inspect finds.
 jb_expect_status(jb_view_refused 3
   "refused:  1 call: out of memory 1.  first:  jb_draw_mesh: the frame is full.*max_primitives.*[1-9][0-9]* dropped \\(frame full\\).  dropped: .*not examined.*status:   3 \\(calls refused\\)"
-  NOT "Sanitizer|runtime error"
-  COMMAND jb-view inspect --max-primitives 2 ${_jv_box})
+  ${_jv_ok} COMMAND jb-view inspect --max-primitives 2 ${_jv_box})
 jb_expect_status(jb_view_undrawn 4
   "undrawn:  1 draw recorded primitives but show no pixel.* 2 mesh face +1 +1 +[0-9]+: hidden.*status:   4"
-  NOT "Sanitizer|runtime error"
-  COMMAND jb-view inspect --fail-on-undrawn ${_jv_dir}/hidden.jbm)
+  ${_jv_ok} COMMAND jb-view inspect --fail-on-undrawn ${_jv_a}/hidden.jbm)
+jb_expect_status(jb_view_nopixels 4
+  "undrawn:  1 draw recorded primitives but show no pixel.* 2 mesh face +1 +1 +[0-9]+: no pixels.*status:   4"
+  ${_jv_ok} COMMAND jb-view inspect --fail-on-undrawn ${_jv_a}/nopix.jbm)
+jb_expect_status(jb_view_translucent 0
+  "\"no_id\": 76800.*\"pixels_unblended_in_place\": [1-9][0-9]*.*\"pixels_unblended_in_place\": [1-9][0-9]*.*\"undrawn\": \\[\\].*\"x\": 160, \"y\": 120, \"colour\": \"[0-9a-f]+\", \"id\": 0, \"what\": \"no id\".*\"status\": 0"
+  ${_jv_ok}
+  COMMAND jb-view inspect --json --fail-on-undrawn --at 160,120 ${_jv_a}/translucent.jbm)
+list(APPEND _jv_tests jb_view_refused jb_view_undrawn jb_view_nopixels jb_view_translucent)
+
+# The first-bucket map: the box's faces in several colours of the ramp;
+# close up on the float path, the face filling the frame cut into polygons
+# of several buckets (inspect: "buckets"), hatched with white.
+add_test(NAME jb_view_buckets
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/buckets
+    "-DOUTPUT_1=colours ([4-9]|[1-9][0-9]+)\ncount ffffff 0"
+    "-DOUTPUT_2=mesh face +1 .* clipped buckets"
+    "-DOUTPUT_4=count ffffff [1-9][0-9]*\ncount 0000ff [1-9][0-9]*"
+    ${_jv_check}
+    ${_jv} png ${_jv_box} --buckets ${_jv_dir}/buckets/box.png
+    --then ${_jv_probe} png ${_jv_dir}/buckets/box.png --colours --count ffffff
+    --then ${_jv} inspect ${_jv_box} --geometry float --distance 55
+    --then ${_jv} png ${_jv_box} --geometry float --distance 55
+      --buckets ${_jv_dir}/buckets/near.png
+    --then ${_jv_probe} png ${_jv_dir}/buckets/near.png --count ffffff --count 0000ff)
+list(APPEND _jv_tests jb_view_buckets)
+
+# Sheets: too large (refused before drawing), and labels on cells too small
+# for them (each column as wide as its label: ink of the label's colour,
+# efefef, in the label strip above the 1 x 1 cell).
+jb_expect_status(jb_view_sheet_large 1
+  "the sheet would be [0-9]+ x [0-9]+ pixels \\([0-9]+ MiB\\): .*256 MiB"
+  ${_jv_ok}
+  COMMAND jb-view sheet ${_jv_box} --size 1024x512 --cell-scale 8 --cell base --cell base
+    --cell base -o ${_jv_dir}/never.png)
+add_test(NAME jb_view_sheet_labels
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/sheet-labels
+    "-DOUTPUT_0=s\\.png: 180 x 21, 1 cells"
+    "-DOUTPUT_1=count efefef [1-9][0-9]*"
+    ${_jv_check}
+    ${_jv} sheet ${_jv_a}/hidden.jbm --size 1x1 --cell 2x,precise,dither
+      -o ${_jv_dir}/sheet-labels/s.png
+    --then ${_jv_probe} png ${_jv_dir}/sheet-labels/s.png --count efefef 4,4,96,12)
+list(APPEND _jv_tests jb_view_sheet_large jb_view_sheet_labels)
+
+# Broken inputs and cameras.
+jb_expect_status(jb_view_truncated_jbm 1 "truncated\\.jbm: (jb_mesh_load_mem: |shorter|its texture slots)"
+  ${_jv_ok} COMMAND jb-view png ${_jv_a}/truncated.jbm -o ${_jv_dir}/never.png)
+jb_expect_status(jb_view_truncated_jbt 1 "truncated\\.jbt: jb_texture_parse: "
+  ${_jv_ok} COMMAND jb-view png ${_jv_a}/truncated.jbt -o ${_jv_dir}/never.png)
+jb_expect_status(jb_view_camera_fov 2 "no camera can be made: --fov 1e-38: "
+  ${_jv_ok} COMMAND jb-view png ${_jv_box} --fov 1e-38 -o ${_jv_dir}/never.png)
+jb_expect_status(jb_view_camera_far 0 "camera:   eye \\(100000002004087734272\\.00"
+  ${_jv_ok} COMMAND jb-view inspect ${_jv_box} --target 1e20,0,0 --distance 2e20 --yaw 0)
+jb_expect_status(jb_view_strict 5 "--strict: 1 texture slot drawn with the checker.*status:   5"
+  ${_jv_ok} COMMAND jb-view inspect --strict ${_jv_a}/box.jbm)
+jb_expect_status(jb_view_strict_empty 5 "--strict: nothing drawn"
+  ${_jv_ok} COMMAND jb-view png --strict ${_jv_box} --distance 1 -o ${_jv_dir}/strict.png)
+list(APPEND _jv_tests jb_view_truncated_jbm jb_view_truncated_jbt jb_view_camera_fov
+  jb_view_camera_far jb_view_strict jb_view_strict_empty)
+
+# The command line.
 jb_expect_status(jb_view_usage 2 "--bogus: not an option"
-  NOT "Sanitizer|runtime error"
-  COMMAND jb-view png --bogus ${_jv_box} -o ${_jv_dir}/never.png)
+  ${_jv_ok} COMMAND jb-view png --bogus ${_jv_box} -o ${_jv_dir}/never.png)
+jb_expect_status(jb_view_option_value 2 "-o needs a value, not the option \"--ids\""
+  ${_jv_ok} COMMAND jb-view png ${_jv_box} -o --ids ${_jv_dir}/never.png)
+jb_expect_status(jb_view_same_path 2 "-o and --ids are the same file"
+  ${_jv_ok} COMMAND jb-view png ${_jv_box} -o ${_jv_dir}/never.png --ids ${_jv_dir}/never.png)
+jb_expect_status(jb_view_require_conflict 2 "--require-vulkan and --backend software"
+  ${_jv_ok} COMMAND jb-view inspect --require-vulkan --backend software ${_jv_box})
+jb_expect_status(jb_view_require_conflict2 2 "--require-vulkan and --backend software"
+  ${_jv_ok} COMMAND jb-view inspect --backend software --require-vulkan ${_jv_box})
+jb_expect_status(jb_view_dashdash 0 "dash\\.png: 320 x 240"
+  ${_jv_ok}
+  COMMAND jb-view png -o ${_jv_dir}/dash.png -- ${_jv_a}/-box.jbm ${_jv_a}/rocks8.jbt)
 jb_expect_status(jb_view_bad_input 1 "box\\.obj: neither a \\.jbm mesh nor a \\.jbt texture"
-  NOT "Sanitizer|runtime error"
-  COMMAND jb-view png ${_jv_in}/box.obj -o ${_jv_dir}/never.png)
+  ${_jv_ok} COMMAND jb-view png ${_jv_in}/box.obj -o ${_jv_dir}/never.png)
 jb_expect_status(jb_view_bad_palette 1 "--palette 3: .*water4\\.jbt has 3 palettes \\(0\\.\\.2\\)"
-  NOT "Sanitizer|runtime error"
-  COMMAND jb-view png ${_jv_dir}/water4.jbt --palette 3 -o ${_jv_dir}/never.png)
-jb_expect_status(jb_view_help 0 "Exit status:.*--fail-on-undrawn"
-  NOT "Sanitizer|runtime error"
-  COMMAND jb-view --help)
-list(APPEND _jv_tests jb_view_refused jb_view_undrawn jb_view_usage jb_view_bad_input
+  ${_jv_ok} COMMAND jb-view png ${_jv_a}/water4.jbt --palette 3 -o ${_jv_dir}/never.png)
+jb_expect_status(jb_view_help 0 "Exit status:.*--fail-on-undrawn.*--strict"
+  ${_jv_ok} COMMAND jb-view --help)
+list(APPEND _jv_tests jb_view_usage jb_view_option_value jb_view_same_path
+  jb_view_require_conflict jb_view_require_conflict2 jb_view_dashdash jb_view_bad_input
   jb_view_bad_palette)
+
+# stdout that takes nothing (where /dev/full exists; not on Windows nor
+# under Node): status 1, also with calls refused.
+if(EXISTS /dev/full AND NOT WIN32 AND NOT EMSCRIPTEN)
+  add_test(NAME jb_view_stdout_full
+    COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/stdout-full -DSTDOUT_FILE=/dev/full -DSTATUS=1
+      "-DOUTPUT=cannot write to stdout" ${_jv_check}
+      ${_jv} inspect ${_jv_box}
+      --then ${_jv} inspect --max-primitives 2 ${_jv_box})
+  list(APPEND _jv_tests jb_view_stdout_full)
+endif()
 
 if(EMSCRIPTEN OR NOT TARGET jitterbug_vk)
   jb_expect_status(jb_view_fallback 0 "drawing on the software backend.*backend:  software"
-    NOT "Sanitizer|runtime error"
-    COMMAND jb-view inspect --backend vulkan ${_jv_box})
-  list(APPEND _jv_tests jb_view_fallback)
+    ${_jv_ok} COMMAND jb-view inspect --backend vulkan ${_jv_box})
+  jb_expect_status(jb_view_require_fails 1
+    "(cannot make a context: .*\\(on Vulkan\\)|this build has no Vulkan backend)"
+    ${_jv_ok} COMMAND jb-view inspect --require-vulkan ${_jv_box})
+  list(APPEND _jv_tests jb_view_fallback jb_view_require_fails)
 endif()
 
 find_program(JB_VIEW_PYTHON NAMES python3)
@@ -161,23 +305,35 @@ if(JB_VIEW_PYTHON)
       ${_jv_check}
       ${_jv} inspect --json ${_jv_box} --at 160,120 --at 0,0 --at 5000,5
       --then ${_jv} inspect --json --max-primitives 2 ${_jv_box}
-      --then ${_jv} inspect --json ${_jv_dir}/water4.jbt --palette 2 --at 160,120)
-  list(APPEND _jv_tests jb_view_json)
+      --then ${_jv} inspect --json ${_jv_a}/water4.jbt --palette 2 --at 160,120)
+  add_test(NAME jb_view_json_values
+    COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/json-values "-DSTATUS=0|0"
+      "-DOUTPUT_1=values read back" ${_jv_check}
+      ${_jv} inspect --json "${_jv_a}/bé.jbm" ${_jv_a}/rocks8.jbt --at 160,120
+      --then ${JB_VIEW_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/json_check.py
+        ${_jv_dir}/json-values/stdout-0.txt "bé.jbm")
+  list(APPEND _jv_tests jb_view_json jb_view_json_values)
 else()
-  message(STATUS "No python3: skipping jb_view_json")
+  message(STATUS "No python3: skipping jb_view_json and jb_view_json_values")
 endif()
 
 if(TARGET jitterbug_vk AND NOT EMSCRIPTEN AND COMMAND jb_vk_force_tests)
   set(_jv_vk --scale 2 --dither --perspective --precise --subdivision 16)
+  set(_k ${_jv_dir}/vk)
   add_test(NAME jb_view_vk
-    COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/vk
-      "-DSAME=${_jv_dir}/vk/soft.png|${_jv_dir}/vk/vk.png|${_jv_dir}/vk/soft-ids.png|${_jv_dir}/vk/vk-ids.png|${_jv_dir}/vk/soft-sheet.png|${_jv_dir}/vk/vk-sheet.png"
+    COMMAND ${CMAKE_COMMAND} -DDIR=${_k}
+      "-DSAME=${_k}/soft.png|${_k}/vk.png|${_k}/soft-ids.png|${_k}/vk-ids.png|${_k}/soft-b.png|${_k}/vk-b.png|${_k}/soft-sheet.png|${_k}/vk-sheet.png"
+      "-DSAME_TEXT=${_k}/stdout-4.txt|${_k}/stdout-5.txt" "-DIGNORE=\"backend\": "
+      "-DOUTPUT_5=\"backend\": \"Vulkan: "
       ${_jv_check}
-      ${_jv} png ${_jv_box} ${_jv_vk} -o ${_jv_dir}/vk/soft.png --ids ${_jv_dir}/vk/soft-ids.png
-      --then ${_jv} png ${_jv_box} ${_jv_vk} --require-vulkan -o ${_jv_dir}/vk/vk.png
-        --ids ${_jv_dir}/vk/vk-ids.png
-      --then ${_jv} sheet ${_jv_box} -o ${_jv_dir}/vk/soft-sheet.png
-      --then ${_jv} sheet ${_jv_box} --require-vulkan -o ${_jv_dir}/vk/vk-sheet.png)
+      ${_jv} png ${_jv_box} ${_jv_vk} -o ${_k}/soft.png --ids ${_k}/soft-ids.png
+        --buckets ${_k}/soft-b.png
+      --then ${_jv} png ${_jv_box} ${_jv_vk} --require-vulkan -o ${_k}/vk.png
+        --ids ${_k}/vk-ids.png --buckets ${_k}/vk-b.png
+      --then ${_jv} sheet ${_jv_box} -o ${_k}/soft-sheet.png
+      --then ${_jv} sheet ${_jv_box} --require-vulkan -o ${_k}/vk-sheet.png
+      --then ${_jv} inspect --json ${_jv_box} ${_jv_vk} --at 300,200
+      --then ${_jv} inspect --json ${_jv_box} ${_jv_vk} --require-vulkan --at 300,200)
   jb_vk_force_tests(jb_view_vk)
   list(APPEND _jv_tests jb_view_vk)
 endif()

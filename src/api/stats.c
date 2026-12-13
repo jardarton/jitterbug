@@ -11,8 +11,9 @@
 #include "api/frame.h"
 #include "api/stats.h"
 
-/* refused_results has a place for every jb_result. */
-typedef char jbi_results_fit[(int)JB_ERROR_DEVICE_LOST < (int)JB_STATS_RESULTS ? 1 : -1];
+/* refused_results has a place for every jb_result, the last
+   JB_ERROR_DEVICE_LOST (jb_result_string: create.c). */
+typedef char jbi_results_fit[(int)JB_STATS_RESULTS == (int)JB_ERROR_DEVICE_LOST + 1 ? 1 : -1];
 
 /* The counts of a frame that has recorded nothing yet. */
 static void reset(const struct jbi_api *a, jb_stats *s)

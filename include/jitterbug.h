@@ -3238,9 +3238,14 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  * made: for finding out why something is not on screen without watching
  * it (refused, culled, off the frame, empty, or dropped by a full frame),
  * with debug draw IDs off or on. Counting is always on, allocates nothing
- * and changes no pixel; the counts are the same on every backend, at
- * every scale and thread count and with every option, as they come from
- * the calls and their geometry alone.
+ * and changes no pixel. The counts come from the calls and their geometry
+ * alone, so the same calls give the same counts on every backend, at
+ * every scale and thread count, and with precise vertices,
+ * perspective-correct texturing, dithering, the CLUT cache, the frame
+ * alpha mode, depth export and debug draw IDs on or off. Settings that
+ * change the geometry change them as they change what is drawn
+ * (widescreen's frame width, the geometry path, subdivision, the camera),
+ * and so does a setting that makes a call refused.
  *
  * When they are counted: only in a frame. jb_begin_frame (one that
  * succeeds) sets every count to 0, the calls from then on count, and
@@ -3267,7 +3272,10 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  * that records none counts once, under one of:
  *   culled_back      a mesh face facing away (3D drawing: NCLIP's sign, or
  *                    a clipped face's triangles' orientation in view
- *                    space; a subdivided face's pieces each by its own);
+ *                    space; a subdivided face's pieces each by its own),
+ *                    also one facing the eye in one output only (whole
+ *                    pixels or sub-pixel positions) that records nothing
+ *                    in that output;
  *   culled_near      wholly nearer than the camera's near plane (behind
  *                    the eye too): a face cut away there, a billboard's
  *                    centre, a 3D line;
@@ -3280,16 +3288,19 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  *                    whose coordinates are not finite once transformed);
  *   empty            nothing to draw: a polygon with no area, a rectangle
  *                    of width or height 0, a text with no character that
- *                    has ink (empty, spaces and newlines), or a polygon the
- *                    frame's clipping leaves out as a sliver thinner than a
- *                    pixel where it is cut;
+ *                    has ink (empty, spaces and newlines), or a polygon in
+ *                    the frame that its clipping (2D drawing) leaves out:
+ *                    a sliver thinner than a pixel where it is cut, a piece
+ *                    whose rounding leaves it no area, or the smaller of a
+ *                    primitive's two polygons where they overlap;
  *   dropped_full     the frame was full (jb_config.max_primitives) when it
  *                    was to record its first primitive;
  * or, failing for any other reason (refused, or without memory for a
  * debug description or the font), under none of them. A face with more
  * than one reason (a quad, whose two triangles are judged apart, or a
- * subdivided face, whose pieces are) counts under the first of
- * culled_back, culled_near, culled_far, culled_outside, empty.
+ * subdivided face, whose pieces are, or one drawn in two outputs, each
+ * judged on its own positions) counts under the first of culled_back,
+ * culled_near, culled_far, culled_outside, empty.
  * A draw that finds the frame full stops there (The frame, Capacity); an
  * item that had recorded something by then counts as recorded. A mesh
  * draw stopped so counts its faces after that one as dropped_full too,
@@ -3297,8 +3308,10 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  * been culled); a mesh draw stopped by any other failure counts its faces
  * after that one nowhere.
  *
- * jb_stats's fields (ints and strings; it grows at its end between
- * releases):
+ * jb_stats is the library's to fill, at every release before 1.0 as the
+ * header has it (no ABI promise before 1.0). Once the ABI is stable its
+ * layout is fixed: a later release that has more to say adds another
+ * call, not fields. Its fields (ints and strings):
  *   frame             the number of frames ended on the context up to and
  *                     including this one: 1 for the first; 0 for none.
  *   device_lost       1 when the backend's device had failed (jb_check)
@@ -3324,9 +3337,9 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  *                     JB_ERROR_DEVICE_LOST (device_lost says that), count
  *                     nothing; a call that itself fails with
  *                     JB_ERROR_DEVICE_LOST (jb_set_scale) counts;
- *   refused_results   the same by result: refused_results[r] for
- *                     jb_result r (JB_STATS_RESULTS entries; [JB_OK]
- *                     is 0);
+ *   refused_results   the same by result: refused_results[r] for each
+ *                     jb_result r, JB_STATS_RESULTS of them (the last
+ *                     result, JB_ERROR_DEVICE_LOST, + 1); [JB_OK] is 0;
  *   first_refused_result    the first failure's result (JB_OK for none),
  *   first_refused_function  the name of the call that failed
  *                     ("jb_draw_mesh"), and
@@ -3356,7 +3369,7 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  *                     the smallest and largest bucket a scene record went
  *                     into (0 nearest), -1 with none.
  */
-enum { JB_STATS_RESULTS = 8 };
+enum { JB_STATS_RESULTS = JB_ERROR_DEVICE_LOST + 1 }; /* one for each jb_result */
 
 typedef struct jb_stats {
     int frame;

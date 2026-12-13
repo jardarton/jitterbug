@@ -178,6 +178,33 @@ static double window_depth(const jb_projection *p, double d)
     return f * (d - n) / ((f - n) * d);
 }
 
+/* The window depth a host writes for a jb_frame_depth value d, by the
+   header's branches, from the matrix's own float m[10] and m[14]. */
+static double host_window_depth(const jb_projection *p, float d, int zo)
+{
+    const jb_mat4 *m = zo ? &p->proj_zo : &p->proj;
+    double z;
+
+    if (!(d < INFINITY))
+        return 1;
+    if (d == 0.0f)
+        return 0;
+    z = (double)m->m[14] / (double)d - (double)m->m[10];
+    z = zo ? z : 0.5 * z + 0.5;
+    return z < 0 ? 0 : z > 1 ? 1 : z;
+}
+
+/* The window depth the host's own geometry has at view depth d, through
+   the matrix (as host_project, for a point on the axis). */
+static double matrix_window_depth(const jb_projection *p, double d, int zo)
+{
+    double eye[4], clip[4];
+
+    eye[0] = 0, eye[1] = 0, eye[2] = -d, eye[3] = 1;
+    mul4(zo ? &p->proj_zo : &p->proj, eye, clip);
+    return zo ? clip[2] / clip[3] : (clip[2] / clip[3] + 1) * 0.5;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Cameras, and the camera's own axes (computed here, not from view) */
 
@@ -204,6 +231,21 @@ static jb_camera camera_b(void)
     c.z_near = 20;
     c.z_far = 3000;
     return c;
+}
+
+/* H 255.5: a tie, 256 on the GTE path (halves away from zero), 255.5 on
+   the float one. */
+static jb_camera camera_c(void)
+{
+    jb_camera c = camera_a();
+
+    c.projection = 255.5f;
+    return c;
+}
+
+static jb_camera camera_n(int cam)
+{
+    return cam == 1 ? camera_b() : cam == 2 ? camera_c() : camera_a();
 }
 
 typedef struct axes {
@@ -372,6 +414,15 @@ static void fields(void)
     near_d("a float: clip_near", p.clip_near, 32, 0);
     near_d("a float: h", p.h, 256, 0);
     expect_ok("gte", jb_set_geometry(jb, JB_GEOMETRY_GTE));
+    /* H 255.5, a tie: 256 on the GTE path, 255.5 on the float one. */
+    c = camera_c();
+    expect_ok("camera c", jb_set_camera(jb, &c));
+    jb_frame_projection(jb, &p);
+    near_d("c: GTE h, the tie away from zero", p.h, 256, 0);
+    expect_ok("float", jb_set_geometry(jb, JB_GEOMETRY_FLOAT));
+    jb_frame_projection(jb, &p);
+    near_d("c: float h", p.h, 255.5, 0);
+    expect_ok("gte", jb_set_geometry(jb, JB_GEOMETRY_GTE));
     /* z_far 3000: GTE units x 8 */
     c = camera_b();
     expect_ok("camera b", jb_set_camera(jb, &c));
@@ -489,19 +540,29 @@ static void errors(void)
 /* ------------------------------------------------------------------------ */
 /* Markers */
 
-/* A right triangle with its right angle at the origin, its legs k along
-   x and k down y: on the screen, a corner with a horizontal top edge and
-   a vertical left one. */
-static void draw_marker(jb_context *jb, const axes *a, dvec v, int k)
+/* A right triangle with its right angle at view-space v, its legs k
+   along x and k down y: on the screen, a corner with a horizontal top edge
+   and a vertical left one. With half (sc the GTE scale), the triangle is
+   half a GTE unit nearer than v, its mesh scaled by 1 / (2 sc) and lifted
+   one unit: on the GTE path its depth sums then end in a half, so SZ
+   (rounded down) is not the depth. Returns the view-space corner. */
+static dvec draw_marker(jb_context *jb, const axes *a, dvec v, int k, int half, double sc)
 {
     jb_gte_vec pos[3];
     static const jb_mesh_face face = {{0, 1, 2, 0}, 3, 0};
-    jb_mat4 model = model_at(a, v);
+    jb_mat4 model = model_at(a, v), s = jb_mat4_scale(1, 1, 1);
+    int m = half ? (int)(2 * sc) : 1;
 
+    if (half) {
+        s = jb_mat4_scale((float)(0.5 / sc), (float)(0.5 / sc), (float)(0.5 / sc));
+        model = jb_mat4_mul(&model, &s);
+    }
     memset(pos, 0, sizeof pos);
-    pos[1].x = (int16_t)k;
-    pos[2].y = (int16_t)-k;
+    pos[0].z = pos[1].z = pos[2].z = (int16_t)(half ? 1 : 0);
+    pos[1].x = (int16_t)(k * m);
+    pos[2].y = (int16_t)(-k * m);
     draw_mesh(jb, pos, 3, &face, 1, &model, "marker");
+    return dv(v.x, v.y, v.z + (half ? 0.5 / sc : 0));
 }
 
 /* The GTE's own whole-pixel position of view-space v (GTE units: v x
@@ -521,9 +582,10 @@ static void gte_whole(jb_context *g, const jb_projection *p, dvec v, int *x, int
     jb_gte_write(g, JB_GTE_H, (uint32_t)p->h);
     jb_gte_write(g, JB_GTE_OFX, (uint32_t)(int32_t)(p->center_x * 65536));
     jb_gte_write(g, JB_GTE_OFY, (uint32_t)(int32_t)(p->center_y * 65536));
-    in.x = (int16_t)(v.x * p->gte_scale);
-    in.y = (int16_t)(-v.y * p->gte_scale);
-    in.z = (int16_t)(-v.z * p->gte_scale);
+    /* the GTE's IR and SZ: its sums rounded down */
+    in.x = (int16_t)floor(v.x * p->gte_scale + 1e-9);
+    in.y = (int16_t)floor(-v.y * p->gte_scale + 1e-9);
+    in.z = (int16_t)floor(-v.z * p->gte_scale + 1e-9);
     jb_gte_project(g, &in, 1, &sxy, &z, NULL);
     *x = JB_GTE_SX(sxy);
     *y = JB_GTE_SY(sxy);
@@ -576,7 +638,7 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
 {
     static const double depths[] = {150.25, 700.5, 1333.25, 2210.75};
     jb_context *jb = make(scale), *g = make(1);
-    jb_camera c = cam ? camera_b() : camera_a();
+    jb_camera c = camera_n(cam);
     axes a = axes_of(&c);
     jb_projection p;
     const uint8_t *px;
@@ -586,7 +648,7 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
     dvec pts[9];
     int ks[9];
 
-    snprintf(what, sizeof what, "markers %dx cam %c %s%s%s", scale, cam ? 'b' : 'a',
+    snprintf(what, sizeof what, "markers %dx cam %c %s%s%s", scale, 'a' + cam,
              geometry ? "float" : "GTE", wide ? " 16:9" : "", precise ? " precise" : "");
     jb_set_geometry(jb, geometry);
     jb_set_widescreen(jb, wide);
@@ -599,7 +661,8 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
     check("subpixel", p.subpixel, precise && scale > 1);
     /* A 3 x 3 grid of points over the frame, at fractional positions and
        depths from 150 to 2210, each a whole GTE unit (1/8 or 1/4 of a
-       world unit) in view space. */
+       world unit) in view space; every other one half a unit nearer
+       (draw_marker). */
     for (j = 0; j < 3; ++j)
         for (i = 0; i < 3; ++i) {
             double d = depths[(i + j) % 4], sx = p.width * (0.15 + 0.33 * i) + 0.37 * i + 0.21;
@@ -607,10 +670,9 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
             dvec v = dv(floor((sx - p.center_x) * d / p.h * q + 0.5) / q,
                         floor((p.center_y - sy) * d / p.h * q + 0.5) / q, -d);
 
-            pts[n] = v;
             /* legs of about 7 1x pixels */
             ks[n] = (int)ceil(7 * d / p.h);
-            draw_marker(jb, &a, v, ks[n]);
+            pts[n] = draw_marker(jb, &a, v, ks[n], n & 1, q);
             ++n;
         }
     expect_ok("end", jb_end_frame(jb));
@@ -618,12 +680,13 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
     z = jb_frame_depth(jb, &zw, &zh);
     check("frame size", fw, p.frame_width);
     check("frame height", fh, p.frame_height);
-    if (px == NULL || z == NULL || zw != fw || zh != fh)
+    if (!check("markers: frame and depths read back, the same size",
+               px != NULL && z != NULL && zw == fw && zh == fh, 1))
         goto done;
     for (i = 0; i < n; ++i) {
         hostpt hp = host_project(&p, world_of(&a, pts[i]));
-        int x0, y0, gx = NO_WHOLE, gy = NO_WHOLE, sz = 0, x, y, bad = 0;
-        double maxd = 0, tol;
+        int x0, y0, gx = NO_WHOLE, gy = NO_WHOLE, sz = 0, x, y, bad = 0, badw = 0, seen = 0;
+        double maxd = 0, tol, want, q = p.gte_scale;
 
         if (!first_covered(px, fw, fh, (int)floor(hp.sx) - 3 * scale, (int)floor(hp.sy) - 3 * scale,
                            (int)ceil(hp.sx) + 6 * scale, (int)ceil(hp.sy) + 6 * scale, &x0, &y0)) {
@@ -635,7 +698,7 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
             gte_whole(g, &p, pts[i], &gx, &gy, &sz);
             /* The header's bound: the floor, give or take |px - cx| / SZ
                (away from the centre) and h / SZ (left and up). */
-            check("GTE: SZ is the depth", sz, (int)(hp.d * p.gte_scale + 0.5));
+            check("GTE: SZ is the depth rounded down", sz, (int)floor(-pts[i].z * q + 1e-9));
             ++api_t.checks;
             if (!(gx <= floor(hp.px) + fabs(hp.px - p.center_x) / sz + 1e-9 &&
                   gx >= floor(hp.px) - fabs(hp.px - p.center_x) / sz - p.h / sz - 1e-9 - 1 &&
@@ -653,10 +716,12 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
                    what, i, hp.sx, hp.sy, hp.px, hp.py, x0, y0,
                    gx != NO_WHOLE ? " (the GTE's whole position below)" : "");
         ++marker_count;
-        /* Every pixel of the marker: the view depth, a whole GTE unit, so
-           exactly that on the GTE path, to 1/256 of one on the float path;
-           clip w, from float matrices, within float's rounding of it. */
-        tol = geometry == JB_GEOMETRY_GTE ? 0 : 1 / (256 * p.gte_scale) + 1e-6 * hp.d;
+        /* Every pixel of the marker: on the GTE path exactly SZ (the
+           view depth rounded down to a whole GTE unit), on the float path
+           the view depth to 1/256 of one; clip w, from float matrices,
+           within float's rounding of the view depth. */
+        want = geometry == JB_GEOMETRY_GTE ? floor(-pts[i].z * q + 1e-9) / q : -pts[i].z;
+        tol = geometry == JB_GEOMETRY_GTE ? 0 : 1 / (256 * q) + 1e-6 * hp.d;
         near_d("clip w is the view depth", hp.d, -pts[i].z, 4e-7 * hp.d);
         for (y = y0; y < y0 + 4 * scale; ++y)
             for (x = x0; x < x0 + 4 * scale - (y - y0); ++x) {
@@ -665,20 +730,36 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
                 if (x >= fw || y >= fh || px[((size_t)y * (size_t)fw + (size_t)x) * 4] <= 128)
                     continue;
                 dd = z[(size_t)y * (size_t)fw + (size_t)x];
+                ++seen;
                 maxd = fabs(dd - hp.d) > maxd ? fabs(dd - hp.d) : maxd;
-                bad += fabs(dd + pts[i].z) > tol;
+                bad += fabs(dd - want) > tol;
+                /* The window depth a host writes for that exported sample
+                   (the header's branches, the matrix's float m[10] and
+                   m[14]) is its own geometry's at that depth, and the
+                   point's own to within the depth the sample differs by. */
+                {
+                    int zo;
+
+                    for (zo = 0; zo < 2; ++zo) {
+                        double hw = host_window_depth(&p, (float)dd, zo);
+                        double pw = zo ? hp.zzo : hp.zgl;
+                        double slope = (zo ? 1.0 : 0.5) * fabs(zo ? p.proj_zo.m[14] : p.proj.m[14]) /
+                                       (dd * dd);
+
+                        badw += fabs(hw - matrix_window_depth(&p, dd, zo)) > 1e-7;
+                        badw += fabs(hw - pw) > slope * (fabs(dd - hp.d) + 1e-3) + 1e-7;
+                    }
+                }
             }
         worst_d = maxd > worst_d ? maxd : worst_d;
-        if (!check("marker depth is clip w", bad, 0))
-            printf("  (%s: point %d, clip w %.6f, off by up to %.6f)\n", what, i, hp.d, maxd);
-        /* The window depth: proj, proj_zo and the header's formula agree
-           for that depth. */
-        {
-            double want = window_depth(&p, hp.d);
-
-            near_d("window depth, proj", hp.zgl, want, 2e-6);
-            near_d("window depth, proj_zo", hp.zzo, want, 2e-6);
-        }
+        check("marker: depth samples read", seen > 0, 1);
+        if (!check("marker depth", bad, 0))
+            printf("  (%s: point %d, want %.6f, clip w %.6f, off by up to %.6f)\n", what, i, want,
+                   hp.d, maxd);
+        check("marker: the host's window depth of each sample", badw, 0);
+        /* proj, proj_zo and the header's ideal formula agree at clip w. */
+        near_d("window depth, proj", hp.zgl, window_depth(&p, hp.d), 2e-6);
+        near_d("window depth, proj_zo", hp.zzo, window_depth(&p, hp.d), 2e-6);
     }
 done:
     jb_destroy(g);
@@ -697,7 +778,7 @@ static void floor_test(int scale, int cam, int geometry, int wide, int precise)
         {-2000, FLOOR_Y, 200}, {2000, FLOOR_Y, 200}, {2000, FLOOR_Y, -2800}, {-2000, FLOOR_Y, -2800}};
     static const jb_mesh_face face = {{0, 1, 2, 3}, 4, 0};
     jb_context *jb = make(scale);
-    jb_camera c = cam ? camera_b() : camera_a();
+    jb_camera c = camera_n(cam);
     jb_projection p;
     const float *z;
     double pv[4][4], inv[4][4];
@@ -705,7 +786,7 @@ static void floor_test(int scale, int cam, int geometry, int wide, int precise)
     int fw = 0, fh = 0, x, y, k, bad = 0, seen = 0;
     double worst = 0;
 
-    snprintf(what, sizeof what, "floor %dx cam %c %s%s%s", scale, cam ? 'b' : 'a',
+    snprintf(what, sizeof what, "floor %dx cam %c %s%s%s", scale, 'a' + cam,
              geometry ? "float" : "GTE", wide ? " 16:9" : "", precise ? " precise" : "");
     jb_set_geometry(jb, geometry);
     jb_set_widescreen(jb, wide);
@@ -801,11 +882,20 @@ done:
 }
 
 /* ------------------------------------------------------------------------ */
-/* The near plane */
+/* The near and far planes */
 
-/* A wall across the view at view depth d (centre pixel's depth, or
-   +INFINITY when nothing was drawn). */
-static double wall_depth(int geometry, double d, jb_projection *p)
+static uint32_t bits_of(float f)
+{
+    uint32_t b;
+
+    memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+/* A wall across the view at view depth d, and an overlay rectangle in the
+   frame's top-left corner: *centre the wall's centre pixel's exported
+   depth (+INFINITY where it was not drawn), *overlay the rectangle's. */
+static void wall(int geometry, double d, jb_projection *p, float *centre, float *overlay)
 {
     static const jb_gte_vec pos[4] = {{-200, -200, 0}, {200, -200, 0}, {200, 200, 0}, {-200, 200, 0}};
     static const jb_mesh_face face = {{0, 1, 2, 3}, 4, 0};
@@ -813,9 +903,9 @@ static double wall_depth(int geometry, double d, jb_projection *p)
     jb_camera c;
     axes a;
     jb_mat4 model;
+    jb_rect r;
     const float *z;
     int w = 0, h = 0;
-    double got = -1;
 
     memset(&c, 0, sizeof c);
     c.target.z = -1;
@@ -831,48 +921,77 @@ static double wall_depth(int geometry, double d, jb_projection *p)
     expect_ok("begin", jb_begin_frame(jb, 0));
     expect_ok("projection", jb_frame_projection(jb, p));
     draw_mesh(jb, pos, 4, &face, 1, &model, "wall");
+    memset(&r, 0, sizeof r);
+    r.w = r.h = 4;
+    r.color = JB_RGB(255, 0, 0);
+    expect_ok("overlay rect", jb_draw_rect(jb, &r));
     expect_ok("end", jb_end_frame(jb));
     jb_frame(jb, NULL, NULL);
     z = jb_frame_depth(jb, &w, &h);
-    if (z != NULL)
-        got = z[(size_t)(h / 2) * (size_t)w + (size_t)(w / 2)];
+    *centre = *overlay = -1.0f;
+    if (check("wall: depths read back", z != NULL && w == 320 && h == 240, 1)) {
+        *centre = z[(size_t)(h / 2) * (size_t)w + (size_t)(w / 2)];
+        *overlay = z[(size_t)1 * (size_t)w + 1];
+    }
     jb_destroy(jb);
-    return got;
 }
 
-static void near_plane(void)
+static void planes(void)
 {
     /* whole GTE units (1/4 of a world unit here), which the GTE path's
-       translation keeps */
-    static const double ds[] = {20, 31.75, 32, 32.25, 32.5, 33};
+       translation keeps: either side of the GTE path's near plane
+       (32.25), the float path's (10) and the far one (4096) */
+    static const double ds[] = {9.75, 10.25, 20, 31.75, 32, 32.25, 32.5, 33, 4095.75, 4096.25};
     jb_projection p;
-    int g, i;
+    int g, i, zo;
 
     for (g = 0; g < 2; ++g)
-        for (i = 0; i < 6; ++i) {
-            double got = wall_depth(g, ds[i], &p);
-            int drawn = ds[i] >= p.clip_near;
+        for (i = 0; i < (int)(sizeof ds / sizeof ds[0]); ++i) {
+            float got, over;
+            int drawn;
             char what[96];
 
-            snprintf(what, sizeof what, "near: %s wall at %g, clip_near %g",
-                     g ? "float" : "GTE", ds[i], p.clip_near);
-            if (i == 0)
+            wall(g, ds[i], &p, &got, &over);
+            drawn = ds[i] >= p.clip_near && ds[i] <= p.clip_far;
+            snprintf(what, sizeof what, "planes: %s wall at %g, clip_near %g, clip_far %g",
+                     g ? "float" : "GTE", ds[i], p.clip_near, p.clip_far);
+            if (i == 0) {
                 near_d(g ? "near: float clip_near" : "near: GTE clip_near", p.clip_near,
                        g ? 10 : 32.25, 0);
-            if (drawn)
+                near_d("far: clip_far", p.clip_far, 4096, 0);
+            }
+            /* the overlay's 0.0f exactly, written 0 by the host */
+            check("overlay: 0.0f", (long long)bits_of(over), 0);
+            for (zo = 0; zo < 2; ++zo)
+                near_d("overlay: window depth 0", host_window_depth(&p, over, zo), 0, 0);
+            if (drawn) {
+                double wd;
+
                 near_d(what, got, ds[i], 1e-3);
-            else
-                check(what, got > 1e30, 1);
+                for (zo = 0; zo < 2; ++zo) {
+                    wd = host_window_depth(&p, got, zo);
+                    check("drawn: window depth inside 0..1", wd > 0 && wd < 1, 1);
+                    near_d("drawn: window depth the matrix's", wd,
+                           matrix_window_depth(&p, got, zo), 1e-7);
+                }
+            } else {
+                /* nothing there: +INFINITY exactly, written 1 */
+                check(what, (long long)bits_of(got), 0x7f800000);
+                for (zo = 0; zo < 2; ++zo)
+                    near_d("empty: window depth 1", host_window_depth(&p, got, zo), 1, 0);
+            }
         }
     /* The planes are the matrices' -1 and 1 (0 and 1). */
-    wall_depth(JB_GEOMETRY_GTE, 40, &p);
     {
+        float got, over;
         jb_mat4 v = jb_mat4_identity();
-        jb_projection q = p;
+        jb_projection q;
         axes a;
         jb_camera c;
         hostpt hn, hf;
 
+        wall(JB_GEOMETRY_GTE, 40, &p, &got, &over);
+        q = p;
         memset(&c, 0, sizeof c);
         c.target.z = -1;
         c.up.y = 1;
@@ -887,6 +1006,97 @@ static void near_plane(void)
     }
 }
 
+/* ------------------------------------------------------------------------ */
+/* Cameras the draws take whose projection float cannot hold, and one the
+   identity model could not express */
+
+static void unusable_case(const char *what, const jb_camera *c, int geometry, jb_result want,
+                          int draws)
+{
+    static const jb_gte_vec pos[3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    static const jb_mesh_face face = {{0, 1, 2, 0}, 3, 0};
+    jb_context *jb = make(1);
+    jb_projection p;
+    jb_mat4 model = jb_mat4_translate(0, 0, -100);
+
+    jb_set_geometry(jb, geometry);
+    expect_ok(what, jb_set_camera(jb, c));
+    memset(&p, 0x55, sizeof p);
+    check(what, jb_frame_projection(jb, &p), want);
+    if (want != JB_OK)
+        check("unusable: zeroed", all_zero(&p), 1);
+    check("unusable: not latched", jb_check(jb, NULL), JB_OK);
+    if (draws) {
+        /* the draws take the camera all the same */
+        expect_ok("begin", jb_begin_frame(jb, 0));
+        if (c->eye.x != 0)
+            model = jb_mat4_translate(c->eye.x, 0, -0.5f);
+        draw_mesh(jb, pos, 3, &face, 1, &model, "unusable: a draw");
+        jb_end_frame(jb);
+    }
+    jb_destroy(jb);
+}
+
+static void unusable(void)
+{
+    jb_camera c;
+
+    /* A field of view so narrow that 2 h / width overflows float (h from
+       the double fallback): the float path draws; the GTE path refuses
+       its h. */
+    memset(&c, 0, sizeof c);
+    c.fov_y = 1e-37f;
+    unusable_case("fov 1e-37, float", &c, JB_GEOMETRY_FLOAT, JB_ERROR_UNSUPPORTED, 1);
+    unusable_case("fov 1e-37, GTE", &c, JB_GEOMETRY_GTE, JB_ERROR_INVALID_ARGUMENT, 0);
+    /* Planes a float step apart, far away: m[14] overflows. */
+    memset(&c, 0, sizeof c);
+    c.z_near = 1e32f;
+    c.z_far = nextafterf(1e32f, INFINITY);
+    unusable_case("planes a step apart, float", &c, JB_GEOMETRY_FLOAT, JB_ERROR_UNSUPPORTED, 0);
+    unusable_case("planes a step apart, GTE", &c, JB_GEOMETRY_GTE, JB_ERROR_UNSUPPORTED, 0);
+    /* A near plane that is 0 in the GTE units of the far one (float
+       path); the GTE path's is H / 2 + 1 and holds. */
+    memset(&c, 0, sizeof c);
+    c.z_near = 0x1p-149f;
+    c.z_far = 1e38f;
+    unusable_case("near underflows, float", &c, JB_GEOMETRY_FLOAT, JB_ERROR_UNSUPPORTED, 0);
+    unusable_case("near underflows, GTE", &c, JB_GEOMETRY_GTE, JB_OK, 0);
+    /* An h so small that 2 h / width is 0 in float. */
+    memset(&c, 0, sizeof c);
+    c.projection = 0x1p-149f;
+    unusable_case("h 2^-149, float", &c, JB_GEOMETRY_FLOAT, JB_ERROR_UNSUPPORTED, 0);
+    unusable_case("h 2^-149, GTE", &c, JB_GEOMETRY_GTE, JB_ERROR_INVALID_ARGUMENT, 0);
+    /* An eye so far out that view x gte_scale is not finite: no draw's
+       model need be the identity, and one whose model brings the mesh to
+       the eye draws; the projection does not depend on either. */
+    memset(&c, 0, sizeof c);
+    c.eye.x = c.target.x = 1e36f;
+    c.target.z = -1;
+    c.z_near = 0.125f;
+    c.z_far = 1.0f;
+    unusable_case("eye at 1e36, float", &c, JB_GEOMETRY_FLOAT, JB_OK, 1);
+    unusable_case("eye at 1e36, GTE", &c, JB_GEOMETRY_GTE, JB_OK, 0);
+}
+
+/* The header's example of the GTE's divide: h 60, IR1 and SZ 101, OFX
+   160, at 219, not the ideal 220. */
+static void gte_divide(void)
+{
+    jb_context *g = make(1);
+    jb_gte_matrix one;
+    jb_gte_vec in = {101, 0, 101};
+    uint32_t sxy = 0;
+
+    memset(&one, 0, sizeof one);
+    one.m[0][0] = one.m[1][1] = one.m[2][2] = JB_GTE_ONE;
+    jb_gte_set_matrix(g, JB_GTE_ROTATION, &one);
+    jb_gte_write(g, JB_GTE_H, 60);
+    jb_gte_write(g, JB_GTE_OFX, 160u << 16);
+    jb_gte_project(g, &in, 1, &sxy, NULL, NULL);
+    check("the GTE's divide: h 60, IR1 = SZ = 101", JB_GTE_SX(sxy), 219);
+    jb_destroy(g);
+}
+
 /* api_projection [--short]: --short (the Vulkan run, on lavapipe) checks
    1x and 3x. */
 int main(int argc, char **argv)
@@ -897,15 +1107,17 @@ int main(int argc, char **argv)
 
     fields();
     errors();
+    unusable();
+    gte_divide();
     for (si = 0; si < ns; ++si)
-        for (cam = 0; cam < 2; ++cam)
+        for (cam = 0; cam < 3; ++cam)
             for (g = 0; g < 2; ++g)
                 for (wide = 0; wide < 2; ++wide)
                     for (precise = 0; precise < 2; ++precise) {
                         markers(scales[si], cam, g, wide, precise);
                         floor_test(scales[si], cam, g, wide, precise);
                     }
-    near_plane();
+    planes();
     printf("markers: %d checked; their depths at most %.6f world units from clip w\n",
            marker_count, worst_d);
     return finish("api_projection");

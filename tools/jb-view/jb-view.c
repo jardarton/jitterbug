@@ -27,7 +27,7 @@
  *   jb-view.c        the command line: usage, options, the verb chosen
  *   inspect.c        png and inspect
  *   sheet.c          sheet
- *   image.c          false colours, the bucket heatmap, rescaling, and
+ *   image.c          false colours, the first-bucket map, rescaling, and
  *                    PNGs written with the library's own writer
  *                    (jb_png_write)
  *
@@ -42,11 +42,19 @@
 
 #include "cli.h"
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 static const char usage_head[] =
     "usage: jb-view png     [options] INPUT [TEXTURE.jbt]... -o FILE.png\n"
     "       jb-view sheet   [options] INPUT [TEXTURE.jbt]... -o FILE.png\n"
     "       jb-view inspect [options] INPUT [TEXTURE.jbt]...\n"
-    "       jb-view help [VERB]       (or VERB --help)\n";
+    "       jb-view help [VERB]       (or VERB --help)\n"
+    "Options and files may come in any order; after \"--\" every argument is a\n"
+    "file, also one whose name starts with '-'. An option's value may not look\n"
+    "like an option (\"-o --ids\" is refused; negative numbers are values).\n";
 
 static const char usage_intro[] =
     "\n"
@@ -56,7 +64,7 @@ static const char usage_intro[] =
     "\n"
     "Verbs:\n"
     "  png      one frame as a PNG (-o), and its debug draw IDs (--ids) and\n"
-    "           bucket heatmap (--buckets)\n"
+    "           first-bucket map (--buckets)\n"
     "  sheet    one frame drawn with several runtime switches, as a grid of\n"
     "           labelled cells in one PNG\n"
     "  inspect  a report on one frame: refused calls, what was culled and why,\n"
@@ -86,7 +94,8 @@ static const char usage_switches[] =
     "                      Vulkan backend in this build (jitterbug_vk), or no\n"
     "                      Vulkan device here, it says so on stderr and draws\n"
     "                      on the software one, which draws the same pixels\n"
-    "  --require-vulkan    the Vulkan backend or fail (status 1): no fallback\n"
+    "  --require-vulkan    the Vulkan backend or fail (status 1): no fallback;\n"
+    "                      with --backend software it is a usage error\n"
     "  --threads N         rasterising threads, 0 (one per CPU) to 64; the\n"
     "                      default 0. The output does not depend on it\n"
     "  --size WxH          the display in 1x pixels (default 320x240; up to\n"
@@ -95,6 +104,8 @@ static const char usage_switches[] =
     "  --max-primitives N  the frame's records (jb_config.max_primitives;\n"
     "                      default 8192): fewer makes a full frame refuse draws\n"
     "  --ot-size N         the scene's buckets (jb_config.ot_size; default 1024)\n"
+    "  --strict            fail with status 5 when a texture slot fell back to\n"
+    "                      the checker or nothing was drawn (Exit status)\n"
     "\n"
     "Camera (a mesh; ignored for a texture). By default the mesh's bounding\n"
     "sphere is framed whole (in the 4:3 frame; 16:9 shows more beside it),\n"
@@ -116,10 +127,14 @@ static const char usage_switches[] =
     "Texture (a .jbt; ignored for a mesh):\n"
     "  --palette K         show palette K of a palette-animated texture (jb-tex\n"
     "                      --frame); default 0\n"
-    "  --zoom N            N x N pixels a texel, 1..64; default the largest\n"
-    "                      that fits nine tenths of the frame. 1 draws it as a\n"
-    "                      rectangle, 1:1; larger as a quad, as jb_draw_sprite\n"
-    "                      scales\n";
+    "  --zoom N            the texture N times its size, 1..64; default the\n"
+    "                      largest that fits nine tenths of the frame. 1 draws\n"
+    "                      it as a rectangle, each texel one pixel; larger as a\n"
+    "                      scaled sprite (jb_draw_sprite): a quad whose corners\n"
+    "                      carry the first and last texels, which the GPU steps\n"
+    "                      with its uneven steps, so texels are not all N x N\n"
+    "                      pixels: some take a pixel more or less, and the last\n"
+    "                      of a row or column fewer\n";
 
 static const char usage_png[] =
     "\n"
@@ -127,12 +142,17 @@ static const char usage_png[] =
     "  -o FILE             the frame, RGB, at the scale (jb_frame's pixels)\n"
     "  --ids FILE          its debug draw IDs in false colour: a colour of its\n"
     "                      own for each draw (from a hash of its ID), black\n"
-    "                      where no draw is (the clear), white for the console\n"
-    "                      level\n"
-    "  --buckets FILE      each pixel's scene bucket: the nearest used red,\n"
-    "                      through green, to the farthest used blue; black\n"
-    "                      where no 3D draw is\n"
-    "  It prints each file written and its size.\n";
+    "                      where no pixel has an ID (the clear, or only blended\n"
+    "                      writes), white for the console level\n"
+    "  --buckets FILE      a first-bucket map: each pixel coloured by the scene\n"
+    "                      bucket of the draw whose ID it has (for a face, its\n"
+    "                      first polygon's), from the frame's nearest used\n"
+    "                      bucket red, through green, to its farthest blue\n"
+    "                      (jb_frame_stats' bucket range). A face whose\n"
+    "                      polygons went into several buckets (a clipped quad's\n"
+    "                      two triangles) is hatched: its colour and white in\n"
+    "                      2 x 2 checks. Black where no 3D draw's ID is\n"
+    "  The paths must differ. It prints each file written and its size.\n";
 
 static const char usage_sheet[] =
     "\n"
@@ -156,9 +176,12 @@ static const char usage_sheet[] =
     "  reduced by averaging whole blocks of its pixels (at cell scale 1 a 2x\n"
     "  frame's 2 x 2 blocks, so its finer edges show smoothed), one drawn at\n"
     "  a lower scale enlarged by repeating its pixels (and scales that are not\n"
-    "  multiples of each other take the nearest pixel). Each column is as\n"
-    "  wide as its widest cell (a 16:9 cell is wider), the cells in it left\n"
-    "  aligned. It prints the sheet's file, size and cells.\n";
+    "  multiples of each other take the pixel under each pixel's centre).\n"
+    "  Each column is as wide as its widest cell or label (a 16:9 cell is\n"
+    "  wider; a label is on one line), the cells in it left aligned. The\n"
+    "  sheet's size is worked out before any cell is drawn, and one over\n"
+    "  65535 pixels either way or 256 MiB is refused (status 1). It prints\n"
+    "  the sheet's file, size and cells.\n";
 
 static const char usage_inspect[] =
     "\n"
@@ -166,7 +189,7 @@ static const char usage_inspect[] =
     "change no pixel), to stdout:\n"
     "  --json              JSON instead of text (an object: input, settings,\n"
     "                      backend, frame, camera, stats, pixels, draws,\n"
-    "                      undrawn, at, status)\n"
+    "                      undrawn, undrawn_not_probed, at, status)\n"
     "  --at X,Y            the pixel at (X, Y) of the frame at the scale: its\n"
     "                      colour and the draw that wrote it (up to 64 times)\n"
     "  --fail-on-undrawn   exit with status 4 when a draw was left undrawn\n"
@@ -175,37 +198,53 @@ static const char usage_inspect[] =
     "  -o, --ids, --buckets FILE  the frame's PNGs too, as png writes them\n"
     "  The report: the input and its slots; the settings, frame and backend;\n"
     "  the camera; the frame's statistics (jb_frame_stats): draw calls,\n"
-    "  refused calls by result with the first one's function and detail,\n"
-    "  mesh faces given, recorded, clipped and subdivided, what recorded\n"
-    "  nothing by reason (culled back, near, far, outside, empty, dropped\n"
-    "  for a full frame: a draw stops at a full frame, and a mesh's faces\n"
-    "  after the one that found it full count as dropped without being\n"
-    "  examined, so some may be faces that would have been culled), records\n"
-    "  by layer and the buckets used; pixels by\n"
-    "  what wrote them; each draw with an ID (a mesh face, or the sprite): its\n"
-    "  kind, face, material, bucket, OTZ, records, pixels showing it and\n"
-    "  flags (clipped, subdivided, buckets, blended); and the draws left\n"
-    "  undrawn: those that recorded primitives but show no pixel. A blended\n"
-    "  face's semi-transparent pixels write no ID, so blended faces are\n"
-    "  counted again in a frame drawn with blending off (\"unblended\") and\n"
-    "  are undrawn only when they show in neither. Each undrawn draw (the\n"
-    "  first 256) is drawn again alone, unblended, and said to be \"hidden\"\n"
-    "  (it draws pixels alone: overdrawn, or sorted behind others) or to have\n"
-    "  \"no pixels\" (too small or thin to cover a pixel, or only transparent\n"
-    "  texels).\n";
+    "  refused calls (new failures only) by result with the first one's\n"
+    "  function and detail, mesh faces given, recorded, clipped and\n"
+    "  subdivided, what recorded nothing by reason (culled back, near, far,\n"
+    "  outside, empty, dropped for a full frame: a draw stops at a full frame,\n"
+    "  and a mesh's faces after the one that found it full count as dropped\n"
+    "  without being examined, so some may be faces that would have been\n"
+    "  culled), records by layer and the buckets used; the pixels: those with\n"
+    "  a draw's ID, the console level's, those with no ID (the clear, or\n"
+    "  pixels only blended draws wrote: a semi-transparent pixel writes no\n"
+    "  ID) and those not the clear colour; each draw with an ID (a mesh face,\n"
+    "  or the sprite): its kind, face, material, bucket, OTZ, records, pixels\n"
+    "  showing its ID and flags (clipped, subdivided, buckets, blended); and\n"
+    "  the draws left undrawn: those that recorded primitives but show no\n"
+    "  pixel.\n"
+    "  A blended face whose ID shows nowhere is probed: the frame is drawn\n"
+    "  again with that face's blending off and every other face as it is (a\n"
+    "  translucent face in front of it stays translucent), and it shows if\n"
+    "  its ID then does (\"with its blending off\", JSON\n"
+    "  pixels_unblended_in_place). The first 256 such faces are probed; any\n"
+    "  more are listed as not probed and not counted as undrawn. Each undrawn\n"
+    "  draw (the first 256) is drawn again alone, unblended, and said to be\n"
+    "  \"hidden\" (it draws pixels alone: overdrawn, or sorted behind others)\n"
+    "  or to have \"no pixels\" (too small or thin to cover a pixel, or only\n"
+    "  transparent texels).\n"
+    "  JSON strings are UTF-8: a path's valid UTF-8 as it is, and each byte\n"
+    "  that is not valid UTF-8 written as \\u00XX, XX its value (so such a\n"
+    "  byte reads back as U+00XX), as are control characters.\n";
 
 static const char usage_tail[] =
     "\n"
     "Exit status:\n"
     "  0  done\n"
-    "  1  an input could not be read or loaded, an output not written, or no\n"
-    "     context or frame could be made (a message on stderr)\n"
-    "  2  the command line is wrong\n"
+    "  1  an input could not be read or loaded, an output not written (stdout\n"
+    "     included), no context or frame could be made, or a sheet would be\n"
+    "     too large (a message on stderr)\n"
+    "  2  the command line is wrong, or its camera options make a camera\n"
+    "     jitterbug cannot take (not finite in float, the eye on its target, a\n"
+    "     field of view too narrow); the message names the options\n"
     "  3  the library refused calls while drawing (in any cell of a sheet;\n"
     "     new failures only, as jb_frame_stats counts them):\n"
     "     the outputs are written and the report printed all the same, and\n"
     "     stderr names the first refusal\n"
-    "  4  inspect --fail-on-undrawn: a draw was left undrawn (3 wins over 4)\n"
+    "  4  inspect --fail-on-undrawn: a draw was left undrawn\n"
+    "  5  --strict: a texture slot was drawn with the checker, or the frame (a\n"
+    "     sheet's cell) has nothing drawn: every pixel is the clear colour, with\n"
+    "     no draw's ID\n"
+    "  Of several, 1 wins over 3, 3 over 5 and 5 over 4.\n"
     "\n"
     "Determinism: the PNGs and the report are the same bytes for the same\n"
     "inputs and options on every platform, at every thread count and on\n"
@@ -252,25 +291,80 @@ int jv_report_refused(const jb_stats *s, const char *where)
     return 1;
 }
 
+/* The library's messages, on Vulkan (why it cannot run here, a failed
+   device). The software backend's would only repeat the failures the
+   verbs report themselves. */
+static void log_stderr(void *user, const char *message)
+{
+    (void)user;
+    fprintf(stderr, "jb-view: %s\n", message);
+}
+
 int jv_open(const jv_cli *cli, jv_assets *a, jv_view *v, int reserve_widescreen)
 {
     jv_setup s = cli->setup;
+    jv_camera cam;
     char err[512];
 
     s.reserve_widescreen = reserve_widescreen;
+    if (s.backend == JV_BACKEND_VULKAN)
+        s.log = log_stderr;
     if (!jv_assets_load(a, cli->input, cli->textures, cli->texture_count, err, sizeof err)) {
         jv_error("%s", err);
-        return 0;
+        return JV_EXIT_FAIL;
     }
     if (!jv_view_open(v, a, &s, &cli->sw, err, sizeof err)) {
         jv_error("%s", err);
         jv_assets_free(a);
-        return 0;
+        return JV_EXIT_FAIL;
+    }
+    if (a->kind == JV_MESH && !jv_view_camera(v, &cli->scene.orbit, &cam, err, sizeof err)) {
+        jv_error("no camera can be made: %s", err);
+        jv_view_close(v);
+        jv_assets_free(a);
+        return JV_EXIT_USAGE;
     }
     if (v->placeholders > 0)
         jv_error("%d of %s's %d texture slot%s given no .jbt: drawn with a checker",
                  v->placeholders, cli->input, a->slots, a->slots == 1 ? "" : "s");
-    return 1;
+    return JV_EXIT_OK;
+}
+
+unsigned long jv_visible_pixels(const jv_cli *cli, const jv_capture *cap)
+{
+    uint32_t c = cli->scene.clear;
+    unsigned r = (c & 0xff) >> 3, g = (c >> 8 & 0xff) >> 3, b = (c >> 16 & 0xff) >> 3;
+    size_t i, n = (size_t)cap->width * (size_t)cap->height;
+    unsigned long count = 0;
+
+    /* The clear as jb_frame shows it: 5 bits a channel, widened. */
+    r = r << 3 | r >> 2;
+    g = g << 3 | g >> 2;
+    b = b << 3 | b >> 2;
+    for (i = 0; i < n; ++i) {
+        const uint8_t *p = cap->rgba + 4 * i;
+
+        count += p[0] != r || p[1] != g || p[2] != b ||
+                 (cap->ids != NULL && cap->ids[i] != JB_DEBUG_ID_NONE);
+    }
+    return count;
+}
+
+int jv_strict_fails(const jv_cli *cli, const jv_view *v, const jv_capture *cap, const char *where)
+{
+    int fails = 0;
+
+    if (v != NULL && v->placeholders > 0) {
+        jv_error("--strict: %d texture slot%s drawn with the checker for want of a .jbt",
+                 v->placeholders, v->placeholders == 1 ? "" : "s");
+        fails = 1;
+    }
+    if (cap != NULL && jv_visible_pixels(cli, cap) == 0) {
+        jv_error("--strict: %s%snothing drawn: every pixel is the clear colour, with no draw's ID",
+                 where ? where : "", where ? ": " : "");
+        fails = 1;
+    }
+    return fails;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -411,8 +505,15 @@ static const option options[] = {
     {"--fail-on-undrawn", 0, V_INSPECT}, {"--limit", 1, V_INSPECT},
     {"--cell", 1, V_SHEET},         {"--rows", 1, V_SHEET},
     {"--cols", 1, V_SHEET},         {"--columns", 1, V_SHEET},
-    {"--cell-scale", 1, V_SHEET},
+    {"--cell-scale", 1, V_SHEET},   {"--strict", 0, V_ALL},
 };
+
+/* A value that looks like an option (a typo such as "-o --ids"): "-" and
+   a letter, or "--". Negative numbers ("-30", "-1,2,3", "-.5") are values. */
+static int looks_like_option(const char *v)
+{
+    return v[0] == '-' && v[1] != '\0' && !(v[1] >= '0' && v[1] <= '9') && v[1] != '.';
+}
 
 /* One option and its value into cli: 1, or 0 with a message. */
 static int set_option(jv_cli *cli, const char *o, const char *val)
@@ -449,17 +550,18 @@ static int set_option(jv_cli *cli, const char *o, const char *val)
     }
     if (strcmp(o, "--backend") == 0) {
         if (strcmp(val, "software") == 0 || strcmp(val, "soft") == 0)
-            cli->setup.backend = JV_BACKEND_SOFTWARE;
+            cli->backend_given = JV_BACKEND_SOFTWARE;
         else if (strcmp(val, "vulkan") == 0 || strcmp(val, "vk") == 0)
-            cli->setup.backend = JV_BACKEND_VULKAN;
+            cli->backend_given = JV_BACKEND_VULKAN;
         else
             return bad("%s %s: software or vulkan", o, val);
+        cli->setup.backend = cli->backend_given;
         return 1;
     }
-    if (strcmp(o, "--require-vulkan") == 0) {
-        cli->setup.backend = JV_BACKEND_VULKAN;
+    if (strcmp(o, "--require-vulkan") == 0)
         return cli->setup.require_backend = 1;
-    }
+    if (strcmp(o, "--strict") == 0)
+        return cli->strict = 1;
     if (strcmp(o, "--threads") == 0)
         return get_int(o, val, 0, 64, &cli->sw.threads);
     if (strcmp(o, "--size") == 0)
@@ -572,9 +674,10 @@ static int verb_bit(const char *name)
 /* JV_EXIT_OK to run the verb, or the status to exit with. */
 static int parse(int argc, char **argv, jv_cli *cli, int *verb)
 {
-    int i, help = 0;
+    int i, help = 0, rest = 0;
 
     memset(cli, 0, sizeof *cli);
+    cli->backend_given = -1;
     jv_switches_default(&cli->sw);
     jv_setup_default(&cli->setup);
     jv_scene_default(&cli->scene);
@@ -608,11 +711,15 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
         const char *a = argv[i];
         size_t k;
 
-        if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+        if (!rest && strcmp(a, "--") == 0) {
+            rest = 1; /* every argument after it a file, even one with a '-' */
+            continue;
+        }
+        if (!rest && (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0)) {
             help = 1;
             continue;
         }
-        if (a[0] != '-' || a[1] == '\0') {
+        if (rest || a[0] != '-' || a[1] == '\0') {
             if (cli->input == NULL)
                 cli->input = a;
             else if (cli->texture_count == JV_MAX_TEXTURES) {
@@ -633,8 +740,9 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
             bad("%s: not an option of %s", a, cli->verb);
             return JV_EXIT_USAGE;
         }
-        if (options[k].value && i + 1 >= argc) {
-            bad("%s needs a value", a);
+        if (options[k].value && (i + 1 >= argc || looks_like_option(argv[i + 1]))) {
+            bad("%s needs a value%s%s%s", a, i + 1 < argc ? ", not the option \"" : "",
+                i + 1 < argc ? argv[i + 1] : "", i + 1 < argc ? "\"" : "");
             return JV_EXIT_USAGE;
         }
         if (!set_option(cli, a, options[k].value ? argv[++i] : NULL))
@@ -660,20 +768,59 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
         bad("sheet: --cell, or --rows and --cols, not both");
         return JV_EXIT_USAGE;
     }
+    if (cli->setup.require_backend && cli->backend_given == JV_BACKEND_SOFTWARE) {
+        bad("--require-vulkan and --backend software: one or the other");
+        return JV_EXIT_USAGE;
+    }
+    if (cli->setup.require_backend)
+        cli->setup.backend = JV_BACKEND_VULKAN;
+    {
+        /* One file for each output: the same path twice would be written
+           over by the second. */
+        const char *paths[3];
+        const char *names[3] = {"-o", "--ids", "--buckets"};
+        int x, y;
+
+        paths[0] = cli->out;
+        paths[1] = cli->ids;
+        paths[2] = cli->buckets;
+        for (x = 0; x < 3; ++x)
+            for (y = x + 1; y < 3; ++y)
+                if (paths[x] != NULL && paths[y] != NULL && strcmp(paths[x], paths[y]) == 0) {
+                    bad("%s and %s are the same file, %s", names[x], names[y], paths[x]);
+                    return JV_EXIT_USAGE;
+                }
+    }
     return JV_EXIT_OK;
+}
+
+/* stdout written out: 1, or 0 with a message. */
+static int stdout_ok(void)
+{
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        jv_error("cannot write to stdout");
+        return 0;
+    }
+    return 1;
 }
 
 int main(int argc, char **argv)
 {
     jv_cli cli;
-    int verb = 0, status = parse(argc, argv, &cli, &verb);
+    int verb = 0, status;
 
+#ifdef _WIN32
+    /* The report's bytes as on every other system: no CR before each LF. */
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    status = parse(argc, argv, &cli, &verb);
     if (status < 0)
-        return fflush(stdout) == 0 ? JV_EXIT_OK : JV_EXIT_FAIL;
+        return stdout_ok() ? JV_EXIT_OK : JV_EXIT_FAIL;
     if (status != JV_EXIT_OK)
         return status;
     status = verb == V_PNG ? jv_png(&cli) : verb == V_SHEET ? jv_sheet(&cli) : jv_inspect(&cli);
-    if (fflush(stdout) != 0 && status == JV_EXIT_OK)
+    /* A failure to write stdout wins over any other status but 1. */
+    if (!stdout_ok())
         status = JV_EXIT_FAIL;
     return status;
 }

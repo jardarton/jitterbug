@@ -14,7 +14,8 @@ enum {
     JV_EXIT_FAIL = 1,     /* an input, output or context failed */
     JV_EXIT_USAGE = 2,    /* the command line */
     JV_EXIT_REFUSED = 3,  /* the library refused calls while drawing */
-    JV_EXIT_UNDRAWN = 4   /* inspect --fail-on-undrawn: draws left undrawn */
+    JV_EXIT_UNDRAWN = 4,  /* inspect --fail-on-undrawn: draws left undrawn */
+    JV_EXIT_STRICT = 5    /* --strict: a checker slot, or nothing drawn */
 };
 
 enum { JV_MAX_TEXTURES = 256, JV_MAX_AT = 64, JV_MAX_CELLS = 64 };
@@ -27,6 +28,8 @@ typedef struct jv_cli {
     jv_setup setup;
     jv_switches sw;
     jv_scene scene;
+    int backend_given;  /* --backend, as given (-1 none) */
+    int strict;
     /* png, inspect */
     const char *out, *ids, *buckets;
     /* inspect */
@@ -46,8 +49,17 @@ int jv_sheet(const jv_cli *cli);
 
 /* Shared by the verbs. */
 
-/* Reads the files and opens the view; prints why not. 1 or 0. */
+/* Reads the files, opens the view and checks the camera; prints why not.
+   JV_EXIT_OK, or the status to exit with (nothing left open). */
 int jv_open(const jv_cli *cli, jv_assets *a, jv_view *v, int reserve_widescreen);
+
+/* The pixels of a frame that are not the clear colour (as jb_frame shows
+   it) or carry a draw's ID: what --strict calls drawn. */
+unsigned long jv_visible_pixels(const jv_cli *cli, const jv_capture *cap);
+
+/* --strict: 1, with each reason on stderr (after where, when not NULL),
+   when a texture slot was given the checker or nothing was drawn. */
+int jv_strict_fails(const jv_cli *cli, const jv_view *v, const jv_capture *cap, const char *where);
 
 /* The first refused call: "jb_draw_mesh: the frame is full ... (out of
    memory)". */
@@ -83,9 +95,12 @@ int jv_image_rescale(jv_image *out, const uint8_t *src, int width, int height, i
 /* Debug IDs in false colour: a colour of its own for each draw (from a
    hash of its ID), black for no draw, white for the console level. */
 int jv_ids_image(jv_image *out, const jv_capture *cap);
-/* Each pixel's bucket: the nearest bucket any draw of the frame is in
-   red, through green, to the farthest blue; black for none (no draw, the
-   console level or 2D). */
+/* The first-bucket map: each pixel coloured by the bucket of the draw
+   whose ID it holds (jb_debug_draw.bucket: a face's first polygon's), from
+   the frame's nearest used bucket red, through green, to its farthest
+   blue (jb_stats.bucket_nearest .. bucket_farthest); a draw whose polygons
+   went into several buckets (JB_DEBUG_BUCKETS) hatched, its colour and
+   white in 2 x 2 checks; black where no 3D draw's ID is. */
 int jv_buckets_image(jv_image *out, const jv_capture *cap);
 /* jb_png_write, with a message on failure. 1 or 0. */
 int jv_write_png(const char *path, const jv_image *im);

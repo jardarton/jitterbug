@@ -54,10 +54,10 @@ int jv_png(const jv_cli *cli)
     jv_view v;
     jv_capture cap;
     char err[512];
-    int status = JV_EXIT_OK;
+    int status = jv_open(cli, &a, &v, cli->sw.widescreen);
 
-    if (!jv_open(cli, &a, &v, cli->sw.widescreen))
-        return JV_EXIT_FAIL;
+    if (status != JV_EXIT_OK)
+        return status;
     if (!palette_ok(cli, &v)) {
         status = JV_EXIT_FAIL;
     } else if ((cli->ids != NULL || cli->buckets != NULL) && !jv_view_ids(&v, 1, err, sizeof err)) {
@@ -70,17 +70,16 @@ int jv_png(const jv_cli *cli)
         if (!write_outputs(cli, &cap)) {
             status = JV_EXIT_FAIL;
         } else {
-            const char *paths[3];
-            int i;
-
-            paths[0] = cli->out;
-            paths[1] = cli->ids;
-            paths[2] = cli->buckets;
-            for (i = 0; i < 3; ++i)
-                if (paths[i] != NULL)
-                    printf("%s: %d x %d\n", paths[i], cap.width, cap.height);
+            if (cli->out != NULL)
+                printf("%s: %d x %d\n", cli->out, cap.width, cap.height);
+            if (cli->ids != NULL)
+                printf("%s: %d x %d (draw IDs)\n", cli->ids, cap.width, cap.height);
+            if (cli->buckets != NULL)
+                printf("%s: %d x %d (first-bucket map)\n", cli->buckets, cap.width, cap.height);
             if (jv_report_refused(&cap.stats, NULL))
                 status = JV_EXIT_REFUSED;
+            else if (cli->strict && jv_strict_fails(cli, &v, &cap, NULL))
+                status = JV_EXIT_STRICT;
         }
         jv_capture_free(&cap);
     }
@@ -96,6 +95,7 @@ int jv_png(const jv_cli *cli)
 enum { WHY_UNKNOWN = 0, WHY_HIDDEN, WHY_NO_PIXELS };
 
 enum { CLASSIFY_MAX = 256 }; /* draws drawn alone at most */
+enum { PROBE_MAX = 256 };    /* blended faces probed at most */
 
 typedef struct report {
     const jv_cli *cli;
@@ -103,12 +103,13 @@ typedef struct report {
     const jv_capture *cap;
     jv_camera cam;
     unsigned long *pixels;  /* [count + 1]: pixels showing each ID */
-    unsigned long *opaque;  /* [count + 1]: with the materials' blending off,
-                               or NULL when none blends */
-    unsigned long none, console, other, total;
+    long *probe;            /* [count + 1]: a blended face showing no ID: its
+                               pixels with its own blending off, every other
+                               face as it is; -1 not probed (or not such) */
+    unsigned long none, console, other, total, visible;
     uint32_t *undrawn;      /* IDs */
     int *why;
-    uint32_t undrawn_count, drawn_count;
+    uint32_t undrawn_count, drawn_count, unprobed;
     int status;
 } report;
 
@@ -203,7 +204,7 @@ static void text_at(const report *r)
         id = cap->ids[(size_t)y * (size_t)cap->width + (size_t)x];
         printf("at (%d, %d): colour %02x%02x%02x, ", x, y, p[0], p[1], p[2]);
         if (id == JB_DEBUG_ID_NONE) {
-            printf("no draw (the clear)\n");
+            printf("no ID (the clear, or only blended writes)\n");
         } else if (id == JB_DEBUG_ID_CONSOLE) {
             printf("the console level\n");
         } else if (id > cap->count) {
@@ -298,12 +299,12 @@ static void text_report(const report *r)
     printf("buckets:  %d, nearest used %d, farthest used %d\n", s->buckets, s->bucket_nearest,
            s->bucket_farthest);
     percent(r->total - r->none - r->console - r->other, r->total, pc, sizeof pc);
-    printf("pixels:   %lu: %lu (%s) by %lu draw%s, %lu clear, %lu console", r->total,
-           r->total - r->none - r->console - r->other, pc, (unsigned long)r->drawn_count,
-           r->drawn_count == 1 ? "" : "s", r->none, r->console);
+    printf("pixels:   %lu: %lu (%s) with a draw's ID, %lu console", r->total,
+           r->total - r->none - r->console - r->other, pc, r->console);
     if (r->other)
         printf(", %lu earlier frames", r->other);
-    printf("\n");
+    printf(", %lu no ID (the clear, or only blended writes); %lu not the clear colour\n",
+           r->none, r->visible);
     printf("draws:    %lu with an ID%s\n", (unsigned long)cap->count,
            cap->count ? " (id, kind, face, material, bucket, otz, records, pixels, flags)" : "");
     shown = limit > 0 && (uint32_t)limit < cap->count ? (uint32_t)limit : cap->count;
@@ -315,8 +316,10 @@ static void text_report(const report *r)
         printf("  %6lu %-9s %5d %4d %6d %7ld %4d %8lu %6s%s", (unsigned long)id,
                kind_name(d->kind), d->face, face_material(r, d->face), d->bucket, (long)d->otz,
                d->records, r->pixels[id], pc, flags);
-        if (r->opaque != NULL && face_blends(r, d->face))
-            printf(" (%lu unblended)", r->opaque[id]);
+        if (r->probe[id] >= 0)
+            printf(" (%ld with its blending off)", r->probe[id]);
+        else if (r->pixels[id] == 0 && face_blends(r, d->face))
+            printf(" (not probed)");
         printf("\n");
     }
     if (shown < cap->count)
@@ -324,6 +327,9 @@ static void text_report(const report *r)
                (unsigned long)(cap->count - shown));
     printf("undrawn:  %lu draw%s recorded primitives but show no pixel\n",
            (unsigned long)r->undrawn_count, r->undrawn_count == 1 ? "" : "s");
+    if (r->unprobed > 0)
+        printf("  %lu blended draw%s with no ID past the first %d probed: not counted\n",
+               (unsigned long)r->unprobed, r->unprobed == 1 ? "" : "s", PROBE_MAX);
     shown = limit > 0 && (uint32_t)limit < r->undrawn_count ? (uint32_t)limit : r->undrawn_count;
     for (id = 0; id < shown; ++id) {
         const jb_debug_draw *d = &cap->records[r->undrawn[id]];
@@ -336,24 +342,65 @@ static void text_report(const report *r)
     text_at(r);
     printf("status:   %d%s\n", r->status,
            r->status == JV_EXIT_REFUSED   ? " (calls refused)"
+           : r->status == JV_EXIT_STRICT  ? " (strict: a checker slot or nothing drawn)"
            : r->status == JV_EXIT_UNDRAWN ? " (draws left undrawn)"
                                           : "");
 }
 
 /* ---- JSON ---- */
 
-static void json_str(const char *s)
+/* The length of the valid UTF-8 sequence at p (2..4), or 0: no overlong
+   forms, no surrogates, nothing past U+10FFFF. */
+static int utf8_len(const unsigned char *p)
 {
-    putchar('"');
-    for (; s != NULL && *s; ++s) {
-        unsigned char c = (unsigned char)*s;
+    unsigned c = p[0];
+    int n, i;
+    unsigned long cp;
 
-        if (c == '"' || c == '\\')
-            printf("\\%c", c);
-        else if (c < 0x20 || c >= 0x7f)
-            printf("\\u%04x", c);
-        else
-            putchar(c);
+    if (c >= 0xc2 && c <= 0xdf)
+        n = 2, cp = c & 0x1f;
+    else if (c >= 0xe0 && c <= 0xef)
+        n = 3, cp = c & 0x0f;
+    else if (c >= 0xf0 && c <= 0xf4)
+        n = 4, cp = c & 0x07;
+    else
+        return 0;
+    for (i = 1; i < n; ++i) {
+        if ((p[i] & 0xc0) != 0x80)
+            return 0;
+        cp = cp << 6 | (p[i] & 0x3f);
+    }
+    if ((n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10ffff)) ||
+        (cp >= 0xd800 && cp <= 0xdfff))
+        return 0;
+    return n;
+}
+
+/* A JSON string: valid UTF-8 as it is; '"' and '\\' escaped, and control
+   characters (below 0x20, and 0x7f) as \\u00XX; and each byte that is not
+   part of valid UTF-8 (a path's bytes on a system that does not use it)
+   as \\u00XX too, its value, so such a byte reads back as the character
+   U+00XX (jb-view --help, inspect). */
+static void json_str(const char *str)
+{
+    const unsigned char *s = (const unsigned char *)str;
+
+    putchar('"');
+    while (s != NULL && *s) {
+        int n;
+
+        if (*s == '"' || *s == '\\') {
+            printf("\\%c", *s++);
+        } else if (*s < 0x20 || *s == 0x7f) {
+            printf("\\u%04x", *s++);
+        } else if (*s < 0x80) {
+            putchar(*s++);
+        } else if ((n = utf8_len(s)) > 0) {
+            fwrite(s, 1, (size_t)n, stdout);
+            s += n;
+        } else {
+            printf("\\u%04x", *s++);
+        }
     }
     putchar('"');
 }
@@ -395,8 +442,10 @@ static void json_draw(const report *r, uint32_t id)
            d->face, face_material(r, d->face), d->bucket, (long)d->otz, d->records,
            r->pixels[id]);
     json_flags(r, d);
-    if (r->opaque != NULL && face_blends(r, d->face))
-        printf(", \"pixels_unblended\": %lu", r->opaque[id]);
+    if (r->probe[id] >= 0)
+        printf(", \"pixels_unblended_in_place\": %ld", r->probe[id]);
+    else if (r->pixels[id] == 0 && face_blends(r, d->face))
+        printf(", \"pixels_unblended_in_place\": null");
     printf("}");
 }
 
@@ -426,7 +475,7 @@ static void json_report(const report *r)
             printf(", \"width\": %d, \"height\": %d}", v->assets->slot_size[2 * i],
                    v->assets->slot_size[2 * i + 1]);
         }
-        printf("]},\n");
+        printf("], \"checker_slots\": %d},\n", v->placeholders);
     } else {
         printf(", \"kind\": \"texture\", \"width\": %d, \"height\": %d, \"depth\": %d, "
                "\"palettes\": %d, \"palette\": %d},\n",
@@ -489,9 +538,10 @@ static void json_report(const report *r)
            s->records_overlay);
     printf("    \"buckets\": %d, \"bucket_nearest\": %d, \"bucket_farthest\": %d},\n", s->buckets,
            s->bucket_nearest, s->bucket_farthest);
-    printf("  \"pixels\": {\"total\": %lu, \"drawn\": %lu, \"clear\": %lu, \"console\": %lu, "
-           "\"earlier\": %lu},\n",
-           r->total, r->total - r->none - r->console - r->other, r->none, r->console, r->other);
+    printf("  \"pixels\": {\"total\": %lu, \"drawn\": %lu, \"no_id\": %lu, \"console\": %lu, "
+           "\"earlier\": %lu, \"not_clear_colour\": %lu},\n",
+           r->total, r->total - r->none - r->console - r->other, r->none, r->console, r->other,
+           r->visible);
     printf("  \"draws\": [");
     for (id = 1; id <= cap->count; ++id) {
         printf("%s\n    ", id > 1 ? "," : "");
@@ -507,7 +557,8 @@ static void json_report(const report *r)
         json_str(why_name(r->why[id]));
         printf("}");
     }
-    printf("%s],\n  \"at\": [", r->undrawn_count ? "\n  " : "");
+    printf("%s],\n  \"undrawn_not_probed\": %lu,\n  \"at\": [", r->undrawn_count ? "\n  " : "",
+           (unsigned long)r->unprobed);
     for (i = 0; i < cli->at_count; ++i) {
         int x = cli->at[i][0], y = cli->at[i][1];
 
@@ -519,7 +570,7 @@ static void json_report(const report *r)
 
             printf(", \"colour\": \"%02x%02x%02x\", \"id\": ", p[0], p[1], p[2]);
             if (pid == JB_DEBUG_ID_NONE)
-                printf("0, \"what\": \"clear\"");
+                printf("0, \"what\": \"no id\"");
             else if (pid == JB_DEBUG_ID_CONSOLE)
                 printf("null, \"what\": \"console\"");
             else if (pid > cap->count)
@@ -559,6 +610,7 @@ static int classify(report *r, jv_view *v, const jv_scene *sc)
         }
         if (d->kind != JB_DEBUG_MESH_FACE)
             continue;
+        jv_draw_default(&dr);
         dr.only_face = d->face;
         dr.opaque = 1;
         if (!jv_view_capture(v, sc, &dr, &solo, err, sizeof err)) {
@@ -574,20 +626,84 @@ static int classify(report *r, jv_view *v, const jv_scene *sc)
     return 1;
 }
 
+/* The pixels showing face's ID in cap. */
+static unsigned long face_pixels(const jv_capture *cap, int face)
+{
+    unsigned long n = 0;
+    size_t i, count = (size_t)cap->width * (size_t)cap->height;
+    uint32_t id, want = 0;
+
+    for (id = 1; id <= cap->count; ++id)
+        if (cap->records[id].kind == JB_DEBUG_MESH_FACE && cap->records[id].face == face) {
+            want = id;
+            break;
+        }
+    if (want == 0)
+        return 0;
+    for (i = 0; i < count; ++i)
+        n += cap->ids[i] == want;
+    return n;
+}
+
+/* Which draws show and which are left undrawn. Semi-transparent pixels
+   write no ID, so a blended face showing no ID is drawn again with its own
+   blending off, every other face as it is (a translucent face in front
+   stays translucent): it shows if its ID then does. */
+static int find_undrawn(report *r, jv_view *v, const jv_scene *sc)
+{
+    const jv_capture *cap = r->cap;
+    uint32_t id, probes = 0;
+    char err[512];
+
+    for (id = 1; id <= cap->count; ++id) {
+        const jb_debug_draw *d = &cap->records[id];
+
+        r->probe[id] = -1;
+        if (r->pixels[id] > 0) {
+            ++r->drawn_count;
+            continue;
+        }
+        if (d->kind == JB_DEBUG_MESH_FACE && face_blends(r, d->face)) {
+            jv_capture pc;
+            jv_draw dr;
+
+            if (probes == PROBE_MAX) {
+                ++r->unprobed;
+                continue;
+            }
+            ++probes;
+            jv_draw_default(&dr);
+            dr.unblend_face = d->face;
+            if (!jv_view_capture(v, sc, &dr, &pc, err, sizeof err)) {
+                jv_error("%s", err);
+                return 0;
+            }
+            r->probe[id] = (long)face_pixels(&pc, d->face);
+            jv_capture_free(&pc);
+            if (r->probe[id] > 0) {
+                ++r->drawn_count;
+                continue;
+            }
+        }
+        r->undrawn[r->undrawn_count++] = id;
+    }
+    return 1;
+}
+
 int jv_inspect(const jv_cli *cli)
 {
     jv_assets a;
     jv_view v;
-    jv_capture cap, opq;
+    jv_capture cap;
     report r;
     char err[512];
-    int ok = 0;
-    uint32_t id;
+    int ok = 0, status;
 
     memset(&r, 0, sizeof r);
     memset(&cap, 0, sizeof cap);
-    if (!jv_open(cli, &a, &v, cli->sw.widescreen))
-        return JV_EXIT_FAIL;
+    status = jv_open(cli, &a, &v, cli->sw.widescreen);
+    if (status != JV_EXIT_OK)
+        return status;
     if (!palette_ok(cli, &v))
         goto done;
     if (!jv_view_ids(&v, 1, err, sizeof err) ||
@@ -599,63 +715,37 @@ int jv_inspect(const jv_cli *cli)
     r.v = &v;
     r.cap = &cap;
     if (a.kind == JV_MESH)
-        jv_view_camera(&v, &cli->scene.orbit, &r.cam);
+        jv_view_camera(&v, &cli->scene.orbit, &r.cam, NULL, 0);
     r.total = (unsigned long)cap.width * (unsigned long)cap.height;
     r.pixels = calloc((size_t)cap.count + 1, sizeof *r.pixels);
+    r.probe = calloc((size_t)cap.count + 1, sizeof *r.probe);
     r.undrawn = malloc(((size_t)cap.count + 1) * sizeof *r.undrawn);
     r.why = calloc((size_t)cap.count + 1, sizeof *r.why);
-    if (r.pixels == NULL || r.undrawn == NULL || r.why == NULL) {
+    if (r.pixels == NULL || r.probe == NULL || r.undrawn == NULL || r.why == NULL) {
         jv_error("no memory");
         goto done;
     }
     count_ids(&cap, r.pixels, &r.none, &r.console, &r.other);
-    /* Semi-transparent pixels write no ID: a blended face is seen in the
-       frame drawn with its blending off. */
-    if (a.kind == JV_MESH && v.blended > 0 && cap.count > 0) {
-        jv_draw dr;
-        unsigned long n0 = 0, n1 = 0, n2 = 0;
-
-        dr.only_face = -1;
-        dr.opaque = 1;
-        r.opaque = calloc((size_t)cap.count + 1, sizeof *r.opaque);
-        if (r.opaque == NULL) {
-            jv_error("no memory");
-            goto done;
-        }
-        if (!jv_view_capture(&v, &cli->scene, &dr, &opq, err, sizeof err)) {
-            jv_error("%s", err);
-            goto done;
-        }
-        if (opq.count == cap.count)
-            count_ids(&opq, r.opaque, &n0, &n1, &n2);
-        jv_capture_free(&opq);
-    }
-    for (id = 1; id <= cap.count; ++id) {
-        if (r.pixels[id] > 0)
-            ++r.drawn_count;
-        else if (r.opaque == NULL || r.opaque[id] == 0)
-            r.undrawn[r.undrawn_count++] = id;
-    }
-    if (!classify(&r, &v, &cli->scene))
+    r.visible = jv_visible_pixels(cli, &cap);
+    if (!find_undrawn(&r, &v, &cli->scene) || !classify(&r, &v, &cli->scene))
         goto done;
     if (!write_outputs(cli, &cap))
         goto done;
-    r.status = cap.stats.refused > 0                         ? JV_EXIT_REFUSED
-               : cli->fail_undrawn && r.undrawn_count > 0 ? JV_EXIT_UNDRAWN
-                                                          : JV_EXIT_OK;
+    r.status = cap.stats.refused > 0                                ? JV_EXIT_REFUSED
+               : cli->strict && jv_strict_fails(cli, &v, &cap, NULL) ? JV_EXIT_STRICT
+               : cli->fail_undrawn && r.undrawn_count > 0           ? JV_EXIT_UNDRAWN
+                                                                    : JV_EXIT_OK;
     if (cli->json)
         json_report(&r);
     else
         text_report(&r);
-    if (fflush(stdout) != 0 || ferror(stdout)) {
-        jv_error("cannot write the report");
-        goto done;
-    }
+    if (fflush(stdout) != 0 || ferror(stdout))
+        goto done; /* main says so */
     jv_report_refused(&cap.stats, NULL);
     ok = 1;
 done:
     free(r.pixels);
-    free(r.opaque);
+    free(r.probe);
     free(r.undrawn);
     free(r.why);
     jv_capture_free(&cap);

@@ -6,16 +6,26 @@
  */
 #include "cli.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 int jv_image_alloc(jv_image *im, int width, int height, uint32_t fill)
 {
-    size_t i, n = (size_t)width * (size_t)height;
+    size_t i, n;
 
+    im->width = 0;
+    im->height = 0;
+    im->rgba = NULL;
+    /* The byte count checked before it is multiplied (32-bit size_t). */
+    if (width < 1 || height < 1 || (size_t)width > SIZE_MAX / 4 / (size_t)height) {
+        jv_error("a %d x %d image is too large to allocate here", width, height);
+        return 0;
+    }
+    n = (size_t)width * (size_t)height;
     im->width = width;
     im->height = height;
-    im->rgba = malloc(n * 4 + 1);
+    im->rgba = malloc(n * 4);
     if (im->rgba == NULL) {
         jv_error("no memory for a %d x %d image", width, height);
         return 0;
@@ -73,10 +83,14 @@ int jv_image_rescale(jv_image *out, const uint8_t *src, int width, int height, i
                 }
         return 1;
     }
+    /* The source pixel under each pixel's centre: (2x + 1) / 2 x from / to. */
     for (y = 0; y < h; ++y)
         for (x = 0; x < w; ++x)
             memcpy(out->rgba + ((size_t)y * (size_t)w + (size_t)x) * 4,
-                   src + ((size_t)(y * from / to) * (size_t)width + (size_t)(x * from / to)) * 4, 4);
+                   src + ((size_t)((2 * y + 1) * from / (2 * to)) * (size_t)width +
+                          (size_t)((2 * x + 1) * from / (2 * to))) *
+                             4,
+                   4);
     return 1;
 }
 
@@ -107,33 +121,32 @@ int jv_ids_image(jv_image *out, const jv_capture *cap)
 
 int jv_buckets_image(jv_image *out, const jv_capture *cap)
 {
-    size_t i, n = (size_t)cap->width * (size_t)cap->height;
-    int lo = 1 << 30, hi = -1;
-    uint32_t id;
+    int x, y, lo = cap->stats.bucket_nearest, hi = cap->stats.bucket_farthest;
 
     if (!jv_image_alloc(out, cap->width, cap->height, 0))
         return 0;
-    for (id = 1; id <= cap->count; ++id) {
-        int b = cap->records[id].bucket;
+    for (y = 0; y < cap->height; ++y)
+        for (x = 0; x < cap->width; ++x) {
+            size_t i = (size_t)y * (size_t)cap->width + (size_t)x;
+            uint8_t *p = out->rgba + 4 * i;
+            uint32_t v = cap->ids[i];
+            const jb_debug_draw *d;
+            int b;
 
-        if (b >= 0) {
-            lo = b < lo ? b : lo;
-            hi = b > hi ? b : hi;
+            if (v == JB_DEBUG_ID_NONE || v > cap->count || cap->records[v].bucket < 0)
+                continue;
+            d = &cap->records[v];
+            /* near red, far blue, over the frame's buckets in use */
+            b = hi > lo ? (d->bucket - lo) * 255 / (hi - lo) : 0;
+            b = b < 0 ? 0 : b > 255 ? 255 : b;
+            if ((d->flags & JB_DEBUG_BUCKETS) && ((x >> 1) + (y >> 1)) % 2 == 1) {
+                p[0] = p[1] = p[2] = 255;
+            } else {
+                p[0] = (uint8_t)(255 - b);
+                p[1] = (uint8_t)(b < 128 ? 2 * b : 2 * (255 - b));
+                p[2] = (uint8_t)b;
+            }
         }
-    }
-    for (i = 0; i < n; ++i) {
-        uint8_t *p = out->rgba + 4 * i;
-        uint32_t v = cap->ids[i];
-
-        if (v != JB_DEBUG_ID_NONE && v <= cap->count && cap->records[v].bucket >= 0) {
-            /* near red, far blue, over the buckets in use */
-            int b = hi > lo ? (cap->records[v].bucket - lo) * 255 / (hi - lo) : 0;
-
-            p[0] = (uint8_t)(255 - b);
-            p[1] = (uint8_t)(b < 128 ? 2 * b : 2 * (255 - b));
-            p[2] = (uint8_t)b;
-        }
-    }
     return 1;
 }
 

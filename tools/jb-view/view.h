@@ -74,6 +74,9 @@ typedef struct jv_setup {
     int reserve_widescreen; /* jb_config.widescreen: 16:9 can be switched on */
     int max_primitives;     /* jb_config's; 0 the default */
     int ot_size;
+    jb_log_fn log;          /* the library's messages (jb_config.log); NULL
+                               drops them */
+    void *log_user;
 } jv_setup;
 
 void jv_setup_default(jv_setup *s);
@@ -125,6 +128,8 @@ typedef struct jv_view {
     jb_mesh mesh;           /* JV_MESH */
     jb_material *opaque;    /* the mesh's materials with blending off */
     int blended;            /* materials that blend */
+    jb_mesh_face *probe_faces;    /* the faces, one changed for a probe */
+    jb_material *probe_materials; /* the materials and one more */
     int palettes;           /* JV_TEXTURE: its palettes (0 at 15 bits) */
     int depth;              /* JV_TEXTURE: 4, 8 or 15 */
     const uint16_t *palette_data; /* its palettes, in the file's bytes */
@@ -133,28 +138,39 @@ typedef struct jv_view {
 } jv_view;
 
 /* A context made by setup and switches, with the assets loaded in it. 1, or
-   0 with a message in err (the context, if made, destroyed). On Vulkan the
-   library's messages (why it fell back to software, a failed device) go
-   to stderr. */
+   0 with a message in err (the context, if made, destroyed). The library's
+   messages, and the view's own (Vulkan asked for and the software backend
+   drawing instead), go to setup->log. */
 int jv_view_open(jv_view *v, const jv_assets *a, const jv_setup *setup, const jv_switches *sw,
                  char *err, size_t errlen);
 void jv_view_close(jv_view *v);
 
-/* The runtime switches, onto the live context. 1, or 0 with err. */
+/* The runtime switches, onto the live context, one by one. 1, or 0 with
+   err: then v->on holds the switches that did take, which is the
+   context's state (the one that failed and those after it as before). */
 int jv_view_apply(jv_view *v, const jv_switches *sw, char *err, size_t errlen);
 
 /* Debug draw IDs on or off (between frames). 1, or 0 with err. */
 int jv_view_ids(jv_view *v, int on, char *err, size_t errlen);
 
-/* The camera the scene's orbit gives for this mesh. */
-void jv_view_camera(const jv_view *v, const jv_orbit *o, jv_camera *out);
+/* The camera the scene's orbit gives for this mesh, worked out in double
+   and given in float. 1, or 0 with err naming the options that make it
+   one jitterbug cannot take (not finite in float, the eye on the target,
+   a field of view too narrow). */
+int jv_view_camera(const jv_view *v, const jv_orbit *o, jv_camera *out, char *err,
+                   size_t errlen);
 
-/* How a frame is drawn: everything, or one face of the mesh alone; and
-   the mesh's materials as they are or with their blending off. */
+/* How a frame is drawn: everything, or one face of the mesh alone; the
+   mesh's materials as they are or with their blending off; and one face
+   drawn with its blending off, every other face as it is. */
 typedef struct jv_draw {
-    int only_face; /* -1: all */
-    int opaque;
+    int only_face;    /* -1: all */
+    int opaque;       /* every material's blending off */
+    int unblend_face; /* -1: none */
 } jv_draw;
+
+/* What jv_draw gives for a frame as the file has it. */
+void jv_draw_default(jv_draw *d);
 
 /* One frame, begun, drawn and ended. *before gets the result of what
    comes before the draws (the palette, camera and lights, jb_begin_frame):

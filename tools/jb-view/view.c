@@ -3,12 +3,13 @@
  */
 #include "view.h"
 
+#include <float.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* sqrtf, the one C library maths function used: correctly rounded in IEEE
+/* sqrt, the one C library maths function used: correctly rounded in IEEE
    arithmetic, so the same everywhere (the trigonometry is jb_sinf's). */
 #include <math.h>
 
@@ -252,14 +253,6 @@ void jv_switches_label(const jv_switches *s, char *out, size_t size)
 /* ------------------------------------------------------------------------ */
 /* The view */
 
-#ifdef JB_VIEW_VK
-static void log_stderr(void *user, const char *message)
-{
-    (void)user;
-    fprintf(stderr, "jb-view: %s\n", message);
-}
-#endif
-
 /* A checker of the slot's size, for a slot given no texture: 4-bit, two
    colours, repeating where the sizes allow (a mesh may tile it). */
 static jb_result placeholder(jb_context *jb, int w, int h, jb_texture *out)
@@ -313,12 +306,10 @@ int jv_view_open(jv_view *v, const jv_assets *a, const jv_setup *setup, const jv
     c.ot_size = setup->ot_size;
     c.geometry = sw->geometry;
     c.subdivision = sw->subdivision;
+    c.log = setup->log;
+    c.log_user = setup->log_user;
     if (setup->backend == JV_BACKEND_VULKAN) {
 #ifdef JB_VIEW_VK
-        /* Why Vulkan cannot run here, or that its device failed. (Not on
-           the software backend, whose messages would repeat the failures
-           the verbs report themselves.) */
-        c.log = log_stderr;
         c.backend = jb_vulkan;
         c.backend_fallback = !setup->require_backend;
 #else
@@ -326,8 +317,9 @@ int jv_view_open(jv_view *v, const jv_assets *a, const jv_setup *setup, const jv
             say(err, errlen, "this build has no Vulkan backend (jitterbug_vk)");
             return 0;
         }
-        fprintf(stderr, "jb-view: this build has no Vulkan backend (jitterbug_vk); drawing on "
-                        "the software backend\n");
+        if (setup->log != NULL)
+            setup->log(setup->log_user, "this build has no Vulkan backend (jitterbug_vk); "
+                                        "drawing on the software backend");
 #endif
     }
     v->jb = jb_create(&c, &r);
@@ -338,7 +330,8 @@ int jv_view_open(jv_view *v, const jv_assets *a, const jv_setup *setup, const jv
     }
 #ifdef JB_VIEW_VK
     if (setup->backend == JV_BACKEND_VULKAN && jb_backend(v->jb) != JB_BACKEND_VULKAN)
-        fprintf(stderr, "jb-view: no Vulkan device here; drawing on the software backend\n");
+        if (setup->log != NULL)
+            setup->log(setup->log_user, "no Vulkan device here; drawing on the software backend");
 #endif
     v->on = *sw;
     if (jb_set_dither(v->jb, sw->dither) != JB_OK ||
@@ -429,6 +422,20 @@ int jv_view_open(jv_view *v, const jv_assets *a, const jv_setup *setup, const jv
             v->opaque[i].blend = JB_BLEND_NONE;
         }
     }
+    if (v->blended > 0) {
+        /* For a probe of one face with its blending off (jv_draw). */
+        v->probe_faces = malloc(sizeof *v->probe_faces * (size_t)v->mesh.face_count + 1);
+        v->probe_materials =
+            malloc(sizeof *v->probe_materials * ((size_t)v->mesh.material_count + 1));
+        if (v->probe_faces == NULL || v->probe_materials == NULL) {
+            say(err, errlen, "no memory");
+            jv_view_close(v);
+            return 0;
+        }
+        memcpy(v->probe_faces, v->mesh.faces, sizeof *v->probe_faces * (size_t)v->mesh.face_count);
+        memcpy(v->probe_materials, v->mesh.materials,
+               sizeof *v->probe_materials * (size_t)v->mesh.material_count);
+    }
     return 1;
 }
 
@@ -437,6 +444,8 @@ void jv_view_close(jv_view *v)
     jb_destroy(v->jb);
     free(v->textures);
     free(v->opaque);
+    free(v->probe_faces);
+    free(v->probe_materials);
     memset(v, 0, sizeof *v);
 }
 
@@ -444,18 +453,29 @@ int jv_view_apply(jv_view *v, const jv_switches *sw, char *err, size_t errlen)
 {
     jb_context *jb = v->jb;
 
+    jv_switches *on = &v->on;
+
+    /* Each switch as it takes, so that on a failure v->on is what the
+       context has (a failing jb_set_* changes nothing). */
     jb_check(jb, NULL);
-    if (jb_set_scale(jb, sw->scale) != JB_OK || jb_set_threads(jb, sw->threads) != JB_OK ||
-        jb_set_precise_vertices(jb, sw->precise) != JB_OK ||
-        jb_set_perspective_correct(jb, sw->perspective) != JB_OK ||
-        jb_set_dither(jb, sw->dither) != JB_OK || jb_set_widescreen(jb, sw->widescreen) != JB_OK ||
-        jb_set_geometry(jb, sw->geometry) != JB_OK ||
-        jb_set_subdivision(jb, sw->subdivision) != JB_OK) {
-        say(err, errlen, "%s", jb_error_string(jb));
-        jb_check(jb, NULL);
-        return 0;
-    }
-    v->on = *sw;
+#define JV_SET(call, field)                                                                    \
+    do {                                                                                       \
+        if ((call) != JB_OK) {                                                                 \
+            say(err, errlen, "%s", jb_error_string(jb));                                       \
+            jb_check(jb, NULL);                                                                \
+            return 0;                                                                          \
+        }                                                                                      \
+        on->field = sw->field;                                                                 \
+    } while (0)
+    JV_SET(jb_set_scale(jb, sw->scale), scale);
+    JV_SET(jb_set_threads(jb, sw->threads), threads);
+    JV_SET(jb_set_precise_vertices(jb, sw->precise), precise);
+    JV_SET(jb_set_perspective_correct(jb, sw->perspective), perspective);
+    JV_SET(jb_set_dither(jb, sw->dither), dither);
+    JV_SET(jb_set_widescreen(jb, sw->widescreen), widescreen);
+    JV_SET(jb_set_geometry(jb, sw->geometry), geometry);
+    JV_SET(jb_set_subdivision(jb, sw->subdivision), subdivision);
+#undef JV_SET
     return 1;
 }
 
@@ -480,63 +500,134 @@ static jb_vec3 vec(float x, float y, float z)
     return r;
 }
 
-static jb_vec3 madd(jb_vec3 a, jb_vec3 b, float k)
+/* Finite in float: what jb_set_camera takes. */
+static int float_ok(double x)
 {
-    return vec(a.x + b.x * k, a.y + b.y * k, a.z + b.z * k);
+    return x >= -FLT_MAX && x <= FLT_MAX;
 }
 
-void jv_view_camera(const jv_view *v, const jv_orbit *o, jv_camera *out)
+/* What the orbit options were, for a message. */
+static void orbit_options(const jv_orbit *o, char *out, size_t size)
+{
+    char t[96] = "", d[48] = "", f[40] = "";
+
+    if (o->has_target)
+        snprintf(t, sizeof t, " --target %g,%g,%g", (double)o->target.x, (double)o->target.y,
+                 (double)o->target.z);
+    if (o->distance > 0.0f)
+        snprintf(d, sizeof d, " --distance %g", (double)o->distance);
+    if (o->fov > 0.0f)
+        snprintf(f, sizeof f, " --fov %g", (double)o->fov);
+    snprintf(out, size, "%s%s%s", t, d, f);
+    if (out[0] == '\0')
+        snprintf(out, size, " the framing of a mesh this size");
+}
+
+int jv_view_camera(const jv_view *v, const jv_orbit *o, jv_camera *out, char *err,
+                   size_t errlen)
 {
     const float rad = 3.14159265f / 180.0f;
-    jb_vec3 half, eye, target, fwd, right, up, back, off;
-    float fov = o->fov > 0.0f ? o->fov : 60.0f, t, tm, s, d, pitch, extent, near, far;
-    float aspect = (float)v->setup.width / (float)v->setup.height;
+    float fov = o->fov > 0.0f ? o->fov : 60.0f, t, pitch, cp, sp, cy, sy;
+    double cx, cyy, cz, hx, hy, hz, radius, tm, s, d, tx, ty, tz, ex, ey, ez, ox, oy, oz;
+    double extent, near, far, aspect = (double)v->setup.width / (double)v->setup.height;
+    jb_vec3 fwd, right, up, back;
     jb_mat4 turn, shift;
+    char opts[200];
 
     memset(out, 0, sizeof *out);
-    out->centre = vec((v->lo.x + v->hi.x) * 0.5f, (v->lo.y + v->hi.y) * 0.5f,
-                      (v->lo.z + v->hi.z) * 0.5f);
-    half = vec((v->hi.x - v->lo.x) * 0.5f, (v->hi.y - v->lo.y) * 0.5f, (v->hi.z - v->lo.z) * 0.5f);
-    out->radius = sqrtf(jb_vec3_dot(half, half));
-    if (out->radius < 1.0f)
-        out->radius = 1.0f;
+    orbit_options(o, opts, sizeof opts);
+    cx = ((double)v->lo.x + v->hi.x) * 0.5;
+    cyy = ((double)v->lo.y + v->hi.y) * 0.5;
+    cz = ((double)v->lo.z + v->hi.z) * 0.5;
+    hx = ((double)v->hi.x - v->lo.x) * 0.5;
+    hy = ((double)v->hi.y - v->lo.y) * 0.5;
+    hz = ((double)v->hi.z - v->lo.z) * 0.5;
+    radius = sqrt(hx * hx + hy * hy + hz * hz);
+    if (radius < 1.0)
+        radius = 1.0;
+    out->centre = vec((float)cx, (float)cyy, (float)cz);
+    out->radius = (float)radius;
+    /* jb_set_camera and the draws take the tangent of half the field of
+       view in float. */
+    t = jb_tanf(fov * 0.5f * rad);
+    if (!(t > 0.0f) || !float_ok(t)) {
+        say(err, errlen, "--fov %g: so narrow that its tangent is 0 in float", (double)fov);
+        return 0;
+    }
     /* Framed: the bounding sphere within the narrower half angle (the 4:3
        one, so that widescreen shows more beside it, not a nearer view). */
-    t = jb_tanf(fov * 0.5f * rad);
-    tm = t * aspect < t ? t * aspect : t;
-    s = tm / sqrtf(1.0f + tm * tm);
-    d = o->distance > 0.0f ? o->distance : out->radius / s * 1.08f;
-    out->distance = d;
-    target = o->has_target ? o->target : out->centre;
+    tm = (double)t * aspect < (double)t ? (double)t * aspect : (double)t;
+    s = tm / sqrt(1.0 + tm * tm);
+    d = o->distance > 0.0f ? (double)o->distance : radius / s * 1.08;
+    if (!float_ok(d)) {
+        say(err, errlen, "%s: the camera's distance from its target, %g, is not finite in float%s",
+            opts + 1, d, o->distance > 0.0f ? "" : " (give --distance)");
+        return 0;
+    }
+    out->distance = (float)d;
+    tx = o->has_target ? (double)o->target.x : cx;
+    ty = o->has_target ? (double)o->target.y : cyy;
+    tz = o->has_target ? (double)o->target.z : cz;
     pitch = o->pitch > 89.0f ? 89.0f : o->pitch < -89.0f ? -89.0f : o->pitch;
-    eye = vec(target.x + d * jb_cosf(pitch * rad) * jb_sinf(o->yaw * rad),
-              target.y + d * jb_sinf(pitch * rad),
-              target.z + d * jb_cosf(pitch * rad) * jb_cosf(o->yaw * rad));
-    off = vec(out->centre.x - target.x, out->centre.y - target.y, out->centre.z - target.z);
-    extent = sqrtf(jb_vec3_dot(off, off)) + out->radius * 1.25f;
+    cp = jb_cosf(pitch * rad);
+    sp = jb_sinf(pitch * rad);
+    cy = jb_cosf(o->yaw * rad);
+    sy = jb_sinf(o->yaw * rad);
+    ex = tx + d * cp * sy;
+    ey = ty + d * sp;
+    ez = tz + d * cp * cy;
+    ox = cx - tx;
+    oy = cyy - ty;
+    oz = cz - tz;
+    extent = sqrt(ox * ox + oy * oy + oz * oz) + radius * 1.25;
     far = d + extent;
     near = d - extent;
-    if (near < far / 512.0f)
-        near = far / 512.0f;
-    out->camera.eye = eye;
-    out->camera.target = target;
+    if (near < far / 512.0)
+        near = far / 512.0;
+    if (!float_ok(ex) || !float_ok(ey) || !float_ok(ez) || !float_ok(far)) {
+        say(err, errlen, "%s: the eye (%g, %g, %g) or the far plane (%g) is not finite in float",
+            opts + 1, ex, ey, ez, far);
+        return 0;
+    }
+    out->camera.eye = vec((float)ex, (float)ey, (float)ez);
+    out->camera.target = vec((float)tx, (float)ty, (float)tz);
+    if (out->camera.eye.x == out->camera.target.x && out->camera.eye.y == out->camera.target.y &&
+        out->camera.eye.z == out->camera.target.z) {
+        say(err, errlen, "%s: the eye is the target in float (a distance too small for a "
+                         "target that far from the origin)",
+            opts + 1);
+        return 0;
+    }
     out->camera.up = vec(0.0f, 1.0f, 0.0f);
     out->camera.fov_y = fov;
-    out->camera.z_near = near;
-    out->camera.z_far = far;
+    out->camera.z_near = (float)near;
+    out->camera.z_far = (float)far;
+    if (!(out->camera.z_near > 0.0f && out->camera.z_near < out->camera.z_far)) {
+        say(err, errlen, "%s: the near and far planes (%g, %g) are not apart in float", opts + 1,
+            near, far);
+        return 0;
+    }
     /* Turned about the bounds' centre: x, then y, then z. */
     turn = jb_mat4_trs(out->centre, vec(o->rotate.x * rad, o->rotate.y * rad, o->rotate.z * rad),
                        vec(1.0f, 1.0f, 1.0f));
     shift = jb_mat4_translate(-out->centre.x, -out->centre.y, -out->centre.z);
     out->model = jb_mat4_mul(&turn, &shift);
     /* The light travels from the viewer's upper left, over the shoulder. */
-    fwd = jb_vec3_normalize(vec(target.x - eye.x, target.y - eye.y, target.z - eye.z));
+    fwd = jb_vec3_normalize(vec((float)(tx - ex), (float)(ty - ey), (float)(tz - ez)));
     right = jb_vec3_normalize(jb_vec3_cross(fwd, out->camera.up));
     up = jb_vec3_cross(right, fwd);
     back = vec(-fwd.x, -fwd.y, -fwd.z);
-    out->light = madd(madd(vec(right.x * 0.35f, right.y * 0.35f, right.z * 0.35f), up, -0.6f),
-                      back, -0.72f);
-    out->light = jb_vec3_normalize(out->light);
+    out->light = jb_vec3_normalize(vec(right.x * 0.35f - up.x * 0.6f - back.x * 0.72f,
+                                       right.y * 0.35f - up.y * 0.6f - back.y * 0.72f,
+                                       right.z * 0.35f - up.z * 0.6f - back.z * 0.72f));
+    return 1;
+}
+
+void jv_draw_default(jv_draw *d)
+{
+    d->only_face = -1;
+    d->opaque = 0;
+    d->unblend_face = -1;
 }
 
 /* The largest whole zoom at which a w x h texture fits nine tenths of the
@@ -572,7 +663,10 @@ jb_result jv_view_draw(jv_view *v, const jv_scene *sc, const jv_draw *d, jb_resu
         jv_camera cam;
         jb_light light;
 
-        jv_view_camera(v, &sc->orbit, &cam);
+        if (!jv_view_camera(v, &sc->orbit, &cam, NULL, 0)) {
+            *before = JB_ERROR_INVALID_ARGUMENT;
+            return JB_ERROR_INVALID_ARGUMENT;
+        }
         memset(&light, 0, sizeof light);
         light.direction = cam.light;
         light.color = JB_RGB(184, 184, 184);
@@ -595,6 +689,12 @@ jb_result jv_view_draw(jv_view *v, const jv_scene *sc, const jv_draw *d, jb_resu
 
         jb_frame_size(jb, &fw, &fh);
         z = sc->zoom > 0 ? sc->zoom : fit_zoom(fw, fh, t->width, t->height);
+        /* At a zoom above 1 a scaled sprite: a quad whose corners carry the
+           first and last texels, which the GPU steps between unevenly, so
+           the texels are not all z x z pixels. A quad whose u and v run to
+           one past the last texel is no better: the GPU rounds to the
+           nearest texel, which shifts every texel by half and shows one
+           texel past the texture at the end. */
         memset(&s, 0, sizeof s);
         s.texture = t;
         s.x = (fw - t->width * z) / 2;
@@ -606,15 +706,30 @@ jb_result jv_view_draw(jv_view *v, const jv_scene *sc, const jv_draw *d, jb_resu
     } else {
         jv_camera cam;
         jb_mesh m = v->mesh;
+        int probe = d != NULL && d->unblend_face >= 0 && d->unblend_face < m.face_count &&
+                    v->probe_faces != NULL && m.material_count < 65535;
 
-        jv_view_camera(v, &sc->orbit, &cam);
+        jv_view_camera(v, &sc->orbit, &cam, NULL, 0);
         if (d != NULL && d->opaque && v->opaque != NULL)
             m.materials = v->opaque;
+        if (probe) {
+            /* That face alone with a material of its own, its blending off. */
+            int f = d->unblend_face;
+
+            v->probe_materials[m.material_count] = v->mesh.materials[v->mesh.faces[f].material];
+            v->probe_materials[m.material_count].blend = JB_BLEND_NONE;
+            v->probe_faces[f].material = (uint16_t)m.material_count;
+            m.faces = v->probe_faces;
+            m.materials = v->probe_materials;
+            m.material_count += 1;
+        }
         if (d != NULL && d->only_face >= 0 && d->only_face < m.face_count) {
             m.faces += d->only_face;
             m.face_count = 1;
         }
         jb_draw_mesh(jb, &m, &cam.model);
+        if (probe)
+            v->probe_faces[d->unblend_face].material = v->mesh.faces[d->unblend_face].material;
     }
     return jb_end_frame(jb);
 }

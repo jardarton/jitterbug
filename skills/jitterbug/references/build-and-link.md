@@ -1,0 +1,236 @@
+# Build, Link, Backends, and Assets
+
+Authoritative sources: `CMakeLists.txt`, `cmake/jitterbugConfig.cmake.in`,
+`cmake/*.pc.in`, `include/jitterbug_vk.h`, `flake.nix`, `tools/jb-tex`,
+`tools/jb-mesh`.
+
+Building jitterbug requires CMake >= 3.24 and a C11 compiler. Consumers only
+need a C99 or C++11 compiler.
+
+## 1. CMake Integration
+
+### `find_package` (0.8)
+
+Pre-1.0 uses `SameMinorVersion` compatibility (soversion `0.8`): a `0.8.x`
+install satisfies `find_package(jitterbug 0.8)` while `0.7` or `0.9` will not.
+
+```cmake
+cmake_minimum_required(VERSION 3.24)
+project(my_app LANGUAGES C)
+
+find_package(jitterbug 0.8 REQUIRED)
+add_executable(my_app main.c)
+target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
+set_target_properties(my_app PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+```
+
+With the optional Vulkan backend (`jitterbug::vulkan` brings
+`jitterbug::jitterbug` with it):
+
+```cmake
+# Required Vulkan backend component:
+find_package(jitterbug 0.8 REQUIRED COMPONENTS vulkan)
+target_link_libraries(my_app PRIVATE jitterbug::vulkan)
+
+# Or optional:
+find_package(jitterbug 0.8 REQUIRED OPTIONAL_COMPONENTS vulkan)
+if(TARGET jitterbug::vulkan)
+  target_link_libraries(my_app PRIVATE jitterbug::vulkan)
+  target_compile_definitions(my_app PRIVATE HAVE_JITTERBUG_VK=1)
+else()
+  target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
+endif()
+```
+
+Pass `-DCMAKE_PREFIX_PATH=<prefix>` for a custom install prefix.
+
+### `FetchContent` and `add_subdirectory`
+
+When included as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES`, and
+`JB_INSTALL` default to `OFF`. Both `jitterbug::jitterbug` and (when built)
+`jitterbug::vulkan` are defined as aliases.
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(jitterbug
+  GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
+  GIT_TAG v0.8.0
+)
+FetchContent_MakeAvailable(jitterbug)
+target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
+```
+
+Or vendored:
+
+```cmake
+add_subdirectory(third_party/jitterbug)
+target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
+```
+
+### Key CMake Options When Building Jitterbug
+
+| Option | Default | Effect |
+|---|---|---|
+| `BUILD_SHARED_LIBS` | `OFF` | Build shared libs (`libjitterbug.so.0.8`, `libjitterbug_vk.so.0.8`) instead of static archives. |
+| `JB_VULKAN` | `AUTO` | `AUTO`, `ON`, or `OFF`. Needs Vulkan headers + `glslangValidator`/`glslang` at build time (stub under Emscripten). |
+| `JB_THREADS` | `ON` | Software rasteriser worker threads (`OFF` drops pthread dependency; forced by `JB_WASM_THREADS` under Emscripten). |
+| `JB_TOOLS` | `OFF` | Build/install `jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`. |
+| `JB_EXAMPLES` | `OFF` | Build `first-light`, `demo`, `header-images`, `sort-debug`, and (if raylib/raygui found) `raylib-settings`. |
+| `JB_TESTS` | `ON` top-level / `OFF` subproject | Build CTest suite (also builds `jb-tex`, `jb-mesh`, `jb-view`). |
+| `JB_INSTALL` | `ON` top-level / `OFF` subproject | Install libs, headers, CMake config, `.pc` files, licences, and tools. |
+| `JB_SANITIZE` | `OFF` | ASan + UBSan + `float-cast-overflow` for tests; **refuses `cmake --install`**. |
+| `JB_VULKAN_LOADER_DEFAULT` | `""` | Fallback Vulkan loader path if platform names fail (used by Nix packages). |
+
+## 2. `pkg-config`
+
+Export `PKG_CONFIG_PATH` before invoking `cc` (`lib/pkgconfig` or
+`lib64/pkgconfig`):
+
+```sh
+export PKG_CONFIG_PATH="<prefix>/lib/pkgconfig"
+
+# Shared library:
+cc -std=c99 main.c $(pkg-config --cflags --libs jitterbug) \
+  -Wl,-rpath,"$(pkg-config --variable=libdir jitterbug)" -o my_app
+
+# Static library (adds -lm and thread lib from Libs.private):
+cc -std=c99 main.c $(pkg-config --cflags --libs --static jitterbug) -o my_app
+
+# With Vulkan backend (requires exact matching jitterbug version; adds -ldl for static):
+cc -std=c99 main.c $(pkg-config --cflags --libs --static jitterbug_vk) -o my_app
+```
+
+## 3. Optional Vulkan Backend (`jitterbug_vk`)
+
+Include `<jitterbug_vk.h>` (which includes `<jitterbug.h>`) and link
+`jitterbug::vulkan` (`jitterbug_vk`). `jitterbug_vk` does **not** link
+`libvulkan` — it opens the platform loader dynamically at `jb_create`, so a
+binary still starts on systems without Vulkan. Runtime requires Vulkan 1.2,
+`shaderInt64`, `timelineSemaphore`, and a compute queue. `jitterbug_vk` and
+`libjitterbug` must come from the same release.
+
+```c
+#include <jitterbug.h>
+#include <jitterbug_vk.h>
+#include <stdio.h>
+
+static jb_context *create_with_vulkan_fallback(void)
+{
+    jb_config cfg = {0};
+    jb_result r = JB_OK;
+
+    cfg.scale = 2;
+    cfg.backend = jb_vulkan;
+    cfg.backend_fallback = 1; /* fall back to software on JB_ERROR_UNSUPPORTED */
+    jb_context *jb = jb_create(&cfg, &r);
+    if (!jb) {
+        fprintf(stderr, "jb_create: %s\n", jb_result_string(r));
+        return NULL;
+    }
+    printf("backend: %s (id=%d)\n", jb_backend_name(jb), jb_backend(jb));
+    if (jb_backend(jb) == JB_BACKEND_VULKAN) {
+        jb_vulkan_device dev;
+        if (jb_vulkan_context_device(jb, &dev) == JB_OK)
+            printf("GPU: %s (max %dx)\n", dev.name, dev.max_scale);
+    }
+    return jb;
+}
+```
+
+- **Fallback rule:** `backend_fallback = 1` falls back to software on
+  `JB_ERROR_UNSUPPORTED` (missing loader, unsuitable/missing device, or
+  Emscripten stub), logging why; `JB_ERROR_OUT_OF_MEMORY` still fails.
+- **Device selection:** default picks the first usable GPU ranked discrete ->
+  integrated -> virtual -> CPU -> other (`JB_VULKAN_TYPE_*`). Enumerate with
+  `jb_vulkan_devices(gpus, cap, &r)` (call in settings UI, not per frame). Set
+  `jb_config.backend_device` (wins over `JB_VULKAN_DEVICE`) to a 32-hex-digit
+  `id`, decimal loader `index`, or case-sensitive `name` substring.
+- **Device loss:** if the GPU resets mid-run, `jb_check` and `jb_end_frame`
+  return `JB_ERROR_DEVICE_LOST`. Destroy the context and recreate (on Vulkan or
+  with `cfg.backend = NULL` for software).
+- **Environment variables (read at `jb_create`):** `JB_VULKAN_DEVICE`,
+  `JB_VULKAN_VALIDATION=1` (Khronos validation + sync validation; fails if
+  layer absent), `JB_VULKAN_LOADER` (override loader filename/path).
+
+## 4. Emscripten (WebAssembly)
+
+```sh
+emcmake cmake -S . -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DJB_TESTS=OFF -DJB_VULKAN=ON
+cmake --build build-wasm
+```
+
+- `JB_WASM_THREADS` defaults to `OFF` (forcing `JB_THREADS=OFF`) so pages run
+  without cross-origin isolation. `-DJB_WASM_THREADS=ON` compiles/links with
+  `-pthread` (propagated by the target and `.pc`), requiring COOP/COEP headers
+  (`SharedArrayBuffer`) and a pre-allocated Web Worker pool
+  (`-sPTHREAD_POOL_SIZE`).
+- `JB_WASM_SIMD` defaults to `ON` (`-msimd128`); pass `-DJB_WASM_SIMD=OFF` for
+  a scalar build with identical pixels.
+- With `JB_VULKAN=AUTO` or `ON`, `jitterbug_vk` builds as a stub with the same
+  header, `jitterbug::vulkan` target, and `vulkan` component whose `jb_vulkan`
+  always returns `JB_ERROR_UNSUPPORTED` — so one codebase links
+  `jitterbug::vulkan` everywhere and relies on `backend_fallback = 1`.
+- For `find_package(jitterbug 0.8)` under Emscripten, pass **both**
+  `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+- File I/O (`jb_frame_save_png`, `jb_*_load`) uses C `fopen`: mount a
+  filesystem (`NODERAWFS` under Node, or `MEMFS`/`IDBFS` in browsers).
+
+## 5. Nix Dev Shell and Flake
+
+- **Dev shell:** `nix develop` provides CMake, Ninja, clang, pkg-config, SDL3,
+  raylib, raygui, Emscripten, Node, Vulkan headers/loader/glslang/validation
+  layers, and exports `JB_LAVAPIPE_ICD` and `JB_VK_LAYER_PATH` so Vulkan tests
+  run headless on Mesa lavapipe.
+- **Quick build with tools in Nix shell:**
+  ```sh
+  nix develop -c cmake -S . -B build -G Ninja -DJB_TOOLS=ON
+  nix develop -c cmake --build build
+  ```
+- **Flake package:** `nix build` (`packages.default`) installs static
+  `libjitterbug.a`, `libjitterbug_vk.a`, headers, CMake/`pkg-config` files, and
+  tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`), pinning
+  `JB_VULKAN_LOADER_DEFAULT` so NixOS binaries find Vulkan without
+  `LD_LIBRARY_PATH`.
+
+## 6. Converting Assets with `jb-tex` and `jb-mesh`
+
+Build both tools with `-DJB_TOOLS=ON` (binaries in `<build>/tools/jb-tex/jb-tex`
+and `<build>/tools/jb-mesh/jb-mesh`, or installed under `<prefix>/bin/`).
+
+### `jb-tex`: PNG -> `.jbt`
+
+```sh
+jb-tex [--depth 4|8|15] [--dither] [--repeat] [--frame PNG]... INPUT.png OUTPUT.jbt
+```
+
+- Input dimensions: `1..256` each way (`--repeat` requires powers of two in
+  `8..256`).
+- `--depth 4|8|15`: 4-bit (16 colours), 8-bit (256, default), or 15-bit direct.
+- `--dither`: Floyd-Steinberg quantisation dithering.
+- `--frame PNG`: additional palette frame(s) sharing the first image's texels
+  (4/8-bit only; repeatable; inspect with `jb_texture_parse` and animate via
+  `jb_palette_write`).
+- Alpha mapping matches `jb_palette_from_rgba`: `0` -> `0x0000` (transparent),
+  `1..127` -> bit 15 set (semi-transparent when blended), `128..255` -> opaque
+  (opaque black encoded as `0x8000`).
+
+### `jb-mesh`: OBJ / glTF / GLB -> `.jbm`
+
+```sh
+jb-mesh [options] INPUT.obj|INPUT.gltf|INPUT.glb OUTPUT.jbm
+```
+
+- `--texture MATERIAL=FILE`: map `MATERIAL`'s UVs to `FILE`'s (`.jbt` or `.png`)
+  dimensions (and `.jbt` repeat flag). Each distinct `FILE` allocates a numbered
+  slot starting at `0` in command-line order — pass `jb_texture` handles in that
+  exact order (with matching widths/heights) to `jb_mesh_load`.
+- `--scale S` (default `1`) or `--fit N` (scale uniformly so max `|coord| == N`,
+  keeping vertices inside `int16_t` `-32768..32767`, e.g. `--fit 256`).
+- `--no-normals` (flat face lighting), `--no-colors` (drop vertex colours).
+- `--blend MATERIAL=MODE`: `none`, `half`, `add`, `sub`, or `quarter`.
+- `--unlit MATERIAL` / `--lit MATERIAL` (default lit), `--raw MATERIAL` (no
+  colour modulation on textured faces), `--double-sided MATERIAL` /
+  `--single-sided MATERIAL` (default single-sided).
+- `MATERIAL` is the material name, `default` (unassigned OBJ faces), `#k`
+  (unnamed glTF material `k`), or `*` (all materials). Options apply in order.

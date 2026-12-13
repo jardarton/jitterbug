@@ -3,6 +3,7 @@
  */
 #include "ui.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -292,13 +293,23 @@ void jv_ui_close(jv_ui *ui)
 /* ------------------------------------------------------------------------ */
 /* Asking */
 
+/* An angle in degrees as -180 (not included) to 180, in constant time
+   whatever its size (fmod is exact). */
 static float wrap180(float a)
 {
-    while (a > 180.0f)
-        a -= 360.0f;
-    while (a <= -180.0f)
-        a += 360.0f;
-    return a;
+    double d = fmod((double)a, 360.0);
+
+    if (d > 180.0)
+        d -= 360.0;
+    else if (d <= -180.0)
+        d += 360.0;
+    return (float)d;
+}
+
+/* An angle reduced, then turned by delta degrees, then reduced. */
+static float turn(float a, float delta)
+{
+    return wrap180(wrap180(a) + delta);
 }
 
 /* Values the command line reads back: none so small that strtod calls it
@@ -326,7 +337,7 @@ void jv_ui_drag(jv_ui *ui, int how, float dx, float dy, float unit)
         return;
     if (how == JV_DRAG_ORBIT) {
         /* A drag right turns the model right: the eye goes left. */
-        o->yaw = tidy(wrap180(o->yaw - dx * 0.4f));
+        o->yaw = tidy(turn(o->yaw, -dx * 0.4f));
         o->pitch = tidy(o->pitch + dy * 0.4f);
         o->pitch = o->pitch > 89.0f ? 89.0f : o->pitch < -89.0f ? -89.0f : o->pitch;
     } else {
@@ -553,13 +564,13 @@ int jv_ui_key(jv_ui *ui, int key, int mods)
         jv_ui_wheel(ui, b->act == A_CLOSER ? 1.0f : -1.0f);
         break;
     case A_TURN_X:
-        o->rotate.x = wrap180(o->rotate.x + 15.0f * (float)b->arg);
+        o->rotate.x = turn(o->rotate.x, 15.0f * (float)b->arg);
         break;
     case A_TURN_Y:
-        o->rotate.y = wrap180(o->rotate.y + 15.0f * (float)b->arg);
+        o->rotate.y = turn(o->rotate.y, 15.0f * (float)b->arg);
         break;
     case A_TURN_Z:
-        o->rotate.z = wrap180(o->rotate.z + 15.0f * (float)b->arg);
+        o->rotate.z = turn(o->rotate.z, 15.0f * (float)b->arg);
         break;
     case A_RESET:
         *o = ui->cli->scene.orbit;
@@ -701,11 +712,15 @@ static int reopen(jv_ui *ui)
     jv_view_close(&ui->view);
     ui->message[0] = '\0';
     if (open_view(ui, 0, err, sizeof err)) {
-        if (ui->backend != want)
-            say(ui, "Vulkan asked for; the software backend draws instead: %.400s",
-                ui->message[0] ? ui->message : "no Vulkan here");
-        else
+        if (ui->backend != want) {
+            char why[sizeof ui->message];
+
+            /* Vulkan's reason, which open_view left in message. */
+            snprintf(why, sizeof why, "%s", ui->message[0] ? ui->message : "no Vulkan here");
+            say(ui, "Vulkan asked for; the software backend draws instead: %.400s", why);
+        } else {
             say(ui, "a new context: %.400s", jb_backend_name(ui->view.jb));
+        }
         return 1;
     }
     say(ui, "no context on %s: %.400s", want == JV_BACKEND_VULKAN ? "Vulkan" : "software", err);

@@ -179,8 +179,14 @@ static void backends(jv_ui *ui, int require)
     update(ui);
     other = jb_backend(ui->view.jb);
     if (other == start) {
-        snprintf(what, sizeof what, "the fallback said: %s", ui->message);
-        expect(start == JB_BACKEND_SOFTWARE && strstr(ui->message, "software") != NULL, what);
+        static const char said[] = "Vulkan asked for; the software backend draws instead: ";
+
+        snprintf(what, sizeof what, "the fallback said, its reason whole: %s", ui->message);
+        expect(start == JB_BACKEND_SOFTWARE &&
+                   strncmp(ui->message, said, sizeof said - 1) == 0 &&
+                   strstr(ui->message + sizeof said - 1, "asked for") == NULL &&
+                   ui->message[sizeof said - 1] != '\0',
+               what);
         expect(!require, "Vulkan reached (--require-vulkan)");
         printf("ok   backend: Vulkan asked for, %s (%s)\n", jb_backend_name(ui->view.jb),
                ui->message);
@@ -464,10 +470,33 @@ static void wrap_test(void)
     printf("ok   wrapping: %d lines\n", lines);
 }
 
+/* Angles of any size reduced in constant time before they are turned. */
+static void angle_test(const jv_cli *cli)
+{
+    jv_cli c = *cli;
+    jv_ui ui;
+
+    c.scene.orbit.yaw = 1e15f;
+    c.scene.orbit.rotate.x = 1e15f;
+    c.scene.orbit.rotate.y = -1e15f;
+    if (jv_ui_open(&ui, &c, NULL) != JV_EXIT_OK) {
+        expect(0, "open with angles of 1e15");
+        return;
+    }
+    update(&ui);
+    keys(&ui, "xY");
+    jv_ui_drag(&ui, JV_DRAG_ORBIT, 10.0f, 0.0f, 1.0f);
+    expect(ui.scene.orbit.rotate.x > -180.0f && ui.scene.orbit.rotate.x <= 180.0f &&
+               ui.scene.orbit.rotate.y > -180.0f && ui.scene.orbit.rotate.y <= 180.0f &&
+               ui.scene.orbit.yaw > -180.0f && ui.scene.orbit.yaw <= 180.0f,
+           "angles of +-1e15 turned: reduced, at once");
+    jv_ui_close(&ui);
+}
+
 int jv_show_self_test(const jv_cli *cli)
 {
     jv_ui ui;
-    int status;
+    int status, mesh_input;
 
     base = cli->out != NULL ? cli->out : "jb-view-self-test";
     status = jv_ui_open(&ui, cli, seconds);
@@ -475,10 +504,13 @@ int jv_show_self_test(const jv_cli *cli)
         return status;
     printf("jb-view show --self-test %s: %s, %s\n", cli->input,
            ui.assets.kind == JV_MESH ? "a mesh" : "a texture", jb_backend_name(ui.view.jb));
-    if (ui.assets.kind == JV_MESH)
+    mesh_input = ui.assets.kind == JV_MESH;
+    if (mesh_input)
         mesh_test(&ui, cli->setup.require_backend);
     else
         texture_test(&ui);
+    if (mesh_input && !cli->setup.require_backend)
+        angle_test(cli);
     jv_ui_close(&ui);
     wrap_test();
     printf("%s: %d checks, %d failed\n", failures ? "FAIL" : "PASS", checks, failures);

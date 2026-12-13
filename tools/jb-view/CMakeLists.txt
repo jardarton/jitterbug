@@ -13,7 +13,8 @@
 # show --self-test (ui.c, show_test.c), are the same in every build.
 set(JB_VIEW_WINDOW AUTO CACHE STRING "jb-view show's window (raylib and raygui): AUTO, ON or OFF")
 set_property(CACHE JB_VIEW_WINDOW PROPERTY STRINGS AUTO ON OFF)
-add_executable(jb-view jb-view.c view.c inspect.c sheet.c image.c platform.c ui.c show_test.c)
+add_executable(jb-view jb-view.c view.c inspect.c sheet.c image.c json.c platform.c ui.c
+  show_test.c)
 target_link_libraries(jb-view PRIVATE jb_tools)
 set_target_properties(jb-view PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(NOT MSVC)

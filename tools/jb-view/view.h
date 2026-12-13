@@ -240,6 +240,10 @@ void jv_draw_flags(const jv_view *v, const jb_debug_draw *d, char *out, size_t s
    1650, records 2, flags blended"), or that it is outside the frame. */
 void jv_pixel_text(const jv_view *v, const jv_capture *cap, int x, int y, char *out, size_t size);
 
+/* The same after "at (X, Y): ", the line inspect --at prints and show's
+   readout gives. */
+void jv_at_line(const jv_view *v, const jv_capture *cap, int x, int y, char *out, size_t size);
+
 /* The frame's pixels by ID: pixels[id] (count + 1 of them, zeroed by the
    caller) for each draw's, and those of no ID, the console level and
    earlier frames' draws. */

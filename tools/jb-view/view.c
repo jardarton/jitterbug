@@ -959,6 +959,14 @@ void jv_pixel_text(const jv_view *v, const jv_capture *cap, int x, int y, char *
     }
 }
 
+void jv_at_line(const jv_view *v, const jv_capture *cap, int x, int y, char *out, size_t size)
+{
+    char text[400];
+
+    jv_pixel_text(v, cap, x, y, text, sizeof text);
+    snprintf(out, size, "at (%d, %d): %s", x, y, text);
+}
+
 void jv_capture_pixels(const jv_capture *cap, unsigned long *pixels, unsigned long *none,
                        unsigned long *console, unsigned long *other)
 {

@@ -6,6 +6,8 @@
 #ifndef JB_VIEW_CLI_H
 #define JB_VIEW_CLI_H
 
+#include <stdio.h>
+
 #include "view.h"
 
 /* Exit statuses (jb-view --help, "Exit status"). */
@@ -106,6 +108,28 @@ void jv_error(const char *fmt, ...)
     __attribute__((format(printf, 1, 2)))
 #endif
     ;
+
+/* JSON (json.c): the values inspect --json writes, and show with a saved
+   view, each on one line (stats: its groups after sep, ", " or a line
+   break and indent). Strings as inspect --help says: valid UTF-8 as it is,
+   other bytes and control characters as \\u00XX; NULL is null. */
+void jv_json_str(FILE *f, const char *s);
+const char *jv_json_bool(int on);
+void jv_json_input(FILE *f, const jv_view *v, const char *path, int palette);
+void jv_json_settings(FILE *f, const jv_view *v, uint32_t clear);
+void jv_json_probes(FILE *f, const jv_view *v, const jv_draw *d);
+void jv_json_camera(FILE *f, const jv_camera *cam);
+void jv_json_stats(FILE *f, const jb_stats *s, const char *sep);
+void jv_json_pixels(FILE *f, unsigned long total, unsigned long none, unsigned long console,
+                    unsigned long other, unsigned long visible);
+/* A draw: pixels showing its ID, and those with its blending off (probe;
+   -1 not probed). */
+void jv_json_draw(FILE *f, const jv_view *v, const jv_capture *cap, uint32_t id,
+                  unsigned long pixels, long probe);
+/* inspect's "at" for the pixel (x, y): pixels[id] counts as jv_capture_pixels
+   gives them, probe[id] (or NULL) as jv_json_draw takes. */
+void jv_json_at(FILE *f, const jv_view *v, const jv_capture *cap, int x, int y,
+                const unsigned long *pixels, const long *probe);
 
 /* Images (image.c): RGBA, 4 bytes a pixel, rows with no padding. */
 typedef struct jv_image {

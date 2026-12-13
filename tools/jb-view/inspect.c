@@ -135,14 +135,14 @@ static void percent(unsigned long n, unsigned long total, char *out, size_t size
 
 static void text_at(const report *r)
 {
-    char text[400];
+    char text[512];
     int i;
 
     for (i = 0; i < r->cli->at_count; ++i) {
         int x = r->cli->at[i][0], y = r->cli->at[i][1];
 
-        jv_pixel_text(r->v, r->cap, x, y, text, sizeof text);
-        printf("at (%d, %d): %s\n", x, y, text);
+        jv_at_line(r->v, r->cap, x, y, text, sizeof text);
+        printf("%s\n", text);
     }
 }
 
@@ -278,254 +278,55 @@ static void text_report(const report *r)
 
 /* ---- JSON ---- */
 
-/* The length of the valid UTF-8 sequence at p (2..4), or 0: no overlong
-   forms, no surrogates, nothing past U+10FFFF. */
-static int utf8_len(const unsigned char *p)
-{
-    unsigned c = p[0];
-    int n, i;
-    unsigned long cp;
-
-    if (c >= 0xc2 && c <= 0xdf)
-        n = 2, cp = c & 0x1f;
-    else if (c >= 0xe0 && c <= 0xef)
-        n = 3, cp = c & 0x0f;
-    else if (c >= 0xf0 && c <= 0xf4)
-        n = 4, cp = c & 0x07;
-    else
-        return 0;
-    for (i = 1; i < n; ++i) {
-        if ((p[i] & 0xc0) != 0x80)
-            return 0;
-        cp = cp << 6 | (p[i] & 0x3f);
-    }
-    if ((n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10ffff)) ||
-        (cp >= 0xd800 && cp <= 0xdfff))
-        return 0;
-    return n;
-}
-
-/* A JSON string: valid UTF-8 as it is; '"' and '\\' escaped, and control
-   characters (below 0x20, and 0x7f) as \\u00XX; and each byte that is not
-   part of valid UTF-8 (a path's bytes on a system that does not use it)
-   as \\u00XX too, its value, so such a byte reads back as the character
-   U+00XX (jb-view --help, inspect). */
-static void json_str(const char *str)
-{
-    const unsigned char *s = (const unsigned char *)str;
-
-    putchar('"');
-    while (s != NULL && *s) {
-        int n;
-
-        if (*s == '"' || *s == '\\') {
-            printf("\\%c", *s++);
-        } else if (*s < 0x20 || *s == 0x7f) {
-            printf("\\u%04x", *s++);
-        } else if (*s < 0x80) {
-            putchar(*s++);
-        } else if ((n = utf8_len(s)) > 0) {
-            fwrite(s, 1, (size_t)n, stdout);
-            s += n;
-        } else {
-            printf("\\u%04x", *s++);
-        }
-    }
-    putchar('"');
-}
-
-static const char *yes(int on)
-{
-    return on ? "true" : "false";
-}
-
-static void json_flags(const report *r, const jb_debug_draw *d)
-{
-    char words[96], *w, *next;
-    int first = 1;
-
-    jv_draw_flags(r->v, d, words, sizeof words);
-    printf("[");
-    for (w = words; *w; w = next) {
-        while (*w == ' ')
-            ++w;
-        if (!*w)
-            break;
-        next = strchr(w, ' ');
-        if (next == NULL)
-            next = w + strlen(w);
-        printf("%s\"%.*s\"", first ? "" : ", ", (int)(next - w), w);
-        first = 0;
-    }
-    printf("]");
-}
-
-static void json_draw(const report *r, uint32_t id)
-{
-    const jb_debug_draw *d = &r->cap->records[id];
-
-    printf("{\"id\": %lu, \"kind\": ", (unsigned long)id);
-    json_str(jv_kind_name(d->kind));
-    printf(", \"face\": %d, \"material\": %d, \"bucket\": %d, \"otz\": %ld, \"records\": %d, "
-           "\"pixels\": %lu, \"flags\": ",
-           d->face, jv_face_material(r->v, d->face), d->bucket, (long)d->otz, d->records,
-           r->pixels[id]);
-    json_flags(r, d);
-    if (r->probe[id] >= 0)
-        printf(", \"pixels_unblended_in_place\": %ld", r->probe[id]);
-    else if (r->pixels[id] == 0 && jv_face_blends(r->v, d->face))
-        printf(", \"pixels_unblended_in_place\": null");
-    printf("}");
-}
-
 static void json_report(const report *r)
 {
     const jv_cli *cli = r->cli;
     const jv_view *v = r->v;
     const jv_capture *cap = r->cap;
-    const jb_stats *s = &cap->stats;
     uint32_t id;
     int i;
 
     printf("{\n  \"tool\": \"jb-view\",\n  \"version\": ");
-    json_str(jb_version_string());
-    printf(",\n  \"input\": {\"path\": ");
-    json_str(cli->input);
-    if (v->assets->kind == JV_MESH) {
-        printf(", \"kind\": \"mesh\", \"vertices\": %d, \"faces\": %d, \"materials\": %d, "
-               "\"blended_materials\": %d, \"slots\": [",
-               v->mesh.vertex_count, v->mesh.face_count, v->mesh.material_count, v->blended);
-        for (i = 0; i < v->assets->slots; ++i) {
-            printf("%s{\"texture\": ", i ? ", " : "");
-            if (i < v->assets->texture_count)
-                json_str(v->assets->textures[i].path);
-            else
-                printf("null");
-            printf(", \"width\": %d, \"height\": %d}", v->assets->slot_size[2 * i],
-                   v->assets->slot_size[2 * i + 1]);
-        }
-        printf("], \"checker_slots\": %d},\n", v->placeholders);
-    } else {
-        printf(", \"kind\": \"texture\", \"width\": %d, \"height\": %d, \"depth\": %d, "
-               "\"palettes\": %d, \"palette\": %d},\n",
-               v->textures[0].width, v->textures[0].height, v->depth, v->palettes,
-               cli->scene.palette);
-    }
-    printf("  \"settings\": {\"scale\": %d, \"geometry\": \"%s\", \"dither\": %s, \"precise\": %s, "
-           "\"perspective\": %s, \"subdivision\": %d, \"widescreen\": %s, \"width\": %d, "
-           "\"height\": %d, \"clear\": \"%06lx\"},\n",
-           v->on.scale, v->on.geometry == JB_GEOMETRY_FLOAT ? "float" : "gte", yes(v->on.dither),
-           yes(v->on.precise), yes(v->on.perspective), v->on.subdivision, yes(v->on.widescreen),
-           v->setup.width, v->setup.height,
-           (unsigned long)((cli->scene.clear & 0xff) << 16 | (cli->scene.clear & 0xff00) |
-                           (cli->scene.clear >> 16 & 0xff)));
-    {
-        /* The probes asked for (a mesh's; none for a texture). */
-        int mesh = v->assets->kind == JV_MESH, only = mesh ? cli->draw.only_face : -1;
-        int unblend = mesh ? cli->draw.unblend_face : -1;
-        char a[16] = "null", b[16] = "null";
-
-        if (only >= 0)
-            snprintf(a, sizeof a, "%d", only);
-        if (unblend >= 0)
-            snprintf(b, sizeof b, "%d", unblend);
-        printf("  \"probes\": {\"only_face\": %s, \"opaque\": %s, \"unblend_face\": %s},\n", a,
-               yes(mesh && cli->draw.opaque), b);
-    }
-    printf("  \"backend\": ");
-    json_str(jb_backend_name(v->jb));
+    jv_json_str(stdout, jb_version_string());
+    printf(",\n  \"input\": ");
+    jv_json_input(stdout, v, cli->input, cli->scene.palette);
+    printf(",\n  \"settings\": ");
+    jv_json_settings(stdout, v, cli->scene.clear);
+    printf(",\n  \"probes\": ");
+    jv_json_probes(stdout, v, &cli->draw);
+    printf(",\n  \"backend\": ");
+    jv_json_str(stdout, jb_backend_name(v->jb));
     printf(",\n  \"frame\": {\"width\": %d, \"height\": %d},\n", cap->width, cap->height);
     if (v->assets->kind == JV_MESH) {
-        const jb_camera *c = &r->cam.camera;
-
-        printf("  \"camera\": {\"eye\": [%.2f, %.2f, %.2f], \"target\": [%.2f, %.2f, %.2f], "
-               "\"fov\": %.2f, \"near\": %.2f, \"far\": %.2f, \"centre\": [%.2f, %.2f, %.2f], "
-               "\"radius\": %.2f},\n",
-               (double)c->eye.x, (double)c->eye.y, (double)c->eye.z, (double)c->target.x,
-               (double)c->target.y, (double)c->target.z, (double)c->fov_y, (double)c->z_near,
-               (double)c->z_far, (double)r->cam.centre.x, (double)r->cam.centre.y,
-               (double)r->cam.centre.z, (double)r->cam.radius);
+        printf("  \"camera\": ");
+        jv_json_camera(stdout, &r->cam);
+        printf(",\n");
     }
-    printf("  \"stats\": {\"draws\": %d, \"draws_recorded\": %d, \"draws_refused\": %d, "
-           "\"console_draws\": %d, \"refused\": %d, \"refused_results\": {",
-           s->draws, s->draws_recorded, s->draws_refused, s->console_draws, s->refused);
-    for (i = 1; i < JB_STATS_RESULTS; ++i) {
-        printf("%s", i > 1 ? ", " : "");
-        json_str(jb_result_string((jb_result)i));
-        printf(": %d", s->refused_results[i]);
-    }
-    printf("}, \"first_refused\": ");
-    if (s->refused > 0) {
-        printf("{\"result\": ");
-        json_str(jb_result_string((jb_result)s->first_refused_result));
-        printf(", \"function\": ");
-        json_str(s->first_refused_function);
-        printf(", \"detail\": ");
-        json_str(s->first_refused_detail);
-        printf("}");
-    } else {
-        printf("null");
-    }
-    printf(",\n    \"culled_back\": %d, \"culled_near\": %d, \"culled_far\": %d, "
-           "\"culled_outside\": %d, \"empty\": %d, \"dropped_full\": %d,\n",
-           s->culled_back, s->culled_near, s->culled_far, s->culled_outside, s->empty,
-           s->dropped_full);
-    printf("    \"faces\": %d, \"faces_recorded\": %d, \"faces_clipped\": %d, "
-           "\"faces_subdivided\": %d, \"billboards_clipped\": %d, \"lines3d_clipped\": %d,\n",
-           s->faces, s->faces_recorded, s->faces_clipped, s->faces_subdivided,
-           s->billboards_clipped, s->lines3d_clipped);
-    printf("    \"records\": %d, \"records_limit\": %d, \"records_background\": %d, "
-           "\"records_scene\": %d, \"records_overlay\": %d,\n",
-           s->records, s->records_limit, s->records_background, s->records_scene,
-           s->records_overlay);
-    printf("    \"buckets\": %d, \"bucket_nearest\": %d, \"bucket_farthest\": %d},\n", s->buckets,
-           s->bucket_nearest, s->bucket_farthest);
-    printf("  \"pixels\": {\"total\": %lu, \"drawn\": %lu, \"no_id\": %lu, \"console\": %lu, "
-           "\"earlier\": %lu, \"not_clear_colour\": %lu},\n",
-           r->total, r->total - r->none - r->console - r->other, r->none, r->console, r->other,
-           r->visible);
-    printf("  \"draws\": [");
+    printf("  \"stats\": ");
+    jv_json_stats(stdout, &cap->stats, ",\n    ");
+    printf(",\n  \"pixels\": ");
+    jv_json_pixels(stdout, r->total, r->none, r->console, r->other, r->visible);
+    printf(",\n  \"draws\": [");
     for (id = 1; id <= cap->count; ++id) {
         printf("%s\n    ", id > 1 ? "," : "");
-        json_draw(r, id);
+        jv_json_draw(stdout, v, cap, id, r->pixels[id], r->probe[id]);
     }
     printf("%s],\n  \"undrawn\": [", cap->count ? "\n  " : "");
     for (id = 0; id < r->undrawn_count; ++id) {
         const jb_debug_draw *d = &cap->records[r->undrawn[id]];
 
         printf("%s\n    {\"id\": %lu, \"kind\": ", id ? "," : "", (unsigned long)d->id);
-        json_str(jv_kind_name(d->kind));
+        jv_json_str(stdout, jv_kind_name(d->kind));
         printf(", \"face\": %d, \"bucket\": %d, \"reason\": ", d->face, d->bucket);
-        json_str(why_name(r->why[id]));
+        jv_json_str(stdout, why_name(r->why[id]));
         printf("}");
     }
     printf("%s],\n  \"undrawn_not_probed\": %lu,\n  \"undrawn_unknown\": %lu,\n  \"at\": [",
            r->undrawn_count ? "\n  " : "", (unsigned long)r->unprobed,
            (unsigned long)r->unprobable);
     for (i = 0; i < cli->at_count; ++i) {
-        int x = cli->at[i][0], y = cli->at[i][1];
-
-        printf("%s\n    {\"x\": %d, \"y\": %d", i ? "," : "", x, y);
-        if (x >= 0 && y >= 0 && x < cap->width && y < cap->height) {
-            size_t k = (size_t)y * (size_t)cap->width + (size_t)x;
-            const uint8_t *p = cap->rgba + k * 4;
-            uint32_t pid = cap->ids[k];
-
-            printf(", \"colour\": \"%02x%02x%02x\", \"id\": ", p[0], p[1], p[2]);
-            if (pid == JB_DEBUG_ID_NONE)
-                printf("0, \"what\": \"no id\"");
-            else if (pid == JB_DEBUG_ID_CONSOLE)
-                printf("null, \"what\": \"console\"");
-            else if (pid > cap->count)
-                printf("null, \"what\": \"earlier frame\"");
-            else {
-                printf("%lu, \"what\": \"draw\", \"draw\": ", (unsigned long)pid);
-                json_draw(r, pid);
-            }
-        } else {
-            printf(", \"what\": \"outside\"");
-        }
-        printf("}");
+        printf("%s\n    ", i ? "," : "");
+        jv_json_at(stdout, v, cap, cli->at[i][0], cli->at[i][1], r->pixels, r->probe);
     }
     printf("%s],\n  \"status\": %d\n}\n", cli->at_count ? "\n  " : "", r->status);
 }

@@ -220,6 +220,34 @@ jb_result jbi_geom_check_mesh(const jb_mesh *mesh, const char *fn, int *extent, 
                               size_t n);
 
 /*
+ * The camera's part of the set-up, which jbi_geom_begin and
+ * jb_frame_projection share (one source for where the 3D draws project
+ * and clip): no model matrix, lights or fog.
+ *
+ * jbi_geom_scale: GTE units a world unit for a camera with this z_far,
+ *   the largest power of two (2^-149 .. 2^100) with z_far x scale <= 32767.
+ * jbi_geom_view_setup: *v for scene's camera and path and a w x h frame,
+ *   as jbi_geom_begin describes them: fh, H (fh rounded, halves away from
+ *   zero; 70000 where fh is larger), the centre, the planes in GTE units
+ *   (fnear, ffar the float path's; near_f, far_f the GTE path's). Errors
+ *   as jbi_geom_begin's for these (with the detail when detail is not
+ *   NULL; nothing is formatted without it).
+ */
+typedef struct jbi_geom_view {
+    int mode;      /* JB_GEOMETRY_* */
+    float scale;   /* GTE units a world unit */
+    double fh;     /* projection distance, pixels, unrounded */
+    int32_t h;     /* the GTE's H */
+    float fofx, fofy;
+    float fnear, ffar;
+    double near_f, far_f;
+} jbi_geom_view;
+
+float jbi_geom_scale(float z_far);
+jb_result jbi_geom_view_setup(jbi_geom_view *v, const jbi_scene *scene, int w, int h,
+                              const char *fn, char *detail, size_t n);
+
+/*
  * The per-draw set-up for scene's camera, lights, fog and path, model
  * (NULL: the identity), a w x h buffer (1..1024 x 1..512) and ot_size
  * buckets (1..65536), for a mesh whose largest coordinate is extent (0

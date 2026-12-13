@@ -33,11 +33,12 @@ static jb_result fail(char *detail, size_t n, const char *fn, const char *fmt, .
     char msg[200];
     va_list ap;
 
+    if (detail == NULL || n == 0)
+        return JB_ERROR_INVALID_ARGUMENT; /* nothing to format it into */
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    if (detail != NULL && n > 0)
-        snprintf(detail, n, "%s: %s", fn, msg);
+    snprintf(detail, n, "%s: %s", fn, msg);
     return JB_ERROR_INVALID_ARGUMENT;
 }
 
@@ -246,16 +247,85 @@ static jb_result quantise(jbi_geom_draw *d, int extent, float sc, const char *fn
     return JB_OK;
 }
 
+float jbi_geom_scale(float z_far)
+{
+    float sc = 1.0f;
+    int k;
+
+    /* The largest power of two with z_far x scale <= 32767. */
+    for (k = 0; k < 160 && z_far * sc > 32767.0f; k++)
+        sc = sc * 0.5f;
+    for (k = 0; k < 160 && z_far * (sc * 2.0f) <= 32767.0f && sc < 0x1p100f; k++)
+        sc = sc * 2.0f;
+    return sc;
+}
+
+jb_result jbi_geom_view_setup(jbi_geom_view *v, const jbi_scene *s, int w, int h, const char *fn,
+                              char *detail, size_t n)
+{
+    const jb_camera *cam = &s->camera;
+    int gte = s->geometry == JB_GEOMETRY_GTE;
+    float sc = jbi_geom_scale(cam->z_far), t, fov;
+    s64 hh;
+
+    memset(v, 0, sizeof *v);
+    v->mode = s->geometry;
+    v->scale = sc;
+    /* The projection: the camera's projection distance, or from its field
+       of view (in float, as before, and in double where that overflows: a
+       field of view of 1e-36 degrees is accepted and must still draw). */
+    if (cam->projection > 0.0f) {
+        v->fh = (double)cam->projection;
+    } else {
+        float fh;
+
+        fov = cam->fov_y * 0.017453292f;
+        t = jb_tanf(fov * 0.5f);
+        fh = (float)h * 0.5f / t;
+        v->fh = finite_d((double)fh) ? (double)fh : (double)h * 0.5 / (double)t;
+    }
+    if (!(v->fh > 0.0 && v->fh < 1e300))
+        return fail(detail, n, fn,
+                    "the field of view of %g degrees is too narrow to project (its tangent is "
+                    "0 in float)",
+                    (double)cam->fov_y);
+    v->fofx = (float)w * 0.5f;
+    v->fofy = (float)h * 0.5f;
+    v->fnear = cam->z_near * sc;
+    v->ffar = cam->z_far * sc;
+    hh = v->fh < 70000.0 ? round_d(v->fh) : 70000;
+    if (gte && (hh < 1 || hh > 65535))
+        return fail(detail, n, fn,
+                    "the field of view of %g degrees (or the projection distance %g) makes H "
+                    "%lld for a display %d high, outside the GTE's 1..65535",
+                    (double)cam->fov_y, (double)cam->projection, (long long)hh, h);
+    v->h = (int32_t)hh;
+    /* The GTE path clips at the planes themselves, not rounded (near_f,
+       far_f: a face just inside a fractional plane is drawn); its near one
+       no nearer than H / 2 + 1, where the GTE's divide stops overflowing. */
+    v->near_f = (double)cam->z_near * (double)sc;
+    if (v->near_f < (double)(hh / 2 + 1))
+        v->near_f = (double)(hh / 2 + 1);
+    v->far_f = (double)cam->z_far * (double)sc;
+    if (gte && !(v->near_f < v->far_f))
+        return fail(detail, n, fn,
+                    "the near plane is at GTE depth %g (at least H / 2 + 1, H %lld), not "
+                    "nearer than the far plane at %g",
+                    v->near_f, (long long)hh, v->far_f);
+    return JB_OK;
+}
+
 jb_result jbi_geom_begin(jbi_geom_draw *d, const jbi_scene *s, const jb_mat4 *model, int w,
                          int h, int ot_size, int extent, const char *fn, char *detail, size_t n)
 {
     const jb_camera *cam = &s->camera;
     int gte = s->geometry == JB_GEOMETRY_GTE;
     jb_mat4 mv = jb_mat4_mul(&s->view, model), mm;
-    float sc = 1.0f, t, fov;
-    double hd;
+    jbi_geom_view pv;
+    float sc;
     s64 hh, nz, fz, zk;
     int r, c, k;
+    jb_result vr;
 
     memset(d, 0, sizeof *d);
     d->mode = s->geometry;
@@ -264,10 +334,7 @@ jb_result jbi_geom_begin(jbi_geom_draw *d, const jbi_scene *s, const jb_mat4 *mo
     d->ot_size = ot_size;
 
     /* The scale: the largest power of two with z_far x scale <= 32767. */
-    for (k = 0; k < 160 && cam->z_far * sc > 32767.0f; k++)
-        sc = sc * 0.5f;
-    for (k = 0; k < 160 && cam->z_far * (sc * 2.0f) <= 32767.0f && sc < 0x1p100f; k++)
-        sc = sc * 2.0f;
+    sc = jbi_geom_scale(cam->z_far);
     d->scale = sc;
 
     /* Model to GTE units, in the GTE's axes: x right, y down, z forward. */
@@ -280,58 +347,31 @@ jb_result jbi_geom_begin(jbi_geom_draw *d, const jbi_scene *s, const jb_mat4 *mo
                 return fail(detail, n, fn, "model x view is not finite (or too large)");
         }
 
-    /* The projection: the camera's projection distance, or from its field
-       of view (in float, as before, and in double where that overflows: a
-       field of view of 1e-36 degrees is accepted and must still draw). */
-    if (cam->projection > 0.0f) {
-        d->fh = (double)cam->projection;
-    } else {
-        float fh;
-
-        fov = cam->fov_y * 0.017453292f;
-        t = jb_tanf(fov * 0.5f);
-        fh = (float)h * 0.5f / t;
-        d->fh = finite_d((double)fh) ? (double)fh : (double)h * 0.5 / (double)t;
-    }
-    if (!(d->fh > 0.0 && d->fh < 1e300))
-        return fail(detail, n, fn,
-                    "the field of view of %g degrees is too narrow to project (its tangent is "
-                    "0 in float)",
-                    (double)cam->fov_y);
-    d->fofx = (float)w * 0.5f;
-    d->fofy = (float)h * 0.5f;
-    d->fnear = cam->z_near * sc;
-    d->ffar = cam->z_far * sc;
-    hd = d->fh;
-    hh = hd < 70000.0 ? round_d(hd) : 70000;
-    if (gte && (hh < 1 || hh > 65535))
-        return fail(detail, n, fn,
-                    "the field of view of %g degrees (or the projection distance %g) makes H "
-                    "%lld for a display %d high, outside the GTE's 1..65535",
-                    (double)cam->fov_y, (double)cam->projection, (long long)hh, h);
+    /* The projection and the planes, as jb_frame_projection has them. */
+    vr = jbi_geom_view_setup(&pv, s, w, h, fn, detail, n);
+    if (vr != JB_OK)
+        return vr;
+    d->fh = pv.fh;
+    d->fofx = pv.fofx;
+    d->fofy = pv.fofy;
+    d->fnear = pv.fnear;
+    d->ffar = pv.ffar;
+    d->near_f = pv.near_f;
+    d->far_f = pv.far_f;
+    hh = pv.h;
     d->r.h = (int32_t)hh;
     d->r.ofx = (int32_t)w * 32768;
     d->r.ofy = (int32_t)h * 32768;
 
-    /* The depth range. The GTE path clips at the planes themselves, not
-       rounded (near_f, far_f: a face just inside a fractional plane is
-       drawn), and quantises depths only for its registers and records.
-       Both paths order over the same depths, near_z..far_z, so switching
-       paths within a frame keeps the order. The range is valid when the
-       planes have room between them, however little: a range within one
-       integer depth draws at that SZ. Its ordering bounds are quantised
-       each on its own, the near one no farther than the far one. */
-    d->near_f = (double)cam->z_near * (double)sc;
-    if (d->near_f < (double)(hh / 2 + 1))
-        d->near_f = (double)(hh / 2 + 1);
-    d->far_f = (double)cam->z_far * (double)sc;
+    /* The depth range (jbi_geom_view_setup made the planes). The GTE path
+       quantises depths only for its registers and records. Both paths
+       order over the same depths, near_z..far_z, so switching paths
+       within a frame keeps the order. The range is valid when the planes
+       have room between them, however little: a range within one integer
+       depth draws at that SZ. Its ordering bounds are quantised each on
+       its own, the near one no farther than the far one. */
     nz = ceil_d(d->near_f);
     fz = floor_d(d->far_f);
-    if (gte && !(d->near_f < d->far_f))
-        return fail(detail, n, fn,
-                    "the near plane is at GTE depth %g (at least H / 2 + 1, H %lld), not "
-                    "nearer than the far plane at %g",
-                    d->near_f, (long long)hh, d->far_f);
     if (d->near_f < d->far_f) {
         /* The GTE path's planes have room (however little): both paths
            order over its bounds, so the same key gets the same bucket in

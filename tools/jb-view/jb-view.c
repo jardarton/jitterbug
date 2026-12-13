@@ -133,6 +133,18 @@ static const char usage_switches[] =
     "                      pixels: some take a pixel more or less, and the last\n"
     "                      of a row or column fewer\n";
 
+static const char usage_probes[] =
+    "\n"
+    "Probes (png and inspect; a mesh, ignored for a texture):\n"
+    "  --only-face N       mesh face N alone (0 the file's first)\n"
+    "  --opaque            every material with its blending off\n"
+    "  --unblend-face N    face N with its blending off, every other face as it\n"
+    "                      is (as inspect probes a blended face showing no ID)\n"
+    "  inspect reports the frame so drawn; its own probes of blended faces\n"
+    "  keep --only-face and --opaque. A face out of the mesh's range is an\n"
+    "  error (status 1), as is --unblend-face where the mesh has no material\n"
+    "  slot free for the probe (65536 materials, all used).\n";
+
 static const char usage_png[] =
     "\n"
     "png: one frame as PNGs (at least one of):\n"
@@ -189,7 +201,7 @@ static const char usage_inspect[] =
     "inspect: a report on one frame, drawn with debug draw IDs on (they\n"
     "change no pixel), to stdout:\n"
     "  --json              JSON instead of text (an object: input, settings,\n"
-    "                      backend, frame, camera, stats, pixels, draws,\n"
+    "                      probes, backend, frame, camera, stats, pixels, draws,\n"
     "                      undrawn, undrawn_not_probed, undrawn_unknown, at,\n"
     "                      status)\n"
     "  --at X,Y            the pixel at (X, Y) of the frame at the scale: its\n"
@@ -380,6 +392,29 @@ int jv_strict_fails(const jv_cli *cli, const jv_view *v, const jv_capture *cap, 
     return fails;
 }
 
+int jv_draw_ok(const jv_cli *cli, const jv_view *v)
+{
+    const jv_draw *d = &cli->draw;
+    int n = v->mesh.face_count;
+
+    if (v->assets->kind != JV_MESH)
+        return 1;
+    if (d->only_face >= n || d->unblend_face >= n) {
+        jv_error("--%s %d: %s has %d face%s (0..%d)",
+                 d->only_face >= n ? "only-face" : "unblend-face",
+                 d->only_face >= n ? d->only_face : d->unblend_face, cli->input, n,
+                 n == 1 ? "" : "s", n - 1);
+        return 0;
+    }
+    if (d->unblend_face >= 0 && jv_face_blends(v, d->unblend_face) && !jv_view_can_probe(v)) {
+        jv_error("--unblend-face %d: %s has no material slot free for it (65536 materials, all "
+                 "used)",
+                 d->unblend_face, cli->input);
+        return 0;
+    }
+    return 1;
+}
+
 /* ------------------------------------------------------------------------ */
 /* The command line */
 
@@ -394,6 +429,8 @@ static void print_usage(FILE *f, int verbs)
         fputs(usage_sheet, f);
     if (verbs & V_INSPECT)
         fputs(usage_inspect, f);
+    if (verbs & (V_PNG | V_INSPECT))
+        fputs(usage_probes, f);
     fputs(usage_switches, f);
     fputs(usage_tail, f);
 }
@@ -519,6 +556,9 @@ static const option options[] = {
     {"--cell", 1, V_SHEET},         {"--rows", 1, V_SHEET},
     {"--cols", 1, V_SHEET},         {"--columns", 1, V_SHEET},
     {"--cell-scale", 1, V_SHEET},   {"--strict", 0, V_ALL},
+    {"--only-face", 1, V_PNG | V_INSPECT},
+    {"--opaque", 0, V_PNG | V_INSPECT},
+    {"--unblend-face", 1, V_PNG | V_INSPECT},
 };
 
 /* A value that looks like an option (a typo such as "-o --ids"): "-" and
@@ -671,6 +711,12 @@ static int set_option(jv_cli *cli, const char *o, const char *val)
         return get_int(o, val, 1, JV_MAX_CELLS, &cli->columns);
     if (strcmp(o, "--cell-scale") == 0)
         return get_int(o, val, 1, 8, &cli->cell_scale);
+    if (strcmp(o, "--only-face") == 0)
+        return get_int(o, val, 0, 1 << 30, &cli->draw.only_face);
+    if (strcmp(o, "--opaque") == 0)
+        return cli->draw.opaque = 1;
+    if (strcmp(o, "--unblend-face") == 0)
+        return get_int(o, val, 0, 1 << 30, &cli->draw.unblend_face);
     return bad("%s: not an option", o);
 }
 
@@ -694,6 +740,7 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
     jv_switches_default(&cli->sw);
     jv_setup_default(&cli->setup);
     jv_scene_default(&cli->scene);
+    jv_draw_default(&cli->draw);
     cli->limit = 40;
     cli->cell_scale = 1;
     if (argc < 2) {

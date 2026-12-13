@@ -36,6 +36,9 @@ typedef struct jv_cli {
     int json, fail_undrawn, limit;
     int at[JV_MAX_AT][2];
     int at_count;
+    /* png, inspect: how the frame is drawn (--only-face, --opaque,
+       --unblend-face) */
+    jv_draw draw;
     /* sheet */
     const char *cells[JV_MAX_CELLS];
     int cell_count;
@@ -46,6 +49,9 @@ typedef struct jv_cli {
 int jv_png(const jv_cli *cli);
 int jv_inspect(const jv_cli *cli);
 int jv_sheet(const jv_cli *cli);
+/* The --only-face, --opaque and --unblend-face asked for, against the
+   mesh loaded (a texture ignores them): 1, or 0 with a message. */
+int jv_draw_ok(const jv_cli *cli, const jv_view *v);
 
 /* Shared by the verbs. */
 

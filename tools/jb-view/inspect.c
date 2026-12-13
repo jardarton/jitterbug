@@ -58,13 +58,13 @@ int jv_png(const jv_cli *cli)
 
     if (status != JV_EXIT_OK)
         return status;
-    if (!palette_ok(cli, &v)) {
+    if (!palette_ok(cli, &v) || !jv_draw_ok(cli, &v)) {
         status = JV_EXIT_FAIL;
     } else if ((cli->ids != NULL || cli->buckets != NULL || cli->strict) &&
                !jv_view_ids(&v, 1, err, sizeof err)) {
         jv_error("%s", err);
         status = JV_EXIT_FAIL;
-    } else if (!jv_view_capture(&v, &cli->scene, NULL, &cap, err, sizeof err)) {
+    } else if (!jv_view_capture(&v, &cli->scene, &cli->draw, &cap, err, sizeof err)) {
         jv_error("%s", err);
         status = JV_EXIT_FAIL;
     } else {
@@ -175,6 +175,8 @@ static void text_report(const report *r)
     }
     jv_switches_label(&v->on, label, sizeof label);
     printf("settings: %s\n", label);
+    if (v->assets->kind == JV_MESH && jv_draw_label(&cli->draw, label, sizeof label))
+        printf("probes:   %s\n", label);
     printf("frame:    %d x %d, clear %06lx\n", cap->width, cap->height,
            (unsigned long)((cli->scene.clear & 0xff) << 16 | (cli->scene.clear & 0xff00) |
                            (cli->scene.clear >> 16 & 0xff)));
@@ -417,6 +419,19 @@ static void json_report(const report *r)
            v->setup.width, v->setup.height,
            (unsigned long)((cli->scene.clear & 0xff) << 16 | (cli->scene.clear & 0xff00) |
                            (cli->scene.clear >> 16 & 0xff)));
+    {
+        /* The probes asked for (a mesh's; none for a texture). */
+        int mesh = v->assets->kind == JV_MESH, only = mesh ? cli->draw.only_face : -1;
+        int unblend = mesh ? cli->draw.unblend_face : -1;
+        char a[16] = "null", b[16] = "null";
+
+        if (only >= 0)
+            snprintf(a, sizeof a, "%d", only);
+        if (unblend >= 0)
+            snprintf(b, sizeof b, "%d", unblend);
+        printf("  \"probes\": {\"only_face\": %s, \"opaque\": %s, \"unblend_face\": %s},\n", a,
+               yes(mesh && cli->draw.opaque), b);
+    }
     printf("  \"backend\": ");
     json_str(jb_backend_name(v->jb));
     printf(",\n  \"frame\": {\"width\": %d, \"height\": %d},\n", cap->width, cap->height);
@@ -604,7 +619,7 @@ static int find_undrawn(report *r, jv_view *v, const jv_scene *sc)
                 continue;
             }
             ++probes;
-            jv_draw_default(&dr);
+            dr = r->cli->draw; /* --only-face and --opaque kept */
             dr.unblend_face = d->face;
             if (!jv_view_capture(v, sc, &dr, &pc, err, sizeof err)) {
                 jv_error("%s", err);
@@ -636,10 +651,10 @@ int jv_inspect(const jv_cli *cli)
     status = jv_open(cli, &a, &v, cli->sw.widescreen);
     if (status != JV_EXIT_OK)
         return status;
-    if (!palette_ok(cli, &v))
+    if (!palette_ok(cli, &v) || !jv_draw_ok(cli, &v))
         goto done;
     if (!jv_view_ids(&v, 1, err, sizeof err) ||
-        !jv_view_capture(&v, &cli->scene, NULL, &cap, err, sizeof err)) {
+        !jv_view_capture(&v, &cli->scene, &cli->draw, &cap, err, sizeof err)) {
         jv_error("%s", err);
         goto done;
     }

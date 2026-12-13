@@ -181,6 +181,10 @@ typedef struct jv_draw {
 /* What jv_draw gives for a frame as the file has it. */
 void jv_draw_default(jv_draw *d);
 
+/* The probes as text ("face 3 alone, opaque, face 5 unblended"): 1, or 0
+   (and "none") for a frame as the file has it. */
+int jv_draw_label(const jv_draw *d, char *out, size_t size);
+
 /* Whether a frame with one face's blending off (jv_draw.unblend_face) can
    be drawn: a mesh with blended materials and a material slot for it. */
 int jv_view_can_probe(const jv_view *v);

@@ -675,6 +675,23 @@ void jv_draw_default(jv_draw *d)
     d->unblend_face = -1;
 }
 
+int jv_draw_label(const jv_draw *d, char *out, size_t size)
+{
+    char face[32] = "", unblend[40] = "";
+
+    if (d->only_face >= 0)
+        snprintf(face, sizeof face, ", face %d alone", d->only_face);
+    if (d->unblend_face >= 0)
+        snprintf(unblend, sizeof unblend, ", face %d unblended", d->unblend_face);
+    snprintf(out, size, "%s%s%s", face, d->opaque ? ", opaque" : "", unblend);
+    if (out[0] == '\0') {
+        snprintf(out, size, "none");
+        return 0;
+    }
+    memmove(out, out + 2, strlen(out + 2) + 1);
+    return 1;
+}
+
 /* The largest whole zoom at which a w x h texture fits nine tenths of the
    frame, at least 1. */
 static int fit_zoom(int fw, int fh, int w, int h)

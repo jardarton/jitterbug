@@ -104,6 +104,10 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       environment: jb_vk_force_tests), the same PNGs,
 #                       first-bucket map and JSON report (but for its
 #                       backend) as the software backend's
+#   jb_view_probes      png and inspect --only-face, --opaque and
+#                       --unblend-face: one face alone (described by its
+#                       index in the mesh), blended faces' IDs showing,
+#                       faces out of range refused (status 1)
 set(_jv_dir ${CMAKE_CURRENT_BINARY_DIR}/test)
 set(_jv_a ${_jv_dir}/assets)
 set(_jv_in ${PROJECT_SOURCE_DIR}/tests/files/inputs)
@@ -415,5 +419,21 @@ if(TARGET jitterbug_vk AND NOT EMSCRIPTEN AND COMMAND jb_vk_force_tests)
   jb_vk_force_tests(jb_view_vk)
   list(APPEND _jv_tests jb_view_vk)
 endif()
+
+# Probes from the command line.
+add_test(NAME jb_view_probes
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/probes "-DSTATUS=0|0|0|1|1"
+    "-DOUTPUT_0=probes:   face 3 alone.*draws:    1 with an ID.*\n +1 mesh face +3 +0 +[0-9]+ +[0-9]+ +1 +[1-9]"
+    "-DOUTPUT_1=\"probes\": {\"only_face\": null, \"opaque\": true, \"unblend_face\": null}.*\"x\": 160, \"y\": 120, \"colour\": \"[0-9a-f]+\", \"id\": [1-9]"
+    "-DOUTPUT_2=probes:   face 0 unblended.*at \\(160, 120\\): colour [0-9a-f]+, id 1, mesh face 0 "
+    "-DOUTPUT_3=--only-face 9: .*box\\.jbm has 9 faces \\(0\\.\\.8\\)"
+    "-DOUTPUT_4=--unblend-face 2: .*translucent\\.jbm has 2 faces"
+    ${_jv_check}
+    ${_jv} inspect ${_jv_box} --only-face 3
+    --then ${_jv} inspect --json ${_jv_a}/translucent.jbm --opaque --at 160,120
+    --then ${_jv} inspect ${_jv_a}/translucent.jbm --unblend-face 0 --at 160,120
+    --then ${_jv} png ${_jv_box} --only-face 9 -o ${_jv_dir}/probes/never.png
+    --then ${_jv} png ${_jv_a}/translucent.jbm --unblend-face 2 -o ${_jv_dir}/probes/never.png)
+list(APPEND _jv_tests jb_view_probes)
 
 set_tests_properties(${_jv_tests} PROPERTIES FIXTURES_REQUIRED jb_view)

@@ -719,17 +719,45 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
 
 /* The perspective matrix of jb_projection: view space to clip space, the
    half pixel in its third column, depth -1..1 (zo 0) or 0..1 (zo 1).
-   Each element is computed in double; 0 when one is not finite once
-   rounded to float, or the x, y or depth scale rounds to 0 (a matrix a
-   host could not use: jb_frame_projection refuses it). */
+   Each element is computed in double, then rounded to float; 0 when the
+   float matrix is not the projection a host can use (jb_frame_projection
+   refuses it): an element not finite, the x or y scale moving a point
+   more than JBI_PROJ_PIXEL frame pixels anywhere across the frame (a
+   subnormal or zero scale), or the near and far planes not mapped to
+   window depths 0 and 1 within JBI_PROJ_DEPTH (planes so close that the
+   depth terms cancel). */
+#define JBI_PROJ_PIXEL (1.0 / 256.0)
+#define JBI_PROJ_DEPTH (1.0 / 4096.0)
+
+static double abs_d(double x)
+{
+    return x < 0.0 ? -x : x;
+}
+
+/* The window depth the float m[10], m[14] give view depth d. */
+static double window_depth(const jb_mat4 *m, int zo, double d)
+{
+    double z = (double)m->m[14] / d - (double)m->m[10];
+
+    return zo ? z : 0.5 * z + 0.5;
+}
+
+/* Whether float x stands for exact within JBI_PROJ_PIXEL over extent
+   pixels (its relative error times the extent). */
+static int scale_holds(float x, double exact, double extent)
+{
+    return x != 0.0f && abs_d(((double)x - exact) / exact) * extent <= JBI_PROJ_PIXEL;
+}
+
 static int clip_matrix(const jb_projection *p, int zo, jb_mat4 *m)
 {
     double n = p->clip_near, f = p->clip_far;
+    double sx = 2.0 * p->h / (double)p->width, sy = 2.0 * p->h / (double)p->height;
     int i;
 
     memset(m, 0, sizeof *m);
-    m->m[0] = (float)(2.0 * p->h / (double)p->width);
-    m->m[5] = (float)(2.0 * p->h / (double)p->height);
+    m->m[0] = (float)sx;
+    m->m[5] = (float)sy;
     /* x: (2 center_x / width - 1) + 2 pixel_offset / frame_width at w 1,
        times w = -z; center_x is width / 2. y likewise, up. */
     m->m[8] = (float)(-2.0 * p->pixel_offset / (double)p->frame_width);
@@ -740,7 +768,14 @@ static int clip_matrix(const jb_projection *p, int zo, jb_mat4 *m)
     for (i = 0; i < 16; i++)
         if (!(m->m[i] - m->m[i] == 0.0f))
             return 0;
-    return m->m[0] != 0.0f && m->m[5] != 0.0f && m->m[14] != 0.0f;
+    /* x_ndc is m[0] x / d: a relative error e moves a point by e x its
+       distance from the centre, at most the frame's size (and the guard
+       band beyond it) in frame pixels. */
+    if (!scale_holds(m->m[0], sx, 2.0 * (double)p->frame_width) ||
+        !scale_holds(m->m[5], sy, 2.0 * (double)p->frame_height))
+        return 0;
+    return m->m[14] != 0.0f && abs_d(window_depth(m, zo, n)) <= JBI_PROJ_DEPTH &&
+           abs_d(window_depth(m, zo, f) - 1.0) <= JBI_PROJ_DEPTH;
 }
 
 jb_result jb_frame_projection(const jb_context *jb, jb_projection *out)

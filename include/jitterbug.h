@@ -2598,9 +2598,11 @@ JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float e
  *     pixel_offset) in jb_frame's pixels, y down, and so lies on the
  *     host's pixel centres where it lies on jitterbug's samples.
  *   clip_near, clip_far: the planes the path clips at, in world units:
- *     the far one z_far; the near one z_near on the float path, and on
- *     the GTE path max(z_near, (floor(h / 2) + 1) / gte_scale), where the
- *     GTE's divide no longer overflows (jb_set_camera).
+ *     the far one z_far; the near one on the float path z_near x
+ *     gte_scale as float has it (rounded, which changes it only where
+ *     that product is subnormal) divided by gte_scale, and on the GTE path
+ *     max(z_near, (floor(h / 2) + 1) / gte_scale), where the GTE's divide
+ *     no longer overflows (jb_set_camera).
  *   gte_scale: GTE units a world unit, a power of two (jb_set_camera): the
  *     unit of the depths 3D drawing sorts by, and on the GTE path of its
  *     vertices' depths (SZ).
@@ -2630,16 +2632,20 @@ JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float e
  * its geometry against the frame, a host writes for each jb_frame_depth
  * value d the window depth (depth range 0..1) its own geometry would have
  * at d through the same matrix, from that matrix's float m[10] and m[14]
- * (the values the host's geometry is projected with, so that equal depths
- * meet exactly):
+ * (the coefficients the host's geometry is projected with, so that equal
+ * depths meet in exact arithmetic; a GPU's own arithmetic and its depth
+ * buffer's rounding can still turn near ties either way):
  *   - d +INFINITY (nothing with a depth there) or beyond the far plane: 1;
  *   - d 0.0f (in front of everything: the overlay's 2D draws, a HUD): 0;
  *   - else, through proj, 0.5 (m[14] / d - m[10]) + 0.5; through proj_zo,
  *     m[14] / d - m[10] (both f (d - n) / ((f - n) d) but for rounding),
  *     held to 0..1.
- * A host fragment at the near plane exactly has the HUD's window depth
- * 0: under a LEQUAL depth test it draws over the HUD there; use LESS
- * where the HUD must win every tie.
+ * Under a LEQUAL depth test a host fragment whose stored depth is 0 (at
+ * the near plane, or rounded or held to 0 by the GPU) draws over the
+ * HUD's 0; use LESS where the HUD must win every tie. The matrices map
+ * clip_near to window depth 0 and clip_far to 1 within 1/4096 once
+ * rounded to float, and their x and y scales are within 1/256 of a frame
+ * pixel of the exact ones across the frame (else the call fails, below).
  *
  * The projection is ideal; jitterbug's vertices are rounded (3D drawing
  * has the details), so a host's point lands on the same pixel centres as
@@ -2719,11 +2725,14 @@ JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float e
  *     plane not nearer than the far one);
  *   - JB_ERROR_UNSUPPORTED for a camera the draws take whose projection
  *     float matrices cannot hold: an element of proj or proj_zo not
- *     finite in float, or m[0], m[5] or m[14] 0 in float (a field of view
- *     so narrow, or an h so small, that 2 h / width overflows or
- *     underflows; planes so close together that the depth terms overflow;
- *     a near plane that is 0 in the GTE units of a far one vastly
- *     farther).
+ *     finite in float; m[0] or m[5] 0, or so far from 2 h / width or 2 h
+ *     / height (subnormal in float) that a point would move by more than
+ *     1/256 of a frame pixel across the frame; or clip_near or clip_far
+ *     more than 1/4096 from window depth 0 or 1 through either matrix
+ *     (a field of view so narrow, or an h so small, that 2 h / width
+ *     overflows or underflows; planes so close together that the depth
+ *     terms overflow or cancel; a near plane that is 0 in the GTE units
+ *     of a far one vastly farther).
  * The context being const, a failure is not latched (jb_check) and leaves
  * jb_error_string as it was; a 3D draw with a camera it refuses gives the
  * detail.

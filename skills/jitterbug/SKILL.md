@@ -1,11 +1,10 @@
 ---
 name: jitterbug
 description: >
-  Use when writing, reviewing, or debugging C, C++, or bindings calling the
-  jitterbug C API (`jitterbug.h`, `jitterbug_vk.h`, `jb_*` / `JB_*`), building
-  or linking PS1 / PlayStation-style retro software renderer programs with
-  jitterbug, converting `.jbt`/`.jbm` assets, or inspecting and verifying
-  jitterbug frames headless.
+  Use for the jitterbug C99 PlayStation-GPU renderer: calling or binding
+  `jitterbug.h`/`jitterbug_vk.h`, building or linking jitterbug, converting its
+  assets with `jb-tex`/`jb-mesh`, or inspecting its frames with `jb-view` or
+  the frame/debug APIs.
 ---
 
 # Jitterbug (0.8)
@@ -25,10 +24,14 @@ renderer with deterministic output and no global state.
   table, or `JB_LAYER_OVERLAY` -> `jb_end_frame` flushes background (call
   order), 3D scene (far-to-near buckets, call order per bucket), then overlay
   (call order) and shows the buffer -> `jb_frame` or `jb_frame_save_png`.
-- **Sticky errors:** Failing calls return a `jb_result` and latch the *first*
-  failure until `jb_check` or `jb_end_frame` clears it. Draw unchecked and check
-  `jb_end_frame(jb)` once (`jb_error_string(jb)` gives detail). Nothing aborts
-  or prints.
+- **Sticky errors:** A failing call returns its `jb_result`, and the context
+  latches the *first* failure until `jb_check(jb, &detail)` or `jb_end_frame`
+  takes it. Check `jb_begin_frame` itself: its first call allocates the
+  frame's records and can fail, and `jb_end_frame` without a begun frame
+  returns its own `JB_ERROR_INVALID_ARGUMENT` ("no frame begun"), leaving the
+  cause latched for `jb_check`. Once a frame has begun, draws can go unchecked:
+  `jb_end_frame` returns their first failure, `jb_error_string(jb)` its
+  detail. Nothing aborts or prints.
 - **Console look by default:** All enhancements start off (`scale = 1`,
   `precise_vertices = 0`, `perspective_correct = 0`, `geometry = JB_GEOMETRY_GTE`,
   `subdivision = 0`, `widescreen = 0`, `clut_cache_off = 0`,
@@ -55,7 +58,11 @@ int main(void)
     }
 
     jb_set_dither(jb, 1);
-    jb_begin_frame(jb, JB_RGB(16, 24, 48));
+    if (jb_begin_frame(jb, JB_RGB(16, 24, 48)) != JB_OK) {
+        fprintf(stderr, "begin frame: %s\n", jb_error_string(jb));
+        jb_destroy(jb);
+        return 1;
+    }
 
     jb_poly tri = {0};
     tri.vertices = 3;
@@ -63,7 +70,7 @@ int main(void)
     tri.v[0] = (jb_vertex){.x = 160, .y = 40, .color = JB_RGB(255, 96, 64)};
     tri.v[1] = (jb_vertex){.x = 256, .y = 200, .color = JB_RGB(64, 224, 128)};
     tri.v[2] = (jb_vertex){.x = 64, .y = 200, .color = JB_RGB(64, 128, 255)};
-    jb_draw_poly(jb, &tri);
+    jb_draw_poly(jb, &tri); /* unchecked: a failure is latched for jb_end_frame */
     jb_draw_text(jb, 12, 12, JB_RGB(255, 240, 200), "HELLO JITTERBUG");
 
     if (jb_end_frame(jb) != JB_OK) {
@@ -78,9 +85,9 @@ int main(void)
     }
 
     jb_stats st;
-    jb_frame_stats(jb, &st);
-    printf("draws=%d recorded=%d refused=%d records=%d/%d\n",
-           st.draws, st.draws_recorded, st.refused, st.records, st.records_limit);
+    if (jb_frame_stats(jb, &st) == JB_OK)
+        printf("draws=%d recorded=%d refused=%d records=%d/%d\n", st.draws,
+               st.draws_recorded, st.refused, st.records, st.records_limit);
 
     jb_destroy(jb);
     return 0;
@@ -98,26 +105,30 @@ int main(void)
    `precise_vertices`, `perspective_correct`, and `depth_export` apply as set at
    `jb_end_frame`; camera, lights, fog, `geometry`, and `subdivision` apply when
    each 3D draw is recorded.
-3. **Pointer lifetimes:** `jb_frame`, `jb_frame_depth`, and `jb_frame_ids`
-   pointers belong to the context and become invalid on the next call to the
-   same getter (`jb_frame_save_png` calls `jb_frame`), `GP1(00h)`, disabling the
-   feature, or `jb_destroy`.
+3. **Pointer lifetimes:** `jb_frame` stays valid until the next `jb_frame`
+   (`jb_frame_save_png` calls it), `GP1(00h)`, or `jb_destroy`; toggling depth
+   export, debug IDs, or frame alpha leaves it valid. `jb_frame_depth` and
+   `jb_frame_ids` follow the same rule with their own getter, and also end at
+   `jb_set_depth_export(jb, 0)` and `jb_set_debug_ids(jb, 0)` respectively.
 4. **`max_primitives` full frames:** Default `JB_DEFAULT_MAX_PRIMITIVES` (8192)
-   records; clipped/subdivided polygons take multiple. Full frames drop draws
-   with `JB_ERROR_OUT_OF_MEMORY` (`st.dropped_full > 0`).
-5. **Depth sorting, not a Z-buffer:** 3D draws sort into `jb_config.ot_size`
-   buckets (default 1024) by average vertex depth (billboards by centre unless
-   `sort_point` is set); ties and crossing faces draw in call order. A large
-   ground face's average depth can be nearer than meshes or billboards on its
-   far half, sorting over them — push ground back with positive `depth_bias`
-   (`jb_draw_mesh_ex`), tile it into smaller faces, or set `sort_point` on
-   billboards.
+   records; clipped/subdivided faces take several. The draw that finds the
+   frame full fails with `JB_ERROR_OUT_OF_MEMORY` (detail: "the frame is
+   full ... raise jb_config.max_primitives") and keeps what it recorded.
+   Confirm with that detail and `st.records == st.records_limit`;
+   `dropped_full` counts only items that recorded nothing.
+5. **Depth sorting, not a Z-buffer:** 3D draws sort as whole records into
+   `ot_size` buckets (default 1024) by average vertex depth (billboards by
+   centre unless `sort_point` is set); only ties within a bucket use call
+   order, and clipped quads can span buckets. Keep large ground faces behind
+   objects with positive `depth_bias`, tiling, or billboard `sort_point`.
 6. **VRAM textures & palettes:** `0x0000` (`JB_TEXEL_TRANSPARENT`) is skipped;
-   opaque black is `0x8000` (`JB_TEXEL_BLACK`); bit 15 (`JB_TEXEL_SEMI`) blends
-   when the primitive blends. Modulated colour `128` (`JB_NEUTRAL`) leaves
-   texels unchanged (not 255). Friendly draws sample VRAM at `jb_end_frame`, so
-   mid-frame palette rewrites affect earlier draws too. Console-level in-place
-   palette writes need `JB_GP0_CLEAR_CACHE` (`GP0(01h)`) while CLUT cache is on.
+   `0x8000` (`JB_TEXEL_BLACK`) is visible black that blends when the draw
+   blends (use near-black with bit 15 clear, e.g. `0x0421`, to stay opaque).
+   Modulated colour `128` (`JB_NEUTRAL`) leaves undithered texels unchanged.
+   Friendly draws record a texture's location, not its texels, and sample
+   VRAM at `jb_end_frame`: keep textures live and unreused until then, and use
+   separate textures for mid-frame palette variants. Console-level in-place
+   palette writes need `JB_GP0_CLEAR_CACHE` while the CLUT cache is on.
 7. **Threading:** Use one `jb_context` from one thread at a time. Distinct
    contexts are independent and thread-safe concurrently; `log`/`alloc`/`free`
    callbacks run on the calling thread.
@@ -134,26 +145,26 @@ Agents cannot watch a window. Always verify renders with this loop:
 3. **Read `jb_frame_stats`:** check `refused`, `first_refused_function`,
    `first_refused_detail`, and unrecorded counts (`culled_back`, `culled_near`,
    `culled_far`, `culled_outside`, `empty`, `dropped_full`).
-4. **Prove draw order with debug IDs:** enable `jb_set_debug_ids(jb, 1)`
+4. **Prove opaque draw order with debug IDs:** enable `jb_set_debug_ids(jb, 1)`
    (between frames), tag with `jb_debug_label`, and inspect `jb_frame_ids` +
-   `jb_debug_record`. To prove "X draws over Y", render X and Y alone to get
-   their coverage masks, then check IDs in the full frame over the overlap.
+   `jb_debug_record`. Blended pixels write no ID, so prove "X draws over Y" in
+   an opaque pass (`JB_BLEND_NONE` on X, Y, and anything that could cover
+   them): X's and Y's solo ID masks must overlap, and X's IDs must cover that
+   overlap in the full frame. Check blended looks in the colour pass.
 5. **Check assets with `jb-view`:** run `jb-view png|sheet|inspect` on
    `.jbm`/`.jbt` assets for switches, sorting, refusals, undrawn faces, and
    CI gating (`--strict`, `--fail-on-undrawn`).
 
 ## References
 
-- [`references/friendly-api.md`](references/friendly-api.md) — Frames,
-  textures/assets, 2D, sprites/text, 3D scene/meshes/billboards/lines, runtime
-  switches, depth export, and `jb_frame_projection` for host compositing.
+- [`references/friendly-api.md`](references/friendly-api.md) — Frames, textures,
+  2D/sprites/text, 3D meshes/billboards/lines, switches, depth export, and
+  `jb_frame_projection`.
 - [`references/console-api.md`](references/console-api.md) — GP0/GP1, VRAM
-  transfers, immediate primitives, ordering tables, GTE, mixing with friendly
-  frames, and hardware range rules.
-- [`references/build-and-link.md`](references/build-and-link.md) — CMake
-  (`find_package 0.8`, `FetchContent`, `add_subdirectory`), `pkg-config`,
-  Vulkan (`jitterbug_vk`), Emscripten, Nix dev shell, and `jb-tex`/`jb-mesh`.
-- [`references/verify-and-debug.md`](references/verify-and-debug.md) —
-  `jb_frame_save_png`/`jb_png_write`, every `jb_stats` field, debug draw IDs
-  (including the non-blended write caveat), `jb-view` CLI/JSON/exit codes,
-  `depth_bias`/`sort_point`, and troubleshooting.
+  transfers, immediate primitives, ordering tables, GTE, mixing, and range rules.
+- [`references/build-and-link.md`](references/build-and-link.md) — CMake,
+  `pkg-config`, Vulkan (`jitterbug_vk`), Emscripten, Nix/lavapipe, and
+  `jb-tex`/`jb-mesh`.
+- [`references/verify-and-debug.md`](references/verify-and-debug.md) — PNGs,
+  `jb_stats`, debug draw IDs, `jb-view` CLI/JSON/exit codes, `depth_bias` /
+  `sort_point`, and troubleshooting.

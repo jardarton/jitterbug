@@ -305,6 +305,13 @@ static void add_row(struct jbi_png *p, const uint8_t *rgba, int width, int alpha
     p->len += stride;
 }
 
+/* Whether width x height pixels of 4 bytes are addressable (a 32-bit
+   size_t, as on wasm32, holds fewer than 65535 x 65535 x 4 bytes). */
+static int size_fits(int width, int height)
+{
+    return (size_t)width <= (size_t)-1 / 4 / (size_t)height;
+}
+
 int jbi_png_encode(struct jbi_png *p, const uint8_t *rgba, int width, int height, int alpha,
                    jbi_png_sink sink, void *user)
 {
@@ -313,7 +320,8 @@ int jbi_png_encode(struct jbi_png *p, const uint8_t *rgba, int width, int height
     int64_t bpp = alpha ? 4 : 3, row = 1 + (int64_t)width * bpp;
     int y, k;
 
-    if (width < 1 || width > p->width || height < 1 || height > JBI_PNG_MAX)
+    if (width < 1 || width > p->width || height < 1 || height > JBI_PNG_MAX ||
+        !size_fits(width, height))
         return 0;
     p->sink = sink;
     p->user = user;
@@ -395,7 +403,7 @@ static int save(const jbi_allocator *al, const char *path, const uint8_t *rgba, 
 jb_result jb_png_write(const char *path, const uint8_t *rgba, int width, int height, int alpha)
 {
     if (path == NULL || rgba == NULL || width < 1 || width > JBI_PNG_MAX || height < 1 ||
-        height > JBI_PNG_MAX)
+        height > JBI_PNG_MAX || !size_fits(width, height))
         return JB_ERROR_INVALID_ARGUMENT;
     switch (save(NULL, path, rgba, width, height, alpha != 0)) {
     case SAVED:

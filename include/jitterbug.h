@@ -1615,9 +1615,17 @@ JB_API const float *jb_frame_depth(jb_context *jb, int *width, int *height);
  *   frames side by side or jb_frame_ids in false colour. Its working
  *   memory comes from the C library (calloc and free). Errors, with no
  *   detail (there is no context): path or rgba NULL, width or height
- *   outside 1..65535, the file not opened, written or closed
+ *   outside 1..65535, or width x height x 4 bytes more than a size_t
+ *   holds (a 32-bit platform such as wasm32), each before any file is
+ *   opened or memory taken, and the file not opened, written or closed
  *   (JB_ERROR_INVALID_ARGUMENT); no memory (JB_ERROR_OUT_OF_MEMORY, no
  *   file made).
+ *
+ * Paths go to the C library's fopen as they are: on Windows that takes
+ * the process's narrow (ANSI) code page, not UTF-8 or wide paths, so a
+ * path it cannot spell fails to open; under Emscripten the file system
+ * must be mounted where the path points (NODERAWFS under Node, or MEMFS or
+ * IDBFS in a browser, whose files the page then reads itself).
  *
  * The file is the signature, IHDR, IDAT chunks (64 KB of image data
  * each) and IEND, nothing else (no time or text chunk): every row filter

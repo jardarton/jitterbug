@@ -369,18 +369,29 @@ static void bytes(void)
     jb_destroy(jb);
 }
 
-/* The context's allocator, failing while fail is set. */
-static int fail_alloc;
+/* The context's allocator: failing while fail_alloc is set, or once
+   allow_allocs more have been made while allow_allocs is at least 0;
+   live counts what is not freed. */
+static int fail_alloc, allow_allocs = -1, live;
 
 static void *test_alloc(void *user, size_t size)
 {
+    void *p;
+
     (void)user;
-    return fail_alloc ? NULL : malloc(size);
+    if (fail_alloc || allow_allocs == 0)
+        return NULL;
+    if (allow_allocs > 0)
+        --allow_allocs;
+    p = malloc(size);
+    live += p != NULL;
+    return p;
 }
 
 static void test_free(void *user, void *p)
 {
     (void)user;
+    live -= p != NULL;
     free(p);
 }
 
@@ -452,6 +463,17 @@ static void errors(void)
     check("memory: latched", jb_check(jb, &detail), JB_ERROR_OUT_OF_MEMORY);
     check_str("memory: detail", detail, "jb_frame_save_png: no memory to encode a 320 x 240 frame");
     check("memory: no file", file_exists("api_png_mem.png"), 0);
+    /* The encoder's second allocation failing: the first freed, no file. */
+    {
+        int before = live;
+
+        allow_allocs = 1;
+        check("memory: second", jb_frame_save_png(jb, "api_png_mem.png"), JB_ERROR_OUT_OF_MEMORY);
+        allow_allocs = -1;
+        check("memory: second latched", jb_check(jb, NULL), JB_ERROR_OUT_OF_MEMORY);
+        check("memory: second freed", live, before);
+        check("memory: second no file", file_exists("api_png_mem.png"), 0);
+    }
     check("memory: then saved", jb_frame_save_png(jb, "api_png_mem.png"), JB_OK);
     check("memory: file", file_exists("api_png_mem.png"), 1);
     remove("api_png_mem.png");

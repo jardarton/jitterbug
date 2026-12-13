@@ -31,7 +31,8 @@
  *              finite once transformed (outside), a billboard at the
  *              frame's edge whose quad is left whole (not cut), a clipped
  *              face judged at the positions the clipping uses (empty, not
- *              outside)
+ *              outside), a 3D line with an end on the near plane (near,
+ *              not far)
  *   description  no memory for the first debug description: refused,
  *              under no reason, the mesh's later faces nowhere
  *   prefix     a frame capped short of its draws: its records and IDs a
@@ -685,6 +686,31 @@ static void clipped_positions(void)
     jb_destroy(jb);
 }
 
+/* A 3D line nearer than the near plane but for one end on it: rejected
+   at the near plane, so counted nearer, not beyond the far one. */
+static void line_on_near(void)
+{
+    jb_context *jb = make_32(JB_GEOMETRY_FLOAT);
+    jb_line3d l;
+    jb_stats s;
+
+    memset(&l, 0, sizeof l);
+    l.a.y = 3.0f;
+    l.a.z = -32.0f; /* the default near plane */
+    l.b.x = -5.0f;
+    l.b.y = 9.0f;
+    l.b.z = -4.0f;
+    l.color_a = l.color_b = JB_RGB(255, 255, 255);
+    jb_begin_frame(jb, 0);
+    check("line on near: draw", jb_draw_line3d(jb, &l), JB_OK);
+    jb_end_frame(jb);
+    s = stats_of(jb);
+    check("line on near: nothing", s.records, 0);
+    check("line on near: near", s.culled_near, 1);
+    check("line on near: not far", s.culled_far, 0);
+    jb_destroy(jb);
+}
+
 /* The context's allocator, failing while fail_alloc is set. */
 static int fail_alloc;
 
@@ -838,6 +864,7 @@ int main(int argc, char **argv)
     names();
     reasons();
     clipped_positions();
+    line_on_near();
     description_memory();
     prefix();
     return finish("api_stats");

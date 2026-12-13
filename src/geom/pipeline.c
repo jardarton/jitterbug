@@ -2530,12 +2530,13 @@ static int line_init(const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, const double 
     return l->ta < l->tb;
 }
 
-/* Clips [*t0, *t1] to planes k0..k1-1; returns 0 when nothing is left.
-   *which0 and *which1 get the plane that set each end (-1 for none). The
-   plane's value along the line is side(p0) + t (n . u), both small where
-   the line is in view. */
+/* Clips [*t0, *t1] to planes k0..k1-1; returns 0 when nothing is left,
+   with *rejected (rejected not NULL) the plane that left nothing (for
+   saying why, src/api/stats.c). *which0 and *which1 get the plane that
+   set each end (-1 for none). The plane's value along the line is
+   side(p0) + t (n . u), both small where the line is in view. */
 static int line_clip(const line3 *l, double pl[PLANES][4], int k0, int k1, double *t0, double *t1,
-                     int *which0, int *which1)
+                     int *which0, int *which1, int *rejected)
 {
     int k;
 
@@ -2545,8 +2546,11 @@ static int line_clip(const line3 *l, double pl[PLANES][4], int k0, int k1, doubl
         g = g + pl[k][1] * l->u[1];
         g = g + pl[k][2] * l->u[2];
         if (g == 0.0) {
-            if (!(f >= 0.0))
+            if (!(f >= 0.0)) {
+                if (rejected != NULL)
+                    *rejected = k;
                 return 0; /* parallel and outside */
+            }
             continue;
         }
         t = -f / g;
@@ -2557,8 +2561,11 @@ static int line_clip(const line3 *l, double pl[PLANES][4], int k0, int k1, doubl
             *t1 = t;
             *which1 = k;
         }
-        if (!(*t0 <= *t1))
+        if (!(*t0 <= *t1)) {
+            if (rejected != NULL)
+                *rejected = k;
             return 0;
+        }
     }
     return 1;
 }
@@ -2604,7 +2611,7 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
 {
     double pa[3], pb[3], pl[PLANES][4], c0[3], c1[3];
     double n0, n1, s[2], pn[2][3], cn[2][3];
-    int wn0 = -1, wn1 = -1, w[2] = {-1, -1}, i, c;
+    int wn0 = -1, wn1 = -1, w[2] = {-1, -1}, gone = 0, i, c;
     line3 l;
 
     if (!view_d(d, a, pa) || !view_d(d, b, pb)) {
@@ -2638,19 +2645,16 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
     /* The near and far planes first, in view space (colours there by the
        view-space fraction); then the guard band (colours by the fraction
        along the screen between the ends the near and far planes left). */
-    if (!line_clip(&l, pl, 0, 2, &n0, &n1, &wn0, &wn1)) {
-        /* Wholly on one side of the depth range: nearer if both ends are
-           (a segment from one side to the other crosses it). */
-        note(d, side(pl[0], pa) < 0.0 && side(pl[0], pb) < 0.0 ? JBI_GEOM_NOTE_NEAR
-                                                                : JBI_GEOM_NOTE_FAR);
+    if (!line_clip(&l, pl, 0, 2, &n0, &n1, &wn0, &wn1, &gone)) {
+        note(d, plane_note(gone)); /* the near plane or the far one */
         return 0;
     }
     s[0] = n0;
     s[1] = n1;
     w[0] = wn0;
     w[1] = wn1;
-    if (!line_clip(&l, pl, 2, PLANES, &s[0], &s[1], &w[0], &w[1])) {
-        note(d, JBI_GEOM_NOTE_OUTSIDE);
+    if (!line_clip(&l, pl, 2, PLANES, &s[0], &s[1], &w[0], &w[1], &gone)) {
+        note(d, plane_note(gone)); /* a guard band's: off the screen */
         return 0;
     }
     if (w[0] >= 0 || w[1] >= 0)

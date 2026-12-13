@@ -84,7 +84,8 @@ FetchContent_MakeAvailable(jitterbug)
 target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 ```
 
-Or vendored:
+The `v0.8.0` tag exists from the 0.8.0 release on. Before that (or offline),
+use a local checkout with `add_subdirectory`:
 
 ```cmake
 add_subdirectory(third_party/jitterbug)
@@ -107,22 +108,30 @@ target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 
 ## 2. `pkg-config`
 
-Export `PKG_CONFIG_PATH` before invoking `cc` (`lib/pkgconfig` or
-`lib64/pkgconfig`):
+Point `PKG_CONFIG_PATH` at the directory that holds `jitterbug.pc`; with
+`GNUInstallDirs` that is `<prefix>/lib/pkgconfig` on some systems and
+`<prefix>/lib64/pkgconfig` on others, so look before exporting it.
 
 ```sh
-export PKG_CONFIG_PATH="<prefix>/lib/pkgconfig"
+export PKG_CONFIG_PATH="$(dirname "$(find <prefix> -name jitterbug.pc)")"
 
-# Shared library:
+# Default install (BUILD_SHARED_LIBS=OFF: static archives only).
+# --static adds Libs.private (-lm, and a thread library where libc lacks one):
+cc -std=c99 main.c $(pkg-config --cflags --libs --static jitterbug) -o my_app
+
+# Shared install (BUILD_SHARED_LIBS=ON):
 cc -std=c99 main.c $(pkg-config --cflags --libs jitterbug) \
   -Wl,-rpath,"$(pkg-config --variable=libdir jitterbug)" -o my_app
 
-# Static library (adds -lm and thread lib from Libs.private):
-cc -std=c99 main.c $(pkg-config --cflags --libs --static jitterbug) -o my_app
-
-# With Vulkan backend (requires exact matching jitterbug version; adds -ldl for static):
+# Vulkan backend (jitterbug_vk.pc requires jitterbug of the same version;
+# --static adds -ldl):
 cc -std=c99 main.c $(pkg-config --cflags --libs --static jitterbug_vk) -o my_app
 ```
+
+`--static` only adds private dependencies; it does not make the linker
+choose `libjitterbug.a` when `libjitterbug.so` sits in the same directory
+(the linker prefers the shared library). To link statically from such a
+prefix, pass the archive path or `-Wl,-Bstatic -ljitterbug -Wl,-Bdynamic`.
 
 ## 3. Optional Vulkan Backend (`jitterbug_vk`)
 
@@ -138,6 +147,12 @@ binary still starts on systems without Vulkan. Runtime requires Vulkan 1.2,
 #include <jitterbug_vk.h>
 #include <stdio.h>
 
+static void log_line(void *user, const char *message)
+{
+    (void)user;
+    fprintf(stderr, "%s\n", message);
+}
+
 static jb_context *create_with_vulkan_fallback(void)
 {
     jb_config cfg = {0};
@@ -145,7 +160,8 @@ static jb_context *create_with_vulkan_fallback(void)
 
     cfg.scale = 2;
     cfg.backend = jb_vulkan;
-    cfg.backend_fallback = 1; /* fall back to software on JB_ERROR_UNSUPPORTED */
+    cfg.backend_fallback = 1; /* software on JB_ERROR_UNSUPPORTED */
+    cfg.log = log_line;       /* the reason for a fallback goes here */
     jb_context *jb = jb_create(&cfg, &r);
     if (!jb) {
         fprintf(stderr, "jb_create: %s\n", jb_result_string(r));
@@ -163,15 +179,20 @@ static jb_context *create_with_vulkan_fallback(void)
 
 - **Fallback rule:** `backend_fallback = 1` falls back to software on
   `JB_ERROR_UNSUPPORTED` (missing loader, unsuitable/missing device, or
-  Emscripten stub), logging why; `JB_ERROR_OUT_OF_MEMORY` still fails.
+  Emscripten stub); `JB_ERROR_OUT_OF_MEMORY` still fails. The reason goes to
+  `jb_config.log`, so with no log callback a fallback is silent: check
+  `jb_backend(jb)`.
 - **Device selection:** default picks the first usable GPU ranked discrete ->
   integrated -> virtual -> CPU -> other (`JB_VULKAN_TYPE_*`). Enumerate with
   `jb_vulkan_devices(gpus, cap, &r)` (call in settings UI, not per frame). Set
   `jb_config.backend_device` (wins over `JB_VULKAN_DEVICE`) to a 32-hex-digit
   `id`, decimal loader `index`, or case-sensitive `name` substring.
-- **Device loss:** if the GPU resets mid-run, `jb_check` and `jb_end_frame`
-  return `JB_ERROR_DEVICE_LOST`. Destroy the context and recreate (on Vulkan or
-  with `cfg.backend = NULL` for software).
+- **Device loss:** once the device fails, `jb_check` and `jb_end_frame`
+  return `JB_ERROR_DEVICE_LOST` whenever nothing else is latched (an earlier
+  sticky error comes out first, so call `jb_check` until it returns `JB_OK` or
+  `JB_ERROR_DEVICE_LOST`). `jb_stats.device_lost` only says whether the last
+  ended frame was lost. Destroy the context and recreate (on Vulkan or with
+  `cfg.backend = NULL` for software).
 - **Environment variables (read at `jb_create`):** `JB_VULKAN_DEVICE`,
   `JB_VULKAN_VALIDATION=1` (Khronos validation + sync validation; fails if
   layer absent), `JB_VULKAN_LOADER` (override loader filename/path).
@@ -187,8 +208,10 @@ cmake --build build-wasm
 - `JB_WASM_THREADS` defaults to `OFF` (forcing `JB_THREADS=OFF`) so pages run
   without cross-origin isolation. `-DJB_WASM_THREADS=ON` compiles/links with
   `-pthread` (propagated by the target and `.pc`), requiring COOP/COEP headers
-  (`SharedArrayBuffer`) and a pre-allocated Web Worker pool
-  (`-sPTHREAD_POOL_SIZE`).
+  (`SharedArrayBuffer`). When drawing on the browser page thread, pre-allocate
+  the Web Worker pool (`-sPTHREAD_POOL_SIZE`), because a browser cannot start
+  new workers while the page thread blocks waiting for them; Node can spawn
+  workers on demand.
 - `JB_WASM_SIMD` defaults to `ON` (`-msimd128`); pass `-DJB_WASM_SIMD=OFF` for
   a scalar build with identical pixels.
 - With `JB_VULKAN=AUTO` or `ON`, `jitterbug_vk` builds as a stub with the same
@@ -204,8 +227,23 @@ cmake --build build-wasm
 
 - **Dev shell:** `nix develop` provides CMake, Ninja, clang, pkg-config, SDL3,
   raylib, raygui, Emscripten, Node, Vulkan headers/loader/glslang/validation
-  layers, and exports `JB_LAVAPIPE_ICD` and `JB_VK_LAYER_PATH` so Vulkan tests
-  run headless on Mesa lavapipe.
+  layers, and exports `JB_LAVAPIPE_ICD` and `JB_VK_LAYER_PATH` for CMake's
+  headless Vulkan test setup on Mesa lavapipe.
+- **Standalone Vulkan in the dev shell:** those two variables do not set up
+  the loader for a program run by hand, and the dev shell's `libvulkan.so.1`
+  is on no library path, so `jb-view --require-vulkan` fails (status `1`,
+  "unsupported"). Name the loader by absolute path and pin the driver to
+  lavapipe (without `VK_DRIVER_FILES` the loader may pick a host GPU):
+  ```sh
+  nix develop -c sh -c 'JB_VULKAN_LOADER="$(pkg-config --variable=libdir vulkan)/libvulkan.so.1" \
+    VK_DRIVER_FILES="$JB_LAVAPIPE_ICD" \
+    build/tools/jb-view/jb-view inspect --require-vulkan model.jbm'
+  ```
+  The report's `backend` line then reads `Vulkan: llvmpipe (...)`. For a
+  local build, configuring
+  `-DJB_VULKAN_LOADER_DEFAULT=<that absolute libvulkan.so.1 path>` builds the
+  path in, leaving only `VK_DRIVER_FILES`; the flake package already does
+  this.
 - **Quick build with tools in Nix shell:**
   ```sh
   nix develop -c cmake -S . -B build -G Ninja -DJB_TOOLS=ON -DJB_TESTS=OFF
@@ -235,7 +273,8 @@ jb-tex [--depth 4|8|15] [--dither] [--repeat] [--frame PNG]... INPUT.png OUTPUT.
 - `--depth 4|8|15`: 4-bit (16 colours), 8-bit (256, default), or 15-bit direct.
 - `--dither`: Floyd-Steinberg quantisation dithering.
 - `--frame PNG`: additional palette frame(s) sharing the first image's texels
-  (4/8-bit only; repeatable; inspect with `jb_texture_parse` and animate via
+  (4/8-bit only; repeatable; every frame PNG must match the first image's exact
+  dimensions; inspect with `jb_texture_parse` and animate via
   `jb_palette_write`).
 - Alpha mapping matches `jb_palette_from_rgba`: `0` -> `0x0000` (transparent),
   `1..127` -> bit 15 set (semi-transparent when blended), `128..255` -> opaque
@@ -248,15 +287,25 @@ jb-mesh [options] INPUT.obj|INPUT.gltf|INPUT.glb OUTPUT.jbm
 ```
 
 - `--texture MATERIAL=FILE`: map `MATERIAL`'s UVs to `FILE`'s (`.jbt` or `.png`)
-  dimensions (and `.jbt` repeat flag). Each distinct `FILE` allocates a numbered
-  slot starting at `0` in command-line order — pass `jb_texture` handles in that
-  exact order (with matching widths/heights) to `jb_mesh_load`.
-- `--scale S` (default `1`) or `--fit N` (scale uniformly so max `|coord| == N`,
-  keeping vertices inside `int16_t` `-32768..32767`, e.g. `--fit 256`).
+  dimensions (and `.jbt` repeat flag). A `.jbm` holds no texels: a `.png`
+  given here supplies only its size. Convert it with `jb-tex` (same size,
+  `--repeat` if the UVs should tile) and bind the `.jbt` at run time. Each
+  distinct `FILE` is a numbered slot from `0` in command-line order (`jb-mesh`
+  prints them): pass `jb_texture` handles in that order to `jb_mesh_load`. A
+  texture of the wrong size fails the load (and `jb-view` exits `1`);
+  `jb-view` draws a checker only for a slot given no file.
+- `--scale S` (default `1`), or `--fit N`: scale so the largest `|coordinate|`
+  becomes `N`. Positions are then rounded, and any outside `int16_t`
+  (`-32768..32767`) is an error, not clamped, so keep `N <= 32767` (e.g.
+  `--fit 256`).
 - `--no-normals` (flat face lighting), `--no-colors` (drop vertex colours).
 - `--blend MATERIAL=MODE`: `none`, `half`, `add`, `sub`, or `quarter`.
 - `--unlit MATERIAL` / `--lit MATERIAL` (default lit), `--raw MATERIAL` (no
   colour modulation on textured faces), `--double-sided MATERIAL` /
-  `--single-sided MATERIAL` (default single-sided).
-- `MATERIAL` is the material name, `default` (unassigned OBJ faces), `#k`
-  (unnamed glTF material `k`), or `*` (all materials). Options apply in order.
+  `--single-sided MATERIAL` (default single-sided). Options apply after what
+  the file says: glTF `doubleSided`, `KHR_materials_unlit`, and
+  `alphaMode: "BLEND"` (`half`), and OBJ dissolve `d < 1` (`half`), are
+  imported first.
+- `MATERIAL` is the material name, `default` (faces without a material), `#k`
+  (glTF material `k` without a name of its own), or `*` (all materials).
+  Options apply in order.

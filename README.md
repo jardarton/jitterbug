@@ -20,9 +20,10 @@
 ## Why jitterbug
 
 - **The console's own rules, not a shader imitation.** Rather than faking the look in floating-point shaders, jitterbug implements the GPU's integer rules: fill convention, 12-bit attribute gradients, 15-bit colour with 4x4 dithering, 4- and 8-bit palette textures, the four semi-transparency blend modes, mask bits, the CLUT cache and back-to-front depth sorting.
-- **Classic artefacts on runtime switches.** Toggle internal resolution (1x–8x), sub-pixel vertices, perspective-correct texturing, automatic polygon subdivision, 4x4 dithering, the CLUT cache, 16:9 widescreen, fixed-point GTE vs float geometry, coverage alpha and depth export on the fly without recreating the context (15-bit colour, shared VRAM and depth sorting are part of the renderer in 0.7; [docs/api.md](docs/api.md)).
+- **Classic artefacts on runtime switches.** Toggle internal resolution (1x–8x), sub-pixel vertices, perspective-correct texturing, automatic polygon subdivision, 4x4 dithering, the CLUT cache, 16:9 widescreen, fixed-point GTE vs float geometry, coverage alpha and depth export on the fly without recreating the context (15-bit colour, shared VRAM and depth sorting are part of the renderer in 0.8; [docs/api.md](docs/api.md)).
 - **The real VRAM.** Textures, palettes and display buffers share one 1024x512 16-bit VRAM, so palette animation, render-to-texture and VRAM-to-VRAM copies behave as on the console ([docs/design.md](docs/design.md)).
 - **Same pixels everywhere — CPU or Vulkan.** An integer-only software rasteriser and 1x console path paired with deterministic IEEE 754 host maths (`-ffp-contract=off` / `/fp:strict`) produces identical frame hashes — and identical exported depths — across GCC, Clang and MSVC, x86-64, aarch64 and wasm32, and from 1 to 16 rasterising threads. The optional Vulkan backend (`jitterbug_vk`, [include/jitterbug_vk.h](include/jitterbug_vk.h)) reproduces the same pixels and depths byte for byte at 1x–8x, verified for 0.6.2 with the full `ctest -L vk` suite (177/177, including the four new parity tests) on Mesa lavapipe and targeted runs on AMD Linux (`radv`; NVIDIA and Intel were not run for 0.6.2, with historical runs on Windows NVIDIA at 0.3.2 and Windows Intel at 0.3.0; [docs/determinism.md](docs/determinism.md)).
+- **Checkable output without a window.** Always-on frame statistics (`jb_frame_stats`), a dependency-free deterministic PNG writer (`jb_frame_save_png`, `jb_png_write`), per-pixel debug draw IDs (`jb_set_debug_ids`) and the headless `jb-view` tool (`png`, `sheet`, `inspect`) let CI and coding agents verify frames and diagnose missing draws without watching a window ([docs/api.md](docs/api.md#frame-statistics), [docs/tools.md](docs/tools.md#jb-view)).
 - **One C99 header, no dependencies.** Strict C99 and C++11 public header ([include/jitterbug.h](include/jitterbug.h)), C11 core, no third-party runtime dependencies, no global state, and WebAssembly built in. `libjitterbug` never loads or links Vulkan; `jitterbug_vk` is optional and loads the Vulkan loader at run time so programs still start without Vulkan.
 
 ## Two API levels
@@ -76,7 +77,7 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.7.0   # release tag (available once v0.7.0 is published)
+  GIT_TAG v0.8.0   # release tag (available once v0.8.0 is published)
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -84,7 +85,7 @@ target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
 # Or link jitterbug::vulkan for the optional Vulkan backend (brings jitterbug::jitterbug).
 ```
 
-When built as a subproject, tests, tools, examples and install rules default to `OFF`, so only `jitterbug::jitterbug` (and `jitterbug::vulkan` if Vulkan headers and `glslang` are found, or as a stub under Emscripten) is built. For `find_package(jitterbug 0.7)` (with `COMPONENTS vulkan`), `add_subdirectory`, `pkg-config`, Nix and Emscripten (WebAssembly), see [docs/getting-started.md](docs/getting-started.md).
+When built as a subproject, tests, tools, examples and install rules default to `OFF`, so only `jitterbug::jitterbug` (and `jitterbug::vulkan` if Vulkan headers and `glslang` are found, or as a stub under Emscripten) is built. For `find_package(jitterbug 0.8)` (with `COMPONENTS vulkan`), `add_subdirectory`, `pkg-config`, Nix and Emscripten (WebAssembly), see [docs/getting-started.md](docs/getting-started.md).
 
 ## Limitations
 
@@ -92,14 +93,14 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 - **A renderer, not an engine.** No windowing, input, audio, physics or scene graph; it produces an RGBA8 frame buffer for your own loop.
 - **No depth buffer for drawing.** Ordering is by back-to-front depth sorting (an ordering table), just as on the console, so intersecting polygons can sort imperfectly. `jb_billboard.sort_point` (paired with a facing-weighted nearest-corner heuristic) helps keep ground-standing billboards in front of their face, per-pixel debug draw IDs (`jb_set_debug_ids` / `jb_frame_ids`) show which draw made the last non-blended write to any pixel ([docs/api.md](docs/api.md#debug-draw-ids), [examples/sort-debug](examples/sort-debug/README.md)), and export-only per-pixel depth (`jb_set_depth_export` / `jb_frame_depth`) lets a host renderer depth-test its own geometry against jitterbug's picture without changing how jitterbug draws ([docs/api.md](docs/api.md#depth-export), [examples/raylib-settings](examples/raylib-settings/README.md)).
-- **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.7.
-- **Vulkan backend scope in 0.7.** `jitterbug_vk` matches the software backend's pixels, exported depths and debug draw IDs at 1x–8x and moves drawing off the CPU, but reads frames back to CPU memory and is not yet faster than multi-threaded software on most workloads ([docs/performance.md](docs/performance.md)). 16x scaling and a zero-copy `VkImage` hand-off are not in 0.7.
+- **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.8.
+- **Vulkan backend scope in 0.8.** `jitterbug_vk` matches the software backend's pixels, exported depths and debug draw IDs at 1x–8x and moves drawing off the CPU, but reads frames back to CPU memory and is not yet faster than multi-threaded software on most workloads ([docs/performance.md](docs/performance.md)). 16x scaling and a zero-copy `VkImage` hand-off are not in 0.8.
 - **Platforms.** Tested on Linux (x86-64, plus arm64 — cross-compiled on x86-64 and run under QEMU, and run natively in an Apple silicon NixOS virtual machine, `aarch64-linux`), WebAssembly (Emscripten, single-threaded and threaded), and Windows x86-64 (MinGW-w64 UCRT under Wine — 356 tests at 0.3.1 — plus historical native Windows 10 GPU runs on NVIDIA at 0.3.2 and Intel at 0.3.0, and native MSVC 19.44 on Windows 10 — 331 tests at 0.3.1 — both using native Win32 threads). macOS is not yet built or tested.
 - **Not a console emulator.** Does not emulate a PlayStation CPU, BIOS, CD-ROM, DMA or GPU timing, and does not run existing PlayStation software — it is a rendering backend you link into your own C/C++ game or native port.
 
 ## Status
 
-**0.7.0** — adds billboard sort points (`jb_billboard.sort_point`) and per-pixel debug draw IDs (`jb_set_debug_ids`, `jb_frame_ids`, `jb_debug_record`). No ABI stability promise before 1.0: `jb_billboard` grew with `sort_point` and shared-library soversion bumped to `0.7`, so when upgrading from 0.6, update `find_package(jitterbug 0.6)` to `find_package(jitterbug 0.7)`, rebuild consumers, and zero-initialise `jb_billboard` whole (`= {0}`, designated initialiser, or `memset`) so `sort_point` starts `NULL`. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.8.0** — agent-verifiable output: adds always-on frame statistics (`jb_frame_stats`), a dependency-free deterministic PNG writer (`jb_frame_save_png`, `jb_png_write`), the `jb_frame_projection` compositing helper, `JB_DEBUG_CLIPPED` on 3D lines, and the headless `jb-view` tool (`png`, `sheet`, `inspect`). The API is additive (no existing struct changed), and shared-library soversion bumped to `0.8`, so when upgrading from 0.7, update `find_package(jitterbug 0.7)` to `find_package(jitterbug 0.8)` and rebuild consumers. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 
@@ -107,7 +108,8 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 - [Getting started](docs/getting-started.md) — installing, linking and drawing a first frame
 - [API tour](docs/api.md) — guided tour by task; [include/jitterbug.h](include/jitterbug.h) is the full reference
 - [Design](docs/design.md) — architecture, VRAM, threading and scope
-- [Formats](docs/formats.md) & [Tools](docs/tools.md) — `.jbt`/`.jbm` formats, `jb-tex`, `jb-mesh` and `jb-bench`
+- [Formats](docs/formats.md) & [Tools](docs/tools.md) — `.jbt`/`.jbm` formats, `jb-tex`, `jb-mesh`, `jb-view` and `jb-bench`
+- [Agent skill](skills/jitterbug/SKILL.md) — concise guide for coding agents using jitterbug and `jb-view`
 - [Conformance](docs/conformance.md) & [Hardware probe](docs/probe.md) — console evidence, fitted rules, open questions and the MIPS probe
 - [Determinism](docs/determinism.md) & [Performance](docs/performance.md) — cross-platform verification and benchmark numbers
 - [Examples](examples/demo/README.md) — the archipelago demo, [first-light](examples/first-light/README.md), [raylib-settings](examples/raylib-settings/README.md) and [sort-debug](examples/sort-debug/README.md)

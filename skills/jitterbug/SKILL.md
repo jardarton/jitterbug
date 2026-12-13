@@ -139,7 +139,8 @@ Agents cannot watch a window. Always verify renders with this loop:
    `jb_debug_record`. To prove "X draws over Y", render X and Y alone to get
    their coverage masks, then check IDs in the full frame over the overlap.
 5. **Check assets with `jb-view`:** run `jb-view png|sheet|inspect` on
-   `.jbm`/`.jbt` assets for switches, sorting, refusals, and undrawn faces.
+   `.jbm`/`.jbt` assets for switches, sorting, refusals, undrawn faces, and
+   CI gating (`--strict`, `--fail-on-undrawn`).
 
 ## References
 

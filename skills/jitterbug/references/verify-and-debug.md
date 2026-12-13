@@ -51,10 +51,10 @@ stats (before the first `jb_end_frame`: `frame = 0`, `bucket_nearest = -1`,
 | `refused_results[JB_STATS_RESULTS]` | Breakdown of `refused` indexed by `jb_result` (`JB_STATS_RESULTS = JB_ERROR_DEVICE_LOST + 1`; index `JB_OK` is 0). |
 | `first_refused_result`, `first_refused_function[48]`, `first_refused_detail[200]` | Result code, function name (`"jb_draw_mesh"`), and detail string of the first refusal (`JB_OK` / `""` if none). |
 | `culled_back` | Mesh faces rejected for facing away (wrong winding or camera behind single-sided face). |
-| `culled_near` | Items wholly nearer than `clip_near` (or behind the camera). |
-| `culled_far` | Items wholly beyond `z_far`. |
-| `culled_outside` | Items wholly outside the frame / guard band (or non-finite after transform). |
-| `empty` | Degenerate/zero-area polygons, 0-sized rects, inkless text, or sub-pixel clipped slivers. |
+| `culled_near` | Items wholly nearer than `clip_near` (or behind the camera; 3D lines rejected by the near plane). |
+| `culled_far` | Items wholly beyond `z_far` (including 3D lines rejected by the far plane). |
+| `culled_outside` | Items wholly outside the frame / guard band (including 3D lines rejected by a guard-band plane or non-finite after transform). |
+| `empty` | Degenerate/zero-area polygons, 0-sized rects, inkless text, or polygons in the frame left out by clipping (slivers, rounding, or overlap). |
 | `dropped_full` | Items dropped because `records == records_limit` (`jb_config.max_primitives`). When a mesh hits the limit, remaining faces stop and all count as `dropped_full` without culling checks. |
 | `faces`, `faces_recorded`, `faces_clipped`, `faces_subdivided` | Mesh faces processed, recorded, routed through the clipped path (`JB_DEBUG_CLIPPED`), and cut by subdivision (`JB_DEBUG_SUBDIVIDED`). |
 | `billboards_clipped`, `lines3d_clipped` | Recorded billboards cut to the frame; recorded 3D lines cut at planes/band/frame. |
@@ -62,10 +62,13 @@ stats (before the first `jb_end_frame`: `frame = 0`, `bucket_nearest = -1`,
 | `records_background`, `records_scene`, `records_overlay` | Per-layer record breakdown (sums to `records`). |
 | `buckets`, `bucket_nearest`, `bucket_farthest` | `jb_config.ot_size`, and min (`0` nearest) / max bucket used by 3D scene records (`-1` if none). |
 
-When a multi-piece item (a quad's two triangles or a subdivided face) records
-nothing for mixed reasons, it counts once under the first matching reason in
-priority order: `culled_back` -> `culled_near` -> `culled_far` ->
-`culled_outside` -> `empty`.
+When a clipped primitive records nothing, its polygon reasons (`culled_outside`
+vs `empty`) are judged at the positions clipping used (settled whole-pixel
+positions in the 1x pass; snapped seam vertices in the precise pass), and
+classification only runs when nothing was recorded. When a multi-piece item (a
+quad's two triangles or a subdivided face) records nothing for mixed reasons, it
+counts once under the first matching reason in priority order: `culled_back` ->
+`culled_near` -> `culled_far` -> `culled_outside` -> `empty`.
 
 ```c
 static void log_frame_stats(jb_context *jb)
@@ -164,7 +167,10 @@ jb-view help [VERB]
 ```
 
 `INPUT` is a `.jbm` mesh (followed by `.jbt` files in texture-slot order;
-missing slots render with a checker) or a `.jbt` texture.
+missing slots render with a checker) or a `.jbt` texture. Options and files may
+appear in any order; `--` ends options (so filenames starting with `-` work).
+Option values that look like options (except negative numbers) and duplicate
+output paths (`-o`, `--ids`, `--buckets`) are refused with status `2`.
 
 ### Common Options (All Verbs)
 
@@ -172,18 +178,30 @@ missing slots render with a checker) or a `.jbt` texture.
   `--perspective`, `--precise`, `--subdivision 0|8..1023` (0), `--widescreen`,
   `--geometry gte|float` (`gte`), `--backend software|vulkan` (`software`;
   falls back to software with stderr note unless `--require-vulkan`),
-  `--threads 0..64` (0), `--size WxH` (`320x240`, up to `1024x512`),
-  `--clear RRGGBB` (`202838`), `--max-primitives N` (`8192`), `--ot-size N` (`1024`).
+  `--require-vulkan` (no fallback, status `1`; combining with
+  `--backend software` is a usage error, status `2`), `--threads 0..64` (0),
+  `--size WxH` (`320x240`, up to `1024x512`), `--clear RRGGBB` (`202838`),
+  `--max-primitives N` (`8192`), `--ot-size N` (`1024`), `--strict` (exit
+  status `5` if any texture slot fell back to the checker or the frame / any
+  `sheet` cell has nothing drawn).
 - **Camera (`.jbm` only):** `--yaw A` (`35`), `--pitch A` (`25`, `-89..89`),
   `--distance D` (auto-framed), `--target X,Y,Z` (bounds centre), `--fov A` (`60`),
-  `--rotate X,Y,Z`, `--no-lights`.
-- **Texture (`.jbt` only):** `--palette K` (`0`), `--zoom 1..64` (auto-fit).
+  `--rotate X,Y,Z`, `--no-lights`. Validated before drawing: non-finite values
+  in `float`, eye on target, or a field of view too narrow fail with status `2`
+  naming the offending options.
+- **Texture (`.jbt` only):** `--palette K` (`0`), `--zoom 1..64` (auto-fit to
+  9/10 of the frame; `1` draws a 1:1 rectangle, larger draws a scaled sprite via
+  `jb_draw_sprite` with uneven GPU texel steps — texels are not exact `N x N`
+  pixels).
 
 ### Verb-Specific Options
 
-- **`png`** (at least one output required): `-o FILE` (RGB frame), `--ids FILE`
-  (false-colour draw IDs: black clear, white console), `--buckets FILE` (nearest
-  used red -> green -> farthest used blue; black for non-3D).
+- **`png`** (at least one output required; paths must differ): `-o FILE` (RGB
+  frame), `--ids FILE` (false-colour draw IDs: black where no pixel has an ID —
+  clear or only blended writes — white for console), `--buckets FILE`
+  (first-bucket map using `jb_frame_stats`'s bucket range: nearest used red ->
+  green -> farthest used blue; multi-bucket faces hatched with white in `2x2`
+  checks; black where no 3D draw's ID is).
 - **`sheet`**: `-o FILE` (required), `--cell SPEC` (up to 64; default 8 cells:
   `base`, `dither`, `perspective`, `subdivision=32`, `2x`, `2x,precise`,
   `float`, `widescreen`), or `--rows LIST --cols LIST` (slash-separated specs),
@@ -191,38 +209,52 @@ missing slots render with a checker) or a `.jbt` texture.
   Spec tokens (comma-separated): `base`/`-`, `Nx`/`scale=N`, `dither`, `precise`,
   `perspective`/`persp`, `widescreen`/`16:9` (with `=on`, `=off`, `no-NAME`),
   `subdivision=T`/`subdiv=T` (`off`/`0`), `gte`, `float`, `geometry=gte|float`.
+  Sheet dimensions are computed before rendering; sheets over `65535` px either
+  way or `256 MiB` are refused (status `1`). Labels sit on one line and each
+  column is as wide as its widest cell or label; non-multiple scales sample the
+  source pixel under each output pixel's centre.
 - **`inspect`**: `--json`, `--at X,Y` (up to 64; scaled frame coordinates),
   `--fail-on-undrawn`, `--limit N` (text report draw limit, default 40, `0` all;
-  JSON always lists all), plus `-o`, `--ids`, `--buckets`. Blended faces are
-  re-counted in an unblended pass (`pixels_unblended`) so they are not falsely
-  marked undrawn; the first 256 undrawn draws are re-drawn alone unblended to
-  classify `"hidden"` (overdrawn / sorted behind) vs `"no pixels"` (too small or
-  transparent).
+  JSON always lists all), plus `-o`, `--ids`, `--buckets`. Each blended face
+  showing no ID is probed one by one with only its own blending off and every
+  other face unchanged (capped at `256`; reported as
+  `pixels_unblended_in_place`, or `null` and counted in `undrawn_not_probed`
+  beyond `256` without being counted as undrawn). Up to the first 256 undrawn
+  draws are re-drawn alone unblended to classify `"hidden"` (overdrawn / sorted
+  behind) vs `"no pixels"` (too small or transparent). JSON strings are UTF-8
+  with invalid bytes and control characters written as `\u00XX`.
 
 ### `inspect --json` Top-Level Schema
 
 - `tool` (`"jb-view"`), `version` (jitterbug version string)
-- `input`: `{path, kind:"mesh", vertices, faces, materials, blended_materials, slots:[{texture, width, height}]}` or `{path, kind:"texture", width, height, depth, palettes, palette}`
+- `input`: `{path, kind:"mesh", vertices, faces, materials, blended_materials, slots:[{texture, width, height}], checker_slots}` or `{path, kind:"texture", width, height, depth, palettes, palette}`
 - `settings`: `{scale, geometry, dither, precise, perspective, subdivision, widescreen, width, height, clear}`
 - `backend`: `jb_backend_name` string
 - `frame`: `{width, height}`
 - `camera` (meshes only): `{eye, target, fov, near, far, centre, radius}`
 - `stats`: all `jb_stats` counters (`draws`, `draws_recorded`, `draws_refused`, `console_draws`, `refused`, `refused_results` map, `first_refused` `{result, function, detail}` or `null`, `culled_back`, `culled_near`, `culled_far`, `culled_outside`, `empty`, `dropped_full`, `faces`, `faces_recorded`, `faces_clipped`, `faces_subdivided`, `billboards_clipped`, `lines3d_clipped`, `records`, `records_limit`, `records_background`, `records_scene`, `records_overlay`, `buckets`, `bucket_nearest`, `bucket_farthest`)
-- `pixels`: `{total, drawn, clear, console, earlier}`
-- `draws`: array of `{id, kind, face, material, bucket, otz, records, pixels, flags, [pixels_unblended]}`
+- `pixels`: `{total, drawn, no_id, console, earlier, not_clear_colour}` (`no_id` covers clear and blended-only pixels)
+- `draws`: array of `{id, kind, face, material, bucket, otz, records, pixels, flags, [pixels_unblended_in_place]}` (`pixels_unblended_in_place` is an integer when probed, or `null` if past the 256-face cap)
 - `undrawn`: array of `{id, kind, face, bucket, reason}` (`"hidden"`, `"no pixels"`, `"not drawn alone"`)
-- `at`: array of `{x, y, colour, id, what, [draw]}` (or `{x, y, what:"outside"}`)
+- `undrawn_not_probed`: count of blended no-ID draws past the 256 probe cap (not counted in `undrawn`)
+- `at`: array of `{x, y, colour, id, what, [draw]}` (`what` is `"no id"` with `id: 0`, `"console"`, `"earlier frame"`, `"draw"` with `draw`, or `"outside"`)
 - `status`: exit code integer
 
 ### Exit Statuses (CI Gating)
 
 | Status | Meaning |
 |---|---|
-| `0` | Success (no refusals; and no undrawn draws if `--fail-on-undrawn`). |
-| `1` | Input read/load failed, output write failed, or context/frame failed (`--require-vulkan` fails here). |
-| `2` | Bad command-line usage. |
+| `0` | Success (no refusals; and clean under `--strict` / `--fail-on-undrawn` if passed). |
+| `1` | Input read/load failed, output write failed (`stdout` included), context/frame failed (`--require-vulkan` fails here), or `sheet` exceeds `65535` px either way / `256 MiB`. |
+| `2` | Bad command-line usage (including `--require-vulkan` + `--backend software`, option-like values, duplicate output paths) or unusable camera options (names the options). |
 | `3` | Library refused calls during drawing (in any cell of a `sheet`); outputs/report are still written and stderr names the first refusal. |
-| `4` | `inspect --fail-on-undrawn`: at least one draw recorded primitives but showed no pixel (`3` wins over `4`). |
+| `4` | `inspect --fail-on-undrawn`: at least one draw recorded primitives but showed no pixel. |
+| `5` | `--strict`: a texture slot fell back to the placeholder checker, or the frame (or a `sheet` cell) has nothing drawn (every pixel is the clear colour with no draw's ID). |
+
+Precedence when multiple conditions occur: **`1 > 3 > 5 > 4`**. For CI gating,
+pass `--strict` on `png`/`sheet`/`inspect` (and `--fail-on-undrawn` on
+`inspect`) so missing textures, blank frames, refused calls, and hidden draws
+all fail non-zero.
 
 ## 5. Fixing Sort-Order Problems (`depth_bias`, Tiling, and `sort_point`)
 
@@ -273,14 +305,15 @@ missing slots render with a checker) or a `.jbt` texture.
 
 | Symptom | Likely cause | Confirm with |
 |---|---|---|
-| Completely blank / clear colour only | Draw calls refused, wrong winding (`culled_back`), behind camera (`culled_near`), past `z_far` (`culled_far`), or off-screen (`culled_outside`). | `jb_frame_stats` (`refused`, `first_refused_*`, `culled_*`, `empty`) or `jb-view inspect`. |
+| Completely blank / clear colour only | Draw calls refused, wrong winding (`culled_back`), behind camera (`culled_near`), past `z_far` (`culled_far`), or off-screen (`culled_outside`). | `jb_frame_stats` (`refused`, `first_refused_*`, `culled_*`, `empty`) or `jb-view inspect --strict` (exits `5` when nothing is drawn). |
+| Checkerboard texture on mesh in `jb-view` | Missing `.jbt` argument for one or more `.jbm` texture slots. | `jb-view inspect --strict` (exits `5`, reports `input.checker_slots`). |
 | Console-level frame is all black | Display never enabled (`JB_GP1_DISPLAY_ENABLE(1)`) or draw area still reset `(0,0)-(0,0)`. | `jb_gpustat(jb)` (bit 23 = disabled); `jb_vram_read` on target pixels. |
 | Part of scene missing / truncated | Frame hit `jb_config.max_primitives` (especially with subdivision or many sprites). | `jb_end_frame` returns `JB_ERROR_OUT_OF_MEMORY`; `st.dropped_full > 0` and `st.records == st.records_limit`. |
 | Mesh completely white / blown out | Ambient left at default `JB_RGB(255,255,255)` while adding directional lights, or textured material colour set to `255` instead of `JB_NEUTRAL` (`128`). | Check `jb_set_ambient`, `jb_material.color`, `jb-view png --no-lights`. |
 | Black holes in sprite / texture | Black texel/palette entry encoded as `0x0000` (`JB_TEXEL_TRANSPARENT`) instead of `0x8000` (`JB_TEXEL_BLACK`). | `jb-view png tex.jbt -o out.png` over a coloured `--clear`. |
 | Palette update has no effect | Console-level `jb_vram_load`/`jb_vram_fill` without `JB_GP0_CLEAR_CACHE`; or friendly `jb_palette_write` called twice mid-frame (only last write exists at `jb_end_frame`). | `jb_set_clut_cache(jb, 0)` test; verify palette state at `jb_end_frame`. |
 | Wrong draw order / ground over objects / blinking billboards | Large ground face average depth nearer than objects on its far half, coarse `ot_size`, or wrong call order on tied buckets. | Visually inspect the PNG; prove overlap with per-object coverage masks + `jb_frame_ids` + `jb_debug_record`; fix with positive `depth_bias` on ground, tiling, or `sort_point`. |
-| Blended draw missing from `jb_frame_ids` | Semi-transparent pixels do not overwrite the ID plane (non-blended write rule). | Re-test with `JB_BLEND_NONE` (as `jb-view inspect` does in `pixels_unblended`). |
+| Blended draw missing from `jb_frame_ids` | Semi-transparent pixels do not overwrite the ID plane (non-blended write rule). | Re-test with that face's blending off while keeping other faces unchanged (as `jb-view inspect` does one by one in `pixels_unblended_in_place`). |
 | GTE path refuses draw, float path works | Mesh coords overflow `int16_t` after view-scale folding, `z_far <= H/2+1` GTE units, or fog too sharp (`DQA`/`DQB`). | `st.first_refused_detail` / `jb_error_string(jb)`; compare `jb-view inspect --geometry gte` vs `float`. |
 | `jb_frame_depth` returns `NULL` | Depth export is off, or `jb_set_debug_ids` is currently on (debug IDs own the plane). | Check `jb_set_debug_ids(jb, 0)` and `jb_set_depth_export(jb, 1)` return values. |
 | Vulkan frames suddenly turn black | GPU device lost/reset. | `jb_end_frame` / `jb_check` returns `JB_ERROR_DEVICE_LOST`, `st.device_lost == 1`. |

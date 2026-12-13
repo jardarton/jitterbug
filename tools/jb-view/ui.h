@@ -42,6 +42,7 @@ enum { JV_DRAG_ORBIT = 0, JV_DRAG_PAN = 1 };
 typedef struct jv_args {
     char **v;
     int n, cap, failed;
+    int range; /* failed for a value the command line cannot take */
 } jv_args;
 
 void jv_args_free(jv_args *a);

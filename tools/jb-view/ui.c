@@ -27,6 +27,7 @@ static void say(jv_ui *ui, const char *fmt, ...)
 }
 
 static void forget_commands(jv_ui *ui);
+static int cli_takes(float f);
 
 /* ------------------------------------------------------------------------ */
 /* Keys */
@@ -347,7 +348,7 @@ void jv_ui_drag(jv_ui *ui, int how, float dx, float dy, float unit)
         /* The target moves against the drag by what the mouse went over at
            the target's distance, so what is there stays under it. */
         jv_camera cam;
-        jb_vec3 fwd, right, up;
+        jb_vec3 fwd, right, up, moved;
         const jb_vec3 *e, *t;
         float k;
 
@@ -360,10 +361,16 @@ void jv_ui_drag(jv_ui *ui, int how, float dx, float dy, float unit)
         fwd = jb_vec3_normalize(vec(t->x - e->x, t->y - e->y, t->z - e->z));
         right = jb_vec3_normalize(jb_vec3_cross(fwd, cam.camera.up));
         up = jb_vec3_cross(right, fwd);
+        moved = vec(t->x - (right.x * dx - up.x * dy) * k, t->y - (right.y * dx - up.y * dy) * k,
+                    t->z - (right.z * dx - up.z * dy) * k);
+        /* Only to where the command line can say: a save gives it back. */
+        if (!cli_takes(moved.x) || !cli_takes(moved.y) || !cli_takes(moved.z)) {
+            say(ui, "the target would be outside what --target takes (below 1e30 each way): "
+                    "not moved");
+            return;
+        }
         o->has_target = 1;
-        o->target =
-            vec(t->x - (right.x * dx - up.x * dy) * k, t->y - (right.y * dx - up.y * dy) * k,
-                t->z - (right.z * dx - up.z * dy) * k);
+        o->target = moved;
     }
 }
 
@@ -388,8 +395,10 @@ void jv_ui_wheel(jv_ui *ui, float steps)
     }
     f = f < 0.5f ? 0.5f : f > 2.0f ? 2.0f : f;
     f *= ui->scene.orbit.distance;
-    if (f > 1e-3f && f < 1e20f)
+    if (f > 1e-3f && cli_takes(f))
         ui->scene.orbit.distance = f;
+    else
+        say(ui, "the distance would be outside what --distance takes: not changed");
 }
 
 void jv_ui_hover(jv_ui *ui, int on, int x, int y)
@@ -960,33 +969,46 @@ static void push(jv_args *a, const char *fmt, ...)
 }
 
 /* The shortest text that reads back as f (strtod, then float, as the
-   options are read) and that the options take (below 1e30 in size); a
-   float the options can give always has one. */
-static void number(float f, char *out, size_t size)
+   options are read) and that the options take (below 1e30 in size): 1, or
+   0 for a float no such text gives (nothing else is written instead). */
+static int number(float f, char *out, size_t size)
 {
+    static const double edge = 9.9999999999999986e29; /* the largest double below 1e30 */
     int prec;
     double d;
 
     if (f > -1e9f && f < 1e9f && f == (float)(long)f) {
         snprintf(out, size, "%ld", (long)f); /* whole: "20", not "2e+01" */
-        return;
+        return 1;
     }
     for (prec = 1; prec <= 17; ++prec) {
         snprintf(out, size, "%.*g", prec, (double)f);
         d = strtod(out, NULL);
         if ((float)d == f && d > -1e30 && d < 1e30)
-            return;
+            return 1;
     }
-    /* The float nearest 1e30 is above it: the largest double below 1e30
-       rounds to it. */
-    snprintf(out, size, "%.17g", f < 0.0f ? -9.9999999999999986e29 : 9.9999999999999986e29);
+    /* The float nearest 1e30 is above it, yet the largest double below
+       1e30 rounds to it. */
+    snprintf(out, size, "%.17g", f < 0.0f ? -edge : edge);
+    return (float)strtod(out, NULL) == f;
+}
+
+/* Whether the command line can take f back exactly. */
+static int cli_takes(float f)
+{
+    char t[40];
+
+    return number(f, t, sizeof t);
 }
 
 static void push_number(jv_args *a, float f)
 {
     char n[40];
 
-    number(f, n, sizeof n);
+    if (!number(f, n, sizeof n)) {
+        a->failed = a->range = 1;
+        return;
+    }
     push(a, "%s", n);
 }
 
@@ -994,9 +1016,10 @@ static void push_vec(jv_args *a, const jb_vec3 *v)
 {
     char x[40], y[40], z[40];
 
-    number(v->x, x, sizeof x);
-    number(v->y, y, sizeof y);
-    number(v->z, z, sizeof z);
+    if (!number(v->x, x, sizeof x) || !number(v->y, y, sizeof y) || !number(v->z, z, sizeof z)) {
+        a->failed = a->range = 1;
+        return;
+    }
     push(a, "%s,%s,%s", x, y, z);
 }
 
@@ -1107,8 +1130,12 @@ int jv_ui_command(const jv_ui *ui, int inspect, const char *path, jv_args *a)
         push(a, "--");
         push_files(a, cli);
     }
-    if (a->failed)
+    if (a->failed) {
+        int range = a->range;
+
         jv_args_free(a);
+        a->range = range;
+    }
     return a->v != NULL;
 }
 
@@ -1180,9 +1207,12 @@ static void json_command(FILE *f, const jv_args *a, const char *line)
 
 static void json_number(FILE *f, float v)
 {
-    char n[32];
+    char n[40];
 
-    number(v, n, sizeof n);
+    /* The save's commands were made first, so every value is one they
+       take; the plain value otherwise. */
+    if (!number(v, n, sizeof n))
+        snprintf(n, sizeof n, "%.9g", (double)v);
     fputs(n, f);
 }
 
@@ -1327,7 +1357,11 @@ static int make_commands(jv_ui *ui, const char *png)
         (ui->png_cmd = jv_args_line(&ui->png_args)) != NULL &&
         (ui->inspect_cmd = jv_args_line(&ui->inspect_args)) != NULL)
         return 1;
-    say(ui, "no memory for the save's commands: nothing saved");
+    say(ui, "%s",
+        ui->png_args.range || ui->inspect_args.range
+            ? "a value is outside what the command line takes: nothing saved (no command "
+              "could give it back)"
+            : "no memory for the save's commands: nothing saved");
     return 0;
 }
 

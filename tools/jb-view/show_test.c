@@ -677,6 +677,30 @@ static void range_test(const jv_cli *cli)
     update(&ui);
     expect(!ui.pinned, "a pin outside the frame dropped at a change of scale");
     jv_ui_close(&ui);
+
+    /* A target near the limit: a pan past what --target takes is refused,
+       said, and what is saved is what the command line gives back. */
+    c = *cli;
+    c.at_count = 0;
+    c.scene.orbit.has_target = 1;
+    c.scene.orbit.target.x = 9.99e29f;
+    c.scene.orbit.target.y = c.scene.orbit.target.z = 0.0f;
+    c.scene.orbit.distance = 9e29f;
+    if (jv_ui_open(&ui, &c, NULL) != JV_EXIT_OK) {
+        expect(0, "open with a target of 9.99e29");
+        return;
+    }
+    update(&ui);
+    expect(jv_ui_key(&ui, JV_KEY_RIGHT, JV_MOD_SHIFT) && ui.scene.orbit.target.x == 9.99e29f &&
+               strstr(ui.message, "outside what --target takes") != NULL,
+           "a pan past --target's range: not moved, said");
+    jv_ui_wheel(&ui, -9.0f);
+    expect(ui.scene.orbit.distance == 9e29f &&
+               strstr(ui.message, "outside what --distance takes") != NULL,
+           "farther past --distance's range: not changed, said");
+    update(&ui);
+    round_trip(&ui, "edge");
+    jv_ui_close(&ui);
 }
 
 /* On Vulkan: what differs there, kept short (lavapipe is slow): the

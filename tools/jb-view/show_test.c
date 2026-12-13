@@ -470,6 +470,51 @@ static void wrap_test(void)
     printf("ok   wrapping: %d lines\n", lines);
 }
 
+/* A frame that fails, and an image that cannot be made: the frame on show
+   stays with what it was drawn with, marked stale (no readout, picking or
+   save), until a frame succeeds. */
+static void failure_test(jv_ui *ui)
+{
+    jv_image before;
+    unsigned long drawn;
+    char text[600];
+
+    update(ui);
+    jv_ui_pin(ui, ui->cap.width / 2, ui->cap.height / 2);
+    copy_image(&before, &ui->image);
+    drawn = ui->drawn;
+    ui->fail_next = JV_UI_FAIL_CAPTURE;
+    keys(ui, "d");
+    expect(jv_ui_update(ui) == 0 && ui->stale && ui->drawn == drawn, "a failed frame: stale");
+    jv_ui_readout(ui, text, sizeof text);
+    expect(text[0] == '\0' && jv_ui_face(ui) < 0, "stale: no readout, no picking");
+    expect(!jv_ui_save(ui, NULL) && strstr(ui->message, "not the one asked for") != NULL,
+           "stale: no save");
+    expect(!jv_ui_pending(ui), "a failed frame is not tried again until something changes");
+    expect(same_image(&before, &ui->image), "the frame before stays on show");
+    keys(ui, "d");
+    expect(jv_ui_update(ui) == 1 && !ui->stale && same_image(&before, &ui->image),
+           "the next frame: consistent again");
+    /* The image of a new frame cannot be made: the frame is not kept. */
+    ui->fail_next = JV_UI_FAIL_IMAGE;
+    keys(ui, "d");
+    expect(jv_ui_update(ui) == 0 && ui->stale && ui->drawn == drawn + 1 &&
+               same_image(&before, &ui->image),
+           "a frame whose image failed: not committed, stale");
+    keys(ui, "d");
+    update(ui);
+    /* The image of another view mode cannot be made. */
+    ui->fail_next = JV_UI_FAIL_IMAGE;
+    keys(ui, "v");
+    expect(jv_ui_update(ui) == 0 && ui->stale && same_image(&before, &ui->image),
+           "a view whose image failed: stale");
+    keys(ui, "vv");
+    expect(jv_ui_update(ui) == 1 && !ui->stale && same_image(&before, &ui->image),
+           "the colours again: consistent");
+    jv_image_free(&before);
+    printf("ok   failures leave the frame on show stale, then consistent\n");
+}
+
 /* Angles of any size reduced in constant time before they are turned. */
 static void angle_test(const jv_cli *cli)
 {
@@ -505,10 +550,13 @@ int jv_show_self_test(const jv_cli *cli)
     printf("jb-view show --self-test %s: %s, %s\n", cli->input,
            ui.assets.kind == JV_MESH ? "a mesh" : "a texture", jb_backend_name(ui.view.jb));
     mesh_input = ui.assets.kind == JV_MESH;
-    if (mesh_input)
+    if (mesh_input) {
         mesh_test(&ui, cli->setup.require_backend);
-    else
+        if (!cli->setup.require_backend)
+            failure_test(&ui);
+    } else {
         texture_test(&ui);
+    }
     if (mesh_input && !cli->setup.require_backend)
         angle_test(cli);
     jv_ui_close(&ui);

@@ -38,6 +38,8 @@ enum { JV_MOD_SHIFT = 1 };
 /* What a drag does: the left button orbits, the right or middle pans. */
 enum { JV_DRAG_ORBIT = 0, JV_DRAG_PAN = 1 };
 
+enum { JV_UI_FAIL_CAPTURE = 1, JV_UI_FAIL_IMAGE = 2 };
+
 typedef struct jv_ui {
     const jv_cli *cli; /* the files, and the start (r resets to it) */
     jv_assets assets;
@@ -69,6 +71,9 @@ typedef struct jv_ui {
     char message[600];                     /* the latest refusal, fallback or save */
     char png_cmd[4096], inspect_cmd[4096]; /* the last save's */
     unsigned saves;                        /* saves made, png_cmd and inspect_cmd with them */
+    int stale;     /* the frame asked for failed: the one on show is not
+                      what drawn_* say, so no readout, picking or save */
+    int fail_next; /* a test's hook: JV_UI_FAIL_* fails the next frame */
 
     /* What the frame on show was drawn with. */
     jv_scene drawn_scene;

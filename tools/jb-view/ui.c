@@ -421,8 +421,8 @@ int jv_ui_face(const jv_ui *ui)
     int x, y;
     uint32_t id;
 
-    if (!ui->have_frame || c->ids == NULL || !jv_ui_picked(ui, &x, &y) || x < 0 || y < 0 ||
-        x >= c->width || y >= c->height)
+    if (!ui->have_frame || ui->stale || c->ids == NULL || !jv_ui_picked(ui, &x, &y) || x < 0 ||
+        y < 0 || x >= c->width || y >= c->height)
         return -1;
     id = c->ids[(size_t)y * (size_t)c->width + (size_t)x];
     if (id == JB_DEBUG_ID_NONE || id > c->count || c->records[id].kind != JB_DEBUG_MESH_FACE)
@@ -731,27 +731,28 @@ static int reopen(jv_ui *ui)
     return 0;
 }
 
-static int make_image(jv_ui *ui)
+/* The image mode shows of cap, into *im. 1, or 0 with message. */
+static int make_image(jv_ui *ui, const jv_capture *cap, int mode, jv_image *im)
 {
-    jv_image im;
     int ok;
 
-    if (ui->mode == JV_SHOW_IDS) {
-        ok = jv_ids_image(&im, &ui->cap);
-    } else if (ui->mode == JV_SHOW_BUCKETS) {
-        ok = jv_buckets_image(&im, &ui->cap);
-    } else {
-        ok = jv_image_alloc(&im, ui->cap.width, ui->cap.height, 0);
-        if (ok)
-            memcpy(im.rgba, ui->cap.rgba, (size_t)im.width * (size_t)im.height * 4);
-    }
-    if (!ok) {
-        say(ui, "no memory for the image");
+    if (ui->fail_next == JV_UI_FAIL_IMAGE) {
+        ui->fail_next = 0;
+        say(ui, "no memory for the image (a test's failure)");
         return 0;
     }
-    jv_image_free(&ui->image);
-    ui->image = im;
-    return 1;
+    if (mode == JV_SHOW_IDS) {
+        ok = jv_ids_image(im, cap);
+    } else if (mode == JV_SHOW_BUCKETS) {
+        ok = jv_buckets_image(im, cap);
+    } else {
+        ok = jv_image_alloc(im, cap->width, cap->height, 0);
+        if (ok)
+            memcpy(im->rgba, cap->rgba, (size_t)im->width * (size_t)im->height * 4);
+    }
+    if (!ok)
+        say(ui, "no memory for the image");
+    return ok;
 }
 
 /* What the frame's IDs say: inspect's pixel counts, and the draws that
@@ -781,8 +782,9 @@ static void count(jv_ui *ui)
 int jv_ui_update(jv_ui *ui)
 {
     char err[512];
-    int draw = !ui->have_frame, scale = ui->view.on.scale;
+    int draw = !ui->have_frame, scale = ui->view.on.scale, ok = 1;
     jv_capture cap;
+    jv_image im;
     double t0 = 0.0;
 
     if (ui->view.jb == NULL)
@@ -814,28 +816,46 @@ int jv_ui_update(jv_ui *ui)
     }
     draw =
         draw || !scene_same(&ui->scene, &ui->drawn_scene) || !draw_same(&ui->draw, &ui->drawn_draw);
+    if (!draw && ui->mode == ui->drawn_mode)
+        return 0;
+    /* The frame (or the same one again), and its image: committed together
+       with what they were drawn with, or neither. A failure is not tried
+       again until something changes; until a frame succeeds, the one on
+       show is marked stale: no readout, no picking, no save. */
+    memset(&cap, 0, sizeof cap);
+    memset(&im, 0, sizeof im);
     if (draw) {
         if (ui->clock != NULL)
             t0 = ui->clock();
-        if (!jv_view_capture(&ui->view, &ui->scene, &ui->draw, &cap, err, sizeof err)) {
-            say(ui, "%.500s", err);
-            /* Not again until something changes; the frame before stays. */
-            ui->drawn_scene = ui->scene;
-            ui->drawn_draw = ui->draw;
-            ui->drawn_mode = ui->mode;
-            if (ui->have_frame)
-                return 0;
-            jv_error("%s", ui->message);
-            return -1;
+        if (ui->fail_next == JV_UI_FAIL_CAPTURE) {
+            ui->fail_next = 0;
+            snprintf(err, sizeof err, "no frame (a test's failure)");
+            ok = 0;
+        } else {
+            ok = jv_view_capture(&ui->view, &ui->scene, &ui->draw, &cap, err, sizeof err);
         }
+        if (!ok)
+            say(ui, "%.500s", err);
+    }
+    ok = ok && make_image(ui, draw ? &cap : &ui->cap, ui->mode, &im);
+    if (!ok) {
+        jv_capture_free(&cap);
+        ui->drawn_scene = ui->scene;
+        ui->drawn_draw = ui->draw;
+        ui->drawn_mode = ui->mode;
+        ui->stale = 1;
+        if (ui->have_frame)
+            return 0;
+        jv_error("%s", ui->message);
+        return -1;
+    }
+    if (draw) {
         if (ui->clock != NULL)
             ui->frame_ms = t0 >= 0.0 ? (ui->clock() - t0) * 1000.0 : -1.0;
         jv_capture_free(&ui->cap);
         ui->cap = cap;
         ui->have_frame = 1;
         ++ui->drawn;
-        ui->drawn_scene = ui->scene;
-        ui->drawn_draw = ui->draw;
         count(ui);
         if (cap.stats.refused > 0) {
             char first[300];
@@ -845,14 +865,14 @@ int jv_ui_update(jv_ui *ui)
                 cap.stats.refused == 1 ? "" : "s", first);
         }
     }
-    if (draw || ui->mode != ui->drawn_mode) {
-        ui->drawn_mode = ui->mode;
-        if (!make_image(ui))
-            return 0;
-        ui->fresh = 1;
-        return 1;
-    }
-    return 0;
+    jv_image_free(&ui->image);
+    ui->image = im;
+    ui->drawn_scene = ui->scene;
+    ui->drawn_draw = ui->draw;
+    ui->drawn_mode = ui->mode;
+    ui->stale = 0;
+    ui->fresh = 1;
+    return 1;
 }
 
 void jv_ui_readout(const jv_ui *ui, char *out, size_t size)
@@ -860,7 +880,7 @@ void jv_ui_readout(const jv_ui *ui, char *out, size_t size)
     int x, y;
 
     out[0] = '\0';
-    if (ui->have_frame && jv_ui_picked(ui, &x, &y))
+    if (ui->have_frame && !ui->stale && jv_ui_picked(ui, &x, &y))
         jv_at_line(&ui->view, &ui->cap, x, y, out, size);
 }
 
@@ -1215,8 +1235,10 @@ int jv_ui_save(jv_ui *ui, const char *path)
     FILE *f;
     int n;
 
-    if (!ui->have_frame) {
-        say(ui, "nothing drawn to save");
+    if (!ui->have_frame || ui->stale) {
+        say(ui, "%s", ui->have_frame ? "the frame on show is not the one asked for (it failed): "
+                                       "nothing saved"
+                                     : "nothing drawn to save");
         return 0;
     }
     if (path == NULL)

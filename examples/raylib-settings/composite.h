@@ -31,8 +31,10 @@ void rs_project(const jb_projection *p, jb_vec3 pt, double win[4]);
  * The window depth a depth from jb_frame_depth is given (what the frame
  * shader writes as gl_FragDepth): through p's proj, held to 0..1;
  * +INFINITY (nothing with a depth) and anything past 1e30 is 1, 0.0f
- * (in front of everything: the HUD) and below is 0. The shader does the
- * same in float.
+ * (in front of everything: the HUD) and below is 0, as the header's
+ * branches have it. The shader does the same in float. A shape fragment
+ * exactly at the near plane would tie the HUD's 0 and, under raylib's
+ * LEQUAL depth test, draw over it; none of the scene's comes near it.
  */
 double rs_window_depth(const jb_projection *p, float d);
 

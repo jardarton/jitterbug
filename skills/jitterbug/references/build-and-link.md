@@ -100,7 +100,7 @@ target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON`, or `OFF`. Needs Vulkan headers + `glslangValidator`/`glslang` at build time (stub under Emscripten). |
 | `JB_THREADS` | `ON` | Software rasteriser worker threads (`OFF` drops pthread dependency; forced by `JB_WASM_THREADS` under Emscripten). |
 | `JB_TOOLS` | `OFF` | Build/install `jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`. |
-| `JB_VIEW_WINDOW` | `AUTO` | `AUTO`, `ON`, or `OFF`. Build `jb-view show`'s interactive window when raylib 6 and raygui 5.0+ are found (ignored under Emscripten). |
+| `JB_VIEW_WINDOW` | `AUTO` | `AUTO`, `ON`, or `OFF`. Build `jb-view show`'s interactive window when raylib 6 and raygui 5.0+ are found (`ON` is a fatal configure error if missing or under Emscripten; `AUTO` and `OFF` build headless under Emscripten). |
 | `JB_EXAMPLES` | `OFF` | Build `first-light`, `demo`, `header-images`, `sort-debug`, and (if raylib/raygui found) `raylib-settings`. |
 | `JB_TESTS` | `ON` top-level / `OFF` subproject | Build CTest suite (also builds `jb-tex`, `jb-mesh`, `jb-view`). |
 | `JB_INSTALL` | `ON` top-level / `OFF` subproject | Install libs, headers, CMake config, `.pc` files, licences, and tools. |

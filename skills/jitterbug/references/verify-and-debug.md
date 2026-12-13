@@ -203,9 +203,26 @@ verbs above, never `show` (an interactive raylib 6 / raygui 5 window built with
 presses `Ctrl+S`, it saves `<name>.png` and `<name>.json` (`"jb_view_show": 1`,
 sharing `inspect --json`'s keys plus viewer state and `commands.png` /
 `commands.inspect`) and prints exact `jb-view png` and `jb-view inspect`
-commands. Replay those commands directly with `png` or `inspect` (use
-`commands.<verb>.argv`, or `argv_hex` if present for non-UTF-8 arguments, to
-avoid shell-quoting issues; `png` reproduces the saved PNG byte for byte).
+commands. To replay them cleanly:
+- Run from the original working directory (or remap the asset paths), with the
+  same assets and a compatible `jb-view`; replace `argv[0]` with the real
+  `jb-view` binary if it is not on `PATH`.
+- Prefer `commands.<verb>.argv` over shell-parsing `line`; for non-UTF-8 paths
+  on POSIX, hex-decode every `argv_hex` element to raw bytes and execute the
+  vector directly.
+- To verify a saved PNG without overwriting it, point the `png` command's
+  output operand (`-o`, `--ids` or `--buckets` value) at a fresh scratch file:
+  as printed it targets the original save, and `png` overwrites existing files.
+- To get JSON from the saved `inspect` command, insert `--json` right after
+  `inspect` (appending it at the end after `--` makes it a filename).
+- **Replay limits:** a saved frame can contain renderer refusals, so replaying
+  `png` or `inspect` can write the matching PNG and still exit `3`. A Vulkan
+  view emits `--backend vulkan` rather than `--require-vulkan`, so replay can
+  fall back to software with status `0` — check `backend` in the report, or add
+  `--require-vulkan`, when the backend matters. (`show --self-test` is a
+  fixture test, not a validator for arbitrary assets: it assumes default size
+  and switches and a mesh face at the centre, and removes existing files under
+  its `-o` prefix before reusing them — use a scratch prefix if ever run.)
 
 `INPUT` is a `.jbm` mesh (followed by `.jbt` files in texture-slot order;
 missing slots render with a checker) or a `.jbt` texture. Options and files may
@@ -246,13 +263,16 @@ Windows by full path, ignoring case) before anything is written.
 
 ### Verb-Specific Options
 
-- **Mesh probes (`png` and `inspect`, ignored for textures):** `--only-face N`
+- **Mesh probes (`png` and `inspect`; valid numeric options are ignored for
+  textures, while malformed values still fail with status `2`):** `--only-face N`
   (draw face `N` alone, still reporting its real mesh face index `N` in debug
   draw records), `--opaque` (disable blending on every material so blended faces
   write IDs), and `--unblend-face N` (disable blending on face `N` alone). With
   `--opaque`, `--unblend-face` is a no-op (and needs no spare material slot);
-  out-of-range face indices or `--unblend-face` without `--opaque` on a
-  65536-material mesh with no free slot exit `1`.
+  negative face indices or values above `1073741824` fail CLI parsing with
+  status `2`, while an index past the end of the mesh or `--unblend-face`
+  without `--opaque` on a blended face in a 65536-material mesh with no free
+  slot exits `1`.
 - **`png`** (at least one of `-o`, `--ids`, `--buckets`; `--ids FILE` alone
   works): `-o FILE` (RGB
   frame), `--ids FILE` (false-colour draw IDs: black where no pixel has an ID —
@@ -274,17 +294,20 @@ Windows by full path, ignoring case) before anything is written.
 - **`inspect`**: `--json`, `--at X,Y` (up to 64; scaled frame coordinates),
   `--fail-on-undrawn`, `--limit N` (text report draw limit, default 40, `0` all;
   JSON always lists all), plus `-o`, `--ids`, `--buckets` and the mesh probes
-  above. Each blended face
-  showing no ID is probed one by one with only its own blending off and every
-  other face unchanged (keeping `--only-face`, capped at `256`; reported as
-  `pixels_unblended_in_place`, or `null` and counted in `undrawn_not_probed`
-  beyond `256` without being counted as undrawn). A probe needs a spare
-  material slot; with none free (65536 materials, all used) the face is
-  counted in `undrawn_unknown`, also not as undrawn. Under `--opaque` no
-  follow-up probes run (any face with no ID counts as undrawn); under
-  `--unblend-face N` (without `--opaque`) other blended no-ID faces are not
-  probed (face `N` holds the probe slot) and count in `undrawn_unknown` rather
-  than `undrawn`. Up to the first 256 undrawn
+  above. Each recorded blended draw
+  with no final ID pixels is probed one by one with only its own blending off
+  and every other face unchanged (keeping `--only-face`, capped at `256`;
+  reported as `pixels_unblended_in_place`, or `null` and counted in
+  `undrawn_not_probed` beyond `256` without being counted as undrawn). A probe
+  needs a spare material slot; with none free (65536 materials, all used) the
+  face is counted in `undrawn_unknown`, also not as undrawn. Under `--opaque`
+  no in-place blend probes run (any recorded draw with no final ID pixels
+  counts as undrawn; solo classification of up to 256 undrawn mesh faces still
+  runs); under `--unblend-face N` (without `--opaque`) face `N` gets
+  `pixels_unblended_in_place: 0` when originally blended with no final ID
+  pixels, and any other originally blended recorded draw with no final ID
+  pixels is not probed (even if face `N` was already opaque) and counts in
+  `undrawn_unknown` rather than `undrawn`. Up to the first 256 undrawn
   draws are re-drawn alone unblended to classify `"hidden"` (overdrawn / sorted
   behind) vs `"no pixels"` (too small or transparent). JSON strings are UTF-8
   with invalid bytes and control characters written as `\u00XX`.
@@ -311,8 +334,8 @@ Windows by full path, ignoring case) before anything is written.
 | Status | Meaning |
 |---|---|
 | `0` | Success (no refusals; and clean under `--strict` / `--fail-on-undrawn` if passed). |
-| `1` | Input read/load failed (including a texture of the wrong size for its slot, or out-of-range `--palette`/`--only-face`/`--unblend-face`, or no free slot for `--unblend-face` without `--opaque`), output write failed (`stdout` too: a closed pipe gives `1`, not a signal), context/frame failed (`--require-vulkan` fails here), or `sheet` exceeds `65535` px either way / `256 MiB`. |
-| `2` | Bad command-line usage (including `--require-vulkan` + `--backend software`, option-like values, two outputs to one file) or camera options that jb-view or `jb_set_camera` refuses (names the options). |
+| `1` | Input read/load failed (including a texture of the wrong size for its slot, out-of-range `--palette`, `--only-face`/`--unblend-face` past the end of the mesh, or no free slot for `--unblend-face` without `--opaque` on a blended face), output write failed (`stdout` too: a closed pipe gives `1`, not a signal), context/frame failed (`--require-vulkan` fails here), or `sheet` exceeds `65535` px either way / `256 MiB`. |
+| `2` | Bad command-line usage (including `--require-vulkan` + `--backend software`, option-like values, negative or `> 1073741824` face indices or malformed probe values even for textures, two outputs to one file) or camera options that jb-view or `jb_set_camera` refuses (names the options). |
 | `3` | Library refused calls during drawing (in any cell of a `sheet`); outputs/report are still written and stderr names the first refusal. |
 | `4` | `inspect --fail-on-undrawn`: at least one draw recorded primitives but showed no pixel. Only draws it could judge count: culled faces (`culled_*`), `undrawn_not_probed`, and `undrawn_unknown` never trigger it, so check them yourself. |
 | `5` | `--strict`: a texture slot fell back to the placeholder checker, or the frame (or a `sheet` cell) has nothing drawn (every pixel is the clear colour with no draw's ID). |

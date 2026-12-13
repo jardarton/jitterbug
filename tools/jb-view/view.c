@@ -768,8 +768,10 @@ jb_result jv_view_draw(jv_view *v, const jv_scene *sc, const jv_draw *d, jb_resu
     } else {
         jv_camera cam;
         jb_mesh m = v->mesh;
+        /* Every material opaque already has that face's blending off: the
+           probe would put back the others' blending. */
         int probe = d != NULL && d->unblend_face >= 0 && d->unblend_face < m.face_count &&
-                    jv_view_can_probe(v);
+                    !(d->opaque && v->opaque != NULL) && jv_view_can_probe(v);
 
         jv_view_camera(v, &sc->orbit, &cam, NULL, 0);
         if (d != NULL && d->opaque && v->opaque != NULL)

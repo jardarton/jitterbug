@@ -171,7 +171,8 @@ int jv_view_camera_check(jv_view *v, const jv_orbit *o, char *err, size_t errlen
 
 /* How a frame is drawn: everything, or one face of the mesh alone; the
    mesh's materials as they are or with their blending off; and one face
-   drawn with its blending off, every other face as it is. */
+   drawn with its blending off, every other face as it is (with opaque,
+   every face is: opaque wins). */
 typedef struct jv_draw {
     int only_face;    /* -1: all */
     int opaque;       /* every material's blending off */

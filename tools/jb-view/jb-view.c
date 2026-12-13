@@ -158,6 +158,7 @@ static const char usage_probes[] =
     "  --opaque            every material with its blending off\n"
     "  --unblend-face N    face N with its blending off, every other face as it\n"
     "                      is (as inspect probes a blended face showing no ID)\n"
+    "  With --opaque, --unblend-face changes nothing (every face is opaque).\n"
     "  inspect reports the frame so drawn; its own probes of blended faces\n"
     "  keep --only-face and --opaque. A face out of the mesh's range is an\n"
     "  error (status 1), as is --unblend-face where the mesh has no material\n"

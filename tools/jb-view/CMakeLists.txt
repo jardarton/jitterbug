@@ -131,7 +131,8 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #   jb_view_probes      png and inspect --only-face, --opaque and
 #                       --unblend-face: one face alone (described by its
 #                       index in the mesh), blended faces' IDs showing,
-#                       faces out of range refused (status 1)
+#                       faces out of range refused (status 1), and --opaque
+#                       with --unblend-face the same PNG as --opaque alone
 #   jb_view_show, jb_view_show_blended, jb_view_show_texture
 #                       show --self-test (show_test.c, in every build: no
 #                       window): the viewer's keys, drags and wheel turned
@@ -482,7 +483,8 @@ endif()
 
 # Probes from the command line.
 add_test(NAME jb_view_probes
-  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/probes "-DSTATUS=0|0|0|1|1"
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_jv_dir}/probes "-DSTATUS=0|0|0|1|1|0|0"
+    "-DSAME=${_jv_dir}/probes/opaque.png|${_jv_dir}/probes/opaque-unblend.png"
     "-DOUTPUT_0=probes:   face 3 alone.*draws:    1 with an ID.*\n +1 mesh face +3 +0 +[0-9]+ +[0-9]+ +1 +[1-9]"
     "-DOUTPUT_1=\"probes\": {\"only_face\": null, \"opaque\": true, \"unblend_face\": null}.*\"x\": 160, \"y\": 120, \"colour\": \"[0-9a-f]+\", \"id\": [1-9]"
     "-DOUTPUT_2=probes:   face 0 unblended.*at \\(160, 120\\): colour [0-9a-f]+, id 1, mesh face 0 "
@@ -493,7 +495,10 @@ add_test(NAME jb_view_probes
     --then ${_jv} inspect --json ${_jv_a}/translucent.jbm --opaque --at 160,120
     --then ${_jv} inspect ${_jv_a}/translucent.jbm --unblend-face 0 --at 160,120
     --then ${_jv} png ${_jv_box} --only-face 9 -o ${_jv_dir}/probes/never.png
-    --then ${_jv} png ${_jv_a}/translucent.jbm --unblend-face 2 -o ${_jv_dir}/probes/never.png)
+    --then ${_jv} png ${_jv_a}/translucent.jbm --unblend-face 2 -o ${_jv_dir}/probes/never.png
+    --then ${_jv} png ${_jv_a}/translucent.jbm --opaque -o ${_jv_dir}/probes/opaque.png
+    --then ${_jv} png ${_jv_a}/translucent.jbm --opaque --unblend-face 1
+      -o ${_jv_dir}/probes/opaque-unblend.png)
 list(APPEND _jv_tests jb_view_probes)
 
 # show: the viewer's state without a window, and the window where built.

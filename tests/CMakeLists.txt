@@ -805,6 +805,10 @@ endforeach()
 #                count, option and with debug IDs, a frame that fills, when
 #                they reset, the first refusal (also on Vulkan:
 #                api_stats_vk)
+#   api_png      PNG files (jb_frame_save_png, jb_png_write): read back
+#                with stb_image, RGB and RGBA, the same bytes for the same
+#                pixels (stored hashes), compression, every error (also on
+#                Vulkan: api_png_vk)
 #   api_stream  one word list fed whole, word by word and in random
 #                chunks, and against the core decoder; random streams too
 #   api_robust   a seeded random GP0/GP1 stream at 1x and 2x (under the
@@ -843,6 +847,9 @@ jb_api_test(api_debug)
 add_test(NAME api_debug COMMAND test_api_debug)
 jb_api_test(api_stats)
 add_test(NAME api_stats COMMAND test_api_stats)
+jb_api_test(api_png)
+target_link_libraries(test_api_png PRIVATE jb_stb)
+add_test(NAME api_png COMMAND test_api_png)
 # frame_widen: jb_frame's 15-bit to RGBA widening (display.c,
 # jbi_frame_rgba) against a reference, every BGR555 value, every length to
 # 80 pixels, misaligned starts: the WebAssembly SIMD path and the loop give
@@ -2667,6 +2674,12 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
         C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
       add_test(NAME api_stats_vk COMMAND test_api_stats_vk --short)
       list(APPEND _jb_vk_api api_stats_vk)
+      add_executable(test_api_png_vk api_png.c)
+      target_link_libraries(test_api_png_vk PRIVATE jb_vk_force jb_stb jb_build_flags)
+      set_target_properties(test_api_png_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME api_png_vk COMMAND test_api_png_vk --short)
+      list(APPEND _jb_vk_api api_png_vk)
       if(JB_THREADS)
         add_test(NAME console_scene_4t_vk
           COMMAND test_console_scene_vk --threads 4

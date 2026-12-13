@@ -301,6 +301,7 @@ set(JB_API_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/gte_helpers.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/jbm.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/jbt.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/api/png.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/prim.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/record.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/scene.c

@@ -1583,6 +1583,55 @@ JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
 JB_API jb_result jb_set_depth_export(jb_context *jb, int on);
 JB_API const float *jb_frame_depth(jb_context *jb, int *width, int *height);
 
+/*
+ * PNG files, for looking at a frame without a window (a person, a test or
+ * a program that reads images), written by the library itself: no other
+ * library, and no allocator but the one named below.
+ *
+ * jb_frame_save_png: writes what jb_frame returns now to a PNG file at
+ *   path (created, or replaced), width x height pixels at the context's
+ *   scale: RGB (8 bits a channel) in the frame alpha mode
+ *   JB_FRAME_ALPHA_OPAQUE, where every A is 255 and so says nothing, and
+ *   RGBA with JB_FRAME_ALPHA_MASK, A as jb_frame gives it
+ *   (jb_set_frame_alpha). It calls jb_frame, with all that does (it
+ *   finishes what is drawn; a pointer an earlier jb_frame returned is
+ *   valid only as long as after any jb_frame call), so call it right
+ *   after jb_end_frame for that frame. The encoder's working memory (about
+ *   400 KB, and 4 bytes more for each pixel of the width) comes from the
+ *   context's allocator for the call and is freed before it returns.
+ *   Errors, each latched (jb_check) with its detail (jb_error_string):
+ *   jb NULL, path NULL, and the file not opened, not written or not
+ *   closed (on a full disk the bytes the C library still held fail when
+ *   it is closed) (JB_ERROR_INVALID_ARGUMENT, as for the files read:
+ *   jb_texture_load); no memory for the frame (as jb_frame) or the
+ *   encoder (JB_ERROR_OUT_OF_MEMORY, no file made). A file not written or
+ *   not closed is left as it is, incomplete: it is not removed.
+ *
+ * jb_png_write: the same for any image, with no context: width x height
+ *   pixels of 4 bytes each, R, G, B, A, rows top to bottom with no
+ *   padding (jb_frame's layout), written as RGBA for alpha not 0, else as
+ *   RGB (A not read). For images of the program's own, such as several
+ *   frames side by side or jb_frame_ids in false colour. Its working
+ *   memory comes from the C library (calloc and free). Errors, with no
+ *   detail (there is no context): path or rgba NULL, width or height
+ *   outside 1..65535, the file not opened, written or closed
+ *   (JB_ERROR_INVALID_ARGUMENT); no memory (JB_ERROR_OUT_OF_MEMORY, no
+ *   file made).
+ *
+ * The file is the signature, IHDR, IDAT chunks (64 KB of image data
+ * each) and IEND, nothing else (no time or text chunk): every row filter
+ * 0, the data one zlib stream of one deflate block with the fixed
+ * Huffman codes and matches found among a pixel back, a row back and the
+ * last place with the same three bytes. Its bytes depend on the pixels,
+ * the size and the channels alone: the same on every platform, compiler,
+ * backend, scale's drawing and thread count for the same pixels. Flat
+ * areas and repeated rows compress to a few bytes each; noise to about
+ * its raw size (fixed codes cost 8 or 9 bits a byte).
+ */
+JB_API jb_result jb_frame_save_png(jb_context *jb, const char *path);
+JB_API jb_result jb_png_write(const char *path, const uint8_t *rgba, int width, int height,
+                              int alpha);
+
 /* ------------------------------------------------------------------------ */
 /*
  * Helpers
@@ -3296,7 +3345,7 @@ typedef struct jb_stats {
     int console_draws;
     int refused;
     int refused_results[JB_STATS_RESULTS]; /* by jb_result */
-    int first_refused_result;                    /* a jb_result */
+    int first_refused_result;              /* a jb_result */
     char first_refused_function[48];
     char first_refused_detail[200];
     int culled_back, culled_near, culled_far, culled_outside, empty, dropped_full;

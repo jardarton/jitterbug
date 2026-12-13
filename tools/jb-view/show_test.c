@@ -531,6 +531,19 @@ static void save_test(jv_ui *ui)
     printf("ok   saves that would write over files refused\n");
 }
 
+/* Stale: the face under the pin is not looked for (u says so). */
+static int blended_ok(jv_ui *ui)
+{
+    int before = ui->draw.unblend_face;
+
+    keys(ui, "u");
+    if (ui->draw.unblend_face != before) {
+        keys(ui, "u");
+        return 0;
+    }
+    return 1;
+}
+
 /* A frame that fails, and an image that cannot be made: the frame on show
    stays with what it was drawn with, marked stale (no readout, picking or
    save), until a frame succeeds. */
@@ -572,6 +585,24 @@ static void failure_test(jv_ui *ui)
     keys(ui, "vv");
     expect(jv_ui_update(ui) == 1 && !ui->stale && same_image(&before, &ui->image),
            "the colours again: consistent");
+    /* A change of scale that fails, then a change of view: not the image of
+       the 2x frame with the 3x settings, but the frame drawn afresh (or,
+       failing again, still stale). */
+    ui->fail_next = JV_UI_FAIL_CAPTURE;
+    keys(ui, "3");
+    expect(jv_ui_update(ui) == 0 && ui->stale, "a failed change of scale: stale");
+    ui->fail_next = JV_UI_FAIL_CAPTURE;
+    keys(ui, "v");
+    expect(jv_ui_update(ui) == 0 && ui->stale && !jv_ui_save(ui, NULL) && blended_ok(ui),
+           "then a change of view, failing too: still stale, no save, no picking");
+    keys(ui, "v");
+    expect(jv_ui_update(ui) == 1 && !ui->stale && ui->image.width == 960 &&
+               ui->shown_sw.scale == 3 && ui->shown_mode == ui->mode,
+           "then a change of view: the 3x frame drawn afresh, its image 960 wide");
+    round_trip(ui, "after-failure");
+    expect(strstr(ui->png_cmd, "--scale 3") != NULL, "its command: --scale 3");
+    keys(ui, "vv2");
+    update(ui);
     jv_image_free(&before);
     printf("ok   failures leave the frame on show stale, then consistent\n");
 }

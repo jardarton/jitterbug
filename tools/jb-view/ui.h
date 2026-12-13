@@ -85,15 +85,22 @@ typedef struct jv_ui {
     char *png_cmd, *inspect_cmd;
     const char *save_prefix; /* default save names: PREFIXN.png; NULL
                                 "jb-view-" */
-    int stale;               /* the frame asked for failed: the one on show is not
-                                what drawn_* say, so no readout, picking or save */
+    int stale;               /* the last frame asked for failed: no readout,
+                                picking or save until a frame is drawn afresh */
     int fail_next;           /* a test's hook: JV_UI_FAIL_* fails the next frame */
     unsigned saves;          /* saves made, png_cmd and inspect_cmd with them */
 
-    /* What the frame on show was drawn with. */
+    /* What was last asked for, drawn or not (a failure is not tried again
+       until something changes). */
     jv_scene drawn_scene;
     jv_draw drawn_draw;
     int drawn_mode, have_frame;
+    /* What the frame and image on show were made with: the last that
+       succeeded, which commands and the saved JSON give. */
+    jv_switches shown_sw;
+    jv_scene shown_scene;
+    jv_draw shown_draw;
+    int shown_mode, shown_vulkan;
     int clear_step;
 } jv_ui;
 

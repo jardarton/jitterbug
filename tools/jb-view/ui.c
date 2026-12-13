@@ -457,17 +457,17 @@ static int step(const int *list, int n, int v, int dir)
 static int blended_face(jv_ui *ui)
 {
     jv_capture c;
-    jv_draw d = ui->drawn_draw;
+    jv_draw d = ui->shown_draw;
     int x, y, f = -1;
     uint32_t id;
     char err[512];
 
-    if (!ui->have_frame || !jv_ui_picked(ui, &x, &y) || x < 0 || y < 0 || x >= ui->cap.width ||
-        y >= ui->cap.height)
+    if (!ui->have_frame || ui->stale || !jv_ui_picked(ui, &x, &y) || x < 0 || y < 0 ||
+        x >= ui->cap.width || y >= ui->cap.height)
         return -1;
     d.opaque = 1;
     d.unblend_face = -1;
-    if (!jv_view_capture(&ui->view, &ui->drawn_scene, &d, &c, err, sizeof err)) {
+    if (!jv_view_capture(&ui->view, &ui->shown_scene, &d, &c, err, sizeof err)) {
         say(ui, "%.500s", err);
         return -1;
     }
@@ -821,16 +821,20 @@ int jv_ui_update(jv_ui *ui)
         !jv_view_camera_check(&ui->view, &ui->scene.orbit, err, sizeof err)) {
         say(ui, "no camera: %.500s", err);
         if (ui->have_frame)
-            ui->scene.orbit = ui->drawn_scene.orbit;
+            ui->scene.orbit = ui->shown_scene.orbit;
     }
     draw =
         draw || !scene_same(&ui->scene, &ui->drawn_scene) || !draw_same(&ui->draw, &ui->drawn_draw);
     if (!draw && ui->mode == ui->drawn_mode)
         return 0;
     /* The frame (or the same one again), and its image: committed together
-       with what they were drawn with, or neither. A failure is not tried
-       again until something changes; until a frame succeeds, the one on
-       show is marked stale: no readout, no picking, no save. */
+       with what they were drawn with (shown_*), or neither. A failure is
+       not tried again until something changes; then the one on show is
+       stale (no readout, picking or save) until a frame is drawn afresh:
+       a change of view alone draws again too, not the image of the frame
+       before, which was drawn with other settings. */
+    if (ui->stale)
+        draw = 1;
     memset(&cap, 0, sizeof cap);
     memset(&im, 0, sizeof im);
     if (draw) {
@@ -879,6 +883,13 @@ int jv_ui_update(jv_ui *ui)
     ui->drawn_scene = ui->scene;
     ui->drawn_draw = ui->draw;
     ui->drawn_mode = ui->mode;
+    ui->shown_scene = ui->scene;
+    ui->shown_draw = ui->draw;
+    ui->shown_mode = ui->mode;
+    if (draw) {
+        ui->shown_sw = ui->view.on;
+        ui->shown_vulkan = on_vulkan(ui);
+    }
     ui->stale = 0;
     ui->fresh = 1;
     return 1;
@@ -1009,8 +1020,8 @@ static int picked_in_frame(const jv_ui *ui, int *x, int *y)
 int jv_ui_command(const jv_ui *ui, int inspect, const char *path, jv_args *a)
 {
     const jv_cli *cli = ui->cli;
-    const jv_switches *sw = &ui->view.on;
-    const jv_scene *sc = &ui->drawn_scene;
+    const jv_switches *sw = &ui->shown_sw;
+    const jv_scene *sc = &ui->shown_scene;
     const jv_setup *su = &cli->setup;
     jv_scene start;
     int i, dash = cli->input[0] == '-', x, y;
@@ -1041,7 +1052,7 @@ int jv_ui_command(const jv_ui *ui, int inspect, const char *path, jv_args *a)
         push(a, "--geometry"), push(a, "float");
     if (sw->threads != 0)
         push(a, "--threads"), push(a, "%d", sw->threads);
-    if (on_vulkan(ui))
+    if (ui->shown_vulkan)
         push(a, "--backend"), push(a, "vulkan");
     if (su->width != 320 || su->height != 240)
         push(a, "--size"), push(a, "%dx%d", su->width, su->height);
@@ -1054,7 +1065,7 @@ int jv_ui_command(const jv_ui *ui, int inspect, const char *path, jv_args *a)
         push(a, "--ot-size"), push(a, "%d", su->ot_size);
     if (mesh(ui)) {
         const jv_orbit *o = &sc->orbit;
-        const jv_draw *d = &ui->drawn_draw;
+        const jv_draw *d = &ui->shown_draw;
 
         if (o->yaw != start.orbit.yaw)
             push(a, "--yaw"), push_number(a, o->yaw);
@@ -1087,8 +1098,8 @@ int jv_ui_command(const jv_ui *ui, int inspect, const char *path, jv_args *a)
             push(a, "--at"), push(a, "%d,%d", x, y);
     } else {
         push(a, "%s",
-             ui->drawn_mode == JV_SHOW_IDS       ? "--ids"
-             : ui->drawn_mode == JV_SHOW_BUCKETS ? "--buckets"
+             ui->shown_mode == JV_SHOW_IDS       ? "--ids"
+             : ui->shown_mode == JV_SHOW_BUCKETS ? "--buckets"
                                                  : "-o");
         push(a, "%s", path);
     }
@@ -1192,23 +1203,25 @@ static void json_state(const jv_ui *ui, FILE *f, const char *png)
 {
     static const char *const views[] = {"colour", "ids", "buckets"};
     const jv_view *v = &ui->view;
-    const jv_scene *sc = &ui->drawn_scene;
+    const jv_scene *sc = &ui->shown_scene;
     const jv_capture *cap = &ui->cap;
     jv_cli clear = *ui->cli;
+    jv_view shown = *v; /* the switches of the frame on show */
     int x, y;
 
     clear.scene.clear = sc->clear;
+    shown.on = ui->shown_sw;
     fputs("{\"tool\": \"jb-view\", \"version\": ", f);
     jv_json_str(f, jb_version_string());
     fprintf(f, ", \"jb_view_show\": %d, \"png\": ", JV_UI_JSON_VERSION);
     jv_json_str(f, png);
-    fprintf(f, ", \"view\": \"%s\", \"input\": ", views[ui->drawn_mode]);
+    fprintf(f, ", \"view\": \"%s\", \"input\": ", views[ui->shown_mode]);
     jv_json_input(f, v, ui->cli->input, sc->palette);
     fputs(", \"settings\": ", f);
-    jv_json_settings(f, v, sc->clear);
-    fprintf(f, ", \"threads\": %d, \"lights\": %s, \"probes\": ", v->on.threads,
+    jv_json_settings(f, &shown, sc->clear);
+    fprintf(f, ", \"threads\": %d, \"lights\": %s, \"probes\": ", ui->shown_sw.threads,
             jv_json_bool(sc->lights));
-    jv_json_probes(f, v, &ui->drawn_draw);
+    jv_json_probes(f, v, &ui->shown_draw);
     fprintf(f, ", \"backend_asked\": \"%s\", \"backend\": ",
             ui->backend_asked == JV_BACKEND_VULKAN ? "vulkan" : "software");
     jv_json_str(f, jb_backend_name(v->jb));
@@ -1385,7 +1398,7 @@ int jv_ui_save(jv_ui *ui, const char *path)
         goto done;
     }
     printf("saved %s: %d x %d, %s (and %s)\n", path, ui->image.width, ui->image.height,
-           what[ui->drawn_mode], json);
+           what[ui->shown_mode], json);
     jv_ui_readout(ui, text, sizeof text);
     if (text[0] != '\0')
         printf("%s\n", text); /* inspect --at's line */

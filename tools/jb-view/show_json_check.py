@@ -9,8 +9,11 @@ pixel ("at") as the saved JSON.
     python3 -I show_json_check.py STDOUT.txt JB-VIEW [ARG...]
 
 JB-VIEW [ARG...] runs jb-view (after an emulator where there is one).
+Paths that are not valid UTF-8 are read as the system's bytes: a command
+with "argv_hex" is compared and run from it.
 """
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -26,7 +29,7 @@ def check(block, jbview, wrong):
     name = saved
     state = json.loads(json_line)
     path = saved[:-4] + ".json" if saved.endswith(".png") else saved + ".json"
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
         if f.read() != json_line + "\n":
             wrong.append(name + ": the JSON printed is not the file beside the PNG")
     for key in KEYS:
@@ -36,16 +39,31 @@ def check(block, jbview, wrong):
     for key in (["orbit", "camera"] if mesh else ["zoom", "zoom_asked"]):
         if key not in state:
             wrong.append(name + ": no " + key)
-    if state["jb_view_show"] != 1 or state["png"] != saved:
-        wrong.append(name + ": jb_view_show or png")
+    argvs = {}
     for which, line in (("png", png_line), ("inspect", inspect_line)):
         cmd = state["commands"][which]
-        if cmd["line"] != line or shlex.split(line) != cmd["argv"]:
+        if "argv_hex" in cmd:
+            # Lossless where JSON strings are not: the bytes themselves.
+            argvs[which] = [bytes.fromhex(h) for h in cmd["argv_hex"]]
+            words = [os.fsdecode(b) for b in argvs[which]]
+            if len(cmd["argv_hex"]) != len(cmd["argv"]):
+                wrong.append(name + ": commands." + which + ": argv_hex is not argv's length")
+        else:
+            argvs[which] = [os.fsencode(w) for w in cmd["argv"]]
+            words = cmd["argv"]
+        if shlex.split(line) != words:
             wrong.append(name + ": commands." + which + " is not the line printed, split")
+    png_out = argvs["png"][argvs["png"].index(b"--") - 1 if b"--" in argvs["png"]
+                           else len(argvs["png"]) - 1]
+    if state["jb_view_show"] != 1 or os.fsdecode(png_out) != saved:
+        wrong.append(name + ": jb_view_show, or the png command's file is not the save's")
+    if "argv_hex" not in state["commands"]["png"] and state["png"] != saved:
+        wrong.append(name + ": png")
     if (state["at"] is None) != (at_line is None):
         wrong.append(name + ": at, with no readout or the other way round")
-    argv = state["commands"]["inspect"]["argv"]
-    run = subprocess.run(jbview + argv[1:] + ["--json"], stdout=subprocess.PIPE,
+    argv = argvs["inspect"]
+    run = subprocess.run([os.fsencode(a) for a in jbview] + argv[1:] + [b"--json"],
+                         stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, check=False)
     if run.returncode != 0:
         wrong.append(name + ": inspect --json exited with %d" % run.returncode)
@@ -56,12 +74,16 @@ def check(block, jbview, wrong):
     for key in SHARED + (["camera"] if mesh else []):
         if report.get(key) != state.get(key):
             wrong.append(name + ": " + key + " is not inspect --json's")
-    if state["at"] is not None and report["at"] != [state["at"]]:
+    # The command names the pixel only when it is in the frame.
+    in_frame = state["at"] is not None and state["at"]["what"] != "outside"
+    if (b"--at" in argv) != in_frame:
+        wrong.append(name + ": the inspect command's --at, and at")
+    if in_frame and report["at"] != [state["at"]]:
         wrong.append(name + ": at is not inspect --json's")
 
 
 def main():
-    with open(sys.argv[1], encoding="utf-8") as f:
+    with open(sys.argv[1], encoding="utf-8", errors="surrogateescape") as f:
         lines = f.read().split("\n")
     jbview = sys.argv[2:]
     blocks = []

@@ -38,6 +38,17 @@ enum { JV_MOD_SHIFT = 1 };
 /* What a drag does: the left button orbits, the right or middle pans. */
 enum { JV_DRAG_ORBIT = 0, JV_DRAG_PAN = 1 };
 
+/* An argument vector, grown as it is built. */
+typedef struct jv_args {
+    char **v;
+    int n, cap, failed;
+} jv_args;
+
+void jv_args_free(jv_args *a);
+/* The arguments as one line for a POSIX shell, each quoted in '...' where
+   it needs it; allocated (NULL without memory). */
+char *jv_args_line(const jv_args *a);
+
 enum { JV_UI_FAIL_CAPTURE = 1, JV_UI_FAIL_IMAGE = 2 };
 
 typedef struct jv_ui {
@@ -66,14 +77,18 @@ typedef struct jv_ui {
     double (*clock)(void); /* seconds; NULL, or below 0: not timed */
     /* The frame's pixels by ID, as inspect counts them. */
     unsigned long px_id, px_none, px_console, px_other;
-    unsigned long *pixels;                 /* [cap.count + 1]: pixels showing each ID */
-    uint32_t unseen, unseen_blended;       /* draws showing no pixel */
-    char message[600];                     /* the latest refusal, fallback or save */
-    char png_cmd[4096], inspect_cmd[4096]; /* the last save's */
-    unsigned saves;                        /* saves made, png_cmd and inspect_cmd with them */
-    int stale;     /* the frame asked for failed: the one on show is not
-                      what drawn_* say, so no readout, picking or save */
-    int fail_next; /* a test's hook: JV_UI_FAIL_* fails the next frame */
+    unsigned long *pixels;           /* [cap.count + 1]: pixels showing each ID */
+    uint32_t unseen, unseen_blended; /* draws showing no pixel */
+    char message[600];               /* the latest refusal, fallback or save */
+    /* The last save's commands: argument vectors, and as shell lines. */
+    jv_args png_args, inspect_args;
+    char *png_cmd, *inspect_cmd;
+    const char *save_prefix; /* default save names: PREFIXN.png; NULL
+                                "jb-view-" */
+    int stale;               /* the frame asked for failed: the one on show is not
+                                what drawn_* say, so no readout, picking or save */
+    int fail_next;           /* a test's hook: JV_UI_FAIL_* fails the next frame */
+    unsigned saves;          /* saves made, png_cmd and inspect_cmd with them */
 
     /* What the frame on show was drawn with. */
     jv_scene drawn_scene;
@@ -106,6 +121,8 @@ void jv_ui_wheel(jv_ui *ui, float steps);
 /* The pixel under the mouse (at the scale), or none; a click pins one. */
 void jv_ui_hover(jv_ui *ui, int on, int x, int y);
 void jv_ui_pin(jv_ui *ui, int x, int y);
+/* A pin follows the picture when the scale changes; one then outside the
+   frame is dropped. A command names (--at) only a pixel in the frame. */
 
 /* Whether jv_ui_update has something to do. */
 int jv_ui_pending(const jv_ui *ui);
@@ -123,32 +140,43 @@ int jv_ui_picked(const jv_ui *ui, int *x, int *y);
 void jv_ui_readout(const jv_ui *ui, char *out, size_t size);
 
 /* The command that draws the frame on show (inspect: 0, png; 1, inspect,
-   --at the pixel pinned or under the mouse), written to path (png: -o,
-   --ids or --buckets as the view is). 1, or 0 if it does not fit. */
-int jv_ui_command(const jv_ui *ui, int inspect, const char *path, char *out, size_t size);
+   --at the pixel pinned or under the mouse when it is in the frame),
+   writing to path (png: -o, --ids or --buckets as the view is), as an
+   argument vector from "jb-view" (no limit on its length). 1, or 0
+   without memory (a emptied). Every value is one the command line takes:
+   angles and distances within its range (the shortest text that reads
+   back as the same float). */
+int jv_ui_command(const jv_ui *ui, int inspect, const char *path, jv_args *a);
 
-/* Writes the image on show to path (NULL: -o, or jb-view-N.png, N the
-   first free) and, beside it, what was on show as one line of JSON
-   (path's .png replaced by .json); then prints to stdout "saved PATH: W x
-   H, VIEW (and JSON)", the readout's line (inspect --at's) when a pixel is
-   pinned or under the mouse, the png and the inspect commands (kept in
-   png_cmd, inspect_cmd) and the JSON line. 1, or 0 with message.
-   The JSON: an object with "tool", "version", "jb_view_show" (the
-   version of what follows, JV_UI_JSON_VERSION), "png", "view" (colour,
-   ids or buckets), "input", "settings", "probes", "backend", "frame",
-   "camera", "stats", "pixels" as inspect --json has them, "threads",
+/* Writes the image on show to path (NULL: -o; neither given, jb-view-N.png
+   with N the first for which neither jb-view-N.png nor jb-view-N.json is
+   there) and, beside it, what was on show as one line of JSON (path's
+   .png replaced by .json). Nothing is written when the frame on show is
+   stale, when the commands cannot be made, when the two files are one or
+   either is an input (jv_same_file), or when a name was given (path or
+   -o) and either file is there already (not written over). Then it prints to stdout "saved PATH: W
+   x H, VIEW (and JSON)", the readout's line (inspect --at's) when a pixel is pinned or under the
+   mouse, the png and the inspect commands (kept in png_cmd, inspect_cmd) and the JSON line. 1, or 0
+   with message. The JSON: an object with "tool", "version", "jb_view_show" (the version of what
+   follows, JV_UI_JSON_VERSION), "png", "view" (colour, ids or buckets), "input", "settings",
+   "probes", "backend", "frame", "camera", "stats", "pixels" as inspect --json has them, "threads",
    "lights", "backend_asked" (software or vulkan), a mesh's "orbit"
    (yaw, pitch, distance, target, fov, rotate; null where framed or the
    default) or a texture's "zoom" and "zoom_asked" (0: fits), "pinned"
    and "at" (inspect's "at" for the pixel, or null), and "commands": "png"
-   and "inspect", each {"argv": [...], "line": "..."}. */
+   and "inspect", each {"argv": [...], "line": "..."} (the line is argv
+   quoted for a POSIX shell). JSON strings take invalid UTF-8 bytes as
+   \\u00XX, which loses them; where any argument is not valid UTF-8 the
+   command also has "argv_hex": each argument's bytes in hex, lossless. */
 enum { JV_UI_JSON_VERSION = 1 };
 int jv_ui_save(jv_ui *ui, const char *path);
 
-/* A command line split as a POSIX shell splits jv_ui_command's: words
-   between spaces, '...' quoted, \\x escaped; into buf (as large as line)
-   and argv (up to max). The words, or -1. */
-int jv_ui_split(const char *line, char *buf, char **argv, int max);
+/* The next line of text s broken at spaces, the longest run of whole
+   words (one at least, cut short at size - 1 bytes) whose measure is
+   within width, into line (size bytes); the bytes of s it took, spaces
+   after it included (0 at the end of s). For the window's text. */
+size_t jv_wrap_line(const char *s, int width, int (*measure)(const char *, void *), void *user,
+                    char *line, size_t size);
 
 /* The keys, as help lists them: the i-th line's keys and what they do, 1;
    0 past the last. */
@@ -157,12 +185,5 @@ void jv_ui_print_keys(FILE *f);
 
 /* The face whose ID is at the pixel pinned or under the mouse, or -1. */
 int jv_ui_face(const jv_ui *ui);
-
-/* The next line of text s broken at spaces, the longest run of whole
-   words (one at least, cut short at size - 1 bytes) whose measure is
-   within width, into line (size bytes); the bytes of s it took, spaces
-   after it included (0 at the end of s). For the window's text. */
-size_t jv_wrap_line(const char *s, int width, int (*measure)(const char *, void *), void *user,
-                    char *line, size_t size);
 
 #endif

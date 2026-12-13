@@ -95,27 +95,27 @@ static unsigned char *slurp(const char *path, long *size)
    command parses, with the pixel pinned. */
 static void round_trip(jv_ui *ui, const char *name)
 {
-    static char path[1024], kept[1100], buf[4096];
-    char *argv[64], what[5200];
+    static char path[1024], kept[1100], json[1100];
+    char what[1400];
     unsigned char *a, *b;
     long na, nb;
     jv_cli c;
-    int argc, verb = 0;
+    int verb = 0;
 
     snprintf(path, sizeof path, "%s-%s.png", base, name);
     snprintf(kept, sizeof kept, "%s-%s.saved.png", base, name);
+    snprintf(json, sizeof json, "%s-%s.json", base, name);
     remove(path);
     remove(kept);
+    remove(json);
     snprintf(what, sizeof what, "%s: saved", name);
     expect(jv_ui_save(ui, path), what);
     expect(rename(path, kept) == 0, "the saved file renamed");
     {
         /* Its JSON beside it, one line, the commands in it. */
-        char json[1100], line[8192];
-        FILE *f;
+        static char line[65536];
+        FILE *f = fopen(json, "r");
 
-        snprintf(json, sizeof json, "%s-%s.json", base, name);
-        f = fopen(json, "r");
         snprintf(what, sizeof what, "%s: %s written, one line with the commands", name, json);
         expect(f != NULL && fgets(line, sizeof line, f) != NULL &&
                    strncmp(line, "{\"tool\": \"jb-view\", ", 20) == 0 &&
@@ -125,10 +125,13 @@ static void round_trip(jv_ui *ui, const char *name)
         if (f != NULL)
             fclose(f);
     }
-    argc = jv_ui_split(ui->png_cmd, buf, argv, 64);
-    snprintf(what, sizeof what, "%s: the png command parses: %s", name, ui->png_cmd);
-    expect(argc > 2 && jv_parse(argc, argv, &c, &verb) == JV_EXIT_OK && verb == 1, what);
-    if (failures > 0 && verb != 1)
+    /* The commands' own argument vectors, as the JSON gives them. */
+    snprintf(what, sizeof what, "%s: the png command parses: %.1000s", name,
+             ui->png_cmd != NULL ? ui->png_cmd : "(none)");
+    expect(ui->png_args.n > 2 &&
+               jv_parse(ui->png_args.n, ui->png_args.v, &c, &verb) == JV_EXIT_OK && verb == 1,
+           what);
+    if (verb != 1)
         return;
     snprintf(what, sizeof what, "%s: the png command runs", name);
     expect(jv_png(&c) == JV_EXIT_OK, what);
@@ -139,10 +142,13 @@ static void round_trip(jv_ui *ui, const char *name)
     expect(a != NULL && b != NULL && na == nb && memcmp(a, b, (size_t)na) == 0, what);
     free(a);
     free(b);
-    argc = jv_ui_split(ui->inspect_cmd, buf, argv, 64);
-    snprintf(what, sizeof what, "%s: the inspect command parses: %s", name, ui->inspect_cmd);
-    expect(argc > 2 && jv_parse(argc, argv, &c, &verb) == JV_EXIT_OK && verb == 4, what);
-    if (ui->pinned)
+    snprintf(what, sizeof what, "%s: the inspect command parses: %.1000s", name,
+             ui->inspect_cmd != NULL ? ui->inspect_cmd : "(none)");
+    expect(ui->inspect_args.n > 2 &&
+               jv_parse(ui->inspect_args.n, ui->inspect_args.v, &c, &verb) == JV_EXIT_OK &&
+               verb == 4,
+           what);
+    if (ui->pinned && ui->pin_x < ui->cap.width && ui->pin_y < ui->cap.height)
         expect(c.at_count == 1 && c.at[0][0] == ui->pin_x && c.at[0][1] == ui->pin_y,
                "the inspect command is --at the pixel pinned");
     printf("ok   round trip %s\n", name);
@@ -182,8 +188,7 @@ static void backends(jv_ui *ui, int require)
         static const char said[] = "Vulkan asked for; the software backend draws instead: ";
 
         snprintf(what, sizeof what, "the fallback said, its reason whole: %s", ui->message);
-        expect(start == JB_BACKEND_SOFTWARE &&
-                   strncmp(ui->message, said, sizeof said - 1) == 0 &&
+        expect(start == JB_BACKEND_SOFTWARE && strncmp(ui->message, said, sizeof said - 1) == 0 &&
                    strstr(ui->message + sizeof said - 1, "asked for") == NULL &&
                    ui->message[sizeof said - 1] != '\0',
                what);
@@ -421,6 +426,8 @@ static void texture_test(jv_ui *ui)
     jv_image_free(&first);
 }
 
+/* ---- What the review asked for, each on its own ---- */
+
 static int measure6(const char *text, void *user)
 {
     (void)user;
@@ -470,6 +477,60 @@ static void wrap_test(void)
     printf("ok   wrapping: %d lines\n", lines);
 }
 
+static void touch(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+
+    if (f != NULL)
+        fclose(f);
+}
+
+/* Saves that would write over something: refused, nothing written; the
+   default names skip a number whose .png or .json is there. */
+static void save_test(jv_ui *ui)
+{
+    char png[1100], json[1100], other[1100];
+    jv_cli c = *ui->cli;
+    const jv_cli *keep = ui->cli;
+
+    snprintf(png, sizeof png, "%s-taken.png", base);
+    snprintf(json, sizeof json, "%s-taken.json", base);
+    remove(png);
+    touch(json);
+    expect(!jv_ui_save(ui, png) && strstr(ui->message, "there already") != NULL &&
+               !jv_path_taken(png),
+           "a save over a .json there already: refused, no .png written");
+    remove(json);
+    touch(png);
+    expect(!jv_ui_save(ui, png) && strstr(ui->message, "there already") != NULL &&
+               !jv_path_taken(json),
+           "a save over a .png there already: refused, no .json written");
+    expect(!jv_ui_save(ui, ui->cli->input), "a save over the input: refused");
+    /* A symbolic link where the JSON would go (made by the test where
+       there are links): refused, what it names left as it was. */
+    snprintf(other, sizeof other, "%s-link.json", base);
+    if (jv_path_taken(other)) {
+        snprintf(png, sizeof png, "%s-link.png", base);
+        expect(!jv_ui_save(ui, png) && !jv_path_taken(png),
+               "a save whose .json is a link: refused");
+    }
+    /* Default names. */
+    c.out = NULL;
+    ui->cli = &c;
+    snprintf(other, sizeof other, "%s-default-", base);
+    ui->save_prefix = other;
+    snprintf(json, sizeof json, "%s-default-1.json", base);
+    touch(json);
+    expect(jv_ui_save(ui, NULL), "a save by the default name");
+    snprintf(png, sizeof png, "%s-default-1.png", base);
+    snprintf(json, sizeof json, "%s-default-2.png", base);
+    expect(!jv_path_taken(png) && jv_path_taken(json),
+           "the default name skips N with a .json there: -default-2.png");
+    ui->save_prefix = NULL;
+    ui->cli = keep;
+    printf("ok   saves that would write over files refused\n");
+}
+
 /* A frame that fails, and an image that cannot be made: the frame on show
    stays with what it was drawn with, marked stale (no readout, picking or
    save), until a frame succeeds. */
@@ -515,8 +576,10 @@ static void failure_test(jv_ui *ui)
     printf("ok   failures leave the frame on show stale, then consistent\n");
 }
 
-/* Angles of any size reduced in constant time before they are turned. */
-static void angle_test(const jv_cli *cli)
+/* Angles of any size reduced in constant time; values the command line
+   cannot take not given to it; a pin outside the frame after a change of
+   scale dropped. */
+static void range_test(const jv_cli *cli)
 {
     jv_cli c = *cli;
     jv_ui ui;
@@ -524,6 +587,8 @@ static void angle_test(const jv_cli *cli)
     c.scene.orbit.yaw = 1e15f;
     c.scene.orbit.rotate.x = 1e15f;
     c.scene.orbit.rotate.y = -1e15f;
+    c.scene.orbit.rotate.z = 9.999999999e29f; /* the most the option takes */
+    c.at_count = 0;
     if (jv_ui_open(&ui, &c, NULL) != JV_EXIT_OK) {
         expect(0, "open with angles of 1e15");
         return;
@@ -535,13 +600,29 @@ static void angle_test(const jv_cli *cli)
                ui.scene.orbit.rotate.y > -180.0f && ui.scene.orbit.rotate.y <= 180.0f &&
                ui.scene.orbit.yaw > -180.0f && ui.scene.orbit.yaw <= 180.0f,
            "angles of +-1e15 turned: reduced, at once");
+    update(&ui);
+    jv_ui_pin(&ui, 1 << 20, 1 << 20);
+    round_trip(&ui, "range");
+    expect(ui.inspect_args.n > 0 && strstr(ui.inspect_cmd, "--at") == NULL,
+           "a pin outside the frame: no --at");
+    jv_ui_pin(&ui, 300, 200);
+    keys(&ui, "8");
+    update(&ui);
+    expect(ui.pinned && ui.pin_x == 2400, "a pin in the frame kept at 8x");
+    jv_ui_pin(&ui, 2559, 1919);
+    keys(&ui, "1");
+    update(&ui);
+    jv_ui_pin(&ui, 1 << 20, 1 << 20);
+    keys(&ui, "8");
+    update(&ui);
+    expect(!ui.pinned, "a pin outside the frame dropped at a change of scale");
     jv_ui_close(&ui);
 }
 
 int jv_show_self_test(const jv_cli *cli)
 {
     jv_ui ui;
-    int status, mesh_input;
+    int status, mesh;
 
     base = cli->out != NULL ? cli->out : "jb-view-self-test";
     status = jv_ui_open(&ui, cli, seconds);
@@ -549,17 +630,19 @@ int jv_show_self_test(const jv_cli *cli)
         return status;
     printf("jb-view show --self-test %s: %s, %s\n", cli->input,
            ui.assets.kind == JV_MESH ? "a mesh" : "a texture", jb_backend_name(ui.view.jb));
-    mesh_input = ui.assets.kind == JV_MESH;
-    if (mesh_input) {
+    mesh = ui.assets.kind == JV_MESH;
+    if (mesh) {
         mesh_test(&ui, cli->setup.require_backend);
-        if (!cli->setup.require_backend)
+        if (!cli->setup.require_backend) {
             failure_test(&ui);
+            save_test(&ui);
+        }
     } else {
         texture_test(&ui);
     }
-    if (mesh_input && !cli->setup.require_backend)
-        angle_test(cli);
     jv_ui_close(&ui);
+    if (mesh && !cli->setup.require_backend)
+        range_test(cli);
     wrap_test();
     printf("%s: %d checks, %d failed\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? JV_EXIT_FAIL : JV_EXIT_OK;

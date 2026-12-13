@@ -210,7 +210,7 @@ static void draw_commands(const win *w, const jv_ui *ui)
 {
     int width = w->area_w - 24, h;
 
-    if (ui->saves == w->saves_seen || ui->png_cmd[0] == '\0')
+    if (ui->saves == w->saves_seen || ui->png_cmd == NULL || ui->inspect_cmd == NULL)
         return;
     h = 20 + wrapped(ui->png_cmd, 0, 0, width, 10, WHITE, 0) +
         wrapped(ui->inspect_cmd, 0, 0, width, 10, WHITE, 0) + 6;

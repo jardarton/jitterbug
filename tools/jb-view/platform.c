@@ -40,6 +40,18 @@ void jv_platform_init(void)
 #endif
 }
 
+int jv_path_taken(const char *path)
+{
+#ifdef _WIN32
+    return _access(path, 0) == 0;
+#else
+    struct stat st;
+
+    /* lstat: a symbolic link is there even when what it names is not. */
+    return lstat(path, &st) == 0;
+#endif
+}
+
 #ifdef _WIN32
 
 int jv_same_file(const char *a, const char *b)

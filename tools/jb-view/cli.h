@@ -87,6 +87,9 @@ unsigned long jv_coloured_pixels(const jv_cli *cli, const jv_capture *cap);
    there is one); and whether two output paths name one file. */
 void jv_platform_init(void);
 int jv_same_file(const char *a, const char *b);
+/* Whether something is at path: a file, a directory, or a symbolic link
+   (even one to nothing). */
+int jv_path_taken(const char *path);
 
 /* --strict: 1, with each reason on stderr (after where, when not NULL),
    when a texture slot was given the checker or nothing was drawn. */
@@ -114,6 +117,8 @@ void jv_error(const char *fmt, ...)
    break and indent). Strings as inspect --help says: valid UTF-8 as it is,
    other bytes and control characters as \\u00XX; NULL is null. */
 void jv_json_str(FILE *f, const char *s);
+/* Whether s is valid UTF-8 throughout (as jv_json_str keeps it). */
+int jv_utf8_valid(const char *s);
 const char *jv_json_bool(int on);
 void jv_json_input(FILE *f, const jv_view *v, const char *path, int palette);
 void jv_json_settings(FILE *f, const jv_view *v, uint32_t clear);

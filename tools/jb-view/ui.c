@@ -26,6 +26,8 @@ static void say(jv_ui *ui, const char *fmt, ...)
     va_end(ap);
 }
 
+static void forget_commands(jv_ui *ui);
+
 /* ------------------------------------------------------------------------ */
 /* Keys */
 
@@ -285,6 +287,7 @@ void jv_ui_close(jv_ui *ui)
     jv_capture_free(&ui->cap);
     jv_image_free(&ui->image);
     free(ui->pixels);
+    forget_commands(ui);
     if (ui->view.jb != NULL)
         jv_view_close(&ui->view);
     jv_assets_free(&ui->assets);
@@ -802,11 +805,17 @@ int jv_ui_update(jv_ui *ui)
         draw = 1;
     }
     if (ui->view.on.scale != scale) {
-        /* The same place in the picture at the new scale. */
-        ui->pin_x = ui->pin_x * ui->view.on.scale / scale;
-        ui->pin_y = ui->pin_y * ui->view.on.scale / scale;
-        ui->hover_x = ui->hover_x * ui->view.on.scale / scale;
-        ui->hover_y = ui->hover_y * ui->view.on.scale / scale;
+        /* The same place in the picture at the new scale; a pin that is
+           then outside the frame is dropped. */
+        int fw = 0, fh = 0, s2 = ui->view.on.scale;
+
+        jb_frame_size(ui->view.jb, &fw, &fh);
+        ui->pin_x = (int)((long)ui->pin_x * s2 / scale);
+        ui->pin_y = (int)((long)ui->pin_y * s2 / scale);
+        if (ui->pin_x < 0 || ui->pin_y < 0 || ui->pin_x >= fw * s2 || ui->pin_y >= fh * s2)
+            ui->pinned = 0;
+        ui->hover_x = (int)((long)ui->hover_x * s2 / scale);
+        ui->hover_y = (int)((long)ui->hover_y * s2 / scale);
     }
     if (mesh(ui) && (!ui->have_frame || !orbit_same(&ui->scene.orbit, &ui->drawn_scene.orbit)) &&
         !jv_view_camera_check(&ui->view, &ui->scene.orbit, err, sizeof err)) {
@@ -887,13 +896,17 @@ void jv_ui_readout(const jv_ui *ui, char *out, size_t size)
 /* ------------------------------------------------------------------------ */
 /* Commands */
 
-typedef struct cmdline {
-    char *p;
-    size_t size, len;
-    int over;
-} cmdline;
+void jv_args_free(jv_args *a)
+{
+    int i;
 
-static void add(cmdline *t, const char *fmt, ...)
+    for (i = 0; i < a->n; ++i)
+        free(a->v[i]);
+    free(a->v);
+    memset(a, 0, sizeof *a);
+}
+
+static void push(jv_args *a, const char *fmt, ...)
 #if defined(__MINGW_PRINTF_FORMAT)
     __attribute__((format(__MINGW_PRINTF_FORMAT, 2, 3)))
 #elif defined(__GNUC__)
@@ -901,220 +914,256 @@ static void add(cmdline *t, const char *fmt, ...)
 #endif
     ;
 
-static void add(cmdline *t, const char *fmt, ...)
+/* One argument more, formatted; a->failed when there is no memory. */
+static void push(jv_args *a, const char *fmt, ...)
 {
     va_list ap;
     int n;
+    char *p;
 
-    if (t->over)
+    if (a->failed)
         return;
     va_start(ap, fmt);
-    n = vsnprintf(t->p + t->len, t->size - t->len, fmt, ap);
+    n = vsnprintf(NULL, 0, fmt, ap);
     va_end(ap);
-    if (n < 0 || (size_t)n >= t->size - t->len) {
-        t->over = 1;
-        t->p[t->len] = '\0';
+    if (a->n == a->cap) {
+        int cap = a->cap ? a->cap * 2 : 32;
+        char **v = n < 0 ? NULL : realloc(a->v, sizeof *v * (size_t)cap);
+
+        if (v == NULL) {
+            a->failed = 1;
+            return;
+        }
+        a->v = v;
+        a->cap = cap;
+    }
+    p = n < 0 ? NULL : malloc((size_t)n + 1);
+    if (p == NULL) {
+        a->failed = 1;
         return;
     }
-    t->len += (size_t)n;
+    va_start(ap, fmt);
+    vsnprintf(p, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    a->v[a->n++] = p;
 }
 
-/* " ARG", in single quotes for a POSIX shell where it needs them. */
-static void arg(cmdline *t, const char *a)
-{
-    static const char safe[] =
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-+=./,:@%";
-
-    if (*a != '\0' && strspn(a, safe) == strlen(a)) {
-        add(t, " %s", a);
-        return;
-    }
-    add(t, " '");
-    for (; *a; ++a)
-        add(t, *a == '\'' ? "'\\''" : "%c", *a);
-    add(t, "'");
-}
-
-/* The shortest text that reads back (strtod, then float, as the options
-   are read) as f. */
+/* The shortest text that reads back as f (strtod, then float, as the
+   options are read) and that the options take (below 1e30 in size); a
+   float the options can give always has one. */
 static void number(float f, char *out, size_t size)
 {
     int prec;
+    double d;
 
-    for (prec = 1; prec <= 9; ++prec) {
+    if (f > -1e9f && f < 1e9f && f == (float)(long)f) {
+        snprintf(out, size, "%ld", (long)f); /* whole: "20", not "2e+01" */
+        return;
+    }
+    for (prec = 1; prec <= 17; ++prec) {
         snprintf(out, size, "%.*g", prec, (double)f);
-        if ((float)strtod(out, NULL) == f)
+        d = strtod(out, NULL);
+        if ((float)d == f && d > -1e30 && d < 1e30)
             return;
     }
+    /* The float nearest 1e30 is above it: the largest double below 1e30
+       rounds to it. */
+    snprintf(out, size, "%.17g", f < 0.0f ? -9.9999999999999986e29 : 9.9999999999999986e29);
 }
 
-static void option(cmdline *t, const char *opt, float f)
+static void push_number(jv_args *a, float f)
 {
-    char n[32];
+    char n[40];
 
     number(f, n, sizeof n);
-    add(t, " %s %s", opt, n);
+    push(a, "%s", n);
 }
 
-static void numbers(cmdline *t, const char *opt, const jb_vec3 *v)
+static void push_vec(jv_args *a, const jb_vec3 *v)
 {
-    char x[32], y[32], z[32];
+    char x[40], y[40], z[40];
 
     number(v->x, x, sizeof x);
     number(v->y, y, sizeof y);
     number(v->z, z, sizeof z);
-    add(t, " %s %s,%s,%s", opt, x, y, z);
+    push(a, "%s,%s,%s", x, y, z);
 }
 
-static void files(cmdline *t, const jv_cli *cli)
+static void push_files(jv_args *a, const jv_cli *cli)
 {
     int i;
 
-    arg(t, cli->input);
+    push(a, "%s", cli->input);
     for (i = 0; i < cli->texture_count; ++i)
-        arg(t, cli->textures[i]);
+        push(a, "%s", cli->textures[i]);
 }
 
-int jv_ui_command(const jv_ui *ui, int inspect, const char *path, char *out, size_t size)
+/* The pixel the readout is of, when it is in the frame (the only one a
+   command names). */
+static int picked_in_frame(const jv_ui *ui, int *x, int *y)
+{
+    return jv_ui_picked(ui, x, y) && *x >= 0 && *y >= 0 && *x < ui->cap.width &&
+           *y < ui->cap.height;
+}
+
+int jv_ui_command(const jv_ui *ui, int inspect, const char *path, jv_args *a)
 {
     const jv_cli *cli = ui->cli;
     const jv_switches *sw = &ui->view.on;
     const jv_scene *sc = &ui->drawn_scene;
     const jv_setup *su = &cli->setup;
     jv_scene start;
-    cmdline t;
     int i, dash = cli->input[0] == '-', x, y;
     uint32_t c = sc->clear;
 
-    if (size == 0)
-        return 0;
+    memset(a, 0, sizeof *a);
     jv_scene_default(&start);
-    t.p = out;
-    t.size = size;
-    t.len = 0;
-    t.over = 0;
-    out[0] = '\0';
     /* Files named with a '-' after "--", all of them in order. */
     for (i = 0; i < cli->texture_count; ++i)
         dash |= cli->textures[i][0] == '-';
-    add(&t, "jb-view %s", inspect ? "inspect" : "png");
+    push(a, "jb-view");
+    push(a, "%s", inspect ? "inspect" : "png");
     if (!dash)
-        files(&t, cli);
+        push_files(a, cli);
     if (sw->scale != 1)
-        add(&t, " --scale %d", sw->scale);
+        push(a, "--scale"), push(a, "%d", sw->scale);
     if (sw->dither)
-        add(&t, " --dither");
+        push(a, "--dither");
     if (sw->perspective)
-        add(&t, " --perspective");
+        push(a, "--perspective");
     if (sw->precise)
-        add(&t, " --precise");
+        push(a, "--precise");
     if (sw->subdivision > 0)
-        add(&t, " --subdivision %d", sw->subdivision);
+        push(a, "--subdivision"), push(a, "%d", sw->subdivision);
     if (sw->widescreen)
-        add(&t, " --widescreen");
+        push(a, "--widescreen");
     if (sw->geometry == JB_GEOMETRY_FLOAT)
-        add(&t, " --geometry float");
+        push(a, "--geometry"), push(a, "float");
     if (sw->threads != 0)
-        add(&t, " --threads %d", sw->threads);
+        push(a, "--threads"), push(a, "%d", sw->threads);
     if (on_vulkan(ui))
-        add(&t, " --backend vulkan");
+        push(a, "--backend"), push(a, "vulkan");
     if (su->width != 320 || su->height != 240)
-        add(&t, " --size %dx%d", su->width, su->height);
+        push(a, "--size"), push(a, "%dx%d", su->width, su->height);
     if (c != start.clear)
-        add(&t, " --clear %02x%02x%02x", (unsigned)(c & 0xff), (unsigned)(c >> 8 & 0xff),
-            (unsigned)(c >> 16 & 0xff));
+        push(a, "--clear"), push(a, "%02x%02x%02x", (unsigned)(c & 0xff), (unsigned)(c >> 8 & 0xff),
+                                 (unsigned)(c >> 16 & 0xff));
     if (su->max_primitives > 0)
-        add(&t, " --max-primitives %d", su->max_primitives);
+        push(a, "--max-primitives"), push(a, "%d", su->max_primitives);
     if (su->ot_size > 0)
-        add(&t, " --ot-size %d", su->ot_size);
+        push(a, "--ot-size"), push(a, "%d", su->ot_size);
     if (mesh(ui)) {
         const jv_orbit *o = &sc->orbit;
         const jv_draw *d = &ui->drawn_draw;
 
         if (o->yaw != start.orbit.yaw)
-            option(&t, "--yaw", o->yaw);
+            push(a, "--yaw"), push_number(a, o->yaw);
         if (o->pitch != start.orbit.pitch)
-            option(&t, "--pitch", o->pitch);
+            push(a, "--pitch"), push_number(a, o->pitch);
         if (o->distance > 0.0f)
-            option(&t, "--distance", o->distance);
+            push(a, "--distance"), push_number(a, o->distance);
         if (o->has_target)
-            numbers(&t, "--target", &o->target);
+            push(a, "--target"), push_vec(a, &o->target);
         if (o->fov > 0.0f)
-            option(&t, "--fov", o->fov);
+            push(a, "--fov"), push_number(a, o->fov);
         if (o->rotate.x != 0.0f || o->rotate.y != 0.0f || o->rotate.z != 0.0f)
-            numbers(&t, "--rotate", &o->rotate);
+            push(a, "--rotate"), push_vec(a, &o->rotate);
         if (!sc->lights)
-            add(&t, " --no-lights");
+            push(a, "--no-lights");
         if (d->only_face >= 0)
-            add(&t, " --only-face %d", d->only_face);
+            push(a, "--only-face"), push(a, "%d", d->only_face);
         if (d->opaque)
-            add(&t, " --opaque");
+            push(a, "--opaque");
         if (d->unblend_face >= 0)
-            add(&t, " --unblend-face %d", d->unblend_face);
+            push(a, "--unblend-face"), push(a, "%d", d->unblend_face);
     } else {
         if (sc->palette != 0)
-            add(&t, " --palette %d", sc->palette);
+            push(a, "--palette"), push(a, "%d", sc->palette);
         if (sc->zoom > 0)
-            add(&t, " --zoom %d", sc->zoom);
+            push(a, "--zoom"), push(a, "%d", sc->zoom);
     }
     if (inspect) {
-        if (jv_ui_picked(ui, &x, &y) && x >= 0 && y >= 0)
-            add(&t, " --at %d,%d", x, y);
+        if (picked_in_frame(ui, &x, &y))
+            push(a, "--at"), push(a, "%d,%d", x, y);
     } else {
-        add(&t, " %s",
-            ui->drawn_mode == JV_SHOW_IDS       ? "--ids"
-            : ui->drawn_mode == JV_SHOW_BUCKETS ? "--buckets"
-                                                : "-o");
-        arg(&t, path);
+        push(a, "%s",
+             ui->drawn_mode == JV_SHOW_IDS       ? "--ids"
+             : ui->drawn_mode == JV_SHOW_BUCKETS ? "--buckets"
+                                                 : "-o");
+        push(a, "%s", path);
     }
     if (dash) {
-        add(&t, " --");
-        files(&t, cli);
+        push(a, "--");
+        push_files(a, cli);
     }
-    return !t.over;
+    if (a->failed)
+        jv_args_free(a);
+    return a->v != NULL;
 }
 
-int jv_ui_split(const char *line, char *buf, char **argv, int max)
+char *jv_args_line(const jv_args *a)
 {
-    int argc = 0, quoted = 0, in = 0;
+    static const char safe[] =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-+=./,:@%";
+    size_t size = 1, k;
+    char *line, *p;
+    int i;
 
-    for (; *line; ++line) {
-        if (!quoted && *line == ' ') {
-            if (in)
-                *buf++ = '\0', in = 0;
+    for (i = 0; i < a->n; ++i)
+        size += 3 + 4 * strlen(a->v[i]); /* ' ', the quotes, '\'' for each byte */
+    line = p = malloc(size);
+    if (line == NULL)
+        return NULL;
+    for (i = 0; i < a->n; ++i) {
+        const char *s = a->v[i];
+
+        if (i > 0)
+            *p++ = ' ';
+        if (*s != '\0' && strspn(s, safe) == strlen(s)) {
+            for (k = 0; s[k]; ++k)
+                *p++ = s[k];
             continue;
         }
-        if (!in) {
-            if (argc == max)
-                return -1;
-            argv[argc++] = buf;
-            in = 1;
+        *p++ = '\'';
+        for (; *s; ++s) {
+            if (*s == '\'') {
+                memcpy(p, "'\\''", 4);
+                p += 4;
+            } else {
+                *p++ = *s;
+            }
         }
-        if (*line == '\'')
-            quoted = !quoted;
-        else if (!quoted && *line == '\\' && line[1])
-            *buf++ = *++line;
-        else
-            *buf++ = *line;
+        *p++ = '\'';
     }
-    *buf = '\0';
-    return quoted ? -1 : argc;
+    *p = '\0';
+    return line;
 }
 
-/* A command as JSON: {"argv": [...], "line": "..."}. */
-static void json_command(FILE *f, const char *line)
+/* A command as JSON: {"argv": [...], "line": "..."}, and "argv_hex" where
+   an argument is not valid UTF-8 (jv_ui_save). */
+static void json_command(FILE *f, const jv_args *a, const char *line)
 {
-    static char buf[4096];
-    char *argv[128];
-    int argc = jv_ui_split(line, buf, argv, 128), i;
+    int i, utf8 = 1;
+    const unsigned char *s;
 
     fputs("{\"argv\": [", f);
-    for (i = 0; i < argc; ++i) {
+    for (i = 0; i < a->n; ++i) {
         fputs(i ? ", " : "", f);
-        jv_json_str(f, argv[i]);
+        jv_json_str(f, a->v[i]);
+        utf8 &= jv_utf8_valid(a->v[i]);
     }
     fputs("], \"line\": ", f);
     jv_json_str(f, line);
+    if (!utf8) {
+        fputs(", \"argv_hex\": [", f);
+        for (i = 0; i < a->n; ++i) {
+            fputs(i ? ", \"" : "\"", f);
+            for (s = (const unsigned char *)a->v[i]; *s; ++s)
+                fprintf(f, "%02x", *s);
+            fputs("\"", f);
+        }
+        fputs("]", f);
+    }
     fputs("}", f);
 }
 
@@ -1203,76 +1252,137 @@ static void json_state(const jv_ui *ui, FILE *f, const char *png)
     jv_json_pixels(f, (unsigned long)cap->width * (unsigned long)cap->height, ui->px_none,
                    ui->px_console, ui->px_other, jv_coloured_pixels(&clear, cap));
     fprintf(f, ", \"pinned\": %s, \"at\": ", jv_json_bool(ui->pinned));
-    if (jv_ui_picked(ui, &x, &y) && x >= 0 && y >= 0 && ui->pixels != NULL)
-        jv_json_at(f, v, cap, x, y, ui->pixels, NULL);
+    if (jv_ui_picked(ui, &x, &y) && ui->pixels != NULL)
+        jv_json_at(f, v, cap, x, y, ui->pixels, NULL); /* "outside" outside the frame */
     else
         fputs("null", f);
     fputs(", \"commands\": {\"png\": ", f);
-    json_command(f, ui->png_cmd);
+    json_command(f, &ui->png_args, ui->png_cmd);
     fputs(", \"inspect\": ", f);
-    json_command(f, ui->inspect_cmd);
+    json_command(f, &ui->inspect_args, ui->inspect_cmd);
     fputs("}}\n", f);
 }
 
-/* path with .png (or nothing) replaced by .json. */
-static int json_path(const char *path, char *out, size_t size)
+/* path with .png (or nothing) replaced by .json, allocated; NULL without
+   memory. */
+static char *json_path(const char *path)
 {
     size_t n = strlen(path);
+    char *out;
 
     if (n >= 4 && strcmp(path + n - 4, ".png") == 0)
         n -= 4;
-    if (n + 6 > size)
+    out = malloc(n + 6);
+    if (out != NULL) {
+        memcpy(out, path, n);
+        strcpy(out + n, ".json");
+    }
+    return out;
+}
+
+/* The two files a save would write: neither one of the inputs, nor each
+   other; with an explicit name, neither there already. 1, or 0 with a
+   message. */
+static int destinations_ok(jv_ui *ui, const char *png, const char *json, int named)
+{
+    const jv_cli *cli = ui->cli;
+    const char *both[2];
+    int i, k;
+
+    both[0] = png;
+    both[1] = json;
+    if (jv_same_file(png, json)) {
+        say(ui, "%.250s and %.250s are one file: nothing saved", png, json);
         return 0;
-    memcpy(out, path, n);
-    strcpy(out + n, ".json");
+    }
+    for (k = 0; k < 2; ++k) {
+        if (named && jv_path_taken(both[k])) {
+            say(ui,
+                "%.400s is there already: not written over, nothing saved (give another "
+                "-o, or remove it)",
+                both[k]);
+            return 0;
+        }
+        for (i = -1; i < cli->texture_count; ++i) {
+            const char *in = i < 0 ? cli->input : cli->textures[i];
+
+            if (jv_same_file(both[k], in)) {
+                say(ui, "%.250s is the input %.250s: nothing saved", both[k], in);
+                return 0;
+            }
+        }
+    }
     return 1;
+}
+
+static void forget_commands(jv_ui *ui)
+{
+    jv_args_free(&ui->png_args);
+    jv_args_free(&ui->inspect_args);
+    free(ui->png_cmd);
+    free(ui->inspect_cmd);
+    ui->png_cmd = ui->inspect_cmd = NULL;
 }
 
 int jv_ui_save(jv_ui *ui, const char *path)
 {
     static const char *const what[] = {"colour", "draw IDs", "first-bucket map"};
-    char name[64], text[600], json[1100];
+    char name[1100], text[600], *json = NULL;
+    const char *prefix = ui->save_prefix != NULL ? ui->save_prefix : "jb-view-";
+    int n, named = 1, ok = 0;
     FILE *f;
-    int n;
 
     if (!ui->have_frame || ui->stale) {
-        say(ui, "%s", ui->have_frame ? "the frame on show is not the one asked for (it failed): "
-                                       "nothing saved"
-                                     : "nothing drawn to save");
+        say(ui, "%s",
+            ui->have_frame ? "the frame on show is not the one asked for (it failed): "
+                             "nothing saved"
+                           : "nothing drawn to save");
         return 0;
     }
     if (path == NULL)
         path = ui->cli->out;
-    for (n = 1; path == NULL && n < 100000; ++n) {
-        snprintf(name, sizeof name, "jb-view-%d.png", n);
-        f = fopen(name, "rb");
-        if (f == NULL)
-            path = name;
-        else
-            fclose(f);
-    }
     if (path == NULL) {
-        say(ui, "no name jb-view-N.png free here");
-        return 0;
+        /* The first N for which neither PREFIXN.png nor PREFIXN.json is
+           there. */
+        named = 0;
+        for (n = 1; path == NULL && n < 100000; ++n) {
+            snprintf(name, sizeof name, "%.1000s%d.json", prefix, n);
+            if (jv_path_taken(name))
+                continue;
+            snprintf(name, sizeof name, "%.1000s%d.png", prefix, n);
+            if (!jv_path_taken(name))
+                path = name;
+        }
+        if (path == NULL) {
+            say(ui, "no name %.400sN.png free here", prefix);
+            return 0;
+        }
     }
+    forget_commands(ui);
+    json = json_path(path);
+    /* Everything worked out before anything is written. */
+    if (json == NULL || !jv_ui_command(ui, 0, path, &ui->png_args) ||
+        !jv_ui_command(ui, 1, NULL, &ui->inspect_args) ||
+        (ui->png_cmd = jv_args_line(&ui->png_args)) == NULL ||
+        (ui->inspect_cmd = jv_args_line(&ui->inspect_args)) == NULL) {
+        say(ui, "no memory for the save's commands: nothing saved");
+        goto done;
+    }
+    if (!destinations_ok(ui, path, json, named))
+        goto done;
     if (!jv_write_png(path, &ui->image)) {
         say(ui, "%.400s: cannot write it", path);
-        return 0;
+        goto done;
     }
-    if (!jv_ui_command(ui, 0, path, ui->png_cmd, sizeof ui->png_cmd) ||
-        !jv_ui_command(ui, 1, NULL, ui->inspect_cmd, sizeof ui->inspect_cmd)) {
-        ui->png_cmd[0] = ui->inspect_cmd[0] = '\0';
-        say(ui, "%.400s written; its commands are too long to give", path);
-        return 0;
-    }
-    if (!json_path(path, json, sizeof json) || (f = fopen(json, "w")) == NULL) {
-        say(ui, "%.400s written; no file for its JSON beside it", path);
-        return 0;
+    f = fopen(json, "w");
+    if (f == NULL) {
+        say(ui, "%.400s written; %.400s cannot be", path, json);
+        goto done;
     }
     json_state(ui, f, path);
     if (fclose(f) != 0) {
         say(ui, "%.400s: cannot write it", json);
-        return 0;
+        goto done;
     }
     printf("saved %s: %d x %d, %s (and %s)\n", path, ui->image.width, ui->image.height,
            what[ui->drawn_mode], json);
@@ -1284,7 +1394,12 @@ int jv_ui_save(jv_ui *ui, const char *path)
     fflush(stdout);
     say(ui, "saved %.400s", path);
     ++ui->saves;
-    return 1;
+    ok = 1;
+done:
+    if (!ok)
+        forget_commands(ui);
+    free(json);
+    return ok;
 }
 
 size_t jv_wrap_line(const char *s, int width, int (*measure)(const char *, void *), void *user,

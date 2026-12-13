@@ -36,6 +36,20 @@ static int utf8_len(const unsigned char *p)
     return n;
 }
 
+int jv_utf8_valid(const char *str)
+{
+    const unsigned char *s = (const unsigned char *)str;
+
+    while (*s) {
+        int n = *s < 0x80 ? 1 : utf8_len(s);
+
+        if (n == 0)
+            return 0;
+        s += n;
+    }
+    return 1;
+}
+
 void jv_json_str(FILE *f, const char *str)
 {
     const unsigned char *s = (const unsigned char *)str;

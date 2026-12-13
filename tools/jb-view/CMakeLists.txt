@@ -157,6 +157,22 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       JSON saved beside each view must read back, name its
 #                       commands as printed and agree with the inspect
 #                       --json its inspect command gives (show_json_check.py)
+#                       The self-test also checks: saves that would write
+#                       over a file (a .png or .json there, the input, a
+#                       symbolic link where the .json goes, made by the
+#                       test where there are links) refused, the default
+#                       name skipping a number whose .json is there; a
+#                       failed frame and a failed image leaving the frame on
+#                       show stale (no readout, picking or save) until one
+#                       succeeds (a test hook, fail_next); angles of 1e15
+#                       turned at once, values at the options' limits given
+#                       back as they take them, a pin outside the frame
+#                       dropped at a change of scale and named by no --at;
+#                       and the window's word wrapping on a long text with
+#                       runs of spaces, nothing written past its line
+#   jb_view_show_bytes  a mesh named with a byte that is not UTF-8 (0xFF):
+#                       the saved JSON gives the commands' bytes in
+#                       argv_hex, and they run (POSIX shell and python3)
 #   jb_view_show_fallback  the same with no Vulkan loader to be had
 #                       (JB_VULKAN_LOADER naming none, or a build without
 #                       jitterbug_vk): Vulkan asked for, software drawing,
@@ -531,8 +547,14 @@ if(JB_VIEW_PYTHON)
   list(APPEND _jv_show "-DJSON=${JB_VIEW_PYTHON}")
 endif()
 set(_jv_show_check -P ${CMAKE_CURRENT_SOURCE_DIR}/show_check.cmake --)
+# Where there are symbolic links, one where a save's JSON would go: the
+# self-test finds it and checks the save is refused.
+set(_jv_link)
+if(NOT WIN32 AND NOT EMSCRIPTEN)
+  set(_jv_link -DLINK=${_jv_dir}/show/v-link.json -DLINK_TARGET=${_jv_a}/hidden.jbm)
+endif()
 add_test(NAME jb_view_show
-  COMMAND ${_jv_show} -DDIR=${_jv_dir}/show "-DOUTPUT=PASS: [0-9]+ checks, 0 failed"
+  COMMAND ${_jv_show} -DDIR=${_jv_dir}/show "-DOUTPUT=PASS: [0-9]+ checks, 0 failed" ${_jv_link}
     ${_jv_show_check} ${_jv_box} -o ${_jv_dir}/show/v)
 add_test(NAME jb_view_show_blended
   COMMAND ${_jv_show} -DDIR=${_jv_dir}/show-blended
@@ -545,6 +567,18 @@ add_test(NAME jb_view_show_texture
 jb_expect_status(jb_view_show_keys 2 "--keys 2j: 'j' is no key of show's"
   ${_jv_ok} COMMAND jb-view show --self-test ${_jv_box} --keys 2j)
 list(APPEND _jv_tests jb_view_show jb_view_show_blended jb_view_show_texture jb_view_show_keys)
+# A file name that is not valid UTF-8 (byte 0xFF): the saved JSON gives
+# the commands' bytes in argv_hex, and they run (POSIX, with python3).
+if(JB_VIEW_PYTHON AND JB_VIEW_SH AND NOT WIN32 AND NOT EMSCRIPTEN)
+  set(_b ${_jv_dir}/show-bytes)
+  add_test(NAME jb_view_show_bytes
+    COMMAND ${JB_VIEW_SH} -c "rm -rf \"$3\" && mkdir -p \"$3\" && n=\"$3/b$(printf '\\377')x.jbm\" && cp \"$2\" \"$n\" && \"$1\" show --self-test \"$n\" \"$4\" -o \"$3/v\" > \"$3/stdout.txt\" && \"$5\" -I \"$6\" \"$3/stdout.txt\" \"$1\""
+      sh $<TARGET_FILE:jb-view> ${_jv_a}/box.jbm ${_b} ${_jv_a}/rocks8.jbt ${JB_VIEW_PYTHON}
+      ${CMAKE_CURRENT_SOURCE_DIR}/show_json_check.py)
+  set_tests_properties(jb_view_show_bytes PROPERTIES
+    PASS_REGULAR_EXPRESSION "show_json_check.py: [1-9][0-9]* saved views")
+  list(APPEND _jv_tests jb_view_show_bytes)
+endif()
 if(NOT EMSCRIPTEN)
   add_test(NAME jb_view_show_fallback
     COMMAND ${_jv_show} -DDIR=${_jv_dir}/show-fallback

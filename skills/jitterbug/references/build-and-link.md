@@ -7,6 +7,30 @@ Authoritative sources: `CMakeLists.txt`, `cmake/jitterbugConfig.cmake.in`,
 Building jitterbug requires CMake >= 3.24 and a C11 compiler. Consumers only
 need a C99 or C++11 compiler.
 
+## 0. Build and Install from Source
+
+```sh
+cmake -S . -B build -G Ninja -DJB_TOOLS=ON -DJB_TESTS=OFF \
+  -DCMAKE_INSTALL_PREFIX=<prefix>
+cmake --build build
+cmake --install build
+```
+
+- **Install directory (`lib/` vs `lib64/`):** on some Linux systems CMake
+  installs libraries, CMake configs, and `.pc` files into `<prefix>/lib64/`
+  rather than `<prefix>/lib/`. Passing `-DCMAKE_PREFIX_PATH=<prefix>` to a
+  consumer's CMake configure finds `jitterbug` automatically in either
+  location (for `pkg-config`, point `PKG_CONFIG_PATH` at the directory that
+  holds `jitterbug.pc`).
+- **Hosts without a C toolchain (Nix dev shell):** run the configure, build,
+  and install commands inside the repo's dev shell (`nix develop -c …`), and
+  use the same shell to build a consumer app outside the repo (e.g.
+  `nix develop /path/to/jitterbug -c cmake …`).
+- **Harmless linker messages in `nix develop`:** `ld` lines like
+  `skipping incompatible …mipsel…libatomic.so` (or `…mipsel…libgcc_s.so.1`)
+  come from the cross-toolchain paths bundled in the dev shell and are
+  harmless.
+
 ## 1. CMake Integration
 
 ### `find_package` (0.8)
@@ -184,9 +208,11 @@ cmake --build build-wasm
   run headless on Mesa lavapipe.
 - **Quick build with tools in Nix shell:**
   ```sh
-  nix develop -c cmake -S . -B build -G Ninja -DJB_TOOLS=ON
+  nix develop -c cmake -S . -B build -G Ninja -DJB_TOOLS=ON -DJB_TESTS=OFF
   nix develop -c cmake --build build
   ```
+  (The `skipping incompatible …mipsel…libatomic` / `libgcc_s` linker lines
+  printed in the dev shell are harmless.)
 - **Flake package:** `nix build` (`packages.default`) installs static
   `libjitterbug.a`, `libjitterbug_vk.a`, headers, CMake/`pkg-config` files, and
   tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`), pinning

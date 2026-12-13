@@ -15,10 +15,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <errno.h>
+
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <sys/stat.h>
 #else
+#include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -38,6 +42,33 @@ void jv_platform_init(void)
        report (status 1), rather than the signal ending the process. */
     signal(SIGPIPE, SIG_IGN);
 #endif
+}
+
+FILE *jv_create_new(const char *path, int *taken)
+{
+    FILE *f = NULL;
+#ifdef _WIN32
+    int fd = _open(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+    /* O_EXCL: nothing there, not even a symbolic link to nothing. */
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+#endif
+
+    *taken = fd < 0 && errno == EEXIST;
+    if (fd < 0)
+        return NULL;
+#ifdef _WIN32
+    f = _fdopen(fd, "wb");
+    if (f == NULL)
+        _close(fd);
+#else
+    f = fdopen(fd, "wb");
+    if (f == NULL)
+        close(fd);
+#endif
+    if (f == NULL)
+        remove(path);
+    return f;
 }
 
 int jv_path_taken(const char *path)

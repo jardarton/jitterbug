@@ -608,6 +608,18 @@ int jv_show(const jv_cli *cli)
     int width, height, frames = 0, status, help, shown_panel;
     unsigned saves;
 
+    if (cli->screenshot != NULL) {
+        /* The screenshot is written over whatever is at its path: never
+           an input (a link to one, or a hard link). */
+        int i;
+
+        for (i = -1; i < cli->texture_count; ++i)
+            if (jv_same_file(cli->screenshot, i < 0 ? cli->input : cli->textures[i])) {
+                jv_error("--screenshot %s is the input %s: not written over", cli->screenshot,
+                         i < 0 ? cli->input : cli->textures[i]);
+                return JV_EXIT_FAIL;
+            }
+    }
     status = jv_ui_open(&ui, cli, now);
     if (status != JV_EXIT_OK)
         return status;

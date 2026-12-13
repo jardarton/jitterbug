@@ -526,6 +526,14 @@ static void save_test(jv_ui *ui)
     snprintf(json, sizeof json, "%s-default-2.png", base);
     expect(!jv_path_taken(png) && jv_path_taken(json),
            "the default name skips N with a .json there: -default-2.png");
+    /* Another viewer's .png at -default-3 (made before this one could): 4. */
+    snprintf(png, sizeof png, "%s-default-3.png", base);
+    touch(png);
+    snprintf(json, sizeof json, "%s-default-4.json", base);
+    expect(jv_ui_save(ui, NULL) && jv_path_taken(json),
+           "the default name skips N with a .png there: -default-4");
+    snprintf(json, sizeof json, "%s-default-3.json", base);
+    expect(!jv_path_taken(json), "nothing written beside the .png there");
     ui->save_prefix = NULL;
     ui->cli = keep;
     printf("ok   saves that would write over files refused\n");

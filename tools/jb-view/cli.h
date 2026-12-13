@@ -90,6 +90,11 @@ int jv_same_file(const char *a, const char *b);
 /* Whether something is at path: a file, a directory, or a symbolic link
    (even one to nothing). */
 int jv_path_taken(const char *path);
+/* A file made at path for writing (binary), only where nothing is there
+   (POSIX open with O_CREAT | O_EXCL; on Windows _O_EXCL), so that two
+   programs never both take one name: the file, or NULL with *taken 1 when
+   something was there already (0 for another failure). */
+FILE *jv_create_new(const char *path, int *taken);
 
 /* --strict: 1, with each reason on stderr (after where, when not NULL),
    when a texture slot was given the checker or nothing was drawn. */

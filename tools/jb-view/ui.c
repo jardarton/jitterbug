@@ -1294,9 +1294,8 @@ static char *json_path(const char *path)
 }
 
 /* The two files a save would write: neither one of the inputs, nor each
-   other; with an explicit name, neither there already. 1, or 0 with a
-   message. */
-static int destinations_ok(jv_ui *ui, const char *png, const char *json, int named)
+   other. 1, or 0 with a message. */
+static int destinations_ok(jv_ui *ui, const char *png, const char *json)
 {
     const jv_cli *cli = ui->cli;
     const char *both[2];
@@ -1308,14 +1307,7 @@ static int destinations_ok(jv_ui *ui, const char *png, const char *json, int nam
         say(ui, "%.250s and %.250s are one file: nothing saved", png, json);
         return 0;
     }
-    for (k = 0; k < 2; ++k) {
-        if (named && jv_path_taken(both[k])) {
-            say(ui,
-                "%.400s is there already: not written over, nothing saved (give another "
-                "-o, or remove it)",
-                both[k]);
-            return 0;
-        }
+    for (k = 0; k < 2; ++k)
         for (i = -1; i < cli->texture_count; ++i) {
             const char *in = i < 0 ? cli->input : cli->textures[i];
 
@@ -1324,8 +1316,19 @@ static int destinations_ok(jv_ui *ui, const char *png, const char *json, int nam
                 return 0;
             }
         }
-    }
     return 1;
+}
+
+/* The save's commands for png: 1, or 0 with a message. */
+static int make_commands(jv_ui *ui, const char *png)
+{
+    forget_commands(ui);
+    if (jv_ui_command(ui, 0, png, &ui->png_args) && jv_ui_command(ui, 1, NULL, &ui->inspect_args) &&
+        (ui->png_cmd = jv_args_line(&ui->png_args)) != NULL &&
+        (ui->inspect_cmd = jv_args_line(&ui->inspect_args)) != NULL)
+        return 1;
+    say(ui, "no memory for the save's commands: nothing saved");
+    return 0;
 }
 
 static void forget_commands(jv_ui *ui)
@@ -1342,8 +1345,9 @@ int jv_ui_save(jv_ui *ui, const char *path)
     static const char *const what[] = {"colour", "draw IDs", "first-bucket map"};
     char name[1100], text[600], *json = NULL;
     const char *prefix = ui->save_prefix != NULL ? ui->save_prefix : "jb-view-";
-    int n, named = 1, ok = 0;
-    FILE *f;
+    const char *given = path != NULL ? path : ui->cli->out;
+    FILE *fj = NULL, *fp;
+    int n, taken, ok = 0;
 
     if (!ui->have_frame || ui->stale) {
         say(ui, "%s",
@@ -1352,49 +1356,60 @@ int jv_ui_save(jv_ui *ui, const char *path)
                            : "nothing drawn to save");
         return 0;
     }
-    if (path == NULL)
-        path = ui->cli->out;
-    if (path == NULL) {
-        /* The first N for which neither PREFIXN.png nor PREFIXN.json is
-           there. */
-        named = 0;
-        for (n = 1; path == NULL && n < 100000; ++n) {
-            snprintf(name, sizeof name, "%.1000s%d.json", prefix, n);
-            if (jv_path_taken(name))
-                continue;
+    /* Both names taken by creating the files anew (jv_create_new), never
+       over a file or through a link there, so two viewers never write one
+       name: a default name taken first by another is passed over for the
+       next N; a given one is refused. Everything else is worked out before
+       anything is written. */
+    for (n = 1; fj == NULL && n < 100000; ++n) {
+        if (given == NULL)
             snprintf(name, sizeof name, "%.1000s%d.png", prefix, n);
-            if (!jv_path_taken(name))
-                path = name;
+        path = given != NULL ? given : name;
+        free(json);
+        json = json_path(path);
+        if (json == NULL) {
+            say(ui, "no memory: nothing saved");
+            goto done;
         }
-        if (path == NULL) {
-            say(ui, "no name %.400sN.png free here", prefix);
-            return 0;
+        if (!make_commands(ui, path))
+            goto done;
+        if (!destinations_ok(ui, path, json)) {
+            if (given != NULL)
+                goto done;
+            continue;
+        }
+        fp = jv_create_new(path, &taken);
+        if (fp != NULL) {
+            fclose(fp);
+            fj = jv_create_new(json, &taken);
+            if (fj == NULL)
+                remove(path); /* the .png given up with its .json */
+        }
+        if (fj == NULL && (!taken || given != NULL)) {
+            say(ui,
+                taken ? "%.400s is there already: not written over, nothing saved (give "
+                        "another -o, or remove it)"
+                      : "%.400s cannot be made: nothing saved",
+                fp == NULL ? path : json);
+            goto done;
         }
     }
-    forget_commands(ui);
-    json = json_path(path);
-    /* Everything worked out before anything is written. */
-    if (json == NULL || !jv_ui_command(ui, 0, path, &ui->png_args) ||
-        !jv_ui_command(ui, 1, NULL, &ui->inspect_args) ||
-        (ui->png_cmd = jv_args_line(&ui->png_args)) == NULL ||
-        (ui->inspect_cmd = jv_args_line(&ui->inspect_args)) == NULL) {
-        say(ui, "no memory for the save's commands: nothing saved");
+    if (fj == NULL) {
+        say(ui, "no name %.400sN.png free here", prefix);
         goto done;
     }
-    if (!destinations_ok(ui, path, json, named))
-        goto done;
     if (!jv_write_png(path, &ui->image)) {
         say(ui, "%.400s: cannot write it", path);
+        fclose(fj);
+        remove(json);
+        remove(path);
         goto done;
     }
-    f = fopen(json, "w");
-    if (f == NULL) {
-        say(ui, "%.400s written; %.400s cannot be", path, json);
-        goto done;
-    }
-    json_state(ui, f, path);
-    if (fclose(f) != 0) {
+    json_state(ui, fj, path);
+    if (fclose(fj) != 0) {
         say(ui, "%.400s: cannot write it", json);
+        remove(json);
+        remove(path);
         goto done;
     }
     printf("saved %s: %d x %d, %s (and %s)\n", path, ui->image.width, ui->image.height,

@@ -166,8 +166,10 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       The self-test also checks: saves that would write
 #                       over a file (a .png or .json there, the input, a
 #                       symbolic link where the .json goes, made by the
-#                       test where there are links) refused, the default
-#                       name skipping a number whose .json is there; a
+#                       test where there are links) refused (both files
+#                       made only where nothing is: O_EXCL), the default
+#                       name skipping a number whose .json or .png is there
+#                       (as another viewer's would be); a
 #                       failed frame and a failed image leaving the frame on
 #                       show stale (no readout, picking or save) until one
 #                       succeeds (a test hook, fail_next); angles of 1e15
@@ -176,6 +178,9 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       dropped at a change of scale and named by no --at;
 #                       and the window's word wrapping on a long text with
 #                       runs of spaces, nothing written past its line
+#   jb_view_show_screenshot  show --screenshot to a hard link of the input
+#                       mesh (with JB_VIEW_WINDOW, not Windows): refused,
+#                       status 1, the mesh as it was
 #   jb_view_show_bytes  a mesh named with a byte that is not UTF-8 (0xFF):
 #                       the saved JSON gives the commands' bytes in
 #                       argv_hex, and they run (POSIX shell and python3)
@@ -623,6 +628,19 @@ if(TARGET jitterbug_vk AND NOT EMSCRIPTEN AND COMMAND jb_vk_force_tests)
 endif()
 if(_jv_window)
   add_test(NAME jb_view_show_window COMMAND jb-view show --window-test ${_jv_box})
+  if(NOT WIN32)
+    # A screenshot path that is a hard link to the input: refused before
+    # any window opens, the mesh left as it was.
+    set(_s ${_jv_dir}/show-shot)
+    add_test(NAME jb_view_show_screenshot
+      COMMAND ${CMAKE_COMMAND} -DDIR=${_s} "-DSTATUS=0|0|1"
+        "-DOUTPUT_2=--screenshot .*shot\\.png is the input .*m\\.jbm: not written over"
+        "-DSAME=${_s}/m.jbm|${_jv_a}/box.jbm" ${_jv_check}
+        ${CMAKE_COMMAND} -E copy ${_jv_a}/box.jbm ${_s}/m.jbm
+        --then ${CMAKE_COMMAND} -E create_hardlink ${_s}/m.jbm ${_s}/shot.png
+        --then ${_jv} show ${_s}/m.jbm --frames 1 --screenshot ${_s}/shot.png)
+    list(APPEND _jv_tests jb_view_show_screenshot)
+  endif()
   set_tests_properties(jb_view_show_window PROPERTIES SKIP_RETURN_CODE 77
     PASS_REGULAR_EXPRESSION "PASS: 0 failure|SKIP: no window")
 else()

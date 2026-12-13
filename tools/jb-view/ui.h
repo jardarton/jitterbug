@@ -158,10 +158,13 @@ int jv_ui_command(const jv_ui *ui, int inspect, const char *path, jv_args *a);
 /* Writes the image on show to path (NULL: -o; neither given, jb-view-N.png
    with N the first for which neither jb-view-N.png nor jb-view-N.json is
    there) and, beside it, what was on show as one line of JSON (path's
-   .png replaced by .json). Nothing is written when the frame on show is
-   stale, when the commands cannot be made, when the two files are one or
-   either is an input (jv_same_file), or when a name was given (path or
-   -o) and either file is there already (not written over). Then it prints to stdout "saved PATH: W
+   .png replaced by .json). Both files are made anew (jv_create_new): a
+   default name another viewer takes first is passed over; a name given
+   (path or -o) with either file there is refused, nothing written over,
+   and the .png is removed again if its .json cannot be made. Nothing is
+   written when the frame on show is stale, when the commands cannot be
+   made, or when the two files are one or either is an input
+   (jv_same_file). Then it prints to stdout "saved PATH: W
    x H, VIEW (and JSON)", the readout's line (inspect --at's) when a pixel is pinned or under the
    mouse, the png and the inspect commands (kept in png_cmd, inspect_cmd) and the JSON line. 1, or 0
    with message. The JSON: an object with "tool", "version", "jb_view_show" (the version of what

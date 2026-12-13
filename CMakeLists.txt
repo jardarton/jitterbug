@@ -337,7 +337,7 @@ target_include_directories(jitterbug PUBLIC
   $<INSTALL_INTERFACE:${_jb_install_INCLUDEDIR}>)
 target_include_directories(jitterbug PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # Before 1.0 every minor version may break the ABI, so the soname has
-# both (libjitterbug.so.0.7).
+# both (libjitterbug.so.0.8).
 if(PROJECT_VERSION_MAJOR EQUAL 0)
   set(_jb_soversion ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
 else()
@@ -641,8 +641,8 @@ if(JB_INSTALL)
     ${CMAKE_CURRENT_BINARY_DIR}/jitterbugConfig.cmake
     INSTALL_DESTINATION ${_jb_cmake_dir}
     NO_SET_AND_CHECK_MACRO)
-  # No API or ABI promise before 1.0 (include/jitterbug.h): 0.7.x is
-  # compatible with a request for 0.7.y, y <= x, and 0.8 is not. From 1.0
+  # No API or ABI promise before 1.0 (include/jitterbug.h): 0.8.x is
+  # compatible with a request for 0.8.y, y <= x, and 0.9 is not. From 1.0
   # this becomes SameMajorVersion.
   if(PROJECT_VERSION_MAJOR EQUAL 0)
     set(_jb_compat SameMinorVersion)

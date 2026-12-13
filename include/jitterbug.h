@@ -2654,12 +2654,12 @@ JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float e
  *     and IR rounded down left and up by up to h / SZ (under 2, SZ being
  *     more than h / 2).
  * (A billboard drawn as a rectangle is at whole pixels with either:
- * jb_billboard.) A depth jb_frame_depth gives is that of jitterbug's own vertices,
- * interpolated between them as depth export says: on the GTE path each
- * vertex's a whole SZ (1 / gte_scale world units), on the float path to
- * 1/256 of a GTE unit, where the surface lies as the rounding above put
- * it. Where a host's geometry must meet jitterbug's within less, draw it
- * with jitterbug.
+ * jb_billboard.) A depth jb_frame_depth gives is that of jitterbug's own
+ * vertices, interpolated between them as depth export says: on the GTE
+ * path each vertex's a whole SZ (1 / gte_scale world units), on the float
+ * path to 1/256 of a GTE unit, where the surface lies as the rounding
+ * above put it. Where a host's geometry must meet jitterbug's within
+ * less, draw it with jitterbug.
  *
  * When it holds. Every field is the context's state at the call, as a 3D
  * draw made then would take it: the camera and path as jb_set_camera and

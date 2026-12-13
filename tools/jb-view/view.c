@@ -842,12 +842,121 @@ int jv_view_capture(jv_view *v, const jv_scene *sc, const jv_draw *d, jv_capture
     }
     memcpy(cap->ids, ids, pixels * sizeof *cap->ids);
     for (id = 1; id <= cap->count; ++id) {
-        if (jb_debug_record(v->jb, id, &cap->records[id]) != JB_OK) {
+        jb_debug_draw *r = &cap->records[id];
+
+        if (jb_debug_record(v->jb, id, r) != JB_OK) {
             say(err, errlen, "draw %lu: %s", (unsigned long)id, jb_error_string(v->jb));
             jv_capture_free(cap);
             return 0;
         }
-        cap->records[id].label = NULL;
+        r->label = NULL;
+        /* A face drawn alone was the first of a mesh of one. */
+        if (d != NULL && d->only_face >= 0 && d->only_face < v->mesh.face_count &&
+            r->kind == JB_DEBUG_MESH_FACE && r->face == 0)
+            r->face = d->only_face;
     }
     return 1;
+}
+
+int jv_view_zoom(const jv_view *v, const jv_scene *sc)
+{
+    int fw = 0, fh = 0;
+
+    if (v->assets->kind != JV_TEXTURE)
+        return 0;
+    if (sc->zoom > 0)
+        return sc->zoom;
+    jb_frame_size(v->jb, &fw, &fh);
+    return fit_zoom(fw, fh, v->textures[0].width, v->textures[0].height);
+}
+
+/* ------------------------------------------------------------------------ */
+/* What the IDs say */
+
+const char *jv_kind_name(int kind)
+{
+    return kind == JB_DEBUG_MESH_FACE   ? "mesh face"
+           : kind == JB_DEBUG_BILLBOARD ? "billboard"
+           : kind == JB_DEBUG_LINE3D    ? "3D line"
+                                        : "2D";
+}
+
+int jv_face_material(const jv_view *v, int face)
+{
+    return v->assets->kind == JV_MESH && face >= 0 && face < v->mesh.face_count
+               ? v->mesh.faces[face].material
+               : -1;
+}
+
+int jv_face_blends(const jv_view *v, int face)
+{
+    int m = jv_face_material(v, face);
+
+    return m >= 0 && v->mesh.materials[m].blend != JB_BLEND_NONE;
+}
+
+void jv_draw_flags(const jv_view *v, const jb_debug_draw *d, char *out, size_t size)
+{
+    snprintf(out, size, "%s%s%s%s%s", d->flags & JB_DEBUG_CLIPPED ? " clipped" : "",
+             d->flags & JB_DEBUG_SUBDIVIDED ? " subdivided" : "",
+             d->flags & JB_DEBUG_SORT_POINT ? " sort-point" : "",
+             d->flags & JB_DEBUG_BUCKETS ? " buckets" : "",
+             jv_face_blends(v, d->face) ? " blended" : "");
+}
+
+void jv_pixel_text(const jv_view *v, const jv_capture *cap, int x, int y, char *out, size_t size)
+{
+    const uint8_t *p;
+    size_t k;
+    uint32_t id;
+    int n;
+
+    if (x < 0 || y < 0 || x >= cap->width || y >= cap->height || cap->ids == NULL) {
+        snprintf(out, size, "outside the %d x %d frame", cap->width, cap->height);
+        return;
+    }
+    k = (size_t)y * (size_t)cap->width + (size_t)x;
+    p = cap->rgba + k * 4;
+    id = cap->ids[k];
+    n = snprintf(out, size, "colour %02x%02x%02x, ", p[0], p[1], p[2]);
+    if (n < 0 || (size_t)n >= size)
+        return;
+    out += n;
+    size -= (size_t)n;
+    if (id == JB_DEBUG_ID_NONE) {
+        snprintf(out, size, "no ID (the clear, or only blended writes)");
+    } else if (id == JB_DEBUG_ID_CONSOLE) {
+        snprintf(out, size, "the console level");
+    } else if (id > cap->count) {
+        snprintf(out, size, "a draw of an earlier frame");
+    } else {
+        const jb_debug_draw *d = &cap->records[id];
+        char flags[96], face[48] = "";
+
+        jv_draw_flags(v, d, flags, sizeof flags);
+        if (d->face >= 0)
+            snprintf(face, sizeof face, " %d (material %d)", d->face, jv_face_material(v, d->face));
+        snprintf(out, size, "id %lu, %s%s, bucket %d, otz %ld, records %d, flags%s",
+                 (unsigned long)id, jv_kind_name(d->kind), face, d->bucket, (long)d->otz,
+                 d->records, flags[0] ? flags : " none");
+    }
+}
+
+void jv_capture_pixels(const jv_capture *cap, unsigned long *pixels, unsigned long *none,
+                       unsigned long *console, unsigned long *other)
+{
+    size_t i, n = (size_t)cap->width * (size_t)cap->height;
+
+    for (i = 0; i < n; ++i) {
+        uint32_t id = cap->ids[i];
+
+        if (id == JB_DEBUG_ID_NONE)
+            ++*none;
+        else if (id == JB_DEBUG_ID_CONSOLE)
+            ++*console;
+        else if (id <= cap->count)
+            ++pixels[id];
+        else
+            ++*other;
+    }
 }

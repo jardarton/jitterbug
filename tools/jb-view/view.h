@@ -205,10 +205,42 @@ typedef struct jv_capture {
 
 /* Draws a frame (jv_view_draw) and keeps its pixels, IDs and descriptions
    (with IDs on) and statistics. 1, or 0 with err (no memory, a frame that
-   could not begin, a failed device). */
+   could not begin, a failed device). A face drawn alone (jv_draw.only_face)
+   is described by its own index in the mesh. */
 int jv_view_capture(jv_view *v, const jv_scene *sc, const jv_draw *d, jv_capture *cap, char *err,
                     size_t errlen);
 void jv_capture_free(jv_capture *cap);
+
+/* The zoom a texture is drawn at with sc (its --zoom, or the largest
+   whole one that fits nine tenths of the frame); 0 for a mesh. */
+int jv_view_zoom(const jv_view *v, const jv_scene *sc);
+
+/* ------------------------------------------------------------------------ */
+/* What a frame's debug IDs say: inspect's report and a viewer's readout */
+
+/* "mesh face", "billboard", "3D line" or "2D". */
+const char *jv_kind_name(int kind);
+
+/* A mesh face's material, -1 for none (a texture, a face out of range);
+   whether that material blends, as the file has it. */
+int jv_face_material(const jv_view *v, int face);
+int jv_face_blends(const jv_view *v, int face);
+
+/* A draw's flags as words, each after a space (" clipped buckets
+   blended"), "" for none. */
+void jv_draw_flags(const jv_view *v, const jb_debug_draw *d, char *out, size_t size);
+
+/* The pixel at (x, y) of a frame kept with IDs (at the scale), as inspect
+   --at reports it after "at (X, Y): ": its colour and the draw that wrote
+   it ("colour 3a4b5c, id 7, mesh face 3 (material 1), bucket 412, otz
+   1650, records 2, flags blended"), or that it is outside the frame. */
+void jv_pixel_text(const jv_view *v, const jv_capture *cap, int x, int y, char *out, size_t size);
+
+/* The frame's pixels by ID: pixels[id] (count + 1 of them, zeroed by the
+   caller) for each draw's, and those of no ID, the console level and
+   earlier frames' draws. */
+void jv_capture_pixels(const jv_capture *cap, unsigned long *pixels, unsigned long *none,
+                       unsigned long *console, unsigned long *other);
 
 /* The settings as text, as the sheet labels a cell: "2x gte dither". */
 void jv_switches_label(const jv_switches *s, char *out, size_t size);

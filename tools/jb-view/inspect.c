@@ -114,46 +114,11 @@ typedef struct report {
     int status;
 } report;
 
-static const char *kind_name(int kind)
-{
-    return kind == JB_DEBUG_MESH_FACE   ? "mesh face"
-           : kind == JB_DEBUG_BILLBOARD ? "billboard"
-           : kind == JB_DEBUG_LINE3D    ? "3D line"
-                                        : "2D";
-}
-
 static const char *why_name(int why)
 {
     return why == WHY_HIDDEN      ? "hidden"
            : why == WHY_NO_PIXELS ? "no pixels"
                                   : "not drawn alone";
-}
-
-static int face_blends(const report *r, int face)
-{
-    const jb_mesh *m = &r->v->mesh;
-
-    return r->v->assets->kind == JV_MESH && face >= 0 && face < m->face_count &&
-           m->materials[m->faces[face].material].blend != JB_BLEND_NONE;
-}
-
-static int face_material(const report *r, int face)
-{
-    const jb_mesh *m = &r->v->mesh;
-
-    return r->v->assets->kind == JV_MESH && face >= 0 && face < m->face_count
-               ? m->faces[face].material
-               : -1;
-}
-
-/* Flags as words, space separated, "" for none. */
-static void flag_words(const report *r, const jb_debug_draw *d, char *out, size_t size)
-{
-    snprintf(out, size, "%s%s%s%s%s", d->flags & JB_DEBUG_CLIPPED ? " clipped" : "",
-             d->flags & JB_DEBUG_SUBDIVIDED ? " subdivided" : "",
-             d->flags & JB_DEBUG_SORT_POINT ? " sort-point" : "",
-             d->flags & JB_DEBUG_BUCKETS ? " buckets" : "",
-             face_blends(r, d->face) ? " blended" : "");
 }
 
 /* "12.3%" of the frame, from integers. */
@@ -166,61 +131,18 @@ static void percent(unsigned long n, unsigned long total, char *out, size_t size
     snprintf(out, size, "%u.%u%%", pm / 10 % 1000, pm % 10);
 }
 
-static void count_ids(const jv_capture *cap, unsigned long *pixels, unsigned long *none,
-                      unsigned long *console, unsigned long *other)
-{
-    size_t i, n = (size_t)cap->width * (size_t)cap->height;
-
-    for (i = 0; i < n; ++i) {
-        uint32_t id = cap->ids[i];
-
-        if (id == JB_DEBUG_ID_NONE)
-            ++*none;
-        else if (id == JB_DEBUG_ID_CONSOLE)
-            ++*console;
-        else if (id <= cap->count)
-            ++pixels[id];
-        else
-            ++*other;
-    }
-}
-
 /* ---- text ---- */
 
 static void text_at(const report *r)
 {
-    const jv_capture *cap = r->cap;
+    char text[400];
     int i;
 
     for (i = 0; i < r->cli->at_count; ++i) {
         int x = r->cli->at[i][0], y = r->cli->at[i][1];
-        const uint8_t *p;
-        uint32_t id;
 
-        if (x < 0 || y < 0 || x >= cap->width || y >= cap->height) {
-            printf("at (%d, %d): outside the %d x %d frame\n", x, y, cap->width, cap->height);
-            continue;
-        }
-        p = cap->rgba + ((size_t)y * (size_t)cap->width + (size_t)x) * 4;
-        id = cap->ids[(size_t)y * (size_t)cap->width + (size_t)x];
-        printf("at (%d, %d): colour %02x%02x%02x, ", x, y, p[0], p[1], p[2]);
-        if (id == JB_DEBUG_ID_NONE) {
-            printf("no ID (the clear, or only blended writes)\n");
-        } else if (id == JB_DEBUG_ID_CONSOLE) {
-            printf("the console level\n");
-        } else if (id > cap->count) {
-            printf("a draw of an earlier frame\n");
-        } else {
-            const jb_debug_draw *d = &cap->records[id];
-            char flags[96];
-
-            flag_words(r, d, flags, sizeof flags);
-            printf("id %lu, %s", (unsigned long)id, kind_name(d->kind));
-            if (d->face >= 0)
-                printf(" %d (material %d)", d->face, face_material(r, d->face));
-            printf(", bucket %d, otz %ld, records %d, flags%s\n", d->bucket, (long)d->otz,
-                   d->records, flags[0] ? flags : " none");
-        }
+        jv_pixel_text(r->v, r->cap, x, y, text, sizeof text);
+        printf("at (%d, %d): %s\n", x, y, text);
     }
 }
 
@@ -312,14 +234,14 @@ static void text_report(const report *r)
     for (id = 1; id <= shown; ++id) {
         const jb_debug_draw *d = &cap->records[id];
 
-        flag_words(r, d, flags, sizeof flags);
+        jv_draw_flags(r->v, d, flags, sizeof flags);
         percent(r->pixels[id], r->total, pc, sizeof pc);
         printf("  %6lu %-9s %5d %4d %6d %7ld %4d %8lu %6s%s", (unsigned long)id,
-               kind_name(d->kind), d->face, face_material(r, d->face), d->bucket, (long)d->otz,
-               d->records, r->pixels[id], pc, flags);
+               jv_kind_name(d->kind), d->face, jv_face_material(r->v, d->face), d->bucket,
+               (long)d->otz, d->records, r->pixels[id], pc, flags);
         if (r->probe[id] >= 0)
             printf(" (%ld with its blending off)", r->probe[id]);
-        else if (r->pixels[id] == 0 && face_blends(r, d->face))
+        else if (r->pixels[id] == 0 && jv_face_blends(r->v, d->face))
             printf(" (not probed)");
         printf("\n");
     }
@@ -339,8 +261,8 @@ static void text_report(const report *r)
     for (id = 0; id < shown; ++id) {
         const jb_debug_draw *d = &cap->records[r->undrawn[id]];
 
-        printf("  %6lu %-9s %5d %4d %6d: %s\n", (unsigned long)d->id, kind_name(d->kind), d->face,
-               face_material(r, d->face), d->bucket, why_name(r->why[id]));
+        printf("  %6lu %-9s %5d %4d %6d: %s\n", (unsigned long)d->id, jv_kind_name(d->kind),
+               d->face, jv_face_material(r->v, d->face), d->bucket, why_name(r->why[id]));
     }
     if (shown < r->undrawn_count)
         printf("  ... %lu more\n", (unsigned long)(r->undrawn_count - shown));
@@ -420,7 +342,7 @@ static void json_flags(const report *r, const jb_debug_draw *d)
     char words[96], *w, *next;
     int first = 1;
 
-    flag_words(r, d, words, sizeof words);
+    jv_draw_flags(r->v, d, words, sizeof words);
     printf("[");
     for (w = words; *w; w = next) {
         while (*w == ' ')
@@ -441,15 +363,15 @@ static void json_draw(const report *r, uint32_t id)
     const jb_debug_draw *d = &r->cap->records[id];
 
     printf("{\"id\": %lu, \"kind\": ", (unsigned long)id);
-    json_str(kind_name(d->kind));
+    json_str(jv_kind_name(d->kind));
     printf(", \"face\": %d, \"material\": %d, \"bucket\": %d, \"otz\": %ld, \"records\": %d, "
            "\"pixels\": %lu, \"flags\": ",
-           d->face, face_material(r, d->face), d->bucket, (long)d->otz, d->records,
+           d->face, jv_face_material(r->v, d->face), d->bucket, (long)d->otz, d->records,
            r->pixels[id]);
     json_flags(r, d);
     if (r->probe[id] >= 0)
         printf(", \"pixels_unblended_in_place\": %ld", r->probe[id]);
-    else if (r->pixels[id] == 0 && face_blends(r, d->face))
+    else if (r->pixels[id] == 0 && jv_face_blends(r->v, d->face))
         printf(", \"pixels_unblended_in_place\": null");
     printf("}");
 }
@@ -557,7 +479,7 @@ static void json_report(const report *r)
         const jb_debug_draw *d = &cap->records[r->undrawn[id]];
 
         printf("%s\n    {\"id\": %lu, \"kind\": ", id ? "," : "", (unsigned long)d->id);
-        json_str(kind_name(d->kind));
+        json_str(jv_kind_name(d->kind));
         printf(", \"face\": %d, \"bucket\": %d, \"reason\": ", d->face, d->bucket);
         json_str(why_name(r->why[id]));
         printf("}");
@@ -669,7 +591,7 @@ static int find_undrawn(report *r, jv_view *v, const jv_scene *sc)
             ++r->drawn_count;
             continue;
         }
-        if (d->kind == JB_DEBUG_MESH_FACE && face_blends(r, d->face)) {
+        if (d->kind == JB_DEBUG_MESH_FACE && jv_face_blends(r->v, d->face)) {
             jv_capture pc;
             jv_draw dr;
 
@@ -735,7 +657,7 @@ int jv_inspect(const jv_cli *cli)
         jv_error("no memory");
         goto done;
     }
-    count_ids(&cap, r.pixels, &r.none, &r.console, &r.other);
+    jv_capture_pixels(&cap, r.pixels, &r.none, &r.console, &r.other);
     r.visible = jv_coloured_pixels(cli, &cap);
     if (!find_undrawn(&r, &v, &cli->scene) || !classify(&r, &v, &cli->scene))
         goto done;

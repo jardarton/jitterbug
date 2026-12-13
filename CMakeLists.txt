@@ -13,7 +13,7 @@ project(jitterbug VERSION "${_jb_MAJOR}.${_jb_MINOR}.${_jb_PATCH}" LANGUAGES C)
 
 set(JB_VULKAN "AUTO" CACHE STRING "Build the Vulkan backend: AUTO, ON or OFF")
 set_property(CACHE JB_VULKAN PROPERTY STRINGS AUTO ON OFF)
-option(JB_TOOLS "Build the tools (jb-bench, jb-tex, jb-mesh; the last two also with JB_TESTS)" OFF)
+option(JB_TOOLS "Build the tools (jb-bench, jb-tex, jb-mesh, jb-view; the last three also with JB_TESTS)" OFF)
 option(JB_EXAMPLES "Build the examples" OFF)
 option(JB_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 option(JB_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
@@ -778,6 +778,13 @@ if(JB_TESTS)
   add_subdirectory(tests)
 endif()
 
+# The viewer's headless verbs, jb-view (tools/jb-view): with JB_TOOLS, and
+# with JB_TESTS for its tests, which use jb-tex and jb-mesh for their assets
+# and tests/'s jb_expect_status and jb_vk_force_tests, so it comes after.
+if(JB_TOOLS OR JB_TESTS)
+  add_subdirectory(tools/jb-view)
+endif()
+
 if(JB_EXAMPLES)
   add_subdirectory(examples/first-light)
   add_subdirectory(examples/demo)
@@ -787,7 +794,7 @@ if(JB_EXAMPLES)
   add_subdirectory(examples/raylib-settings)
 endif()
 
-# Tools: jb-bench (tools/jb-bench), and jb-tex and jb-mesh above.
+# Tools: jb-bench (tools/jb-bench), and jb-tex, jb-mesh and jb-view above.
 # tools/seed-record is a script, not built; tools/conformance-record is a
 # project of its own, built only to regenerate tests/conformance.
 if(JB_TOOLS)

@@ -688,6 +688,10 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
         int x0, y0, gx = NO_WHOLE, gy = NO_WHOLE, sz = 0, x, y, bad = 0, badw = 0, seen = 0;
         double maxd = 0, tol, want, q = p.gte_scale;
 
+        if (!check("marker: the host's projection finite",
+                   isfinite(hp.sx) && isfinite(hp.sy) && isfinite(hp.d) && hp.d > 0, 1))
+            continue;
+
         if (!first_covered(px, fw, fh, (int)floor(hp.sx) - 3 * scale, (int)floor(hp.sy) - 3 * scale,
                            (int)ceil(hp.sx) + 6 * scale, (int)ceil(hp.sy) + 6 * scale, &x0, &y0)) {
             check("a marker drawn", 0, 1);
@@ -731,8 +735,14 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
                     continue;
                 dd = z[(size_t)y * (size_t)fw + (size_t)x];
                 ++seen;
+                /* a sample must be a finite depth in front, and every
+                   comparison below fails on NaN */
+                if (!(isfinite(dd) && dd > 0)) {
+                    ++bad;
+                    continue;
+                }
                 maxd = fabs(dd - hp.d) > maxd ? fabs(dd - hp.d) : maxd;
-                bad += fabs(dd - want) > tol;
+                bad += !(fabs(dd - want) <= tol);
                 /* The window depth a host writes for that exported sample
                    (the header's branches, the matrix's float m[10] and
                    m[14]) is its own geometry's at that depth, and the
@@ -746,8 +756,8 @@ static void markers(int scale, int cam, int geometry, int wide, int precise)
                         double slope = (zo ? 1.0 : 0.5) * fabs(zo ? p.proj_zo.m[14] : p.proj.m[14]) /
                                        (dd * dd);
 
-                        badw += fabs(hw - matrix_window_depth(&p, dd, zo)) > 1e-7;
-                        badw += fabs(hw - pw) > slope * (fabs(dd - hp.d) + 1e-3) + 1e-7;
+                        badw += !(fabs(hw - matrix_window_depth(&p, dd, zo)) <= 1e-7);
+                        badw += !(fabs(hw - pw) <= slope * (fabs(dd - hp.d) + 1e-3) + 1e-7);
                     }
                 }
             }
@@ -1066,6 +1076,29 @@ static void unusable(void)
     c.projection = 0x1p-149f;
     unusable_case("h 2^-149, float", &c, JB_GEOMETRY_FLOAT, JB_ERROR_UNSUPPORTED, 0);
     unusable_case("h 2^-149, GTE", &c, JB_GEOMETRY_GTE, JB_ERROR_INVALID_ARGUMENT, 0);
+    /* Planes a float step apart near the eye, H 60: every depth term is
+       finite and not 0, but they cancel, so that the near plane would map
+       to window depth -0.83 (proj) and -0.33 (proj_zo); both paths draw. */
+    memset(&c, 0, sizeof c);
+    c.projection = 60;
+    c.z_near = 1.5f;
+    c.z_far = nextafterf(1.5f, INFINITY);
+    unusable_case("planes cancel, float", &c, JB_GEOMETRY_FLOAT, JB_ERROR_UNSUPPORTED, 1);
+    unusable_case("planes cancel, GTE", &c, JB_GEOMETRY_GTE, JB_ERROR_UNSUPPORTED, 1);
+    /* Close planes that float still maps: 1000 to 1001. */
+    memset(&c, 0, sizeof c);
+    c.z_near = 1000;
+    c.z_far = 1001;
+    unusable_case("planes 1000 to 1001, float", &c, JB_GEOMETRY_FLOAT, JB_OK, 0);
+    unusable_case("planes 1000 to 1001, GTE", &c, JB_GEOMETRY_GTE, JB_OK, 0);
+    /* An h whose 2 h / width is subnormal in float, nonzero but with too
+       few bits: a point at x 240 of a 320-wide frame would land at 260.5.
+       An h of 1e-30, small but normal, holds. */
+    memset(&c, 0, sizeof c);
+    c.projection = 0x1p-142f;
+    unusable_case("h 2^-142, float", &c, JB_GEOMETRY_FLOAT, JB_ERROR_UNSUPPORTED, 0);
+    c.projection = 1e-30f;
+    unusable_case("h 1e-30, float", &c, JB_GEOMETRY_FLOAT, JB_OK, 0);
     /* An eye so far out that view x gte_scale is not finite: no draw's
        model need be the identity, and one whose model brings the mesh to
        the eye draws; the projection does not depend on either. */

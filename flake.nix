@@ -905,6 +905,8 @@
             pkgs.cmake
             pkgs.ninja
             pkgs.glslang
+            # The JSON tests (jb_view_json*, and show's saved views').
+            pkgs.python3
           ];
           buildInputs = [
             pkgs.vulkan-headers

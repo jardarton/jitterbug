@@ -21,8 +21,8 @@
  * --require-vulkan (the tests on lavapipe, the flake's package) at least
  * one frame, and one frame's depths, must have been compared on Vulkan.
  *
- * Then the composite's camera match (composite.h), on a software context
- * of its own: camera_match, below. Exit status 0 when every check passes,
+ * Then the composite's camera match (composite.h: jb_frame_projection's
+ * matrices), on a software context of its own: camera_match, below. Exit status 0 when every check passes,
  * 1 otherwise.
  */
 #include <math.h>
@@ -163,8 +163,9 @@ static void change(rs_app *a, fl_scene *ref, const rs_settings *want, const rs_s
 
 /*
  * The composite's camera match (composite.h): world points of the scene
- * projected by the raylib-side matrices land on the pixels jitterbug draws
- * them at, with the depths it exports there.
+ * projected by the matrices raylib draws with, jb_frame_projection's taken
+ * right after the frame, land on the pixels jitterbug draws them at, with
+ * the depths it exports there.
  *
  * Pixel X of the frame is OpenGL's from X to X + 1, sampled at its centre,
  * window position X + 1/2: so a window position x is the sample position
@@ -230,15 +231,15 @@ static int bracket(const float *z, int w, int h, double sx, double sy, double r,
     return 1;
 }
 
-static void surface_point(const rs_view *v, const float *z, jb_vec3 p, double r, const char *what,
-                          const char *step)
+static void surface_point(const jb_projection *v, const float *z, jb_vec3 p, double r,
+                          const char *what, const char *step)
 {
     double win[4], lo, hi, tol, miss;
     char text[256];
 
-    rs_view_project(v, p, win);
+    rs_project(v, p, win);
     tol = 0.5 + 0.001 * win[3];
-    if (!bracket(z, v->width, v->height, win[0] - 0.5, win[1] - 0.5, r, &lo, &hi)) {
+    if (!bracket(z, v->frame_width, v->frame_height, win[0] - 0.5, win[1] - 0.5, r, &lo, &hi)) {
         snprintf(text, sizeof text, "%s (%g, %g, %g) at (%.2f, %.2f): no surface around it", what,
                  p.x, p.y, p.z, win[0], win[1]);
         fail(step, text);
@@ -255,30 +256,30 @@ static void surface_point(const rs_view *v, const float *z, jb_vec3 p, double r,
     }
     /* The window depth the frame shader gives jitterbug's depth there is
        the one raylib's own geometry would have at that depth. */
-    if (fabs(rs_view_window_depth(v, (float)win[3]) - win[2]) > 1e-6)
+    if (fabs(rs_window_depth(v, (float)win[3]) - win[2]) > 1e-6)
         fail(step, "the shader's window depth is not the projection's");
 }
 
 /* The pixel (x, y) of z: its depth, or -1 outside the frame. */
-static double at(const rs_view *v, const float *z, int x, int y)
+static double at(const jb_projection *v, const float *z, int x, int y)
 {
-    if (x < 0 || y < 0 || x >= v->width || y >= v->height)
+    if (x < 0 || y < 0 || x >= v->frame_width || y >= v->frame_height)
         return -1;
-    return z[(size_t)y * (size_t)v->width + (size_t)x];
+    return z[(size_t)y * (size_t)v->frame_width + (size_t)x];
 }
 
 /* The floor's edge through a and b, the floor on its side dir: +1 where
    it is towards greater x (across: a left or right edge; the row of a's
    sample) or y (down: a far edge; the column of a's sample). */
-static void edge_point(const rs_view *v, const float *z, jb_vec3 a, jb_vec3 b, int across,
-                       int dir, double r, const char *step)
+static void edge_point(const jb_projection *v, const float *z, jb_vec3 a, jb_vec3 b,
+                       int across, int dir, double r, const char *step)
 {
     double wa[4], wb[4], u0, u1, t0, t1, e, in, out, m;
     char text[256];
     int line, ie, oe;
 
-    rs_view_project(v, a, wa);
-    rs_view_project(v, b, wb);
+    rs_project(v, a, wa);
+    rs_project(v, b, wb);
     /* In sample positions: t along the line of samples, u across it. */
     u0 = (across ? wa[0] : wa[1]) - 0.5, u1 = (across ? wb[0] : wb[1]) - 0.5;
     t0 = (across ? wa[1] : wa[0]) - 0.5, t1 = (across ? wb[1] : wb[0]) - 0.5;
@@ -302,7 +303,7 @@ static void edge_point(const rs_view *v, const float *z, jb_vec3 a, jb_vec3 b, i
 }
 
 /* Points of raylib's bar in front of and behind jitterbug's picture. */
-static void bar_both_ways(const rs_view *v, const float *z, unsigned f, const char *step)
+static void bar_both_ways(const jb_projection *v, const float *z, unsigned f, const char *step)
 {
     rs_shape shapes[RS_SHAPES];
     int i, front = 0, behind = 0;
@@ -313,7 +314,7 @@ static void bar_both_ways(const rs_view *v, const float *z, unsigned f, const ch
         double win[4], d;
 
         p = jb_mat4_transform_point(&shapes[RS_SHAPE_BAR].model, p);
-        rs_view_project(v, p, win);
+        rs_project(v, p, win);
         if ((d = at(v, z, (int)floor(win[0]), (int)floor(win[1]))) < 0)
             continue;
         front += win[3] < d - 2;
@@ -347,12 +348,10 @@ static void camera_match(void)
             for (geometry = 0; geometry < 2; ++geometry)
                 for (precise = 0; precise < 2; ++precise) {
                     char step[64];
-                    rs_view v;
+                    jb_projection v;
                     const float *z;
                     int w, h, zw, zh;
-                    /* a 1x pixel where vertices are moved to whole
-                       1x pixels */
-                    double r = precise && scale > 1 ? 0 : scale;
+                    double r;
 
                     snprintf(step, sizeof step, "camera match %dx%s %s%s", scale,
                              wide ? " 16:9" : "", geometry ? "float" : "GTE",
@@ -374,10 +373,20 @@ static void camera_match(void)
                             fail(step, "no frame, or its depths not its size");
                             continue;
                         }
-                        if (!rs_view_make(&v, &cam, sw.geometry, w, h, scale)) {
-                            fail(step, "no view");
+                        /* Right after the frame, nothing changed since. */
+                        if (jb_frame_projection(sc.jb, &v) != JB_OK) {
+                            fail(step, "no projection");
                             continue;
                         }
+                        if (v.frame_width != w || v.frame_height != h || v.scale != scale ||
+                            v.geometry != sw.geometry || v.subpixel != (precise && scale > 1) ||
+                            v.camera.projection != cam.projection) {
+                            fail(step, "the projection is not the frame's");
+                            continue;
+                        }
+                        /* a 1x pixel where vertices are moved to whole
+                           1x pixels */
+                        r = v.subpixel ? 0 : scale;
                         /* The floor's surface, away from the cube. */
                         for (i = 0; i < 2; ++i)
                             for (j = 0; j < 3; ++j) {

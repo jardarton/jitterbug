@@ -4,86 +4,11 @@
  */
 #include "composite.h"
 
-#include <math.h>
 #include <string.h>
 
 #include "scene.h"
 
 #define TURN 6.2831853f /* radians */
-
-int rs_view_make(rs_view *v, const jb_camera *cam, int geometry, int width, int height,
-                 int scale)
-{
-    jb_camera k;
-    double h, n, f, w1, h1;
-    float *p;
-
-    memset(v, 0, sizeof *v);
-    if (cam != NULL)
-        k = *cam;
-    else
-        memset(&k, 0, sizeof k);
-    if (scale < 1 || width <= 0 || height <= 0 || width % scale != 0 || height % scale != 0)
-        return 0;
-    /* jb_set_camera's defaults (include/jitterbug.h). */
-    if (k.eye.x == 0 && k.eye.y == 0 && k.eye.z == 0 && k.target.x == 0 && k.target.y == 0 &&
-        k.target.z == 0)
-        k.target.z = -1;
-    if (k.up.x == 0 && k.up.y == 0 && k.up.z == 0)
-        k.up.y = 1;
-    if (k.fov_y == 0)
-        k.fov_y = 60;
-    if (k.z_near == 0)
-        k.z_near = 32;
-    if (k.z_far == 0)
-        k.z_far = 4096;
-    if (!(k.fov_y > 0 && k.fov_y < 180) || !(k.projection >= 0) || !(k.z_near > 0) ||
-        !(k.z_far > k.z_near))
-        return 0;
-    w1 = (double)(width / scale);
-    h1 = (double)(height / scale);
-
-    /* H as src/geom/pipeline.c (jbi_geom_begin) makes it: the projection
-       given, or from fov_y in float with the library's tangent; on the
-       GTE path rounded to a whole number (halves away from zero), the
-       value of the GTE's H register. */
-    if (k.projection > 0) {
-        h = (double)k.projection;
-    } else {
-        float fov = k.fov_y * 0.017453292f, t = jb_tanf(fov * 0.5f);
-        float fh = (float)(height / scale) * 0.5f / t;
-
-        h = (double)fh;
-    }
-    if (geometry == JB_GEOMETRY_GTE)
-        h = floor(h + 0.5);
-    if (!(h > 0 && h < 1e30))
-        return 0;
-
-    v->view = jb_mat4_look_at(k.eye, k.target, k.up);
-    v->camera = k;
-    v->h = h;
-    v->width = width;
-    v->height = height;
-    v->scale = scale;
-
-    /* Clip x = 2H/w x - z/W: x / w_clip with w_clip = d = -z is 2 px / w - 1
-       + 1/W, the window position (x_ndc + 1) W / 2 = N px + 1/2. y alike,
-       up: window y from the top is N py + 1/2. Depth OpenGL's, z_near to
-       -1 and z_far to 1. */
-    n = (double)k.z_near;
-    f = (double)k.z_far;
-    p = v->proj.m;
-    memset(p, 0, sizeof v->proj.m);
-    p[0] = (float)(2 * h / w1);
-    p[5] = (float)(2 * h / h1);
-    p[8] = (float)(-1.0 / width);
-    p[9] = (float)(1.0 / height);
-    p[10] = (float)(-(f + n) / (f - n));
-    p[11] = -1;
-    p[14] = (float)(-2 * f * n / (f - n));
-    return 1;
-}
 
 /* m x (x, y, z, w), in double. */
 static void mul(const jb_mat4 *m, const double in[4], double out[4])
@@ -97,21 +22,21 @@ static void mul(const jb_mat4 *m, const double in[4], double out[4])
     }
 }
 
-void rs_view_project(const rs_view *v, jb_vec3 p, double win[4])
+void rs_project(const jb_projection *p, jb_vec3 pt, double win[4])
 {
     double world[4], eye[4], clip[4];
 
-    world[0] = p.x, world[1] = p.y, world[2] = p.z, world[3] = 1;
-    mul(&v->view, world, eye);
-    mul(&v->proj, eye, clip);
+    world[0] = pt.x, world[1] = pt.y, world[2] = pt.z, world[3] = 1;
+    mul(&p->view, world, eye);
+    mul(&p->proj, eye, clip);
     /* w_clip = -z_view = d */
-    win[0] = (clip[0] / clip[3] + 1) * 0.5 * v->width;
-    win[1] = (1 - clip[1] / clip[3]) * 0.5 * v->height;
+    win[0] = (clip[0] / clip[3] + 1) * 0.5 * p->frame_width;
+    win[1] = (1 - clip[1] / clip[3]) * 0.5 * p->frame_height;
     win[2] = (clip[2] / clip[3] + 1) * 0.5;
     win[3] = clip[3];
 }
 
-double rs_view_window_depth(const rs_view *v, float d)
+double rs_window_depth(const jb_projection *p, float d)
 {
     double z;
 
@@ -120,7 +45,7 @@ double rs_view_window_depth(const rs_view *v, float d)
     if (d <= 0) /* 0.0f: in front of everything */
         return 0;
     /* z_ndc = (p10 z + p14) / -z, z = -d */
-    z = 0.5 * (-(double)v->proj.m[10] + (double)v->proj.m[14] / (double)d) + 0.5;
+    z = 0.5 * (-(double)p->proj.m[10] + (double)p->proj.m[14] / (double)d) + 0.5;
     return z < 0 ? 0 : z > 1 ? 1 : z;
 }
 

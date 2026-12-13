@@ -62,7 +62,9 @@ typedef struct view {
     int has_depth;   /* depth holds the frame on show's depths */
     int composited;  /* target holds the composite, shown instead of tex */
     unsigned frame;  /* the scene frame on show */
-    int scale, geometry; /* the context's scale and geometry path when drawn */
+    /* jitterbug's projection for it (jb_frame_projection, right after it
+       was drawn): the camera, the scale and the path it was drawn with */
+    jb_projection proj;
     char error[128]; /* why the last frame could not be uploaded, or "" */
 } view;
 
@@ -131,9 +133,19 @@ static void upload(view *v, const uint8_t *px, const float *z, int w, int h, uns
     v->has_depth = 1;
 }
 
+/* jitterbug's projection of the frame just drawn (rs_draw), taken right
+   after it, while the camera, the path and the switches are still the
+   ones it was drawn with: what the composite projects raylib's shapes
+   with. None (all 0, so nothing is composited) if it cannot be had. */
+static void frame_projection(view *v, const rs_app *a)
+{
+    if (jb_frame_projection(a->scene->jb, &v->proj) != JB_OK)
+        memset(&v->proj, 0, sizeof v->proj);
+}
+
 /* The composite's shaders (GLSL 330, raylib's desktop OpenGL), sharing
    the depth view's shading. ndc: OpenGL's z_ndc = ndc.x + ndc.y / d for
-   a view depth d (rs_view's projection). */
+   a view depth d (jb_projection's proj). */
 #define SHADE_GLSL                                                                               \
     "uniform vec2 ndc;\n"                                                                        \
     "uniform vec2 range;\n" /* z_near, z_far: the depth view's grey */                           \
@@ -150,7 +162,7 @@ static void upload(view *v, const uint8_t *px, const float *z, int w, int h, uns
 /* The frame: its colours (or its depths in grey), and its depths through
    the projection as the window depth: +INFINITY (and anything past 1e30)
    the far plane, 0.0f and below the near one, decided before any divide
-   (as rs_view_window_depth). */
+   (as rs_window_depth). */
 static const char frame_fs[] =
     "#version 330\n"
     "in vec2 fragTexCoord;\n"
@@ -284,25 +296,24 @@ static Matrix matrix(const jb_mat4 *a)
 /*
  * The composite of the frame on show (v->has_depth) into v->target: the
  * frame with its depths, then raylib's shapes in scene frame v->frame
- * through the same camera (cam, at v's scale and geometry path),
- * depth-tested. depth_view: the depths in grey instead of the colours.
- * Leaves v->composited 0 where it cannot.
+ * through jitterbug's projection of it (v->proj), depth-tested.
+ * depth_view: the depths in grey instead of the colours. Leaves
+ * v->composited 0 where it cannot.
  */
-static void draw_composite(view *v, const composite *c, const jb_camera *cam, int depth_view)
+static void draw_composite(view *v, const composite *c, int depth_view)
 {
-    rs_view rv;
+    const jb_projection *p = &v->proj;
     rs_shape shapes[RS_SHAPES];
     Camera3D c3;
     float ndc[2], range[2];
     int i, dv = depth_view != 0;
 
     v->composited = 0;
-    if (!c->ready || !v->has_depth ||
-        !rs_view_make(&rv, cam, v->geometry, v->w, v->h, v->scale))
+    if (!c->ready || !v->has_depth || p->frame_width != v->w || p->frame_height != v->h)
         return;
-    /* z_ndc = -p10 + p14 / d (composite.c, rs_view_window_depth) */
-    ndc[0] = -rv.proj.m[10], ndc[1] = rv.proj.m[14];
-    range[0] = rv.camera.z_near, range[1] = rv.camera.z_far;
+    /* z_ndc = -p10 + p14 / d (composite.c, rs_window_depth) */
+    ndc[0] = -p->proj.m[10], ndc[1] = p->proj.m[14];
+    range[0] = p->camera.z_near, range[1] = p->camera.z_far;
 
     BeginTextureMode(v->target);
     ClearBackground(BLACK); /* the depth buffer too, to 1 */
@@ -320,21 +331,22 @@ static void draw_composite(view *v, const composite *c, const jb_camera *cam, in
     EndShaderMode();
 
     /* The shapes: raylib's 3D mode for its state (the depth test, the
-       matrix stack), with rs_view's matrices in place of the ones
+       matrix stack), with jitterbug's matrices in place of the ones
        BeginMode3D makes from the Camera3D, which would miss the half
        pixel and round fov_y differently. The Camera3D is the same camera
        all the same: position, target, up, and the vertical field of view
-       of H over the frame's 1x height. */
+       of H over the frame's 1x height; its planes the ones jitterbug
+       clips at on the path the frame was drawn with. */
     memset(&c3, 0, sizeof c3);
-    c3.position = (Vector3){rv.camera.eye.x, rv.camera.eye.y, rv.camera.eye.z};
-    c3.target = (Vector3){rv.camera.target.x, rv.camera.target.y, rv.camera.target.z};
-    c3.up = (Vector3){rv.camera.up.x, rv.camera.up.y, rv.camera.up.z};
-    c3.fovy = (float)(2 * atan(0.5 * (v->h / v->scale) / rv.h) * RAD2DEG);
+    c3.position = (Vector3){p->camera.eye.x, p->camera.eye.y, p->camera.eye.z};
+    c3.target = (Vector3){p->camera.target.x, p->camera.target.y, p->camera.target.z};
+    c3.up = (Vector3){p->camera.up.x, p->camera.up.y, p->camera.up.z};
+    c3.fovy = (float)(2 * atan(0.5 * p->height / p->h) * RAD2DEG);
     c3.projection = CAMERA_PERSPECTIVE;
-    rlSetClipPlanes(rv.camera.z_near, rv.camera.z_far);
+    rlSetClipPlanes(p->clip_near, p->clip_far);
     BeginMode3D(c3);
-    rlSetMatrixProjection(matrix(&rv.proj));
-    rlSetMatrixModelview(matrix(&rv.view));
+    rlSetMatrixProjection(matrix(&p->proj));
+    rlSetMatrixModelview(matrix(&p->view));
     SetShaderValue(c->shape, c->shape_ndc, ndc, SHADER_UNIFORM_VEC2);
     SetShaderValue(c->shape, c->shape_range, range, SHADER_UNIFORM_VEC2);
     SetShaderValue(c->shape, c->shape_view, &dv, SHADER_UNIFORM_INT);
@@ -755,7 +767,7 @@ static int draw_menu(menu *m, rs_app *a, const view *v, const composite *comp, d
  * same picture; Vulkan's depths are software's, --self-test checks that),
  * at 1x 4:3 and at 2x 16:9 with precise vertices: points along each
  * shape's axis (rs_shapes; short of its ends, whose pixels can fall at
- * its silhouette's edge), projected by rs_view to a pixel, compared
+ * its silhouette's edge), projected by rs_project to a pixel, compared
  * with the depth jitterbug exported there. A point in front of that
  * depth (by 10 units: the pixel's centre is up to a pixel from the point)
  * puts its shape on the pixel, whose surface along that ray is no
@@ -790,15 +802,14 @@ static void gl_check(const view *v, const Image *img, const uint8_t *px, const f
                 {RS_SHAPE_POST, 1, 0.05f, 0.95f, 36.0f},
                 {RS_SHAPE_BALL, 1, -0.6f, 0.6f, 0.0f}};
     const unsigned char *out = img->data;
+    const jb_projection *pr = &v->proj;
     rs_shape shapes[RS_SHAPES];
-    rs_view rv;
-    const jb_camera cam = fl_scene_camera();
     char text[256];
     long same = 0;
     int i, k, x, y;
 
-    if (!rs_view_make(&rv, &cam, v->geometry, v->w, v->h, v->scale)) {
-        gl_fail("no view");
+    if (pr->frame_width != v->w || pr->frame_height != v->h) {
+        gl_fail("no projection of the frame");
         return;
     }
     rs_shapes(v->frame, shapes);
@@ -823,16 +834,17 @@ static void gl_check(const view *v, const Image *img, const uint8_t *px, const f
             else
                 p.y = t;
             p = jb_mat4_transform_point(&s->model, p);
-            rs_view_project(&rv, p, win);
+            rs_project(pr, p, win);
             x = (int)floor(win[0]), y = (int)floor(win[1]);
-            if (x < 0 || y < 0 || x >= v->w || y >= v->h || win[3] <= rv.camera.z_near)
+            if (x < 0 || y < 0 || x >= v->w || y >= v->h || win[3] <= pr->clip_near)
                 continue;
             dj = z[(size_t)y * (size_t)v->w + (size_t)x];
             /* How much nearer than p the shape's surface can be on this
                pixel's ray: the ball's radius and p's height in it; for
                the bar and the post their half-width over the sine of the
                ray's angle with their axis. */
-            rx = p.x - rv.camera.eye.x, ry = p.y - rv.camera.eye.y, rz = p.z - rv.camera.eye.z;
+            rx = p.x - pr->camera.eye.x, ry = p.y - pr->camera.eye.y;
+            rz = p.z - pr->camera.eye.z;
             rl = sqrt(rx * rx + ry * ry + rz * rz);
             if (part[i].kind == RS_SHAPE_BALL) {
                 reach = 90.0 * (1 + fabs(t));
@@ -888,7 +900,6 @@ static int gl_test(void)
     static rs_app app; /* its scenes must not move (settings.h) */
     static composite comp;
     static const unsigned frames[] = {60, 200, 330, 470};
-    const jb_camera camera = fl_scene_camera();
     rs_settings s;
     view v;
     int c, hidden, shown;
@@ -937,8 +948,8 @@ static int gl_test(void)
                 continue;
             }
             upload(&v, px, z, w, h, frames[fi]);
-            v.scale = app.now.sw.scale, v.geometry = app.now.sw.geometry;
-            draw_composite(&v, &comp, &camera, 0);
+            frame_projection(&v, &app);
+            draw_composite(&v, &comp, 0);
             if (!v.composited) {
                 gl_fail(v.error[0] ? v.error : "not composited");
                 continue;
@@ -974,7 +985,6 @@ int main(int argc, char **argv)
 {
     static rs_app app; /* its scenes must not move (settings.h): it stays here */
     static composite comp;
-    const jb_camera camera = fl_scene_camera();
     const double step = 1.0 / 60;
     rs_settings start;
     menu m;
@@ -1076,7 +1086,7 @@ int main(int argc, char **argv)
             /* A frame that failed is not shown: the last good one stays. */
             if (rs_draw(&app, frame, &px, &z, &w, &h) == JB_OK) {
                 upload(&v, px, z, w, h, frame);
-                v.scale = app.now.sw.scale, v.geometry = app.now.sw.geometry;
+                frame_projection(&v, &app);
             }
             frame_ms = frame_ms * 0.9 + (GetTime() - t0) * 1000 * 0.1;
             redraw = 0;
@@ -1093,7 +1103,7 @@ int main(int argc, char **argv)
            it was without it). */
         v.composited = 0;
         if (app.now.depth)
-            draw_composite(&v, &comp, &camera, m.depth_view);
+            draw_composite(&v, &comp, m.depth_view);
 
         BeginDrawing();
         ClearBackground(BLACK);

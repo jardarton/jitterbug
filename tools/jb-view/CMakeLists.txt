@@ -133,6 +133,10 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       index in the mesh), blended faces' IDs showing,
 #                       faces out of range refused (status 1), and --opaque
 #                       with --unblend-face the same PNG as --opaque alone
+#   jb_view_inspect_main  inspect without probe options, text and JSON, on
+#                       the box, the palette texture and the blended quads:
+#                       byte for byte what jb-view 0.8.0 wrote (fixtures/),
+#                       but for the version
 #   jb_view_show, jb_view_show_blended, jb_view_show_texture
 #                       show --self-test (show_test.c, in every build: no
 #                       window): the viewer's keys, drags and wheel turned
@@ -499,7 +503,22 @@ add_test(NAME jb_view_probes
     --then ${_jv} png ${_jv_a}/translucent.jbm --opaque -o ${_jv_dir}/probes/opaque.png
     --then ${_jv} png ${_jv_a}/translucent.jbm --opaque --unblend-face 1
       -o ${_jv_dir}/probes/opaque-unblend.png)
-list(APPEND _jv_tests jb_view_probes)
+# inspect without probe options: byte for byte what jb-view 0.8.0 wrote
+# (fixtures/, recorded by it; the version lines aside), relative paths run
+# in the assets' directory.
+set(_f ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+set(_i ${_jv_dir}/inspect-main)
+add_test(NAME jb_view_inspect_main
+  COMMAND ${CMAKE_COMMAND} -DDIR=${_i}
+    "-DSAME_TEXT=${_i}/stdout-0.txt|${_f}/inspect-box.json|${_i}/stdout-1.txt|${_f}/inspect-box.txt|${_i}/stdout-2.txt|${_f}/inspect-water4.json|${_i}/stdout-3.txt|${_f}/inspect-translucent.json"
+    "-DIGNORE=(\"version\": |\\(jitterbug [0-9])"
+    ${_jv_check}
+    ${_jv} inspect --json box.jbm rocks8.jbt --at 160,120 --at 2,2
+    --then ${_jv} inspect box.jbm rocks8.jbt --at 160,120
+    --then ${_jv} inspect --json water4.jbt --palette 2 --at 160,120
+    --then ${_jv} inspect --json translucent.jbm --at 160,120
+  WORKING_DIRECTORY ${_jv_a})
+list(APPEND _jv_tests jb_view_probes jb_view_inspect_main)
 
 # show: the viewer's state without a window, and the window where built.
 set(_jv_show ${CMAKE_COMMAND} -DJV=$<TARGET_FILE:jb-view>)

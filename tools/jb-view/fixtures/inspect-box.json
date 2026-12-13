@@ -1,0 +1,31 @@
+{
+  "tool": "jb-view",
+  "version": "0.8.0",
+  "input": {"path": "box.jbm", "kind": "mesh", "vertices": 29, "faces": 9, "materials": 2, "blended_materials": 1, "slots": [{"texture": "rocks8.jbt", "width": 32, "height": 32}], "checker_slots": 0},
+  "settings": {"scale": 1, "geometry": "gte", "dither": false, "precise": false, "perspective": false, "subdivision": 0, "widescreen": false, "width": 320, "height": 240, "clear": "202838"},
+  "backend": "software",
+  "frame": {"width": 320, "height": 240},
+  "camera": {"eye": [82.94, 74.93, 118.45], "target": [0.00, 7.50, 0.00], "fov": 60.00, "near": 67.22, "far": 251.88, "centre": [0.00, 7.50, 0.00], "radius": 73.87},
+  "stats": {"draws": 1, "draws_recorded": 1, "draws_refused": 0, "console_draws": 0, "refused": 0, "refused_results": {"invalid argument": 0, "out of memory": 0, "unsupported": 0, "device lost": 0}, "first_refused": null,
+    "culled_back": 3, "culled_near": 0, "culled_far": 0, "culled_outside": 0, "empty": 0, "dropped_full": 0,
+    "faces": 9, "faces_recorded": 6, "faces_clipped": 0, "faces_subdivided": 0, "billboards_clipped": 0, "lines3d_clipped": 0,
+    "records": 6, "records_limit": 8192, "records_background": 0, "records_scene": 6, "records_overlay": 0,
+    "buckets": 1024, "bucket_nearest": 354, "bucket_farthest": 477},
+  "pixels": {"total": 76800, "drawn": 15186, "no_id": 61614, "console": 0, "earlier": 0, "not_clear_colour": 18751},
+  "draws": [
+    {"id": 1, "kind": "mesh face", "face": 1, "material": 0, "bucket": 364, "otz": 34568, "records": 1, "pixels": 9860, "flags": []},
+    {"id": 2, "kind": "mesh face", "face": 3, "material": 0, "bucket": 414, "otz": 36881, "records": 1, "pixels": 4628, "flags": []},
+    {"id": 3, "kind": "mesh face", "face": 5, "material": 1, "bucket": 435, "otz": 37892, "records": 1, "pixels": 0, "flags": ["blended"], "pixels_unblended_in_place": 3611},
+    {"id": 4, "kind": "mesh face", "face": 6, "material": 0, "bucket": 477, "otz": 39866, "records": 1, "pixels": 161, "flags": []},
+    {"id": 5, "kind": "mesh face", "face": 7, "material": 0, "bucket": 381, "otz": 35357, "records": 1, "pixels": 315, "flags": []},
+    {"id": 6, "kind": "mesh face", "face": 8, "material": 0, "bucket": 354, "otz": 34083, "records": 1, "pixels": 222, "flags": []}
+  ],
+  "undrawn": [],
+  "undrawn_not_probed": 0,
+  "undrawn_unknown": 0,
+  "at": [
+    {"x": 160, "y": 120, "colour": "8c298c", "id": 1, "what": "draw", "draw": {"id": 1, "kind": "mesh face", "face": 1, "material": 0, "bucket": 364, "otz": 34568, "records": 1, "pixels": 9860, "flags": []}},
+    {"x": 2, "y": 2, "colour": "212939", "id": 0, "what": "no id"}
+  ],
+  "status": 0
+}

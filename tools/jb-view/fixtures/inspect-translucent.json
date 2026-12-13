@@ -1,0 +1,26 @@
+{
+  "tool": "jb-view",
+  "version": "0.8.0",
+  "input": {"path": "translucent.jbm", "kind": "mesh", "vertices": 8, "faces": 2, "materials": 2, "blended_materials": 2, "slots": [], "checker_slots": 0},
+  "settings": {"scale": 1, "geometry": "gte", "dither": false, "precise": false, "perspective": false, "subdivision": 0, "widescreen": false, "width": 320, "height": 240, "clear": "202838"},
+  "backend": "software",
+  "frame": {"width": 320, "height": 240},
+  "camera": {"eye": [64.50, 52.44, 82.12], "target": [0.00, 0.00, -10.00], "fov": 60.00, "near": 52.28, "far": 195.89, "centre": [0.00, 0.00, -10.00], "radius": 57.45},
+  "stats": {"draws": 1, "draws_recorded": 1, "draws_refused": 0, "console_draws": 0, "refused": 0, "refused_results": {"invalid argument": 0, "out of memory": 0, "unsupported": 0, "device lost": 0}, "first_refused": null,
+    "culled_back": 0, "culled_near": 0, "culled_far": 0, "culled_outside": 0, "empty": 0, "dropped_full": 0,
+    "faces": 2, "faces_recorded": 2, "faces_clipped": 0, "faces_subdivided": 0, "billboards_clipped": 0, "lines3d_clipped": 0,
+    "records": 2, "records_limit": 8192, "records_background": 0, "records_scene": 2, "records_overlay": 0,
+    "buckets": 1024, "bucket_nearest": 459, "bucket_farthest": 564},
+  "pixels": {"total": 76800, "drawn": 0, "no_id": 76800, "console": 0, "earlier": 0, "not_clear_colour": 16006},
+  "draws": [
+    {"id": 1, "kind": "mesh face", "face": 0, "material": 0, "bucket": 459, "otz": 39020, "records": 1, "pixels": 0, "flags": ["blended"], "pixels_unblended_in_place": 16006},
+    {"id": 2, "kind": "mesh face", "face": 1, "material": 1, "bucket": 564, "otz": 43987, "records": 1, "pixels": 0, "flags": ["blended"], "pixels_unblended_in_place": 785}
+  ],
+  "undrawn": [],
+  "undrawn_not_probed": 0,
+  "undrawn_unknown": 0,
+  "at": [
+    {"x": 160, "y": 120, "colour": "848c8c", "id": 0, "what": "no id"}
+  ],
+  "status": 0
+}

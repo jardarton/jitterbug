@@ -51,6 +51,8 @@ def check(block, jbview, wrong):
         wrong.append(name + ": inspect --json exited with %d" % run.returncode)
         return
     report = json.loads(run.stdout.decode("utf-8"))
+    # inspect --json gives "probes" only when one is asked for.
+    report.setdefault("probes", {"only_face": None, "opaque": False, "unblend_face": None})
     for key in SHARED + (["camera"] if mesh else []):
         if report.get(key) != state.get(key):
             wrong.append(name + ": " + key + " is not inspect --json's")

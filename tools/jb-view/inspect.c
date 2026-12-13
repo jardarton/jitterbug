@@ -292,8 +292,12 @@ static void json_report(const report *r)
     jv_json_input(stdout, v, cli->input, cli->scene.palette);
     printf(",\n  \"settings\": ");
     jv_json_settings(stdout, v, cli->scene.clear);
-    printf(",\n  \"probes\": ");
-    jv_json_probes(stdout, v, &cli->draw);
+    if (v->assets->kind == JV_MESH &&
+        (cli->draw.only_face >= 0 || cli->draw.opaque || cli->draw.unblend_face >= 0)) {
+        /* Only when asked for: without, the report is as before probes. */
+        printf(",\n  \"probes\": ");
+        jv_json_probes(stdout, v, &cli->draw);
+    }
     printf(",\n  \"backend\": ");
     jv_json_str(stdout, jb_backend_name(v->jb));
     printf(",\n  \"frame\": {\"width\": %d, \"height\": %d},\n", cap->width, cap->height);

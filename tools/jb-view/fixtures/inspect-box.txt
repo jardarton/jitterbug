@@ -1,0 +1,25 @@
+jb-view inspect box.jbm (jitterbug 0.8.0)
+input:    mesh, 29 vertices, 9 faces, 2 materials (1 blended), 1 texture slot
+  slot 0: rocks8.jbt, 32 x 32
+settings: 1x gte
+frame:    320 x 240, clear 202838
+backend:  software
+camera:   eye (82.94, 74.93, 118.45), target (0.00, 7.50, 0.00), fov 60.00, near 67.22, far 251.88
+model:    centre (0.00, 7.50, 0.00), radius 73.87, turned (0.00, 0.00, 0.00)
+calls:    1 draw call, 1 recorded, 0 refused; 0 console primitives
+refused:  0 calls
+faces:    9 given, 6 recorded, 0 clipped, 0 subdivided
+unrecorded: 3 culled back, 0 culled near, 0 culled far, 0 outside, 0 empty, 0 dropped (frame full)
+records:  6 of 8192: 0 background, 6 scene, 0 overlay
+buckets:  1024, nearest used 354, farthest used 477
+pixels:   76800: 15186 (19.8%) with a draw's ID, 0 console, 61614 no ID (the clear, or only blended writes); 18751 not the clear colour
+draws:    6 with an ID (id, kind, face, material, bucket, otz, records, pixels, flags)
+       1 mesh face     1    0    364   34568    1     9860  12.8%
+       2 mesh face     3    0    414   36881    1     4628   6.0%
+       3 mesh face     5    1    435   37892    1        0   0.0% blended (3611 with its blending off)
+       4 mesh face     6    0    477   39866    1      161   0.2%
+       5 mesh face     7    0    381   35357    1      315   0.4%
+       6 mesh face     8    0    354   34083    1      222   0.3%
+undrawn:  0 draws recorded primitives but show no pixel
+at (160, 120): colour 8c298c, id 1, mesh face 1 (material 0), bucket 364, otz 34568, records 1, flags none
+status:   0

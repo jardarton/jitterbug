@@ -1,0 +1,24 @@
+{
+  "tool": "jb-view",
+  "version": "0.8.0",
+  "input": {"path": "water4.jbt", "kind": "texture", "width": 16, "height": 16, "depth": 4, "palettes": 3, "palette": 2},
+  "settings": {"scale": 1, "geometry": "gte", "dither": false, "precise": false, "perspective": false, "subdivision": 0, "widescreen": false, "width": 320, "height": 240, "clear": "202838"},
+  "backend": "software",
+  "frame": {"width": 320, "height": 240},
+  "stats": {"draws": 1, "draws_recorded": 1, "draws_refused": 0, "console_draws": 0, "refused": 0, "refused_results": {"invalid argument": 0, "out of memory": 0, "unsupported": 0, "device lost": 0}, "first_refused": null,
+    "culled_back": 0, "culled_near": 0, "culled_far": 0, "culled_outside": 0, "empty": 0, "dropped_full": 0,
+    "faces": 0, "faces_recorded": 0, "faces_clipped": 0, "faces_subdivided": 0, "billboards_clipped": 0, "lines3d_clipped": 0,
+    "records": 1, "records_limit": 8192, "records_background": 0, "records_scene": 0, "records_overlay": 1,
+    "buckets": 1024, "bucket_nearest": -1, "bucket_farthest": -1},
+  "pixels": {"total": 76800, "drawn": 43264, "no_id": 33536, "console": 0, "earlier": 0, "not_clear_colour": 43264},
+  "draws": [
+    {"id": 1, "kind": "2D", "face": -1, "material": -1, "bucket": -1, "otz": 0, "records": 1, "pixels": 43264, "flags": []}
+  ],
+  "undrawn": [],
+  "undrawn_not_probed": 0,
+  "undrawn_unknown": 0,
+  "at": [
+    {"x": 160, "y": 120, "colour": "1852a5", "id": 1, "what": "draw", "draw": {"id": 1, "kind": "2D", "face": -1, "material": -1, "bucket": -1, "otz": 0, "records": 1, "pixels": 43264, "flags": []}}
+  ],
+  "status": 0
+}

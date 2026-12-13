@@ -202,6 +202,7 @@ struct jbi_vk {
     jbi_backend base; /* first: the interface */
     jbi_allocator alloc;
     jbi_vk_device dev;
+    jbi_vk_shared *shared; /* tests only (jbi_vk_options.shared); NULL when owned */
 
     jbi_vk_buffer vram;     /* device-local, JBI_VK_VRAM_BYTES */
     jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries, then scratch */
@@ -304,6 +305,18 @@ static inline int jbi_vk_zwin(const jbi_vk *s)
 
 /* batch.c */
 
+/* Creates the descriptor set layout and pipeline layout on dev. */
+VkResult jbi_vk_layouts_create(jbi_vk_device *dev, VkDescriptorSetLayout *set_layout,
+                               VkPipelineLayout *layout);
+
+/* Shared device/pipeline helpers (vk.c; tests only). */
+void jbi_vk_shared_lock(jbi_vk_shared *sh);
+void jbi_vk_shared_unlock(jbi_vk_shared *sh);
+jbi_vk_device *jbi_vk_shared_device(jbi_vk_shared *sh);
+VkDescriptorSetLayout jbi_vk_shared_set_layout(const jbi_vk_shared *sh);
+VkPipelineLayout jbi_vk_shared_layout(const jbi_vk_shared *sh);
+VkPipeline *jbi_vk_shared_pipe_slot(jbi_vk_shared *sh, int variant, int pipe);
+
 /* Creates the batches' command pools, staging and descriptor sets and the
    timeline semaphore (JBI_VK_OK or why not); destroy after a wait. */
 int jbi_vk_batches_create(jbi_vk *s);
@@ -380,6 +393,9 @@ int jbi_vk_pipelines_scaled(jbi_vk *s);
    scaled pass's with scaled, those not made yet: JBI_VK_OK or why not
    (logged). Kept like the others. */
 int jbi_vk_pipelines_depth(jbi_vk *s, int scaled);
+/* Returns pipeline `pipe`, lazily populating it from s->shared when
+   s->shared != NULL; VK_NULL_HANDLE on failure (which fails s). */
+VkPipeline jbi_vk_pipeline_get(jbi_vk *s, int pipe);
 void jbi_vk_pipelines_destroy(jbi_vk *s);
 
 /* draw.c: the queue of records (vk.c, "Drawing"). */

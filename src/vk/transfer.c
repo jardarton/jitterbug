@@ -545,10 +545,16 @@ static void scanout_dispatch(jbi_vk *s, const uint32_t *push, uint32_t push_size
 
     if (c == VK_NULL_HANDLE)
         return;
-    s->batches[s->open].reads_back = 1;
-    vk->CmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->layout, 0, 1,
-                              &s->readback_set, 0, NULL);
-    vk->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipes[JBI_VK_PIPE_SCANOUT]);
+    {
+        VkPipeline p = jbi_vk_pipeline_get(s, JBI_VK_PIPE_SCANOUT);
+
+        if (p == VK_NULL_HANDLE)
+            return;
+        s->batches[s->open].reads_back = 1;
+        vk->CmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->layout, 0, 1,
+                                  &s->readback_set, 0, NULL);
+        vk->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+    }
     vk->CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
     /* Tests: as if dropped (jbi_vk_options.drop_readbacks), so its mark
        is missing too (readback_wait). */

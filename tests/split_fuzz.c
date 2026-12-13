@@ -102,17 +102,6 @@ static i128 cross(P a, P b, P c)
     return (i128)(b.x - a.x) * (c.y - a.y) - (i128)(c.x - a.x) * (b.y - a.y);
 }
 
-static int edge_in(P a, P b, P s)
-{
-    i128 e = cross(a, b, s);
-
-    if (e != 0)
-        return e > 0;
-    /* On it: the left and top edges in (the interior to the right of, or
-       below, the edge). */
-    return b.y < a.y || (b.y == a.y && b.x > a.x);
-}
-
 static int separated(const P *t, const P *o)
 {
     i128 st = cross(t[0], t[1], t[2]);
@@ -140,40 +129,18 @@ static int tris_overlap(const P *a, const P *b)
     return !separated(a, b) && !separated(b, a);
 }
 
-static int tri_in(P a, P b, P c, P s)
-{
-    i128 o = cross(a, b, c);
-
-    if (o == 0)
-        return 0;
-    if (o < 0) {
-        P t = b;
-
-        b = c;
-        c = t;
-    }
-    return edge_in(a, b, s) && edge_in(b, c, s) && edge_in(c, a, s);
-}
-
 /* A primitive of the test: up to 2 polygons. */
 typedef struct {
     jbi_split_vertex v[2][JBI_SPLIT_MAX_IN];
     int n[2], count;
 } prim;
 
-static uint8_t cov[2][VW_MAX * SUB * VH_MAX * SUB]; /* by primitive */
+enum { GRID_CAP = VW_MAX * SUB * VH_MAX * SUB };
+static uint8_t *cov[2];      /* by primitive */
+static uint8_t *src_in[2];   /* strict interior count */
+static uint8_t *src_rule[2]; /* tie-rule bitmask per poly */
 
-static double dsqrt(double sq)
-{
-    double t = sq > 1 ? sq : 1;
-    int i;
-
-    for (i = 0; i < 60; ++i)
-        t = 0.5 * (t + sq / t);
-    return sq <= 0 ? 0 : t;
-}
-
-static double seg_dist(double px, double py, double ax, double ay, double bx, double by)
+static double seg_dist_sq(double px, double py, double ax, double ay, double bx, double by)
 {
     double dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy, t, ex, ey;
 
@@ -181,44 +148,18 @@ static double seg_dist(double px, double py, double ax, double ay, double bx, do
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     ex = ax + t * dx - px;
     ey = ay + t * dy - py;
-    return dsqrt(ex * ex + ey * ey);
+    return ex * ex + ey * ey;
 }
 
-/* Strictly inside convex polygon q (n vertices) in format f. */
-static int poly_in(const jbi_split_vertex *q, int n, int f, P s)
+/* The squared distance from (px, py) to polygon q's boundary, in pixels^2. */
+static double poly_dist_sq(const jbi_split_vertex *q, int n, int f, double px, double py)
 {
-    int i, pos_ = 0, neg = 0;
-
-    for (i = 0; i < n; ++i) {
-        i128 c = cross(pos(&q[i], f), pos(&q[(i + 1) % n], f), s);
-
-        pos_ += c > 0;
-        neg += c < 0;
-    }
-    return pos_ == n || neg == n;
-}
-
-/* Inside polygon q by the tie rule (its fan's triangles, which tile it):
-   how the console would count it. */
-static int poly_rule(const jbi_split_vertex *q, int n, int f, P s)
-{
-    int i;
-
-    for (i = 1; i + 1 < n; ++i)
-        if (tri_in(pos(&q[0], f), pos(&q[i], f), pos(&q[i + 1], f), s))
-            return 1;
-    return 0;
-}
-
-/* The distance from (px, py) to polygon q's boundary, in pixels. */
-static double poly_dist(const jbi_split_vertex *q, int n, int f, double px, double py)
-{
-    double one = f ? 256.0 : 1.0, d = 1e18;
+    double one = f ? 256.0 : 1.0, d = 1e36;
     int i;
 
     for (i = 0; i < n; ++i) {
         P a = pos(&q[i], f), b = pos(&q[(i + 1) % n], f);
-        double dd = seg_dist(px, py, a.x / one, a.y / one, b.x / one, b.y / one);
+        double dd = seg_dist_sq(px, py, a.x / one, a.y / one, b.x / one, b.y / one);
 
         d = dd < d ? dd : d;
     }
@@ -297,6 +238,185 @@ static int clampi(int64_t a, int lo, int hi)
     return a < lo ? lo : a > hi ? hi : (int)a;
 }
 
+static int fits_i64(P p)
+{
+    return p.x >= -500000000LL && p.x <= 500000000LL && p.y >= -500000000LL && p.y <= 500000000LL;
+}
+
+static int64_t edge_bias(P a, P b)
+{
+    return (b.y < a.y || (b.y == a.y && b.x > a.x)) ? 0 : -1;
+}
+
+/* Rasterises triangle (c0, c1, c2) with the tie rule over [ax0..ax1] x
+   [ay0..ay1] into dst: if bit == 0, saturating increment; else OR with bit.
+   Uses incremental int64_t edge stepping when coordinates fit without
+   overflow, falling back to exact __int128 stepping otherwise. */
+static void raster_tri(P c0, P c1, P c2, const window *view, int f, int sw, int ax0, int ax1,
+                       int ay0, int ay1, uint8_t *dst, uint8_t bit)
+{
+    i128 o = cross(c0, c1, c2);
+    int64_t one = f ? 256 : 1, step = f ? 256 / SUB : 1;
+    int64_t bx0, bx1, by0, by1;
+    int sub = f ? SUB : 1, sx0, sx1, sy0, sy1, x, y;
+    P s0;
+
+    if (o == 0)
+        return;
+    if (o < 0) {
+        P tmp = c1;
+
+        c1 = c2;
+        c2 = tmp;
+    }
+    bx0 = c0.x < c1.x ? c0.x : c1.x, bx0 = c2.x < bx0 ? c2.x : bx0;
+    bx1 = c0.x > c1.x ? c0.x : c1.x, bx1 = c2.x > bx1 ? c2.x : bx1;
+    by0 = c0.y < c1.y ? c0.y : c1.y, by0 = c2.y < by0 ? c2.y : by0;
+    by1 = c0.y > c1.y ? c0.y : c1.y, by1 = c2.y > by1 ? c2.y : by1;
+    sx0 = clampi((bx0 / one - 1 - view->x0) * sub, ax0, ax1);
+    sx1 = clampi((bx1 / one + 2 - view->x0) * sub, ax0, ax1);
+    sy0 = clampi((by0 / one - 1 - view->y0) * sub, ay0, ay1);
+    sy1 = clampi((by1 / one + 2 - view->y0) * sub, ay0, ay1);
+    if (sx0 > sx1 || sy0 > sy1)
+        return;
+    s0 = sample(view, f, sx0, sy0);
+    if (fits_i64(c0) && fits_i64(c1) && fits_i64(c2) && fits_i64(s0)) {
+        int64_t dx0 = -(c1.y - c0.y) * step, dy0 = (c1.x - c0.x) * step;
+        int64_t dx1 = -(c2.y - c1.y) * step, dy1 = (c2.x - c1.x) * step;
+        int64_t dx2 = -(c0.y - c2.y) * step, dy2 = (c0.x - c2.x) * step;
+        int64_t r0 = (int64_t)cross(c0, c1, s0) + edge_bias(c0, c1);
+        int64_t r1 = (int64_t)cross(c1, c2, s0) + edge_bias(c1, c2);
+        int64_t r2 = (int64_t)cross(c2, c0, s0) + edge_bias(c2, c0);
+
+        for (y = sy0; y <= sy1; ++y, r0 += dy0, r1 += dy1, r2 += dy2) {
+            int64_t e0 = r0, e1 = r1, e2 = r2;
+            uint8_t *row = dst + (size_t)y * (size_t)sw;
+
+            for (x = sx0; x <= sx1; ++x, e0 += dx0, e1 += dx1, e2 += dx2)
+                if ((e0 | e1 | e2) >= 0) {
+                    if (bit)
+                        row[x] |= bit;
+                    else if (row[x] < 255)
+                        ++row[x];
+                }
+        }
+    } else {
+        i128 dx0 = -(i128)(c1.y - c0.y) * step, dy0 = (i128)(c1.x - c0.x) * step;
+        i128 dx1 = -(i128)(c2.y - c1.y) * step, dy1 = (i128)(c2.x - c1.x) * step;
+        i128 dx2 = -(i128)(c0.y - c2.y) * step, dy2 = (i128)(c0.x - c2.x) * step;
+        i128 r0 = cross(c0, c1, s0) + edge_bias(c0, c1);
+        i128 r1 = cross(c1, c2, s0) + edge_bias(c1, c2);
+        i128 r2 = cross(c2, c0, s0) + edge_bias(c2, c0);
+
+        for (y = sy0; y <= sy1; ++y, r0 += dy0, r1 += dy1, r2 += dy2) {
+            i128 e0 = r0, e1 = r1, e2 = r2;
+            uint8_t *row = dst + (size_t)y * (size_t)sw;
+
+            for (x = sx0; x <= sx1; ++x, e0 += dx0, e1 += dx1, e2 += dx2)
+                if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
+                    if (bit)
+                        row[x] |= bit;
+                    else if (row[x] < 255)
+                        ++row[x];
+                }
+        }
+    }
+}
+
+/* Increments dst for every sample strictly inside convex polygon q (n verts). */
+static void raster_poly_in(const jbi_split_vertex *q, int n, const window *view, int f, int sw,
+                           int sh, uint8_t *dst)
+{
+    P pts[JBI_SPLIT_MAX_IN];
+    int64_t one = f ? 256 : 1, step = f ? 256 / SUB : 1;
+    int64_t bx0, bx1, by0, by1;
+    int sub = f ? SUB : 1, sx0, sx1, sy0, sy1, i, x, y, all_i64 = 1;
+    P s0;
+
+    if (n < 3)
+        return;
+    for (i = 0; i < n; ++i) {
+        pts[i] = pos(&q[i], f);
+        all_i64 &= fits_i64(pts[i]);
+    }
+    bx0 = bx1 = pts[0].x;
+    by0 = by1 = pts[0].y;
+    for (i = 1; i < n; ++i) {
+        if (pts[i].x < bx0) bx0 = pts[i].x;
+        if (pts[i].x > bx1) bx1 = pts[i].x;
+        if (pts[i].y < by0) by0 = pts[i].y;
+        if (pts[i].y > by1) by1 = pts[i].y;
+    }
+    sx0 = clampi((bx0 / one - 1 - view->x0) * sub, 0, sw - 1);
+    sx1 = clampi((bx1 / one + 2 - view->x0) * sub, 0, sw - 1);
+    sy0 = clampi((by0 / one - 1 - view->y0) * sub, 0, sh - 1);
+    sy1 = clampi((by1 / one + 2 - view->y0) * sub, 0, sh - 1);
+    if (sx0 > sx1 || sy0 > sy1)
+        return;
+    s0 = sample(view, f, sx0, sy0);
+    if (all_i64 && fits_i64(s0)) {
+        int64_t r[JBI_SPLIT_MAX_IN], dx[JBI_SPLIT_MAX_IN], dy[JBI_SPLIT_MAX_IN];
+
+        for (i = 0; i < n; ++i) {
+            P a = pts[i], b = pts[(i + 1) % n];
+
+            dx[i] = -(b.y - a.y) * step;
+            dy[i] = (b.x - a.x) * step;
+            r[i] = (int64_t)cross(a, b, s0);
+        }
+        for (y = sy0; y <= sy1; ++y) {
+            int64_t e[JBI_SPLIT_MAX_IN];
+            uint8_t *row = dst + (size_t)y * (size_t)sw;
+
+            for (i = 0; i < n; ++i)
+                e[i] = r[i];
+            for (x = sx0; x <= sx1; ++x) {
+                int pos_ = 0, neg = 0;
+
+                for (i = 0; i < n; ++i) {
+                    pos_ += e[i] > 0;
+                    neg += e[i] < 0;
+                    e[i] += dx[i];
+                }
+                if (pos_ == n || neg == n)
+                    ++row[x];
+            }
+            for (i = 0; i < n; ++i)
+                r[i] += dy[i];
+        }
+    } else {
+        i128 r[JBI_SPLIT_MAX_IN], dx[JBI_SPLIT_MAX_IN], dy[JBI_SPLIT_MAX_IN];
+
+        for (i = 0; i < n; ++i) {
+            P a = pts[i], b = pts[(i + 1) % n];
+
+            dx[i] = -(i128)(b.y - a.y) * step;
+            dy[i] = (i128)(b.x - a.x) * step;
+            r[i] = cross(a, b, s0);
+        }
+        for (y = sy0; y <= sy1; ++y) {
+            i128 e[JBI_SPLIT_MAX_IN];
+            uint8_t *row = dst + (size_t)y * (size_t)sw;
+
+            for (i = 0; i < n; ++i)
+                e[i] = r[i];
+            for (x = sx0; x <= sx1; ++x) {
+                int pos_ = 0, neg = 0;
+
+                for (i = 0; i < n; ++i) {
+                    pos_ += e[i] > 0;
+                    neg += e[i] < 0;
+                    e[i] += dx[i];
+                }
+                if (pos_ == n || neg == n)
+                    ++row[x];
+            }
+            for (i = 0; i < n; ++i)
+                r[i] += dy[i];
+        }
+    }
+}
+
 /* Splits np primitives (2: sharing an edge) in view and checks them. */
 static void run(const jbi_split_view *full, const window *win, const prim *pr, int np, tally *t)
 {
@@ -346,119 +466,143 @@ static void run(const jbi_split_view *full, const window *win, const prim *pr, i
                     }
             }
 
-        for (a = 0; a < np; ++a)
-            memset(cov[a], 0, (size_t)sw * sh);
+        for (a = 0; a < np; ++a) {
+            size_t total = (size_t)sw * (size_t)sh;
+
+            memset(cov[a], 0, total);
+            memset(src_in[a], 0, total);
+            memset(src_rule[a], 0, total);
+            for (k = 0; k < pr[a].count; ++k) {
+                int m;
+
+                raster_poly_in(pr[a].v[k], pr[a].n[k], view, f, sw, sh, src_in[a]);
+                for (m = 1; m + 1 < pr[a].n[k]; ++m)
+                    raster_tri(pos(&pr[a].v[k][0], f), pos(&pr[a].v[k][m], f),
+                               pos(&pr[a].v[k][m + 1], f), view, f, sw, 0, sw - 1, 0, sh - 1,
+                               src_rule[a], (uint8_t)(1u << k));
+            }
+        }
         for (i = 0; i < npieces; ++i) {
             const piece *p = &pieces[i];
-            int tri;
+            int tri, ax0 = 0, ax1 = sw - 1, ay0 = 0, ay1 = sh - 1;
 
             if (!(p->passes & (f ? JBI_SPLIT_PASS_PRECISE : JBI_SPLIT_PASS_1X)))
                 continue;
-            for (tri = 0; tri < p->n - 2; ++tri) {
-                P c0 = pos(&p->v[tri], f), c1 = pos(&p->v[tri + 1], f), c2 = pos(&p->v[tri + 2], f);
-                int64_t bx0 = c0.x, bx1 = c0.x, by0 = c0.y, by1 = c0.y;
-                int ax0 = 0, ax1 = sw - 1, ay0 = 0, ay1 = sh - 1, sx0, sx1, sy0, sy1;
-
-                bx0 = c1.x < bx0 ? c1.x : bx0, bx0 = c2.x < bx0 ? c2.x : bx0;
-                bx1 = c1.x > bx1 ? c1.x : bx1, bx1 = c2.x > bx1 ? c2.x : bx1;
-                by0 = c1.y < by0 ? c1.y : by0, by0 = c2.y < by0 ? c2.y : by0;
-                by1 = c1.y > by1 ? c1.y : by1, by1 = c2.y > by1 ? c2.y : by1;
-                if (p->has_area) {
-                    ax0 = (p->area.x0 - view->x0) * sub;
-                    ax1 = (p->area.x1 - view->x0 + 1) * sub - 1;
-                    ay0 = (p->area.y0 - view->y0) * sub;
-                    ay1 = (p->area.y1 - view->y0 + 1) * sub - 1;
-                    ax0 = ax0 < 0 ? 0 : ax0;
-                    ay0 = ay0 < 0 ? 0 : ay0;
-                    ax1 = ax1 > sw - 1 ? sw - 1 : ax1;
-                    ay1 = ay1 > sh - 1 ? sh - 1 : ay1;
-                    if (ax0 > ax1 || ay0 > ay1)
-                        continue;
-                }
-                sx0 = clampi((bx0 / one - 1 - view->x0) * sub, ax0, ax1);
-                sx1 = clampi((bx1 / one + 2 - view->x0) * sub, ax0, ax1);
-                sy0 = clampi((by0 / one - 1 - view->y0) * sub, ay0, ay1);
-                sy1 = clampi((by1 / one + 2 - view->y0) * sub, ay0, ay1);
-                for (y = sy0; y <= sy1; ++y)
-                    for (x = sx0; x <= sx1; ++x)
-                        if (tri_in(c0, c1, c2, sample(view, f, x, y))) {
-                            uint8_t *c = &cov[p->prim][(size_t)y * sw + x];
-
-                            *c = (uint8_t)(*c < 255 ? *c + 1 : 255);
-                        }
+            if (p->has_area) {
+                ax0 = (p->area.x0 - view->x0) * sub;
+                ax1 = (p->area.x1 - view->x0 + 1) * sub - 1;
+                ay0 = (p->area.y0 - view->y0) * sub;
+                ay1 = (p->area.y1 - view->y0 + 1) * sub - 1;
+                ax0 = ax0 < 0 ? 0 : ax0;
+                ay0 = ay0 < 0 ? 0 : ay0;
+                ax1 = ax1 > sw - 1 ? sw - 1 : ax1;
+                ay1 = ay1 > sh - 1 ? sh - 1 : ay1;
+                if (ax0 > ax1 || ay0 > ay1)
+                    continue;
             }
+            for (tri = 0; tri < p->n - 2; ++tri)
+                raster_tri(pos(&p->v[tri], f), pos(&p->v[tri + 1], f), pos(&p->v[tri + 2], f),
+                           view, f, sw, ax0, ax1, ay0, ay1, cov[p->prim], 0);
         }
         for (y = 0; y < sh; ++y)
             for (x = 0; x < sw; ++x) {
-                P s = sample(view, f, x, y);
+                size_t idx = (size_t)y * (size_t)sw + (size_t)x;
                 int nsrc_all = 0, got_all = 0;
-                double px = f ? s.x / 256.0 : (double)s.x, py = f ? s.y / 256.0 : (double)s.y;
 
                 for (a = 0; a < np; ++a) {
-                    int nsrc = 0, nrule = 0, nloose = 0, got = cov[a][(size_t)y * sw + x];
-                    double d = 1e18;
+                    int nsrc = src_in[a][idx];
+                    uint8_t rmask = src_rule[a][idx];
+                    int nrule = (rmask & 1) + ((rmask >> 1) & 1);
+                    int got = cov[a][idx];
 
-                    for (k = 0; k < pr[a].count; ++k) {
-                        int in = poly_in(pr[a].v[k], pr[a].n[k], f, s);
-
-                        nsrc += in;
-                        nrule += poly_rule(pr[a].v[k], pr[a].n[k], f, s);
-                        if (overlapping[a]) /* a unit around each, where they overlap */
-                            nloose += in || poly_dist(pr[a].v[k], pr[a].n[k], f, px, py) <
-                                                (f ? 0.02 : 1.0);
-                    }
                     nsrc_all += nrule;
                     got_all += got;
-                    if (got > (nloose > 1 ? nloose : 1) && !twice++ && getenv("SPLIT_FUZZ_VERBOSE"))
-                        printf("    twice at f%d (%lld, %lld): %d of %d\n", f, (long long)s.x,
-                               (long long)s.y, got, nrule);
+                    if (got > 1) {
+                        int nloose = 0;
+
+                        if (overlapping[a]) {
+                            P s = sample(view, f, x, y);
+                            double px = f ? s.x / 256.0 : (double)s.x;
+                            double py = f ? s.y / 256.0 : (double)s.y;
+                            double thresh_sq = f ? 0.02 * 0.02 : 1.0;
+
+                            for (k = 0; k < pr[a].count; ++k)
+                                nloose += (rmask & (1u << k)) != 0 ||
+                                          poly_dist_sq(pr[a].v[k], pr[a].n[k], f, px, py) <
+                                              thresh_sq;
+                        }
+                        if (got > (nloose > 1 ? nloose : 1) && !twice++ &&
+                            getenv("SPLIT_FUZZ_VERBOSE")) {
+                            P s = sample(view, f, x, y);
+
+                            printf("    twice at f%d (%lld, %lld): %d of %d\n", f, (long long)s.x,
+                                   (long long)s.y, got, nrule);
+                        }
+                    }
                     /* A polygon cannot reach column 1023 (jitterbug.h, 2D
                        drawing). */
-                    if (nsrc == 0 || got >= 1 || px >= 1023)
+                    if (nsrc == 0 || got >= 1)
                         continue;
-                    for (k = 0; k < pr[a].count; ++k)
-                        for (i = 0; i < pr[a].n[k]; ++i) {
-                            const jbi_split_vertex *e0 = &pr[a].v[k][i],
-                                                   *e1 = &pr[a].v[k][(i + 1) % pr[a].n[k]];
-                            P q0 = pos(e0, f), q1 = pos(e1, f);
-                            double dd;
+                    {
+                        P s = sample(view, f, x, y);
+                        double px = f ? s.x / 256.0 : (double)s.x;
+                        double py = f ? s.y / 256.0 : (double)s.y;
+                        double dsq = 1e36;
 
-                            if (!overlapping[a] && inner_edge(&pr[a], k, i))
-                                continue;
-                            dd = seg_dist(px, py, (double)q0.x / (double)one,
-                                          (double)q0.y / (double)one, (double)q1.x / (double)one,
-                                          (double)q1.y / (double)one);
-                            d = dd < d ? dd : d;
-                        }
-                    if (d > 1.5 && !missing++ && getenv("SPLIT_FUZZ_VERBOSE"))
-                        printf("    missing at f%d (%lld, %lld)\n", f, (long long)s.x,
-                               (long long)s.y);
+                        if (px >= 1023)
+                            continue;
+                        for (k = 0; k < pr[a].count; ++k)
+                            for (i = 0; i < pr[a].n[k]; ++i) {
+                                const jbi_split_vertex *e0 = &pr[a].v[k][i],
+                                                       *e1 = &pr[a].v[k][(i + 1) % pr[a].n[k]];
+                                P q0 = pos(e0, f), q1 = pos(e1, f);
+                                double dd;
+
+                                if (!overlapping[a] && inner_edge(&pr[a], k, i))
+                                    continue;
+                                dd = seg_dist_sq(px, py, (double)q0.x / (double)one,
+                                                 (double)q0.y / (double)one,
+                                                 (double)q1.x / (double)one,
+                                                 (double)q1.y / (double)one);
+                                dsq = dd < dsq ? dd : dsq;
+                            }
+                        if (dsq > 2.25 && !missing++ && getenv("SPLIT_FUZZ_VERBOSE"))
+                            printf("    missing at f%d (%lld, %lld)\n", f, (long long)s.x,
+                                   (long long)s.y);
+                    }
                 }
                 if (np == 2 && got_all > (nsrc_all > 1 ? nsrc_all : 1))
                     ++cross_twice;
                 /* A pair sharing an edge: their union covered well inside,
                    along the shared edge too. */
-                if (np == 2 && got_all == 0 && px < 1023 &&
-                    (poly_in(pr[0].v[0], 3, f, s) || poly_in(pr[1].v[0], 3, f, s) ||
-                     poly_rule(pr[0].v[0], 3, f, s) || poly_rule(pr[1].v[0], 3, f, s))) {
-                    double d = 1e18;
-                    int m;
+                if (np == 2 && got_all == 0 &&
+                    (src_in[0][idx] || src_in[1][idx] || src_rule[0][idx] || src_rule[1][idx])) {
+                    P s = sample(view, f, x, y);
+                    double px = f ? s.x / 256.0 : (double)s.x;
+                    double py = f ? s.y / 256.0 : (double)s.y;
 
-                    for (a = 0; a < 2; ++a)
-                        for (m = 0; m < 3; ++m) {
-                            P q0 = pos(&pr[a].v[0][m], f), q1 = pos(&pr[a].v[0][(m + 1) % 3], f);
-                            double dd;
+                    if (px < 1023) {
+                        double dsq = 1e36;
+                        int m;
 
-                            if (m == 0) /* a b, the shared edge */
-                                continue;
-                            dd = seg_dist(px, py, (double)q0.x / (double)one,
-                                          (double)q0.y / (double)one, (double)q1.x / (double)one,
-                                          (double)q1.y / (double)one);
-                            d = dd < d ? dd : d;
-                        }
-                    if (d > 1.5 && !missing++ && getenv("SPLIT_FUZZ_VERBOSE"))
-                        printf("    union missing at f%d (%lld, %lld)\n", f, (long long)s.x,
-                               (long long)s.y);
+                        for (a = 0; a < 2; ++a)
+                            for (m = 0; m < 3; ++m) {
+                                P q0 = pos(&pr[a].v[0][m], f),
+                                  q1 = pos(&pr[a].v[0][(m + 1) % 3], f);
+                                double dd;
+
+                                if (m == 0) /* a b, the shared edge */
+                                    continue;
+                                dd = seg_dist_sq(px, py, (double)q0.x / (double)one,
+                                                 (double)q0.y / (double)one,
+                                                 (double)q1.x / (double)one,
+                                                 (double)q1.y / (double)one);
+                                dsq = dd < dsq ? dd : dsq;
+                            }
+                        if (dsq > 2.25 && !missing++ && getenv("SPLIT_FUZZ_VERBOSE"))
+                            printf("    union missing at f%d (%lld, %lld)\n", f, (long long)s.x,
+                                   (long long)s.y);
+                    }
                 }
             }
     }
@@ -898,6 +1042,14 @@ int main(void)
     const char *only = getenv("SPLIT_FUZZ_KIND");
     int kind = only != NULL ? atoi(only) : -1;
 
+    for (i = 0; i < 2; ++i) {
+        cov[i] = malloc(GRID_CAP);
+        src_in[i] = malloc(GRID_CAP);
+        src_rule[i] = malloc(GRID_CAP);
+        if (cov[i] == NULL || src_in[i] == NULL || src_rule[i] == NULL)
+            return 1;
+    }
+
     passed_through_settled();
     memset(&t, 0, sizeof t);
     fixtures(&t);
@@ -934,5 +1086,10 @@ int main(void)
     check("(N) no sample of a primitive twice", t.twice, 0);
     check("(C) every sample well inside covered", t.missing, 0);
     check("(E) no sample twice across a shared edge", t.cross_twice, 0);
+    for (i = 0; i < 2; ++i) {
+        free(cov[i]);
+        free(src_in[i]);
+        free(src_rule[i]);
+    }
     return finish("split_fuzz");
 }

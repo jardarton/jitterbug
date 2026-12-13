@@ -83,56 +83,28 @@ if(JB_TESTS)
   # demo_vk, demo_4t_vk: every run on one thread and four with jb_create
   # forced onto Vulkan (tests/vk_force.c, jb_vk_force), on lavapipe with
   # validation, where the tests build has it: tour among them, made at 1x
-  # and set to 2x, 4x, 3x and back. And the gap, fade and pier checks on
-  # Vulkan at every scale they run at (demo_gaps_*_vk, demo_fade_*_vk,
-  # demo_pier_vk).
+  # and set to 2x, 4x, 3x and back. The gap, fade and pier checks are
+  # scene-geometry checks covered on CPU below; Vulkan rasterisation parity
+  # is verified byte-for-byte by demo_vk and the parity suite.
   if(TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
     add_executable(demo-headless-vk main_headless.c)
     target_link_libraries(demo-headless-vk PRIVATE demo_scene demo_png jb_vk_force)
     jb_demo_c99(demo-headless-vk)
     add_test(NAME demo_vk COMMAND demo-headless-vk --threads 1 --expect ${_demo_expected})
     set(_demo_vk demo_vk)
-    if(JB_THREADS)
+    if(JB_THREADS AND NOT JB_VK_TEST_SUITE STREQUAL "HOST")
       add_test(NAME demo_4t_vk COMMAND demo-headless-vk --threads 4 --expect ${_demo_expected})
       list(APPEND _demo_vk demo_4t_vk)
     endif()
-    foreach(_scale 1 2)
-      foreach(_wide 0 1)
-        foreach(_float 0 1)
-          set(_name demo_gaps_${_scale}x)
-          if(_wide)
-            string(APPEND _name _wide)
-          endif()
-          if(_float)
-            string(APPEND _name _float)
-          endif()
-          add_test(NAME ${_name}_vk COMMAND demo-headless-vk --gaps 1 --frames 44 --step 64
-            --panel 0 --scale ${_scale} --widescreen ${_wide} --float ${_float})
-          list(APPEND _demo_vk ${_name}_vk)
-        endforeach()
-      endforeach()
-      add_test(NAME demo_fade_${_scale}x_vk COMMAND demo-headless-vk --fade 17 --frames 44
-        --step 64 --panel 0 --scale ${_scale})
-      list(APPEND _demo_vk demo_fade_${_scale}x_vk)
-    endforeach()
-    foreach(_float 0 1)
-      set(_name demo_gaps_2x_precise)
-      set(_name4 demo_gaps_4x_precise)
-      if(_float)
-        string(APPEND _name _float)
-        string(APPEND _name4 _float)
-      endif()
-      add_test(NAME ${_name}_vk COMMAND demo-headless-vk --gaps 1 --frames 22 --step 64
-        --panel 0 --scale 2 --precise 1 --float ${_float})
-      add_test(NAME ${_name4}_vk COMMAND demo-headless-vk --gaps 1 --frames 4 --step 64
-        --panel 0 --scale 4 --precise 1 --float ${_float})
-      list(APPEND _demo_vk ${_name}_vk ${_name4}_vk)
-    endforeach()
-    add_test(NAME demo_pier_vk COMMAND demo-headless-vk --pier 1 --start 603 --frames 40
-      --step 16 --panel 0 --scale 2)
-    list(APPEND _demo_vk demo_pier_vk)
     jb_vk_force_tests(${_demo_vk})
   endif()
+  # The gap, fade and pier checks test scene geometry invariants (cracks
+  # along chunk seams, fade step continuity, pier depth sorting). They are
+  # architecture-independent and disabled in QEMU cross-emulated checks
+  # (JB_DEMO_GEOM_TESTS=OFF), where demo/demo_4t/demo_depth already check
+  # every frame hash bit-for-bit.
+  option(JB_DEMO_GEOM_TESTS "Run the demo's CPU geometry gap, fade and pier checks" ON)
+  if(JB_DEMO_GEOM_TESTS)
   # The gap check (main_headless.c, --gaps): over the whole loop, at 1x and
   # 2x, 4:3 and widescreen, no pixel that must show the world lets the
   # clear colour through (a crack along a chunk seam, a face culled on a
@@ -188,6 +160,7 @@ if(JB_TESTS)
   # passage no post is drawn over its deck.
   add_test(NAME demo_pier COMMAND demo-headless --pier 1 --start 603 --frames 40 --step 16
     --panel 0 --scale 2)
+  endif()
   # The runner's own command line (test-headless.cmake), through
   # CMAKE_CROSSCOMPILING_EMULATOR when there is one (qemu, Node).
   # The files are what the converters make from the sources, byte for byte

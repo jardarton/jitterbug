@@ -1020,15 +1020,23 @@ static int read_expected(const char *path, expected *e, int *n)
 int main(int argc, char **argv)
 {
     expected want[MAX_EXPECTED];
-    int nwant = 0, record = 0, i = 1, si, scale, options, k, cases = 0, bad = 0;
+    int nwant = 0, record = 0, short_run = 0, i = 1, si, scale, options, k, cases = 0, bad = 0;
     const char *path;
 
-    if (i < argc && strcmp(argv[i], "--record") == 0) {
-        record = 1;
-        ++i;
+    while (i < argc && strncmp(argv[i], "--", 2) == 0) {
+        if (strcmp(argv[i], "--record") == 0) {
+            record = 1;
+            ++i;
+        } else if (strcmp(argv[i], "--short") == 0) {
+            short_run = 1;
+            ++i;
+        } else {
+            fprintf(stderr, "usage: determinism_threads [--record] [--short] EXPECTED SEED_TRACE...\n");
+            return 2;
+        }
     }
     if (i >= argc) {
-        fprintf(stderr, "usage: determinism_threads [--record] EXPECTED SEED_TRACE...\n");
+        fprintf(stderr, "usage: determinism_threads [--record] [--short] EXPECTED SEED_TRACE...\n");
         return 2;
     }
     path = argv[i++];
@@ -1053,11 +1061,39 @@ int main(int argc, char **argv)
                 int cut0 = cases % CUTS, differ = 0;
                 expected *e = NULL;
 
+                static const int short_counts[] = {1, 4};
+                int nruns, run_threads[COUNTS + 1], run_cycling[COUNTS + 1];
+
+#ifdef JB_TEST_SINGLE_THREADED
+                (void)short_counts;
+                (void)short_run;
+                /* Single-threaded builds clamp every thread count to 1; run
+                   once per GP0 cut mode (requesting >1 on k=1,2 so clamping is
+                   still checked) instead of repeating 7 identical 1t runs. */
+                nruns = CUTS;
+                for (k = 0; k < nruns; ++k) {
+                    run_threads[k] = thread_counts[k];
+                    run_cycling[k] = 0;
+                }
+#else
+                if (short_run) {
+                    nruns = (int)(sizeof short_counts / sizeof short_counts[0]);
+                    for (k = 0; k < nruns; ++k) {
+                        run_threads[k] = short_counts[k];
+                        run_cycling[k] = 0;
+                    }
+                } else {
+                    nruns = COUNTS + 1;
+                    for (k = 0; k <= COUNTS; ++k) {
+                        run_cycling[k] = k == COUNTS;
+                        run_threads[k] = run_cycling[k] ? 0 : thread_counts[k];
+                    }
+                }
+#endif
                 fewer.in_case = 0;
-                for (k = 0; k <= COUNTS; ++k) {
-                    int cycling = k == COUNTS;
-                    int threads = cycling ? 0 : thread_counts[k];
-                    got[k] = draw_case(s, scale, options, threads, (cut0 + k) % CUTS, cycling);
+                for (k = 0; k < nruns; ++k) {
+                    got[k] = draw_case(s, scale, options, run_threads[k], (cut0 + k) % CUTS,
+                                       run_cycling[k]);
                     differ |= got[k] != got[0];
                 }
                 ++cases;
@@ -1092,25 +1128,25 @@ int main(int argc, char **argv)
                 e->used = 1;
                 printf("%-12s %dx options %-3s %016llx", s->name, scale, opt,
                        (unsigned long long)e->hash);
-                for (k = 0; k <= COUNTS; ++k)
+                for (k = 0; k < nruns; ++k)
                     if (got[k] != e->hash)
                         break;
-                if (k > COUNTS) {
+                if (k >= nruns) {
                     printf(" ok\n");
                     continue;
                 }
                 printf(" FAIL\n");
                 ++bad;
-                for (k = 0; k <= COUNTS; ++k) {
+                for (k = 0; k < nruns; ++k) {
                     int cut = (cut0 + k) % CUTS;
                     if (got[k] == e->hash)
                         continue;
-                    if (k == COUNTS)
+                    if (run_cycling[k])
                         printf("    threads changing (1, 16, 2, 8, 3, 4), cut %s: %016llx\n",
                                cut_names[cut], (unsigned long long)got[k]);
                     else
-                        printf("    %2d thread%s, cut %s: %016llx\n", thread_counts[k],
-                               thread_counts[k] == 1 ? " " : "s", cut_names[cut],
+                        printf("    %2d thread%s, cut %s: %016llx\n", run_threads[k],
+                               run_threads[k] == 1 ? " " : "s", cut_names[cut],
                                (unsigned long long)got[k]);
                 }
             }

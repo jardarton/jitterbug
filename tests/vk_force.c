@@ -61,6 +61,20 @@ static long undrawn;
 /* The contexts on Vulkan not destroyed yet. */
 static jb_context **live;
 static size_t nlive, cap_live;
+static jbi_vk_shared *shared_vk;
+static int shared_vk_tried;
+
+static jbi_vk_shared *get_shared_vk(void)
+{
+    if (!shared_vk_tried) {
+        shared_vk_tried = 1;
+        /* Intentionally kept alive in shared_vk until process exit: Khronos'
+           validation layer destroys its static state before atexit handlers
+           run and forbids Vulkan calls inside atexit(). */
+        shared_vk = jbi_vk_shared_create(NULL, NULL);
+    }
+    return shared_vk;
+}
 
 static long undrawn_of(jb_context *jb)
 {
@@ -93,6 +107,16 @@ __attribute__((constructor)) static void report_at_exit(void)
     atexit(report);
 }
 
+/* jb_vulkan sharing the process's Vulkan device and pipelines. */
+static void shared_vulkan(jb_backend_request *request)
+{
+    jbi_vk_options opt;
+
+    memset(&opt, 0, sizeof opt);
+    opt.shared = get_shared_vk();
+    jbi_vk_request(request, &opt);
+}
+
 /* jb_vulkan with every rectangle counted as not drawn. */
 static void phantom_vulkan(jb_backend_request *request)
 {
@@ -100,6 +124,7 @@ static void phantom_vulkan(jb_backend_request *request)
 
     memset(&phantom, 0, sizeof phantom);
     phantom.phantom_rects = 1;
+    phantom.shared = get_shared_vk();
     jbi_vk_request(request, &phantom);
 }
 
@@ -113,7 +138,12 @@ jb_context *__wrap_jb_create(const jb_config *config, jb_result *result)
         c = *config;
     else
         memset(&c, 0, sizeof c); /* jb_create's defaults */
-    c.backend = e != NULL && strcmp(e, "1") == 0 ? phantom_vulkan : jb_vulkan;
+    if (e != NULL && strcmp(e, "1") == 0)
+        c.backend = phantom_vulkan;
+    else if (c.backend_device != NULL && c.backend_device[0] != '\0')
+        c.backend = jb_vulkan;
+    else
+        c.backend = shared_vulkan;
     c.backend_fallback = 0;
     jb = __real_jb_create(&c, result);
     if (jb != NULL && jb_backend(jb) != JB_BACKEND_VULKAN) {

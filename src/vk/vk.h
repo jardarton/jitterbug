@@ -79,6 +79,8 @@ typedef struct jbi_vk_fault {
 
 enum { JBI_VK_FAULTS = 4 };
 
+typedef struct jbi_vk_shared jbi_vk_shared;
+
 typedef struct jbi_vk_options {
     /* The device to use (above, "Choosing the device"); NULL takes the
        configuration's backend_device, then JB_VULKAN_DEVICE, and without
@@ -154,6 +156,12 @@ typedef struct jbi_vk_options {
        the console's depths never reach, is tested too
        (backend_select.h, vk-no-depth-share). */
     int no_depth_share;
+    /* Tests only: a Vulkan device, layouts and pipeline cache owned by
+       the test harness (jbi_vk_shared_create) and shared across contexts
+       in the same process so software drivers without a pipeline cache
+       (lavapipe) compile each shader once. NULL for a device of the
+       backend's own. */
+    jbi_vk_shared *shared;
 } jbi_vk_options;
 
 /*
@@ -212,6 +220,13 @@ int jbi_vk_max_scale(const struct VkPhysicalDeviceLimits *limits);
 
 /* ------------------------------------------------------------------------ */
 /* Tests only. */
+
+/* Tests only: a Vulkan device, layouts and lazily compiled pipelines
+   shared across contexts in one test process (jbi_vk_options.shared).
+   Every context still allocates its own buffers, pools, command buffers,
+   timeline semaphore and queue policy. Not for fault-injection tests. */
+jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, int *result);
+void jbi_vk_shared_destroy(jbi_vk_shared *sh);
 
 /* How many primitives were submitted that this version does not draw in
    full (vk.c, "Drawing"): none, but for jbi_vk_options.phantom_rects. */

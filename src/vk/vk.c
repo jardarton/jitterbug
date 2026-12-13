@@ -429,10 +429,163 @@
  * restore cannot be recorded says so; from then on the backend draws and
  * returns nothing (jbi_vk_failed).
  */
+#ifndef JBI_NO_THREADS
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+#endif
 #include <string.h>
 
 #include "soft/workers.h"
 #include "vk/vk_state.h"
+
+struct jbi_vk_shared {
+    jbi_vk_device dev;
+    VkDescriptorSetLayout set_layout;
+    VkPipelineLayout layout;
+    VkPipeline pipes[4][JBI_VK_PIPES];
+    int active;
+#ifndef JBI_NO_THREADS
+#ifdef _WIN32
+    SRWLOCK lock;
+#else
+    pthread_mutex_t lock;
+#endif
+#endif
+};
+
+void jbi_vk_shared_lock(jbi_vk_shared *sh)
+{
+    if (sh == NULL)
+        return;
+#ifndef JBI_NO_THREADS
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&sh->lock);
+#else
+    pthread_mutex_lock(&sh->lock);
+#endif
+#endif
+}
+
+void jbi_vk_shared_unlock(jbi_vk_shared *sh)
+{
+    if (sh == NULL)
+        return;
+#ifndef JBI_NO_THREADS
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&sh->lock);
+#else
+    pthread_mutex_unlock(&sh->lock);
+#endif
+#endif
+}
+
+jbi_vk_device *jbi_vk_shared_device(jbi_vk_shared *sh)
+{
+    return &sh->dev;
+}
+
+VkDescriptorSetLayout jbi_vk_shared_set_layout(const jbi_vk_shared *sh)
+{
+    return sh->set_layout;
+}
+
+VkPipelineLayout jbi_vk_shared_layout(const jbi_vk_shared *sh)
+{
+    return sh->layout;
+}
+
+VkPipeline *jbi_vk_shared_pipe_slot(jbi_vk_shared *sh, int variant, int pipe)
+{
+    return &sh->pipes[variant & 3][pipe];
+}
+
+jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, int *result)
+{
+    jbi_allocator alloc = {NULL, NULL, NULL};
+    jbi_vk_shared *sh = jbi_calloc(&alloc, 1, sizeof *sh);
+    int r, dummy;
+
+    if (result == NULL)
+        result = &dummy;
+    if (sh == NULL) {
+        *result = JBI_VK_NO_MEMORY;
+        return NULL;
+    }
+#ifndef JBI_NO_THREADS
+#ifdef _WIN32
+    InitializeSRWLock(&sh->lock);
+#else
+    if (pthread_mutex_init(&sh->lock, NULL) != 0) {
+        jbi_free(&alloc, sh);
+        *result = JBI_VK_NO_MEMORY;
+        return NULL;
+    }
+#endif
+#endif
+    r = jbi_vk_device_open(&sh->dev, opt, &alloc, NULL, NULL);
+    if (r == JBI_VK_OK) {
+        VkResult vr = jbi_vk_layouts_create(&sh->dev, &sh->set_layout, &sh->layout);
+
+        if (vr != VK_SUCCESS)
+            r = jbi_vk_result(vr);
+    }
+    if (r != JBI_VK_OK) {
+        if (sh->dev.device != VK_NULL_HANDLE) {
+            sh->dev.vk.DestroyPipelineLayout(sh->dev.device, sh->layout, NULL);
+            sh->dev.vk.DestroyDescriptorSetLayout(sh->dev.device, sh->set_layout, NULL);
+        }
+        jbi_vk_device_close(&sh->dev);
+#if !defined(JBI_NO_THREADS) && !defined(_WIN32)
+        pthread_mutex_destroy(&sh->lock);
+#endif
+        jbi_free(&alloc, sh);
+        *result = r;
+        return NULL;
+    }
+    *result = JBI_VK_OK;
+    return sh;
+}
+
+void jbi_vk_shared_destroy(jbi_vk_shared *sh)
+{
+    jbi_allocator alloc = {NULL, NULL, NULL};
+    int live;
+
+    if (sh == NULL)
+        return;
+    jbi_vk_shared_lock(sh);
+    live = sh->active;
+    jbi_vk_shared_unlock(sh);
+    /* If a test is exiting with live contexts still referencing the shared
+       device, leave it rather than trigger validation errors on teardown. */
+    if (live > 0)
+        return;
+    if (sh->dev.device != VK_NULL_HANDLE) {
+        if (jbi_vk_device_idle(&sh->dev)) {
+            const jbi_vk_fns *vk = &sh->dev.vk;
+            VkDevice dev = sh->dev.device;
+
+            for (int v = 0; v < 4; ++v)
+                for (int i = 0; i < JBI_VK_PIPES; ++i)
+                    vk->DestroyPipeline(dev, sh->pipes[v][i], NULL);
+            vk->DestroyPipelineLayout(dev, sh->layout, NULL);
+            vk->DestroyDescriptorSetLayout(dev, sh->set_layout, NULL);
+            jbi_vk_device_close(&sh->dev);
+        } else {
+            jbi_vk_device_abandon(&sh->dev);
+        }
+    }
+#if !defined(JBI_NO_THREADS) && !defined(_WIN32)
+    pthread_mutex_destroy(&sh->lock);
+#endif
+    jbi_free(&alloc, sh);
+}
 
 /* ------------------------------------------------------------------------ */
 /* The queue policy's events */
@@ -926,6 +1079,47 @@ static void release(jbi_vk *s)
 {
     jbi_allocator alloc = s->alloc;
 
+    if (s->shared != NULL) {
+        int idle = 1;
+
+        if (s->dev.device != VK_NULL_HANDLE) {
+            int wait_dev;
+
+            jbi_vk_shared_lock(s->shared);
+            wait_dev = s->failed || s->shared->active <= 1;
+            if (wait_dev)
+                idle = jbi_vk_device_idle(&s->dev);
+            jbi_vk_shared_unlock(s->shared);
+            if (!wait_dev && s->timeline != VK_NULL_HANDLE && s->submitted > s->waited) {
+                VkSemaphoreWaitInfo info;
+
+                memset(&info, 0, sizeof info);
+                info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+                info.semaphoreCount = 1;
+                info.pSemaphores = &s->timeline;
+                info.pValues = &s->submitted;
+                idle = s->dev.vk.WaitSemaphores(s->dev.device, &info, UINT64_MAX) == VK_SUCCESS;
+            }
+            if (idle) {
+                jbi_vk_pipelines_destroy(s);
+                jbi_vk_batches_destroy(s);
+                jbi_vk_buffer_destroy(&s->dev, &s->hsaved);
+                jbi_vk_buffer_destroy(&s->dev, &s->hvram);
+                jbi_vk_buffer_destroy(&s->dev, &s->saved);
+                jbi_vk_buffer_destroy(&s->dev, &s->marks);
+                jbi_vk_buffer_destroy(&s->dev, &s->readback);
+                jbi_vk_buffer_destroy(&s->dev, &s->pool);
+                jbi_vk_buffer_destroy(&s->dev, &s->vram);
+            }
+        }
+        jbi_vk_shared_lock(s->shared);
+        --s->shared->active;
+        jbi_vk_shared_unlock(s->shared);
+        jbi_vk_queue_free(s);
+        jbi_free(&alloc, s);
+        return;
+    }
+
     if (s->dev.device != VK_NULL_HANDLE && !jbi_vk_device_idle(&s->dev)) {
         jbi_vk_device_abandon(&s->dev);
     } else {
@@ -1115,8 +1309,20 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->batch_work = opt != NULL && opt->batch_work > 0 ? (uint64_t)opt->batch_work
                                                        : (uint64_t)JBI_VK_BATCH_WORK;
     r = jbi_vk_queue_alloc(s);
-    if (r == JBI_VK_OK)
-        r = jbi_vk_device_open(&s->dev, opt, &s->alloc, cfg->log, cfg->log_user);
+    if (r == JBI_VK_OK) {
+        if (opt != NULL && opt->shared != NULL && opt->nfaults == 0) {
+            s->shared = opt->shared;
+            s->dev = opt->shared->dev;
+            s->dev.messenger = VK_NULL_HANDLE;
+            s->dev.log = cfg->log;
+            s->dev.log_user = cfg->log_user;
+            jbi_vk_shared_lock(s->shared);
+            ++s->shared->active;
+            jbi_vk_shared_unlock(s->shared);
+        } else {
+            r = jbi_vk_device_open(&s->dev, opt, &s->alloc, cfg->log, cfg->log_user);
+        }
+    }
     if (r == JBI_VK_OK && opt != NULL && opt->check_sync) {
         /* Tests: every host-visible buffer taken for not coherent, in the
            largest atoms there are, each range checked (batch.c). */
@@ -1480,7 +1686,9 @@ int jbi_vk_run_compute(jbi_vk *s, const uint32_t *spirv, size_t bytes, void *dat
         submit.pCommandBuffers = &c.cmd;
         submit.signalSemaphoreCount = 1;
         submit.pSignalSemaphores = &s->timeline;
+        jbi_vk_shared_lock(s->shared);
         r = vk->QueueSubmit(s->dev.queue, 1, &submit, VK_NULL_HANDLE);
+        jbi_vk_shared_unlock(s->shared);
         if (r == VK_SUCCESS) {
             s->submitted = value;
             ++s->submits;
@@ -1491,6 +1699,8 @@ int jbi_vk_run_compute(jbi_vk *s, const uint32_t *spirv, size_t bytes, void *dat
             wait.pSemaphores = &s->timeline;
             wait.pValues = &value;
             r = vk->WaitSemaphores(dev, &wait, UINT64_MAX);
+            if (r == VK_SUCCESS && value > s->waited)
+                s->waited = value;
         }
     }
     if (r == VK_SUCCESS)
@@ -1499,7 +1709,7 @@ int jbi_vk_run_compute(jbi_vk *s, const uint32_t *spirv, size_t bytes, void *dat
         memcpy(data, c.buf.map, size);
     else
         jbi_vk_log(&s->dev, "jitterbug: the test compute shader failed (%d)", (int)r);
-    if (!jbi_vk_device_idle(&s->dev)) {
+    if (s->shared == NULL && !jbi_vk_device_idle(&s->dev)) {
         /* Its objects may still be in use: left, and the backend stops
            (its teardown then abandons the device, "Teardown"). */
         jbi_vk_fail(s, "vkDeviceWaitIdle", VK_ERROR_UNKNOWN);

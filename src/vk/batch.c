@@ -21,12 +21,13 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r)
 /* ------------------------------------------------------------------------ */
 /* Creation */
 
-static VkResult set_layout(jbi_vk *s)
+VkResult jbi_vk_layouts_create(jbi_vk_device *dev, VkDescriptorSetLayout *set_layout,
+                               VkPipelineLayout *layout)
 {
     VkDescriptorSetLayoutBinding bindings[JBI_VK_BINDINGS];
     VkDescriptorSetLayoutCreateInfo info;
     VkPushConstantRange push;
-    VkPipelineLayoutCreateInfo layout;
+    VkPipelineLayoutCreateInfo linfo;
     VkResult r;
 
     memset(bindings, 0, sizeof bindings);
@@ -42,25 +43,34 @@ static VkResult set_layout(jbi_vk *s)
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     info.bindingCount = JBI_VK_BINDINGS;
     info.pBindings = bindings;
-    r = JBI_VK_TRY(&s->dev, CreateDescriptorSetLayout, s->dev.device, &info, NULL,
-                   &s->set_layout);
+    r = JBI_VK_TRY(dev, CreateDescriptorSetLayout, dev->device, &info, NULL, set_layout);
     if (r != VK_SUCCESS) {
-        s->set_layout = VK_NULL_HANDLE;
+        *set_layout = VK_NULL_HANDLE;
         return r;
     }
     memset(&push, 0, sizeof push);
     push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     push.size = JBI_VK_PUSH_BYTES;
-    memset(&layout, 0, sizeof layout);
-    layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layout.setLayoutCount = 1;
-    layout.pSetLayouts = &s->set_layout;
-    layout.pushConstantRangeCount = 1;
-    layout.pPushConstantRanges = &push;
-    r = JBI_VK_TRY(&s->dev, CreatePipelineLayout, s->dev.device, &layout, NULL, &s->layout);
+    memset(&linfo, 0, sizeof linfo);
+    linfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    linfo.setLayoutCount = 1;
+    linfo.pSetLayouts = set_layout;
+    linfo.pushConstantRangeCount = 1;
+    linfo.pPushConstantRanges = &push;
+    r = JBI_VK_TRY(dev, CreatePipelineLayout, dev->device, &linfo, NULL, layout);
     if (r != VK_SUCCESS)
-        s->layout = VK_NULL_HANDLE;
+        *layout = VK_NULL_HANDLE;
     return r;
+}
+
+static VkResult set_layout(jbi_vk *s)
+{
+    if (s->shared != NULL) {
+        s->set_layout = jbi_vk_shared_set_layout(s->shared);
+        s->layout = jbi_vk_shared_layout(s->shared);
+        return VK_SUCCESS;
+    }
+    return jbi_vk_layouts_create(&s->dev, &s->set_layout, &s->layout);
 }
 
 static VkResult descriptors(jbi_vk *s)
@@ -219,8 +229,10 @@ void jbi_vk_batches_destroy(jbi_vk *s)
         b->pool = VK_NULL_HANDLE;
     }
     vk->DestroyDescriptorPool(dev, s->descriptors, NULL); /* frees the sets */
-    vk->DestroyPipelineLayout(dev, s->layout, NULL);
-    vk->DestroyDescriptorSetLayout(dev, s->set_layout, NULL);
+    if (s->shared == NULL) {
+        vk->DestroyPipelineLayout(dev, s->layout, NULL);
+        vk->DestroyDescriptorSetLayout(dev, s->set_layout, NULL);
+    }
     vk->DestroySemaphore(dev, s->timeline, NULL);
     s->descriptors = VK_NULL_HANDLE;
     s->layout = VK_NULL_HANDLE;
@@ -369,10 +381,14 @@ void jbi_vk_dispatch(jbi_vk *s, int pipe, const void *push, uint32_t push_size, 
                      uint32_t gy)
 {
     VkCommandBuffer c = jbi_vk_cmd(s);
+    VkPipeline p;
 
     if (c == VK_NULL_HANDLE || gx == 0 || gy == 0)
         return;
-    s->dev.vk.CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipes[pipe]);
+    p = jbi_vk_pipeline_get(s, pipe);
+    if (p == VK_NULL_HANDLE)
+        return;
+    s->dev.vk.CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     s->dev.vk.CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
     s->dev.vk.CmdDispatch(c, gx, gy, 1);
     ++s->dispatches;
@@ -398,7 +414,13 @@ void jbi_vk_emit_snapshots(jbi_vk *s)
     c = command(s);
     if (c == VK_NULL_HANDLE)
         return;
-    s->dev.vk.CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->pipes[JBI_VK_PIPE_SNAPSHOT]);
+    {
+        VkPipeline p = jbi_vk_pipeline_get(s, JBI_VK_PIPE_SNAPSHOT);
+
+        if (p == VK_NULL_HANDLE)
+            return;
+        s->dev.vk.CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+    }
     s->dev.vk.CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
     s->dev.vk.CmdDispatch(c, push[1], 1, 1);
     ++s->dispatches;
@@ -644,7 +666,9 @@ void jbi_vk_submit(jbi_vk *s)
     info.pCommandBuffers = &b->cmd;
     info.signalSemaphoreCount = 1;
     info.pSignalSemaphores = &s->timeline;
+    jbi_vk_shared_lock(s->shared);
     r = JBI_VK_TRY(&s->dev, QueueSubmit, s->dev.queue, 1, &info, VK_NULL_HANDLE);
+    jbi_vk_shared_unlock(s->shared);
     if (r != VK_SUCCESS) {
         jbi_vk_fail(s, "vkQueueSubmit", r);
         return;

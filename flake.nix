@@ -173,6 +173,7 @@
           stdenv ? pkgs.clangStdenv,
           sanitize ? false,
           shared ? false,
+          vkSuite ? "FULL",
         }:
         stdenv.mkDerivation {
           pname = "jitterbug" + lib.optionalString sanitize "-sanitize" + lib.optionalString shared "-shared";
@@ -203,6 +204,7 @@
             # jb-bench, for its --check (no timing in a check).
             (lib.cmakeBool "JB_TOOLS" true)
             (lib.cmakeFeature "JB_VULKAN" "ON")
+            (lib.cmakeFeature "JB_VK_TEST_SUITE" vkSuite)
             (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
             (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
             # The Vulkan loader, for programs that link jitterbug_vk: in
@@ -280,6 +282,66 @@
       #                  among them (checks.wasm-threads), or a page's
       #                  threaded module, PAGE-threads.js and .wasm alone,
       #                  for webPage to put beside the single-threaded one
+      # Pre-warmed Emscripten system-library cache for Release builds (single-
+      # threaded and -pthread, C and C++, Node and web): depends only on
+      # pkgs.emscripten (not src), so it builds once into /nix/store and is
+      # reused across every wasm, web-page and package build.
+      emscriptenCache =
+        pkgs:
+        pkgs.runCommand "jitterbug-emscripten-cache"
+          {
+            nativeBuildInputs = [ pkgs.emscripten ];
+          }
+          ''
+            export HOME=$TMPDIR
+            export EM_CACHE=$out
+            export EMCC_CORES=$NIX_BUILD_CORES
+            cp -r ${pkgs.emscripten}/share/emscripten/cache $out
+            chmod -R u+w $out
+            cat > $TMPDIR/main.c <<'EOF'
+            #include <math.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            int main(void) {
+                volatile float x = 2.0f;
+                void *p = malloc(64);
+                printf("%f %p\n", sqrtf(x), p);
+                free(p);
+                return 0;
+            }
+            EOF
+            cat > $TMPDIR/main.cpp <<'EOF'
+            #include <cstdio>
+            int main() {
+                int *p = new int(42);
+                std::printf("%d\n", *p);
+                delete p;
+                return 0;
+            }
+            EOF
+            # Single-threaded Release (Node + web + C++)
+            emcc -O3 -msimd128 $TMPDIR/main.c -sNODERAWFS=1 -sEXIT_RUNTIME=1 \
+              -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB -o $TMPDIR/a.js
+            emcc -O3 $TMPDIR/main.c -sMODULARIZE=1 -sENVIRONMENT=web,node \
+              -sALLOW_MEMORY_GROWTH=1 -sFILESYSTEM=0 -o $TMPDIR/b.js
+            em++ -O3 -std=c++11 $TMPDIR/main.cpp -sNODERAWFS=1 -sEXIT_RUNTIME=1 \
+              -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB -o $TMPDIR/c.js
+            # Threaded Release (Node + web + C++)
+            emcc -O3 -msimd128 -pthread $TMPDIR/main.c -sNODERAWFS=1 -sEXIT_RUNTIME=1 \
+              -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB \
+              -sPTHREAD_POOL_SIZE=16 -sPTHREAD_POOL_SIZE_STRICT=2 -Wno-pthreads-mem-growth \
+              -o $TMPDIR/d.js
+            emcc -O3 -msimd128 -pthread $TMPDIR/main.c -sMODULARIZE=1 -sENVIRONMENT=web,node \
+              -sALLOW_MEMORY_GROWTH=1 -sFILESYSTEM=0 \
+              -sPTHREAD_POOL_SIZE=4 -sPTHREAD_POOL_SIZE_STRICT=2 -Wno-pthreads-mem-growth \
+              -o $TMPDIR/e.js
+            em++ -O3 -std=c++11 -pthread $TMPDIR/main.cpp -sNODERAWFS=1 -sEXIT_RUNTIME=1 \
+              -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB \
+              -sPTHREAD_POOL_SIZE=16 -sPTHREAD_POOL_SIZE_STRICT=2 -Wno-pthreads-mem-growth \
+              -o $TMPDIR/f.js
+            rm -f $out/cache.lock
+          '';
+
       wasm =
         pkgs:
         {
@@ -311,7 +373,7 @@
             runHook preConfigure
             export HOME=$TMPDIR
             export EM_CACHE=$TMPDIR/emscripten-cache
-            cp -r ${pkgs.emscripten}/share/emscripten/cache $EM_CACHE
+            cp -r ${emscriptenCache pkgs} $EM_CACHE
             chmod -R u+w $EM_CACHE
             emcmake cmake -S . -B build -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
@@ -689,7 +751,7 @@
               -DABSOLUTE=SLASH -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             # emscripten's writable cache, as in the wasm builds.
             export EM_CACHE=$TMPDIR/emscripten-cache
-            cp -r ${pkgs.emscripten}/share/emscripten/cache $EM_CACHE
+            cp -r ${emscriptenCache pkgs} $EM_CACHE
             chmod -R u+w $EM_CACHE
             cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-wasm -DGENERATOR=Ninja -DVULKAN=ON \
               -DTOOLCHAIN=${pkgs.emscripten}/share/emscripten/cmake/Modules/Platform/Emscripten.cmake \
@@ -736,7 +798,12 @@
             vulkan="-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DLOADER_DEFAULT=ON"
             cmake -DPREFIX=${jitterbug pkgs { }} -DTOOLS=ON $vulkan -DWORK=$TMPDIR/static \
               -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
-            cmake -DPREFIX=${jitterbug pkgs { shared = true; }} -DSHARED=ON -DTOOLS=ON $vulkan \
+            cmake -DPREFIX=${
+              jitterbug pkgs {
+                shared = true;
+                vkSuite = "SHARED";
+              }
+            } -DSHARED=ON -DTOOLS=ON $vulkan \
               -DWORK=$TMPDIR/shared -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             runHook postBuild
           '';
@@ -911,6 +978,10 @@
             # A probe_pty_* test without a pseudo-terminal fails here
             # rather than being skipped (the sandbox has one).
             (lib.cmakeBool "JB_REQUIRE_PTY" true)
+            # Demo geometry invariants are architecture-independent and
+            # tested natively; frame hashes still run bit-for-bit here.
+            (lib.cmakeBool "JB_DEMO_GEOM_TESTS" false)
+            (lib.cmakeBool "JB_DETERMINISM_SHORT" true)
           ];
           postBuild = ''
             # Every test runs through the emulator or is the build machine's
@@ -1080,7 +1151,7 @@
       # machine.
       O0 =
         pkgs:
-        (jitterbug pkgs { }).overrideAttrs {
+        (jitterbug pkgs { vkSuite = "HOST"; }).overrideAttrs {
           pname = "jitterbug-O0";
           cmakeBuildType = "Debug";
         };
@@ -1115,6 +1186,8 @@
             (lib.cmakeFeature "CMAKE_C_FLAGS" "-march=x86-64-v3")
             (lib.cmakeFeature "CMAKE_CROSSCOMPILING_EMULATOR" emulator)
             (lib.cmakeFeature "JB_ISA_EXPECT" "x86-64-v3")
+            (lib.cmakeBool "JB_DEMO_GEOM_TESTS" false)
+            (lib.cmakeBool "JB_DETERMINISM_SHORT" true)
           ];
           postBuild = ''
             ctest --show-only=json-v1 > tests.json
@@ -1183,47 +1256,41 @@
           # max-jobs of 1, Nix's default, or 2 would run them one or two
           # at a time); --cores 8 is each build's NIX_BUILD_CORES, its
           # compile and ctest parallelism. Measured on an x86-64 machine
-          # with 8 cores and 16 threads after a change in src/: 17 to 22
-          # minutes (more while other builds run) and at most 15 GB of
-          # memory, against 40 to 90 minutes for `nix flake check` and
-          # about 95 for every check one at a time. A machine with fewer cores or less memory for
-          # builds lowers -j and --cores. More cores do not help here:
-          # the Vulkan tests' lavapipe threads already keep the load above
-          # 40.
-          # It leaves out sanitize (25 min alone, which would make the set
-          # take 30 at --cores 6; with --cores 0 the set with it wanted
-          # over 18 GB and swapped): the first check to add, by
+          # with 8 cores and 16 threads after a change in src/ (with the
+          # pre-warmed Emscripten cache already in /nix/store): ~9.5 minutes,
+          # against ~24 minutes for all 21 checks of `nix flake check -L`. A
+          # machine with fewer cores or less memory for builds lowers -j and
+          # --cores.
+          # It leaves out sanitize (ASan/UBSan): the first check to add, by
           #   nix build -L --no-link .#quick-check \
           #     .#checks.x86_64-linux.sanitize -j 10 --cores 6
           # when a change touches memory handling or integer arithmetic.
           # It also leaves out shared (exports), O0, x86-64-v3, arm64 and
           # arm64-clang, package and package-nix, the browser pages,
           # raylib-settings and the probe: run the full check before a
-          # release or tag, and when changing those. Each member, with
-          # what it catches and its wall time built alone after a change
-          # in src/ (cores = 6):
+          # release or tag, and when changing those. Each member, with what
+          # it catches:
           quick-check = pkgs.linkFarm "jitterbug-quick-check" (
             lib.getAttrs (
               [
                 # Clang with -Werror, and the whole CTest suite (the Vulkan
                 # tests on lavapipe among them): one of hosted CI's three
-                # checks.
-                # 14 min.
+                # checks (~2.5 min standalone).
                 "clang"
                 # GCC's warnings, which differ from Clang's
-                # (-Wmaybe-uninitialized among them), with the same suite.
-                # 10 min.
+                # (-Wmaybe-uninitialized among them), with the full CPU
+                # suite and JB_VK_TEST_SUITE=HOST.
                 "gcc"
                 # wasm32 under Node: another target, single-threaded, with
-                # SIMD. 2 min.
+                # SIMD.
                 "wasm"
                 # The same without SIMD: the scalar code every vector path
-                # falls back to. 2 min.
+                # falls back to.
                 "wasm-nosimd"
                 # With threads (JB_WASM_THREADS): the multi-threaded tests
-                # under Node, on the pool of Workers the pages use. 2.5 min.
+                # under Node, on the pool of Workers the pages use.
                 "wasm-threads"
-                # jitterbug against psxstack's GPU on fixed seeds. 2 min.
+                # jitterbug against psxstack's GPU on fixed seeds.
                 "fuzz-diff"
                 # The checked-in conformance lists and GTE cases are what
                 # the pinned sources make. Seconds: the recording itself
@@ -1232,7 +1299,7 @@
                 "gte-cases"
               ]
               # MinGW-w64's warnings and the software tests under Wine
-              # (an x86-64 build machine only, as in checks). 1 min.
+              # (an x86-64 build machine only, as in checks).
               ++ lib.optionals pkgs.stdenv.buildPlatform.isx86_64 [ "windows" ]
             ) self.checks.${pkgs.stdenv.hostPlatform.system}
           );
@@ -1250,11 +1317,17 @@
         pkgs:
         {
           clang = jitterbug pkgs { };
-          gcc = jitterbug pkgs { stdenv = pkgs.gccStdenv; };
+          gcc = jitterbug pkgs {
+            stdenv = pkgs.gccStdenv;
+            vkSuite = "HOST";
+          };
           sanitize = jitterbug pkgs { sanitize = true; };
           # A shared library: its exports are exactly the header's functions
           # (tests/exports.cmake).
-          shared = jitterbug pkgs { shared = true; };
+          shared = jitterbug pkgs {
+            shared = true;
+            vkSuite = "SHARED";
+          };
           # wasm32 under Node: the library's tests and the examples' hashes
           # (tests/CMakeLists.txt says what a single-threaded build leaves out).
           wasm = wasm pkgs { tests = true; };

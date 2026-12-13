@@ -6445,7 +6445,15 @@ static void test_creation_faults(void)
             int code = k == 0 ? VK_OOM : VK_INIT_FAILED, want = k == 0 ? JBI_VK_NO_MEMORY
                                                                        : JBI_VK_UNSUPPORTED;
 
-            for (int skip = 0; skip < 12; ++skip) {
+            /* The shader-module and compute-pipeline loops iterate identically
+               over JBI_VK_PIPES: failing the first and second covers both empty
+               and partial cleanup without compiling all 9 pipelines 9 times. */
+            int max_skip = (strcmp(calls[c], "vkCreateShaderModule") == 0 ||
+                            strcmp(calls[c], "vkCreateComputePipelines") == 0)
+                               ? 2
+                               : 12;
+
+            for (int skip = 0; skip < max_skip; ++skip) {
                 int result = -1;
                 jbi_backend *b = create_faulty(calls[c], skip, code, &result);
 
@@ -7395,15 +7403,21 @@ int main(int argc, char **argv)
 {
     const char *expect = NULL;
     jbi_config cfg;
-    int scale, result;
+    int scale, result, part = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--validation") == 0) {
             opt.validation = 1;
         } else if (strcmp(argv[i], "--expect-device") == 0 && i + 1 < argc) {
             expect = argv[++i];
+        } else if (strcmp(argv[i], "--part") == 0 && i + 1 < argc) {
+            part = atoi(argv[++i]);
+            if (part < 1 || part > 4) {
+                fprintf(stderr, "vk_backend: --part must be 1..4\n");
+                return 2;
+            }
         } else {
-            fprintf(stderr, "usage: test_vk_backend [--validation] [--expect-device NAME]\n");
+            fprintf(stderr, "usage: test_vk_backend [--validation] [--expect-device NAME] [--part 1..4]\n");
             return 2;
         }
     }
@@ -7422,85 +7436,99 @@ int main(int argc, char **argv)
         rgba_a == NULL || rgba_b == NULL)
         return 1;
 
-    jbi_config_default(&cfg);
-    cfg.log = on_log;
-    soft = jbi_soft_create(&cfg, &scale);
-    vk = jbi_vk_create(&cfg, &opt, &scale, &result);
-    if (soft == NULL || vk == NULL || scale != 1) {
-        printf("FAIL: no backends (Vulkan: %s)\n",
-               vk != NULL ? "scale" : result == JBI_VK_NO_MEMORY ? "out of memory" : "unsupported");
-        return 1;
+    if (part == 0 || part == 1 || part == 2) {
+        jbi_config_default(&cfg);
+        cfg.log = on_log;
+        soft = jbi_soft_create(&cfg, &scale);
+        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        if (soft == NULL || vk == NULL || scale != 1) {
+            printf("FAIL: no backends (Vulkan: %s)\n",
+                   vk != NULL ? "scale" : result == JBI_VK_NO_MEMORY ? "out of memory" : "unsupported");
+            return 1;
+        }
     }
-    compare_vram("fresh VRAM");
-    PART(test_fills());
-    PART(test_loads());
-    PART(test_row_loads());
-    PART(test_copies());
-    PART(test_scanout());
-    PART(test_mix());
-    PART(test_config());
-    PART(test_unsupported());
-    PART(test_bins());
-    PART(test_triangles());
-    PART(test_release_to_queue());
-    PART(test_dither_switch());
-    PART(test_line_bins());
-    PART(test_lines_rects());
-    PART(test_queue_capacity());
-    PART(test_queue_capacity_scaled());
-    PART(test_line_dither());
-    PART(test_palettes());
-    PART(test_clut_order());
-    PART(test_self_sampling());
-    PART(test_draw_hazards());
-    PART(test_pool_lifetime());
-    PART(test_released_snapshots());
-    PART(test_snapshot_runs());
-    PART(test_persp_extremes());
-    PART(test_textured_rects());
-    PART(test_scaled_bins());
-    PART(test_rect_fill_bins());
-    PART(test_scaled_draw());
-    PART(test_scaled_routes());
-    PART(test_scaled_spans());
-    PART(test_persp_segments());
-    PART(test_persp_divisions());
-    PART(test_persp_pipelines());
-    PART(test_scaled_stale());
-    PART(test_checkpoints());
-    PART(test_scaled());
-    PART(test_scanout_scales());
-    PART(test_held_self_sampling());
-    PART(test_work_split());
-    PART(test_bins_worst());
-    PART(test_ran(expect));
-    if (jbi_vk_from(vk) != NULL && jbi_vk_failure(jbi_vk_from(vk)) != 0)
-        fail("the main backend failed");
-    vk->destroy(vk);
-    soft->destroy(soft);
+    if (part == 0 || part == 1) {
+        compare_vram("fresh VRAM");
+        PART(test_fills());
+        PART(test_loads());
+        PART(test_row_loads());
+        PART(test_copies());
+        PART(test_scanout());
+        PART(test_mix());
+        PART(test_config());
+        PART(test_unsupported());
+        PART(test_bins());
+        PART(test_triangles());
+        PART(test_release_to_queue());
+        PART(test_dither_switch());
+        PART(test_line_bins());
+        PART(test_lines_rects());
+        PART(test_queue_capacity());
+        PART(test_queue_capacity_scaled());
+        PART(test_line_dither());
+        PART(test_palettes());
+        PART(test_clut_order());
+        PART(test_self_sampling());
+        PART(test_draw_hazards());
+        PART(test_pool_lifetime());
+        PART(test_released_snapshots());
+        PART(test_snapshot_runs());
+        PART(test_persp_extremes());
+        PART(test_textured_rects());
+        PART(test_scaled_bins());
+        PART(test_rect_fill_bins());
+        PART(test_scaled_draw());
+        PART(test_scaled_routes());
+        PART(test_scaled_spans());
+        PART(test_persp_segments());
+        PART(test_persp_divisions());
+        PART(test_persp_pipelines());
+    }
+    if (part == 0 || part == 2) {
+        PART(test_scaled_stale());
+        PART(test_checkpoints());
+        PART(test_scaled());
+        PART(test_scanout_scales());
+        PART(test_held_self_sampling());
+        PART(test_work_split());
+        PART(test_bins_worst());
+        PART(test_ran(expect));
+    }
+    if (vk != NULL) {
+        if (jbi_vk_from(vk) != NULL && jbi_vk_failure(jbi_vk_from(vk)) != 0)
+            fail("the main backend failed");
+        vk->destroy(vk);
+        soft->destroy(soft);
+        vk = NULL;
+        soft = NULL;
+    }
     /* The tests from here make backends of their own. */
-    vk = NULL;
-    soft = NULL;
-    PART(test_creation());
-    PART(test_creation_faults());
-    PART(test_wait_fault());
-    PART(test_teardown_faults());
-    PART(test_checkpoint_fault());
-    PART(test_scaled_faults());
-    PART(test_checkpoint_device_fault());
-    PART(test_readback_mark());
-    PART(test_dropped_submission());
-    PART(test_sync_ranges());
-    PART(test_scanout_bands());
-    PART(test_readback_faults());
-    PART(test_depth_scale_faults());
-    PART(test_depth_readback_work());
+    if (part == 0 || part == 3) {
+        PART(test_creation());
+        PART(test_creation_faults());
+        PART(test_wait_fault());
+        PART(test_teardown_faults());
+        PART(test_checkpoint_fault());
+        PART(test_scaled_faults());
+    }
+    if (part == 0 || part == 4) {
+        PART(test_checkpoint_device_fault());
+        PART(test_readback_mark());
+        PART(test_dropped_submission());
+        PART(test_sync_ranges());
+        PART(test_scanout_bands());
+        PART(test_readback_faults());
+        PART(test_depth_scale_faults());
+        PART(test_depth_readback_work());
+    }
 
     free(buf_a);
     free(buf_b);
     free(pixels);
     free(frame_a);
     free(frame_b);
+    free(rgba_a);
+    free(rgba_b);
     if (validation_errors > 0) {
         printf("FAIL: %ld validation errors\n", validation_errors);
         return 1;

@@ -331,6 +331,64 @@ static jbi_backend *drop_fill_factory(const jbi_config *cfg, void *user, int *sc
     return broken_make(cfg, BROKEN_DROP_FILL, scale, status);
 }
 
+#ifdef JB_TEST_VK
+static jbi_vk_shared *vk_shared_inst;
+#ifdef _WIN32
+static INIT_ONCE vk_shared_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK init_vk_shared_cb(PINIT_ONCE once, PVOID param, PVOID *ctx)
+{
+    (void)once;
+    (void)param;
+    (void)ctx;
+    vk_shared_inst = jbi_vk_shared_create(NULL, NULL);
+    return TRUE;
+}
+
+static jbi_vk_shared *get_vk_shared(void)
+{
+    InitOnceExecuteOnce(&vk_shared_once, init_vk_shared_cb, NULL, NULL);
+    return vk_shared_inst;
+}
+#else
+static atomic_int vk_shared_state; /* 0 uninit, 1 initing, 2 ready */
+
+static jbi_vk_shared *get_vk_shared(void)
+{
+    int expected = 0;
+
+    if (atomic_load_explicit(&vk_shared_state, memory_order_acquire) == 2)
+        return vk_shared_inst;
+    if (atomic_compare_exchange_strong(&vk_shared_state, &expected, 1)) {
+        /* Intentionally kept alive in vk_shared_inst until process exit:
+           Khronos' validation layer destroys its static state before atexit
+           handlers run and explicitly forbids Vulkan calls inside atexit(). */
+        vk_shared_inst = jbi_vk_shared_create(NULL, NULL);
+        atomic_store_explicit(&vk_shared_state, 2, memory_order_release);
+    } else {
+        while (atomic_load_explicit(&vk_shared_state, memory_order_acquire) != 2)
+            ;
+    }
+    return vk_shared_inst;
+}
+#endif
+
+static jbi_backend *shared_vk_factory(const jbi_config *cfg, void *user, int *scale,
+                                      jbi_create_status *status)
+{
+    jbi_vk_options opt;
+
+    if (user != NULL)
+        opt = *(const jbi_vk_options *)user;
+    else
+        memset(&opt, 0, sizeof opt);
+    if ((cfg->backend_device == NULL || cfg->backend_device[0] == '\0') && opt.device == NULL &&
+        opt.nfaults == 0)
+        opt.shared = get_vk_shared();
+    return jbi_vk_factory(cfg, &opt, scale, status);
+}
+#endif
+
 /* ------------------------------------------------------------------------ */
 /* Choosing the backend */
 
@@ -370,12 +428,13 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
         strcmp(name, "vk-wide") == 0 || strcmp(name, "vk-px-shared") == 0 ||
         strcmp(name, "vk-no-depth-share") == 0) {
 #ifdef JB_TEST_VK
+        static const jbi_vk_options plain = {0};
         static const jbi_vk_options phantom = {.phantom_rects = 1};
         static const jbi_vk_options wide = {.force_wide = 1};
         static const jbi_vk_options px_shared = {.px_shared = 1};
         static const jbi_vk_options no_share = {.no_depth_share = 1};
 
-        *factory = jbi_vk_factory;
+        *factory = shared_vk_factory;
         if (strcmp(name, "vk-wide") == 0)
             *user = (void *)&wide;
         else if (strcmp(name, "vk-px-shared") == 0)
@@ -384,6 +443,8 @@ int jbt_backend_lookup(const char *name, jbi_backend_factory *factory, void **us
             *user = (void *)&no_share;
         else if (name[2] != '\0')
             *user = (void *)&phantom;
+        else
+            *user = (void *)&plain;
         return 0;
 #else
         *why = "this build has no Vulkan backend (jitterbug_vk), so the test cannot run on it";

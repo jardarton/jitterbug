@@ -951,6 +951,46 @@ static void run_persp(jbi_vk *v)
     }
 }
 
+static void run_div_n(jbi_vk *v)
+{
+    /* Exhaustive check of scaled.glsl's div_n(x) = (x * ceil(2^18 / n)) >> 18
+       for every scale n = 1..8 and every coordinate x = 0..8191. */
+    uint64_t total = 0;
+
+    for (int half = 0; half < 2; ++half) {
+        uint32_t push[2];
+        int n0 = half == 0 ? 1 : 5;
+        int n1 = half == 0 ? 4 : 8;
+
+        ncases = 0;
+        for (int n = n0; n <= n1; ++n) {
+            uint32_t rcp = ((1u << 18) + (uint32_t)n - 1u) / (uint32_t)n;
+
+            for (int x = 0; x < 8192; ++x)
+                add_case((u64)x, (u64)rcp, (u64)n, 0);
+        }
+        push[0] = 16u;
+        push[1] = (uint32_t)ncases;
+        if (!jbi_vk_run_compute(v, spirv, sizeof spirv, cases, (size_t)ncases * sizeof *cases,
+                                push, sizeof push, (uint32_t)(ncases + 63) / 64)) {
+            printf("FAIL: the shader did not run for div_n (%dx..%dx)\n", n0, n1);
+            ++failures;
+            return;
+        }
+        for (int i = 0; i < ncases; ++i) {
+            uint64_t want = cases[i].w[0] / cases[i].w[2];
+
+            ++checks;
+            ++total;
+            if (cases[i].w[4] != want && ++failures <= 30)
+                printf("FAIL div_n(%llu, %llu): got %llu, want %llu\n",
+                       (unsigned long long)cases[i].w[0], (unsigned long long)cases[i].w[2],
+                       (unsigned long long)cases[i].w[4], (unsigned long long)want);
+        }
+    }
+    printf("div_n   %5llu exhaustive (1x..8x, 0..8191)\n", (unsigned long long)total);
+}
+
 int main(int argc, char **argv)
 {
     jbi_config cfg;
@@ -998,6 +1038,7 @@ int main(int argc, char **argv)
         verify(op, rows);
         printf("%-7s %5d vectors, %5d random\n", op_names[op], rows, ncases - rows);
     }
+    run_div_n(v);
     run_persp(v);
     persp_sweep(v);
     b->destroy(b);

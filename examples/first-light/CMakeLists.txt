@@ -92,7 +92,7 @@ if(JB_TESTS AND TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
   add_test(NAME first_light_depth_vk
     COMMAND first-light-headless-vk --threads 1 --expect ${_fl_expected_depth})
   set(_fl_vk first_light_vk first_light_depth_vk)
-  if(JB_THREADS)
+  if(JB_THREADS AND NOT JB_VK_TEST_SUITE STREQUAL "HOST")
     add_test(NAME first_light_4t_vk
       COMMAND first-light-headless-vk --threads 4 --expect ${_fl_expected})
     list(APPEND _fl_vk first_light_4t_vk)

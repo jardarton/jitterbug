@@ -116,6 +116,16 @@ set(JB_VK_TEST_DEVICE "$ENV{JB_VK_TEST_DEVICE}" CACHE STRING
   "Run the Vulkan tests on the device whose name contains this, not on lavapipe")
 set(JB_VK_TEST_ICD "$ENV{JB_VK_TEST_ICD}" CACHE FILEPATH
   "With JB_VK_TEST_DEVICE: the driver manifest the Vulkan tests load (default: the loader's own)")
+# Shared object library for the public API sources (JB_API_SOURCES), used
+# by the tests that call src/api internals hidden by a shared library so
+# those translation units are compiled once rather than per test.
+add_library(jb_api_objects OBJECT ${JB_API_SOURCES})
+set_target_properties(jb_api_objects PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(jb_api_objects PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(jb_api_objects PRIVATE jb_build_flags)
+
 # JB_VK_TEST_VALIDATION: AUTO runs the Vulkan tests with Khronos'
 # validation layer where it is found, and requires it on lavapipe when
 # the build asked for Vulkan (JB_VULKAN=ON, as the flake's checks do); ON
@@ -124,6 +134,22 @@ set(JB_VK_TEST_ICD "$ENV{JB_VK_TEST_ICD}" CACHE FILEPATH
 set(JB_VK_TEST_VALIDATION "AUTO" CACHE STRING
   "The Vulkan tests with Khronos' validation layer: AUTO, ON or OFF")
 set_property(CACHE JB_VK_TEST_VALIDATION PROPERTY STRINGS AUTO ON OFF)
+# JB_VK_TEST_SUITE: which Vulkan tests are registered when a test device
+# is available:
+#   FULL    every Vulkan test (the default; clang and sanitize checks)
+#   HOST    host C code coverage: vk_smoke, vk_backend, vk_entry,
+#           api_backend_*, parity_seed_vk, parity_depth_3x_vk, plus the
+#           jb_vk_force / jb-bench / raylib-settings Vulkan tests (gcc and
+#           O0 checks, where SPIR-V and lavapipe are identical to clang)
+#   SHARED  only the tests that link the shared libjitterbug_vk library
+#           (vk_smoke, api_backend_*, exports_vk, libdeps_vk,
+#           libdeps_bites, jb_bench_check*_vk, raylib_settings)
+set(JB_VK_TEST_SUITE "FULL" CACHE STRING
+  "Vulkan test suite scope: FULL, HOST or SHARED")
+set_property(CACHE JB_VK_TEST_SUITE PROPERTY STRINGS FULL HOST SHARED)
+if(NOT JB_VK_TEST_SUITE MATCHES "^(FULL|HOST|SHARED)$")
+  message(FATAL_ERROR "JB_VK_TEST_SUITE is FULL, HOST or SHARED, not ${JB_VK_TEST_SUITE}")
+endif()
 # Non-empty strings, not CMake truth: a device index 0 (or a name such as
 # "N") is a choice, though if() reads it as false.
 set(_jb_vk_tests OFF)
@@ -237,7 +263,8 @@ endif()
 # With JB_VK_TEST_PROGRAMS the programs are built without a test device
 # too, for another machine's drivers (the Windows package, tools/windows),
 # and not registered.
-if(_jb_vk_tests OR (JB_HAVE_VULKAN AND JB_VK_TEST_PROGRAMS))
+if((_jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
+    OR (JB_HAVE_VULKAN AND JB_VK_TEST_PROGRAMS))
   add_executable(test_vk_backend vk_backend.c)
   # The build with the fault hook (CMakeLists.txt): vk_backend fails
   # chosen Vulkan calls.
@@ -255,14 +282,21 @@ if(_jb_vk_tests OR (JB_HAVE_VULKAN AND JB_VK_TEST_PROGRAMS))
   set_target_properties(test_vk_wide PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 endif()
-if(_jb_vk_tests)
-  add_test(NAME vk_backend
-    COMMAND test_vk_backend ${_jb_vk_validation} ${_jb_vk_expect_device})
-  add_test(NAME vk_wide COMMAND test_vk_wide ${_jb_vk_validation})
+if(_jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
+  set(_jb_vk_core_tests "")
+  foreach(_part 1 2 3 4)
+    add_test(NAME vk_backend_${_part}
+      COMMAND test_vk_backend ${_jb_vk_validation} ${_jb_vk_expect_device} --part ${_part})
+    list(APPEND _jb_vk_core_tests vk_backend_${_part})
+  endforeach()
+  if(JB_VK_TEST_SUITE STREQUAL "FULL")
+    add_test(NAME vk_wide COMMAND test_vk_wide ${_jb_vk_validation})
+    list(APPEND _jb_vk_core_tests vk_wide)
+  endif()
 
-  set_tests_properties(vk_backend vk_wide PROPERTIES ENVIRONMENT "${_jb_vk_env}")
+  set_tests_properties(${_jb_vk_core_tests} PROPERTIES ENVIRONMENT "${_jb_vk_env}")
   if(_jb_vk_env_mod)
-    set_tests_properties(vk_backend vk_wide PROPERTIES ENVIRONMENT_MODIFICATION
+    set_tests_properties(${_jb_vk_core_tests} PROPERTIES ENVIRONMENT_MODIFICATION
       "${_jb_vk_env_mod}")
   endif()
 endif()
@@ -337,13 +371,17 @@ if(TARGET jitterbug_vk)
     set_tests_properties(api_backend_no_driver PROPERTIES ENVIRONMENT
       "VK_DRIVER_FILES=${_jb_vk_no_driver};VK_ICD_FILENAMES=${_jb_vk_no_driver};VK_LOADER_LAYERS_DISABLE=~implicit~;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp:print_suppressions=0")
 
-    add_executable(test_vk_entry vk_entry.c ${JB_API_SOURCES})
-    target_include_directories(test_vk_entry PRIVATE ${PROJECT_SOURCE_DIR}/src)
-    target_link_libraries(test_vk_entry PRIVATE jitterbug_vk_faults jb_internal jb_build_flags)
-    set_target_properties(test_vk_entry PROPERTIES
-      C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    add_test(NAME vk_entry COMMAND test_vk_entry ${_jb_vk_validation})
-    set_tests_properties(vk_entry PROPERTIES ENVIRONMENT "${_jb_vk_env}")
+    set(_jb_vk_entry_test "")
+    if(NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
+      add_executable(test_vk_entry vk_entry.c $<TARGET_OBJECTS:jb_api_objects>)
+      target_include_directories(test_vk_entry PRIVATE ${PROJECT_SOURCE_DIR}/src)
+      target_link_libraries(test_vk_entry PRIVATE jitterbug_vk_faults jb_internal jb_build_flags)
+      set_target_properties(test_vk_entry PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME vk_entry COMMAND test_vk_entry ${_jb_vk_validation})
+      set_tests_properties(vk_entry PROPERTIES ENVIRONMENT "${_jb_vk_env}")
+      set(_jb_vk_entry_test vk_entry)
+    endif()
 
     # What lavapipe has, taken away by a loader of the tests' own in front
     # of the real one (vk_fake_loader.c, JB_FAKE_VULKAN):
@@ -425,7 +463,7 @@ if(TARGET jitterbug_vk)
         api_backend_limit)
     endif()
     set(_jb_vk_api_tests api_backend_no_driver api_backend_no_device api_backend_vulkan
-      api_backend_devices api_backend_devices_env vk_entry ${_jb_vk_fake_tests})
+      api_backend_devices api_backend_devices_env ${_jb_vk_entry_test} ${_jb_vk_fake_tests})
     set_tests_properties(${_jb_vk_api_tests} PROPERTIES
       FAIL_REGULAR_EXPRESSION "Vulkan validation error")
     if(_jb_vk_env_mod)
@@ -492,7 +530,7 @@ list(APPEND _jb_backend_tests gpu_smoke gpu_smoke_stub)
 # jb_create's internal form maps that to JB_ERROR_UNSUPPORTED or
 # JB_ERROR_OUT_OF_MEMORY. Built from the library's sources (it calls
 # src/api/api.h's jbi_api_create).
-add_executable(test_backend_factory backend_factory.c ${JB_API_SOURCES})
+add_executable(test_backend_factory backend_factory.c $<TARGET_OBJECTS:jb_api_objects>)
 set_target_properties(test_backend_factory PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(test_backend_factory PRIVATE
@@ -803,7 +841,7 @@ add_test(NAME api_debug COMMAND test_api_debug)
 # 80 pixels, misaligned starts: the WebAssembly SIMD path and the loop give
 # the same bytes. Built from the library's sources (jbi_frame_rgba is
 # internal).
-add_executable(test_frame_widen frame_widen.c ${JB_API_SOURCES})
+add_executable(test_frame_widen frame_widen.c $<TARGET_OBJECTS:jb_api_objects>)
 set_target_properties(test_frame_widen PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(test_frame_widen PRIVATE
@@ -879,7 +917,7 @@ add_test(NAME rules COMMAND test_rules)
 # to 8 threads, and switched off (clut_cache.c says what each case checks),
 # on the backend JB_TEST_BACKEND names: built from the library's sources,
 # as it calls src/api/api.h's jbi_api_create.
-add_executable(test_clut_cache clut_cache.c ${JB_API_SOURCES})
+add_executable(test_clut_cache clut_cache.c $<TARGET_OBJECTS:jb_api_objects>)
 set_target_properties(test_clut_cache PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(test_clut_cache PRIVATE
@@ -919,7 +957,7 @@ jb_api_test(placer INTERNAL)
 add_test(NAME placer COMMAND test_placer)
 jb_api_test(api_texture)
 add_test(NAME api_texture COMMAND test_api_texture)
-add_executable(test_font font.c ${JB_API_SOURCES})
+add_executable(test_font font.c $<TARGET_OBJECTS:jb_api_objects>)
 set_target_properties(test_font PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(test_font PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(test_font PRIVATE jb_internal jb_build_flags)
@@ -929,7 +967,7 @@ add_test(NAME font COMMAND test_font)
 # by hand, clipping, repeat textures through every 2D draw, text against
 # the font's bitmap, every error. It reads the font's glyphs, so it is
 # built from the library's sources, as font is.
-add_executable(test_api_draw2d api_draw2d.c ${JB_API_SOURCES})
+add_executable(test_api_draw2d api_draw2d.c $<TARGET_OBJECTS:jb_api_objects>)
 set_target_properties(test_api_draw2d PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(test_api_draw2d PRIVATE ${PROJECT_SOURCE_DIR}/include)
@@ -953,7 +991,7 @@ add_test(NAME api_draw2d COMMAND test_api_draw2d)
 #                   deliberate change.
 jb_api_test(api_friendly)
 add_test(NAME api_friendly COMMAND test_api_friendly)
-add_executable(test_api_records api_records.c ${JB_API_SOURCES})
+add_executable(test_api_records api_records.c $<TARGET_OBJECTS:jb_api_objects>)
 set_target_properties(test_api_records PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(test_api_records PRIVATE
@@ -980,7 +1018,7 @@ endif()
 #                 file for every build (docs/determinism.md): both paths,
 #                 1x, 2x, precise vertices, perspective-correct, and
 #                 subdivision at 1x, 2x and 3x.
-add_executable(test_api_draw3d api_draw3d.c ${JB_API_SOURCES})
+add_executable(test_api_draw3d api_draw3d.c $<TARGET_OBJECTS:jb_api_objects>)
 set_target_properties(test_api_draw3d PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(test_api_draw3d PRIVATE
@@ -1160,9 +1198,15 @@ target_link_libraries(test_determinism_threads PRIVATE jb_trace)
 if(NOT JB_THREADS)
   target_compile_definitions(test_determinism_threads PRIVATE JB_TEST_SINGLE_THREADED)
 endif()
+option(JB_DETERMINISM_SHORT
+  "Run determinism_threads at 1 and 4 threads (for QEMU cross-emulated checks)" OFF)
+set(_jb_det_args "")
+if(JB_DETERMINISM_SHORT)
+  set(_jb_det_args --short)
+endif()
 add_test(NAME determinism_threads
-  COMMAND test_determinism_threads ${CMAKE_CURRENT_SOURCE_DIR}/determinism_threads.txt
-    ${_jb_seed_traces})
+  COMMAND test_determinism_threads ${_jb_det_args}
+    ${CMAKE_CURRENT_SOURCE_DIR}/determinism_threads.txt ${_jb_seed_traces})
 
 # console_scene: first-light as it was first written, on the console-level
 # API alone (jb_vram_load, the GTE by hand, the program's own ordering
@@ -2078,7 +2122,7 @@ endif()
 # backend).
 # Built from the library's sources, as api_records is: it creates public
 # contexts on a backend with src/api/api.h's jbi_api_create.
-add_executable(test_parity parity.c conformance/jbc.c ${JB_API_SOURCES})
+add_executable(test_parity parity.c conformance/jbc.c $<TARGET_OBJECTS:jb_api_objects>)
 set_target_properties(test_parity PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 target_include_directories(test_parity PRIVATE
@@ -2306,7 +2350,7 @@ endif()
 # without lavapipe, for the examples' programs alone (first-light's: the
 # Windows package, tools/windows).
 if(JB_HAVE_VULKAN AND NOT BUILD_SHARED_LIBS AND NOT MSVC
-    AND (_jb_vk_tests OR JB_VK_TEST_PROGRAMS))
+    AND ((_jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED") OR JB_VK_TEST_PROGRAMS))
   add_library(jb_vk_force STATIC vk_force.c)
   set_target_properties(jb_vk_force PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
@@ -2316,498 +2360,16 @@ if(JB_HAVE_VULKAN AND NOT BUILD_SHARED_LIBS AND NOT MSVC
   target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create -Wl,--wrap=jb_destroy)
 endif()
 if(JB_HAVE_VULKAN AND _jb_vk_tests)
-  set(_jb_vk_phase2 parity_fuzz_phase2_vk parity_fuzz_phase2_4t_vk parity_seed_phase2_vk
-    parity_jbc_phase2_vk)
-  set(_jb_vk_phase3 parity_fuzz_phase3_vk parity_fuzz_phase3_4t_vk parity_seed_phase3_vk
-    parity_seed_phase3_4t_vk parity_jbc_phase3_vk)
-  set(_jb_vk_phase4 parity_fuzz_phase4_vk parity_fuzz_phase4_4t_vk parity_fuzz_lines_rects_vk
-    parity_fuzz_lines_rects_4t_vk parity_fuzz_tex_vk parity_fuzz_tex_4t_vk parity_seed_phase4_vk
-    parity_seed_phase4_4t_vk parity_jbc_vk parity_jbc_4t_vk)
-  set(_jb_vk_seeds 00-fill_convention 01-shared_edges 02-gouraud_and_dither)
-  set(_jb_vk_seeds_phase4 03-textures 04-texture_window 05-semi_transparency
-    06-mask_clip_offset 07-lines 08-transfers_and_order 10-scene 21-persp_floor_1x
-    22-persp_fallback_1x 23-persp_clamp_1x)
-  set(_jb_vk_seed_tests seed_09-display_24bit_vk)
-  add_test(NAME parity_fuzz_phase2_vk COMMAND test_parity fuzz 1 16 300 phase2,alpha)
-  add_test(NAME parity_fuzz_phase3_vk COMMAND test_parity fuzz 1 16 300 phase3)
-  add_test(NAME parity_fuzz_phase4_vk COMMAND test_parity fuzz 1 16 300 phase4)
-  add_test(NAME parity_fuzz_lines_rects_vk COMMAND test_parity fuzz 1 16 300 phase3,line,rect)
-  add_test(NAME parity_fuzz_tex_vk COMMAND test_parity fuzz 1 16 300 phase3,tex,cache)
-  # Queued only where there are threads (--require-threads refuses a run
-  # that would draw at once).
-  if(JB_THREADS)
-    add_test(NAME parity_fuzz_phase2_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase2,alpha)
-    add_test(NAME parity_fuzz_phase3_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3)
-    add_test(NAME parity_fuzz_phase4_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase4)
-    add_test(NAME parity_fuzz_lines_rects_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3,line,rect)
-    add_test(NAME parity_fuzz_tex_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 phase3,tex,cache)
-  else()
-    list(REMOVE_ITEM _jb_vk_phase2 parity_fuzz_phase2_4t_vk)
-    list(REMOVE_ITEM _jb_vk_phase3 parity_fuzz_phase3_4t_vk parity_seed_phase3_4t_vk)
-    list(REMOVE_ITEM _jb_vk_phase4 parity_fuzz_phase4_4t_vk parity_fuzz_lines_rects_4t_vk
-      parity_fuzz_tex_4t_vk parity_seed_phase4_4t_vk parity_jbc_4t_vk)
-  endif()
-  set(_jb_vk_seed_paths "")
-  foreach(_scene ${_jb_vk_seeds})
-    list(APPEND _jb_vk_seed_paths ${PROJECT_SOURCE_DIR}/tests/seed/${_scene}.jbt)
-    add_test(NAME seed_${_scene}_vk
-      COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/${_scene}.jbt
-      WORKING_DIRECTORY ${_jb_seed_out})
-    list(APPEND _jb_vk_seed_tests seed_${_scene}_vk)
-  endforeach()
-  add_test(NAME parity_seed_phase3_vk COMMAND test_parity --alone seed ${_jb_vk_seed_paths})
-  if(JB_THREADS)
-    add_test(NAME parity_seed_phase3_4t_vk
-      COMMAND test_parity --alone --threads 4 --require-threads 4 seed ${_jb_vk_seed_paths})
-  endif()
-  add_test(NAME parity_jbc_phase3_vk
-    COMMAND test_parity --passes 8 jbc ${PROJECT_SOURCE_DIR}/tests/conformance/triangle.jbc
-      ${PROJECT_SOURCE_DIR}/tests/conformance/quad.jbc)
-  set(_jb_vk_seed_paths_phase4 "")
-  set(_jb_vk_seed_tests_phase4 "")
-  foreach(_scene ${_jb_vk_seeds_phase4})
-    list(APPEND _jb_vk_seed_paths_phase4 ${PROJECT_SOURCE_DIR}/tests/seed/${_scene}.jbt)
-    add_test(NAME seed_${_scene}_vk
-      COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/${_scene}.jbt
-      WORKING_DIRECTORY ${_jb_seed_out})
-    list(APPEND _jb_vk_seed_tests_phase4 seed_${_scene}_vk)
-  endforeach()
-  # The gate plays every 1x trace: the earlier phases' and the rest.
-  set(_jb_vk_seed_paths_1x ${_jb_vk_seed_paths}
-    ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt ${_jb_vk_seed_paths_phase4})
-  add_test(NAME parity_seed_phase4_vk COMMAND test_parity --alone seed ${_jb_vk_seed_paths_1x})
-  add_test(NAME parity_jbc_vk COMMAND test_parity --passes 8 jbc ${JB_CONFORMANCE_LISTS})
-  if(JB_THREADS)
-    add_test(NAME parity_seed_phase4_4t_vk
-      COMMAND test_parity --alone --threads 4 --require-threads 4 seed ${_jb_vk_seed_paths_1x})
-    add_test(NAME parity_jbc_4t_vk
-      COMMAND test_parity --passes 8 --threads 4 --require-threads 4 jbc ${JB_CONFORMANCE_LISTS})
-  endif()
-  add_test(NAME parity_seed_phase2_vk
-    COMMAND test_parity --alone seed ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt)
-  add_test(NAME parity_jbc_phase2_vk
-    COMMAND test_parity --passes 8 jbc ${PROJECT_SOURCE_DIR}/tests/conformance/mask-bit.jbc)
-  add_test(NAME seed_09-display_24bit_vk
-    COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/09-display_24bit.jbt
-    WORKING_DIRECTORY ${_jb_seed_out})
-  set_tests_properties(${_jb_vk_phase2} PROPERTIES LABELS "backend;parity;phase2;vk")
-  set_tests_properties(${_jb_vk_phase3} PROPERTIES LABELS "backend;parity;phase3;vk")
-  set_tests_properties(${_jb_vk_phase4} PROPERTIES LABELS "backend;parity;phase4;vk")
-  set_tests_properties(${_jb_vk_seed_tests_phase4} PROPERTIES LABELS "backend;phase4;vk")
-  set_tests_properties(seed_09-display_24bit_vk PROPERTIES LABELS "backend;vk")
-  list(REMOVE_ITEM _jb_vk_seed_tests seed_09-display_24bit_vk)
-  set_tests_properties(${_jb_vk_seed_tests} PROPERTIES LABELS "backend;phase3;vk")
-  # Phase 5: checkpoints at 1x (the tests on the backend selection, at
-  # every scale, are phase 6's below).
-  add_test(NAME parity_fuzz_phase5_vk COMMAND test_parity fuzz 1 16 300 all)
-  set(_jb_vk_phase5_parity parity_fuzz_phase5_vk)
-  if(JB_THREADS)
-    add_test(NAME parity_fuzz_phase5_4t_vk
-      COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 all)
-    list(APPEND _jb_vk_phase5_parity parity_fuzz_phase5_4t_vk)
-  endif()
-  set_tests_properties(${_jb_vk_phase5_parity} PROPERTIES LABELS "backend;parity;phase5;vk")
-  # Phase 6, the scaled plane: the vram streams at 2x, 3x, 4x and 8x,
-  # exact_1x on and off, one thread and four, each job its own seeds.
-  set(_jb_vk_phase6_parity "")
-  set(_jb_vk_seed 1)
-  foreach(_scale 2 3 4 8)
-    if(_scale EQUAL 8)
-      set(_seeds 1)
-    else()
-      set(_seeds 4)
-    endif()
-    foreach(_threads 1 4)
-      if(_threads EQUAL 4 AND NOT JB_THREADS)
-        continue()
-      endif()
-      foreach(_exact 1 0)
-        set(_name parity_fuzz_vram_${_scale}x)
-        set(_args --scale ${_scale} --exact-1x ${_exact})
-        if(_exact EQUAL 0)
-          string(APPEND _name _stale)
-        endif()
-        if(_threads EQUAL 4)
-          string(APPEND _name _4t)
-          list(APPEND _args --threads 4 --require-threads 4)
-        endif()
-        math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
-        add_test(NAME ${_name}_vk
-          COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300 vram,alpha)
-        list(APPEND _jb_vk_phase6_parity ${_name}_vk)
-        math(EXPR _jb_vk_seed "${_last} + 1")
-      endforeach()
-    endforeach()
-  endforeach()
-  set_tests_properties(${_jb_vk_phase6_parity} PROPERTIES LABELS "backend;parity;phase6;vk")
-  # Phase 6, the scaled pass's drawing: streams of drawing, their textures
-  # loaded at 1x before the scale is set (preload), with sub-pixel
-  # positions and slivers (precise): parity_fuzz_draw_<n>x_vk at 2x, 3x
-  # and 4x on 16 seeds, 8x on 8, 5x, 6x and 7x on 4 (the other scales soft
-  # draws), and the same on four threads (_4t_vk, the policy's queue
-  # split: self-sampling primitives ALONE).
-  set(_jb_vk_draw_features tri,line,rect,tex,cache,config,mask,precise,preload)
-  set(_jb_vk_phase6_draw "")
-  foreach(_n 2 3 4 5 6 7 8)
-    if(_n EQUAL 8)
-      set(_last 8)
-    elseif(_n GREATER 4)
-      set(_last 4)
-    else()
-      set(_last 16)
-    endif()
-    add_test(NAME parity_fuzz_draw_${_n}x_vk
-      COMMAND test_parity --scale ${_n} fuzz 1 ${_last} 300 ${_jb_vk_draw_features})
-    list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_vk)
-    if(JB_THREADS)
-      math(EXPR _first "${_last} + 1")
-      math(EXPR _end "${_last} * 2")
-      add_test(NAME parity_fuzz_draw_${_n}x_4t_vk
-        COMMAND test_parity --scale ${_n} --threads 4 --require-threads 4
-          fuzz ${_first} ${_end} 300 ${_jb_vk_draw_features})
-      list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_4t_vk)
-    endif()
-  endforeach()
-  # parity_fuzz_mixed_<n>x_vk, with _stale (exact_1x off) and _4t (four
-  # threads, queued and split): the drawing streams with every other
-  # feature among them (all, vram, precise, preload: transfers, scanout,
-  # checkpoints, stale tiles marked and resolved, POKEs, scale changes),
-  # where the merged scaled plane and scaled pass meet: at 2x, 3x and 4x on
-  # 8 seeds, 5x to 8x on 2, each job its own seeds.
-  set(_jb_vk_seed 1001)
-  foreach(_n 2 3 4 5 6 7 8)
-    if(_n GREATER 4)
-      set(_seeds 2)
-    else()
-      set(_seeds 8)
-    endif()
-    foreach(_threads 1 4)
-      if(_threads EQUAL 4 AND NOT JB_THREADS)
-        continue()
-      endif()
-      foreach(_exact 1 0)
-        set(_name parity_fuzz_mixed_${_n}x)
-        set(_args --scale ${_n} --exact-1x ${_exact})
-        if(_exact EQUAL 0)
-          string(APPEND _name _stale)
-        endif()
-        if(_threads EQUAL 4)
-          string(APPEND _name _4t)
-          list(APPEND _args --threads 4 --require-threads 4)
-        endif()
-        math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
-        add_test(NAME ${_name}_vk
-          COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300
-            all,vram,precise,preload,alpha)
-        list(APPEND _jb_vk_phase6_draw ${_name}_vk)
-        math(EXPR _jb_vk_seed "${_last} + 1")
-      endforeach()
-    endforeach()
-  endforeach()
-  # The scaled triangles' two routes on the device (scaled.glsl,
-  # apply_htri: 64 bits for a record that is not JBI_RM_WIDE, 128 for the
-  # rest), as hires_wide checks soft's:
-  #   parity_fuzz_draw_<n>x_int_vk  the drawing streams at 2x to 8x
-  #                       without precise, so with integer vertices
-  #                       alone, every affine triangle's record narrow
-  #                       (the streams above have precise vertices, and
-  #                       slivers whose gradients reach 2^18 a 1x pixel,
-  #                       which are wide), soft against Vulkan
-  #   parity_vk_wide_<n>x, parity_vk_wide_<n>x_int   streams of triangles
-  #                       (textured too, perspective-correct among them)
-  #                       at 2x to 8x drawn on Vulkan with every affine
-  #                       triangle forced through the 128-bit route
-  #                       (vk-wide, backend_select.h: the reference) and as
-  #                       routed (the candidate), with precise vertices and
-  #                       slivers and with integer ones
-  set(_jb_vk_seed 2001)
-  foreach(_n 2 3 4 5 6 7 8)
-    if(_n GREATER 4)
-      set(_seeds 2)
-    else()
-      set(_seeds 4)
-    endif()
-    math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
-    add_test(NAME parity_fuzz_draw_${_n}x_int_vk
-      COMMAND test_parity --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300
-        tri,line,rect,tex,cache,config,mask,preload)
-    add_test(NAME parity_vk_wide_${_n}x
-      COMMAND test_parity --reference vk-wide --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300
-        tri,tex,cache,config,mask,precise,preload)
-    add_test(NAME parity_vk_wide_${_n}x_int
-      COMMAND test_parity --reference vk-wide --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300
-        tri,tex,cache,config,mask,preload)
-    list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_int_vk parity_vk_wide_${_n}x
-      parity_vk_wide_${_n}x_int)
-    math(EXPR _jb_vk_seed "${_last} + 1")
-  endforeach()
-  # parity_lines_lp256_vk, parity_seed_lines_lp256_vk: lines (the line
-  # fuzz at 1x and 3x, and seed scene 07-lines) with lavapipe's vectors set
-  # to 8 lanes (LP_NATIVE_VECTOR_WIDTH=256, its default where there is
-  # AVX2, so whatever the host), where draw.comp once compiled to code
-  # that drew lines' pixels on the wrong rows (tests/vk_miscompile).
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    add_test(NAME parity_lines_lp256_vk COMMAND test_parity fuzz 1 16 300 line)
-    add_test(NAME parity_lines_3x_lp256_vk
-      COMMAND test_parity --scale 3 fuzz 1 8 300 line,precise,preload)
-    add_test(NAME parity_seed_lines_lp256_vk
-      COMMAND test_parity --alone seed ${PROJECT_SOURCE_DIR}/tests/seed/07-lines.jbt)
-    set(_jb_vk_lp256 parity_lines_lp256_vk parity_lines_3x_lp256_vk parity_seed_lines_lp256_vk)
-    set_tests_properties(${_jb_vk_lp256} PROPERTIES LABELS "backend;parity;phase6;vk")
-    list(APPEND _jb_vk_phase6_draw ${_jb_vk_lp256})
-  endif()
-  set_tests_properties(${_jb_vk_phase6_draw} PROPERTIES LABELS "backend;parity;phase6;vk")
-  # Depth export, soft against Vulkan (parity's depth feature: the planes
-  # and every scanout's depth as jb_frame_depth reads it): every feature
-  # at 1x (checkpoints among them, inside which nothing writes depth), and
-  # at 2x, 3x, 4x and 8x the drawing streams with transfers, stores,
-  # scanouts, checkpoints, stale tiles, scale changes and sub-pixel
-  # positions, on one thread and four.
-  set(_jb_vk_depth "")
-  set(_jb_vk_seed 3001)
-  foreach(_n 1 2 3 4 8)
-    if(_n EQUAL 1)
-      set(_features all,depth,rescale)
-    else()
-      set(_features
-        phase4,checkpoint,stale,rescale,depth,precise,preload)
-    endif()
-    if(_n EQUAL 8)
-      set(_seeds 2)
-    else()
-      set(_seeds 8)
-    endif()
-    foreach(_threads 1 4)
-      if(_threads EQUAL 4 AND NOT JB_THREADS)
-        continue()
-      endif()
-      set(_name parity_depth_${_n}x)
-      set(_args --scale ${_n})
-      if(_threads EQUAL 4)
-        string(APPEND _name _4t)
-        list(APPEND _args --threads 4 --require-threads 4)
-      endif()
-      math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
-      add_test(NAME ${_name}_vk COMMAND test_parity ${_args} fuzz ${_jb_vk_seed} ${_last} 300
-        ${_features})
-      list(APPEND _jb_vk_depth ${_name}_vk)
-      math(EXPR _jb_vk_seed "${_last} + 1")
-    endforeach()
-  endforeach()
-  set_tests_properties(${_jb_vk_depth} PROPERTIES LABELS "backend;parity;vk")
-  # parity_px_shared_<n>x_vk: draw.comp keeping its pixels in workgroup
-  # memory on any device (vk-px-shared, backend_select.h), as on a GPU,
-  # where lavapipe keeps them in each invocation's own arrays: soft
-  # against it with every feature at 1x and the drawing streams at 3x.
-  add_test(NAME parity_px_shared_1x_vk
-    COMMAND test_parity --backend vk-px-shared fuzz 3101 3108 300 all,depth,rescale)
-  add_test(NAME parity_px_shared_3x_vk
-    COMMAND test_parity --backend vk-px-shared --scale 3 fuzz 3109 3116 300
-      phase4,checkpoint,stale,rescale,depth,precise,preload)
-  set_tests_properties(parity_px_shared_1x_vk parity_px_shared_3x_vk
-    PROPERTIES LABELS "backend;parity;vk")
-  list(APPEND _jb_vk_depth parity_px_shared_1x_vk parity_px_shared_3x_vk)
-  # parity_no_depth_share_<n>x_vk: every triangle's depth evaluated on its
-  # own (vk-no-depth-share, backend_select.h), never from its
-  # perspective-correct W plane (draw.c, depth_share), as where its depths
-  # are not 2^k times its texture's, which the streams' never are:
-  # parity_depth_<n>x_vk's features at 1x and 3x.
-  add_test(NAME parity_no_depth_share_1x_vk
-    COMMAND test_parity --backend vk-no-depth-share fuzz 3001 3008 300 all,depth,rescale)
-  add_test(NAME parity_no_depth_share_3x_vk
-    COMMAND test_parity --backend vk-no-depth-share --scale 3 fuzz 3117 3124 300
-      phase4,checkpoint,stale,rescale,depth,precise,preload)
-  set_tests_properties(parity_no_depth_share_1x_vk parity_no_depth_share_3x_vk
-    PROPERTIES LABELS "backend;parity;vk")
-  list(APPEND _jb_vk_depth parity_no_depth_share_1x_vk parity_no_depth_share_3x_vk)
-  # Phase 6, the full matrix on Vulkan (docs/plan.md): every test on the
-  # backend selection in full, at every scale it plays (the scaled seed
-  # scenes, the sequences as recorded and with threads forced, at 3x, 4x
-  # and 8x, seed_rtt, seed_multi's own pairs, the scaled cases of
-  # checkpoint, clut_cache, gpu_smoke and seed_fixes), and the soft
-  # parity runs above 1x with Vulkan as the candidate.
-  set(_jb_vk_phase6 "")
-  foreach(_scene 11-hires_skip_1x 12-hires_coverage 13-hires_sprites_and_transfers
-      14-hires_render_to_texture 15-hires_dither 16-hires_precise 17-hires_display
-      18-hires_coverage_3t 19-hires_render_to_texture_3t 20-hires_threads 24-persp_floor_2x
-      25-persp_fallback_2x 26-persp_clamp_2x 27-persp_threads)
-    add_test(NAME seed_${_scene}_vk
-      COMMAND test_seed_replay ${_jb_one_thread} ${PROJECT_SOURCE_DIR}/tests/seed/${_scene}.jbt
-      WORKING_DIRECTORY ${_jb_seed_out})
-    list(APPEND _jb_vk_phase6 seed_${_scene}_vk)
-  endforeach()
-  add_test(NAME checkpoint_vk COMMAND test_checkpoint)
-  add_test(NAME clut_cache_vk COMMAND test_clut_cache)
-  add_test(NAME gpu_smoke_vk COMMAND test_gpu_smoke)
-  add_test(NAME gpu_smoke_stub_vk COMMAND test_gpu_smoke_stub)
-  add_test(NAME seed_fixes_vk COMMAND test_seed_fixes)
-  add_test(NAME seed_rtt_vk COMMAND test_seed_rtt)
-  list(APPEND _jb_vk_phase6 checkpoint_vk clut_cache_vk gpu_smoke_vk gpu_smoke_stub_vk
-    seed_fixes_vk seed_rtt_vk)
-  foreach(_threads ${_jb_forced_threads})
-    add_test(NAME seed_sequence_${_threads}t_vk
-      COMMAND test_seed_replay --threads ${_threads} --sequence ${_jb_seed_traces}
-      WORKING_DIRECTORY ${_jb_seed_out})
-    list(APPEND _jb_vk_phase6 seed_sequence_${_threads}t_vk)
-  endforeach()
-  if(JB_THREADS)
-    add_test(NAME seed_sequence_vk COMMAND test_seed_replay --sequence ${_jb_seed_traces}
-      WORKING_DIRECTORY ${_jb_seed_out})
-    add_test(NAME seed_multi_vk COMMAND test_seed_multi ${PROJECT_SOURCE_DIR}/tests/seed)
-    list(APPEND _jb_vk_phase6 seed_sequence_vk seed_multi_vk)
-    foreach(_scale 3 4 8)
-      add_test(NAME seed_scale${_scale}_vk
-        COMMAND test_seed_replay --scale ${_scale} ${_jb_seed_scaled} --sequence ${_jb_seed_traces}
-        WORKING_DIRECTORY ${_jb_seed_out})
-      list(APPEND _jb_vk_phase6 seed_scale${_scale}_vk)
-    endforeach()
-  else()
-    foreach(_scale 3 4 8)
-      add_test(NAME seed_scale${_scale}_1t_vk
-        COMMAND test_seed_replay --threads 1 --scale ${_scale} ${_jb_seed_scaled}
-          --sequence ${_jb_seed_traces}
-        WORKING_DIRECTORY ${_jb_seed_out})
-      list(APPEND _jb_vk_phase6 seed_scale${_scale}_1t_vk)
-    endforeach()
-  endif()
-  set_tests_properties(${_jb_vk_phase6} PROPERTIES LABELS "backend;phase6;vk")
-  # parity_seed_vk, parity_seed_scale3_vk, parity_jbc_2x_vk,
-  # parity_fuzz_all_3x_vk: parity_seed, parity_seed_scale3, parity_jbc_2x
-  # and parity_fuzz_all_3x with Vulkan as the candidate.
-  add_test(NAME parity_seed_vk COMMAND test_parity seed ${_jb_seed_traces})
-  add_test(NAME parity_seed_scale3_vk COMMAND test_parity --scale 3 seed ${_jb_seed_traces})
-  add_test(NAME parity_fuzz_all_3x_vk
-    COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
-  # parity_jbc_2x_vk asks for four threads as parity_jbc_2x does, in every
-  # build (one where there are none, on both backends alike).
-  add_test(NAME parity_jbc_2x_vk
-    COMMAND test_parity --passes 8 --scale 2 --threads 4 jbc ${JB_CONFORMANCE_LISTS})
-  set(_jb_vk_phase6_seed parity_seed_vk parity_seed_scale3_vk parity_fuzz_all_3x_vk
-    parity_jbc_2x_vk)
-  set_tests_properties(${_jb_vk_phase6_seed} PROPERTIES LABELS "backend;parity;phase6;vk")
-  list(APPEND _jb_vk_phase6 ${_jb_vk_phase6_seed})
-  # The public API's stored-hash scenes with jb_create forced onto
-  # Vulkan (vk_force.c: every context on Vulkan through jb_config.backend,
-  # at any scale): the scenes' runs draw on Vulkan through the whole
-  # public API, on one thread and four, and every hash must still match.
-  # Not in a shared build, whose libraries do not export the count of
-  # primitives left undrawn that vk_force.c checks. Each runner makes
-  # its context at the run's scale, so every run of a file is played on
-  # Vulkan; the examples' are in their own directories
-  # (examples/*/CMakeLists.txt, jb_vk_force, above).
-  if(TARGET jb_vk_force)
-    set(_jb_vk_api)
-    foreach(_scene friendly_scene sprite_scene draw3d_scene)
-      add_executable(test_${_scene}_vk ${_scene}.c)
-      target_link_libraries(test_${_scene}_vk PRIVATE jb_vk_force jb_build_flags)
-      set_target_properties(test_${_scene}_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-      add_test(NAME ${_scene}_vk
-        COMMAND test_${_scene}_vk ${CMAKE_CURRENT_SOURCE_DIR}/${_scene}.txt)
-      list(APPEND _jb_vk_api ${_scene}_vk)
-    endforeach()
-    add_executable(test_api_golden_vk api_golden.c)
-    target_link_libraries(test_api_golden_vk PRIVATE jb_vk_force jb_trace jb_build_flags)
-    set_target_properties(test_api_golden_vk PROPERTIES
-      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    add_test(NAME api_golden_vk COMMAND test_api_golden_vk ${_jb_seed_traces})
-    add_test(NAME api_golden_scale3_vk COMMAND test_api_golden_vk --scale 3 ${_jb_seed_traces})
-    add_executable(test_console_scene_vk console_scene/main.c)
-    target_link_libraries(test_console_scene_vk PRIVATE console_scene jb_vk_force jb_build_flags)
-    set_target_properties(test_console_scene_vk PROPERTIES
-      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    add_test(NAME console_scene_vk
-      COMMAND test_console_scene_vk --threads 1
-        --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
-    list(APPEND _jb_vk_api api_golden_vk api_golden_scale3_vk console_scene_vk)
-    # api_frame_alpha's checks (self-checking, no stored hashes) on Vulkan.
-    add_executable(test_api_frame_alpha_vk api_frame_alpha.c)
-    target_link_libraries(test_api_frame_alpha_vk PRIVATE jb_vk_force jb_build_flags)
-    set_target_properties(test_api_frame_alpha_vk PROPERTIES
-      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    add_test(NAME api_frame_alpha_vk COMMAND test_api_frame_alpha_vk)
-    list(APPEND _jb_vk_api api_frame_alpha_vk)
-    # api_depth's checks (self-checking) on Vulkan; the depths themselves
-    # against soft's in the parity runner (parity_depth_*_vk).
-    add_executable(test_api_depth_vk api_depth.c)
-    target_link_libraries(test_api_depth_vk PRIVATE jb_vk_force jb_build_flags)
-    set_target_properties(test_api_depth_vk PROPERTIES
-      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    add_test(NAME api_depth_vk COMMAND test_api_depth_vk --short)
-    list(APPEND _jb_vk_api api_depth_vk)
-    # api_debug's checks on Vulkan: the IDs through its depth plane.
-    add_executable(test_api_debug_vk api_debug.c)
-    target_link_libraries(test_api_debug_vk PRIVATE jb_vk_force jb_build_flags)
-    set_target_properties(test_api_debug_vk PROPERTIES
-      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    add_test(NAME api_debug_vk COMMAND test_api_debug_vk --short)
-    list(APPEND _jb_vk_api api_debug_vk)
-    if(JB_THREADS)
-      add_test(NAME console_scene_4t_vk
-        COMMAND test_console_scene_vk --threads 4
-          --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
-      list(APPEND _jb_vk_api console_scene_4t_vk)
-    endif()
-    list(APPEND _jb_vk_phase5_api ${_jb_vk_api})
-    # vk_force's own guard: a program leaving a primitive undrawn on
-    # Vulkan (a context at 1x set to 2x draws a rectangle, which
-    # JB_VK_FORCE_PHANTOM counts as not drawn: vk_force.c) and returning
-    # 0, its contexts destroyed or left live, exits 1 with the report.
-    add_executable(test_vk_force_undrawn vk_force_undrawn.c)
-    target_link_libraries(test_vk_force_undrawn PRIVATE jb_vk_force jb_build_flags)
-    set_target_properties(test_vk_force_undrawn PROPERTIES
-      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    jb_expect_status(vk_force_undrawn 1 "jb_vk_force: 1 primitive not drawn on Vulkan"
-      NOT "Vulkan validation error" COMMAND test_vk_force_undrawn)
-    jb_expect_status(vk_force_undrawn_teardown 1 "jb_vk_force: 1 primitive not drawn on Vulkan"
-      NOT "Vulkan validation error" COMMAND test_vk_force_undrawn --teardown)
-    set(_jb_vk_force_guard vk_force_undrawn vk_force_undrawn_teardown)
-  endif()
-  set(_jb_vk_variants ${_jb_vk_phase2} ${_jb_vk_phase3} seed_09-display_24bit_vk
-    ${_jb_vk_seed_tests} ${_jb_vk_phase4} ${_jb_vk_seed_tests_phase4}
-    ${_jb_vk_phase5_parity} ${_jb_vk_phase6_parity} ${_jb_vk_phase6_draw} ${_jb_vk_phase6}
-    ${_jb_vk_depth})
-  jb_expect_status(parity_vk_phantom_undrawn 1
-    "vk-phantom-undrawn \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
-    NOT "Vulkan validation error|LOCALISED"
-    COMMAND test_parity --backend vk-phantom-undrawn --scale 2 fuzz 1 1 100 rect)
-  # And with Vulkan as the reference.
-  jb_expect_status(parity_vk_phantom_undrawn_reference 1
-    "vk-phantom-undrawn \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
-    NOT "Vulkan validation error|LOCALISED"
-    COMMAND test_parity --reference vk-phantom-undrawn --backend soft --scale 2
-      fuzz 1 1 100 rect)
-  set_tests_properties(parity_vk_phantom_undrawn parity_vk_phantom_undrawn_reference PROPERTIES
-    LABELS "parity;vk")
   set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)
   if(_jb_vk_validation)
     list(APPEND _jb_vk_run_env JB_VULKAN_VALIDATION=1)
   endif()
-  set_tests_properties(${_jb_vk_variants} parity_vk_phantom_undrawn
-    parity_vk_phantom_undrawn_reference
-    PROPERTIES ENVIRONMENT "${_jb_vk_run_env}")
-  set_tests_properties(${_jb_vk_variants} PROPERTIES
-    FAIL_REGULAR_EXPRESSION "Vulkan validation error")
-  if(_jb_vk_env_mod)
-    set_tests_properties(${_jb_vk_variants} parity_vk_phantom_undrawn
-    parity_vk_phantom_undrawn_reference
-      PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
-  endif()
-  if(_jb_vk_lp256)
-    set_tests_properties(${_jb_vk_lp256} PROPERTIES
-      ENVIRONMENT "${_jb_vk_run_env};LP_NATIVE_VECTOR_WIDTH=256")
-  endif()
-  # jb_vk_force_tests(TEST...): tests of programs linked with jb_vk_force,
-  # in the environment of the other Vulkan variants (JB_TEST_BACKEND is
-  # not read there; vk_force.c puts them on Vulkan), labelled phase5;vk,
-  # failing on a validation error, on no context made on Vulkan, or on
-  # primitives Vulkan left undrawn. Also
-  # for the examples' directories, which come after this one.
+  # jb_vk_force_tests(TEST...): tests of programs linked with jb_vk_force
+  # (or jitterbug_vk directly, such as jb-bench), in the environment of the
+  # other Vulkan variants, failing on a validation error, on no context made
+  # on Vulkan, or on primitives Vulkan left undrawn. Defined in all
+  # JB_VK_TEST_SUITE modes so examples/ and tools/jb-bench can register
+  # their Vulkan tests where applicable.
   set_property(GLOBAL PROPERTY JB_VK_TEST_ENV "${_jb_vk_run_env}")
   set_property(GLOBAL PROPERTY JB_VK_TEST_ENV_MOD "${_jb_vk_env_mod}")
   function(jb_vk_force_tests)
@@ -2820,12 +2382,330 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
       set_tests_properties(${ARGN} PROPERTIES ENVIRONMENT_MODIFICATION "${_mod}")
     endif()
   endfunction()
+endif()
+if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
+  set(_jb_vk_variants "")
+  set(_jb_vk_lp256 "")
+  set(_jb_vk_phase5_api "")
+  set(_jb_vk_force_guard "")
+  set(_jb_vk_phantom "")
+  if(JB_VK_TEST_SUITE STREQUAL "HOST")
+    # HOST scope (gcc, O0): SPIR-V and lavapipe are identical to clang, so
+    # run two representative parity tests (1x/scaled seeds and 3x depth)
+    # alongside vk_backend, vk_entry, api_backend_* and the example/bench
+    # Vulkan checks.
+    add_test(NAME parity_seed_vk COMMAND test_parity seed ${_jb_seed_traces})
+    add_test(NAME parity_depth_3x_vk
+      COMMAND test_parity --scale 3 --threads 3 fuzz 3001 3004 300
+        phase4,checkpoint,stale,rescale,depth,precise,preload)
+    set_tests_properties(parity_seed_vk PROPERTIES LABELS "backend;parity;phase6;vk")
+    set_tests_properties(parity_depth_3x_vk PROPERTIES LABELS "backend;parity;vk")
+    set(_jb_vk_variants parity_seed_vk parity_depth_3x_vk)
+  else()
+    # FULL scope: every Vulkan feature, scale route, depth path, sync mode
+    # and API scene without duplicating earlier phase subsets subsumed by
+    # later phases or repeating all seven scales (vk_wide tests div_n
+    # exhaustively across scales 1..8).
+    # 1x full-feature fuzz (all + alpha) and dense 1x texture/CLUT fuzz,
+    # plus all conformance lists at 1x on 1 and 4 threads.
+    add_test(NAME parity_fuzz_phase5_vk COMMAND test_parity fuzz 1 16 300 all,alpha)
+    add_test(NAME parity_fuzz_tex_vk COMMAND test_parity fuzz 1 8 300 phase3,tex,cache)
+    add_test(NAME parity_jbc_vk COMMAND test_parity --passes 8 jbc ${JB_CONFORMANCE_LISTS})
+    set(_jb_vk_1x parity_fuzz_phase5_vk parity_fuzz_tex_vk parity_jbc_vk)
+    if(JB_THREADS)
+      add_test(NAME parity_fuzz_phase5_4t_vk
+        COMMAND test_parity --threads 4 --require-threads 4 fuzz 17 32 300 all,alpha)
+      add_test(NAME parity_jbc_4t_vk
+        COMMAND test_parity --passes 8 --threads 4 --require-threads 4 jbc ${JB_CONFORMANCE_LISTS})
+      list(APPEND _jb_vk_1x parity_fuzz_phase5_4t_vk parity_jbc_4t_vk)
+    endif()
+    set_tests_properties(parity_fuzz_phase5_vk PROPERTIES LABELS "backend;parity;phase2;phase3;phase4;phase5;vk")
+    if(JB_THREADS)
+      set_tests_properties(parity_fuzz_phase5_4t_vk PROPERTIES LABELS "backend;parity;phase2;phase3;phase4;phase5;vk")
+      set_tests_properties(parity_jbc_4t_vk PROPERTIES LABELS "backend;parity;phase4;vk")
+    endif()
+    set_tests_properties(parity_fuzz_tex_vk parity_jbc_vk PROPERTIES LABELS "backend;parity;phase4;vk")
+    list(APPEND _jb_vk_variants ${_jb_vk_1x})
+
+    # Scaled VRAM (stale tiles + alpha, queued where threads exist);
+    # exact/other scales are covered by parity_fuzz_mixed below.
+    if(JB_THREADS)
+      add_test(NAME parity_fuzz_vram_3x_stale_4t_vk
+        COMMAND test_parity --scale 3 --exact-1x 0 --threads 4 --require-threads 4
+          fuzz 1 4 300 vram,alpha)
+      set(_jb_vk_vram parity_fuzz_vram_3x_stale_4t_vk)
+    else()
+      add_test(NAME parity_fuzz_vram_3x_stale_vk
+        COMMAND test_parity --scale 3 --exact-1x 0 fuzz 1 4 300 vram,alpha)
+      set(_jb_vk_vram parity_fuzz_vram_3x_stale_vk)
+    endif()
+    set_tests_properties(${_jb_vk_vram} PROPERTIES LABELS "backend;parity;phase6;vk")
+    list(APPEND _jb_vk_variants ${_jb_vk_vram})
+
+    # Scaled drawing: representative scales 2x (even), 3x (non-power-of-two),
+    # 8x (maximum), plus 3x queued (4t) and 3x integer-only (narrow route).
+    set(_jb_vk_draw_features tri,line,rect,tex,cache,config,mask,precise,preload)
+    set(_jb_vk_phase6_draw "")
+    foreach(_spec "2;8" "3;8" "8;4")
+      list(GET _spec 0 _n)
+      list(GET _spec 1 _last)
+      add_test(NAME parity_fuzz_draw_${_n}x_vk
+        COMMAND test_parity --scale ${_n} fuzz 1 ${_last} 300 ${_jb_vk_draw_features})
+      list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_${_n}x_vk)
+    endforeach()
+    if(JB_THREADS)
+      add_test(NAME parity_fuzz_draw_3x_4t_vk
+        COMMAND test_parity --scale 3 --threads 4 --require-threads 4
+          fuzz 9 16 300 ${_jb_vk_draw_features})
+      list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_3x_4t_vk)
+    endif()
+    add_test(NAME parity_fuzz_draw_3x_int_vk
+      COMMAND test_parity --scale 3 fuzz 2001 2004 300
+        tri,line,rect,tex,cache,config,mask,preload)
+    list(APPEND _jb_vk_phase6_draw parity_fuzz_draw_3x_int_vk)
+
+    # Scaled mixed (all features + stale + rescale): 2x, 3x, 8x with
+    # exact_1x on and off, plus 3x stale queued (4t).
+    set(_jb_vk_seed 1001)
+    foreach(_spec "2;4" "3;4" "8;2")
+      list(GET _spec 0 _n)
+      list(GET _spec 1 _seeds)
+      foreach(_exact 1 0)
+        set(_name parity_fuzz_mixed_${_n}x)
+        if(_exact EQUAL 0)
+          string(APPEND _name _stale)
+        endif()
+        math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
+        add_test(NAME ${_name}_vk
+          COMMAND test_parity --scale ${_n} --exact-1x ${_exact}
+            fuzz ${_jb_vk_seed} ${_last} 300 all,vram,precise,preload,alpha)
+        list(APPEND _jb_vk_phase6_draw ${_name}_vk)
+        math(EXPR _jb_vk_seed "${_last} + 1")
+      endforeach()
+    endforeach()
+    if(JB_THREADS)
+      add_test(NAME parity_fuzz_mixed_3x_stale_4t_vk
+        COMMAND test_parity --scale 3 --exact-1x 0 --threads 4 --require-threads 4
+          fuzz 1051 1054 300 all,vram,precise,preload,alpha)
+      list(APPEND _jb_vk_phase6_draw parity_fuzz_mixed_3x_stale_4t_vk)
+    endif()
+
+    # Vulkan narrow-vs-wide triangle routing at 2x, 3x and 8x (precise and
+    # integer vertices).
+    set(_jb_vk_seed 2011)
+    foreach(_n 2 3 8)
+      math(EXPR _last "${_jb_vk_seed} + 1")
+      add_test(NAME parity_vk_wide_${_n}x
+        COMMAND test_parity --reference vk-wide --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300
+          tri,tex,cache,config,mask,precise,preload)
+      add_test(NAME parity_vk_wide_${_n}x_int
+        COMMAND test_parity --reference vk-wide --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300
+          tri,tex,cache,config,mask,preload)
+      list(APPEND _jb_vk_phase6_draw parity_vk_wide_${_n}x parity_vk_wide_${_n}x_int)
+      math(EXPR _jb_vk_seed "${_last} + 1")
+    endforeach()
+
+    # Lavapipe 8-wide vector line miscompile guard (x86-64).
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+      add_test(NAME parity_lines_lp256_vk COMMAND test_parity fuzz 1 8 300 line)
+      add_test(NAME parity_lines_3x_lp256_vk
+        COMMAND test_parity --scale 3 fuzz 1 4 300 line,precise,preload)
+      add_test(NAME parity_seed_lines_lp256_vk
+        COMMAND test_parity --alone seed ${PROJECT_SOURCE_DIR}/tests/seed/07-lines.jbt)
+      set(_jb_vk_lp256 parity_lines_lp256_vk parity_lines_3x_lp256_vk parity_seed_lines_lp256_vk)
+      list(APPEND _jb_vk_phase6_draw ${_jb_vk_lp256})
+    endif()
+    set_tests_properties(${_jb_vk_phase6_draw} PROPERTIES LABELS "backend;parity;phase6;vk")
+    list(APPEND _jb_vk_variants ${_jb_vk_phase6_draw})
+
+    # Depth export parity at 1x, 2x, 3x and 8x (plus 1x and 3x on 4 threads).
+    set(_jb_vk_depth "")
+    set(_jb_vk_seed 3001)
+    foreach(_spec "1;4" "2;4" "3;4" "8;2")
+      list(GET _spec 0 _n)
+      list(GET _spec 1 _seeds)
+      if(_n EQUAL 1)
+        set(_features all,depth,rescale)
+      else()
+        set(_features phase4,checkpoint,stale,rescale,depth,precise,preload)
+      endif()
+      math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
+      add_test(NAME parity_depth_${_n}x_vk
+        COMMAND test_parity --scale ${_n} fuzz ${_jb_vk_seed} ${_last} 300 ${_features})
+      list(APPEND _jb_vk_depth parity_depth_${_n}x_vk)
+      math(EXPR _jb_vk_seed "${_last} + 1")
+      if(JB_THREADS AND (_n EQUAL 1 OR _n EQUAL 3))
+        math(EXPR _last "${_jb_vk_seed} + ${_seeds} - 1")
+        add_test(NAME parity_depth_${_n}x_4t_vk
+          COMMAND test_parity --scale ${_n} --threads 4 --require-threads 4
+            fuzz ${_jb_vk_seed} ${_last} 300 ${_features})
+        list(APPEND _jb_vk_depth parity_depth_${_n}x_4t_vk)
+        math(EXPR _jb_vk_seed "${_last} + 1")
+      endif()
+    endforeach()
+    # Workgroup pixel storage (vk-px-shared) and unshared depth plane
+    # (vk-no-depth-share) at 1x and 3x.
+    add_test(NAME parity_px_shared_1x_vk
+      COMMAND test_parity --backend vk-px-shared fuzz 3101 3104 300 all,depth,rescale)
+    add_test(NAME parity_px_shared_3x_vk
+      COMMAND test_parity --backend vk-px-shared --scale 3 fuzz 3109 3112 300
+        phase4,checkpoint,stale,rescale,depth,precise,preload)
+    add_test(NAME parity_no_depth_share_1x_vk
+      COMMAND test_parity --backend vk-no-depth-share fuzz 3001 3004 300 all,depth,rescale)
+    add_test(NAME parity_no_depth_share_3x_vk
+      COMMAND test_parity --backend vk-no-depth-share --scale 3 fuzz 3117 3120 300
+        phase4,checkpoint,stale,rescale,depth,precise,preload)
+    list(APPEND _jb_vk_depth parity_px_shared_1x_vk parity_px_shared_3x_vk
+      parity_no_depth_share_1x_vk parity_no_depth_share_3x_vk)
+    set_tests_properties(${_jb_vk_depth} PROPERTIES LABELS "backend;parity;vk")
+    list(APPEND _jb_vk_variants ${_jb_vk_depth})
+
+    # Backend-selection tests and full seed sequences on Vulkan (individual
+    # seed_NN_vk runs are covered by seed_sequence_vk and parity_seed_vk).
+    set(_jb_vk_phase6 "")
+    add_test(NAME checkpoint_vk COMMAND test_checkpoint)
+    add_test(NAME clut_cache_vk COMMAND test_clut_cache)
+    add_test(NAME gpu_smoke_vk COMMAND test_gpu_smoke)
+    add_test(NAME gpu_smoke_stub_vk COMMAND test_gpu_smoke_stub)
+    add_test(NAME seed_fixes_vk COMMAND test_seed_fixes)
+    add_test(NAME seed_rtt_vk COMMAND test_seed_rtt)
+    list(APPEND _jb_vk_phase6 checkpoint_vk clut_cache_vk gpu_smoke_vk gpu_smoke_stub_vk
+      seed_fixes_vk seed_rtt_vk)
+    foreach(_threads ${_jb_forced_threads})
+      add_test(NAME seed_sequence_${_threads}t_vk
+        COMMAND test_seed_replay --threads ${_threads} --sequence ${_jb_seed_traces}
+        WORKING_DIRECTORY ${_jb_seed_out})
+      list(APPEND _jb_vk_phase6 seed_sequence_${_threads}t_vk)
+    endforeach()
+    if(JB_THREADS)
+      add_test(NAME seed_sequence_vk COMMAND test_seed_replay --sequence ${_jb_seed_traces}
+        WORKING_DIRECTORY ${_jb_seed_out})
+      add_test(NAME seed_multi_vk COMMAND test_seed_multi ${PROJECT_SOURCE_DIR}/tests/seed)
+      list(APPEND _jb_vk_phase6 seed_sequence_vk seed_multi_vk)
+      foreach(_scale 3 4 8)
+        add_test(NAME seed_scale${_scale}_vk
+          COMMAND test_seed_replay --scale ${_scale} ${_jb_seed_scaled} --sequence ${_jb_seed_traces}
+          WORKING_DIRECTORY ${_jb_seed_out})
+        list(APPEND _jb_vk_phase6 seed_scale${_scale}_vk)
+      endforeach()
+    else()
+      foreach(_scale 3 4 8)
+        add_test(NAME seed_scale${_scale}_1t_vk
+          COMMAND test_seed_replay --threads 1 --scale ${_scale} ${_jb_seed_scaled}
+            --sequence ${_jb_seed_traces}
+          WORKING_DIRECTORY ${_jb_seed_out})
+        list(APPEND _jb_vk_phase6 seed_scale${_scale}_1t_vk)
+      endforeach()
+    endif()
+    set_tests_properties(${_jb_vk_phase6} PROPERTIES LABELS "backend;phase6;vk")
+    add_test(NAME parity_seed_vk COMMAND test_parity seed ${_jb_seed_traces})
+    add_test(NAME parity_seed_scale3_vk COMMAND test_parity --scale 3 seed ${_jb_seed_traces})
+    add_test(NAME parity_fuzz_all_3x_vk
+      COMMAND test_parity --scale 3 --threads 3 --exact-1x 0 fuzz 1 10 200 all)
+    add_test(NAME parity_jbc_2x_vk
+      COMMAND test_parity --passes 8 --scale 2 --threads 4 jbc ${JB_CONFORMANCE_LISTS})
+    set(_jb_vk_phase6_seed parity_seed_vk parity_seed_scale3_vk parity_fuzz_all_3x_vk
+      parity_jbc_2x_vk)
+    set_tests_properties(${_jb_vk_phase6_seed} PROPERTIES LABELS "backend;parity;phase6;vk")
+    list(APPEND _jb_vk_variants ${_jb_vk_phase6} ${_jb_vk_phase6_seed})
+
+    # Public API stored-hash scenes and self-checking API tests forced onto
+    # Vulkan via jb_vk_force.
+    if(TARGET jb_vk_force)
+      set(_jb_vk_api)
+      foreach(_scene friendly_scene sprite_scene draw3d_scene)
+        add_executable(test_${_scene}_vk ${_scene}.c)
+        target_link_libraries(test_${_scene}_vk PRIVATE jb_vk_force jb_build_flags)
+        set_target_properties(test_${_scene}_vk PROPERTIES
+          C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        add_test(NAME ${_scene}_vk
+          COMMAND test_${_scene}_vk ${CMAKE_CURRENT_SOURCE_DIR}/${_scene}.txt)
+        list(APPEND _jb_vk_api ${_scene}_vk)
+      endforeach()
+      add_executable(test_api_golden_vk api_golden.c)
+      target_link_libraries(test_api_golden_vk PRIVATE jb_vk_force jb_trace jb_build_flags)
+      set_target_properties(test_api_golden_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME api_golden_vk COMMAND test_api_golden_vk ${_jb_seed_traces})
+      add_test(NAME api_golden_scale3_vk COMMAND test_api_golden_vk --scale 3 ${_jb_seed_traces})
+      add_executable(test_console_scene_vk console_scene/main.c)
+      target_link_libraries(test_console_scene_vk PRIVATE console_scene jb_vk_force jb_build_flags)
+      set_target_properties(test_console_scene_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME console_scene_vk
+        COMMAND test_console_scene_vk --threads 1
+          --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
+      list(APPEND _jb_vk_api api_golden_vk api_golden_scale3_vk console_scene_vk)
+      add_executable(test_api_frame_alpha_vk api_frame_alpha.c)
+      target_link_libraries(test_api_frame_alpha_vk PRIVATE jb_vk_force jb_build_flags)
+      set_target_properties(test_api_frame_alpha_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME api_frame_alpha_vk COMMAND test_api_frame_alpha_vk)
+      list(APPEND _jb_vk_api api_frame_alpha_vk)
+      add_executable(test_api_depth_vk api_depth.c)
+      target_link_libraries(test_api_depth_vk PRIVATE jb_vk_force jb_build_flags)
+      set_target_properties(test_api_depth_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME api_depth_vk COMMAND test_api_depth_vk --short)
+      list(APPEND _jb_vk_api api_depth_vk)
+      add_executable(test_api_debug_vk api_debug.c)
+      target_link_libraries(test_api_debug_vk PRIVATE jb_vk_force jb_build_flags)
+      set_target_properties(test_api_debug_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME api_debug_vk COMMAND test_api_debug_vk --short)
+      list(APPEND _jb_vk_api api_debug_vk)
+      if(JB_THREADS)
+        add_test(NAME console_scene_4t_vk
+          COMMAND test_console_scene_vk --threads 4
+            --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
+        list(APPEND _jb_vk_api console_scene_4t_vk)
+      endif()
+      list(APPEND _jb_vk_phase5_api ${_jb_vk_api})
+      add_executable(test_vk_force_undrawn vk_force_undrawn.c)
+      target_link_libraries(test_vk_force_undrawn PRIVATE jb_vk_force jb_build_flags)
+      set_target_properties(test_vk_force_undrawn PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      jb_expect_status(vk_force_undrawn 1 "jb_vk_force: 1 primitive not drawn on Vulkan"
+        NOT "Vulkan validation error" COMMAND test_vk_force_undrawn)
+      jb_expect_status(vk_force_undrawn_teardown 1 "jb_vk_force: 1 primitive not drawn on Vulkan"
+        NOT "Vulkan validation error" COMMAND test_vk_force_undrawn --teardown)
+      set(_jb_vk_force_guard vk_force_undrawn vk_force_undrawn_teardown)
+    endif()
+
+    jb_expect_status(parity_vk_phantom_undrawn 1
+      "vk-phantom-undrawn \\(the candidate\\) did not draw [0-9]+ primitives? it does not support yet"
+      NOT "Vulkan validation error|LOCALISED"
+      COMMAND test_parity --backend vk-phantom-undrawn --scale 2 fuzz 1 1 100 rect)
+    jb_expect_status(parity_vk_phantom_undrawn_reference 1
+      "vk-phantom-undrawn \\(the reference\\) did not draw [0-9]+ primitives? it does not support yet"
+      NOT "Vulkan validation error|LOCALISED"
+      COMMAND test_parity --reference vk-phantom-undrawn --backend soft --scale 2
+        fuzz 1 1 100 rect)
+    set_tests_properties(parity_vk_phantom_undrawn parity_vk_phantom_undrawn_reference PROPERTIES
+      LABELS "parity;vk")
+    set(_jb_vk_phantom parity_vk_phantom_undrawn parity_vk_phantom_undrawn_reference)
+  endif()
+
+  if(_jb_vk_variants OR _jb_vk_phantom)
+    set_tests_properties(${_jb_vk_variants} ${_jb_vk_phantom}
+      PROPERTIES ENVIRONMENT "${_jb_vk_run_env}")
+    if(_jb_vk_env_mod)
+      set_tests_properties(${_jb_vk_variants} ${_jb_vk_phantom}
+        PROPERTIES ENVIRONMENT_MODIFICATION "${_jb_vk_env_mod}")
+    endif()
+  endif()
+  if(_jb_vk_variants)
+    set_tests_properties(${_jb_vk_variants} PROPERTIES
+      FAIL_REGULAR_EXPRESSION "Vulkan validation error")
+  endif()
+  if(_jb_vk_lp256)
+    set_tests_properties(${_jb_vk_lp256} PROPERTIES
+      ENVIRONMENT "${_jb_vk_run_env};LP_NATIVE_VECTOR_WIDTH=256")
+  endif()
   if(_jb_vk_phase5_api)
     jb_vk_force_tests(${_jb_vk_phase5_api})
   endif()
   if(_jb_vk_force_guard)
-    # The environment of the others, but not their failing regular
-    # expression: these must print the report, and exit 1 for it.
     get_property(_env GLOBAL PROPERTY JB_VK_TEST_ENV)
     set_tests_properties(${_jb_vk_force_guard} PROPERTIES LABELS "phase6;vk"
       ENVIRONMENT "${_env};JB_VK_FORCE_PHANTOM=1")

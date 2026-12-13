@@ -134,9 +134,27 @@ typedef struct jbi_geom_draw {
     float fog_color[3];
 } jbi_geom_draw;
 
-/* jbi_geom_draw.notes: JBI_GEOM_NOTE_CUT, a segment was cut at a plane,
-   near, far or the guard band (jbi_geom_segment). */
-enum { JBI_GEOM_NOTE_CUT = 1 };
+/* jbi_geom_draw.notes:
+     CUT      a segment was cut at a plane, near, far or the guard band
+              (jbi_geom_segment);
+     BACK     a face, a GPU triangle of one, or a piece culled for facing
+              away;
+     NEAR     something culled for lying wholly nearer than the near plane
+              (behind the eye too), or a clipped triangle cut away there;
+     FAR      the same beyond the far plane;
+     OUTSIDE  the same beyond the guard band (or the frame's planes a
+              subdivided piece is judged by), or with coordinates that are
+              not finite once transformed.
+   EMPTY is not the pipeline's: the frame's (src/api/stats.c), for what
+   had nothing to draw. */
+enum {
+    JBI_GEOM_NOTE_CUT = 1,
+    JBI_GEOM_NOTE_BACK = 2,
+    JBI_GEOM_NOTE_NEAR = 4,
+    JBI_GEOM_NOTE_FAR = 8,
+    JBI_GEOM_NOTE_OUTSIDE = 16,
+    JBI_GEOM_NOTE_EMPTY = 32
+};
 
 /* A screen vertex, ready for a record. */
 typedef struct jbi_geom_vertex {

@@ -25,7 +25,8 @@
  *     up; jb_backend and jb_backend_name say which backend a context got.
  * And jb_set_debug_ids on a backend whose device fails during the change
  * of its depth plane, after making or dropping it: switched, and saying
- * so. It is built from the library's sources, as api_records is, to reach
+ * so; and the frame's statistics on a failed device (jb_frame_stats). It
+ * is built from the library's sources, as api_records is, to reach
  * jbi_api_create.
  */
 #include <stdio.h>
@@ -546,9 +547,51 @@ static void debug_ids_lost(void)
     }
 }
 
+/* The frame's statistics on a device that has failed (jb_frame_stats):
+   the calls counted as ever, device_lost set, and the device's failure,
+   which jb_end_frame returns, no refused call. */
+static void stats_lost(void)
+{
+    jb_config c;
+    jb_result r = JB_OK;
+    jb_context *jb;
+    jb_rect rect;
+    jb_stats s;
+
+    memset(&c, 0, sizeof c);
+    c.log = log_fn;
+    jb = jbi_api_create(&c, NULL, NULL, &r);
+    check("stats lost: context", jb != NULL, 1);
+    if (jb == NULL)
+        return;
+    memset(&rect, 0, sizeof rect);
+    rect.w = rect.h = 10;
+    jb_begin_frame(jb, 0);
+    jb_draw_rect(jb, &rect);
+    jb_end_frame(jb);
+    check("stats lost: before", jb_frame_stats(jb, &s) == JB_OK && s.device_lost == 0, 1);
+    jbi_context_backend(jb)->lost = 1;
+    jb_begin_frame(jb, 0);
+    jb_draw_rect(jb, &rect);
+    jb_draw_rect(jb, &rect);
+    check("stats lost: end", jb_end_frame(jb), JB_ERROR_DEVICE_LOST);
+    check("stats lost: ok", jb_frame_stats(jb, &s), JB_OK);
+    check("stats lost: device_lost", s.device_lost, 1);
+    check("stats lost: draws", s.draws, 2);
+    check("stats lost: records", s.records, 2);
+    check("stats lost: no refusal", s.refused, 0);
+    jb_begin_frame(jb, 0);
+    jb_end_frame(jb);
+    check("stats lost: still", jb_frame_stats(jb, &s) == JB_OK && s.device_lost == 1 &&
+                                    s.frame == 3 && s.refused == 0,
+          1);
+    jb_destroy(jb);
+}
+
 int main(void)
 {
     debug_ids_lost();
+    stats_lost();
     internal();
     api();
     entry();

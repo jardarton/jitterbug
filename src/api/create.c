@@ -32,14 +32,12 @@ const char *jb_error_string(const jb_context *jb)
     return jb->api->error;
 }
 
-jb_result jbi_api_fail(jb_context *jb, jb_result r, const char *fmt, ...)
+/* The failure whose detail a->error holds: latched if nothing is, and
+   logged. */
+static jb_result latch(jb_context *jb, jb_result r)
 {
     struct jbi_api *a = jb->api;
-    va_list ap;
 
-    va_start(ap, fmt);
-    vsnprintf(a->error, sizeof a->error, fmt, ap);
-    va_end(ap);
     if (a->sticky == JB_OK && r != JB_OK) {
         a->sticky = r;
         memcpy(a->sticky_detail, a->error, sizeof a->sticky_detail);
@@ -49,9 +47,24 @@ jb_result jbi_api_fail(jb_context *jb, jb_result r, const char *fmt, ...)
     return r;
 }
 
+jb_result jbi_api_fail(jb_context *jb, jb_result r, const char *fmt, ...)
+{
+    struct jbi_api *a = jb->api;
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(a->error, sizeof a->error, fmt, ap);
+    va_end(ap);
+    /* A failed call, for the frame's statistics. */
+    jbi_stats_refused(jb, r);
+    return latch(jb, r);
+}
+
 /* A device that has failed (jbi_backend.lost) is latched as a failure
    whenever the sticky error is taken with nothing else latched, so that
-   jb_check and jb_end_frame keep saying it; logged the first time. */
+   jb_check and jb_end_frame keep saying it; logged the first time. It is
+   no call's failure: the frame's statistics do not count it (their
+   device_lost says it). */
 static void latch_lost(jb_context *jb)
 {
     struct jbi_api *a = jb->api;
@@ -62,7 +75,8 @@ static void latch_lost(jb_context *jb)
         return;
     if (!a->lost_said) {
         a->lost_said = 1;
-        (void)jbi_api_fail(jb, JB_ERROR_DEVICE_LOST, "%s", detail);
+        memcpy(a->error, detail, sizeof detail);
+        (void)latch(jb, JB_ERROR_DEVICE_LOST);
         return;
     }
     a->sticky = JB_ERROR_DEVICE_LOST;
@@ -345,6 +359,7 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     a->cfg_h = c.height > 0 ? c.height : 240;
     jb->api = a;
     jbi_frame_init(jb, &c); /* may make cfg_w the 16:9 width */
+    jbi_stats_init(jb);
     jbi_textures_mark_buffers(jb, a->buffer, a->nbuffers); /* the frame's, exactly */
     jbi_api_reset(jb);
     jbi_api_apply_options(jb);

@@ -145,8 +145,20 @@ void jbi_api_command(jb_context *jb, const uint32_t *w, int n)
     jbi_gp0(jb, w, n);
 }
 
+/* A complete command jb_gp0 was given: a drawing primitive (polygon,
+   line, rectangle) counts for the frame's statistics (console_draws). */
+static void given_command(jb_context *jb, const uint32_t *w, int n)
+{
+    uint32_t group = w[0] >> 29;
+
+    if (group >= 1 && group <= 3)
+        jb->api->stats.console_draws++;
+    jbi_api_command(jb, w, n);
+}
+
 static void start_polyline(struct jbi_api *a, uint32_t w)
 {
+    a->stats.console_draws++;
     a->pl_cmd = w;
     a->pl_color = w; /* the first vertex's colour */
     a->pl_verts = 0;
@@ -249,7 +261,7 @@ jb_result jb_gp0(jb_context *jb, const uint32_t *words, size_t count)
             i += take;
             if (a->have == a->need) {
                 a->state = JBI_IN_COMMAND;
-                jbi_api_command(jb, a->cmd, a->need);
+                given_command(jb, a->cmd, a->need);
             }
             break;
         }
@@ -265,7 +277,7 @@ jb_result jb_gp0(jb_context *jb, const uint32_t *words, size_t count)
             if (n == 0) {
                 start_polyline(a, words[i++]);
             } else if ((size_t)n <= count - i) {
-                jbi_api_command(jb, words + i, n);
+                given_command(jb, words + i, n);
                 i += (size_t)n;
             } else {
                 a->have = (int)(count - i);

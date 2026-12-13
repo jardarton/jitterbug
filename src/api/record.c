@@ -372,5 +372,6 @@ jb_result jb_ot_draw(jb_context *jb, const jb_ot *ot)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT,
                             "jb_ot_draw: the table was made with another context");
     jbi_ot_draw(jb, ot);
+    jb->api->stats.console_draws += ot->count; /* the frame's statistics */
     return JB_OK;
 }

@@ -642,9 +642,11 @@ static void cut_point(const jbi_geom_draw *d, double pl[PLANES][4], int k, const
 }
 
 /* Sutherland-Hodgman against each plane; returns the vertices left (in
-   v, which holds JBI_GEOM_POLY_MAX), and sets *cut if any plane cut. A
+   v, which holds JBI_GEOM_POLY_MAX), and sets *cut if any plane cut, and
+   *gone to the first plane that left fewer than 3 (untouched if none). A
    vertex on a plane is kept once: an edge from it gets no second point. */
-static int clip(const jbi_geom_draw *d, cvert *v, int n, double pl[PLANES][4], int *cut)
+static int clip(const jbi_geom_draw *d, cvert *v, int n, double pl[PLANES][4], int *cut,
+                int *gone)
 {
     cvert tmp[JBI_GEOM_POLY_MAX];
     int k, i, m;
@@ -671,6 +673,8 @@ static int clip(const jbi_geom_draw *d, cvert *v, int n, double pl[PLANES][4], i
             }
         }
         memcpy(v, tmp, sizeof(cvert) * (size_t)m);
+        if (m < 3 && n >= 3)
+            *gone = k;
         n = m;
     }
     return n;
@@ -683,14 +687,27 @@ static void note(const jbi_geom_draw *d, unsigned bits)
         *d->notes |= bits;
 }
 
-static int inside(double pl[PLANES][4], const double p[3])
+/* The note for what plane k (planes(): near, far, then the guard band's,
+   or sub_view's frame planes) leaves out. */
+static unsigned plane_note(int k)
+{
+    return k == 0 ? JBI_GEOM_NOTE_NEAR : k == 1 ? JBI_GEOM_NOTE_FAR : JBI_GEOM_NOTE_OUTSIDE;
+}
+
+/* The first plane p is outside of, or -1 when inside every one. */
+static int outside_plane(double pl[PLANES][4], const double p[3])
 {
     int k;
 
     for (k = 0; k < PLANES; k++)
         if (!(side(pl[k], p) >= 0.0))
-            return 0;
-    return 1;
+            return k;
+    return -1;
+}
+
+static int inside(double pl[PLANES][4], const double p[3])
+{
+    return outside_plane(pl, p) < 0;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1163,15 +1180,19 @@ static int clipped(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, c
     planes(d, unit, pl);
     for (t = 0; t < (n == 4 ? 2 : 1); t++) {
         cvert cv[JBI_GEOM_POLY_MAX];
-        int i, m, cut = 0;
+        int i, m, cut = 0, gone = PLANES;
 
-        if (!mat->double_sided && !(triple(p[tris[t][0]], p[tris[t][1]], p[tris[t][2]]) < 0.0))
+        if (!mat->double_sided && !(triple(p[tris[t][0]], p[tris[t][1]], p[tris[t][2]]) < 0.0)) {
+            note(d, JBI_GEOM_NOTE_BACK);
             continue;
+        }
         for (i = 0; i < 3; i++)
             to_cvert(&cv[i], p[tris[t][i]], &fv[tris[t][i]]);
-        m = clip(d, cv, 3, pl, &cut);
-        if (m < 3)
+        m = clip(d, cv, 3, pl, &cut, &gone);
+        if (m < 3) {
+            note(d, plane_note(gone));
             continue;
+        }
         out[count].material = mat;
         out[count].exact = 0;
         out[count].passes = 0;
@@ -1312,6 +1333,16 @@ static int piece_passes(jbi_geom_poly out[2], int double_sided)
     return count;
 }
 
+/* piece_passes, noting a piece left out whole as facing away. */
+static int piece_count(const jbi_geom_draw *d, jbi_geom_poly out[2], int double_sided)
+{
+    int count = piece_passes(out, double_sided);
+
+    if (count == 0)
+        note(d, JBI_GEOM_NOTE_BACK);
+    return count;
+}
+
 /* A polygon (a face, or with in a piece of one) of n vertices fv in the Z
    order through the GTE path (jbi_geom_face). */
 static int poly_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
@@ -1400,11 +1431,15 @@ static int poly_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, 
         v->z = sz[k];
         v->zf = (double)sz[k];
     }
-    if (in == NULL && (out[0].passes = facing(out[0].v, n, mac0 >= 0, mat->double_sided)) < 0)
+    if (in == NULL && (out[0].passes = facing(out[0].v, n, mac0 >= 0, mat->double_sided)) < 0) {
+        note(d, JBI_GEOM_NOTE_BACK);
         return 0;
+    }
     out[0].n = n;
-    if (in != NULL && piece_culled(&out[0], mat->double_sided))
+    if (in != NULL && piece_culled(&out[0], mat->double_sided)) {
+        note(d, JBI_GEOM_NOTE_BACK);
         return 0;
+    }
     out[0].material = mat;
     out[0].exact = 1;
     if (in != NULL) {
@@ -1425,7 +1460,7 @@ static int poly_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, 
         v->u = v->pu = fv[k].u;
         v->v = v->pv = fv[k].v;
     }
-    return in != NULL ? piece_passes(out, mat->double_sided) : 1;
+    return in != NULL ? piece_count(d, out, mat->double_sided) : 1;
 }
 
 /* Model to GTE units in float, for the float path and for points; 0 when
@@ -1475,8 +1510,10 @@ static int poly_float(const jbi_geom_draw *d, const jb_material *mat, const fver
     cvert cv[4];
 
     for (i = 0; i < n; i++)
-        if (!float_view(d, fv[i].fp[0], fv[i].fp[1], fv[i].fp[2], p[i]))
+        if (!float_view(d, fv[i].fp[0], fv[i].fp[1], fv[i].fp[2], p[i])) {
+            note(d, JBI_GEOM_NOTE_OUTSIDE); /* not finite */
             return 0;
+        }
     planes(d, 1.0, pl);
     for (i = 0; i < n; i++)
         all &= inside(pl, p[i]);
@@ -1495,10 +1532,12 @@ static int poly_float(const jbi_geom_draw *d, const jb_material *mat, const fver
     if (in != NULL) {
         out[0].bucket = in->bucket;
         out[0].otz = in->otz;
-        return piece_passes(out, mat->double_sided);
+        return piece_count(d, out, mat->double_sided);
     }
-    if ((out[0].passes = facing(out[0].v, n, faces_away(out[0].v, n), mat->double_sided)) < 0)
+    if ((out[0].passes = facing(out[0].v, n, faces_away(out[0].v, n), mat->double_sided)) < 0) {
+        note(d, JBI_GEOM_NOTE_BACK);
         return 0;
+    }
     return 1;
 }
 
@@ -1926,8 +1965,10 @@ static int sub_hidden(const subdiv *c, const svert *const *v, int n)
         for (i = 0; i < n; i++)
             if (!(side(pl, p[i]) < -slack))
                 break;
-        if (i == n)
+        if (i == n) {
+            note(c->d, plane_note(k));
             return 1;
+        }
     }
     return 0;
 }
@@ -2184,13 +2225,17 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
        covers (its neighbours' shared edges are cut too); each piece is
        judged by its own corners (piece_passes, clipped). */
     {
+        /* Not the face's own polygons: nothing noted of them (only its
+           pieces decide what is drawn). */
         jb_material both = *mp.mat;
+        jbi_geom_draw quiet = *d;
         fvert fv[4];
 
         both.double_sided = 1;
+        quiet.notes = NULL;
         for (k = 0; k < n; k++)
             fv[zpos(n, k)] = sv[k].f;
-        count = poly_any(g, d, &both, fv, n, NULL, p);
+        count = poly_any(g, &quiet, &both, fv, n, NULL, p);
     }
     if (count == 0) {
         /* Nothing of the face itself is inside the planes, but pieces cut
@@ -2316,12 +2361,17 @@ static int view_d(const jbi_geom_draw *d, jb_vec3 p, double out[3])
 int jbi_geom_point(const jbi_geom_draw *d, jb_vec3 p, jbi_geom_vertex *out)
 {
     double v[3], pl[PLANES][4];
+    int k;
 
-    if (!view_d(d, p, v))
+    if (!view_d(d, p, v)) {
+        note(d, JBI_GEOM_NOTE_OUTSIDE); /* not finite */
         return 0;
+    }
     planes(d, 1.0, pl);
-    if (!inside(pl, v))
+    if ((k = outside_plane(pl, v)) >= 0) {
+        note(d, plane_note(k));
         return 0;
+    }
     memset(out, 0, sizeof *out);
     project_any(d, v, out);
     return 1;
@@ -2517,16 +2567,20 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
     int wn0 = -1, wn1 = -1, w[2] = {-1, -1}, i, c;
     line3 l;
 
-    if (!view_d(d, a, pa) || !view_d(d, b, pb))
+    if (!view_d(d, a, pa) || !view_d(d, b, pb)) {
+        note(d, JBI_GEOM_NOTE_OUTSIDE); /* not finite */
         return 0;
+    }
     unpack(ca, c0);
     unpack(cb, c1);
     planes(d, 1.0, pl);
     if (!line_init(d, a, b, pa, pb, &l)) {
         /* No direction (ends equal, or too close to tell apart): the point
            its ends are, if in view. */
-        if (!inside(pl, pa))
+        if ((i = outside_plane(pl, pa)) >= 0) {
+            note(d, plane_note(i));
             return 0;
+        }
         for (i = 0; i < 2; i++) {
             double zero[3] = {0.0, 0.0, 0.0};
 
@@ -2544,14 +2598,21 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
     /* The near and far planes first, in view space (colours there by the
        view-space fraction); then the guard band (colours by the fraction
        along the screen between the ends the near and far planes left). */
-    if (!line_clip(&l, pl, 0, 2, &n0, &n1, &wn0, &wn1))
+    if (!line_clip(&l, pl, 0, 2, &n0, &n1, &wn0, &wn1)) {
+        /* Wholly on one side of the depth range: nearer if both ends are
+           (a segment from one side to the other crosses it). */
+        note(d, side(pl[0], pa) < 0.0 && side(pl[0], pb) < 0.0 ? JBI_GEOM_NOTE_NEAR
+                                                                : JBI_GEOM_NOTE_FAR);
         return 0;
+    }
     s[0] = n0;
     s[1] = n1;
     w[0] = wn0;
     w[1] = wn1;
-    if (!line_clip(&l, pl, 2, PLANES, &s[0], &s[1], &w[0], &w[1]))
+    if (!line_clip(&l, pl, 2, PLANES, &s[0], &s[1], &w[0], &w[1])) {
+        note(d, JBI_GEOM_NOTE_OUTSIDE);
         return 0;
+    }
     if (w[0] >= 0 || w[1] >= 0)
         note(d, JBI_GEOM_NOTE_CUT);
     line_point(d, &l, pl, n0, wn0, pn[0]);

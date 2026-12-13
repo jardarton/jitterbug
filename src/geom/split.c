@@ -297,6 +297,23 @@ static int culled_poly(const jbi_split_view *view, const sv *v, int n)
     return 1;
 }
 
+int jbi_split_polys_flat(const sv *const *v, const int *n, int count)
+{
+    int t[2 * JBI_SPLIT_MAX_IN][3], k, m, f, j;
+
+    for (k = 0; k < count; ++k) {
+        if (n[k] < 3 || n[k] > JBI_SPLIT_MAX_IN)
+            continue;
+        m = gpu_triangles(n[k], t);
+        for (f = 0; f < 2; ++f)
+            for (j = 0; j < m; ++j)
+                if (orient(pos(&v[k][t[j][0]], f), pos(&v[k][t[j][1]], f),
+                           pos(&v[k][t[j][2]], f)) != 0)
+                    return 0;
+    }
+    return 1;
+}
+
 /* Whether polygon v meets the limits as the GPU takes it. */
 static int poly_fits(const sv *v, int n)
 {

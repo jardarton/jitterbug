@@ -243,20 +243,27 @@ jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_pol
 }
 
 /* jbi_geom_mesh_face's polygons into the frame: jbi_draw3d_add_face,
-   stopping at the
-   first failure (kept in r). */
+   the first failure kept in r; stopping there (failed set), but for a
+   full frame, where the draw goes on to count what does not fit (the
+   frame's statistics, api.h). */
 typedef struct face_sink {
     jb_context *jb;
     const char *fn;
     jb_result r;
+    int failed;
 } face_sink;
 
 static int sink_face(void *user, const jbi_geom_poly *p, int count)
 {
     face_sink *s = (face_sink *)user;
+    jb_result r = jbi_draw3d_add_face(s->jb, s->fn, p, count);
 
-    s->r = jbi_draw3d_add_face(s->jb, s->fn, p, count);
-    return s->r != JB_OK;
+    if (r == JB_OK)
+        return 0;
+    if (s->r == JB_OK)
+        s->r = r;
+    s->failed = !jbi_stats_call_full(s->jb);
+    return s->failed;
 }
 
 static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *draw)
@@ -267,9 +274,8 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     face_sink sink;
     jb_result r;
     int extent, i, sub;
+    unsigned notes;
 
-    if (jb == NULL)
-        return JB_ERROR_INVALID_ARGUMENT;
     if (!jbi_frame_active(jb))
         return not_in_frame(jb, fn);
     if (draw == NULL)
@@ -304,27 +310,44 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     sink.jb = jb;
     sink.fn = fn;
     sink.r = JB_OK;
+    sink.failed = 0;
+    d.notes = &notes;
     for (i = 0; i < mesh->face_count; i++) {
+        /* Each face one item of the frame's statistics, with what the
+           pipeline found (api.h). */
+        jbi_stats_item_begin(jb, JB_DEBUG_MESH_FACE);
         jbi_debug_begin(jb, JB_DEBUG_MESH_FACE, i, draw->depth_bias);
-        if (jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, i, sink_face, &sink) != 0)
-            return sink.r;
+        notes = 0;
+        jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, i, sink_face, &sink);
+        jbi_stats_why(jb, notes);
+        jbi_stats_item_end(jb, sink.failed);
+        if (sink.failed)
+            break;
     }
-    return JB_OK;
+    return sink.r;
 }
 
+/* Each mesh draw is counted for the frame's statistics (api.h), its faces
+   the items. */
 jb_result jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw)
 {
-    return draw_mesh(jb, "jb_draw_mesh_ex", draw);
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    jbi_stats_draw_begin(jb, 0);
+    return jbi_stats_draw_end(jb, draw_mesh(jb, "jb_draw_mesh_ex", draw));
 }
 
 jb_result jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model)
 {
     jb_mesh_draw draw;
 
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
     memset(&draw, 0, sizeof draw);
     draw.mesh = mesh;
     draw.model = model;
-    return draw_mesh(jb, "jb_draw_mesh", &draw);
+    jbi_stats_draw_begin(jb, 0);
+    return jbi_stats_draw_end(jb, draw_mesh(jb, "jb_draw_mesh", &draw));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -447,21 +470,20 @@ static int spans(double c, double hw, double ta, double tb, double cmin, double 
     return n;
 }
 
-jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
+static jb_result draw_billboard(jb_context *jb, const jb_billboard *b)
 {
     static const char fn[] = "jb_draw_billboard";
     const jb_texture *t;
     jbi_geom_draw d;
     jbi_geom_vertex c;
     jbi_record tmpl;
-    jb_result r;
+    jb_result r, first = JB_OK;
     double k, depth, pw, ph, cx, cy, hei;
     int32_t otz;
     int u0 = 0, v0 = 0, tw = 1, th = 1, bucket, fw, fh;
     uint32_t tint;
+    unsigned notes = 0;
 
-    if (jb == NULL)
-        return JB_ERROR_INVALID_ARGUMENT;
     if (b == NULL)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: billboard is NULL", fn);
     if (!jbi_frame_active(jb))
@@ -506,8 +528,13 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
     r = begin(jb, fn, &d, NULL, JBI_GEOM_NO_MESH, b->depth_bias, 0);
     if (r != JB_OK)
         return r;
-    if (!jbi_geom_point(&d, b->position, &c))
-        return JB_OK; /* nearer than the near plane, beyond the far one, or far off screen */
+    d.notes = &notes;
+    if (!jbi_geom_point(&d, b->position, &c)) {
+        /* nearer than the near plane, beyond the far one, or far off
+           screen: which, for the frame's statistics */
+        jbi_stats_why(jb, notes);
+        return JB_OK;
+    }
     /* Pixels a world unit at its depth: the GTE path's SZ, the float
        path's unrounded depth (as its sorting and fog use). */
     depth = d.mode == JB_GEOMETRY_GTE ? (double)c.z : c.zf;
@@ -567,6 +594,13 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
                        sy);
         int i, ix, iy;
 
+        /* For the frame's statistics: none of it in view, or cut to the
+           frame's margin (spans()). */
+        if (nx == 0 || ny == 0)
+            jbi_stats_why(jb, JBI_GEOM_NOTE_OUTSIDE);
+        if (cx - pw * 0.5 < -16.0 || cx + pw * 0.5 > (double)fw + 16.0 ||
+            cy - ph * 0.5 < -16.0 || cy + ph * 0.5 > (double)fh + 16.0)
+            jbi_stats_flag(jb, JB_DEBUG_CLIPPED);
         tmpl.kind = JBI_REC_POLY;
         tmpl.u.poly.gouraud = 0;
         tmpl.u.poly.blend = b->blend;
@@ -597,17 +631,30 @@ jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
                     }
                 }
                 r = jbi_frame_add_poly(jb, fn, bucket, &tmpl, q, 4);
-                if (r != JB_OK)
+                /* A full frame: the rest counted (stats.c), not recorded. */
+                if (r != JB_OK && !jbi_stats_call_full(jb))
                     return r;
+                if (first == JB_OK)
+                    first = r;
             }
-        return JB_OK;
+        return first;
     }
+}
+
+/* Each billboard is counted for the frame's statistics (api.h): one
+   item. */
+jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
+{
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    jbi_stats_draw_begin(jb, JB_DEBUG_BILLBOARD);
+    return jbi_stats_draw_end(jb, draw_billboard(jb, b));
 }
 
 /* ------------------------------------------------------------------------ */
 /* 3D lines */
 
-jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
+static jb_result draw_line3d(jb_context *jb, const jb_line3d *line)
 {
     static const char fn[] = "jb_draw_line3d";
     jbi_geom_draw d;
@@ -619,8 +666,6 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     int bucket;
     unsigned notes = 0;
 
-    if (jb == NULL)
-        return JB_ERROR_INVALID_ARGUMENT;
     if (line == NULL)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: line is NULL", fn);
     if (!jbi_frame_active(jb))
@@ -640,8 +685,10 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
         return r;
     d.notes = &notes;
     if (!jbi_geom_segment(&jb->api->scene.gte, &d, line->a, line->b, line->color_a,
-                          line->color_b, e, &bucket, &otz))
+                          line->color_b, e, &bucket, &otz)) {
+        jbi_stats_why(jb, notes); /* which plane, for the frame's statistics */
         return JB_OK;
+    }
     jbi_debug_begin(jb, JB_DEBUG_LINE3D, -1, line->depth_bias);
     split_vertex(&e[0], NULL, &a);
     split_vertex(&e[1], NULL, &b);
@@ -657,4 +704,13 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     tmpl.u.line.gouraud = e[0].color != e[1].color;
     tmpl.u.line.blend = line->blend;
     return jbi_frame_add_line(jb, fn, bucket, &tmpl, &a, &b);
+}
+
+/* Each 3D line is counted for the frame's statistics (api.h): one item. */
+jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
+{
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    jbi_stats_draw_begin(jb, JB_DEBUG_LINE3D);
+    return jbi_stats_draw_end(jb, draw_line3d(jb, line));
 }

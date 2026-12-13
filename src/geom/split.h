@@ -314,6 +314,12 @@ int jbi_split_poly(const jbi_split_view *view, const jbi_split_vertex *v, int n,
 int jbi_split_line(const jbi_split_view *view, const jbi_split_vertex *a,
                    const jbi_split_vertex *b, jbi_split_line_fn fn, void *user);
 
+/* Whether every triangle the GPU would draw of the count polygons v[k]
+   (n[k] vertices each, as jbi_split_polys takes them, passed through) has
+   no area, by its integer positions and by its sub-pixel ones: nothing to
+   draw wherever it lies. */
+int jbi_split_polys_flat(const jbi_split_vertex *const *v, const int *n, int count);
+
 /* Whether the line a b meets the GPU's limits by its integer positions:
    then jbi_split_line gives it unchanged (or culls it), else clipped. */
 int jbi_split_line_fits(const jbi_split_vertex *a, const jbi_split_vertex *b);

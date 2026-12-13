@@ -304,6 +304,7 @@ set(JB_API_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/prim.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/record.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/scene.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/api/stats.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/stream.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/texture.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/version.c

@@ -33,8 +33,9 @@
  * a program that draws frames can start reading: The frame, Textures
  * (placing textures and palettes in VRAM, for any call that takes a
  * texture; texture files), 2D drawing, Sprites and text, Scene geometry
- * (float maths, camera, lights, fog, meshes) and 3D drawing (with mesh
- * files).
+ * (float maths, camera, lights, fog, meshes), 3D drawing (with mesh
+ * files), and to look into what a frame did, Debug draw IDs and Frame
+ * statistics.
  *
  * Backends: a context draws with the software backend, on the CPU, unless
  * it is made with another (jb_config.backend), such as the Vulkan one of
@@ -3170,6 +3171,144 @@ JB_API const uint32_t *jb_frame_ids(jb_context *jb, int *width, int *height);
 JB_API jb_result jb_debug_label(jb_context *jb, const char *label);
 JB_API jb_result jb_debug_record(jb_context *jb, uint32_t id, jb_debug_draw *out);
 JB_API uint32_t jb_debug_record_count(const jb_context *jb);
+
+/* ------------------------------------------------------------------------ */
+/*
+ * Frame statistics
+ *
+ * What the friendly level did with a frame's calls, counted as they are
+ * made: for finding out why something is not on screen without watching
+ * it (refused, culled, off the frame, empty, or dropped by a full frame),
+ * with debug draw IDs off or on. Counting is always on, allocates nothing
+ * and changes no pixel; the counts are the same on every backend, at
+ * every scale and thread count and with every option, as they come from
+ * the calls and their geometry alone.
+ *
+ * When they are counted: jb_begin_frame (one that succeeds) sets every
+ * count to 0, and every call from then up to jb_end_frame counts,
+ * jb_end_frame included; jb_end_frame then keeps them as the ended
+ * frame's. Calls between frames count in no frame. jb_frame_stats fills
+ * *out with the counts of the frame jb_end_frame ended last (in a frame,
+ * still the one before it, not the frame being drawn); before the first
+ * jb_end_frame, every count 0 (frame 0), bucket_nearest and
+ * bucket_farthest -1, and records_limit and buckets the context's. A
+ * failed device changes none of this: the calls are counted as ever, and
+ * device_lost says nothing they recorded was drawn. Errors: jb NULL, out
+ * NULL (JB_ERROR_INVALID_ARGUMENT; *out, when out is not NULL, all 0).
+ *
+ * Draws. A friendly draw call is a jb_draw_poly, jb_draw_line,
+ * jb_draw_polyline, jb_draw_rect, jb_draw_sprite, jb_draw_text,
+ * jb_draw_text_blended, jb_draw_mesh, jb_draw_mesh_ex, jb_draw_billboard
+ * or jb_draw_line3d call with a context. Each 2D draw, billboard and 3D
+ * line call is one item, and so is each face of a mesh draw (a mesh draw
+ * refused before its faces, or with none, has no items). An item that
+ * records at least one primitive (The frame, Capacity) is recorded; one
+ * that records none counts once, under one of:
+ *   culled_back      a mesh face facing away (3D drawing: NCLIP's sign, or
+ *                    a clipped face's triangles' orientation in view
+ *                    space; a subdivided face's pieces each by its own);
+ *   culled_near      wholly nearer than the camera's near plane (behind
+ *                    the eye too): a face cut away there, a billboard's
+ *                    centre, a 3D line;
+ *   culled_far       wholly beyond the far plane, likewise;
+ *   culled_outside   wholly outside the frame: a 2D draw with no pixel in
+ *                    it (2D drawing: judged exactly), a text whose
+ *                    characters with ink all lie off it, and 3D drawing
+ *                    beyond the band around the screen the GTE reaches or
+ *                    cut to the frame with nothing left (also 3D drawing
+ *                    whose coordinates are not finite once transformed);
+ *   empty            nothing to draw: a polygon with no area, a rectangle
+ *                    of width or height 0, a text with no character that
+ *                    has ink (empty, spaces and newlines), or a polygon the
+ *                    frame's clipping leaves out as a sliver thinner than a
+ *                    pixel where it is cut;
+ *   dropped_full     a primitive it needed did not fit: the frame was full
+ *                    (jb_config.max_primitives);
+ * or, failing for any other reason (refused, or without memory for a
+ * debug description or the font), under none of them. A face with more
+ * than one reason (a quad, whose two triangles are judged apart, or a
+ * subdivided face, whose pieces are) counts under the first of
+ * culled_back, culled_near, culled_far, culled_outside, empty.
+ * A draw that finds the frame full goes on to its end recording nothing,
+ * a mesh draw through all its faces, so that records_dropped counts every
+ * primitive the frame did not hold; it fails once, as before
+ * (JB_ERROR_OUT_OF_MEMORY), and its later faces add no failure.
+ *
+ * jb_stats's fields (ints and strings; it grows at its end between
+ * releases):
+ *   frame             the number of frames ended on the context up to and
+ *                     including this one: 1 for the first; 0 for none.
+ *   device_lost       1 when the backend's device had failed (jb_check)
+ *                     by the end of jb_end_frame: nothing was drawn.
+ *   draws             friendly draw calls made;
+ *   draws_recorded    of those, the ones that recorded at least one
+ *                     primitive;
+ *   draws_refused     of those, the ones that returned a failure (also in
+ *                     refused; a draw cut short by a full frame can be in
+ *                     both).
+ *   console_draws     drawing primitives at the console level: each
+ *                     jb_prim_* call that succeeded, each polygon, line,
+ *                     polyline and rectangle command jb_gp0 is given (a
+ *                     fixed-length one once its last word has come, a
+ *                     polyline at its first), and each record jb_ot_draw
+ *                     draws (a polyline added to a table is one a segment).
+ *   refused           calls on the context that failed (every one, not
+ *                     only the first, which jb_check keeps), each once;
+ *   refused_results   the same by result: refused_results[r] for
+ *                     jb_result r (JB_STATS_RESULTS entries; [JB_OK]
+ *                     is 0);
+ *   first_refused_result    the first failure's result (JB_OK for none),
+ *   first_refused_function  the name of the call that failed
+ *                     ("jb_draw_mesh"), and
+ *   first_refused_detail    its detail (jb_error_string), each "" for
+ *                     none, cut to fit.
+ *   culled_back, culled_near, culled_far, culled_outside, empty,
+ *   dropped_full      the items that recorded nothing, by reason (above).
+ *   faces             mesh faces given (each face of each mesh draw that
+ *                     got as far as its faces);
+ *   faces_recorded    of those, the ones that recorded something;
+ *   faces_clipped     of those, the ones drawn through 3D drawing's
+ *                     clipped path (JB_DEBUG_CLIPPED);
+ *   faces_subdivided  of those, the ones subdivision cut into pieces
+ *                     (JB_DEBUG_SUBDIVIDED).
+ *   billboards_clipped  billboards recorded whose quad was cut to the
+ *                     frame (one drawn as a rectangle never is).
+ *   lines3d_clipped   3D lines recorded that were cut (JB_DEBUG_CLIPPED).
+ *   records           primitive records the frame holds (The frame,
+ *                     Capacity), of
+ *   records_limit     jb_config.max_primitives;
+ *   records_dropped   the records that did not fit, so the frame needed
+ *                     records + records_dropped in all;
+ *   records_background, records_scene, records_overlay
+ *                     where the records went: the 2D layers and the 3D
+ *                     scene (they add up to records).
+ *   buckets           the scene's ordering-table buckets (jb_config.ot_size);
+ *   bucket_nearest, bucket_farthest
+ *                     the smallest and largest bucket a scene record went
+ *                     into (0 nearest), -1 with none.
+ */
+enum { JB_STATS_RESULTS = 8 };
+
+typedef struct jb_stats {
+    int frame;
+    int device_lost;
+    int draws, draws_recorded, draws_refused;
+    int console_draws;
+    int refused;
+    int refused_results[JB_STATS_RESULTS]; /* by jb_result */
+    int first_refused_result;                    /* a jb_result */
+    char first_refused_function[48];
+    char first_refused_detail[200];
+    int culled_back, culled_near, culled_far, culled_outside, empty, dropped_full;
+    int faces, faces_recorded, faces_clipped, faces_subdivided;
+    int billboards_clipped;
+    int lines3d_clipped;
+    int records, records_limit, records_dropped;
+    int records_background, records_scene, records_overlay;
+    int buckets, bucket_nearest, bucket_farthest;
+} jb_stats;
+
+JB_API jb_result jb_frame_stats(jb_context *jb, jb_stats *out);
 
 #ifdef __cplusplus
 }

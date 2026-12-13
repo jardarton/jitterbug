@@ -147,11 +147,15 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jb
     }
     r = jbi_ot_add(a->frame_ot, bucket);
     if (r == NULL) {
-        *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                            "%s: the frame is full (%d records); raise jb_config.max_primitives",
-                            fn, a->max_records);
+        /* Reported once a draw call; counted every time (stats.c). */
+        *res = JB_ERROR_OUT_OF_MEMORY;
+        if (jbi_stats_full(jb))
+            jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                         "%s: the frame is full (%d records); raise jb_config.max_primitives",
+                         fn, a->max_records);
     } else {
         *res = JB_OK;
+        jbi_stats_record(jb, where, tmpl != NULL ? tmpl->dflags : 0u);
         /* Its depth by where it goes (include/jitterbug.h, depth export):
            the background far, the overlay in front, the scene its
            vertices'. */
@@ -171,9 +175,11 @@ int jbi_frame_has_room(jb_context *jb, const char *fn)
         return 0;
     if (a->frame_ot->count < a->frame_ot->max_records)
         return 1;
-    jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                 "%s: the frame is full (%d records); raise jb_config.max_primitives", fn,
-                 a->max_records);
+    /* The record the caller wanted, counted as not fitting (stats.c). */
+    if (jbi_stats_full(jb))
+        jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                     "%s: the frame is full (%d records); raise jb_config.max_primitives", fn,
+                     a->max_records);
     return 0;
 }
 
@@ -229,9 +235,17 @@ static int clamp_int(int64_t q)
 
 static jbi_record *piece_record(adder *ad, int poly)
 {
-    if (ad->r != JB_OK)
-        return NULL; /* the frame is full: the rest are dropped, once reported */
-    return copy_at(ad->jb, ad->fn, ad->where[poly], ad->tmpl[poly], &ad->r);
+    jbi_record *rec;
+    jb_result r;
+
+    /* After a failure the rest are dropped, once reported; when the frame
+       is full they are still offered, to be counted (stats.c). */
+    if (ad->r != JB_OK && !jbi_stats_call_full(ad->jb))
+        return NULL;
+    rec = copy_at(ad->jb, ad->fn, ad->where[poly], ad->tmpl[poly], &r);
+    if (ad->r == JB_OK)
+        ad->r = r;
+    return rec;
 }
 
 static void sub_vertex(jbi_record *rec, int i, const jbi_split_vertex *v)
@@ -327,7 +341,7 @@ static jb_result add_polys(jb_context *jb, const char *fn, const int *where,
 {
     adder ad;
     jbi_split_view view;
-    int k;
+    int k, dropped = 0;
 
     if (not_in_frame(jb, fn))
         return JB_ERROR_INVALID_ARGUMENT;
@@ -344,7 +358,13 @@ static jb_result add_polys(jb_context *jb, const char *fn, const int *where,
     ad.r = JB_OK;
     view = jbi_frame_view(jb, tmpl[0]->textured);
     view.perspective_given = given;
-    jbi_split_polys(&view, v, ns, count, poly_piece, &ad, NULL);
+    /* Nothing given (the frame's statistics): no area, or slivers the
+       clipping leaves out, is empty; else it is off the frame. */
+    if (jbi_split_polys(&view, v, ns, count, poly_piece, &ad, &dropped) == 0) {
+        int empty = dropped > 0 || jbi_split_polys_flat(v, ns, count);
+
+        jbi_stats_why(jb, empty ? JBI_GEOM_NOTE_EMPTY : JBI_GEOM_NOTE_OUTSIDE);
+    }
     return ad.r;
 }
 
@@ -421,7 +441,8 @@ jb_result jbi_frame_add_line(jb_context *jb, const char *fn, int where, const jb
     ad.flat[0] = rgb_of(a);
     ad.r = JB_OK;
     view = jbi_frame_view(jb, 0);
-    jbi_split_line(&view, a, b, line_piece, &ad);
+    if (jbi_split_line(&view, a, b, line_piece, &ad) == 0)
+        jbi_stats_why(jb, JBI_GEOM_NOTE_OUTSIDE);
     return ad.r;
 }
 
@@ -436,12 +457,18 @@ jb_result jbi_frame_add_rect(jb_context *jb, const char *fn, int where, const jb
     const jb_rect *r = &tmpl->u.rect;
     int64_t x0 = r->x, y0 = r->y, x1 = (int64_t)r->x + r->w, y1 = (int64_t)r->y + r->h;
     int64_t fw = jb->api->frame_w, fh = jb->api->res_h, px, py;
-    jb_result res;
+    jb_result res, first = JB_OK;
 
     if (not_in_frame(jb, fn))
         return JB_ERROR_INVALID_ARGUMENT;
-    if (r->w <= 0 || r->h <= 0 || x1 <= 0 || y1 <= 0 || x0 >= fw || y0 >= fh)
+    if (r->w <= 0 || r->h <= 0) {
+        jbi_stats_why(jb, JBI_GEOM_NOTE_EMPTY);
+        return JB_OK;
+    }
+    if (x1 <= 0 || y1 <= 0 || x0 >= fw || y0 >= fh) {
+        jbi_stats_why(jb, JBI_GEOM_NOTE_OUTSIDE);
         return JB_OK; /* nothing in the frame */
+    }
     if (x0 >= -1024 && y0 >= -1024 && x0 <= 1023 && y0 <= 1023 && r->w <= 1023 && r->h <= 511) {
         copy_at(jb, fn, where, tmpl, &res);
         return res;
@@ -460,8 +487,14 @@ jb_result jbi_frame_add_rect(jb_context *jb, const char *fn, int where, const jb
         for (px = x0; px < x1; px += 1023) {
             jbi_record *rec = copy_at(jb, fn, where, tmpl, &res);
 
-            if (rec == NULL)
-                return res;
+            if (rec == NULL) {
+                /* A full frame: the rest counted (stats.c), not recorded. */
+                if (!jbi_stats_call_full(jb))
+                    return res;
+                if (first == JB_OK)
+                    first = res;
+                continue;
+            }
             rec->u.rect.x = (int)px;
             rec->u.rect.y = (int)py;
             rec->u.rect.w = (int)(x1 - px < 1023 ? x1 - px : 1023);
@@ -474,7 +507,7 @@ jb_result jbi_frame_add_rect(jb_context *jb, const char *fn, int where, const jb
             }
         }
     }
-    return JB_OK;
+    return first;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -611,6 +644,7 @@ jb_result jb_begin_frame(jb_context *jb, uint32_t clear_color)
     jbi_precise_begin_frame(a->precise);
     if (a->debug_ids)
         jbi_debug_frame_begin(jb);
+    jbi_stats_frame_begin(jb);
     a->in_frame = 1;
     return JB_OK;
 }
@@ -643,6 +677,7 @@ jb_result jb_end_frame(jb_context *jb)
     a->ended = 1;
     a->parity ^= 1;
     a->in_frame = 0;
+    jbi_stats_frame_end(jb);
     {
         /* The failure returned, with its detail as jb_error_string's (not
            latched again). */
@@ -759,7 +794,7 @@ static void friendly(jbi_record *t, const jb_texture *tex)
     }
 }
 
-jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly)
+static jb_result draw_poly(jb_context *jb, const jb_poly *poly)
 {
     static const char fn[] = "jb_draw_poly";
     jbi_record t;
@@ -767,8 +802,6 @@ jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly)
     jb_result r;
     int i, n, fits;
 
-    if (jb == NULL)
-        return JB_ERROR_INVALID_ARGUMENT;
     if (poly == NULL)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "jb_draw_poly: poly is NULL");
     if (not_in_frame(jb, fn))
@@ -811,6 +844,15 @@ jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly)
     return jbi_frame_add_triangles(jb, fn, JBI_FRAME_LAYER, &t, v, v + 1, 0);
 }
 
+/* Each 2D draw is counted for the frame's statistics (api.h): one item. */
+jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly)
+{
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    jbi_stats_draw_begin(jb, JB_DEBUG_2D);
+    return jbi_stats_draw_end(jb, draw_poly(jb, poly));
+}
+
 static jb_result draw_line(jb_context *jb, const char *fn, const jb_line *l)
 {
     jbi_record t;
@@ -825,13 +867,11 @@ static jb_result draw_line(jb_context *jb, const char *fn, const jb_line *l)
     return jbi_frame_add_line(jb, fn, JBI_FRAME_LAYER, &t, &a, &b);
 }
 
-jb_result jb_draw_line(jb_context *jb, const jb_line *line)
+static jb_result draw_one_line(jb_context *jb, const jb_line *line)
 {
     static const char fn[] = "jb_draw_line";
     jb_result r;
 
-    if (jb == NULL)
-        return JB_ERROR_INVALID_ARGUMENT;
     if (line == NULL)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "jb_draw_line: line is NULL");
     if (not_in_frame(jb, fn))
@@ -843,14 +883,20 @@ jb_result jb_draw_line(jb_context *jb, const jb_line *line)
     return draw_line(jb, fn, line);
 }
 
-jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)
+jb_result jb_draw_line(jb_context *jb, const jb_line *line)
 {
-    static const char fn[] = "jb_draw_polyline";
-    jb_result r;
-    size_t i;
-
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
+    jbi_stats_draw_begin(jb, JB_DEBUG_2D);
+    return jbi_stats_draw_end(jb, draw_one_line(jb, line));
+}
+
+static jb_result draw_polyline(jb_context *jb, const jb_polyline *line)
+{
+    static const char fn[] = "jb_draw_polyline";
+    jb_result r, first = JB_OK;
+    size_t i;
+
     if (line == NULL)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "jb_draw_polyline: line is NULL");
     if (not_in_frame(jb, fn))
@@ -863,20 +909,29 @@ jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)
         jb_line s = jbi_polyline_segment(line, i);
 
         r = draw_line(jb, fn, &s);
-        if (r != JB_OK)
+        /* A full frame: the rest counted (stats.c), not recorded. */
+        if (r != JB_OK && !jbi_stats_call_full(jb))
             return r;
+        if (first == JB_OK)
+            first = r;
     }
-    return JB_OK;
+    return first;
 }
 
-jb_result jb_draw_rect(jb_context *jb, const jb_rect *rect)
+jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)
+{
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    jbi_stats_draw_begin(jb, JB_DEBUG_2D);
+    return jbi_stats_draw_end(jb, draw_polyline(jb, line));
+}
+
+static jb_result draw_rect(jb_context *jb, const jb_rect *rect)
 {
     static const char fn[] = "jb_draw_rect";
     jbi_record t;
     jb_result r;
 
-    if (jb == NULL)
-        return JB_ERROR_INVALID_ARGUMENT;
     if (rect == NULL)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "jb_draw_rect: rect is NULL");
     if (not_in_frame(jb, fn))
@@ -893,4 +948,12 @@ jb_result jb_draw_rect(jb_context *jb, const jb_rect *rect)
     t.u.rect.flip_y = rect->texture != NULL && rect->flip_y;
     friendly(&t, rect->texture);
     return jbi_frame_add_rect(jb, fn, JBI_FRAME_LAYER, &t);
+}
+
+jb_result jb_draw_rect(jb_context *jb, const jb_rect *rect)
+{
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    jbi_stats_draw_begin(jb, JB_DEBUG_2D);
+    return jbi_stats_draw_end(jb, draw_rect(jb, rect));
 }

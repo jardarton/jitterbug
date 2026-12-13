@@ -328,6 +328,11 @@ int jv_sheet(const jv_cli *cli)
     }
     if (cli->strict && v.placeholders > 0)
         strict = jv_strict_fails(cli, &v, NULL, NULL);
+    /* --strict judges each cell with its IDs, as png and inspect do. */
+    if (cli->strict && !jv_view_ids(&v, 1, err, sizeof err)) {
+        jv_error("%s", err);
+        goto done;
+    }
     /* Each cell drawn, put in its place at the cell scale, and labelled. */
     for (i = 0; i < n; ++i) {
         jv_capture cap;

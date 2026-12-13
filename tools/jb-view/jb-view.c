@@ -42,11 +42,6 @@
 
 #include "cli.h"
 
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#endif
-
 static const char usage_head[] =
     "usage: jb-view png     [options] INPUT [TEXTURE.jbt]... -o FILE.png\n"
     "       jb-view sheet   [options] INPUT [TEXTURE.jbt]... -o FILE.png\n"
@@ -105,7 +100,9 @@ static const char usage_switches[] =
     "                      default 8192): fewer makes a full frame refuse draws\n"
     "  --ot-size N         the scene's buckets (jb_config.ot_size; default 1024)\n"
     "  --strict            fail with status 5 when a texture slot fell back to\n"
-    "                      the checker or nothing was drawn (Exit status)\n"
+    "                      the checker or nothing was drawn (Exit status); the\n"
+    "                      frame is drawn with debug draw IDs on, as inspect\n"
+    "                      draws it, so every verb gives one answer\n"
     "\n"
     "Camera (a mesh; ignored for a texture). By default the mesh's bounding\n"
     "sphere is framed whole (in the 4:3 frame; 16:9 shows more beside it),\n"
@@ -152,7 +149,11 @@ static const char usage_png[] =
     "                      polygons went into several buckets (a clipped quad's\n"
     "                      two triangles) is hatched: its colour and white in\n"
     "                      2 x 2 checks. Black where no 3D draw's ID is\n"
-    "  The paths must differ. It prints each file written and its size.\n";
+    "  The files must be different ones, compared before anything is written:\n"
+    "  after resolving . and .., the directories and symbolic links, and for\n"
+    "  files already there by identity (hard links too); on Windows by full\n"
+    "  path alone, without regard to case (links are not followed there). It\n"
+    "  prints each file written and its size.\n";
 
 static const char usage_sheet[] =
     "\n"
@@ -189,7 +190,8 @@ static const char usage_inspect[] =
     "change no pixel), to stdout:\n"
     "  --json              JSON instead of text (an object: input, settings,\n"
     "                      backend, frame, camera, stats, pixels, draws,\n"
-    "                      undrawn, undrawn_not_probed, at, status)\n"
+    "                      undrawn, undrawn_not_probed, undrawn_unknown, at,\n"
+    "                      status)\n"
     "  --at X,Y            the pixel at (X, Y) of the frame at the scale: its\n"
     "                      colour and the draw that wrote it (up to 64 times)\n"
     "  --fail-on-undrawn   exit with status 4 when a draw was left undrawn\n"
@@ -217,7 +219,11 @@ static const char usage_inspect[] =
     "  translucent face in front of it stays translucent), and it shows if\n"
     "  its ID then does (\"with its blending off\", JSON\n"
     "  pixels_unblended_in_place). The first 256 such faces are probed; any\n"
-    "  more are listed as not probed and not counted as undrawn. Each undrawn\n"
+    "  more are listed as not probed and not counted as undrawn\n"
+    "  (undrawn_not_probed). A probe needs a material of the face's own: one\n"
+    "  past the mesh's last, or at 65536 materials one no face uses; with\n"
+    "  none free the face is not known (undrawn_unknown), not counted as\n"
+    "  undrawn either. Each undrawn\n"
     "  draw (the first 256) is drawn again alone, unblended, and said to be\n"
     "  \"hidden\" (it draws pixels alone: overdrawn, or sorted behind others)\n"
     "  or to have \"no pixels\" (too small or thin to cover a pixel, or only\n"
@@ -303,7 +309,6 @@ static void log_stderr(void *user, const char *message)
 int jv_open(const jv_cli *cli, jv_assets *a, jv_view *v, int reserve_widescreen)
 {
     jv_setup s = cli->setup;
-    jv_camera cam;
     char err[512];
 
     s.reserve_widescreen = reserve_widescreen;
@@ -318,7 +323,7 @@ int jv_open(const jv_cli *cli, jv_assets *a, jv_view *v, int reserve_widescreen)
         jv_assets_free(a);
         return JV_EXIT_FAIL;
     }
-    if (a->kind == JV_MESH && !jv_view_camera(v, &cli->scene.orbit, &cam, err, sizeof err)) {
+    if (a->kind == JV_MESH && !jv_view_camera_check(v, &cli->scene.orbit, err, sizeof err)) {
         jv_error("no camera can be made: %s", err);
         jv_view_close(v);
         jv_assets_free(a);
@@ -328,6 +333,14 @@ int jv_open(const jv_cli *cli, jv_assets *a, jv_view *v, int reserve_widescreen)
         jv_error("%d of %s's %d texture slot%s given no .jbt: drawn with a checker",
                  v->placeholders, cli->input, a->slots, a->slots == 1 ? "" : "s");
     return JV_EXIT_OK;
+}
+
+unsigned long jv_coloured_pixels(const jv_cli *cli, const jv_capture *cap)
+{
+    jv_capture rgb = *cap;
+
+    rgb.ids = NULL;
+    return jv_visible_pixels(cli, &rgb);
 }
 
 unsigned long jv_visible_pixels(const jv_cli *cli, const jv_capture *cap)
@@ -775,8 +788,8 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
     if (cli->setup.require_backend)
         cli->setup.backend = JV_BACKEND_VULKAN;
     {
-        /* One file for each output: the same path twice would be written
-           over by the second. */
+        /* One file for each output, checked before anything is written: the
+           same file twice would be written over by the second. */
         const char *paths[3];
         const char *names[3] = {"-o", "--ids", "--buckets"};
         int x, y;
@@ -786,8 +799,9 @@ static int parse(int argc, char **argv, jv_cli *cli, int *verb)
         paths[2] = cli->buckets;
         for (x = 0; x < 3; ++x)
             for (y = x + 1; y < 3; ++y)
-                if (paths[x] != NULL && paths[y] != NULL && strcmp(paths[x], paths[y]) == 0) {
-                    bad("%s and %s are the same file, %s", names[x], names[y], paths[x]);
+                if (paths[x] != NULL && paths[y] != NULL && jv_same_file(paths[x], paths[y])) {
+                    bad("%s %s and %s %s are the same file", names[x], paths[x], names[y],
+                        paths[y]);
                     return JV_EXIT_USAGE;
                 }
     }
@@ -809,10 +823,7 @@ int main(int argc, char **argv)
     jv_cli cli;
     int verb = 0, status;
 
-#ifdef _WIN32
-    /* The report's bytes as on every other system: no CR before each LF. */
-    _setmode(_fileno(stdout), _O_BINARY);
-#endif
+    jv_platform_init();
     status = parse(argc, argv, &cli, &verb);
     if (status < 0)
         return stdout_ok() ? JV_EXIT_OK : JV_EXIT_FAIL;

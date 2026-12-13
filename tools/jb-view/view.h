@@ -130,6 +130,9 @@ typedef struct jv_view {
     int blended;            /* materials that blend */
     jb_mesh_face *probe_faces;    /* the faces, one changed for a probe */
     jb_material *probe_materials; /* the materials and one more */
+    int probe_slot;         /* the material a probed face takes: one past the
+                               last, or at 65536 materials one no face uses;
+                               -1 none (a probe cannot be made) */
     int palettes;           /* JV_TEXTURE: its palettes (0 at 15 bits) */
     int depth;              /* JV_TEXTURE: 4, 8 or 15 */
     const uint16_t *palette_data; /* its palettes, in the file's bytes */
@@ -160,6 +163,12 @@ int jv_view_ids(jv_view *v, int on, char *err, size_t errlen);
 int jv_view_camera(const jv_view *v, const jv_orbit *o, jv_camera *out, char *err,
                    size_t errlen);
 
+/* jv_view_camera, and the camera then given to the context as a frame
+   would give it (jb_set_camera), so that what the renderer refuses after
+   rounding to float is found before drawing. 1, or 0 with err naming the
+   orbit options. */
+int jv_view_camera_check(jv_view *v, const jv_orbit *o, char *err, size_t errlen);
+
 /* How a frame is drawn: everything, or one face of the mesh alone; the
    mesh's materials as they are or with their blending off; and one face
    drawn with its blending off, every other face as it is. */
@@ -171,6 +180,10 @@ typedef struct jv_draw {
 
 /* What jv_draw gives for a frame as the file has it. */
 void jv_draw_default(jv_draw *d);
+
+/* Whether a frame with one face's blending off (jv_draw.unblend_face) can
+   be drawn: a mesh with blended materials and a material slot for it. */
+int jv_view_can_probe(const jv_view *v);
 
 /* One frame, begun, drawn and ended. *before gets the result of what
    comes before the draws (the palette, camera and lights, jb_begin_frame):

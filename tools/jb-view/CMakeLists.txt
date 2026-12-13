@@ -5,7 +5,7 @@
 # jitterbug_vk where the Vulkan backend is built (--backend vulkan). Built
 # with JB_TOOLS, and with JB_TESTS for its tests; added after tests/ so that
 # its Vulkan test can use jb_vk_force_tests.
-add_executable(jb-view jb-view.c view.c inspect.c sheet.c image.c)
+add_executable(jb-view jb-view.c view.c inspect.c sheet.c image.c platform.c)
 target_link_libraries(jb-view PRIVATE jb_tools)
 set_target_properties(jb-view PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(NOT MSVC)

@@ -56,6 +56,13 @@ int jv_open(const jv_cli *cli, jv_assets *a, jv_view *v, int reserve_widescreen)
 /* The pixels of a frame that are not the clear colour (as jb_frame shows
    it) or carry a draw's ID: what --strict calls drawn. */
 unsigned long jv_visible_pixels(const jv_cli *cli, const jv_capture *cap);
+/* The pixels whose colour is not the clear colour, IDs aside. */
+unsigned long jv_coloured_pixels(const jv_cli *cli, const jv_capture *cap);
+
+/* platform.c: stdout set up (binary on Windows, SIGPIPE ignored where
+   there is one); and whether two output paths name one file. */
+void jv_platform_init(void);
+int jv_same_file(const char *a, const char *b);
 
 /* --strict: 1, with each reason on stderr (after where, when not NULL),
    when a texture slot was given the checker or nothing was drawn. */

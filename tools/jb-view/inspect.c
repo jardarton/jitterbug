@@ -60,7 +60,8 @@ int jv_png(const jv_cli *cli)
         return status;
     if (!palette_ok(cli, &v)) {
         status = JV_EXIT_FAIL;
-    } else if ((cli->ids != NULL || cli->buckets != NULL) && !jv_view_ids(&v, 1, err, sizeof err)) {
+    } else if ((cli->ids != NULL || cli->buckets != NULL || cli->strict) &&
+               !jv_view_ids(&v, 1, err, sizeof err)) {
         jv_error("%s", err);
         status = JV_EXIT_FAIL;
     } else if (!jv_view_capture(&v, &cli->scene, NULL, &cap, err, sizeof err)) {
@@ -109,7 +110,7 @@ typedef struct report {
     unsigned long none, console, other, total, visible;
     uint32_t *undrawn;      /* IDs */
     int *why;
-    uint32_t undrawn_count, drawn_count, unprobed;
+    uint32_t undrawn_count, drawn_count, unprobed, unprobable;
     int status;
 } report;
 
@@ -330,6 +331,10 @@ static void text_report(const report *r)
     if (r->unprobed > 0)
         printf("  %lu blended draw%s with no ID past the first %d probed: not counted\n",
                (unsigned long)r->unprobed, r->unprobed == 1 ? "" : "s", PROBE_MAX);
+    if (r->unprobable > 0)
+        printf("  %lu blended draw%s with no ID not probed (no material slot free for a "
+               "probe: the mesh's 65536 all used): not known, not counted\n",
+               (unsigned long)r->unprobable, r->unprobable == 1 ? "" : "s");
     shown = limit > 0 && (uint32_t)limit < r->undrawn_count ? (uint32_t)limit : r->undrawn_count;
     for (id = 0; id < shown; ++id) {
         const jb_debug_draw *d = &cap->records[r->undrawn[id]];
@@ -557,8 +562,9 @@ static void json_report(const report *r)
         json_str(why_name(r->why[id]));
         printf("}");
     }
-    printf("%s],\n  \"undrawn_not_probed\": %lu,\n  \"at\": [", r->undrawn_count ? "\n  " : "",
-           (unsigned long)r->unprobed);
+    printf("%s],\n  \"undrawn_not_probed\": %lu,\n  \"undrawn_unknown\": %lu,\n  \"at\": [",
+           r->undrawn_count ? "\n  " : "", (unsigned long)r->unprobed,
+           (unsigned long)r->unprobable);
     for (i = 0; i < cli->at_count; ++i) {
         int x = cli->at[i][0], y = cli->at[i][1];
 
@@ -667,6 +673,10 @@ static int find_undrawn(report *r, jv_view *v, const jv_scene *sc)
             jv_capture pc;
             jv_draw dr;
 
+            if (!jv_view_can_probe(v)) {
+                ++r->unprobable; /* not known: no material slot for it */
+                continue;
+            }
             if (probes == PROBE_MAX) {
                 ++r->unprobed;
                 continue;
@@ -726,7 +736,7 @@ int jv_inspect(const jv_cli *cli)
         goto done;
     }
     count_ids(&cap, r.pixels, &r.none, &r.console, &r.other);
-    r.visible = jv_visible_pixels(cli, &cap);
+    r.visible = jv_coloured_pixels(cli, &cap);
     if (!find_undrawn(&r, &v, &cli->scene) || !classify(&r, &v, &cli->scene))
         goto done;
     if (!write_outputs(cli, &cap))

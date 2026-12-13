@@ -422,8 +422,11 @@ int jv_view_open(jv_view *v, const jv_assets *a, const jv_setup *setup, const jv
             v->opaque[i].blend = JB_BLEND_NONE;
         }
     }
+    v->probe_slot = -1;
     if (v->blended > 0) {
-        /* For a probe of one face with its blending off (jv_draw). */
+        /* For a probe of one face with its blending off (jv_draw): a
+           material of its own, one past the last (a mesh holds up to
+           65536), or at that many one that no face uses. */
         v->probe_faces = malloc(sizeof *v->probe_faces * (size_t)v->mesh.face_count + 1);
         v->probe_materials =
             malloc(sizeof *v->probe_materials * ((size_t)v->mesh.material_count + 1));
@@ -435,6 +438,23 @@ int jv_view_open(jv_view *v, const jv_assets *a, const jv_setup *setup, const jv
         memcpy(v->probe_faces, v->mesh.faces, sizeof *v->probe_faces * (size_t)v->mesh.face_count);
         memcpy(v->probe_materials, v->mesh.materials,
                sizeof *v->probe_materials * (size_t)v->mesh.material_count);
+        if (v->mesh.material_count < JBI_JBM_MAX_MATERIALS) {
+            v->probe_slot = v->mesh.material_count;
+        } else {
+            unsigned char *used = calloc((size_t)v->mesh.material_count, 1);
+
+            if (used == NULL) {
+                say(err, errlen, "no memory");
+                jv_view_close(v);
+                return 0;
+            }
+            for (i = 0; i < v->mesh.face_count; ++i)
+                used[v->mesh.faces[i].material] = 1;
+            for (i = 0; i < v->mesh.material_count && v->probe_slot < 0; ++i)
+                if (!used[i])
+                    v->probe_slot = i;
+            free(used);
+        }
     }
     return 1;
 }
@@ -623,6 +643,31 @@ int jv_view_camera(const jv_view *v, const jv_orbit *o, jv_camera *out, char *er
     return 1;
 }
 
+int jv_view_camera_check(jv_view *v, const jv_orbit *o, char *err, size_t errlen)
+{
+    jv_camera cam;
+    char opts[200];
+
+    if (!jv_view_camera(v, o, &cam, err, errlen))
+        return 0;
+    /* As the renderer will see it, in float: jb_set_camera's own checks (an
+       up direction that rounding made parallel to the view, a view matrix
+       not finite). The draws set it again. */
+    if (jb_set_camera(v->jb, &cam.camera) != JB_OK) {
+        orbit_options(o, opts, sizeof opts);
+        say(err, errlen, "%s --yaw %g --pitch %g: the camera they give is refused: %s", opts + 1,
+            (double)o->yaw, (double)o->pitch, jb_error_string(v->jb));
+        jb_check(v->jb, NULL);
+        return 0;
+    }
+    return 1;
+}
+
+int jv_view_can_probe(const jv_view *v)
+{
+    return v->probe_faces != NULL && v->probe_slot >= 0;
+}
+
 void jv_draw_default(jv_draw *d)
 {
     d->only_face = -1;
@@ -707,21 +752,22 @@ jb_result jv_view_draw(jv_view *v, const jv_scene *sc, const jv_draw *d, jb_resu
         jv_camera cam;
         jb_mesh m = v->mesh;
         int probe = d != NULL && d->unblend_face >= 0 && d->unblend_face < m.face_count &&
-                    v->probe_faces != NULL && m.material_count < 65535;
+                    jv_view_can_probe(v);
 
         jv_view_camera(v, &sc->orbit, &cam, NULL, 0);
         if (d != NULL && d->opaque && v->opaque != NULL)
             m.materials = v->opaque;
         if (probe) {
             /* That face alone with a material of its own, its blending off. */
-            int f = d->unblend_face;
+            int f = d->unblend_face, slot = v->probe_slot;
 
-            v->probe_materials[m.material_count] = v->mesh.materials[v->mesh.faces[f].material];
-            v->probe_materials[m.material_count].blend = JB_BLEND_NONE;
-            v->probe_faces[f].material = (uint16_t)m.material_count;
+            v->probe_materials[slot] = v->mesh.materials[v->mesh.faces[f].material];
+            v->probe_materials[slot].blend = JB_BLEND_NONE;
+            v->probe_faces[f].material = (uint16_t)slot;
             m.faces = v->probe_faces;
             m.materials = v->probe_materials;
-            m.material_count += 1;
+            if (slot >= m.material_count)
+                m.material_count = slot + 1;
         }
         if (d != NULL && d->only_face >= 0 && d->only_face < m.face_count) {
             m.faces += d->only_face;

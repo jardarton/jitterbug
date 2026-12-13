@@ -443,9 +443,10 @@ static void wrap_test(void)
         char line[512];
         unsigned char canary[32];
     } b;
+    unsigned char want[32];
     size_t n = 0, k = 0, used, i;
     const char *p = text;
-    int lines = 0, intact = 1, short_lines = 1;
+    int lines = 0, intact, short_lines = 1;
 
     memset(text, 'a', 500), n = 500;
     memset(text + n, ' ', 40), n += 40; /* across byte 511 */
@@ -464,8 +465,12 @@ static void wrap_test(void)
         p += used;
         ++lines;
     }
-    for (i = 0; i < sizeof b.canary; ++i)
-        intact &= b.canary[i] == 0x5a;
+    /* memcmp, not a loop: emscripten's LLVM at -O3 -msimd128 folds a loop
+       comparing 32 bytes into two i8x16.bitmask results joined wrongly (a
+       shift of 16 by the first mask), so it found the canary broken when
+       every byte was intact. */
+    memset(want, 0x5a, sizeof want);
+    intact = memcmp(b.canary, want, sizeof want) == 0;
     kept[k] = '\0';
     for (i = 0, n = 0; text[i]; ++i)
         if (text[i] != ' ')

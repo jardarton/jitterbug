@@ -166,7 +166,7 @@ struct jbi_api {
        JB_DEBUG_* flags of what it recorded). */
     jb_stats stats, stats_shown;
     int frames_ended;
-    int call_records, call_full;
+    int call_records;
     int item_kind, item_records, item_full;
     unsigned item_why, item_flags;
 
@@ -325,17 +325,16 @@ void jbi_debug_free(jb_context *jb);
  *   - the frame's record_at counts each record made (jbi_stats_record,
  *     with where it went, a scene bucket or JBI_FRAME_BACKGROUND or
  *     JBI_FRAME_OVERLAY (frame.h), and its template's JB_DEBUG_* flags),
- *     and each that did not fit (jbi_stats_full: 1
- *     for the first in the call, which reports the failure, 0 after);
- *     jbi_stats_dropped counts one that did not fit without trying;
+ *     and one that did not fit marks the item (item_full);
  *   - jbi_stats_why notes why the item recorded nothing
  *     (JBI_GEOM_NOTE_*), wherever that is found: the 3D pipeline
  *     (jbi_geom_draw.notes), the frame's splitting, the 2D draws;
  *   - jbi_stats_flag adds JB_DEBUG_* flags to the item (a billboard cut
  *     to the frame: JB_DEBUG_CLIPPED).
- * A draw that finds the frame full goes on, counting what does not fit
- * (jbi_stats_call_full says it has), and returns the failure it met
- * first. jbi_api_fail counts every failure (jbi_stats_refused, with the
+ * A draw stops at its first failure, as it always has: a mesh draw that
+ * stops so ends its face's item with jbi_stats_faces_dropped, which counts
+ * the faces after it as dropped too when the frame was full (without
+ * looking at them). jbi_api_fail counts every failure (jbi_stats_refused, with the
  * detail just written); jb_begin_frame starts the counts afresh
  * (jbi_stats_frame_begin) and jb_end_frame keeps them
  * (jbi_stats_frame_end).
@@ -349,8 +348,7 @@ jb_result jbi_stats_draw_end(jb_context *jb, jb_result r);
 void jbi_stats_item_begin(jb_context *jb, int kind);
 void jbi_stats_item_end(jb_context *jb, int failed);
 void jbi_stats_record(jb_context *jb, int bucket, unsigned dflags);
-int jbi_stats_full(jb_context *jb);
-void jbi_stats_dropped(jb_context *jb);
+void jbi_stats_faces_dropped(jb_context *jb, jb_result r, int left);
 
 static inline void jbi_stats_why(jb_context *jb, unsigned why)
 {
@@ -360,11 +358,6 @@ static inline void jbi_stats_why(jb_context *jb, unsigned why)
 static inline void jbi_stats_flag(jb_context *jb, unsigned flags)
 {
     jb->api->item_flags |= flags;
-}
-
-static inline int jbi_stats_call_full(const jb_context *jb)
-{
-    return jb->api->call_full;
 }
 
 /* The frame's part of jb_create (frame.c): the buffers and capacities

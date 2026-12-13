@@ -243,27 +243,19 @@ jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_pol
 }
 
 /* jbi_geom_mesh_face's polygons into the frame: jbi_draw3d_add_face,
-   the first failure kept in r; stopping there (failed set), but for a
-   full frame, where the draw goes on to count what does not fit (the
-   frame's statistics, api.h). */
+   stopping at the first failure (kept in r). */
 typedef struct face_sink {
     jb_context *jb;
     const char *fn;
     jb_result r;
-    int failed;
 } face_sink;
 
 static int sink_face(void *user, const jbi_geom_poly *p, int count)
 {
     face_sink *s = (face_sink *)user;
-    jb_result r = jbi_draw3d_add_face(s->jb, s->fn, p, count);
 
-    if (r == JB_OK)
-        return 0;
-    if (s->r == JB_OK)
-        s->r = r;
-    s->failed = !jbi_stats_call_full(s->jb);
-    return s->failed;
+    s->r = jbi_draw3d_add_face(s->jb, s->fn, p, count);
+    return s->r != JB_OK;
 }
 
 static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *draw)
@@ -310,7 +302,6 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     sink.jb = jb;
     sink.fn = fn;
     sink.r = JB_OK;
-    sink.failed = 0;
     d.notes = &notes;
     for (i = 0; i < mesh->face_count; i++) {
         /* Each face one item of the frame's statistics, with what the
@@ -320,11 +311,15 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
         notes = 0;
         jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, i, sink_face, &sink);
         jbi_stats_why(jb, notes);
-        jbi_stats_item_end(jb, sink.failed);
-        if (sink.failed)
-            break;
+        if (sink.r != JB_OK) {
+            /* Stopped, as without statistics: a full frame drops the faces
+               after this one too, counted so without looking at them. */
+            jbi_stats_faces_dropped(jb, sink.r, mesh->face_count - i - 1);
+            return sink.r;
+        }
+        jbi_stats_item_end(jb, 0);
     }
-    return sink.r;
+    return JB_OK;
 }
 
 /* Each mesh draw is counted for the frame's statistics (api.h), its faces
@@ -477,7 +472,7 @@ static jb_result draw_billboard(jb_context *jb, const jb_billboard *b)
     jbi_geom_draw d;
     jbi_geom_vertex c;
     jbi_record tmpl;
-    jb_result r, first = JB_OK;
+    jb_result r;
     double k, depth, pw, ph, cx, cy, hei;
     int32_t otz;
     int u0 = 0, v0 = 0, tw = 1, th = 1, bucket, fw, fh;
@@ -631,13 +626,10 @@ static jb_result draw_billboard(jb_context *jb, const jb_billboard *b)
                     }
                 }
                 r = jbi_frame_add_poly(jb, fn, bucket, &tmpl, q, 4);
-                /* A full frame: the rest counted (stats.c), not recorded. */
-                if (r != JB_OK && !jbi_stats_call_full(jb))
+                if (r != JB_OK)
                     return r;
-                if (first == JB_OK)
-                    first = r;
             }
-        return first;
+        return JB_OK;
     }
 }
 

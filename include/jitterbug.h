@@ -3271,17 +3271,19 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  *                    has ink (empty, spaces and newlines), or a polygon the
  *                    frame's clipping leaves out as a sliver thinner than a
  *                    pixel where it is cut;
- *   dropped_full     a primitive it needed did not fit: the frame was full
- *                    (jb_config.max_primitives);
+ *   dropped_full     the frame was full (jb_config.max_primitives) when it
+ *                    was to record its first primitive;
  * or, failing for any other reason (refused, or without memory for a
  * debug description or the font), under none of them. A face with more
  * than one reason (a quad, whose two triangles are judged apart, or a
  * subdivided face, whose pieces are) counts under the first of
  * culled_back, culled_near, culled_far, culled_outside, empty.
- * A draw that finds the frame full goes on to its end recording nothing,
- * a mesh draw through all its faces, so that records_dropped counts every
- * primitive the frame did not hold; it fails once, as before
- * (JB_ERROR_OUT_OF_MEMORY), and its later faces add no failure.
+ * A draw that finds the frame full stops there (The frame, Capacity); an
+ * item that had recorded something by then counts as recorded. A mesh
+ * draw stopped so counts its faces after that one as dropped_full too,
+ * without looking at them (so some of them may be faces that would have
+ * been culled); a mesh draw stopped by any other failure counts its faces
+ * after that one nowhere.
  *
  * jb_stats's fields (ints and strings; it grows at its end between
  * releases):
@@ -3314,7 +3316,8 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  *   culled_back, culled_near, culled_far, culled_outside, empty,
  *   dropped_full      the items that recorded nothing, by reason (above).
  *   faces             mesh faces given (each face of each mesh draw that
- *                     got as far as its faces);
+ *                     got as far as its faces, up to a failure other than
+ *                     a full frame);
  *   faces_recorded    of those, the ones that recorded something;
  *   faces_clipped     of those, the ones drawn through 3D drawing's
  *                     clipped path (JB_DEBUG_CLIPPED);
@@ -3326,8 +3329,6 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  *   records           primitive records the frame holds (The frame,
  *                     Capacity), of
  *   records_limit     jb_config.max_primitives;
- *   records_dropped   the records that did not fit, so the frame needed
- *                     records + records_dropped in all;
  *   records_background, records_scene, records_overlay
  *                     where the records went: the 2D layers and the 3D
  *                     scene (they add up to records).
@@ -3352,7 +3353,7 @@ typedef struct jb_stats {
     int faces, faces_recorded, faces_clipped, faces_subdivided;
     int billboards_clipped;
     int lines3d_clipped;
-    int records, records_limit, records_dropped;
+    int records, records_limit;
     int records_background, records_scene, records_overlay;
     int buckets, bucket_nearest, bucket_farthest;
 } jb_stats;

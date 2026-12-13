@@ -147,12 +147,10 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jb
     }
     r = jbi_ot_add(a->frame_ot, bucket);
     if (r == NULL) {
-        /* Reported once a draw call; counted every time (stats.c). */
-        *res = JB_ERROR_OUT_OF_MEMORY;
-        if (jbi_stats_full(jb))
-            jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                         "%s: the frame is full (%d records); raise jb_config.max_primitives",
-                         fn, a->max_records);
+        *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                            "%s: the frame is full (%d records); raise jb_config.max_primitives",
+                            fn, a->max_records);
+        a->item_full = 1; /* the frame's statistics: dropped for want of room */
     } else {
         *res = JB_OK;
         jbi_stats_record(jb, where, tmpl != NULL ? tmpl->dflags : 0u);
@@ -175,11 +173,10 @@ int jbi_frame_has_room(jb_context *jb, const char *fn)
         return 0;
     if (a->frame_ot->count < a->frame_ot->max_records)
         return 1;
-    /* The record the caller wanted, counted as not fitting (stats.c). */
-    if (jbi_stats_full(jb))
-        jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
-                     "%s: the frame is full (%d records); raise jb_config.max_primitives", fn,
-                     a->max_records);
+    jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
+                 "%s: the frame is full (%d records); raise jb_config.max_primitives", fn,
+                 a->max_records);
+    a->item_full = 1; /* the frame's statistics: dropped for want of room */
     return 0;
 }
 
@@ -235,17 +232,9 @@ static int clamp_int(int64_t q)
 
 static jbi_record *piece_record(adder *ad, int poly)
 {
-    jbi_record *rec;
-    jb_result r;
-
-    /* After a failure the rest are dropped, once reported; when the frame
-       is full they are still offered, to be counted (stats.c). */
-    if (ad->r != JB_OK && !jbi_stats_call_full(ad->jb))
-        return NULL;
-    rec = copy_at(ad->jb, ad->fn, ad->where[poly], ad->tmpl[poly], &r);
-    if (ad->r == JB_OK)
-        ad->r = r;
-    return rec;
+    if (ad->r != JB_OK)
+        return NULL; /* the frame is full: the rest are dropped, once reported */
+    return copy_at(ad->jb, ad->fn, ad->where[poly], ad->tmpl[poly], &ad->r);
 }
 
 static void sub_vertex(jbi_record *rec, int i, const jbi_split_vertex *v)
@@ -457,7 +446,7 @@ jb_result jbi_frame_add_rect(jb_context *jb, const char *fn, int where, const jb
     const jb_rect *r = &tmpl->u.rect;
     int64_t x0 = r->x, y0 = r->y, x1 = (int64_t)r->x + r->w, y1 = (int64_t)r->y + r->h;
     int64_t fw = jb->api->frame_w, fh = jb->api->res_h, px, py;
-    jb_result res, first = JB_OK;
+    jb_result res;
 
     if (not_in_frame(jb, fn))
         return JB_ERROR_INVALID_ARGUMENT;
@@ -487,14 +476,8 @@ jb_result jbi_frame_add_rect(jb_context *jb, const char *fn, int where, const jb
         for (px = x0; px < x1; px += 1023) {
             jbi_record *rec = copy_at(jb, fn, where, tmpl, &res);
 
-            if (rec == NULL) {
-                /* A full frame: the rest counted (stats.c), not recorded. */
-                if (!jbi_stats_call_full(jb))
-                    return res;
-                if (first == JB_OK)
-                    first = res;
-                continue;
-            }
+            if (rec == NULL)
+                return res;
             rec->u.rect.x = (int)px;
             rec->u.rect.y = (int)py;
             rec->u.rect.w = (int)(x1 - px < 1023 ? x1 - px : 1023);
@@ -507,7 +490,7 @@ jb_result jbi_frame_add_rect(jb_context *jb, const char *fn, int where, const jb
             }
         }
     }
-    return first;
+    return JB_OK;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -894,7 +877,7 @@ jb_result jb_draw_line(jb_context *jb, const jb_line *line)
 static jb_result draw_polyline(jb_context *jb, const jb_polyline *line)
 {
     static const char fn[] = "jb_draw_polyline";
-    jb_result r, first = JB_OK;
+    jb_result r;
     size_t i;
 
     if (line == NULL)
@@ -909,13 +892,10 @@ static jb_result draw_polyline(jb_context *jb, const jb_polyline *line)
         jb_line s = jbi_polyline_segment(line, i);
 
         r = draw_line(jb, fn, &s);
-        /* A full frame: the rest counted (stats.c), not recorded. */
-        if (r != JB_OK && !jbi_stats_call_full(jb))
+        if (r != JB_OK)
             return r;
-        if (first == JB_OK)
-            first = r;
     }
-    return first;
+    return JB_OK;
 }
 
 jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)

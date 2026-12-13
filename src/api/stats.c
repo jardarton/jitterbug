@@ -34,7 +34,7 @@ void jbi_stats_frame_begin(jb_context *jb)
     struct jbi_api *a = jb->api;
 
     reset(a, &a->stats);
-    a->call_records = a->call_full = 0;
+    a->call_records = 0;
     a->item_kind = a->item_records = a->item_full = 0;
     a->item_why = a->item_flags = 0;
 }
@@ -153,7 +153,6 @@ void jbi_stats_draw_begin(jb_context *jb, int item)
 
     a->stats.draws++;
     a->call_records = 0;
-    a->call_full = 0;
     a->item_kind = 0;
     if (item != 0)
         jbi_stats_item_begin(jb, item);
@@ -168,7 +167,6 @@ jb_result jbi_stats_draw_end(jb_context *jb, jb_result r)
         a->stats.draws_recorded++;
     if (r != JB_OK)
         a->stats.draws_refused++;
-    a->call_full = 0;
     return r;
 }
 
@@ -193,23 +191,16 @@ void jbi_stats_record(jb_context *jb, int bucket, unsigned dflags)
     }
 }
 
-void jbi_stats_dropped(jb_context *jb)
+void jbi_stats_faces_dropped(jb_context *jb, jb_result r, int left)
 {
     struct jbi_api *a = jb->api;
+    int full = a->item_full;
 
-    a->stats.records_dropped++;
-    a->item_full = 1;
-}
-
-int jbi_stats_full(jb_context *jb)
-{
-    struct jbi_api *a = jb->api;
-
-    jbi_stats_dropped(jb);
-    if (a->call_full)
-        return 0;
-    a->call_full = 1;
-    return 1;
+    jbi_stats_item_end(jb, r != JB_OK);
+    if (full && left > 0) {
+        a->stats.faces += left;
+        a->stats.dropped_full += left;
+    }
 }
 
 jb_result jb_frame_stats(jb_context *jb, jb_stats *out)

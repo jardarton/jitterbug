@@ -283,7 +283,7 @@ static jb_result draw_text(jb_context *jb, const char *fn, int x, int y, uint32_
     jb_texture tex = {0};
     jbi_record rec;
     jb_rect check;
-    jb_result r, full = JB_OK;
+    jb_result r;
     int64_t px = x, py = y;
     int fw, fh, shown = 0;
     const unsigned char *p;
@@ -317,43 +317,32 @@ static jb_result draw_text(jb_context *jb, const char *fn, int x, int y, uint32_
         }
         if (glyph_shows(*p, px, py, fw, fh)) {
             shown = 1;
-            if (full != JB_OK) {
-                /* The frame is full: the rest counted (stats.c), not
-                   recorded. */
-                jbi_stats_dropped(jb);
-            } else if (font == NULL && !jbi_frame_has_room(jb, fn)) {
-                /* The font is placed at the first glyph that shows, so
-                   text that draws nothing takes no VRAM; and only once the
-                   frame has room for that glyph, so text a full frame
-                   drops writes nothing either, and a failed placement
-                   takes no record. A glyph that shows lies within the
-                   GPU's limits (its cell is partly in the frame), so it is
-                   one record as it is. Here the frame is full: recorded,
-                   and counted. */
-                full = JB_ERROR_OUT_OF_MEMORY;
-            } else {
-                jbi_font_glyph(*p, &u, &v);
-                rec.u.rect.x = (int)px;
-                rec.u.rect.y = (int)py;
-                if (font == NULL) {
-                    /* the room for its debug description, before the font
-                       changes VRAM */
-                    if ((r = jbi_debug_reserve(jb, fn)) != JB_OK)
-                        return r;
-                    font = jbi_font(jb, fn);
-                    if (font == NULL)
-                        return JB_ERROR_OUT_OF_MEMORY; /* recorded by jbi_font */
-                    tex = blend != JB_BLEND_NONE ? jbi_font_blend(jb) : *font;
-                    textured(&rec, &tex);
-                }
-                rec.u.rect.u = tex.u + u;
-                rec.u.rect.v = tex.v + v;
-                if ((r = jbi_frame_add_rect(jb, fn, JBI_FRAME_LAYER, &rec)) != JB_OK) {
-                    if (!jbi_stats_call_full(jb))
-                        return r;
-                    full = r; /* the frame is full: the rest is dropped */
-                }
+            jbi_font_glyph(*p, &u, &v);
+            rec.u.rect.x = (int)px;
+            rec.u.rect.y = (int)py;
+            if (font == NULL) {
+                /* The font is placed at the first glyph that shows, so text
+                   that draws nothing takes no VRAM; and only once the frame
+                   has room for that glyph, so text a full frame drops writes
+                   nothing either, and a failed placement takes no record.
+                   A glyph that shows lies within the GPU's limits (its cell
+                   is partly in the frame), so it is one record as it is. */
+                if (!jbi_frame_has_room(jb, fn))
+                    return JB_ERROR_OUT_OF_MEMORY; /* the frame is full: recorded */
+                /* and the room for its debug description, before the font
+                   changes VRAM */
+                if ((r = jbi_debug_reserve(jb, fn)) != JB_OK)
+                    return r;
+                font = jbi_font(jb, fn);
+                if (font == NULL)
+                    return JB_ERROR_OUT_OF_MEMORY; /* recorded by jbi_font */
+                tex = blend != JB_BLEND_NONE ? jbi_font_blend(jb) : *font;
+                textured(&rec, &tex);
             }
+            rec.u.rect.u = tex.u + u;
+            rec.u.rect.v = tex.v + v;
+            if ((r = jbi_frame_add_rect(jb, fn, JBI_FRAME_LAYER, &rec)) != JB_OK)
+                return r; /* the frame is full: the rest is dropped */
         }
         px += JBI_FONT_CELL;
         if (px > 0x3fffffff)
@@ -366,7 +355,7 @@ static jb_result draw_text(jb_context *jb, const char *fn, int x, int y, uint32_
             ;
         jbi_stats_why(jb, *p == '\0' ? JBI_GEOM_NOTE_EMPTY : JBI_GEOM_NOTE_OUTSIDE);
     }
-    return full;
+    return JB_OK;
 }
 
 /* Each text is counted for the frame's statistics (api.h): one item. */

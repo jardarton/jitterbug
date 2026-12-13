@@ -24,11 +24,8 @@
  * JB_ERROR_INVALID_ARGUMENT outside a frame or for where out of range,
  * JB_ERROR_OUT_OF_MEMORY when the frame holds jb_config.max_primitives
  * records already (the record is dropped; the detail names the field).
- * A full frame is reported once a draw call and counted every time
- * (api.h, the frame's statistics: jbi_stats_full): after the first, the
- * same failure is returned with nothing latched or logged, and the
- * callers that cut a draw into records go on offering the rest to be
- * counted.
+ * A full frame also marks the draw's item as dropped for want of room
+ * (api.h, the frame's statistics: item_full); the callers stop at it.
  */
 #ifndef JBI_API_FRAME_H
 #define JBI_API_FRAME_H
@@ -56,8 +53,7 @@ int jbi_api_geometry(const jb_context *jb);
 jbi_record *jbi_frame_record(jb_context *jb, const char *fn, int where);
 
 /* 1 when the frame can take another record, else 0 with the failure
-   recorded (no frame begun, or the frame is full, which counts the record
-   the caller wanted as not fitting). Reserves nothing. */
+   recorded (no frame begun, or the frame is full). Reserves nothing. */
 int jbi_frame_has_room(jb_context *jb, const char *fn);
 
 /*

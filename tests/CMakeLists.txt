@@ -538,6 +538,18 @@ target_include_directories(test_backend_factory PRIVATE
 target_link_libraries(test_backend_factory PRIVATE jb_internal jb_build_flags)
 add_test(NAME backend_factory COMMAND test_backend_factory)
 
+# stats_internal: the frame's statistics where the public API cannot show
+# what is checked (a full frame doing no geometry after the face that
+# found it full; stats_internal.c lists the rest). Built from the
+# library's sources, as backend_factory is.
+add_executable(test_stats_internal stats_internal.c $<TARGET_OBJECTS:jb_api_objects>)
+set_target_properties(test_stats_internal PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(test_stats_internal PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_stats_internal PRIVATE jb_internal jb_build_flags)
+add_test(NAME stats_internal COMMAND test_stats_internal)
+
 jb_seed_test(checkpoint checkpoint.c)
 target_link_libraries(test_checkpoint PRIVATE jb_test_backend)
 list(APPEND _jb_backend_tests checkpoint)

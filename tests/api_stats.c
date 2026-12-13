@@ -20,9 +20,9 @@
  *   same       the scene's counts the same at 1x, 2x and 3x, at 1 and 4
  *              threads, with precise vertices and perspective-correct
  *              texturing, and with debug draw IDs on
- *   full       a frame that fills: the draws that went on counting, the
- *              records dropped (records + dropped is what an unlimited
- *              frame records), each draw failing once, the first failure
+ *   full       a frame that fills: each draw stopping at it and failing
+ *              once, the items dropped (a mesh's faces after the one that
+ *              found it full among them), the first failure
  *   reset      in a frame, the last frame's counts; calls between frames
  *              in none; jb_begin_frame refused in a frame counted; the
  *              frame number
@@ -181,7 +181,7 @@ static void before(void)
     check("before: no function", s.first_refused_function[0], 0);
     check("before: no detail", s.first_refused_detail[0], 0);
     zero = s.draws == 0 && s.records == 0 && s.refused == 0 && s.console_draws == 0 &&
-           s.faces == 0 && s.records_dropped == 0 && s.device_lost == 0;
+           s.faces == 0 && s.dropped_full == 0 && s.device_lost == 0;
     for (i = 0; i < JB_STATS_RESULTS; ++i)
         zero = zero && s.refused_results[i] == 0;
     check("before: counts 0", zero, 1);
@@ -355,7 +355,6 @@ static void check_scene(const jb_stats *s)
     check("records background", s->records_background, 1);
     check("records overlay", s->records_overlay, 2 + 2 + 1);
     check("records scene", s->records_scene >= 4 + 2 + 2, 1);
-    check("records dropped", s->records_dropped, 0);
     check("limit", s->records_limit, 8192);
     check("buckets", s->buckets, 1024);
     check("bucket range",
@@ -419,8 +418,9 @@ static void same(int geometry, int short_run)
             }
 }
 
-/* A frame of 8 records: 5 rectangles, a text of which 3 characters fit,
-   then a mesh of 3 faces, a rectangle and a polyline of 2 segments, all
+/* A frame of 8 records: 5 rectangles, a text of which 3 characters fit
+   (recorded), then a mesh of 3 faces (its first finds the frame full, the
+   other two counted dropped unseen), a rectangle and a polyline, all
    dropped, each draw failing once. */
 static void full(void)
 {
@@ -471,7 +471,6 @@ static void full(void)
     s = stats_of(jb);
     check("full: records", s.records, 8);
     check("full: limit", s.records_limit, 8);
-    check("full: dropped", s.records_dropped, 3 + 3 + 1 + 2);
     check("full: items dropped", s.dropped_full, 3 + 1 + 1);
     check("full: draws", s.draws, 9);
     check("full: recorded", s.draws_recorded, 6);
@@ -481,21 +480,9 @@ static void full(void)
     check_str("full: first function", s.first_refused_function, "jb_draw_text");
     check("full: faces", s.faces, 3);
     check("full: faces recorded", s.faces_recorded, 0);
-    jb_destroy(jb);
-    /* The same frame unlimited records what the full one recorded and
-       dropped. */
-    jb = make(1, 1, 0);
-    jb_begin_frame(jb, 0);
-    for (i = 0; i < 5; ++i)
-        jb_draw_rect(jb, &r);
-    jb_draw_text(jb, 10, 10, JB_RGB(255, 255, 255), "abcdef");
-    jb_draw_mesh(jb, &mesh, &model);
-    jb_draw_rect(jb, &r);
-    jb_draw_polyline(jb, &poly);
-    check("unlimited: end", jb_end_frame(jb), JB_OK);
-    s = stats_of(jb);
-    check("unlimited: records", s.records, 8 + 3 + 3 + 1 + 2);
-    check("unlimited: nothing refused", s.refused, 0);
+    check("full: no other reason", s.culled_back + s.culled_near + s.culled_far +
+                                       s.culled_outside + s.empty,
+          0);
     jb_destroy(jb);
 }
 

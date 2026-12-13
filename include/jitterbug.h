@@ -2558,11 +2558,12 @@ JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float e
 
 /*
  * The projection of 3D drawing, for a host that draws geometry of its own
- * to meet jitterbug's (such as depth-tested against jb_frame_depth): where
- * the 3D draws put a world point on the frame jb_frame shows, and at what
- * depth, as jitterbug computes it, so that the host need not copy these
- * rules. It is the friendly level's; console code that projects with the
- * GTE itself has its own registers' H, OFX and OFY.
+ * to meet jitterbug's (such as depth-tested against jb_frame_depth): the
+ * ideal projection the 3D draws use, where they put a world point on the
+ * frame jb_frame shows and at what depth before their vertices are
+ * rounded (below), so that the host need not copy these rules. It is the
+ * friendly level's; console code that projects with the GTE itself has
+ * its own registers' H, OFX and OFY.
  *
  * jb_frame_projection fills *out for the 3D draws as the context would
  * make them at the call:
@@ -2575,14 +2576,14 @@ JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float e
  *   width, height: the frame in 1x pixels, as jb_frame_size gives them.
  *   scale: the context's (jb_set_scale). frame_width, frame_height:
  *     width x scale and height x scale, the size jb_frame shows the frame
- *     at (with the display at the frame's size: no GP1(08h) mode of
- *     another size).
+ *     at.
  *   subpixel: 1 when that frame draws vertices at sub-pixel positions
  *     (precise_vertices on and scale above 1), else 0 (below).
  *   h: the projection distance in 1x pixels that the path projects with:
- *     the camera's projection, or height / 2 / tan(fov_y / 2) (in float,
- *     with jb_tanf); on the GTE path rounded to a whole number, halves
- *     away from zero (the GTE's H register).
+ *     the camera's projection, or height / 2 / tan(fov_y / 2) (in float
+ *     with jb_tanf, and in double where that overflows float); on the GTE
+ *     path rounded to a whole number, halves away from zero (the GTE's H
+ *     register).
  *   center_x, center_y: the centre of the screen, width / 2 and height /
  *     2 (the GTE's OFX and OFY). A point at view-space (x, y, -d) is at
  *     the 1x position
@@ -2614,52 +2615,79 @@ JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float e
  *         m[10] = -(f + n) / (f - n)     -f / (f - n)
  *         m[11] = -1                     -1
  *         m[14] = -2 f n / (f - n)       -f n / (f - n)
- *     the rest 0, n and f clip_near and clip_far (computed in double,
- *     rounded to float). m[8] and m[9] are the half pixel: with a viewport
- *     of the whole frame_width x frame_height frame, a point lands at the
- *     window position above, its top row the frame's top row (in OpenGL
- *     the image is then shown with row 0 of jb_frame at the top, as
- *     jitterbug's frame is; in Vulkan, whose NDC y points down, give the
- *     viewport a negative height, or negate m[1], m[5], m[9] and m[13]).
- *     A host that wants other planes puts its own n and f into m[10] and
- *     m[14]. A depth d (world units, as jb_frame_depth gives the friendly
- *     level's 3D drawing) is NDC z (f + n) / (f - n) - 2 f n / ((f - n) d)
- *     through proj and f (d - n) / ((f - n) d) through proj_zo; with either,
- *     the window depth (depth range 0..1) is
- *         f (d - n) / ((f - n) d)
- *     held to 0..1, which is what a host writes for a jb_frame_depth value
- *     (+INFINITY gives 1, the far plane; 0.0f, in front of everything, 0)
- *     to depth-test its geometry against the frame.
+ *     the rest 0, n and f clip_near and clip_far (each element computed
+ *     in double, then rounded to float). m[8] and m[9] are the half pixel:
+ *     with a viewport of the whole frame_width x frame_height frame, a
+ *     point lands at the window position above, its top row the frame's
+ *     top row (in OpenGL the image is then shown with row 0 of jb_frame at
+ *     the top, as jitterbug's frame is; in Vulkan, whose NDC y points
+ *     down, give the viewport a negative height, or negate m[1], m[5],
+ *     m[9] and m[13]). A host that wants other planes puts its own n and
+ *     f into m[10] and m[14].
  *
- * The projection is exact; jitterbug's vertices are rounded (3D drawing
+ * Depths. Clip w is the view depth d in world units, the units
+ * jb_frame_depth gives the friendly level's 3D drawing in. To depth-test
+ * its geometry against the frame, a host writes for each jb_frame_depth
+ * value d the window depth (depth range 0..1) its own geometry would have
+ * at d through the same matrix, from that matrix's float m[10] and m[14]
+ * (the values the host's geometry is projected with, so that equal depths
+ * meet exactly):
+ *   - d +INFINITY (nothing with a depth there) or beyond the far plane: 1;
+ *   - d 0.0f (in front of everything: the overlay's 2D draws, a HUD): 0;
+ *   - else, through proj, 0.5 (m[14] / d - m[10]) + 0.5; through proj_zo,
+ *     m[14] / d - m[10] (both f (d - n) / ((f - n) d) but for rounding),
+ *     held to 0..1.
+ * A host fragment at the near plane exactly has the HUD's window depth
+ * 0: under a LEQUAL depth test it draws over the HUD there; use LESS
+ * where the HUD must win every tie.
+ *
+ * The projection is ideal; jitterbug's vertices are rounded (3D drawing
  * has the details), so a host's point lands on the same pixel centres as
- * jitterbug's vertex to within that rounding:
- *   - With subpixel 1, a vertex is drawn at its projected 1x position
- *     rounded to 1/256 of a pixel (halves away from zero on the float
- *     path, up on the GTE path): on the float path the projection above of
- *     the vertex's view position, in float; on the GTE path the projection
- *     with this h of the vertex as the GTE's registers carry it (model x
- *     view x gte_scale as a 4.12 rotation and a whole-unit translation,
- *     the mesh's coordinates times a power of two), or the GTE's own
- *     result (to 1/256 of its 16.16 sum) where that is more than a pixel
- *     away or the GTE saturated.
+ * jitterbug's vertex only to within that rounding. A vertex of a mesh's
+ * face or a 3D line (its own, or where clipping cut it):
+ *   - With subpixel 1, it is drawn at its projected 1x position rounded
+ *     to 1/256 of a pixel (halves away from zero on the float path, up on
+ *     the GTE path): on the float path its view position (transformed in
+ *     float) projected as above in double; on the GTE path the projection
+ *     with this h of the vertex as the GTE's registers carry it (the view
+ *     matrix times the model matrix, view x model, times gte_scale, as a
+ *     4.12 rotation and a whole-unit translation, the mesh's coordinates
+ *     times a power of two), or the GTE's own result (to 1/256 of its
+ *     16.16 sum) where that is more than a pixel away or the GTE
+ *     saturated.
  *   - With subpixel 0 (and in the 1x VRAM always), at whole 1x pixels:
  *     on the float path the floor of that rounded position, so geometry
- *     lies up to one 1x pixel (scale frame pixels) left of and above the
- *     projection; on the GTE path the GTE's own result, RTPS's (IR and SZ
- *     the vertex's GTE coordinates rounded down, its divide of h by SZ,
- *     the sum rounded down), which is that floor give or take the GTE's
- *     rounding: SZ (d x gte_scale) rounded down moves a vertex away from
- *     the centre by up to |px - center_x| / SZ pixels in x (and so in y),
- *     and IR rounded down left and up by up to h / SZ (under 2, SZ being
- *     more than h / 2).
- * (A billboard drawn as a rectangle is at whole pixels with either:
- * jb_billboard.) A depth jb_frame_depth gives is that of jitterbug's own
- * vertices, interpolated between them as depth export says: on the GTE
- * path each vertex's a whole SZ (1 / gte_scale world units), on the float
- * path to 1/256 of a GTE unit, where the surface lies as the rounding
- * above put it. Where a host's geometry must meet jitterbug's within
- * less, draw it with jitterbug.
+ *     lies from 1/512 of a 1x pixel right of and below the projection to
+ *     one 1x pixel (scale frame pixels) left of and above it; on the GTE
+ *     path the GTE's own result, RTPS's: IR and SZ (d x gte_scale) the
+ *     vertex's GTE coordinates rounded down, its divide of h by SZ, the
+ *     sum with OFX rounded down. Besides the floor, SZ rounded down moves
+ *     a vertex away from the centre by up to |px - center_x| / SZ pixels
+ *     in x (and so in y), IR rounded down left and up by up to h / SZ
+ *     (under 2, SZ being more than h / 2), and the divide's quotient,
+ *     rounded and at times just below h / SZ, can take it a pixel further
+ *     left or up even from inputs nothing truncated (h 60, IR1 and SZ 101,
+ *     OFX 160: 219, not the ideal 220). These are not a bound; for the
+ *     GTE's whole-pixel positions themselves, a host projects with the
+ *     GTE (jb_gte_project) with h in H and center_x, center_y x 65536 in
+ *     OFX, OFY.
+ * A billboard is placed by its centre's projection and sized by h over
+ * its depth (on the GTE path its SZ, rounded down): a quad's corners are
+ * rounded to the nearest 1/256 pixel with subpixel 1 and to the nearest
+ * whole pixel with 0, and one drawn as a rectangle is at whole pixels
+ * with either (jb_billboard). A depth jb_frame_depth gives is that of
+ * jitterbug's own vertices, interpolated between them as depth export
+ * says: on the GTE path each vertex's a whole SZ (1 / gte_scale world
+ * units), on the float path to 1/256 of a GTE unit, where the surface
+ * lies as the rounding above put it. Where a host's geometry must meet
+ * jitterbug's within less, draw it with jitterbug.
+ *
+ * Where the frame is. The positions above are the frame's, which jb_frame
+ * shows from its top-left corner when the friendly level shows it as it
+ * does (jb_end_frame points the display at the buffer, GP1(05h), and the
+ * display is the frame's size). A program that moves the display area
+ * itself (GP1(05h)) or sets a display mode of another size (GP1(08h))
+ * moves or crops the image, which this does not follow.
  *
  * When it holds. Every field is the context's state at the call, as a 3D
  * draw made then would take it: the camera and path as jb_set_camera and
@@ -2679,16 +2707,30 @@ JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float e
  * changed since the frame's draws. Before the first frame it describes
  * the first. It holds with depth export on or off, on every backend, at
  * every thread count, and does not depend on perspective-correct
- * texturing, subdivision, dithering, the depth bias of a draw or fog. It
+ * texturing, subdivision, dithering, a draw's model matrix or depth bias,
+ * lights or fog. On a failed device (jb_check) it still gives the
+ * configured projection, with JB_OK, though nothing more is drawn. It
  * changes nothing, never allocates and never logs.
  *
- * Errors, with *out all zero when out is not NULL: JB_ERROR_INVALID_ARGUMENT
- * for jb or out NULL, and for a camera the path's 3D draws refuse
- * (jb_set_camera: a field of view whose tangent is 0 in float; on the GTE
- * path an h outside 1..65535, or a near plane not nearer than the far
- * one). The context being const, such a failure is not latched (jb_check)
- * and leaves jb_error_string as it was; a 3D draw with that camera gives
- * the detail.
+ * Errors, each with *out all zero when out is not NULL:
+ *   - JB_ERROR_INVALID_ARGUMENT for jb or out NULL, and for a camera the
+ *     path's 3D draws refuse (jb_set_camera: a field of view whose tangent
+ *     is 0 in float; on the GTE path an h outside 1..65535, or a near
+ *     plane not nearer than the far one);
+ *   - JB_ERROR_UNSUPPORTED for a camera the draws take whose projection
+ *     float matrices cannot hold: an element of proj or proj_zo not
+ *     finite in float, or m[0], m[5] or m[14] 0 in float (a field of view
+ *     so narrow, or an h so small, that 2 h / width overflows or
+ *     underflows; planes so close together that the depth terms overflow;
+ *     a near plane that is 0 in the GTE units of a far one vastly
+ *     farther).
+ * The context being const, a failure is not latched (jb_check) and leaves
+ * jb_error_string as it was; a 3D draw with a camera it refuses gives the
+ * detail.
+ *
+ * The struct is the library's to fill, at every release before 1.0 as
+ * the header has it. Once the ABI is stable its layout is fixed: a later
+ * release that has more to say adds another call, not fields.
  */
 typedef struct jb_projection {
     jb_mat4 view;                  /* world to view space */

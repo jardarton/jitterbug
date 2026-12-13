@@ -718,49 +718,50 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
 /* The projection (jb_frame_projection) */
 
 /* The perspective matrix of jb_projection: view space to clip space, the
-   half pixel in its third column, depth -1..1 (zo 0) or 0..1 (zo 1). */
-static jb_mat4 clip_matrix(const jb_projection *p, int zo)
+   half pixel in its third column, depth -1..1 (zo 0) or 0..1 (zo 1).
+   Each element is computed in double; 0 when one is not finite once
+   rounded to float, or the x, y or depth scale rounds to 0 (a matrix a
+   host could not use: jb_frame_projection refuses it). */
+static int clip_matrix(const jb_projection *p, int zo, jb_mat4 *m)
 {
     double n = p->clip_near, f = p->clip_far;
-    jb_mat4 m;
+    int i;
 
-    memset(&m, 0, sizeof m);
-    m.m[0] = (float)(2.0 * p->h / (double)p->width);
-    m.m[5] = (float)(2.0 * p->h / (double)p->height);
+    memset(m, 0, sizeof *m);
+    m->m[0] = (float)(2.0 * p->h / (double)p->width);
+    m->m[5] = (float)(2.0 * p->h / (double)p->height);
     /* x: (2 center_x / width - 1) + 2 pixel_offset / frame_width at w 1,
        times w = -z; center_x is width / 2. y likewise, up. */
-    m.m[8] = (float)(-2.0 * p->pixel_offset / (double)p->frame_width);
-    m.m[9] = (float)(2.0 * p->pixel_offset / (double)p->frame_height);
-    m.m[10] = (float)(zo ? -f / (f - n) : -(f + n) / (f - n));
-    m.m[11] = -1.0f;
-    m.m[14] = (float)(zo ? -f * n / (f - n) : -2.0 * f * n / (f - n));
-    return m;
+    m->m[8] = (float)(-2.0 * p->pixel_offset / (double)p->frame_width);
+    m->m[9] = (float)(2.0 * p->pixel_offset / (double)p->frame_height);
+    m->m[10] = (float)(zo ? -f / (f - n) : -(f + n) / (f - n));
+    m->m[11] = -1.0f;
+    m->m[14] = (float)(zo ? -f * n / (f - n) : -2.0 * f * n / (f - n));
+    for (i = 0; i < 16; i++)
+        if (!(m->m[i] - m->m[i] == 0.0f))
+            return 0;
+    return m->m[0] != 0.0f && m->m[5] != 0.0f && m->m[14] != 0.0f;
 }
 
 jb_result jb_frame_projection(const jb_context *jb, jb_projection *out)
 {
-    jbi_scene s;
-    jbi_geom_draw d;
-    char detail[200];
+    jbi_geom_view v;
     int w, h, gte;
 
     if (out != NULL)
         memset(out, 0, sizeof *out);
     if (jb == NULL || out == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
-    /* The set-up a 3D draw made now would have (begin, above), for no
-       mesh, so that no model matrix or mesh limits it, and without fog,
-       whose registers refuse a draw but play no part in where it lands. */
+    /* The camera's part of the set-up a 3D draw made now would have
+       (jbi_geom_begin): no model matrix, lights or fog, which refuse a
+       draw but play no part in where it lands; no detail formatted. */
     jb_frame_size(jb, &w, &h);
-    s = jb->api->scene;
-    s.fog = 0;
-    if (jbi_geom_begin(&d, &s, NULL, w, h, jbi_frame_ot_size(jb), JBI_GEOM_NO_MESH,
-                       "jb_frame_projection", detail, sizeof detail) != JB_OK)
+    if (jbi_geom_view_setup(&v, &jb->api->scene, w, h, NULL, NULL, 0) != JB_OK)
         return JB_ERROR_INVALID_ARGUMENT;
-    gte = d.mode == JB_GEOMETRY_GTE;
-    out->view = s.view;
-    out->camera = s.camera;
-    out->geometry = d.mode;
+    gte = v.mode == JB_GEOMETRY_GTE;
+    out->view = jb->api->scene.view;
+    out->camera = jb->api->scene.camera;
+    out->geometry = v.mode;
     out->width = w;
     out->height = h;
     out->scale = jbi_scale(jb);
@@ -769,14 +770,21 @@ jb_result jb_frame_projection(const jb_context *jb, jb_projection *out)
     out->subpixel = out->scale > 1 && jb->api->precise_vertices;
     /* The focal length each path's planes and positions use (pipeline.c,
        focal()); the centre its OFX and OFY, and fofx, fofy. */
-    out->h = gte ? (double)d.r.h : d.fh;
-    out->center_x = (double)w * 0.5;
-    out->center_y = (double)h * 0.5;
+    out->h = gte ? (double)v.h : v.fh;
+    out->center_x = (double)v.fofx;
+    out->center_y = (double)v.fofy;
     out->pixel_offset = 0.5;
-    out->gte_scale = (double)d.scale;
-    out->clip_near = (gte ? d.near_f : (double)d.fnear) / out->gte_scale;
-    out->clip_far = (gte ? d.far_f : (double)d.ffar) / out->gte_scale;
-    out->proj = clip_matrix(out, 0);
-    out->proj_zo = clip_matrix(out, 1);
+    out->gte_scale = (double)v.scale;
+    out->clip_near = (gte ? v.near_f : (double)v.fnear) / out->gte_scale;
+    out->clip_far = (gte ? v.far_f : (double)v.ffar) / out->gte_scale;
+    /* A camera the draws take whose projection float cannot hold (a
+       field of view so narrow that h x 2 / width overflows, an h so small
+       that it rounds to 0, planes so close that the depth terms overflow,
+       a near plane that underflowed to 0 in the GTE units of a far one). */
+    if (!(out->clip_near > 0.0 && out->clip_far > out->clip_near && out->clip_far < 1e300) ||
+        !clip_matrix(out, 0, &out->proj) || !clip_matrix(out, 1, &out->proj_zo)) {
+        memset(out, 0, sizeof *out);
+        return JB_ERROR_UNSUPPORTED;
+    }
     return JB_OK;
 }

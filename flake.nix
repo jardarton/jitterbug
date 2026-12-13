@@ -228,7 +228,7 @@
             # directories point).
             stage=$TMPDIR/stage
             mkdir $stage
-            for dir in . tools/jb-tex tools/jb-mesh tools/jb-bench; do
+            for dir in . tools/jb-tex tools/jb-mesh tools/jb-bench tools/jb-view; do
               if cmake --install $dir --prefix $stage > install.log 2>&1; then
                 cat install.log; echo "a JB_SANITIZE=ON build installed ($dir)"; exit 1
               fi

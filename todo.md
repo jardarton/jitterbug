@@ -1,8 +1,8 @@
 # Todo
 
-Planned work after 0.8.0. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
+Planned work after 0.8.1. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
 
-## Planned after 0.8.0
+## Planned after 0.8.1
 
 Roughly in priority order:
 
@@ -18,8 +18,7 @@ Roughly in priority order:
   - **Per-pixel span loops (`hspan_*`):** the scaled span loops still dominate single-threaded rasterisation (in 0.5.1's 3x demo profile, the top three `hspan_*` functions took about 34%, and all `hspan_*` functions about 36%); vectorised and run-based span variants were tried and were slower on wasm under V8, so none was kept.
 - **True-colour drawing.** Render directly at 24/32-bit colour depth (both backends keep 15-bit VRAM, so it needs a second pixel path in each).
 - **Draw-only frames and transform interpolation helpers.** A draw-only frame mode that restores VRAM afterwards, paired with camera/transform blending helpers (with a cut threshold) for high-refresh-rate presentation.
-- **`jb-view` interactive viewer.** A window front end for `tools/jb-view`, which has the headless verbs (`png`, `sheet`, `inspect`) since 0.8.0: `.jbt` textures and `.jbm` meshes with interactive controls for every runtime switch and the orbit camera, built on the tool's core (`tools/jb-view/view.h`: the context, switches, camera and frame capture are already apart from the verbs) with a window library as an optional dependency.
-- **Headless inspection verbs (remaining after 0.8.0).** `jb-view png`, `sheet` and `inspect` draw one `.jbm` mesh (with its `.jbt` textures) or one `.jbt` texture. Still to do: inputs beyond one mesh or texture (a scene of several meshes, billboards, 3D lines and 2D overlay, or a recorded console-level stream), whose draws `inspect` would report by label.
+- **Asset viewer and inspection (remaining after 0.8.1).** `jb-view png`, `sheet`, `inspect` and `show` draw one `.jbm` mesh (with its `.jbt` textures) or one `.jbt` texture. Still to do: inputs beyond one mesh or texture (a scene of several meshes, billboards, 3D lines and 2D overlay, or a recorded console-level stream), whose draws `inspect` would report by label.
 - **Depth buffer and higher precision on the Vulkan backend.** Optional Z-buffer and higher vertex/colour precision when running on Vulkan.
 - **Depth export (remaining work after 0.6.2).** `jb_set_depth_export` and `jb_frame_depth` give an export-only depth for compositing ([docs/api.md](docs/api.md#depth-export)), and `examples/raylib-settings` demonstrates depth-tested raylib 3D compositing against `jb_frame_depth`. What remains:
   - **Remaining Vulkan per-pixel depth cost (and dropped ideas worth revisiting):** 0.6.2's segment-wise depth, W-plane sharing, `draw_pipe` fix and coalesced depth copies cut depth-on frame times by 24–37% at 2x–8x on `radv` and brought options-on depth overhead down to +9–29% ([docs/performance.md](docs/performance.md#vulkan-performance-062)). With perspective-correct texturing off, depth export still adds +72–166% at 2x–8x (+86–159% at 1x) because depth still runs per-segment quotients and per-pixel binary32 conversion in a shader with no other perspective arithmetic, plus `jb_frame_depth`'s second synchronous read-back. In the 0.6.1 investigation, constant-depth dispatches accounted for under 10% of the cost (so a constant-depth pipeline is not worth adding). Ideas tried or considered and dropped during that 0.6.1 investigation — worth revisiting only if hardware, API or shader structure changes:

@@ -1249,3 +1249,29 @@ int jv_ui_save(jv_ui *ui, const char *path)
     ++ui->saves;
     return 1;
 }
+
+size_t jv_wrap_line(const char *s, int width, int (*measure)(const char *, void *), void *user,
+                    char *line, size_t size)
+{
+    size_t max = size - 1, n = 0, fit = 0, used;
+
+    /* Whole words while they fit, every scan bounded by the line's size. */
+    while (s[n] != '\0' && n < max) {
+        size_t e = n;
+
+        while (e < max && s[e] == ' ')
+            ++e;
+        while (e < max && s[e] != '\0' && s[e] != ' ')
+            ++e;
+        memcpy(line, s, e);
+        line[e] = '\0';
+        if (fit > 0 && measure(line, user) > width)
+            break;
+        fit = n = e;
+    }
+    memcpy(line, s, fit);
+    line[fit] = '\0';
+    for (used = fit; s[used] == ' ';)
+        ++used;
+    return used;
+}

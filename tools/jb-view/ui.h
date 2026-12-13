@@ -153,4 +153,11 @@ void jv_ui_print_keys(FILE *f);
 /* The face whose ID is at the pixel pinned or under the mouse, or -1. */
 int jv_ui_face(const jv_ui *ui);
 
+/* The next line of text s broken at spaces, the longest run of whole
+   words (one at least, cut short at size - 1 bytes) whose measure is
+   within width, into line (size bytes); the bytes of s it took, spaces
+   after it included (0 at the end of s). For the window's text. */
+size_t jv_wrap_line(const char *s, int width, int (*measure)(const char *, void *), void *user,
+                    char *line, size_t size);
+
 #endif

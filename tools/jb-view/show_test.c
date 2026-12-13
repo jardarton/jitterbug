@@ -415,6 +415,55 @@ static void texture_test(jv_ui *ui)
     jv_image_free(&first);
 }
 
+static int measure6(const char *text, void *user)
+{
+    (void)user;
+    return (int)strlen(text) * 6;
+}
+
+/* jv_wrap_line on a long text with runs of spaces across a line buffer's
+   end: no byte written past the buffer, every word kept, in order. */
+static void wrap_test(void)
+{
+    static char text[3000], kept[3000];
+    struct {
+        char line[512];
+        unsigned char canary[32];
+    } b;
+    size_t n = 0, k = 0, used, i;
+    const char *p = text;
+    int lines = 0, intact = 1, short_lines = 1;
+
+    memset(text, 'a', 500), n = 500;
+    memset(text + n, ' ', 40), n += 40; /* across byte 511 */
+    memset(text + n, 'b', 700), n += 700;
+    memset(text + n, ' ', 600), n += 600;
+    memcpy(text + n, "c d '/a path/with spaces'", 25), n += 25;
+    memset(text + n, ' ', 3), n += 3;
+    text[n] = '\0';
+    memset(b.canary, 0x5a, sizeof b.canary);
+    while ((used = jv_wrap_line(p, 600, measure6, NULL, b.line, sizeof b.line)) > 0 &&
+           lines < 100) {
+        for (i = 0; b.line[i]; ++i)
+            if (b.line[i] != ' ')
+                kept[k++] = b.line[i];
+        short_lines &= strlen(b.line) < sizeof b.line;
+        p += used;
+        ++lines;
+    }
+    for (i = 0; i < sizeof b.canary; ++i)
+        intact &= b.canary[i] == 0x5a;
+    kept[k] = '\0';
+    for (i = 0, n = 0; text[i]; ++i)
+        if (text[i] != ' ')
+            text[n++] = text[i];
+    text[n] = '\0';
+    expect(intact && short_lines, "wrapping: nothing written past the line");
+    expect(*p == '\0' && strcmp(kept, text) == 0 && lines < 100,
+           "wrapping: every word kept, in order");
+    printf("ok   wrapping: %d lines\n", lines);
+}
+
 int jv_show_self_test(const jv_cli *cli)
 {
     jv_ui ui;
@@ -431,6 +480,7 @@ int jv_show_self_test(const jv_cli *cli)
     else
         texture_test(&ui);
     jv_ui_close(&ui);
+    wrap_test();
     printf("%s: %d checks, %d failed\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? JV_EXIT_FAIL : JV_EXIT_OK;
 }

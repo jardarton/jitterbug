@@ -169,7 +169,9 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #   jb_view_show_window show --window-test: frames drawn with switches and
 #                       views changed in a hidden window (with JB_VIEW_WINDOW),
 #                       what the window shows read back and the frame found
-#                       there pixel for pixel; skipped (77) where no window
+#                       there pixel for pixel, enlarged and shrunk (a half,
+#                       a third, a quarter): each window pixel the texel
+#                       the mouse would pick there; skipped (77) where no window
 #                       opens (no display), and run under Xvfb by the
 #                       flake's checks.jb-view. Without JB_VIEW_WINDOW,
 #                       jb_view_show_nowindow instead: status 1, saying so

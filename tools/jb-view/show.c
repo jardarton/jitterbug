@@ -34,6 +34,7 @@ typedef struct win {
     int zoom_in, zoom_out; /* the image's pixel is zoom_in / zoom_out
                               window pixels: one of the two is 1 */
     int ox, oy;            /* the image's top left in the window */
+    int dw, dh;            /* the size it is drawn at (the destination) */
     int area_w, area_h;    /* where the frame may go */
     int button;            /* a drag's (-1 none) */
     Vector2 press;
@@ -95,56 +96,63 @@ static void place(win *w, const jv_ui *ui)
         w->zoom_in = 1;
         w->zoom_out = k;
     }
-    sw = iw * w->zoom_in / w->zoom_out;
-    sh = ih * w->zoom_in / w->zoom_out;
+    /* Shrunk: every zoom_out-th texel, the first texel each way included. */
+    sw = w->zoom_out > 1 ? (iw + w->zoom_out - 1) / w->zoom_out : iw * w->zoom_in;
+    sh = w->zoom_out > 1 ? (ih + w->zoom_out - 1) / w->zoom_out : ih * w->zoom_in;
+    w->dw = sw;
+    w->dh = sh;
     w->ox = (w->area_w - sw) / 2;
     w->oy = (w->area_h - sh) / 2;
 }
 
-/* The image's pixel under the window's (x, y): 1, or 0 off the image. */
-static int pixel_at(const win *w, const jv_ui *ui, float x, float y, int *px, int *py)
+/* The one transform between the window and the image: the texel the
+   window's pixel (x, y) shows. Enlarged, each texel is zoom_in x zoom_in
+   pixels; shrunk, pixel i shows texel i x zoom_out, which draw_frame's
+   source rectangle puts under the pixel's centre (a pixel centre on a
+   texel's edge would leave the choice to the GPU's rounding). 1, or 0 off
+   the image. */
+static int texel_at(const win *w, const jv_ui *ui, int x, int y, int *tx, int *ty)
 {
-    float fx = (x - (float)w->ox) * (float)w->zoom_out / (float)w->zoom_in;
-    float fy = (y - (float)w->oy) * (float)w->zoom_out / (float)w->zoom_in;
+    int dx = x - w->ox, dy = y - w->oy;
 
-    if (!(fx >= 0.0f && fy >= 0.0f) || x >= (float)w->area_w || y >= (float)w->area_h)
+    if (dx < 0 || dy < 0 || dx >= w->dw || dy >= w->dh || x >= w->area_w || y >= w->area_h)
         return 0;
-    *px = (int)fx;
-    *py = (int)fy;
-    return *px < ui->image.width && *py < ui->image.height;
+    *tx = w->zoom_out > 1 ? dx * w->zoom_out : dx / w->zoom_in;
+    *ty = w->zoom_out > 1 ? dy * w->zoom_out : dy / w->zoom_in;
+    return *tx < ui->image.width && *ty < ui->image.height;
 }
 
-/* Text broken at spaces to lines width wide: the height it took. */
+/* The window's pixels [p0, p1) that show texel t along an axis drawn from
+   o (shrunk: the pixel showing the texel at or before it). */
+static void texel_span(const win *w, int t, int o, int *p0, int *p1)
+{
+    if (w->zoom_out > 1) {
+        *p0 = o + t / w->zoom_out;
+        *p1 = *p0 + 1;
+    } else {
+        *p0 = o + t * w->zoom_in;
+        *p1 = *p0 + w->zoom_in;
+    }
+}
+
+static int measure(const char *text, void *size)
+{
+    return MeasureText(text, *(const int *)size);
+}
+
+/* Text broken at spaces to lines width wide (jv_wrap_line): the height it
+   took. */
 static int wrapped(const char *s, int x, int y, int width, int size, Color c, int draw)
 {
     char line[512];
     int top = y;
+    size_t used;
 
-    while (*s) {
-        size_t n = 0, fit = 0;
-
-        /* The longest run of whole words that fits (one word at least). */
-        while (s[n] != '\0' && n < sizeof line - 1) {
-            size_t e = n;
-
-            while (s[e] == ' ')
-                ++e;
-            while (s[e] != '\0' && s[e] != ' ' && e < sizeof line - 1)
-                ++e;
-            memcpy(line, s, e);
-            line[e] = '\0';
-            if (fit > 0 && MeasureText(line, size) > width)
-                break;
-            fit = n = e;
-        }
-        memcpy(line, s, fit);
-        line[fit] = '\0';
+    while ((used = jv_wrap_line(s, width, measure, &size, line, sizeof line)) > 0) {
         if (draw)
             DrawText(line, x, y, size, c);
         y += size + 3;
-        s += fit;
-        while (*s == ' ')
-            ++s;
+        s += used;
     }
     return y - top;
 }
@@ -160,20 +168,26 @@ static void draw_frame(win *w, const jv_ui *ui)
         src.y = 0;
         src.width = (float)w->tex.width;
         src.height = (float)w->tex.height;
+        if (w->zoom_out > 1) {
+            /* Pixel i's centre on texel i x zoom_out's centre (texel_at). */
+            src.x = src.y = 0.5f - (float)w->zoom_out / 2.0f;
+            src.width = (float)(w->dw * w->zoom_out);
+            src.height = (float)(w->dh * w->zoom_out);
+        }
         dst.x = (float)w->ox;
         dst.y = (float)w->oy;
-        dst.width = (float)(w->tex.width * w->zoom_in / w->zoom_out);
-        dst.height = (float)(w->tex.height * w->zoom_in / w->zoom_out);
+        dst.width = (float)w->dw;
+        dst.height = (float)w->dh;
         DrawTexturePro(w->tex, src, dst, (Vector2){0, 0}, 0.0f, WHITE);
     }
-    /* The pixel pinned, outlined. */
-    if (ui->pinned && ui->pin_x >= 0 && ui->pin_y >= 0) {
-        float z = (float)w->zoom_in / (float)w->zoom_out;
+    /* The pixel pinned, outlined where it is in the frame. */
+    if (ui->pinned && ui->pin_x >= 0 && ui->pin_y >= 0 && ui->pin_x < ui->image.width &&
+        ui->pin_y < ui->image.height) {
+        int x0, x1, y0, y1;
 
-        x = w->ox + (int)((float)ui->pin_x * z);
-        y = w->oy + (int)((float)ui->pin_y * z);
-        DrawRectangleLines(x - 2, y - 2, (int)z + 4 > 5 ? (int)z + 4 : 5,
-                           (int)z + 4 > 5 ? (int)z + 4 : 5, YELLOW);
+        texel_span(w, ui->pin_x, w->ox, &x0, &x1);
+        texel_span(w, ui->pin_y, w->oy, &y0, &y1);
+        DrawRectangleLines(x0 - 2, y0 - 2, x1 - x0 + 4, y1 - y0 + 4, YELLOW);
     }
     /* The readout, and why not when there is none. */
     DrawRectangle(0, w->area_h, w->area_w, BAR_H, (Color){24, 24, 28, 255});
@@ -506,7 +520,8 @@ static void mouse(win *w, jv_ui *ui)
 {
     static const int buttons[] = {MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE};
     Vector2 m = GetMousePosition(), d = GetMouseDelta();
-    int x = 0, y = 0, over = pixel_at(w, ui, m.x, m.y, &x, &y), in_area, i;
+    int x = 0, y = 0, in_area, i;
+    int over = m.x >= 0 && m.y >= 0 && texel_at(w, ui, (int)m.x, (int)m.y, &x, &y);
     float unit = (float)w->zoom_in / (float)w->zoom_out * (float)ui->view.on.scale;
 
     in_area = m.x >= 0 && m.y >= 0 && m.x < (float)w->area_w && m.y < (float)w->area_h;
@@ -673,35 +688,38 @@ int jv_show(const jv_cli *cli)
 static int frame_shown(const win *w, const jv_ui *ui, const Image *screen, const char *what)
 {
     const uint8_t *s = screen->data;
-    int x, y, wrong = 0, z = w->zoom_in;
+    int x, y, wrong = 0, tx, ty;
 
-    if (w->zoom_out != 1 || screen->format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
-        printf("FAIL %s: the window too small for the frame, or read back as format %d\n", what,
-               screen->format);
+    if (screen->format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
+        printf("FAIL %s: read back as format %d\n", what, screen->format);
         return 0;
     }
-    for (y = 0; y < ui->image.height; ++y)
-        for (x = 0; x < ui->image.width; ++x) {
-            int sx = w->ox + x * z + z / 2, sy = w->oy + y * z + z / 2;
-            const uint8_t *a =
-                ui->image.rgba + ((size_t)y * (size_t)ui->image.width + (size_t)x) * 4;
-            const uint8_t *b;
+    /* Each window pixel of the destination shows the texel texel_at says:
+       what the window draws and what a click picks are one transform. */
+    for (y = w->oy; y < w->oy + w->dh; ++y)
+        for (x = w->ox; x < w->ox + w->dw; ++x) {
+            const uint8_t *a, *b;
 
-            if (sx >= screen->width || sy >= screen->height) {
+            if (x < 0 || y < 0 || x >= screen->width || y >= screen->height ||
+                !texel_at(w, ui, x, y, &tx, &ty)) {
                 ++wrong;
                 continue;
             }
-            b = s + ((size_t)sy * (size_t)screen->width + (size_t)sx) * 4;
+            a = ui->image.rgba + ((size_t)ty * (size_t)ui->image.width + (size_t)tx) * 4;
+            b = s + ((size_t)y * (size_t)screen->width + (size_t)x) * 4;
             wrong += a[0] != b[0] || a[1] != b[1] || a[2] != b[2];
         }
-    printf("%s %s: %d x %d shown at %dx, %d pixels differ\n", wrong ? "FAIL" : "ok  ", what,
-           ui->image.width, ui->image.height, z, wrong);
+    printf("%s %s: %d x %d shown as %d x %d (%d:%d), %d pixels differ\n", wrong ? "FAIL" : "ok  ",
+           what, ui->image.width, ui->image.height, w->dw, w->dh, w->zoom_in, w->zoom_out, wrong);
     return wrong == 0;
 }
 
 static int window_test(jv_ui *ui)
 {
-    static const char *const steps[] = {"", "2", "d", "v", "w", "v", "c1", "v", "b"};
+    /* From 3x 16:9 (1281 x 720) the frame does not fit and is shown at a
+       whole fraction: a half at 3x and 4x, a third at 6x, a quarter at 8x. */
+    static const char *const steps[] = {"",  "2", "d", "v",  "w", "v", "c1",
+                                        "v", "b", "3", "4v", "6", "8"};
     win w;
     size_t i;
     int failures = 0;

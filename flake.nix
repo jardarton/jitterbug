@@ -887,6 +887,81 @@
           };
         };
 
+      # tools/jb-view with show's window (raylib 6 and raygui 5), the program
+      # alone (bin/jb-view): the headless verbs, as in every build, and
+      # `jb-view show`. jb-view's tests run as it builds (the show
+      # self-test among them, and on Vulkan on lavapipe with Khronos'
+      # validation layer), under Xvfb with Mesa's GLX (llvmpipe), where show
+      # --window-test must run, not skip (77). The only build of jb-view
+      # with the window (checks.jb-view): the library's builds have no
+      # raylib, so their jb-view says it has none. Running the window needs
+      # the system's OpenGL driver (on NixOS, /run/opengl-driver).
+      jbView =
+        pkgs:
+        pkgs.clangStdenv.mkDerivation {
+          pname = "jb-view";
+          inherit version src;
+          nativeBuildInputs = [
+            pkgs.cmake
+            pkgs.ninja
+            pkgs.glslang
+          ];
+          buildInputs = [
+            pkgs.vulkan-headers
+            pkgs.vulkan-loader
+            pkgs.raylib
+            pkgs.raygui
+          ];
+          cmakeFlags = [
+            (lib.cmakeBool "JB_WERROR" true)
+            (lib.cmakeBool "JB_TESTS" true)
+            (lib.cmakeBool "JB_TOOLS" true)
+            (lib.cmakeBool "JB_INSTALL" false)
+            (lib.cmakeFeature "JB_VIEW_WINDOW" "ON")
+            (lib.cmakeFeature "JB_VULKAN" "ON")
+            (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
+            (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
+            (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" "${pkgs.vulkan-loader}/lib/libvulkan.so.1")
+          ];
+          # jb-view and what its tests use (tools/jb-view/CMakeLists.txt).
+          ninjaFlags = [
+            "jb-view"
+            "jb-tex"
+            "jb-mesh"
+            "jb-view-probe"
+            "test_jb_view_image"
+          ];
+          doCheck = true;
+          nativeCheckInputs = [
+            pkgs.vulkan-validation-layers
+            pkgs.xvfb-run
+          ];
+          checkPhase = ''
+            runHook preCheck
+            export HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR
+            LD_LIBRARY_PATH=${pkgs.mesa}/lib __GLX_VENDOR_LIBRARY_NAME=mesa \
+              LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri \
+              xvfb-run -a -s "-screen 0 1600x1000x24" \
+              ctest -R '^jb_view_' --output-on-failure -j $NIX_BUILD_CORES 2>&1 | tee ctest.log
+            [ "''${PIPESTATUS[0]}" = 0 ]
+            # The window opened and showed the frames.
+            grep -Eq "jb_view_show_window +\.+ +Passed" ctest.log
+            grep -Eq "jb_view_show_vk +\.+ +Passed" ctest.log
+            runHook postCheck
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 tools/jb-view/jb-view $out/bin/jb-view
+            runHook postInstall
+          '';
+          meta = {
+            description = "jb-view, jitterbug's viewer, with its window (jb-view show)";
+            license = lib.licenses.zlib;
+            platforms = supportedSystems;
+            mainProgram = "jb-view";
+          };
+        };
+
       # An example's web page, ready to serve from any static directory
       # (packages.first-light-web, packages.demo-web): index.html, the
       # single-threaded module (PAGE.js and .wasm), the threaded one
@@ -1237,6 +1312,8 @@
           demo-web = webPage pkgs "demo";
           # examples/raylib-settings (checks.raylib-settings).
           raylib-settings = raylibSettings pkgs;
+          # tools/jb-view with show's window (checks.jb-view).
+          jb-view = jbView pkgs;
           # tools/jb-bench, Release (docs/performance.md).
           bench = bench pkgs;
           # The conformance lists, recorded again, with the three that are not
@@ -1251,14 +1328,15 @@
           # It links to the checks' own derivations, so a result is shared
           # with `nix flake check` both ways (a second run, or the full
           # check after it, builds none of these again), and `nix flake
-          # check` does not build it. -j 9 starts every member at once,
-          # the nine of an x86-64 build machine (eight elsewhere; a
-          # max-jobs of 1, Nix's default, or 2 would run them one or two
-          # at a time); --cores 8 is each build's NIX_BUILD_CORES, its
-          # compile and ctest parallelism. Measured on an x86-64 machine
+          # check` does not build it. -j 9 starts nine members at once, of
+          # the ten of an x86-64 build machine (nine elsewhere; -j 10 starts
+          # all ten; a max-jobs of 1, Nix's default, or 2 would run them one
+          # or two at a time); --cores 8 is each build's NIX_BUILD_CORES,
+          # its compile and ctest parallelism. Measured on an x86-64 machine
           # with 8 cores and 16 threads after a change in src/ (with the
-          # pre-warmed Emscripten cache already in /nix/store): ~9.5 minutes,
-          # against ~24 minutes for all 21 checks of `nix flake check -L`. A
+          # pre-warmed Emscripten cache already in /nix/store), before
+          # jb-view joined: ~9.5 minutes, against ~24 minutes for all 21
+          # checks (now 22) of `nix flake check -L`. A
           # machine with fewer cores or less memory for builds lowers -j and
           # --cores.
           # It leaves out sanitize (ASan/UBSan): the first check to add, by
@@ -1297,6 +1375,9 @@
                 # is rebuilt only when tools/conformance-record changes.
                 "conformance-record"
                 "gte-cases"
+                # jb-view with show's window (raylib and raygui): its tests,
+                # the show self-test on lavapipe and its window on Xvfb.
+                "jb-view"
               ]
               # MinGW-w64's warnings and the software tests under Wine
               # (an x86-64 build machine only, as in checks).
@@ -1363,6 +1444,9 @@
           # examples/raylib-settings built, and its settings layer tested
           # on lavapipe (packages.raylib-settings).
           raylib-settings = raylibSettings pkgs;
+          # jb-view with show's window, its tests run with the window on
+          # Xvfb (packages.jb-view).
+          jb-view = jbView pkgs;
         }
         # Determinism (docs/determinism.md): other optimisation levels;
         # x86-64-v3 and arm64 only on an x86-64 build machine, which builds

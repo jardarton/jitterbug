@@ -389,7 +389,8 @@ static double floor_dbl(double x)
  * texel, at most a step beyond it. With a larger step (a magnified
  * texture): cut at the texel boundaries into spans of one texel each, its
  * coordinate constant, as many as there are texels in view. Returns the
- * spans (0 when none shows), at most MAX_SPANS.
+ * spans (0 when none shows), at most MAX_SPANS; *cut set (never cleared)
+ * when they are not the whole span from c - hw to c + hw.
  *
  * Every position is the centre plus an offset from it (the texel at
  * coordinate u is at c + (u - tm) step, tm the middle coordinate), and
@@ -414,7 +415,8 @@ static double texel_at(double off, double tm, double step, double ta, double tb)
     return k < ta ? ta : k > tb ? tb : k;
 }
 
-static int spans(double c, double hw, double ta, double tb, double cmin, double cmax, span *out)
+static int spans(double c, double hw, double ta, double tb, double cmin, double cmax, span *out,
+                 int *cut)
 {
     double lo = c - hw, hi = c + hw, tm = (ta + tb) * 0.5, step, vl, vr, k, kf, kl;
     int n = 0;
@@ -426,6 +428,7 @@ static int spans(double c, double hw, double ta, double tb, double cmin, double 
         out[0].hi = hi < cmax ? hi : cmax;
         out[0].ta = ta;
         out[0].tb = tb;
+        *cut |= out[0].lo != lo || out[0].hi != hi;
         return 1;
     }
     step = 2.0 * hw / (tb - ta);
@@ -448,10 +451,12 @@ static int spans(double c, double hw, double ta, double tb, double cmin, double 
             out[0].tb = k;
             out[0].hi = POS(k);
         }
+        *cut |= out[0].ta != ta || out[0].tb != tb;
         return 1;
     }
     vl = lo > cmin ? lo : cmin;
     vr = hi < cmax ? hi : cmax;
+    *cut = 1; /* in texel-wide spans, at least one end in view moved */
     kf = texel_at(vl - c, tm, step, ta, tb);
     kl = texel_at(vr - c, tm, step, ta, tb);
     for (k = kf; k <= kl && n < MAX_SPANS; k += 1.0) {
@@ -583,18 +588,18 @@ static jb_result draw_billboard(jb_context *jb, const jb_billboard *b)
            billboard of any size shows the part in view, with its texel
            boundaries where they would be uncut (spans()). */
         span sx[MAX_SPANS], sy[MAX_SPANS];
+        int cut = 0;
         int nx = spans(cx, pw * 0.5, (double)u0, (double)(u0 + tw - 1), -16.0, (double)fw + 16.0,
-                       sx);
+                       sx, &cut);
         int ny = spans(cy, ph * 0.5, (double)v0, (double)(v0 + th - 1), -16.0, (double)fh + 16.0,
-                       sy);
+                       sy, &cut);
         int i, ix, iy;
 
         /* For the frame's statistics: none of it in view, or cut to the
            frame's margin (spans()). */
         if (nx == 0 || ny == 0)
             jbi_stats_why(jb, JBI_GEOM_NOTE_OUTSIDE);
-        if (cx - pw * 0.5 < -16.0 || cx + pw * 0.5 > (double)fw + 16.0 ||
-            cy - ph * 0.5 < -16.0 || cy + ph * 0.5 > (double)fh + 16.0)
+        else if (cut)
             jbi_stats_flag(jb, JB_DEBUG_CLIPPED);
         tmpl.kind = JBI_REC_POLY;
         tmpl.u.poly.gouraud = 0;

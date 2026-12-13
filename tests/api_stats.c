@@ -27,6 +27,13 @@
  *              in none; jb_begin_frame refused in a frame counted; the
  *              frame number
  *   names      the first refusal's function for other calls
+ *   reasons    a sliver the clipping leaves out (empty), coordinates not
+ *              finite once transformed (outside), and a billboard at the
+ *              frame's edge whose quad is left whole (not cut)
+ *   description  no memory for the first debug description: refused,
+ *              under no reason, the mesh's later faces nowhere
+ *   prefix     a frame capped short of its draws: its records and IDs a
+ *              prefix of a roomy frame's
  */
 #include "api_test.h"
 
@@ -565,6 +572,201 @@ static void names(void)
     jb_destroy(jb);
 }
 
+/* The reasons the scene does not reach. */
+static void reasons(void)
+{
+    jb_context *jb = make(1, 1, 0);
+    jb_texture tex;
+    jb_billboard b;
+    jb_poly p = triangle(-1700, 72, 2403, 75, 2399, 75);
+    jb_stats s;
+    uint16_t texels[9];
+    jb_texture_desc d;
+    int i;
+
+    /* A sliver: an area (12 pixels of 4100 across), in the frame, which
+       the clipping leaves out where it is cut, thinner than a pixel. */
+    jb_begin_frame(jb, 0);
+    check("sliver", jb_draw_poly(jb, &p), JB_OK);
+    jb_end_frame(jb);
+    s = stats_of(jb);
+    check("sliver: empty", s.empty, 1);
+    check("sliver: not outside", s.culled_outside, 0);
+    check("sliver: nothing", s.records, 0);
+    /* Coordinates past float's range once transformed (the float path;
+       the GTE path refuses such a matrix). */
+    jb_set_geometry(jb, JB_GEOMETRY_FLOAT);
+    jb_begin_frame(jb, 0);
+    check("not finite", quad(jb, quad_ccw, 1, 0.0f, 0.0f, -1000.0f, 3e36f, 0), JB_OK);
+    jb_end_frame(jb);
+    s = stats_of(jb);
+    check("not finite: outside", s.culled_outside, 1);
+    check("not finite: a face", s.faces, 1);
+    check("not finite: refused nothing", s.refused, 0);
+    /* A billboard near the frame's edge whose quad spans() leaves whole
+       (x -18 .. 6 against the margin's -16): not cut. */
+    for (i = 0; i < 9; ++i)
+        texels[i] = JB_RGB15(31, 0, 0);
+    memset(&d, 0, sizeof d);
+    d.width = d.height = 3;
+    d.depth = JB_TEX_15BIT;
+    d.texels = texels;
+    check("3 x 3 texture", jb_texture_create(jb, &d, &tex), JB_OK);
+    memset(&b, 0, sizeof b);
+    b.texture = &tex;
+    b.position.x = -166.0f;
+    b.position.z = -208.0f;
+    b.width = b.height = 24.0f;
+    jb_begin_frame(jb, 0);
+    check("billboard at the edge", jb_draw_billboard(jb, &b), JB_OK);
+    jb_end_frame(jb);
+    s = stats_of(jb);
+    check("billboard at the edge: recorded", s.records, 1);
+    check("billboard at the edge: not cut", s.billboards_clipped, 0);
+    jb_destroy(jb);
+}
+
+/* The context's allocator, failing while fail_alloc is set. */
+static int fail_alloc;
+
+static void *test_alloc(void *user, size_t size)
+{
+    (void)user;
+    return fail_alloc ? NULL : malloc(size);
+}
+
+static void test_free(void *user, void *p)
+{
+    (void)user;
+    free(p);
+}
+
+/* No memory for the first debug description: the draw fails, a mesh at
+   its first face, which counts as refused and under no reason; the faces
+   after it count nowhere. */
+static void description_memory(void)
+{
+    static const jb_gte_vec pos[8] = {{-200, -200, 0}, {-100, -200, 0}, {-100, -100, 0},
+                                      {-200, -100, 0}, {100, 100, 0},   {200, 100, 0},
+                                      {200, 200, 0},   {100, 200, 0}};
+    static const jb_mesh_face faces[2] = {{{0, 1, 2, 3}, 4, 0}, {{4, 5, 6, 7}, 4, 0}};
+    jb_config c;
+    jb_context *jb;
+    jb_material m;
+    jb_mesh mesh;
+    jb_mat4 model = jb_mat4_translate(0.0f, 0.0f, -1000.0f);
+    jb_stats s;
+
+    memset(&c, 0, sizeof c);
+    c.alloc = test_alloc;
+    c.free = test_free;
+    jb = must_create(&c);
+    memset(&m, 0, sizeof m);
+    m.unlit = 1;
+    m.double_sided = 1;
+    memset(&mesh, 0, sizeof mesh);
+    mesh.vertex_count = 8;
+    mesh.positions = pos;
+    mesh.face_count = 2;
+    mesh.faces = faces;
+    mesh.material_count = 1;
+    mesh.materials = &m;
+    check("description: IDs on", jb_set_debug_ids(jb, 1), JB_OK);
+    jb_begin_frame(jb, 0);
+    fail_alloc = 1;
+    check("description: mesh", jb_draw_mesh(jb, &mesh, &model), JB_ERROR_OUT_OF_MEMORY);
+    fail_alloc = 0;
+    jb_end_frame(jb);
+    s = stats_of(jb);
+    check("description: refused", s.refused_results[JB_ERROR_OUT_OF_MEMORY], 1);
+    check("description: draw refused", s.draws_refused, 1);
+    check("description: the face reached", s.faces, 1);
+    check("description: not dropped", s.dropped_full, 0);
+    check("description: no reason", s.culled_back + s.culled_near + s.culled_far +
+                                         s.culled_outside + s.empty,
+          0);
+    check("description: nothing", s.records, 0);
+    jb_destroy(jb);
+}
+
+/* Non-overlapping draws: rectangles, a text and a mesh. */
+static void prefix_frame(jb_context *jb)
+{
+    static const jb_gte_vec pos[4] = {{-50, -50, 0}, {50, -50, 0}, {50, 50, 0}, {-50, 50, 0}};
+    static const jb_mesh_face faces[1] = {{{0, 1, 2, 3}, 4, 0}};
+    jb_material m;
+    jb_mesh mesh;
+    jb_mat4 model = jb_mat4_translate(0.0f, -60.0f, -500.0f);
+    int i;
+
+    memset(&m, 0, sizeof m);
+    m.unlit = 1;
+    m.double_sided = 1;
+    m.color = JB_RGB(0, 0, 200);
+    memset(&mesh, 0, sizeof mesh);
+    mesh.vertex_count = 4;
+    mesh.positions = pos;
+    mesh.face_count = 1;
+    mesh.faces = faces;
+    mesh.material_count = 1;
+    mesh.materials = &m;
+    jb_begin_frame(jb, 0);
+    for (i = 0; i < 4; ++i) {
+        jb_rect r = rect_at(10 + 20 * i, 10, 10, 10);
+
+        jb_draw_rect(jb, &r);
+    }
+    jb_draw_text(jb, 10, 200, JB_RGB(255, 255, 255), "IDs");
+    jb_draw_mesh(jb, &mesh, &model);
+    jb_end_frame(jb);
+}
+
+/* A frame capped short of its draws records a prefix of what a roomy one
+   records: the same IDs and descriptions for the draws it took whole (its
+   last one may have fewer records), each such draw's pixels its ID. */
+static void prefix(void)
+{
+    static const int xs[4] = {15, 35, 55, 75};
+    jb_context *roomy = make(1, 1, 0), *capped = make(1, 1, 5);
+    uint32_t n, i;
+    jb_stats s;
+    int k;
+
+    jb_set_debug_ids(roomy, 1);
+    jb_set_debug_ids(capped, 1);
+    prefix_frame(roomy);
+    prefix_frame(capped);
+    n = jb_debug_record_count(capped);
+    s = stats_of(capped);
+    check("prefix: records", s.records, 5);
+    check("prefix: draws", (long long)n, 5);
+    check("prefix: roomy", (long long)jb_debug_record_count(roomy), 6);
+    check("prefix: dropped", s.dropped_full, 1);
+    for (i = 1; i <= n; ++i) {
+        jb_debug_draw a, b;
+
+        jb_debug_record(roomy, i, &a);
+        jb_debug_record(capped, i, &b);
+        check("prefix: the same draw", a.kind == b.kind && a.face == b.face &&
+                                           a.bucket == b.bucket && a.otz == b.otz &&
+                                           a.flags == b.flags && a.layer == b.layer,
+              1);
+        check("prefix: records", i < n ? b.records == a.records : b.records <= a.records, 1);
+    }
+    for (k = 0; k < 4; ++k) {
+        int w = 0, h = 0;
+        const uint32_t *ids = jb_frame_ids(capped, &w, &h);
+        uint32_t got = ids != NULL ? ids[10 * w + xs[k]] : 0;
+
+        ids = jb_frame_ids(roomy, &w, &h);
+        check("prefix: the rectangle's ID", (long long)got,
+              ids != NULL ? (long long)ids[10 * w + xs[k]] : -1);
+        check("prefix: its own", (long long)got, k + 1);
+    }
+    jb_destroy(roomy);
+    jb_destroy(capped);
+}
+
 int main(int argc, char **argv)
 {
     int short_run = argc > 1 && strcmp(argv[1], "--short") == 0;
@@ -575,5 +777,8 @@ int main(int argc, char **argv)
     full();
     reset();
     names();
+    reasons();
+    description_memory();
+    prefix();
     return finish("api_stats");
 }

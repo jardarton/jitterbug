@@ -297,21 +297,27 @@ static int culled_poly(const jbi_split_view *view, const sv *v, int n)
     return 1;
 }
 
-int jbi_split_polys_flat(const sv *const *v, const int *n, int count)
+int jbi_split_poly_misses(const jbi_split_view *view, const sv *v, int n, unsigned pass)
 {
-    int t[2 * JBI_SPLIT_MAX_IN][3], k, m, f, j;
+    int t[2 * JBI_SPLIT_MAX_IN][3], m, j, f = pass == JBI_SPLIT_PASS_PRECISE, flat = 1;
+    i64 r[4];
 
-    for (k = 0; k < count; ++k) {
-        if (n[k] < 3 || n[k] > JBI_SPLIT_MAX_IN)
-            continue;
-        m = gpu_triangles(n[k], t);
-        for (f = 0; f < 2; ++f)
-            for (j = 0; j < m; ++j)
-                if (orient(pos(&v[k][t[j][0]], f), pos(&v[k][t[j][1]], f),
-                           pos(&v[k][t[j][2]], f)) != 0)
-                    return 0;
+    if (n < 3 || n > JBI_SPLIT_MAX_IN)
+        return JBI_SPLIT_FLAT;
+    m = gpu_triangles(n, t);
+    view_rect(view, f, r);
+    for (j = 0; j < m; ++j) {
+        pt p[3];
+        int k;
+
+        for (k = 0; k < 3; ++k)
+            p[k] = pos(&v[t[j][k]], f);
+        if (orient(p[0], p[1], p[2]) != 0)
+            flat = 0;
+        if (!tri_misses(p, r))
+            return 0;
     }
-    return 1;
+    return flat ? JBI_SPLIT_FLAT : JBI_SPLIT_MISSES;
 }
 
 /* Whether polygon v meets the limits as the GPU takes it. */

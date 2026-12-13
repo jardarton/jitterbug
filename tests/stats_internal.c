@@ -9,6 +9,13 @@
  *                after drawing that face alone, not the last face's; and
  *                its faces are all counted dropped
  *   saturate     counts and the frame number past INT_MAX stay at INT_MAX
+ *   passes       a face whose pieces come in one output only (clipped: its
+ *                integer polygon has area, its sub-pixel one none): drawn
+ *                in both outputs, or the 1x one, it records them; drawn in
+ *                the precise output alone (the other facing away), the
+ *                splitter's pieces are all filtered out and it records
+ *                nothing, counted as facing away, not empty; off the frame
+ *                in the precise output alone, facing away too
  */
 #include <limits.h>
 #include <stdio.h>
@@ -16,6 +23,8 @@
 #include <string.h>
 
 #include "api/api.h"
+#include "api/frame.h"
+#include "geom/pipeline.h"
 
 static int failures, checks;
 
@@ -133,8 +142,66 @@ static void saturate(void)
     jb_destroy(jb);
 }
 
+/* The face (-1500, y0) (1500, y0 + 1) (1500, y0) through the frame's 3D
+   path with passes, its sub-pixel positions all on y0 + 1/2: a stats
+   item of its own. */
+static jb_stats face_with_passes(int passes, int y0)
+{
+    jb_context *jb = make(0);
+    jb_material m;
+    jbi_geom_poly p;
+    jb_stats s;
+    static const int xs[3] = {-1500, 1500, 1500}, dy[3] = {0, 1, 0};
+    int k;
+
+    memset(&m, 0, sizeof m);
+    m.unlit = 1;
+    memset(&p, 0, sizeof p);
+    p.n = 3;
+    p.exact = 1;
+    p.passes = passes;
+    p.material = &m;
+    for (k = 0; k < 3; ++k) {
+        jbi_geom_vertex *v = &p.v[k];
+
+        v->x = xs[k];
+        v->y = y0 + dy[k];
+        v->sx = xs[k] * 256;
+        v->sy = y0 * 256 + 128;
+        v->z = 100;
+        v->zf = 100.0;
+        v->color = v->pcolor = JB_RGB(255, 255, 255);
+    }
+    jb_begin_frame(jb, 0);
+    jbi_stats_item_begin(jb, JB_DEBUG_MESH_FACE);
+    check("passes: added", jbi_draw3d_add_face(jb, "t", &p, 1), JB_OK);
+    jbi_stats_item_end(jb, 0);
+    jb_end_frame(jb);
+    jb_frame_stats(jb, &s);
+    jb_destroy(jb);
+    return s;
+}
+
+static void passes(void)
+{
+    jb_stats s;
+
+    s = face_with_passes(0, 100);
+    check("passes: both record", s.faces_recorded, 1);
+    s = face_with_passes(JBI_GEOM_PASS_1X, 100);
+    check("passes: 1x records", s.faces_recorded, 1);
+    s = face_with_passes(JBI_GEOM_PASS_PRECISE, 100);
+    check("passes: precise alone records nothing", s.records, 0);
+    check("passes: facing away", s.culled_back, 1);
+    check("passes: not empty", s.empty, 0);
+    s = face_with_passes(JBI_GEOM_PASS_PRECISE, 600);
+    check("passes: off the frame, facing away", s.culled_back, 1);
+    check("passes: off the frame, not outside", s.culled_outside, 0);
+}
+
 int main(void)
 {
+    passes();
     full_stops();
     saturate();
     printf("stats_internal: %d checks, %d failures\n", checks, failures);

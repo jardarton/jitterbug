@@ -218,7 +218,6 @@ typedef struct {
     const int *where;  /* by polygon */
     const jbi_record *const *tmpl; /* by polygon */
     uint32_t flat[JBI_SPLIT_MAX_PRIM]; /* the colour of a flat primitive, by polygon */
-    unsigned made[JBI_SPLIT_MAX_PRIM];  /* the passes recorded, by polygon */
     jb_result r;       /* the first failure */
 } adder;
 
@@ -280,7 +279,6 @@ static void poly_piece(void *user, int poly, const jbi_split_vertex *v, int n, u
         return;
     if ((rec = piece_record(ad, poly)) == NULL)
         return;
-    ad->made[poly] |= passes;
     rec->kind = JBI_REC_POLY;
     rec->sub = 1;
     /* Both passes is the record's usual 0 (record.h, passes). */
@@ -327,24 +325,23 @@ static void poly_piece(void *user, int poly, const jbi_split_vertex *v, int n, u
  * why, for each polygon and each pass it is wanted in. A pass its template
  * leaves out is one where the face faces away (src/geom/pipeline.h,
  * jbi_geom_poly.passes). In a pass it is wanted in: with no area there,
- * empty; drawing no pixel of the frame there, off it; else the clipping
- * left it out there (a sliver thinner than a pixel where it is cut, a
- * piece whose rounding left it no area, or one overlapping the other
- * polygon of the primitive), empty. The item takes the first of the
- * reasons in their order (stats.c).
+ * empty; drawing no pixel of the frame there, off it; else the clipping left it
+ * out there (a sliver thinner than a pixel where it is cut, a piece whose
+ * rounding left it no area, or one overlapping the other polygon of the
+ * primitive), empty. The item takes the first of the reasons in their
+ * order (stats.c). Only called when nothing was recorded, so a primitive
+ * that records costs nothing more.
  */
-static void why_nothing(jb_context *jb, const jbi_split_view *view, const adder *ad,
-                        const jbi_split_vertex *const *v, const int *ns, int count)
+static void why_nothing(jb_context *jb, const jbi_split_view *view,
+                        const jbi_record *const *tmpl, const jbi_split_vertex *const *v,
+                        const int *ns, int count)
 {
     const unsigned both = JBI_SPLIT_PASS_1X | JBI_SPLIT_PASS_PRECISE;
     unsigned why = 0, pass;
     int k;
 
-    for (k = 0; k < count; ++k)
-        if (ad->made[k] != 0)
-            return;
     for (k = 0; k < count; ++k) {
-        unsigned wanted = ad->tmpl[k]->passes != 0 ? ad->tmpl[k]->passes & both : both;
+        unsigned wanted = tmpl[k]->passes != 0 ? tmpl[k]->passes & both : both;
 
         if (wanted != both)
             why |= JBI_GEOM_NOTE_BACK;
@@ -368,7 +365,7 @@ static jb_result add_polys(jb_context *jb, const char *fn, const int *where,
 {
     adder ad;
     jbi_split_view view;
-    int k;
+    int k, before;
 
     if (not_in_frame(jb, fn))
         return JB_ERROR_INVALID_ARGUMENT;
@@ -377,7 +374,6 @@ static jb_result add_polys(jb_context *jb, const char *fn, const int *where,
             return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: %d vertices is outside 3..%d",
                                 fn, ns[k], JBI_SPLIT_MAX_IN);
         ad.flat[k] = rgb_of(&v[k][0]);
-        ad.made[k] = 0;
     }
     ad.jb = jb;
     ad.fn = fn;
@@ -386,9 +382,10 @@ static jb_result add_polys(jb_context *jb, const char *fn, const int *where,
     ad.r = JB_OK;
     view = jbi_frame_view(jb, tmpl[0]->textured);
     view.perspective_given = given;
+    before = jb->api->frame_ot->count;
     jbi_split_polys(&view, v, ns, count, poly_piece, &ad, NULL);
-    if (ad.r == JB_OK)
-        why_nothing(jb, &view, &ad, v, ns, count);
+    if (ad.r == JB_OK && jb->api->frame_ot->count == before)
+        why_nothing(jb, &view, tmpl, v, ns, count);
     return ad.r;
 }
 

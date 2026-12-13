@@ -48,13 +48,22 @@ static inline void jbi_stats_item_begin(jb_context *jb, int kind)
         a->counts.faces++;
 }
 
-/* A 2D draw that recorded something is counted by the call alone. */
+/* A 2D draw that recorded something is counted by the call alone, a mesh
+   face that did here; the rest by jbi_stats_item_close. */
 static inline void jbi_stats_item_end(jb_context *jb, int failed)
 {
     struct jbi_api *a = jb->api;
+    int recorded = a->frame_ot->count != a->item_start;
 
-    if (a->item_kind != JB_DEBUG_2D || a->frame_ot->count == a->item_start)
+    if (recorded && a->item_kind == JB_DEBUG_MESH_FACE) {
+        unsigned flags = a->item_bits >> JBI_ITEM_FLAGS;
+
+        a->counts.faces_recorded++;
+        a->counts.faces_clipped += (flags & JB_DEBUG_CLIPPED) != 0;
+        a->counts.faces_subdivided += (flags & JB_DEBUG_SUBDIVIDED) != 0;
+    } else if (!recorded || a->item_kind != JB_DEBUG_2D) {
         jbi_stats_item_close(jb, failed);
+    }
     a->item_kind = 0;
 }
 

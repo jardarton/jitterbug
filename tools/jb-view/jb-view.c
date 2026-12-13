@@ -160,9 +160,13 @@ static const char usage_probes[] =
     "                      is (as inspect probes a blended face showing no ID)\n"
     "  With --opaque, --unblend-face changes nothing (every face is opaque).\n"
     "  inspect reports the frame so drawn; its own probes of blended faces\n"
-    "  keep --only-face and --opaque. A face out of the mesh's range is an\n"
-    "  error (status 1), as is --unblend-face where the mesh has no material\n"
-    "  slot free for the probe (65536 materials, all used).\n";
+    "  keep --only-face. Under --opaque it makes none (a face with no ID\n"
+    "  drew no pixel). With --unblend-face it does not probe the other\n"
+    "  blended faces showing no ID (the probe's material is that face's):\n"
+    "  they are not known and not counted as undrawn (undrawn_unknown).\n"
+    "  A face out of the mesh's range is an error (status 1), as is\n"
+    "  --unblend-face without --opaque where the mesh has no material slot\n"
+    "  free for the probe (65536 materials, all used).\n";
 
 static const char usage_png[] =
     "\n"
@@ -482,7 +486,9 @@ int jv_draw_ok(const jv_cli *cli, const jv_view *v)
                  n == 1 ? "" : "s", n - 1);
         return 0;
     }
-    if (d->unblend_face >= 0 && jv_face_blends(v, d->unblend_face) && !jv_view_can_probe(v)) {
+    /* With --opaque the face is drawn opaque anyway: no slot is needed. */
+    if (d->unblend_face >= 0 && !d->opaque && jv_face_blends(v, d->unblend_face) &&
+        !jv_view_can_probe(v)) {
         jv_error("--unblend-face %d: %s has no material slot free for it (65536 materials, all "
                  "used)",
                  d->unblend_face, cli->input);

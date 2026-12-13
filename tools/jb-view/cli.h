@@ -128,7 +128,8 @@ void jv_json_stats(FILE *f, const jb_stats *s, const char *sep);
 void jv_json_pixels(FILE *f, unsigned long total, unsigned long none, unsigned long console,
                     unsigned long other, unsigned long visible);
 /* A draw: pixels showing its ID, and those with its blending off (probe;
-   -1 not probed). */
+   -1 not probed, null for a blended face showing none; -2 no probe applies,
+   as under --opaque: nothing). */
 void jv_json_draw(FILE *f, const jv_view *v, const jv_capture *cap, uint32_t id,
                   unsigned long pixels, long probe);
 /* inspect's "at" for the pixel (x, y): pixels[id] counts as jv_capture_pixels

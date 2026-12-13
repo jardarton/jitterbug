@@ -243,7 +243,7 @@ void jv_json_draw(FILE *f, const jv_view *v, const jv_capture *cap, uint32_t id,
     json_flags(f, v, d);
     if (probe >= 0)
         fprintf(f, ", \"pixels_unblended_in_place\": %ld", probe);
-    else if (pixels == 0 && jv_face_blends(v, d->face))
+    else if (probe == -1 && pixels == 0 && jv_face_blends(v, d->face))
         fputs(", \"pixels_unblended_in_place\": null", f);
     fputs("}", f);
 }

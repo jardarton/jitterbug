@@ -531,6 +531,27 @@ static void save_test(jv_ui *ui)
     printf("ok   saves that would write over files refused\n");
 }
 
+/* --unblend-face needs a material slot of its own, but not under --opaque
+   (jv_draw_ok), on a mesh made to have none free. */
+static void probe_rules_test(jv_ui *ui)
+{
+    jv_cli c = *ui->cli;
+    int slot = ui->view.probe_slot, f;
+
+    for (f = 0; f < ui->view.mesh.face_count && !jv_face_blends(&ui->view, f); ++f)
+        ;
+    if (f == ui->view.mesh.face_count)
+        return;
+    ui->view.probe_slot = -1;
+    c.draw.unblend_face = f;
+    c.draw.opaque = 0;
+    expect(!jv_draw_ok(&c, &ui->view), "--unblend-face with no slot free: refused");
+    c.draw.opaque = 1;
+    expect(jv_draw_ok(&c, &ui->view), "--unblend-face --opaque with no slot free: taken");
+    ui->view.probe_slot = slot;
+    printf("ok   --unblend-face's slot needed only without --opaque\n");
+}
+
 /* Stale: the face under the pin is not looked for (u says so). */
 static int blended_ok(jv_ui *ui)
 {
@@ -685,6 +706,7 @@ int jv_show_self_test(const jv_cli *cli)
         mesh_test(&ui, 0);
         failure_test(&ui);
         save_test(&ui);
+        probe_rules_test(&ui);
     } else {
         texture_test(&ui);
     }

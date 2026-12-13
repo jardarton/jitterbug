@@ -133,6 +133,12 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       index in the mesh), blended faces' IDs showing,
 #                       faces out of range refused (status 1), and --opaque
 #                       with --unblend-face the same PNG as --opaque alone
+#   jb_view_probes_held, jb_view_probes_held_json, jb_view_probes_opaque
+#                       inspect's own probes with the options: with
+#                       --unblend-face, another blended face showing no ID
+#                       is not probed but reported not known (probing it
+#                       would blend the requested face again); under
+#                       --opaque none is made, and a face hidden is undrawn
 #   jb_view_inspect_main  inspect without probe options, text and JSON, on
 #                       the box, the palette texture and the blended quads:
 #                       byte for byte what jb-view 0.8.0 wrote (fixtures/),
@@ -538,7 +544,24 @@ add_test(NAME jb_view_inspect_main
     --then ${_jv} inspect --json water4.jbt --palette 2 --at 160,120
     --then ${_jv} inspect --json translucent.jbm --at 160,120
   WORKING_DIRECTORY ${_jv_a})
-list(APPEND _jv_tests jb_view_probes jb_view_inspect_main)
+# inspect's own probes with the probe options: with --unblend-face the
+# other blended face showing no ID is not probed (its probe would blend the
+# requested face again), and is not known, not counted; under --opaque no
+# probe is made, and a face with no ID is undrawn.
+jb_expect_status(jb_view_probes_held 0
+  "2 mesh face +1 +1 +[0-9]+ +[0-9]+ +1 +0 +0\\.0% blended \\(not probed\\).*undrawn:  0 draws.*1 blended draw with no ID not probed \\(--unblend-face 0 holds the probe's material\\): not known, not counted"
+  ${_jv_ok}
+  COMMAND jb-view inspect ${_jv_a}/translucent.jbm --unblend-face 0 --fail-on-undrawn)
+jb_expect_status(jb_view_probes_held_json 0
+  "\"face\": 1, [^}]*\"pixels_unblended_in_place\": null}.*\"undrawn_unknown\": 1,"
+  ${_jv_ok}
+  COMMAND jb-view inspect --json ${_jv_a}/translucent.jbm --unblend-face 0)
+jb_expect_status(jb_view_probes_opaque 4
+  "undrawn:  1 draw recorded.*mesh face +1 +1 +[0-9]+: hidden"
+  NOT "with its blending off|not probed|Sanitizer|runtime error"
+  COMMAND jb-view inspect ${_jv_a}/translucent.jbm --opaque --fail-on-undrawn)
+list(APPEND _jv_tests jb_view_probes jb_view_inspect_main jb_view_probes_held
+  jb_view_probes_held_json jb_view_probes_opaque)
 
 # show: the viewer's state without a window, and the window where built.
 set(_jv_show ${CMAKE_COMMAND} -DJV=$<TARGET_FILE:jb-view>)

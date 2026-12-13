@@ -111,6 +111,7 @@ typedef struct report {
     uint32_t *undrawn;      /* IDs */
     int *why;
     uint32_t undrawn_count, drawn_count, unprobed, unprobable;
+    uint32_t held; /* not probed: --unblend-face holds the probe's slot */
     int status;
 } report;
 
@@ -243,7 +244,7 @@ static void text_report(const report *r)
                (long)d->otz, d->records, r->pixels[id], pc, flags);
         if (r->probe[id] >= 0)
             printf(" (%ld with its blending off)", r->probe[id]);
-        else if (r->pixels[id] == 0 && jv_face_blends(r->v, d->face))
+        else if (r->probe[id] == -1 && r->pixels[id] == 0 && jv_face_blends(r->v, d->face))
             printf(" (not probed)");
         printf("\n");
     }
@@ -255,6 +256,10 @@ static void text_report(const report *r)
     if (r->unprobed > 0)
         printf("  %lu blended draw%s with no ID past the first %d probed: not counted\n",
                (unsigned long)r->unprobed, r->unprobed == 1 ? "" : "s", PROBE_MAX);
+    if (r->held > 0)
+        printf("  %lu blended draw%s with no ID not probed (--unblend-face %d holds the "
+               "probe's material): not known, not counted\n",
+               (unsigned long)r->held, r->held == 1 ? "" : "s", cli->draw.unblend_face);
     if (r->unprobable > 0)
         printf("  %lu blended draw%s with no ID not probed (no material slot free for a "
                "probe: the mesh's 65536 all used): not known, not counted\n",
@@ -327,7 +332,7 @@ static void json_report(const report *r)
     }
     printf("%s],\n  \"undrawn_not_probed\": %lu,\n  \"undrawn_unknown\": %lu,\n  \"at\": [",
            r->undrawn_count ? "\n  " : "", (unsigned long)r->unprobed,
-           (unsigned long)r->unprobable);
+           (unsigned long)(r->unprobable + r->held));
     for (i = 0; i < cli->at_count; ++i) {
         printf("%s\n    ", i ? "," : "");
         jv_json_at(stdout, v, cap, cli->at[i][0], cli->at[i][1], r->pixels, r->probe);
@@ -411,7 +416,22 @@ static int find_undrawn(report *r, jv_view *v, const jv_scene *sc)
             ++r->drawn_count;
             continue;
         }
-        if (d->kind == JB_DEBUG_MESH_FACE && jv_face_blends(r->v, d->face)) {
+        if (d->kind == JB_DEBUG_MESH_FACE && jv_face_blends(r->v, d->face) &&
+            r->cli->draw.opaque) {
+            /* Drawn opaque already: no ID is no pixel, nothing to probe. */
+            r->probe[id] = -2;
+        } else if (d->kind == JB_DEBUG_MESH_FACE && jv_face_blends(r->v, d->face) &&
+                   r->cli->draw.unblend_face == d->face) {
+            r->probe[id] = 0; /* unblended in the frame itself, and no ID */
+        } else if (d->kind == JB_DEBUG_MESH_FACE && jv_face_blends(r->v, d->face) &&
+                   r->cli->draw.unblend_face >= 0) {
+            /* A probe has one face's material of its own, which the face
+               --unblend-face names holds: probing this one would put that
+               face's blending back and could show this one through it. Not
+               known, not counted. */
+            ++r->held;
+            continue;
+        } else if (d->kind == JB_DEBUG_MESH_FACE && jv_face_blends(r->v, d->face)) {
             jv_capture pc;
             jv_draw dr;
 
@@ -424,7 +444,7 @@ static int find_undrawn(report *r, jv_view *v, const jv_scene *sc)
                 continue;
             }
             ++probes;
-            dr = r->cli->draw; /* --only-face and --opaque kept */
+            dr = r->cli->draw; /* --only-face kept */
             dr.unblend_face = d->face;
             if (!jv_view_capture(v, sc, &dr, &pc, err, sizeof err)) {
                 jv_error("%s", err);

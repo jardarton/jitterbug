@@ -435,6 +435,15 @@ static void errors(void)
     c.free = test_free;
     jb = must_create(&c);
     draw_frame(jb);
+    /* No memory for the frame itself: named for the call. */
+    jb_set_scale(jb, 2);
+    fail_alloc = 1;
+    check("memory: frame", jb_frame_save_png(jb, "api_png_mem.png"), JB_ERROR_OUT_OF_MEMORY);
+    fail_alloc = 0;
+    check("memory: frame latched", jb_check(jb, &detail), JB_ERROR_OUT_OF_MEMORY);
+    check_str("memory: frame detail", detail,
+              "jb_frame_save_png: no memory for a 640 x 480 frame");
+    jb_set_scale(jb, 1);
     check("memory: frame first", jb_frame(jb, NULL, NULL) != NULL, 1);
     remove("api_png_mem.png");
     fail_alloc = 1;

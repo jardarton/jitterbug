@@ -301,9 +301,9 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
     }
 }
 
-const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
+const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int *height)
 {
-    struct jbi_api *a;
+    struct jbi_api *a = jb->api;
     size_t need, reserved;
     int scale, fw = 0, fh = 0, stride = 0, format;
     uint8_t *f;
@@ -312,9 +312,6 @@ const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
         *width = 0;
     if (height != NULL)
         *height = 0;
-    if (jb == NULL)
-        return NULL;
-    a = jb->api;
     scale = jbi_scale(jb);
     need = (size_t)a->disp_w * scale * (size_t)a->disp_h * scale * 4;
     /* The frame's reserved size at this scale too (frame.c: both widths
@@ -332,7 +329,7 @@ const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
         uint8_t *bigger = jbi_calloc(&jb->alloc, size, 1);
 
         if (bigger == NULL) {
-            jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY, "jb_frame: no memory for a %d x %d frame",
+            jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY, "%s: no memory for a %d x %d frame", fn,
                          a->disp_w * scale, a->disp_h * scale);
             return NULL;
         }
@@ -359,6 +356,18 @@ const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
     if (height != NULL)
         *height = fh;
     return f;
+}
+
+const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
+{
+    if (jb == NULL) {
+        if (width != NULL)
+            *width = 0;
+        if (height != NULL)
+            *height = 0;
+        return NULL;
+    }
+    return jbi_frame_pixels(jb, "jb_frame", width, height);
 }
 
 /* Read by the next jb_frame alone: no pixel, buffer or backend state

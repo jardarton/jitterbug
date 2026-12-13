@@ -507,20 +507,23 @@ static void reset(void)
     jb_begin_frame(jb, 0);
     jb_draw_rect(jb, &r);
     jb_draw_rect(jb, NULL);
-    jb_end_frame(jb);
+    /* Reported again, not new: jb_check's, and jb_end_frame's below. */
+    check("reset: reported again", jb_check(jb, NULL), JB_ERROR_INVALID_ARGUMENT);
+    jb_draw_rect(jb, NULL);
+    check("reset: the end reports it", jb_end_frame(jb), JB_ERROR_INVALID_ARGUMENT);
     s = stats_of(jb);
     check("reset: frame 1", s.frame, 1);
     check("reset: none of the console's before it", s.console_draws, 0);
-    check("reset: frame 1 draws", s.draws, 2);
-    check("reset: frame 1 refused", s.refused, 1);
+    check("reset: frame 1 draws", s.draws, 3);
+    check("reset: frame 1 refused", s.refused, 2);
     /* Between frames: counted in no frame. */
     jb_prim_rect(jb, &r);
     check("reset: outside a frame", jb_draw_rect(jb, &r), JB_ERROR_INVALID_ARGUMENT);
     check("reset: clear colour", jb_begin_frame(jb, 0x1000000u), JB_ERROR_INVALID_ARGUMENT);
-    check("reset: still frame 1", stats_of(jb).draws, 2);
+    check("reset: still frame 1", stats_of(jb).draws, 3);
     jb_begin_frame(jb, 0);
     s = stats_of(jb);
-    check("reset: in a frame, the last one's", s.frame == 1 && s.draws == 2, 1);
+    check("reset: in a frame, the last one's", s.frame == 1 && s.draws == 3, 1);
     check("reset: begin in a frame", jb_begin_frame(jb, 0), JB_ERROR_INVALID_ARGUMENT);
     jb_draw_rect(jb, &r);
     jb_draw_rect(jb, &r);

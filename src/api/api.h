@@ -262,6 +262,10 @@ void jbi_emit_rect(jb_context *jb, const jb_rect *r);
  */
 void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode);
 
+/* jb_frame for jb not NULL (display.c), its failure named fn's: the call
+   that asked for the frame (jb_frame, jb_frame_save_png). */
+const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int *height);
+
 /*
  * Debug draw IDs (debug.c). Every friendly draw calls jbi_debug_begin
  * (kind JB_DEBUG_*, face its mesh face or -1, bias its depth_bias) before

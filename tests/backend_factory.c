@@ -573,6 +573,8 @@ static void stats_lost(void)
     jbi_context_backend(jb)->lost = 1;
     jb_begin_frame(jb, 0);
     jb_draw_rect(jb, &rect);
+    /* Reported, by jb_check and jb_end_frame, not a new failure. */
+    check("stats lost: jb_check", jb_check(jb, NULL), JB_ERROR_DEVICE_LOST);
     jb_draw_rect(jb, &rect);
     check("stats lost: end", jb_end_frame(jb), JB_ERROR_DEVICE_LOST);
     check("stats lost: ok", jb_frame_stats(jb, &s), JB_OK);
@@ -580,10 +582,17 @@ static void stats_lost(void)
     check("stats lost: draws", s.draws, 2);
     check("stats lost: records", s.records, 2);
     check("stats lost: no refusal", s.refused, 0);
+    /* A call failing with it itself is a new failure. */
+    jb_begin_frame(jb, 0);
+    check("stats lost: jb_set_scale", jb_set_scale(jb, 2), JB_ERROR_DEVICE_LOST);
+    jb_end_frame(jb);
+    check("stats lost: jb_set_scale counted", jb_frame_stats(jb, &s) == JB_OK && s.refused == 1 &&
+                                                  s.refused_results[JB_ERROR_DEVICE_LOST] == 1,
+          1);
     jb_begin_frame(jb, 0);
     jb_end_frame(jb);
     check("stats lost: still", jb_frame_stats(jb, &s) == JB_OK && s.device_lost == 1 &&
-                                    s.frame == 3 && s.refused == 0,
+                                    s.frame == 4 && s.refused == 0,
           1);
     jb_destroy(jb);
 }

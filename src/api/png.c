@@ -417,9 +417,9 @@ jb_result jb_frame_save_png(jb_context *jb, const char *path)
         return JB_ERROR_INVALID_ARGUMENT;
     if (path == NULL)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: path is NULL", fn);
-    f = jb_frame(jb, &w, &h);
+    f = jbi_frame_pixels(jb, fn, &w, &h);
     if (f == NULL)
-        return JB_ERROR_OUT_OF_MEMORY; /* jb_frame said why */
+        return JB_ERROR_OUT_OF_MEMORY; /* said why, in this call's name */
     switch (save(&jb->alloc, path, f, w, h, jb->api->frame_alpha == JB_FRAME_ALPHA_MASK)) {
     case SAVED:
         return JB_OK;

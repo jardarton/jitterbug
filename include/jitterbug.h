@@ -1603,8 +1603,9 @@ JB_API const float *jb_frame_depth(jb_context *jb, int *width, int *height);
  *   jb NULL, path NULL, and the file not opened, not written or not
  *   closed (on a full disk the bytes the C library still held fail when
  *   it is closed) (JB_ERROR_INVALID_ARGUMENT, as for the files read:
- *   jb_texture_load); no memory for the frame (as jb_frame) or the
- *   encoder (JB_ERROR_OUT_OF_MEMORY, no file made). A file not written or
+ *   jb_texture_load); no memory for the frame (as jb_frame, the detail
+ *   naming jb_frame_save_png) or the encoder (JB_ERROR_OUT_OF_MEMORY, no
+ *   file made). A file not written or
  *   not closed is left as it is, incomplete: it is not removed.
  *
  * jb_png_write: the same for any image, with no context: width x height
@@ -3234,9 +3235,8 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  * the calls and their geometry alone.
  *
  * When they are counted: only in a frame. jb_begin_frame (one that
- * succeeds) sets every count to 0, and the calls from then up to
- * jb_end_frame count, jb_end_frame included; jb_end_frame then keeps them
- * as the ended frame's. Calls outside a frame (between frames, and every
+ * succeeds) sets every count to 0, the calls from then on count, and
+ * jb_end_frame keeps them as the ended frame's. Calls outside a frame (between frames, and every
  * call of a context that never begins one, the console level's too)
  * count nowhere. Each count saturates at INT_MAX (frame too): it stays
  * there rather than wrapping, however many calls a frame makes or frames
@@ -3308,8 +3308,14 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  *                     come, a polyline at its first), and each record
  *                     jb_ot_draw draws (a polyline added to a table is one
  *                     a segment).
- *   refused           calls on the context that failed (every one, not
- *                     only the first, which jb_check keeps), each once;
+ *   refused           new failures: calls on the context that failed in
+ *                     the frame, every one (not only the first, which
+ *                     jb_check keeps), each once. A failure reported again
+ *                     is not new: jb_check and jb_end_frame returning the
+ *                     latched failure, or a failed device's
+ *                     JB_ERROR_DEVICE_LOST (device_lost says that), count
+ *                     nothing; a call that itself fails with
+ *                     JB_ERROR_DEVICE_LOST (jb_set_scale) counts;
  *   refused_results   the same by result: refused_results[r] for
  *                     jb_result r (JB_STATS_RESULTS entries; [JB_OK]
  *                     is 0);

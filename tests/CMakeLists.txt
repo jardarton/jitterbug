@@ -807,6 +807,12 @@ endforeach()
 #                billboards and of console polygons the GTE projected, the
 #                pixels that write none, colours unchanged by it, the same
 #                depths at every thread count
+#   api_projection  jb_frame_projection: its fields as the switches change
+#                them, its errors, and its matrices against what the 3D
+#                draws draw: where small triangles land and the depths they
+#                and a floor export, on both paths, at 1x to 4x, with
+#                widescreen and precise vertices off and on, and the GTE
+#                path's near plane (also on Vulkan: api_projection_vk)
 #   api_debug    debug draw IDs (jb_set_debug_ids, jb_frame_ids,
 #                jb_debug_record): a scene's IDs and descriptions at every
 #                scale, path, option and thread count, the pixels that write
@@ -855,6 +861,8 @@ jb_api_test(api_frame_alpha)
 add_test(NAME api_frame_alpha COMMAND test_api_frame_alpha)
 jb_api_test(api_depth)
 add_test(NAME api_depth COMMAND test_api_depth)
+jb_api_test(api_projection)
+add_test(NAME api_projection COMMAND test_api_projection)
 jb_api_test(api_debug)
 add_test(NAME api_debug COMMAND test_api_debug)
 jb_api_test(api_stats)
@@ -2674,6 +2682,12 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
         C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
       add_test(NAME api_depth_vk COMMAND test_api_depth_vk --short)
       list(APPEND _jb_vk_api api_depth_vk)
+      add_executable(test_api_projection_vk api_projection.c)
+      target_link_libraries(test_api_projection_vk PRIVATE jb_vk_force jb_build_flags)
+      set_target_properties(test_api_projection_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME api_projection_vk COMMAND test_api_projection_vk --short)
+      list(APPEND _jb_vk_api api_projection_vk)
       add_executable(test_api_debug_vk api_debug.c)
       target_link_libraries(test_api_debug_vk PRIVATE jb_vk_force jb_build_flags)
       set_target_properties(test_api_debug_vk PROPERTIES

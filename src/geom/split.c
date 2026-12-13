@@ -297,13 +297,30 @@ static int culled_poly(const jbi_split_view *view, const sv *v, int n)
     return 1;
 }
 
-int jbi_split_poly_misses(const jbi_split_view *view, const sv *v, int n, unsigned pass)
+/* Whether polygon v meets the limits as the GPU takes it. */
+static int poly_fits(const sv *v, int n)
 {
-    int t[2 * JBI_SPLIT_MAX_IN][3], m, j, f = pass == JBI_SPLIT_PASS_PRECISE, flat = 1;
+    int i, j;
+
+    if (n == 3)
+        return jbi_split_triangle_fits(&v[0], &v[1], &v[2]);
+    if (n == 4)
+        return jbi_split_triangle_fits(&v[0], &v[1], &v[3]) &&
+               jbi_split_triangle_fits(&v[1], &v[3], &v[2]);
+    for (i = 0; i < n; ++i)
+        for (j = i + 1; j < n; ++j)
+            if (!in_range(&v[i]) || !in_range(&v[j]) || !near(&v[i], &v[j]))
+                return 0;
+    return 1;
+}
+
+/* jbi_split_polys_misses's answer for polygon v at the positions given, in
+   format f. */
+static int misses_at(const jbi_split_view *view, const sv *v, int n, int f)
+{
+    int t[2 * JBI_SPLIT_MAX_IN][3], m, j, flat = 1;
     i64 r[4];
 
-    if (n < 3 || n > JBI_SPLIT_MAX_IN)
-        return JBI_SPLIT_FLAT;
     m = gpu_triangles(n, t);
     view_rect(view, f, r);
     for (j = 0; j < m; ++j) {
@@ -320,21 +337,37 @@ int jbi_split_poly_misses(const jbi_split_view *view, const sv *v, int n, unsign
     return flat ? JBI_SPLIT_FLAT : JBI_SPLIT_MISSES;
 }
 
-/* Whether polygon v meets the limits as the GPU takes it. */
-static int poly_fits(const sv *v, int n)
+int jbi_split_polys_misses(const jbi_split_view *view, const sv *const *v, const int *n,
+                           int count, int k, unsigned pass)
 {
-    int i, j;
+    sv t[JBI_SPLIT_MAX_IN], e[JBI_SPLIT_MAX_IN];
+    int f = pass == JBI_SPLIT_PASS_PRECISE, fits = 1, live = 0, seam = 0, i, j;
 
-    if (n == 3)
-        return jbi_split_triangle_fits(&v[0], &v[1], &v[2]);
-    if (n == 4)
-        return jbi_split_triangle_fits(&v[0], &v[1], &v[3]) &&
-               jbi_split_triangle_fits(&v[1], &v[3], &v[2]);
-    for (i = 0; i < n; ++i)
-        for (j = i + 1; j < n; ++j)
-            if (!in_range(&v[i]) || !in_range(&v[j]) || !near(&v[i], &v[j]))
-                return 0;
-    return 1;
+    if (count < 1 || count > JBI_SPLIT_MAX_PRIM || k < 0 || k >= count)
+        return JBI_SPLIT_FLAT;
+    /* As jbi_split_polys judges the primitive: culled whole, passed
+       through, and with a vertex on a seam. */
+    for (j = 0; j < count; ++j) {
+        if (n[j] < 3 || n[j] > JBI_SPLIT_MAX_IN)
+            return JBI_SPLIT_FLAT;
+        for (i = 0; i < n[j]; ++i) {
+            take(&t[i], &v[j][i], view->perspective_given);
+            seam |= seam_vertex(&t[i]);
+        }
+        live += !culled_poly(view, t, n[j]);
+        fits = fits && poly_fits(t, n[j]);
+        if (j == k)
+            memcpy(e, t, sizeof(sv) * (size_t)n[j]);
+    }
+    /* Clipped: the positions clip_prim works with in this format. */
+    if (live > 0 && !fits)
+        for (i = 0; i < n[k]; ++i) {
+            if (!f)
+                settle(&e[i]);
+            else if (seam && seam_vertex(&e[i]))
+                e[i].qx = e[i].x * (i64)ONE, e[i].qy = e[i].y * (i64)ONE;
+        }
+    return misses_at(view, e, n[k], f);
 }
 
 /* ------------------------------------------------------------------------ */

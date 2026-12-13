@@ -314,14 +314,19 @@ int jbi_split_poly(const jbi_split_view *view, const jbi_split_vertex *v, int n,
 int jbi_split_line(const jbi_split_view *view, const jbi_split_vertex *a,
                    const jbi_split_vertex *b, jbi_split_line_fn fn, void *user);
 
-/* Polygon v (n vertices, as jbi_split_polys takes one) in one position
-   format (pass, JBI_SPLIT_PASS_1X or _PRECISE), its triangles as the GPU
-   would draw it passed through: JBI_SPLIT_FLAT when none has area,
-   JBI_SPLIT_MISSES when they draw no pixel of the view (step 1, Cull), else
-   0. For saying why a polygon gave no piece in a pass. */
+/* Polygon k of the count polygons v (as jbi_split_polys takes them, for
+   the same view) in one position format (pass, JBI_SPLIT_PASS_1X or
+   _PRECISE), at the positions jbi_split_polys works with there: as given
+   when the primitive is culled whole or passed through, else as it clips
+   them (integer positions settled; with a seam vertex, the precise
+   format's seam vertices on their integer positions). Its triangles as
+   the GPU would draw them: JBI_SPLIT_FLAT when none has area,
+   JBI_SPLIT_MISSES when they draw no pixel of the view (step 1, Cull),
+   else 0. For saying why a primitive gave no piece in a pass; nothing it
+   says changes what jbi_split_polys gives. */
 enum { JBI_SPLIT_FLAT = 1, JBI_SPLIT_MISSES = 2 };
-int jbi_split_poly_misses(const jbi_split_view *view, const jbi_split_vertex *v, int n,
-                          unsigned pass);
+int jbi_split_polys_misses(const jbi_split_view *view, const jbi_split_vertex *const *v,
+                           const int *n, int count, int k, unsigned pass);
 
 /* Whether the line a b meets the GPU's limits by its integer positions:
    then jbi_split_line gives it unchanged (or culls it), else clipped. */

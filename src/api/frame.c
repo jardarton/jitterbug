@@ -324,8 +324,9 @@ static void poly_piece(void *user, int poly, const jbi_split_vertex *v, int n, u
  * For the frame's statistics (stats.h), when a primitive recorded nothing:
  * why, for each polygon and each pass it is wanted in. A pass its template
  * leaves out is one where the face faces away (src/geom/pipeline.h,
- * jbi_geom_poly.passes). In a pass it is wanted in: with no area there,
- * empty; drawing no pixel of the frame there, off it; else the clipping left it
+ * jbi_geom_poly.passes). In a pass it is wanted in, at the positions the
+ * splitter worked with there (jbi_split_polys_misses): with no area,
+ * empty; drawing no pixel of the frame, off it; else the clipping left it
  * out there (a sliver thinner than a pixel where it is cut, a piece whose
  * rounding left it no area, or one overlapping the other polygon of the
  * primitive), empty. The item takes the first of the reasons in their
@@ -347,7 +348,7 @@ static void why_nothing(jb_context *jb, const jbi_split_view *view,
             why |= JBI_GEOM_NOTE_BACK;
         for (pass = JBI_SPLIT_PASS_1X; pass <= JBI_SPLIT_PASS_PRECISE; pass <<= 1)
             if (wanted & pass)
-                why |= jbi_split_poly_misses(view, v[k], ns[k], pass) == JBI_SPLIT_MISSES
+                why |= jbi_split_polys_misses(view, v, ns, count, k, pass) == JBI_SPLIT_MISSES
                            ? JBI_GEOM_NOTE_OUTSIDE
                            : JBI_GEOM_NOTE_EMPTY;
     }

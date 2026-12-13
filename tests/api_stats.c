@@ -28,8 +28,10 @@
  *              frame number
  *   names      the first refusal's function for other calls
  *   reasons    a sliver the clipping leaves out (empty), coordinates not
- *              finite once transformed (outside), and a billboard at the
- *              frame's edge whose quad is left whole (not cut)
+ *              finite once transformed (outside), a billboard at the
+ *              frame's edge whose quad is left whole (not cut), a clipped
+ *              face judged at the positions the clipping uses (empty, not
+ *              outside)
  *   description  no memory for the first debug description: refused,
  *              under no reason, the mesh's later faces nowhere
  *   prefix     a frame capped short of its draws: its records and IDs a
@@ -626,6 +628,63 @@ static void reasons(void)
     jb_destroy(jb);
 }
 
+static jb_context *make_32(int geometry)
+{
+    jb_config c;
+    jb_context *jb;
+
+    memset(&c, 0, sizeof c);
+    c.width = 32;
+    c.height = 32;
+    jb = must_create(&c);
+    check("32 x 32: geometry", jb_set_geometry(jb, geometry), JB_OK);
+    return jb;
+}
+
+/* A clipped face judged at the positions the clipping works with: a
+   triangle whose given positions miss the frame in one pass but which,
+   settled to whole pixels and with its seam vertex on its integer
+   position in the precise pass, has no area in either: empty, not off
+   the frame. */
+static void clipped_positions(void)
+{
+    static const jb_gte_vec pos[3] = {{-377, 2926, -16}, {-19, 952, -15}, {441, 8192, -21}};
+    static const jb_mesh_face face[1] = {{{0, 1, 2, 0}, 3, 0}};
+    jb_context *jb = make_32(JB_GEOMETRY_GTE);
+    jb_camera cam;
+    jb_material m;
+    jb_mesh mesh;
+    jb_mat4 t = jb_mat4_translate(0.0f, 8.0f, 0.0f), sc = jb_mat4_scale(1.0f, 1.0f / 2048.0f, 1.0f);
+    jb_mat4 model = jb_mat4_mul(&t, &sc);
+    jb_stats s;
+
+    memset(&cam, 0, sizeof cam);
+    cam.target.z = -1.0f;
+    cam.up.y = 1.0f;
+    cam.projection = 28.0f;
+    cam.z_near = 1.0f;
+    cam.z_far = 32767.0f;
+    check("clipped positions: camera", jb_set_camera(jb, &cam), JB_OK);
+    memset(&m, 0, sizeof m);
+    m.unlit = 1;
+    m.double_sided = 1;
+    memset(&mesh, 0, sizeof mesh);
+    mesh.vertex_count = 3;
+    mesh.positions = pos;
+    mesh.face_count = 1;
+    mesh.faces = face;
+    mesh.material_count = 1;
+    mesh.materials = &m;
+    jb_begin_frame(jb, 0);
+    check("clipped positions: draw", jb_draw_mesh(jb, &mesh, &model), JB_OK);
+    jb_end_frame(jb);
+    s = stats_of(jb);
+    check("clipped positions: nothing", s.records, 0);
+    check("clipped positions: empty", s.empty, 1);
+    check("clipped positions: not outside", s.culled_outside, 0);
+    jb_destroy(jb);
+}
+
 /* The context's allocator, failing while fail_alloc is set. */
 static int fail_alloc;
 
@@ -778,6 +837,7 @@ int main(int argc, char **argv)
     reset();
     names();
     reasons();
+    clipped_positions();
     description_memory();
     prefix();
     return finish("api_stats");

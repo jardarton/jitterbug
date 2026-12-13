@@ -4,7 +4,7 @@ jitterbug includes four command-line tools:
 
 - **`jb-tex`** — converts a PNG image into a `.jbt` texture (`4`-, `8`- or `15`-bit, with quantisation, optional Floyd-Steinberg dithering and palette-animation frames).
 - **`jb-mesh`** — converts an OBJ or glTF 2.0 model into a `.jbm` mesh with integer positions, 4.12 normals, vertex colours, texel coordinates and texture slots.
-- **`jb-view`** — draws a `.jbm` mesh or `.jbt` texture headlessly and writes PNGs (`png`), switch-comparison contact sheets (`sheet`) or diagnostic text/JSON reports (`inspect`).
+- **`jb-view`** — draws a `.jbm` mesh or `.jbt` texture headlessly as PNGs (`png`), switch-comparison contact sheets (`sheet`) or diagnostic text/JSON reports (`inspect`), or shows it live in an interactive window (`show`, when built with raylib 6 and raygui 5) that prints scriptable `png` and `inspect` commands for any saved view.
 - **`jb-bench`** — times the software renderer (or, with `--backend vk`, the Vulkan backend) across fixed workloads, internal scales, thread counts and runtime options.
 
 The binary formats written by `jb-tex` and `jb-mesh` are documented in [docs/formats.md](formats.md).
@@ -20,10 +20,11 @@ cmake --install build   # installs into <prefix>/bin/
 ```
 
 With Nix:
-- `nix build` (`packages.default`) installs the library and all four tools under `result/bin/`.
+- `nix build` (`packages.default`) installs the library and all four tools under `result/bin/` (its `jb-view` is built without raylib, so without `show`'s window).
+- `nix build .#jb-view` builds `result/bin/jb-view` with `show`'s interactive window (`JB_VIEW_WINDOW=ON`, raylib 6, raygui 5 and Vulkan support). Running the window requires the system's OpenGL driver (on NixOS, `/run/opengl-driver`).
 - `nix build .#bench` installs a Release `jb-bench` binary on its own.
 
-All four tools also compile under Emscripten and run under Node (`node jb-tex.js ...`).
+`jb-view show`'s window is controlled by the CMake cache option `JB_VIEW_WINDOW` (`AUTO`, `ON` or `OFF`; default `AUTO`), using shared detection in `cmake/raylib.cmake`: when not `OFF` and not under Emscripten, CMake enables the window if raylib 6 and `raygui.h` 5.0 or later are found (`nix develop` provides both). All four tools also compile under Emscripten and run under Node (`node jb-tex.js ...`); under Emscripten `jb-view show` has no window, while `png`, `sheet`, `inspect` and `show --self-test` still run.
 
 ## `jb-tex`
 
@@ -106,12 +107,13 @@ If a material references a texture in its MTL or glTF file but is given no `--te
 
 ## `jb-view`
 
-Draws a `.jbm` mesh (with optional `.jbt` textures for its slots) or a `.jbt` texture headlessly through jitterbug and writes PNGs or diagnostic reports, for automated checks, CI and coding agents. Written in strict C99 against `<jitterbug.h>` (and `<jitterbug_vk.h>` when `jitterbug_vk` is built) with no external image libraries (uses jitterbug's own `jb_png_write`).
+Draws a `.jbm` mesh (with optional `.jbt` textures for its slots) or a `.jbt` texture through jitterbug — headlessly to write PNGs or diagnostic reports (`png`, `sheet`, `inspect`) for automated checks, CI and coding agents, or live in an interactive window (`show`) to explore an asset and save scriptable `png` and `inspect` commands. Written in strict C99 against `<jitterbug.h>` (and `<jitterbug_vk.h>` when `jitterbug_vk` is built) with no external image libraries (uses jitterbug's own `jb_png_write`), linking raylib 6 and raygui 5 only for `show`'s window (`JB_VIEW_WINDOW`).
 
 ```sh
 jb-view png     [options] INPUT [TEXTURE.jbt]... (-o FILE | --ids FILE | --buckets FILE)...
 jb-view sheet   [options] INPUT [TEXTURE.jbt]... -o FILE.png
 jb-view inspect [options] INPUT [TEXTURE.jbt]...
+jb-view show    [options] INPUT [TEXTURE.jbt]...
 jb-view help [VERB]   # or jb-view VERB --help
 ```
 
@@ -144,36 +146,153 @@ The console look (`1x`, GTE path, switches off) is the default:
 | `--clear RRGGBB` | `202838` | Frame clear colour in hex (optional leading `#`). |
 | `--max-primitives N` | `8192` | `jb_config.max_primitives` (`1..4194304`); smaller limits test full-frame refusals. |
 | `--ot-size N` | `1024` | `jb_config.ot_size` (`1..65536`). |
-| `--strict` | off | Always draws with debug draw IDs enabled (so `png`, `sheet` and `inspect` agree) and fails with exit status `5` if any texture slot fell back to the checker or the frame (or any cell of a `sheet`) has nothing drawn. |
+| `--strict` | off | (`png`, `sheet`, `inspect`; not `show`) Always draws with debug draw IDs enabled (so `png`, `sheet` and `inspect` agree) and fails with exit status `5` if any texture slot fell back to the checker or the frame (or any cell of a `sheet`) has nothing drawn. |
+
+### Probe options (`png`, `inspect` and `show`)
+
+For a `.jbm` mesh (ignored for a `.jbt` texture), three options isolate or unblend faces to inspect hidden or semi-transparent draws (not accepted by `sheet`):
+
+| Option | Effect |
+|---|---|
+| `--only-face N` | Draw mesh face `N` alone (`0` is the file's first). Its debug draw record still reports its real mesh face index `N` (not `0`). |
+| `--opaque` | Draw every material with blending off (so blended faces write debug draw IDs). |
+| `--unblend-face N` | Draw face `N` with its blending off and every other face as it is (the same single-face probe `inspect` runs on blended no-ID faces). |
+
+With `--opaque`, `--unblend-face N` changes nothing because every face is already opaque (and no spare material slot is needed). Passing a face index outside the mesh's range exits with status `1`, as does `--unblend-face N` (without `--opaque`) on a blended face when the mesh has all `65536` materials used by faces and no spare slot free.
 
 ### Verbs
 
-- **`png`:** writes one frame as PNGs — at least one of `-o FILE` (RGB frame at the active scale), `--ids FILE` (debug draw IDs in false colour: a per-ID hashed colour for each draw, black where no pixel has an ID — the clear, or only blended writes — and white for `JB_DEBUG_ID_CONSOLE` or `JB_DEBUG_ID_OTHER`), and `--buckets FILE` (a first-bucket map: each pixel coloured by the scene bucket of the draw whose ID it has — for a multi-bucket face, its first kept polygon's bucket — from the frame's nearest used bucket red, through green, to its farthest blue across `jb_frame_stats`'s bucket range, with a single used bucket mapping to red; a face whose polygons went into several buckets, such as a clipped quad's two triangles, is hatched with its colour and white in `2 x 2` checks; black where no 3D draw's ID is). Output destinations must differ (compared as above). Prints each written file and its dimensions.
+- **`png`:** writes one frame as PNGs — at least one of `-o FILE` (RGB frame at the active scale), `--ids FILE` (debug draw IDs in false colour: a per-ID hashed colour for each draw, black where no pixel has an ID — the clear, or only blended writes — and white for `JB_DEBUG_ID_CONSOLE` or `JB_DEBUG_ID_OTHER`), and `--buckets FILE` (a first-bucket map: each pixel coloured by the scene bucket of the draw whose ID it has — for a multi-bucket face, its first kept polygon's bucket — from the frame's nearest used bucket red, through green, to its farthest blue across `jb_frame_stats`'s bucket range, with a single used bucket mapping to red; a face whose polygons went into several buckets, such as a clipped quad's two triangles, is hatched with its colour and white in `2 x 2` checks; black where no 3D draw's ID is). Accepts `--only-face`, `--opaque` and `--unblend-face` for meshes. Output destinations must differ (compared as above). Prints each written file and its dimensions.
 - **`sheet`:** renders one frame per cell across multiple runtime-switch combinations into a single PNG (`-o FILE` required), with each cell labelled on one line above it in jitterbug's 8x8 bitmap font (for example `"2x gte precise"`). Without `--cell` or `--rows`/`--cols`, it draws 8 default cells in 4 columns: `base`, `dither`, `perspective`, `subdivision=32`, `2x`, `2x,precise`, `float`, `widescreen`.
   - Pass `--cell SPEC` up to 64 times, or a grid via `--rows LIST` and/or `--cols LIST` (specs separated by `/`, up to 64 cells total; cannot be combined with `--cell`; either `--rows` or `--cols` may be omitted and defaults to `base`; within each cell, column changes apply after row changes), `--columns N` (`1..64`; overrides the default of `4`, or the `--cols` count for a grid) and `--cell-scale N` (`1..8`, default `1`).
   - A `SPEC` is a comma-separated list of changes over the command-line switches: `base` (or `-`), `Nx` or `scale=N`, `dither`, `precise`, `perspective` (`persp`), `widescreen` (`16:9`) — each boolean also accepting `=on`, `=1`, `=off`, `=0` or `no-NAME` — `subdivision=T` (`subdiv=T`, `off`/`0` or `8..1023`), `gte`, `float`, `geometry=gte|float`.
   - Cells are rescaled to `--cell-scale`: higher-scale cells whose scale is a multiple of `--cell-scale` average whole `k x k` blocks, lower-scale cells repeat pixels, and scales that are not multiples of each other take the source pixel under each output pixel's centre.
   - Labels sit on one line, and each column is as wide as its widest cell or label (for example a `16:9` cell or a label wider than a small frame), left-aligned. The sheet's total size is computed before any cell is drawn; a sheet exceeding `65535` pixels either way or `256 MiB` is refused before rendering (exit status `1`). Prints the output file, dimensions and cell count.
 - **`inspect`:** draws the frame with debug draw IDs enabled (changing no pixels) and writes a structured report to `stdout` (and optional `-o`, `--ids`, `--buckets` PNGs):
-  - Options: `--json` (JSON instead of text), `--at X,Y` (up to `64` pixel probes at scaled frame coordinates, each coordinate `0..1048576`, printing RGB colour and the debug draw ID at that pixel — the last eligible non-blended write, not necessarily the last visible contributor to RGB when semi-transparent draws blended over it), `--fail-on-undrawn` (exit status `4` when the probe-based check finds any recorded draw showing no pixel), and `--limit N` (`0..1073741824`; draws and undrawn entries listed in text output; default `40`, `0` for all; JSON always lists all).
-  - The report covers: input and texture slots, settings, frame size and clear colour, backend, camera and model bounds (for meshes), listed frame statistics from `jb_frame_stats` (draw calls, refusals by result with the first refusal's function and detail, mesh faces given/recorded/clipped/subdivided, unrecorded counts by reason with the unexamined-faces note printed when `dropped_full > 0`, records by layer, bucket range — neither text nor JSON includes `frame` or `device_lost`, and text omits `billboards_clipped` and `lines3d_clipped`, which JSON includes), pixel totals (those with a draw's ID, console, earlier frames, `no ID` for the clear or only blended writes, and `not the clear colour`, counting only real RGB differences from the 5-bit-widened clear colour), every draw with an ID (`id`, `kind`, `face`, `material`, `bucket`, `otz`, `records`, `pixels`, flags `clipped`/`subdivided`/`sort-point`/`buckets`/`blended`), and undrawn draws.
-  - Because semi-transparent pixels write no debug ID, each blended face showing no ID is probed one by one: the frame is drawn again with only that face's blending off and every other face unchanged (so a translucent face in front stays translucent), up to the first `256` such faces. Probing uses a temporary material slot of the face's own — one past the last when the mesh has fewer than `65536` materials, or an unused material slot at `65536` materials. If its ID then shows, it counts as drawn (`(N with its blending off)` in text, `pixels_unblended_in_place` in JSON). Any blended faces showing no ID beyond the first `256` are left unprobed (`(not probed)` in text, `pixels_unblended_in_place: null` in JSON, counted in `undrawn_not_probed`) and not counted as undrawn; if all `65536` materials are used by faces (no free slot), such faces cannot be probed and are reported as unknown (`not known, not counted` in text, `pixels_unblended_in_place: null` and `undrawn_unknown` in JSON) and not counted as undrawn either. For meshes, up to the first `256` undrawn faces are each drawn again alone with blending off and classified as `"hidden"` (draws pixels alone: overdrawn or sorted behind) or `"no pixels"` (too small/thin to cover a pixel or only transparent texels; beyond `256`: `"not drawn alone"`); an undrawn texture sprite was already the frame's only draw and is labelled `"no pixels"` without redrawing.
-  - `--json` emits one JSON object with top-level keys `tool`, `version`, `input` (including `checker_slots` for meshes), `settings`, `backend`, `frame`, `camera` (present for meshes), `stats`, `pixels` (`total`, `drawn`, `no_id`, `console`, `earlier`, `not_clear_colour`), `draws` (with optional `pixels_unblended_in_place`), `undrawn`, `undrawn_not_probed`, `undrawn_unknown`, `at` (with `what` as `"no id"`, `"console"`, `"earlier frame"`, `"draw"` or `"outside"`), and `status` (the report's decision before `stdout` is flushed — scripts must still check the process exit code in case writing `stdout` fails with status `1`). JSON strings are UTF-8: valid UTF-8 sequences are written as-is, while invalid bytes and control characters (`< 0x20` and `0x7f`) are escaped as `\u00XX`.
+  - Options: `--json` (JSON instead of text), `--at X,Y` (up to `64` pixel probes at scaled frame coordinates, each coordinate `0..1048576`, printing RGB colour and the debug draw ID at that pixel — the last eligible non-blended write, not necessarily the last visible contributor to RGB when semi-transparent draws blended over it), `--fail-on-undrawn` (exit status `4` when the probe-based check finds any recorded draw showing no pixel), `--limit N` (`0..1073741824`; draws and undrawn entries listed in text output; default `40`, `0` for all; JSON always lists all), and the probe options `--only-face N`, `--opaque` and `--unblend-face N`.
+  - The report covers: input and texture slots, settings, active probes (`probes:` line in text output and `"probes"` object in `--json`, emitted only for meshes when at least one probe option is passed — without probe options, text and JSON output remain byte-identical to 0.8.0 apart from the version string), frame size and clear colour, backend, camera and model bounds (for meshes), listed frame statistics from `jb_frame_stats` (draw calls, refusals by result with the first refusal's function and detail, mesh faces given/recorded/clipped/subdivided, unrecorded counts by reason with the unexamined-faces note printed when `dropped_full > 0`, records by layer, bucket range — neither text nor JSON includes `frame` or `device_lost`, and text omits `billboards_clipped` and `lines3d_clipped`, which JSON includes), pixel totals (those with a draw's ID, console, earlier frames, `no ID` for the clear or only blended writes, and `not the clear colour`, counting only real RGB differences from the 5-bit-widened clear colour), every draw with an ID (`id`, `kind`, `face`, `material`, `bucket`, `otz`, `records`, `pixels`, flags `clipped`/`subdivided`/`sort-point`/`buckets`/`blended`), and undrawn draws.
+  - Because semi-transparent pixels write no debug ID, each blended face showing no ID is probed one by one: the frame is drawn again with only that face's blending off and every other face unchanged (so a translucent face in front stays translucent, keeping `--only-face` if set), up to the first `256` such faces. Probing uses a temporary material slot of the face's own — one past the last when the mesh has fewer than `65536` materials, or an unused material slot at `65536` materials. If its ID then shows, it counts as drawn (`(N with its blending off)` in text, `pixels_unblended_in_place` in JSON). Any blended faces showing no ID beyond the first `256` are left unprobed (`(not probed)` in text, `pixels_unblended_in_place: null` in JSON, counted in `undrawn_not_probed`) and not counted as undrawn; if all `65536` materials are used by faces (no free slot), such faces cannot be probed and are reported as unknown (`not known, not counted` in text, `pixels_unblended_in_place: null` and `undrawn_unknown` in JSON) and not counted as undrawn either.
+  - When a probe option is active, `inspect`'s own follow-up probes adjust to keep the requested frame honest:
+    - Under `--opaque`, every material is already opaque, so `inspect` runs no follow-up probes; any face showing no ID drew no pixel and counts as undrawn (with no `(with its blending off)` / `(not probed)` text note and no `pixels_unblended_in_place` JSON key).
+    - Under `--unblend-face N` (without `--opaque`), face `N` was already drawn unblended in the main frame, so if it shows no ID it reports `0` (`(0 with its blending off)` / `pixels_unblended_in_place: 0`) and counts as undrawn; any *other* blended face showing no ID is not probed because face `N` holds the single probe material slot (probing another face would re-blend face `N`), so it is reported as `(not probed)` (`not known, not counted` in text, `pixels_unblended_in_place: null` in JSON), counted in `undrawn_unknown`, and not counted as undrawn.
+  - For meshes, up to the first `256` undrawn faces are each drawn again alone with blending off and classified as `"hidden"` (draws pixels alone: overdrawn or sorted behind) or `"no pixels"` (too small/thin to cover a pixel or only transparent texels; beyond `256`: `"not drawn alone"`); an undrawn texture sprite was already the frame's only draw and is labelled `"no pixels"` without redrawing.
+  - `--json` emits one JSON object with top-level keys `tool`, `version`, `input` (including `checker_slots` for meshes), `settings`, optional `probes` (`{"only_face": N|null, "opaque": bool, "unblend_face": N|null}`, present only for meshes when a probe option is given), `backend`, `frame`, `camera` (present for meshes), `stats`, `pixels` (`total`, `drawn`, `no_id`, `console`, `earlier`, `not_clear_colour`), `draws` (with optional `pixels_unblended_in_place`), `undrawn`, `undrawn_not_probed`, `undrawn_unknown`, `at` (with `what` as `"no id"`, `"console"`, `"earlier frame"`, `"draw"` or `"outside"`), and `status` (the report's decision before `stdout` is flushed — scripts must still check the process exit code in case writing `stdout` fails with status `1`). JSON strings are UTF-8: valid UTF-8 sequences are written as-is, while invalid bytes and control characters (`< 0x20` and `0x7f`) are escaped as `\u00XX`.
+
+### Interactive viewer (`show`)
+
+`jb-view show` opens a raylib/raygui window on the same core (`view.h`) so a person can orbit a `.jbm` mesh (or zoom/step palettes on a `.jbt` texture), toggle every runtime switch, backend, view mode and face probe live, inspect pixels under the pointer, and hand any finding off with `Ctrl+S` as a saved PNG, machine-readable JSON state file, and exact `jb-view png` / `jb-view inspect` commands that a CI script or coding agent can replay byte for byte.
+
+The window starts resizable at twice the 1x frame size plus the 290 px panel and 40 px readout bar (at least `640 x 680`, minimum resizable size `320 x 200`, overridable with `--window WxH`). The frame is drawn nearest-neighbour (`TEXTURE_FILTER_POINT`) centred at the largest integer multiple that fits beside the panel and above the readout bar, or shrunk by the smallest integer divisor `k >= 2` (showing every `k`-th texel from texel `0`, sharing one transform between display and mouse picking) when 1:1 does not fit. `show` always opens its context with debug draw IDs on and `16:9` widescreen room reserved (neither changes any pixel), waits for window events so an idle viewer uses no CPU, and only re-renders through jitterbug when something drawn changes (cycling colour / IDs / first-bucket views reuses the captured frame without redrawing jitterbug). If a frame draw or image allocation fails after a good frame is already shown, the previous image stays on show marked stale — readout, face picking and saving are refused until a fresh frame succeeds (and any view change while stale redraws afresh rather than reusing the old capture).
+
+#### Keys and mouse
+
+Every camera drag and key wraps yaw and model rotation to `(-180, 180]` and clamps pitch to `-89..89`; pans and zooms that would move `--target` or `--distance` outside what the command line accepts (`|v| < 1e30`, distance `> 1e-3` and `< 1e30`) are refused with a message so every reachable view can be saved and replayed.
+
+| Input | Effect |
+|---|---|
+| `left drag` | Orbit round the target. |
+| `right` / `middle drag` | Pan the target (keeping what is under the pointer beneath it). |
+| `wheel` | Move closer or farther; for a texture, zoom in or out (`1..64`). |
+| `click` | Pin the readout to the clicked pixel (`Esc` unpins). |
+| `Left` / `Right` | Orbit yaw by `5` degrees. |
+| `Up` / `Down` | Orbit pitch higher or lower by `5` degrees (`-89..89`). |
+| `Shift+arrows` | Pan the target (by `16` 1x pixels). |
+| `+`, `=`, `-`, `PgUp`, `PgDn` | Move closer or farther; for a texture, zoom in or out by `1`. |
+| `x`, `y`, `z` (`X`, `Y`, `Z`) | Rotate the model `15` degrees about `x`, `y` or `z` (uppercase reverses). |
+| `r` | Reset camera, model rotation and texture zoom to their starting CLI values. |
+| `f` | Frame again: bounds' centre and auto-fit distance (or auto-fit zoom for a texture). |
+| `1`–`8` | Set internal scale (`1x`–`8x`). |
+| `d` | Toggle dithering. |
+| `p` | Toggle precise vertices (above `1x`). |
+| `c` | Toggle perspective-correct texturing. |
+| `w` | Toggle `16:9` widescreen. |
+| `s` / `S` | Step subdivision forward/back (`off`, `8`, `16`, `32`, `64`, `128`, `256`, `512`, `1023`). |
+| `g` | Toggle geometry path (`GTE` / `Float`). |
+| `t` | Step rasterising threads (`0` one per CPU, `1`, `2`, `4`, `8`, `16`). |
+| `0` | Reset every runtime switch to console defaults (keeps thread count). |
+| `b` | Switch backend between software and Vulkan (opens a new context carrying current switches; falls back to software with a message if Vulkan is unavailable). |
+| `l` | Toggle lights on or off (`--no-lights`). |
+| `k` | Cycle clear colour: as given on CLI, black (`000000`), white (`ffffff`), magenta (`ff00ff`). |
+| `v` | Cycle view mode: colour, debug draw IDs, first-bucket map. |
+| `[` / `]` | Step a texture's palette backward/forward (wraps around). |
+| `o` | Toggle `--only-face` on the mesh face at the pinned or hovered pixel (off if already active). |
+| `u` | Toggle `--unblend-face` on the blended mesh face at the pinned or hovered pixel (off if already active; when the pixel shows no ID on a mesh with blended materials and opaque is off, captures an opaque probe behind the scenes to identify the blended face under the pixel). |
+| `a` | Toggle `--opaque` (every material opaque so blended faces write debug IDs). |
+| `n` | Clear all probes (`only-face`, `opaque`, `unblend-face` off). |
+| `Ctrl+S` | Save the view on show (PNG + JSON) and print its `png` and `inspect` commands. |
+| `Tab`, `m` | Toggle the side panel. |
+| `h`, `?`, `F1` | Toggle the on-screen key help overlay. |
+| `Esc` | Close the help overlay if open, else unpin a pinned pixel, else quit. |
+| `q` | Quit. |
+
+#### Panel
+
+The scrollable 290 px right-hand raygui panel (toggled with `Tab` or `m`) exposes the same controls and live telemetry:
+
+- **Context:** Backend (`Software`/`Vulkan`), Scale (`1`–`8`), Dithering, Precise vertices, Perspective-correct, Widescreen 16:9, Geometry (`GTE`/`Float`), Subdiv (`off` / `8`–`1023` px), Threads (`0 (one per CPU)` / `1`–`16`) and `Console's switches (0)`.
+- **Scene:** Clear colour (`RRGGBB` stepper), View (`Colour`/`IDs`/`Buckets`); for a mesh: Lights, live `yaw`/`pitch` and `framed`/`moved` status, `Reset (r)` and `Frame (f)`; for a texture: Palette (`[ ]`) and Zoom (`+ -`, noting `(fits)` when auto-fitted).
+- **Probes** (meshes only): `Every material opaque (a)`, `Face under mouse alone (o)` (or `Face N alone: off (o)`), and `Unblend face under mouse (u)` (or `Face N unblended: off (u)`).
+- **Actions:** `Save (Ctrl+S)` and `Help (h)` buttons.
+- **Frame (stats):** dimensions and active backend name, jitterbug draw-and-readback time in milliseconds (or `not timed` when no clock is available), draw calls (`draws`, `recorded`, `refused`), mesh faces (`given`, `recorded`, `clipped`, `subdivided`), culled/unrecorded counts (`back`, `near`, `far`, `outside`, `empty`, `dropped`), records (`used of limit`), buckets used (`nearest..farthest of buckets`), pixel counts (`with an ID`, `none`), draws with an ID and how many show no pixel (including how many of those are blended), plus the first refusal in red when `refused > 0`.
+- **Said:** the latest refusal, Vulkan fallback reason or save status.
+
+#### Readout and pinning
+
+The 40 px bar beneath the frame displays the exact line `jb-view inspect --at X,Y` prints (`at (X, Y): colour ...`, produced by the same function `jv_at_line`) for the pixel under the mouse, or for the pinned pixel once pinned by left-clicking the frame or passing `--at X,Y`. At scales above `1x`, the bar appends `[1x (x/s, y/s)]` (and `, pinned` when pinned; `[pinned]` at `1x`). A pinned pixel is outlined in yellow on the frame and its readout text turns yellow. When the frame changes beneath a stationary pointer (for example after changing scale or resizing), the hover readout updates immediately to the texel now under the pointer. Changing scale moves a pin to the matching position in the picture (`pin * new_scale / old_scale`) and drops it if it falls outside the new frame.
+
+#### Saving and JSON schema (`Ctrl+S`)
+
+Pressing `Ctrl+S` (or clicking **Save**) writes the currently displayed image (`colour`, `ids` or `buckets`) as a PNG and, beside it (replacing a trailing `.png` with `.json`, or appending `.json`), one line of JSON describing the saved view:
+
+- **Exclusive creation:** both files are created exclusively (`O_CREAT | O_EXCL` on POSIX, `_O_EXCL` on Windows), never overwriting an existing file, never writing through a symbolic link (even a dangling one), and never writing over an input file or when the PNG and JSON resolve to the same file. If creating or writing either file fails, any newly created sibling is removed. With no `-o`, saves use `jb-view-N.png` (`N = 1..99999`) in the working directory, skipping any `N` for which either `.png` or `.json` already exists (including races with another viewer); with `-o FILE`, if either `FILE` or its `.json` already exists the save is refused. Nothing is saved while the frame on show is stale or if any state value cannot round-trip through the CLI.
+- **Printed output and overlay:** on success, `show` prints to `stdout`:
+  1. `saved FILE: W x H, VIEW (and FILE.json)` (`VIEW` is `colour`, `draw IDs` or `first-bucket map`),
+  2. the readout line (`at (X, Y): ...`) if a pixel is pinned or hovered,
+  3. the POSIX shell-quoted `jb-view png ...` command (using `-o`, `--ids` or `--buckets` matching the active view mode, and placing `--` before files if any input starts with `-`) that reproduces the saved PNG byte for byte,
+  4. the POSIX shell-quoted `jb-view inspect ...` command (including `--at X,Y` only when the picked pixel lies inside the frame), and
+  5. the one-line JSON written to `FILE.json`.
+
+  The two commands are also shown in a box at the bottom of the frame area until the next key press or mouse click.
+- **JSON schema (`jb_view_show: 1`):** one JSON object per file with top-level keys:
+  - `tool` (`"jb-view"`), `version` (jitterbug version string), `jb_view_show` (`1`, the schema version), `png` (saved PNG path), `view` (`"colour"`, `"ids"` or `"buckets"`).
+  - Shared with `inspect --json`: `input`, `settings`, `probes` (always present in `show`'s JSON, unlike `inspect --json`), `backend`, `frame`, `camera` (meshes only), `stats`, `pixels`.
+  - Viewer state: `threads` (requested thread count), `lights` (boolean), `backend_asked` (`"software"` or `"vulkan"`), for a mesh `orbit` (`{"yaw", "pitch", "distance", "target", "fov", "rotate"}`, with `distance`, `target` and `fov` set to `null` when framed or default) or for a texture `zoom` (effective zoom) and `zoom_asked` (`0` when auto-fitted), `pinned` (boolean), and `at` (an entry in `inspect --json`'s `at` format — including `{"x": X, "y": Y, "what": "outside"}` when a pinned pixel is outside the frame — or `null` when no pixel is picked).
+  - `commands`: `{"png": {...}, "inspect": {...}}`, each containing `"argv"` (array of argument strings) and `"line"` (the POSIX shell-quoted command line). Because JSON strings escape non-UTF-8 bytes as `\u00XX`, whenever any argument in a command is not valid UTF-8, that command object also includes `"argv_hex"`: an array of lowercase hex strings holding each argument's exact bytes losslessly.
+
+#### `show` options
+
+`show` accepts all common runtime switches (except `--strict`), camera/texture options and probe options (`--only-face`, `--opaque`, `--unblend-face`), plus:
+
+| Option | Effect |
+|---|---|
+| `-o FILE` | Destination path for saves (`Ctrl+S`); refused if `FILE` or its `.json` already exists. Default `jb-view-N.png` in the working directory. |
+| `--at X,Y` | Pin pixel `(X, Y)` of the frame at the starting scale (if repeated, `show` uses the first). |
+| `--keys KEYS` | Press each single-character key in `KEYS` at start-up in order (updating the frame between keys so `o` and `u` see the frame built by earlier keys; e.g. `--keys v2d`). Unknown characters exit with status `2`. |
+| `--window WxH` | Initial window size (`64..16384` each way; default `max(640, frame_w * 2 + 290)` by `max(680, frame_h * 2 + 40)`). |
+| `--frames N` | Poll at 60 FPS instead of event waiting and close after showing `N` window frames (`N >= 1`, for scripts). |
+| `--screenshot FILE` | Requires `--frames N` (else status `2`): writes the whole window (panel included) as a PNG via raylib's `ExportImage` on the last frame. Refuses to overwrite any input file (including symlinks or hard links, status `1`). |
+| `--self-test` | Drives `show`'s state layer (`ui.c`) without opening a window on `INPUT` (works in every build, including builds without `JB_VIEW_WINDOW`): exercises keys, drags, wheel, view modes, readout/probes, failure/stale recovery, exclusive saves, range limits, wrapping, backend switching and round-trips every saved view's `png` and `inspect` commands (saving under `-o`'s prefix, default `jb-view-self-test`). With `--require-vulkan` on a mesh, runs a shorter Vulkan round-trip and backend-switch check. Exits `0` on pass, `1` on failure. |
+| `--window-test` | Requires `JB_VIEW_WINDOW` (cannot be combined with `--self-test`, status `2`): opens a hidden `1200 x 640` window, steps through switch, scale (enlarged and shrunk to `1/2`, `1/3`, `1/4`), view mode and backend changes, checks every displayed frame pixel against `texel_at`, verifies the hover readout follows scale/size changes and checks that idle updates draw nothing. Exits `77` when no window can open (no display). |
+
+#### Builds without a window
+
+When `jb-view` is built without `JB_VIEW_WINDOW` (`JB_VIEW_WINDOW=OFF`, raylib 6 or raygui 5.0+ not found under `AUTO`, or Emscripten), `jb-view show` prints a message to `stderr` and exits with status `1` (`jb-view help show` prints `This build has no window.` instead of `This build has a window.`). The headless verbs (`png`, `sheet`, `inspect`) and `jb-view show --self-test` behave identically in every build.
 
 ### Exit statuses and determinism
 
 | Status | Meaning |
 |---|---|
 | `0` | Done. |
-| `1` | Input could not be read or loaded (or `--palette` absent from the texture), output could not be written (`stdout` included; on POSIX, `SIGPIPE` is ignored so a closed pipe fails cleanly with status `1`), no context/frame could be made (including frame setup failures before drawing, device loss or capture/allocation failure), or a `sheet` would exceed `65535` pixels either way or `256 MiB` (message on `stderr`). |
-| `2` | Invalid command line, duplicate output destinations, `--require-vulkan` with `--backend software`, invalid orbit parameters, or a camera refused by `jb_set_camera` before drawing; the message names the offending options. |
+| `1` | Input could not be read or loaded (or `--palette`, `--only-face` or `--unblend-face` is out of range, or `--unblend-face` without `--opaque` has no free material slot), output could not be written (`stdout` included; on POSIX, `SIGPIPE` is ignored so a closed pipe fails cleanly with status `1`), no context/frame could be made (including frame setup failures before drawing, device loss or capture/allocation failure), a `sheet` would exceed `65535` pixels either way or `256 MiB`, `show` was invoked in a build without `JB_VIEW_WINDOW` or could not open a window, `show --screenshot` targets an input file, or `show --self-test` / `--window-test` failed (message on `stderr`). |
+| `2` | Invalid command line, duplicate output destinations, `--require-vulkan` with `--backend software`, invalid orbit parameters, a camera refused by `jb_set_camera` before drawing, an unknown character in `show --keys`, `show --screenshot` without `--frames`, or `show --self-test` combined with `--window-test`; the message names the offending options. |
 | `3` | Library refused calls while drawing (in any cell of a `sheet`; new failures only, as `jb_frame_stats` counts them, including cameras that pass `jb_set_camera` but hit draw-time GTE limits). Partial outputs and the report are still written when capture and writing succeed (otherwise status `1` is returned); `stderr` names the first refusal. |
-| `4` | `inspect --fail-on-undrawn`: probe-based diagnosis found recorded draws showing no pixel (excluding unprobed faces beyond `256` and unprobable `65536`-material faces). |
+| `4` | `inspect --fail-on-undrawn`: probe-based diagnosis found recorded draws showing no pixel (excluding unprobed faces beyond `256` and unprobable `65536`-material or `--unblend-face`-held faces). |
 | `5` | `--strict`: a texture slot was drawn with the checker, or the frame (or a `sheet` cell) has nothing drawn (every pixel is the clear colour, with no draw's ID — `--strict` always enables debug IDs so `png`, `sheet` and `inspect` agree). |
+| `77` | `show --window-test` only: skipped because no display/window could be opened. |
 
 When several conditions hold, exit status precedence is `1 > 3 > 5 > 4` (`1` wins over `3`, `3` over `5`, and `5` over `4`).
 
-PNGs and reports are designed to be byte-for-byte deterministic for the same inputs and options across platforms, thread counts and backends (differing only in the backend name between software and Vulkan); automated tests verify 1-vs-4-thread determinism (`jb_view_same`) and software-vs-Vulkan parity (`jb_view_vk`, differing only in `"backend"` on the tested configurations).
+PNGs and reports are designed to be byte-for-byte deterministic for the same inputs and options across platforms, thread counts and backends (differing only in the backend name between software and Vulkan); automated tests verify 1-vs-4-thread determinism (`jb_view_same`), software-vs-Vulkan parity (`jb_view_vk` and `jb_view_show_vk`, differing only in `"backend"` on the tested configurations), and byte-identical round-tripping of `show`'s saved PNGs and JSON against its printed `png` and `inspect` commands (`jb_view_show*`).
 
 ## `jb-bench`
 

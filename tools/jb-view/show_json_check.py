@@ -62,7 +62,8 @@ def check(block, jbview, wrong):
     if (state["at"] is None) != (at_line is None):
         wrong.append(name + ": at, with no readout or the other way round")
     argv = argvs["inspect"]
-    run = subprocess.run([os.fsencode(a) for a in jbview] + argv[1:] + [b"--json"],
+    # --json just after the verb: after a "--" it would name a file.
+    run = subprocess.run([os.fsencode(a) for a in jbview] + argv[1:2] + [b"--json"] + argv[2:],
                          stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, check=False)
     if run.returncode != 0:

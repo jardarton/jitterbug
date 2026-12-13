@@ -523,11 +523,11 @@ static void print_usage(FILE *f, int verbs)
         fputs(usage_inspect, f);
     if (verbs & V_SHOW) {
         fputs(usage_show, f);
-        fprintf(f, "  This build %s a window.\nKeys (and the mouse):\n",
+        fprintf(f, "  This build has %s.\nKeys (and the mouse):\n",
 #ifdef JB_VIEW_WINDOW
-                "has"
+                "a window"
 #else
-                "has no"
+                "no window"
 #endif
         );
         jv_ui_print_keys(f);

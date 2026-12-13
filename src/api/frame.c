@@ -150,10 +150,11 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jb
         *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                             "%s: the frame is full (%d records); raise jb_config.max_primitives",
                             fn, a->max_records);
-        a->item_full = 1; /* the frame's statistics: dropped for want of room */
+        a->item_bits |= JBI_ITEM_FULL; /* the frame's statistics: dropped for want of room */
     } else {
         *res = JB_OK;
-        jbi_stats_record(jb, where, tmpl != NULL ? tmpl->dflags : 0u);
+        if (tmpl != NULL)
+            a->item_bits |= (unsigned)tmpl->dflags << JBI_ITEM_FLAGS; /* the frame's statistics */
         /* Its depth by where it goes (include/jitterbug.h, depth export):
            the background far, the overlay in front, the scene its
            vertices'. */
@@ -176,7 +177,7 @@ int jbi_frame_has_room(jb_context *jb, const char *fn)
     jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                  "%s: the frame is full (%d records); raise jb_config.max_primitives", fn,
                  a->max_records);
-    a->item_full = 1; /* the frame's statistics: dropped for want of room */
+    a->item_bits |= JBI_ITEM_FULL; /* the frame's statistics: dropped for want of room */
     return 0;
 }
 
@@ -777,7 +778,7 @@ static void friendly(jbi_record *t, const jb_texture *tex)
     }
 }
 
-static jb_result draw_poly(jb_context *jb, const jb_poly *poly)
+static JBI_ALWAYS_INLINE jb_result draw_poly(jb_context *jb, const jb_poly *poly)
 {
     static const char fn[] = "jb_draw_poly";
     jbi_record t;
@@ -850,7 +851,7 @@ static jb_result draw_line(jb_context *jb, const char *fn, const jb_line *l)
     return jbi_frame_add_line(jb, fn, JBI_FRAME_LAYER, &t, &a, &b);
 }
 
-static jb_result draw_one_line(jb_context *jb, const jb_line *line)
+static JBI_ALWAYS_INLINE jb_result draw_one_line(jb_context *jb, const jb_line *line)
 {
     static const char fn[] = "jb_draw_line";
     jb_result r;
@@ -874,7 +875,7 @@ jb_result jb_draw_line(jb_context *jb, const jb_line *line)
     return jbi_stats_draw_end(jb, draw_one_line(jb, line));
 }
 
-static jb_result draw_polyline(jb_context *jb, const jb_polyline *line)
+static JBI_ALWAYS_INLINE jb_result draw_polyline(jb_context *jb, const jb_polyline *line)
 {
     static const char fn[] = "jb_draw_polyline";
     jb_result r;
@@ -906,7 +907,7 @@ jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)
     return jbi_stats_draw_end(jb, draw_polyline(jb, line));
 }
 
-static jb_result draw_rect(jb_context *jb, const jb_rect *rect)
+static JBI_ALWAYS_INLINE jb_result draw_rect(jb_context *jb, const jb_rect *rect)
 {
     static const char fn[] = "jb_draw_rect";
     jbi_record t;

@@ -266,7 +266,8 @@ jb_result jb_prim_poly(jb_context *jb, const jb_poly *p)
     if (r != JB_OK)
         return r;
     jbi_emit_poly(jb, p, NULL);
-    jb->api->stats.console_draws++;
+    if (jb->api->in_frame)
+        jb->api->counts.console_draws++;
     return JB_OK;
 }
 
@@ -326,7 +327,8 @@ jb_result jb_prim_line(jb_context *jb, const jb_line *l)
     if (r != JB_OK)
         return r;
     jbi_emit_line(jb, l, NULL);
-    jb->api->stats.console_draws++;
+    if (jb->api->in_frame)
+        jb->api->counts.console_draws++;
     return JB_OK;
 }
 
@@ -374,7 +376,8 @@ jb_result jb_prim_polyline(jb_context *jb, const jb_polyline *l)
 
         send_segment(jb, s.gouraud, s.blend, &s.v[0], &s.v[1], NULL);
     }
-    jb->api->stats.console_draws++;
+    if (jb->api->in_frame)
+        jb->api->counts.console_draws++;
     return JB_OK;
 }
 
@@ -452,7 +455,8 @@ jb_result jb_prim_rect(jb_context *jb, const jb_rect *r)
     if (res != JB_OK)
         return res;
     jbi_emit_rect(jb, r);
-    jb->api->stats.console_draws++;
+    if (jb->api->in_frame)
+        jb->api->counts.console_draws++;
     return JB_OK;
 }
 

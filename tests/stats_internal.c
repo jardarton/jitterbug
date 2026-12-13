@@ -8,7 +8,9 @@
  *                private GTE holds that face's projection afterwards, as
  *                after drawing that face alone, not the last face's; and
  *                its faces are all counted dropped
+ *   saturate     counts and the frame number past INT_MAX stay at INT_MAX
  */
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,9 +109,34 @@ static void full_stops(void)
     check("full stops: records", s.records, 1);
 }
 
+static void saturate(void)
+{
+    jb_context *jb = make(0);
+    jb_stats s;
+    jb_rect r;
+
+    memset(&r, 0, sizeof r);
+    r.w = r.h = 1;
+    jb->api->frames_ended = (uint64_t)INT_MAX + 7;
+    jb_begin_frame(jb, 0);
+    jb->api->counts.draws = (uint64_t)INT_MAX - 1;
+    jb->api->counts.console_draws = 0xffffffffull;
+    jb_draw_rect(jb, &r);
+    jb_draw_rect(jb, &r);
+    jb_prim_rect(jb, &r);
+    jb_end_frame(jb);
+    jb_frame_stats(jb, &s);
+    check("saturate: frame", s.frame, INT_MAX);
+    check("saturate: draws", s.draws, INT_MAX);
+    check("saturate: console", s.console_draws, INT_MAX);
+    check("saturate: recorded", s.draws_recorded, 2);
+    jb_destroy(jb);
+}
+
 int main(void)
 {
     full_stops();
+    saturate();
     printf("stats_internal: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

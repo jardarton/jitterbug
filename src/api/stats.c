@@ -1,14 +1,17 @@
 /*
  * The frame's statistics (include/jitterbug.h, Frame statistics; api.h
- * says who calls what): integer counts in the context's API state, kept
- * as the calls are made, never allocating and never reaching a backend,
- * so they are the same on every backend, scale and thread count.
+ * and stats.h say who calls what): integer counts in the context's API
+ * state, kept as the calls are made in a frame, in 64 bits and saturated
+ * at INT_MAX when the frame ends, never allocating and never reaching a
+ * backend, so they are the same on every backend, scale and thread count.
  */
+#include <limits.h>
 #include <string.h>
 
 #include "api/frame.h"
+#include "api/stats.h"
 
-/* Every jb_result has a place in refused_results. */
+/* refused_results has a place for every jb_result. */
 typedef char jbi_results_fit[(int)JB_ERROR_DEVICE_LOST < (int)JB_STATS_RESULTS ? 1 : -1];
 
 /* The counts of a frame that has recorded nothing yet. */
@@ -27,6 +30,7 @@ void jbi_stats_init(jb_context *jb)
 
     reset(a, &a->stats);
     reset(a, &a->stats_shown);
+    memset(&a->counts, 0, sizeof a->counts);
 }
 
 void jbi_stats_frame_begin(jb_context *jb)
@@ -34,23 +38,75 @@ void jbi_stats_frame_begin(jb_context *jb)
     struct jbi_api *a = jb->api;
 
     reset(a, &a->stats);
-    a->call_records = 0;
-    a->item_kind = a->item_records = a->item_full = 0;
-    a->item_why = a->item_flags = 0;
+    memset(&a->counts, 0, sizeof a->counts);
+    a->item_kind = 0;
+}
+
+static int sat(uint64_t v)
+{
+    return v > (uint64_t)INT_MAX ? INT_MAX : (int)v;
+}
+
+/* The records in bucket b of the frame's table. */
+static int bucket_records(const jb_ot *ot, int b)
+{
+    int n = 0;
+    int32_t k;
+
+    for (k = ot->head[b]; k >= 0; k = ot->rec[k].next)
+        ++n;
+    return n;
 }
 
 void jbi_stats_frame_end(jb_context *jb)
 {
     struct jbi_api *a = jb->api;
+    const struct jbi_counts *c = &a->counts;
+    jb_stats *s = &a->stats;
+    const jb_ot *ot = a->frame_ot;
+    int b;
 
-    a->stats.frame = ++a->frames_ended;
-    a->stats.device_lost = jbi_context_backend(jb)->lost != 0;
-    a->stats.records = a->frame_ot != NULL ? a->frame_ot->count : 0;
-    a->stats_shown = a->stats;
+    s->draws = sat(c->draws);
+    s->draws_recorded = sat(c->draws_recorded);
+    s->draws_refused = sat(c->draws_refused);
+    s->console_draws = sat(c->console_draws);
+    s->refused = sat(c->refused);
+    for (b = 0; b < JB_STATS_RESULTS; ++b)
+        s->refused_results[b] = sat(c->refused_results[b]);
+    s->culled_back = sat(c->culled_back);
+    s->culled_near = sat(c->culled_near);
+    s->culled_far = sat(c->culled_far);
+    s->culled_outside = sat(c->culled_outside);
+    s->empty = sat(c->empty);
+    s->dropped_full = sat(c->dropped_full);
+    s->faces = sat(c->faces);
+    s->faces_recorded = sat(c->faces_recorded);
+    s->faces_clipped = sat(c->faces_clipped);
+    s->faces_subdivided = sat(c->faces_subdivided);
+    s->billboards_clipped = sat(c->billboards_clipped);
+    s->lines3d_clipped = sat(c->lines3d_clipped);
+    /* Where the records went (frame.h: the overlay in bucket 0, the scene
+       in 1..ot_size, the background in ot_size + 1); at most
+       max_primitives of them. */
+    s->records = ot->count;
+    s->records_overlay = bucket_records(ot, 0);
+    s->records_background = bucket_records(ot, a->ot_size + 1);
+    s->records_scene = ot->count - s->records_overlay - s->records_background;
+    for (b = 1; b <= a->ot_size && s->records_scene > 0; ++b)
+        if (ot->head[b] >= 0) {
+            if (s->bucket_nearest < 0)
+                s->bucket_nearest = b - 1;
+            s->bucket_farthest = b - 1;
+        }
+    a->frames_ended++;
+    s->frame = sat(a->frames_ended);
+    s->device_lost = jbi_context_backend(jb)->lost != 0;
+    a->stats_shown = *s;
 }
 
 /* The function a detail names: the identifier it starts with, before its
-   ':' ("jb_draw_mesh: ..."), or "" if it starts otherwise. */
+   ':' ("jb_draw_mesh: ..."), or "" if it starts otherwise (out is all 0
+   before). */
 static void function_of(const char *detail, char *out, size_t n)
 {
     size_t k = 0;
@@ -69,9 +125,9 @@ void jbi_stats_refused(jb_context *jb, jb_result r)
     jb_stats *s = &a->stats;
     unsigned k = (unsigned)r;
 
-    if (r == JB_OK)
+    if (r == JB_OK || !a->in_frame)
         return;
-    if (s->refused++ == 0) {
+    if (a->counts.refused == 0) {
         /* The text alone, the rest of the array 0 (the counts are compared
            whole, byte for byte, in the tests). */
         size_t n = strlen(a->error);
@@ -82,124 +138,69 @@ void jbi_stats_refused(jb_context *jb, jb_result r)
         function_of(a->error, s->first_refused_function, sizeof s->first_refused_function);
         memcpy(s->first_refused_detail, a->error, n);
     }
+    a->counts.refused++;
     if (k < JB_STATS_RESULTS)
-        s->refused_results[k]++;
-}
-
-void jbi_stats_item_begin(jb_context *jb, int kind)
-{
-    struct jbi_api *a = jb->api;
-
-    a->item_kind = kind;
-    a->item_records = 0;
-    a->item_full = 0;
-    a->item_why = 0;
-    a->item_flags = 0;
-    if (kind == JB_DEBUG_MESH_FACE)
-        a->stats.faces++;
+        a->counts.refused_results[k]++;
 }
 
 /* Why an item recorded nothing, by the first reason noted, in the order
    the header gives them; nothing noted is empty. */
-static void culled(jb_stats *s, unsigned why)
+static void culled(struct jbi_counts *c, unsigned why)
 {
     if (why & JBI_GEOM_NOTE_BACK)
-        s->culled_back++;
+        c->culled_back++;
     else if (why & JBI_GEOM_NOTE_NEAR)
-        s->culled_near++;
+        c->culled_near++;
     else if (why & JBI_GEOM_NOTE_FAR)
-        s->culled_far++;
+        c->culled_far++;
     else if (why & JBI_GEOM_NOTE_OUTSIDE)
-        s->culled_outside++;
+        c->culled_outside++;
     else
-        s->empty++;
+        c->empty++;
 }
 
-void jbi_stats_item_end(jb_context *jb, int failed)
+void jbi_stats_item_close(jb_context *jb, int failed)
 {
     struct jbi_api *a = jb->api;
-    jb_stats *s = &a->stats;
-    int clipped = (a->item_flags & JB_DEBUG_CLIPPED) != 0;
+    struct jbi_counts *c = &a->counts;
+    unsigned flags = a->item_bits >> JBI_ITEM_FLAGS;
+    int clipped = (flags & JB_DEBUG_CLIPPED) != 0;
 
     if (a->item_kind == 0)
         return;
-    if (a->item_records > 0) {
+    if (a->frame_ot->count != a->item_start) {
         switch (a->item_kind) {
         case JB_DEBUG_MESH_FACE:
-            s->faces_recorded++;
-            s->faces_clipped += clipped;
-            s->faces_subdivided += (a->item_flags & JB_DEBUG_SUBDIVIDED) != 0;
+            c->faces_recorded++;
+            c->faces_clipped += clipped;
+            c->faces_subdivided += (flags & JB_DEBUG_SUBDIVIDED) != 0;
             break;
         case JB_DEBUG_BILLBOARD:
-            s->billboards_clipped += clipped;
+            c->billboards_clipped += clipped;
             break;
         case JB_DEBUG_LINE3D:
-            s->lines3d_clipped += clipped;
+            c->lines3d_clipped += clipped;
             break;
         default:
             break;
         }
-    } else if (a->item_full) {
-        s->dropped_full++;
+    } else if (a->item_bits & JBI_ITEM_FULL) {
+        c->dropped_full++;
     } else if (!failed) {
-        culled(s, a->item_why);
+        culled(c, a->item_bits);
     }
     a->item_kind = 0;
-}
-
-void jbi_stats_draw_begin(jb_context *jb, int item)
-{
-    struct jbi_api *a = jb->api;
-
-    a->stats.draws++;
-    a->call_records = 0;
-    a->item_kind = 0;
-    if (item != 0)
-        jbi_stats_item_begin(jb, item);
-}
-
-jb_result jbi_stats_draw_end(jb_context *jb, jb_result r)
-{
-    struct jbi_api *a = jb->api;
-
-    jbi_stats_item_end(jb, r != JB_OK);
-    if (a->call_records > 0)
-        a->stats.draws_recorded++;
-    if (r != JB_OK)
-        a->stats.draws_refused++;
-    return r;
-}
-
-void jbi_stats_record(jb_context *jb, int bucket, unsigned dflags)
-{
-    struct jbi_api *a = jb->api;
-    jb_stats *s = &a->stats;
-
-    a->call_records++;
-    a->item_records++;
-    a->item_flags |= dflags;
-    if (bucket >= 0) {
-        s->records_scene++;
-        if (s->bucket_nearest < 0 || bucket < s->bucket_nearest)
-            s->bucket_nearest = bucket;
-        if (bucket > s->bucket_farthest)
-            s->bucket_farthest = bucket;
-    } else if (bucket == JBI_FRAME_BACKGROUND) {
-        s->records_background++;
-    } else {
-        s->records_overlay++;
-    }
 }
 
 void jbi_stats_faces_dropped(jb_context *jb, jb_result r, int left)
 {
     struct jbi_api *a = jb->api;
-    int full = a->item_full;
+    int full = (a->item_bits & JBI_ITEM_FULL) != 0;
 
     jbi_stats_item_end(jb, r != JB_OK);
     if (full && left > 0) {
-        a->stats.faces += left;
-        a->stats.dropped_full += left;
+        a->counts.faces += (uint64_t)left;
+        a->counts.dropped_full += (uint64_t)left;
     }
 }
 

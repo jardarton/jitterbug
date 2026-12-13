@@ -68,7 +68,7 @@ static void corner(jbi_split_vertex *o, int64_t x, int64_t y, uint32_t c, int u,
     o->v = v;
 }
 
-static jb_result draw_sprite(jb_context *jb, const jb_sprite *s)
+static JBI_ALWAYS_INLINE jb_result draw_sprite(jb_context *jb, const jb_sprite *s)
 {
     static const char fn[] = "jb_draw_sprite";
     const jb_texture *t;

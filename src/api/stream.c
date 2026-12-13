@@ -151,14 +151,15 @@ static void given_command(jb_context *jb, const uint32_t *w, int n)
 {
     uint32_t group = w[0] >> 29;
 
-    if (group >= 1 && group <= 3)
-        jb->api->stats.console_draws++;
+    if (group >= 1 && group <= 3 && jb->api->in_frame)
+        jb->api->counts.console_draws++;
     jbi_api_command(jb, w, n);
 }
 
 static void start_polyline(struct jbi_api *a, uint32_t w)
 {
-    a->stats.console_draws++;
+    if (a->in_frame)
+        a->counts.console_draws++;
     a->pl_cmd = w;
     a->pl_color = w; /* the first vertex's colour */
     a->pl_verts = 0;

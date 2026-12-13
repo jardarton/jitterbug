@@ -35,6 +35,7 @@
 #ifndef JBI_API_API_H
 #define JBI_API_API_H
 
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -156,19 +157,27 @@ struct jbi_api {
     char backend_name[272];
     int lost_said; /* the device's failure has been latched once */
 
-    /* The frame's statistics (stats.c): counted since jb_begin_frame
-       (stats), and those of the frame jb_end_frame ended last (shown), the
-       frames ended so far; the draw call being counted (its records, and
-       whether it found the frame full: reported once) and its item (a 2D
-       draw, billboard or 3D line call, or a mesh face: its kind,
-       JB_DEBUG_* or 0 for none, its records, whether a record of it did
-       not fit, why it recorded nothing, JBI_GEOM_NOTE_* bits, and the
-       JB_DEBUG_* flags of what it recorded). */
+    /* The frame's statistics (stats.c, stats.h): the counts since
+       jb_begin_frame (counts, 64 bits, which no frame can overflow; and
+       in stats the first refusal), those of the frame jb_end_frame ended
+       last (stats_shown, each count saturated at INT_MAX), the frames
+       ended so far; the draw call being counted (the frame's record count
+       when it began) and its item (a 2D draw, billboard or 3D line call,
+       or a mesh face: its kind, JB_DEBUG_* or 0 for none, the record count
+       when it began, and item_bits: JBI_GEOM_NOTE_* bits for why it
+       recorded nothing, JBI_ITEM_FULL when a record of it did not fit, and
+       the JB_DEBUG_* flags of what it recorded from JBI_ITEM_FLAGS up). */
+    struct jbi_counts {
+        uint64_t draws, draws_recorded, draws_refused, console_draws, refused;
+        uint64_t refused_results[JB_STATS_RESULTS];
+        uint64_t culled_back, culled_near, culled_far, culled_outside, empty, dropped_full;
+        uint64_t faces, faces_recorded, faces_clipped, faces_subdivided;
+        uint64_t billboards_clipped, lines3d_clipped;
+    } counts;
     jb_stats stats, stats_shown;
-    int frames_ended;
-    int call_records;
-    int item_kind, item_records, item_full;
-    unsigned item_why, item_flags;
+    uint64_t frames_ended;
+    int call_start, item_kind, item_start;
+    unsigned item_bits;
 
     jb_log_fn log;
     void *log_user;
@@ -313,52 +322,20 @@ void jbi_debug_ids(jb_context *jb, uint32_t *bits, int w, int h);
 void jbi_debug_free(jb_context *jb);
 
 /*
- * The frame's statistics (stats.c; include/jitterbug.h, Frame statistics).
- *
- * Every friendly draw call is counted by its public function: begun with
- * jbi_stats_draw_begin (item the call's item kind, JB_DEBUG_*, or 0 for a
- * mesh draw, whose faces are its items) and ended with
- * jbi_stats_draw_end on its result, which it returns. A mesh draw begins
- * and ends an item a face (jbi_stats_item_begin, jbi_stats_item_end with
- * whether the face failed for a reason other than a full frame). Between
- * them:
- *   - the frame's record_at counts each record made (jbi_stats_record,
- *     with where it went, a scene bucket or JBI_FRAME_BACKGROUND or
- *     JBI_FRAME_OVERLAY (frame.h), and its template's JB_DEBUG_* flags),
- *     and one that did not fit marks the item (item_full);
- *   - jbi_stats_why notes why the item recorded nothing
- *     (JBI_GEOM_NOTE_*), wherever that is found: the 3D pipeline
- *     (jbi_geom_draw.notes), the frame's splitting, the 2D draws;
- *   - jbi_stats_flag adds JB_DEBUG_* flags to the item (a billboard cut
- *     to the frame: JB_DEBUG_CLIPPED).
- * A draw stops at its first failure, as it always has: a mesh draw that
- * stops so ends its face's item with jbi_stats_faces_dropped, which counts
- * the faces after it as dropped too when the frame was full (without
- * looking at them). jbi_api_fail counts every failure (jbi_stats_refused, with the
- * detail just written); jb_begin_frame starts the counts afresh
- * (jbi_stats_frame_begin) and jb_end_frame keeps them
- * (jbi_stats_frame_end).
+ * The frame's statistics (stats.c, stats.h; include/jitterbug.h, Frame
+ * statistics). Counted only between jb_begin_frame and jb_end_frame
+ * (in_frame), in 64 bits (struct jbi_counts), and saturated at INT_MAX
+ * when jb_end_frame keeps them (jbi_stats_frame_end; jb_begin_frame
+ * starts them afresh, jbi_stats_frame_begin). jbi_api_fail counts every
+ * failure it reports in a frame (jbi_stats_refused, with the detail just
+ * written). The draws' part is stats.h.
  */
+enum { JBI_ITEM_FULL = 0x100u, JBI_ITEM_FLAGS = 12 };
+
 void jbi_stats_init(jb_context *jb);
 void jbi_stats_frame_begin(jb_context *jb);
 void jbi_stats_frame_end(jb_context *jb);
 void jbi_stats_refused(jb_context *jb, jb_result r);
-void jbi_stats_draw_begin(jb_context *jb, int item);
-jb_result jbi_stats_draw_end(jb_context *jb, jb_result r);
-void jbi_stats_item_begin(jb_context *jb, int kind);
-void jbi_stats_item_end(jb_context *jb, int failed);
-void jbi_stats_record(jb_context *jb, int bucket, unsigned dflags);
-void jbi_stats_faces_dropped(jb_context *jb, jb_result r, int left);
-
-static inline void jbi_stats_why(jb_context *jb, unsigned why)
-{
-    jb->api->item_why |= why;
-}
-
-static inline void jbi_stats_flag(jb_context *jb, unsigned flags)
-{
-    jb->api->item_flags |= flags;
-}
 
 /* The frame's part of jb_create (frame.c): the buffers and capacities
    from the configuration, which create.c has checked. */

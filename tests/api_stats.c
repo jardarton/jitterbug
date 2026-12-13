@@ -490,17 +490,31 @@ static void reset(void)
 {
     jb_context *jb = make(1, 1, 0);
     jb_rect r = rect_at(5, 5, 5, 5);
+    uint32_t words[4];
     jb_stats s;
+    int i;
 
+    /* The console level before any frame: counted nowhere. */
+    words[0] = 0x20ff0000u;
+    words[1] = xy(300, 10);
+    words[2] = xy(310, 10);
+    words[3] = xy(300, 20);
+    for (i = 0; i < 100; ++i) {
+        jb_prim_rect(jb, &r);
+        jb_gp0(jb, words, 4);
+        jb_draw_rect(jb, &r); /* refused: no frame */
+    }
     jb_begin_frame(jb, 0);
     jb_draw_rect(jb, &r);
     jb_draw_rect(jb, NULL);
     jb_end_frame(jb);
     s = stats_of(jb);
     check("reset: frame 1", s.frame, 1);
+    check("reset: none of the console's before it", s.console_draws, 0);
     check("reset: frame 1 draws", s.draws, 2);
     check("reset: frame 1 refused", s.refused, 1);
     /* Between frames: counted in no frame. */
+    jb_prim_rect(jb, &r);
     check("reset: outside a frame", jb_draw_rect(jb, &r), JB_ERROR_INVALID_ARGUMENT);
     check("reset: clear colour", jb_begin_frame(jb, 0x1000000u), JB_ERROR_INVALID_ARGUMENT);
     check("reset: still frame 1", stats_of(jb).draws, 2);
@@ -517,6 +531,7 @@ static void reset(void)
     check("reset: frame 2 draws", s.draws, 3);
     check("reset: frame 2 records", s.records, 3);
     check("reset: frame 2 refused", s.refused, 1);
+    check("reset: frame 2 console", s.console_draws, 0);
     check_str("reset: frame 2 first", s.first_refused_function, "jb_begin_frame");
     jb_begin_frame(jb, 0);
     jb_end_frame(jb);

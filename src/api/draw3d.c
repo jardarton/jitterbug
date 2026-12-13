@@ -328,8 +328,8 @@ jb_result jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
-    jbi_stats_draw_begin(jb, 0);
-    return jbi_stats_draw_end(jb, draw_mesh(jb, "jb_draw_mesh_ex", draw));
+    jbi_stats_mesh_begin(jb);
+    return jbi_stats_mesh_end(jb, draw_mesh(jb, "jb_draw_mesh_ex", draw));
 }
 
 jb_result jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model)
@@ -341,8 +341,8 @@ jb_result jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model
     memset(&draw, 0, sizeof draw);
     draw.mesh = mesh;
     draw.model = model;
-    jbi_stats_draw_begin(jb, 0);
-    return jbi_stats_draw_end(jb, draw_mesh(jb, "jb_draw_mesh", &draw));
+    jbi_stats_mesh_begin(jb);
+    return jbi_stats_mesh_end(jb, draw_mesh(jb, "jb_draw_mesh", &draw));
 }
 
 /* ------------------------------------------------------------------------ */

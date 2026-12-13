@@ -3233,10 +3233,14 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  * every scale and thread count and with every option, as they come from
  * the calls and their geometry alone.
  *
- * When they are counted: jb_begin_frame (one that succeeds) sets every
- * count to 0, and every call from then up to jb_end_frame counts,
- * jb_end_frame included; jb_end_frame then keeps them as the ended
- * frame's. Calls between frames count in no frame. jb_frame_stats fills
+ * When they are counted: only in a frame. jb_begin_frame (one that
+ * succeeds) sets every count to 0, and the calls from then up to
+ * jb_end_frame count, jb_end_frame included; jb_end_frame then keeps them
+ * as the ended frame's. Calls outside a frame (between frames, and every
+ * call of a context that never begins one, the console level's too)
+ * count nowhere. Each count saturates at INT_MAX (frame too): it stays
+ * there rather than wrapping, however many calls a frame makes or frames
+ * a context ends. jb_frame_stats fills
  * *out with the counts of the frame jb_end_frame ended last (in a frame,
  * still the one before it, not the frame being drawn); before the first
  * jb_end_frame, every count 0 (frame 0), bucket_nearest and
@@ -3297,12 +3301,13 @@ JB_API uint32_t jb_debug_record_count(const jb_context *jb);
  *   draws_refused     of those, the ones that returned a failure (also in
  *                     refused; a draw cut short by a full frame can be in
  *                     both).
- *   console_draws     drawing primitives at the console level: each
- *                     jb_prim_* call that succeeded, each polygon, line,
- *                     polyline and rectangle command jb_gp0 is given (a
- *                     fixed-length one once its last word has come, a
- *                     polyline at its first), and each record jb_ot_draw
- *                     draws (a polyline added to a table is one a segment).
+ *   console_draws     drawing primitives at the console level in the
+ *                     frame: each jb_prim_* call that succeeded, each
+ *                     polygon, line, polyline and rectangle command jb_gp0
+ *                     is given (a fixed-length one once its last word has
+ *                     come, a polyline at its first), and each record
+ *                     jb_ot_draw draws (a polyline added to a table is one
+ *                     a segment).
  *   refused           calls on the context that failed (every one, not
  *                     only the first, which jb_check keeps), each once;
  *   refused_results   the same by result: refused_results[r] for

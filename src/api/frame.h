@@ -31,6 +31,7 @@
 #define JBI_API_FRAME_H
 
 #include "api/record.h"
+#include "api/stats.h"
 #include "geom/split.h"
 
 enum { JBI_FRAME_BACKGROUND = -1, JBI_FRAME_OVERLAY = -2, JBI_FRAME_LAYER = -3 };

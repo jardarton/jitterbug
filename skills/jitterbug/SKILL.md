@@ -151,9 +151,13 @@ Agents cannot watch a window. Always verify renders with this loop:
    an opaque pass (`JB_BLEND_NONE` on X, Y, and anything that could cover
    them): X's and Y's solo ID masks must overlap, and X's IDs must cover that
    overlap in the full frame. Check blended looks in the colour pass.
-5. **Check assets with `jb-view`:** run `jb-view png|sheet|inspect` on
-   `.jbm`/`.jbt` assets for switches, sorting, refusals, undrawn faces, and
-   CI gating (`--strict`, `--fail-on-undrawn`).
+5. **Check assets with `jb-view`:** agents use the headless verbs
+   `jb-view png|sheet|inspect` on `.jbm`/`.jbt` assets for switches, sorting,
+   probes (`--only-face`, `--opaque`, `--unblend-face`), refusals, undrawn
+   faces, and CI gating (`--strict`, `--fail-on-undrawn`). A human can also
+   explore live in `jb-view show` and press `Ctrl+S` to save a PNG, a `.json`
+   state file, and exact `png`/`inspect` commands — treat those saved commands
+   and JSON as the hand-off and replay them headlessly with `png`/`inspect`.
 
 ## References
 

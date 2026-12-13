@@ -197,6 +197,16 @@ jb-view inspect [options] INPUT [TEXTURE.jbt]...
 jb-view help [VERB]
 ```
 
+**Human-to-agent hand-off (`jb-view show`):** agents always use the headless
+verbs above, never `show` (an interactive raylib 6 / raygui 5 window built with
+`JB_VIEW_WINDOW`). When a human explores an asset with `jb-view show` and
+presses `Ctrl+S`, it saves `<name>.png` and `<name>.json` (`"jb_view_show": 1`,
+sharing `inspect --json`'s keys plus viewer state and `commands.png` /
+`commands.inspect`) and prints exact `jb-view png` and `jb-view inspect`
+commands. Replay those commands directly with `png` or `inspect` (use
+`commands.<verb>.argv`, or `argv_hex` if present for non-UTF-8 arguments, to
+avoid shell-quoting issues; `png` reproduces the saved PNG byte for byte).
+
 `INPUT` is a `.jbm` mesh (followed by `.jbt` files in texture-slot order;
 missing slots render with a checker) or a `.jbt` texture. Options and files may
 appear in any order; `--` ends options (so filenames starting with `-` work).
@@ -236,6 +246,13 @@ Windows by full path, ignoring case) before anything is written.
 
 ### Verb-Specific Options
 
+- **Mesh probes (`png` and `inspect`, ignored for textures):** `--only-face N`
+  (draw face `N` alone, still reporting its real mesh face index `N` in debug
+  draw records), `--opaque` (disable blending on every material so blended faces
+  write IDs), and `--unblend-face N` (disable blending on face `N` alone). With
+  `--opaque`, `--unblend-face` is a no-op (and needs no spare material slot);
+  out-of-range face indices or `--unblend-face` without `--opaque` on a
+  65536-material mesh with no free slot exit `1`.
 - **`png`** (at least one of `-o`, `--ids`, `--buckets`; `--ids FILE` alone
   works): `-o FILE` (RGB
   frame), `--ids FILE` (false-colour draw IDs: black where no pixel has an ID —
@@ -256,13 +273,18 @@ Windows by full path, ignoring case) before anything is written.
   source pixel under each output pixel's centre.
 - **`inspect`**: `--json`, `--at X,Y` (up to 64; scaled frame coordinates),
   `--fail-on-undrawn`, `--limit N` (text report draw limit, default 40, `0` all;
-  JSON always lists all), plus `-o`, `--ids`, `--buckets`. Each blended face
+  JSON always lists all), plus `-o`, `--ids`, `--buckets` and the mesh probes
+  above. Each blended face
   showing no ID is probed one by one with only its own blending off and every
-  other face unchanged (capped at `256`; reported as
+  other face unchanged (keeping `--only-face`, capped at `256`; reported as
   `pixels_unblended_in_place`, or `null` and counted in `undrawn_not_probed`
   beyond `256` without being counted as undrawn). A probe needs a spare
   material slot; with none free (65536 materials, all used) the face is
-  counted in `undrawn_unknown`, also not as undrawn. Up to the first 256 undrawn
+  counted in `undrawn_unknown`, also not as undrawn. Under `--opaque` no
+  follow-up probes run (any face with no ID counts as undrawn); under
+  `--unblend-face N` (without `--opaque`) other blended no-ID faces are not
+  probed (face `N` holds the probe slot) and count in `undrawn_unknown` rather
+  than `undrawn`. Up to the first 256 undrawn
   draws are re-drawn alone unblended to classify `"hidden"` (overdrawn / sorted
   behind) vs `"no pixels"` (too small or transparent). JSON strings are UTF-8
   with invalid bytes and control characters written as `\u00XX`.
@@ -272,6 +294,7 @@ Windows by full path, ignoring case) before anything is written.
 - `tool` (`"jb-view"`), `version` (jitterbug version string)
 - `input`: `{path, kind:"mesh", vertices, faces, materials, blended_materials, slots:[{texture, width, height}], checker_slots}` or `{path, kind:"texture", width, height, depth, palettes, palette}`
 - `settings`: `{scale, geometry, dither, precise, perspective, subdivision, widescreen, width, height, clear}`
+- `probes` (meshes only, and **only** when `--only-face`, `--opaque` or `--unblend-face` is passed): `{only_face, opaque, unblend_face}`
 - `backend`: `jb_backend_name` string
 - `frame`: `{width, height}`
 - `camera` (meshes only): `{eye, target, fov, near, far, centre, radius}`
@@ -279,7 +302,7 @@ Windows by full path, ignoring case) before anything is written.
 - `pixels`: `{total, drawn, no_id, console, earlier, not_clear_colour}`: `drawn` have a draw's ID; `no_id` covers clear and blended-only pixels; `not_clear_colour` counts pixels whose RGB differs from the clear colour as `jb_frame` shows it (15-bit, widened)
 - `draws`: array of `{id, kind, face, material, bucket, otz, records, pixels, flags, [pixels_unblended_in_place]}` (`pixels_unblended_in_place` is an integer when probed, `null` when not probed; absent otherwise)
 - `undrawn`: array of `{id, kind, face, bucket, reason}` (`"hidden"`, `"no pixels"`, `"not drawn alone"`)
-- `undrawn_not_probed`: blended no-ID faces past the 256 probe cap; `undrawn_unknown`: blended no-ID faces with no spare material to probe. Neither is counted in `undrawn`.
+- `undrawn_not_probed`: blended no-ID faces past the 256 probe cap; `undrawn_unknown`: blended no-ID faces with no spare material to probe (all 65536 used, or slot held by `--unblend-face`). Neither is counted in `undrawn`.
 - `at`: array of `{x, y, colour, id, what, [draw]}`: `what` is `"no id"` (`id: 0`), `"draw"` (with `id` and `draw`), `"console"` or `"earlier frame"` (`id: null`), or `"outside"` (only `x`, `y`, `what`)
 - `status`: exit code integer
 
@@ -288,7 +311,7 @@ Windows by full path, ignoring case) before anything is written.
 | Status | Meaning |
 |---|---|
 | `0` | Success (no refusals; and clean under `--strict` / `--fail-on-undrawn` if passed). |
-| `1` | Input read/load failed (including a texture of the wrong size for its slot), output write failed (`stdout` too: a closed pipe gives `1`, not a signal), context/frame failed (`--require-vulkan` fails here), or `sheet` exceeds `65535` px either way / `256 MiB`. |
+| `1` | Input read/load failed (including a texture of the wrong size for its slot, or out-of-range `--palette`/`--only-face`/`--unblend-face`, or no free slot for `--unblend-face` without `--opaque`), output write failed (`stdout` too: a closed pipe gives `1`, not a signal), context/frame failed (`--require-vulkan` fails here), or `sheet` exceeds `65535` px either way / `256 MiB`. |
 | `2` | Bad command-line usage (including `--require-vulkan` + `--backend software`, option-like values, two outputs to one file) or camera options that jb-view or `jb_set_camera` refuses (names the options). |
 | `3` | Library refused calls during drawing (in any cell of a `sheet`); outputs/report are still written and stderr names the first refusal. |
 | `4` | `inspect --fail-on-undrawn`: at least one draw recorded primitives but showed no pixel. Only draws it could judge count: culled faces (`culled_*`), `undrawn_not_probed`, and `undrawn_unknown` never trigger it, so check them yourself. |

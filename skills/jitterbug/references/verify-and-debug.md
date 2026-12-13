@@ -4,12 +4,16 @@ Authoritative sources: `include/jitterbug.h` (`Output`, `Debug draw IDs`,
 `Frame statistics`, `3D drawing`) and `tools/jb-view/`.
 
 Because coding agents cannot watch a live window, verify every jitterbug render
-by writing PNGs, reading `jb_frame_stats`, inspecting draw IDs when sorting
-fails, and running `jb-view` on assets.
+by writing and visually inspecting PNGs (clean stats and spot ID probes do not
+rule out sort-order bugs), reading `jb_frame_stats`, inspecting draw IDs when
+sorting fails, and running `jb-view` on assets.
 
-## 1. Writing PNGs (`jb_frame_save_png` and `jb_png_write`)
+## 1. Writing and Inspecting PNGs (`jb_frame_save_png` and `jb_png_write`)
 
 Jitterbug includes its own deterministic PNG encoder (no external library).
+When inspecting a 1x `320x240` frame visually, nearest-neighbour upscale it
+first (e.g. 3x to `960x720`) so pixel-level sorting defects, clipped slivers,
+and text are clearly legible.
 
 - `jb_frame_save_png(jb_context *jb, const char *path)`:
   - Calls `jb_frame` internally (finishing queued work and **invalidating any
@@ -114,6 +118,17 @@ Use debug draw IDs to find out exactly which draw wrote a pixel and what bucket
     `bucket` (`-1` for 2D), `otz` (`0` for 2D), `depth_bias`, `face` (`-1` except mesh face),
     `flags` (`JB_DEBUG_CLIPPED`, `JB_DEBUG_SUBDIVIDED`, `JB_DEBUG_SORT_POINT`, `JB_DEBUG_BUCKETS`),
     `layer` (`JB_LAYER_*`, `-1` for 3D), `records`.
+- **Proving "X draws over Y" (coverage-mask overlap check):** single-pixel ID
+  probes can miss partial occlusion (e.g. a ground quad cutting across the
+  bottom of a mesh or billboard). To prove X draws cleanly over Y everywhere
+  they overlap:
+  1. Render a frame with **only X** (debug IDs on) and record its coverage mask
+     (`ids[i] != JB_DEBUG_ID_NONE`).
+  2. Render a frame with **only Y** and record its coverage mask.
+  3. Render the **full scene** and verify that at every overlap pixel
+     (`mask_X[i] && mask_Y[i]`), `ids[i]` belongs to X's label/IDs.
+  (If X is blended, temporarily run the mask check with `JB_BLEND_NONE` since
+  blended pixels do not overwrite the ID plane.)
 
 ```c
 static void inspect_pixel(jb_context *jb, int x, int y)
@@ -209,25 +224,45 @@ missing slots render with a checker) or a `.jbt` texture.
 | `3` | Library refused calls during drawing (in any cell of a `sheet`); outputs/report are still written and stderr names the first refusal. |
 | `4` | `inspect --fail-on-undrawn`: at least one draw recorded primitives but showed no pixel (`3` wins over `4`). |
 
-## 5. Fixing Sort-Order Problems (`depth_bias` and `sort_point`)
+## 5. Fixing Sort-Order Problems (`depth_bias`, Tiling, and `sort_point`)
 
-- **Same-bucket & crossing order:** Draw ground/enclosing surfaces before decals
-  or billboards resting on them, because ties within a bucket draw in call order.
-  Increase `jb_config.ot_size` (up to `JB_LIMIT_OT_SIZE`, 65536) if distant
-  surfaces share buckets.
-- **`depth_bias` (world units; negative = nearer):** Use on `jb_mesh_draw`,
-  `jb_billboard`, or `jb_line3d` for decals, shadows, or small tie-breakers.
-  Only affects the bucket (not geometry, clipping, fog, or depth export). Note:
-  on `JB_GEOMETRY_GTE`, `depth_bias` is added to `OTZ` rounded to nearest (biases
-  smaller than half an `OTZ` step have no effect); on `JB_GEOMETRY_FLOAT`, it is
-  added to each depth before flooring.
-- **`jb_billboard.sort_point` (billboards on ground faces):** A billboard standing
-  in the far half of a large ground quad has its centre deeper than the quad's
-  average depth, so it sorts behind the ground and blinks as the camera moves.
-  Pass a world-space `sort_point` (bucket only; sizing, culling, fog, and depth
-  export still use `position`). Draw the ground first, then blend toward the
-  ground face's corner nearest the eye only while the face faces the camera (so
-  tufts behind a crest do not draw over a near bank):
+- **The general average-depth problem (meshes and billboards alike):** every 3D
+  face sorts by the average depth of its vertices (billboards by their centre
+  unless `sort_point` is set). A large ground quad spanning near-to-far has an
+  average depth nearer than objects standing on its far half — so it sorts in
+  front of far meshes and the lower halves of billboards alike.
+- **Remedies:**
+  - **Push ground back with a positive `depth_bias` (`jb_draw_mesh_ex`):**
+    a large positive bias on the ground mesh shifts its bucket behind objects
+    resting on it (draw ground before objects on it too, since same-bucket ties
+    draw in call order).
+  - **Tile large surfaces:** split big ground quads or walls into smaller tiles
+    so each face's average depth stays close to the objects on it.
+  - **Increase `jb_config.ot_size`:** up to `JB_LIMIT_OT_SIZE` (`65536`) if
+    distant surfaces share coarse buckets.
+  - **Use `jb_billboard.sort_point` for billboards on sloped/tiled ground**
+    (below).
+- **How `depth_bias` works (`jb_mesh_draw`, `jb_billboard`, `jb_line3d`):**
+  - **Units & range:** world units (`negative` = nearer, `positive` = farther).
+    Any finite `float` is accepted (non-finite fails with
+    `JB_ERROR_INVALID_ARGUMENT`); the resulting bucket clamps to
+    `0..ot_size - 1`, so `depth_bias` handles both small decal/shadow offsets
+    and large positive biases that force a ground plane to the back buckets.
+  - **Scope:** affects **only** the sorting bucket / `OTZ` — never geometry,
+    clipping, fog, or `jb_frame_depth`.
+  - **Per geometry path:** on `JB_GEOMETRY_GTE`, `depth_bias` is converted to
+    `OTZ` units and added to `OTZ` rounded to nearest (halves away from zero),
+    so biases smaller than half an `OTZ` step have no effect and moving `OTZ`
+    only changes draw order when it crosses a bucket boundary. On
+    `JB_GEOMETRY_FLOAT`, it is added to each vertex's depth before flooring to
+    GTE depth units (biased depths nearer than the eye stay negative in the
+    average), shifting the draw as if it were that much nearer or farther.
+- **`jb_billboard.sort_point` (billboards on ground faces):** when a large
+  ground face cannot simply be biased behind everything (e.g. undulating
+  terrain where a near crest should hide a tuft behind it), pass a world-space
+  `sort_point` (bucket only; sizing, culling, fog, and depth export still use
+  `position`). Draw the ground first, then blend toward the ground face's
+  corner nearest the eye only while the face faces the camera:
   ```text
   k = smoothstep(0.04, 0.14, dot(n, normalize(eye - base)))
   sort_point = centre + k * (nearest_corner - centre)
@@ -244,7 +279,7 @@ missing slots render with a checker) or a `.jbt` texture.
 | Mesh completely white / blown out | Ambient left at default `JB_RGB(255,255,255)` while adding directional lights, or textured material colour set to `255` instead of `JB_NEUTRAL` (`128`). | Check `jb_set_ambient`, `jb_material.color`, `jb-view png --no-lights`. |
 | Black holes in sprite / texture | Black texel/palette entry encoded as `0x0000` (`JB_TEXEL_TRANSPARENT`) instead of `0x8000` (`JB_TEXEL_BLACK`). | `jb-view png tex.jbt -o out.png` over a coloured `--clear`. |
 | Palette update has no effect | Console-level `jb_vram_load`/`jb_vram_fill` without `JB_GP0_CLEAR_CACHE`; or friendly `jb_palette_write` called twice mid-frame (only last write exists at `jb_end_frame`). | `jb_set_clut_cache(jb, 0)` test; verify palette state at `jb_end_frame`. |
-| Wrong draw order / blinking billboards | Coarse `ot_size`, billboard centre behind ground face average, or wrong call order on tied buckets. | `jb_set_debug_ids(jb, 1)` + `jb_frame_ids` + `jb_debug_record` (or `jb-view inspect --at X,Y --ids ... --buckets ...`). |
+| Wrong draw order / ground over objects / blinking billboards | Large ground face average depth nearer than objects on its far half, coarse `ot_size`, or wrong call order on tied buckets. | Visually inspect the PNG; prove overlap with per-object coverage masks + `jb_frame_ids` + `jb_debug_record`; fix with positive `depth_bias` on ground, tiling, or `sort_point`. |
 | Blended draw missing from `jb_frame_ids` | Semi-transparent pixels do not overwrite the ID plane (non-blended write rule). | Re-test with `JB_BLEND_NONE` (as `jb-view inspect` does in `pixels_unblended`). |
 | GTE path refuses draw, float path works | Mesh coords overflow `int16_t` after view-scale folding, `z_far <= H/2+1` GTE units, or fog too sharp (`DQA`/`DQB`). | `st.first_refused_detail` / `jb_error_string(jb)`; compare `jb-view inspect --geometry gte` vs `float`. |
 | `jb_frame_depth` returns `NULL` | Depth export is off, or `jb_set_debug_ids` is currently on (debug IDs own the plane). | Check `jb_set_debug_ids(jb, 0)` and `jb_set_depth_export(jb, 1)` return values. |

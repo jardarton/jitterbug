@@ -1,10 +1,11 @@
 ---
 name: jitterbug
 description: >
-  Use when writing, reviewing, or debugging C, C++, or FFI code that calls
-  jitterbug (`jitterbug.h`, `jitterbug_vk.h`, `jb_*` / `JB_*`), building or
-  linking PS1-style rendering programs with jitterbug, converting `.jbt`/`.jbm`
-  assets, or inspecting and verifying jitterbug frames headless.
+  Use when writing, reviewing, or debugging C, C++, or bindings calling the
+  jitterbug C API (`jitterbug.h`, `jitterbug_vk.h`, `jb_*` / `JB_*`), building
+  or linking PS1 / PlayStation-style retro software renderer programs with
+  jitterbug, converting `.jbt`/`.jbm` assets, or inspecting and verifying
+  jitterbug frames headless.
 ---
 
 # Jitterbug (0.8)
@@ -106,7 +107,11 @@ int main(void)
    with `JB_ERROR_OUT_OF_MEMORY` (`st.dropped_full > 0`).
 5. **Depth sorting, not a Z-buffer:** 3D draws sort into `jb_config.ot_size`
    buckets (default 1024) by average vertex depth (billboards by centre unless
-   `sort_point` is set). Ties and crossing faces draw in call order.
+   `sort_point` is set); ties and crossing faces draw in call order. A large
+   ground face's average depth can be nearer than meshes or billboards on its
+   far half, sorting over them — push ground back with positive `depth_bias`
+   (`jb_draw_mesh_ex`), tile it into smaller faces, or set `sort_point` on
+   billboards.
 6. **VRAM textures & palettes:** `0x0000` (`JB_TEXEL_TRANSPARENT`) is skipped;
    opaque black is `0x8000` (`JB_TEXEL_BLACK`); bit 15 (`JB_TEXEL_SEMI`) blends
    when the primitive blends. Modulated colour `128` (`JB_NEUTRAL`) leaves
@@ -122,15 +127,19 @@ int main(void)
 Agents cannot watch a window. Always verify renders with this loop:
 
 1. **Render & save PNG:** `jb_frame_save_png(jb, "out.png")` after `jb_end_frame`.
-2. **Read `jb_frame_stats`:** check `refused`, `first_refused_function`,
+2. **Inspect the PNG visually:** nearest-neighbour upscale small frames (e.g.
+   3x on 320x240) before viewing. Clean stats and passing ID probes do **not**
+   rule out sort-order bugs — looking at the image catches ground/mesh
+   overdraw immediately.
+3. **Read `jb_frame_stats`:** check `refused`, `first_refused_function`,
    `first_refused_detail`, and unrecorded counts (`culled_back`, `culled_near`,
    `culled_far`, `culled_outside`, `empty`, `dropped_full`).
-3. **Debug draw IDs:** for "why is X over Y", enable `jb_set_debug_ids(jb, 1)`
-   (between frames), tag with `jb_debug_label`, inspect via `jb_frame_ids` +
-   `jb_debug_record`.
-4. **Check assets with `jb-view`:** run `jb-view png|sheet|inspect` on
+4. **Prove draw order with debug IDs:** enable `jb_set_debug_ids(jb, 1)`
+   (between frames), tag with `jb_debug_label`, and inspect `jb_frame_ids` +
+   `jb_debug_record`. To prove "X draws over Y", render X and Y alone to get
+   their coverage masks, then check IDs in the full frame over the overlap.
+5. **Check assets with `jb-view`:** run `jb-view png|sheet|inspect` on
    `.jbm`/`.jbt` assets for switches, sorting, refusals, and undrawn faces.
-5. **Inspect the PNG:** read the saved PNG and check it visually.
 
 ## References
 

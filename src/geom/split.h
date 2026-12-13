@@ -314,6 +314,10 @@ int jbi_split_poly(const jbi_split_view *view, const jbi_split_vertex *v, int n,
 int jbi_split_line(const jbi_split_view *view, const jbi_split_vertex *a,
                    const jbi_split_vertex *b, jbi_split_line_fn fn, void *user);
 
+/* Whether the line a b meets the GPU's limits by its integer positions:
+   then jbi_split_line gives it unchanged (or culls it), else clipped. */
+int jbi_split_line_fits(const jbi_split_vertex *a, const jbi_split_vertex *b);
+
 /* Whether the triangle a b c meets the GPU's limits by its integer
    positions (in range, and within 1023 x 511 of each other). */
 int jbi_split_triangle_fits(const jbi_split_vertex *a, const jbi_split_vertex *b,

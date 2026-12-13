@@ -3112,7 +3112,11 @@ JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  *     face: the face's index in its mesh; -1 for other draws.
  *     flags: JB_DEBUG_CLIPPED, a face (or a piece of one) drawn as 3D
  *       drawing's Clipped (cut at the near or far plane or the band, or on
- *       the GTE path past what the GTE holds); JB_DEBUG_SUBDIVIDED, a face
+ *       the GTE path past what the GTE holds), or a 3D line cut at the near
+ *       or far plane or the band, or cut to the frame for spanning more than
+ *       the GPU draws (a line within the GPU's limits that only crosses the
+ *       frame's edge is not cut: the drawing area clips its pixels, as for
+ *       an exact face); JB_DEBUG_SUBDIVIDED, a face
  *       subdivision cut into pieces; JB_DEBUG_SORT_POINT, a billboard
  *       sorted by its sort_point; JB_DEBUG_BUCKETS, a face whose polygons
  *       went into more than one bucket (a clipped quad's two triangles,

@@ -27,7 +27,9 @@
  *                subdivided face (JB_DEBUG_SUBDIVIDED, many records, one
  *                ID), a billboard with a sort point (JB_DEBUG_SORT_POINT,
  *                the bucket and OTZ of a billboard at that point), depth
- *                bias moving OTZ, a face culled taking no ID
+ *                bias moving OTZ, a face culled taking no ID; 3D lines cut
+ *                at the near and far planes, the band and to the frame
+ *                (JB_DEBUG_CLIPPED), and not over the frame's edge alone
  *   toggles      with depth export: jb_frame_depth NULL while on, export's
  *                setting changed meanwhile and holding after, every depth
  *                +INFINITY after; a change of scale; a 24-bit and a
@@ -546,6 +548,56 @@ static void two_buckets(int geometry)
     jb_destroy(jb);
 }
 
+/* JB_DEBUG_CLIPPED on 3D lines: cut at the near plane, the far plane, the
+   band around the screen, or by the splitter for spanning more than the GPU
+   draws; not for a line within the limits that only crosses the frame's
+   edge (the drawing area clips it, as an exact face). */
+static void line_flags(int geometry)
+{
+    static const struct {
+        const char *what;
+        float ax, ay, az, bx, by, bz;
+        unsigned flags;
+    } lines[] = {
+        {"inside", -100.0f, 0.0f, -500.0f, 100.0f, 0.0f, -500.0f, 0u},
+        {"through the near plane", 20.0f, 10.0f, 100.0f, 20.0f, 10.0f, -500.0f,
+         JB_DEBUG_CLIPPED},
+        {"through the far plane", 0.0f, 10.0f, -1000.0f, 0.0f, 10.0f, -6000.0f,
+         JB_DEBUG_CLIPPED},
+        {"across the band", -1000.0f, 0.0f, -100.0f, 1000.0f, 0.0f, -100.0f, JB_DEBUG_CLIPPED},
+        {"longer than the GPU draws", -500.0f, 0.0f, -200.0f, 500.0f, 0.0f, -200.0f,
+         JB_DEBUG_CLIPPED},
+        {"over the frame's edge", 0.0f, 0.0f, -500.0f, 1000.0f, 0.0f, -500.0f, 0u},
+    };
+    const int n = (int)(sizeof lines / sizeof lines[0]);
+    jb_context *jb = make(1, 1);
+    int before = api_t.failures, i;
+
+    jb_set_geometry(jb, geometry);
+    jb_set_debug_ids(jb, 1);
+    jb_begin_frame(jb, 0);
+    for (i = 0; i < n; ++i) {
+        jb_line3d ln;
+
+        memset(&ln, 0, sizeof ln);
+        ln.a.x = lines[i].ax, ln.a.y = lines[i].ay, ln.a.z = lines[i].az;
+        ln.b.x = lines[i].bx, ln.b.y = lines[i].by, ln.b.z = lines[i].bz;
+        ln.color_a = ln.color_b = JB_RGB(255, 255, 255);
+        check(lines[i].what, jb_draw_line3d(jb, &ln), JB_OK);
+    }
+    check("line flags: end", jb_end_frame(jb), JB_OK);
+    check("line flags: draws", (long long)jb_debug_record_count(jb), n);
+    for (i = 0; i < n; ++i) {
+        jb_debug_draw d = record(jb, (uint32_t)i + 1);
+
+        check(lines[i].what, d.kind, JB_DEBUG_LINE3D);
+        check(lines[i].what, (long long)d.flags, (long long)lines[i].flags);
+    }
+    if (api_t.failures > before)
+        printf("  (line flags, geometry %d)\n", geometry);
+    jb_destroy(jb);
+}
+
 /* ------------------------------------------------------------------------ */
 
 static void off(void)
@@ -964,6 +1016,8 @@ int main(int argc, char **argv)
     flags(JB_GEOMETRY_FLOAT);
     two_buckets(JB_GEOMETRY_GTE);
     two_buckets(JB_GEOMETRY_FLOAT);
+    line_flags(JB_GEOMETRY_GTE);
+    line_flags(JB_GEOMETRY_FLOAT);
     dropped_polygon(JB_GEOMETRY_GTE);
     dropped_polygon(JB_GEOMETRY_FLOAT);
     near_tie();

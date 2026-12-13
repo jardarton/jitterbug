@@ -75,6 +75,11 @@ static int near(const sv *a, const sv *b)
     return dx <= 1023 && dx >= -1023 && dy <= 511 && dy >= -511;
 }
 
+int jbi_split_line_fits(const sv *a, const sv *b)
+{
+    return in_range(a) && in_range(b) && near(a, b);
+}
+
 int jbi_split_triangle_fits(const sv *a, const sv *b, const sv *c)
 {
     return in_range(a) && in_range(b) && in_range(c) && near(a, b) && near(b, c) && near(a, c);
@@ -1589,7 +1594,7 @@ int jbi_split_line(const jbi_split_view *view, const sv *a, const sv *b, jbi_spl
     take(&o[1], b, 0);
     if (culled_line(view, &o[0], &o[1]))
         return 0;
-    if (in_range(&o[0]) && in_range(&o[1]) && near(&o[0], &o[1])) {
+    if (jbi_split_line_fits(&o[0], &o[1])) {
         fn(user, &o[0], &o[1]);
         return 1;
     }

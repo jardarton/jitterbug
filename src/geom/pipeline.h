@@ -115,6 +115,12 @@ typedef struct jbi_geom_draw {
        the subdivision threshold, 0 for none, else the longest edge in
        pixels a face keeps, 8..1023 (jbi_geom_mesh_face). */
     int subdivision;
+    /* Per draw, set by the caller after jbi_geom_begin (NULL by default):
+       where the pipeline ORs in JBI_GEOM_NOTE_* bits telling what it did to
+       the draw's faces, points and segments (the frame's statistics, debug
+       draw IDs); NULL for none. Writing them is all the pipeline does with
+       it. */
+    unsigned *notes;
     /* Float path, and both paths' float transforms. g: model to GTE
        units, 3 rows of 4 (the last column the translation). */
     float g[3][4];
@@ -127,6 +133,10 @@ typedef struct jbi_geom_draw {
     double fog_near, fog_far; /* GTE units */
     float fog_color[3];
 } jbi_geom_draw;
+
+/* jbi_geom_draw.notes: JBI_GEOM_NOTE_CUT, a segment was cut at a plane,
+   near, far or the guard band (jbi_geom_segment). */
+enum { JBI_GEOM_NOTE_CUT = 1 };
 
 /* A screen vertex, ready for a record. */
 typedef struct jbi_geom_vertex {
@@ -437,7 +447,7 @@ int jbi_geom_point(const jbi_geom_draw *d, jb_vec3 p, jbi_geom_vertex *out);
  * guard band, projected as jbi_geom_point, fogged (GTE path: by DPCS on
  * g), into out[0..1] with *bucket from its average depth (and *otz, otz
  * not NULL, the OTZ it came from with the bias). 1, or 0 when nothing is
- * left.
+ * left. A segment left with an end cut at a plane notes JBI_GEOM_NOTE_CUT.
  */
 int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, uint32_t ca,
                      uint32_t cb, jbi_geom_vertex out[2], int *bucket, int32_t *otz);

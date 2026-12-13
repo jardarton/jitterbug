@@ -676,6 +676,13 @@ static int clip(const jbi_geom_draw *d, cvert *v, int n, double pl[PLANES][4], i
     return n;
 }
 
+/* Bits for the draw's notes (jbi_geom_draw.notes), where it has them. */
+static void note(const jbi_geom_draw *d, unsigned bits)
+{
+    if (d->notes != NULL)
+        *d->notes |= bits;
+}
+
 static int inside(double pl[PLANES][4], const double p[3])
 {
     int k;
@@ -2545,6 +2552,8 @@ int jbi_geom_segment(jbi_gte *g, const jbi_geom_draw *d, jb_vec3 a, jb_vec3 b, u
     w[1] = wn1;
     if (!line_clip(&l, pl, 2, PLANES, &s[0], &s[1], &w[0], &w[1]))
         return 0;
+    if (w[0] >= 0 || w[1] >= 0)
+        note(d, JBI_GEOM_NOTE_CUT);
     line_point(d, &l, pl, n0, wn0, pn[0]);
     line_point(d, &l, pl, n1, wn1, pn[1]);
     for (i = 0; i < 2; i++)

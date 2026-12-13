@@ -617,6 +617,7 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     jb_result r;
     int32_t otz;
     int bucket;
+    unsigned notes = 0;
 
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -637,6 +638,7 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     r = begin(jb, fn, &d, NULL, JBI_GEOM_NO_MESH, line->depth_bias, 0);
     if (r != JB_OK)
         return r;
+    d.notes = &notes;
     if (!jbi_geom_segment(&jb->api->scene.gte, &d, line->a, line->b, line->color_a,
                           line->color_b, e, &bucket, &otz))
         return JB_OK;
@@ -646,6 +648,11 @@ jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
     memset(&tmpl, 0, sizeof tmpl);
     tmpl.zexp = (int16_t)jb->api->draw_zexp;
     tmpl.otz = otz;
+    /* For debug IDs: cut at a plane (near, far, the guard band), or by the
+       splitter to the frame, as a mesh face's clipped path cuts it. */
+    tmpl.dflags = (notes & JBI_GEOM_NOTE_CUT) || !jbi_split_line_fits(&a, &b)
+                      ? (uint8_t)JB_DEBUG_CLIPPED
+                      : 0u;
     tmpl.kind = JBI_REC_LINE;
     tmpl.u.line.gouraud = e[0].color != e[1].color;
     tmpl.u.line.blend = line->blend;

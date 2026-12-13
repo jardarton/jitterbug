@@ -516,6 +516,16 @@ static void keys(win *w, jv_ui *ui)
         w->saves_seen = ui->saves; /* a key after a save: its box goes */
 }
 
+/* The texel under the mouse, for the frame as it is placed now. */
+static void hover(const win *w, jv_ui *ui)
+{
+    Vector2 m = GetMousePosition();
+    int x = 0, y = 0;
+    int over = m.x >= 0 && m.y >= 0 && texel_at(w, ui, (int)m.x, (int)m.y, &x, &y);
+
+    jv_ui_hover(ui, over && !ui->help, x, y);
+}
+
 static void mouse(win *w, jv_ui *ui)
 {
     static const int buttons[] = {MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE};
@@ -561,6 +571,10 @@ static void present(win *w, jv_ui *ui)
 {
     upload(w, ui);
     place(w, ui);
+    /* The pointer may not have moved, but the frame under it may have (a
+       new scale or size): the readout names the texel under it now. */
+    if (!ui->help)
+        hover(w, ui);
     BeginDrawing();
     ClearBackground((Color){12, 12, 14, 255});
     draw_frame(w, ui);
@@ -747,12 +761,15 @@ static int window_test(jv_ui *ui)
     memset(&w, 0, sizeof w);
     w.button = -1;
     w.panel_h = 2000;
+    SetMousePosition(400, 300); /* still over the frame through every step */
     for (i = 0; i < sizeof steps / sizeof steps[0]; ++i) {
         char what[96];
         const char *k;
         Image screen;
-        int drawn;
+        int drawn, x = 0, y = 0, over;
 
+        if (w.dw > 0)
+            hover(&w, ui); /* as the loop's mouse() does, before the keys */
         for (k = steps[i]; *k; ++k)
             jv_ui_key(ui, (unsigned char)*k, 0);
         drawn = jv_ui_update(ui);
@@ -769,6 +786,12 @@ static int window_test(jv_ui *ui)
                  : ui->mode == JV_SHOW_IDS  ? "IDs"
                                             : "buckets");
         failures += !frame_shown(&w, ui, &screen, what);
+        over = texel_at(&w, ui, (int)GetMousePosition().x, (int)GetMousePosition().y, &x, &y);
+        if (ui->hover != over || (over && (ui->hover_x != x || ui->hover_y != y))) {
+            printf("FAIL %s: the readout is of (%d, %d), the pointer over (%d, %d)\n", what,
+                   ui->hover_x, ui->hover_y, x, y);
+            ++failures;
+        }
         UnloadImage(screen);
         EndDrawing();
     }

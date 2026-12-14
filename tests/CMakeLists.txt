@@ -1215,8 +1215,10 @@ jb_expect_status(gte_test_all_no_case 2 "--case 1151: there is no such case"
 # ---- Determinism (docs/determinism.md) ------------------------------------
 # determinism_threads: random GP0 streams made to need the queue's order, a
 # flood of more primitives than the queue holds, the seed scenes in order,
-# and jb-bench's workloads (the console-level first-light scene of
-# tests/console_scene, heavy, fill), at 1x, 2x and 3x with
+# jb-bench's workloads (the console-level first-light scene of
+# tests/console_scene, heavy, fill), and friendly 3D frames of large meshes
+# (mesh, and mesh-full, whose frames fill part of the way through a mesh
+# draw), at 1x, 2x and 3x with
 # the float options off and on, each at 1, 2, 3, 4, 8 and 16 threads and
 # with the count changing as it draws, the GP0 words cut three ways. Every
 # run must give the hash stored in determinism_threads.txt, the same file

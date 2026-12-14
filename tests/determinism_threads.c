@@ -35,6 +35,14 @@
  *   first-light, heavy, fill
  *              jb-bench's workloads (tools/jb-bench/workload.h): the
  *              example's scene and two busy frames, a few frames each
+ *   mesh       friendly 3D frames (320 x 240) of large meshes, hundreds
+ *              of faces a draw, among billboards, 3D lines, a small mesh
+ *              and a 2D overlay: cut at the near plane and by the frame's
+ *              splitter, with fog, debug draw IDs, subdivision, depth
+ *              export and the float path in turn, so that the faces of
+ *              one draw are shared between threads (draw3d.c)
+ *   mesh-full  the same with jb_config.max_primitives too small, so that
+ *              draws fill the frame part of the way through a mesh
  *
  * The GP0 words of random, flood and seed are cut into jb_gp0 calls three
  * ways: as generated (whole commands or packets), one word a call, and in
@@ -48,7 +56,10 @@
  * end, for seed at the end of every scene too; for random, flood and seed
  * the display is all of VRAM (1024 x 512 at the context's scale), so the
  * frame is the whole scaled picture; for the workloads it is every frame
- * they show.
+ * they show; for mesh and mesh-full every frame, and with it every draw's
+ * result, the error details, the frame's statistics (jb_frame_stats) and
+ * the draw IDs (jb_frame_ids) or depths (jb_frame_depth) of the frames
+ * that have them.
  *
  *   determinism_threads [--record] EXPECTED SEED_TRACE...
  *
@@ -938,9 +949,295 @@ static uint64_t source_workload(const wl_info *wl, int frames, int scale, int op
 }
 
 /* ------------------------------------------------------------------------ */
+/* mesh and mesh-full: friendly 3D frames of large meshes */
+
+enum { GRID = 24, GRID_FACES = (GRID - 1) * (GRID - 1), MESH_FRAMES = 4 };
+
+typedef struct {
+    jb_gte_vec pos[GRID * GRID];
+    uint32_t col[GRID * GRID];
+    uint8_t uv[2 * GRID * GRID];
+    jb_mesh_face face[GRID_FACES + 1];
+    jb_gte_vec cube_pos[8];
+    jb_mesh_face cube_face[6];
+    jb_texture tex;
+    jb_material mat[3];
+    jb_mesh grid, cube;
+} mesh_scene;
+
+static void mesh_build(mesh_scene *m)
+{
+    static const uint16_t cube[6][4] = {{0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1},
+                                        {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3}};
+    int i, j, n = 0;
+
+    memset(m, 0, sizeof *m);
+    for (j = 0; j < GRID; ++j)
+        for (i = 0; i < GRID; ++i) {
+            int k = j * GRID + i;
+
+            m->pos[k].x = (int16_t)((i - GRID / 2) * 40);
+            m->pos[k].z = (int16_t)((j - GRID / 2) * 40);
+            m->pos[k].y = (int16_t)(((i * 37 + j * 91) % 23 - 11) * 4 + (i * j) % 7);
+            m->col[k] = JB_RGB(40 + (i * 9) % 200, 60 + (j * 13) % 180, 90 + (i * j) % 150);
+            m->uv[2 * k] = (uint8_t)((i * 5) % 64);
+            m->uv[2 * k + 1] = (uint8_t)((j * 7) % 64);
+        }
+    for (j = 0; j + 1 < GRID; ++j)
+        for (i = 0; i + 1 < GRID; ++i) {
+            jb_mesh_face *f = &m->face[n++];
+            uint16_t a = (uint16_t)(j * GRID + i);
+
+            f->v[0] = a;
+            f->v[1] = (uint16_t)(a + 1);
+            f->v[2] = (uint16_t)(a + 1 + GRID);
+            f->v[3] = (uint16_t)(a + GRID);
+            /* Every fifth a triangle, each third face of another material. */
+            f->vertices = (uint16_t)((i + j) % 5 == 0 ? 3 : 4);
+            f->material = (uint16_t)((i * 3 + j) % 3);
+        }
+    for (i = 0; i < 8; ++i) {
+        m->cube_pos[i].x = (int16_t)(i & 1 ? 60 : -60);
+        m->cube_pos[i].y = (int16_t)(i & 2 ? 60 : -60);
+        m->cube_pos[i].z = (int16_t)(i & 4 ? 60 : -60);
+    }
+    for (i = 0; i < 6; ++i) {
+        for (j = 0; j < 4; ++j)
+            m->cube_face[i].v[j] = cube[i][j];
+        m->cube_face[i].vertices = 4;
+        m->cube_face[i].material = (uint16_t)(i % 2);
+    }
+    m->tex.page_x = 640;
+    m->tex.page_y = 0;
+    m->tex.depth = JB_TEX_4BIT;
+    m->tex.clut_x = 768;
+    m->tex.clut_y = 300;
+    m->tex.width = 64;
+    m->tex.height = 64;
+    m->mat[0].color = JB_RGB(200, 180, 160);
+    m->mat[1].texture = &m->tex;
+    m->mat[1].color = JB_RGB(128, 128, 128);
+    m->mat[2].color = JB_RGB(90, 160, 220);
+    m->mat[2].blend = JB_BLEND_HALF;
+    m->mat[2].unlit = 1;
+    m->mat[2].double_sided = 1;
+    m->grid.vertex_count = GRID * GRID;
+    m->grid.positions = m->pos;
+    m->grid.colors = m->col;
+    m->grid.uv = m->uv;
+    m->grid.face_count = GRID_FACES;
+    m->grid.faces = m->face;
+    m->grid.material_count = 3;
+    m->grid.materials = m->mat;
+    m->cube.vertex_count = 8;
+    m->cube.positions = m->cube_pos;
+    m->cube.face_count = 6;
+    m->cube.faces = m->cube_face;
+    m->cube.material_count = 2;
+    m->cube.materials = m->mat;
+}
+
+/* The texture's texels and palette into VRAM. */
+static void mesh_texture(run *r)
+{
+    static uint16_t texels[16 * 64], clut[16];
+    int i;
+
+    for (i = 0; i < 16 * 64; ++i)
+        texels[i] = (uint16_t)((i * 2654435761u) >> 16);
+    for (i = 0; i < 16; ++i)
+        clut[i] = (uint16_t)(i == 0 ? 0 : (i * 2 | (31 - i * 2) << 5 | (i * 7 % 31) << 10));
+    run_check(r, "jb_vram_load", jb_vram_load(r->jb, 640, 0, 16, 64, texels));
+    run_check(r, "jb_vram_load", jb_vram_load(r->jb, 768, 300, 16, 1, clut));
+}
+
+/* A call's result into the hash, and the next thread count when cycling. */
+static void mesh_result(run *r, jb_result got)
+{
+    r->h = hash_lane(r->h, (uint64_t)(int64_t)got);
+    maybe_cycle(r);
+}
+
+static void hash_string(run *r, const char *s)
+{
+    r->h = hash_bytes(r->h, (const uint8_t *)s, s != NULL ? strlen(s) : 0);
+}
+
+static void hash_stats(run *r)
+{
+    jb_stats st;
+    int k;
+
+    run_check(r, "jb_frame_stats", jb_frame_stats(r->jb, &st));
+    {
+        const int v[] = {st.frame, st.device_lost, st.draws, st.draws_recorded,
+                         st.draws_refused, st.console_draws, st.refused,
+                         st.first_refused_result, st.culled_back, st.culled_near,
+                         st.culled_far, st.culled_outside, st.empty, st.dropped_full, st.faces,
+                         st.faces_recorded, st.faces_clipped, st.faces_subdivided,
+                         st.billboards_clipped, st.lines3d_clipped, st.records,
+                         st.records_limit, st.records_background, st.records_scene,
+                         st.records_overlay, st.buckets, st.bucket_nearest,
+                         st.bucket_farthest};
+
+        for (k = 0; k < (int)(sizeof v / sizeof v[0]); ++k)
+            r->h = hash_lane(r->h, (uint64_t)(int64_t)v[k]);
+    }
+    for (k = 0; k < JB_STATS_RESULTS; ++k)
+        r->h = hash_lane(r->h, (uint64_t)(int64_t)st.refused_results[k]);
+    hash_string(r, st.first_refused_function);
+    hash_string(r, st.first_refused_detail);
+}
+
+static uint64_t source_mesh(int full, int scale, int options, int threads, int cycling)
+{
+    static mesh_scene m;
+    jb_config c;
+    jb_result res = JB_ERROR_UNSUPPORTED;
+    run r = {0};
+    int f;
+
+    mesh_build(&m);
+    memset(&c, 0, sizeof c);
+    c.scale = scale;
+    c.threads = cycling ? cycle[0] : threads;
+    c.precise_vertices = options;
+    c.perspective_correct = options;
+    c.max_primitives = full ? 520 : 16384;
+    c.log = log_fn;
+    r.jb = jb_create(&c, &res);
+    if (r.jb == NULL) {
+        printf("FAIL jb_create at %dx, %d threads: %s\n", scale, threads, jb_result_string(res));
+        exit(2);
+    }
+    r.h = HASH_INIT;
+    r.cycling = cycling;
+    mesh_texture(&r);
+    for (f = 0; f < MESH_FRAMES; ++f) {
+        jb_camera cam;
+        jb_light light;
+        jb_mesh_draw d;
+        jb_billboard b;
+        jb_line3d l;
+        jb_rect rect;
+        jb_mat4 model[4];
+        const char *detail = NULL;
+
+        memset(&cam, 0, sizeof cam);
+        cam.eye.x = (float)(f * 40 - 60);
+        cam.eye.y = 260.0f;
+        cam.eye.z = -620.0f + (float)(f * 25);
+        cam.up.y = 1.0f;
+        cam.fov_y = 60.0f;
+        cam.z_near = 32.0f;
+        cam.z_far = 4096.0f;
+        run_check(&r, "jb_set_camera", jb_set_camera(r.jb, &cam));
+        memset(&light, 0, sizeof light);
+        light.direction.x = 0.4f;
+        light.direction.y = -1.0f;
+        light.direction.z = 0.3f;
+        light.color = JB_RGB(255, 240, 220);
+        light.intensity = 1.0f;
+        run_check(&r, "jb_set_light", jb_set_light(r.jb, 0, &light));
+        run_check(&r, "jb_set_ambient", jb_set_ambient(r.jb, JB_RGB(40, 40, 60)));
+        run_check(&r, "jb_set_fog",
+                  jb_set_fog(r.jb, JB_RGB(120, 90, 140), 300.0f, f == 1 ? 2400.0f : 0.0f));
+        run_check(&r, "jb_set_debug_ids", jb_set_debug_ids(r.jb, f == 1));
+        run_check(&r, "jb_set_depth_export", jb_set_depth_export(r.jb, f == 2));
+        run_check(&r, "jb_set_geometry",
+                  jb_set_geometry(r.jb, f == 3 ? JB_GEOMETRY_FLOAT : JB_GEOMETRY_GTE));
+        run_check(&r, "jb_begin_frame", jb_begin_frame(r.jb, JB_RGB(30, 20, 50)));
+
+        model[0] = jb_mat4_translate(0.0f, -40.0f, 300.0f);
+        model[1] = jb_mat4_trs((jb_vec3){-200.0f, -80.0f, 900.0f},
+                               (jb_vec3){0.0f, 0.3f * (float)f, 0.0f},
+                               (jb_vec3){2.5f, 1.0f, 2.5f});
+        model[2] = jb_mat4_trs((jb_vec3){cam.eye.x + 20.0f, cam.eye.y - 35.0f, cam.eye.z + 150.0f},
+                               (jb_vec3){0.25f, 0.1f * (float)f, 0.0f},
+                               (jb_vec3){1.0f, 1.0f, 1.0f});
+        model[3] = jb_mat4_trs((jb_vec3){-30.0f, 120.0f, 100.0f},
+                               (jb_vec3){0.1f * (float)f, 0.7f, 0.0f},
+                               (jb_vec3){1.0f, 1.0f, 1.0f});
+        memset(&d, 0, sizeof d);
+        d.mesh = &m.grid;
+        d.model = &model[0];
+        d.subdivision = f == 2 ? 16 : 0;
+        mesh_result(&r, jb_draw_mesh_ex(r.jb, &d));
+
+        memset(&b, 0, sizeof b);
+        b.texture = &m.tex;
+        b.position = (jb_vec3){40.0f, 120.0f, 200.0f};
+        b.width = 90.0f;
+        b.blend = JB_BLEND_ADD;
+        mesh_result(&r, jb_draw_billboard(r.jb, &b));
+
+        d.model = &model[1];
+        d.depth_bias = f == 3 ? 25.0f : 0.0f;
+        d.tint = f == 3 ? JB_RGB(200, 150, 100) : 0;
+        mesh_result(&r, jb_draw_mesh_ex(r.jb, &d));
+
+        memset(&l, 0, sizeof l);
+        l.a = (jb_vec3){-400.0f, 0.0f, -600.0f};
+        l.b = (jb_vec3){400.0f, 50.0f, 1500.0f};
+        l.color_a = JB_RGB(255, 255, 0);
+        l.color_b = JB_RGB(0, 255, 255);
+        mesh_result(&r, jb_draw_line3d(r.jb, &l));
+
+        d.mesh = &m.cube;
+        d.model = &model[3];
+        d.depth_bias = 0.0f;
+        d.tint = 0;
+        mesh_result(&r, jb_draw_mesh_ex(r.jb, &d));
+
+        /* Close to the eye: cut at the near plane, and larger than the
+           GPU draws, so split. */
+        d.mesh = &m.grid;
+        d.model = &model[2];
+        mesh_result(&r, jb_draw_mesh_ex(r.jb, &d));
+
+        memset(&rect, 0, sizeof rect);
+        rect.x = 8;
+        rect.y = 200;
+        rect.w = 120;
+        rect.h = 30;
+        rect.color = JB_RGB(10, 10, 10);
+        rect.blend = JB_BLEND_HALF;
+        mesh_result(&r, jb_draw_rect(r.jb, &rect));
+
+        r.h = hash_lane(r.h, (uint64_t)(int64_t)jb_end_frame(r.jb));
+        hash_string(&r, jb_error_string(r.jb));
+        r.h = hash_lane(r.h, (uint64_t)(int64_t)jb_check(r.jb, &detail));
+        hash_frame(&r);
+        hash_stats(&r);
+        if (f == 1) {
+            int w = 0, h = 0;
+            const uint32_t *ids = jb_frame_ids(r.jb, &w, &h);
+
+            if (ids == NULL)
+                run_check(&r, "jb_frame_ids", JB_ERROR_OUT_OF_MEMORY);
+            else
+                r.h = hash_bytes(r.h, (const uint8_t *)ids, (size_t)w * (size_t)h * 4);
+        }
+        if (f == 2) {
+            int w = 0, h = 0;
+            const float *z = jb_frame_depth(r.jb, &w, &h);
+
+            if (z == NULL)
+                run_check(&r, "jb_frame_depth", JB_ERROR_OUT_OF_MEMORY);
+            else
+                r.h = hash_bytes(r.h, (const uint8_t *)z, (size_t)w * (size_t)h * 4);
+        }
+    }
+    hash_vram(&r);
+    jb_destroy(r.jb);
+    free(r.pending);
+    return r.h;
+}
+
+/* ------------------------------------------------------------------------ */
 /* The cases */
 
-enum { SRC_RANDOM, SRC_FLOOD, SRC_SEED, SRC_WORKLOAD };
+enum { SRC_RANDOM, SRC_FLOOD, SRC_SEED, SRC_WORKLOAD, SRC_MESH };
 
 typedef struct {
     const char *name;
@@ -958,6 +1255,8 @@ static const source sources[] = {
     {"first-light", SRC_WORKLOAD, 0, 8, 1, &wl_first_light},
     {"heavy", SRC_WORKLOAD, 0, 3, 1, &wl_heavy},
     {"fill", SRC_WORKLOAD, 0, 2, 1, &wl_fill},
+    {"mesh", SRC_MESH, 0, 0, 1, NULL},
+    {"mesh-full", SRC_MESH, 1, 0, 1, NULL},
 };
 enum { SOURCES = sizeof sources / sizeof sources[0] };
 
@@ -968,6 +1267,7 @@ static uint64_t draw_case(const source *s, int scale, int options, int threads, 
     case SRC_RANDOM: return source_random(s->which, scale, options, threads, cut, cycling);
     case SRC_FLOOD: return source_flood(scale, options, threads, cut, cycling);
     case SRC_SEED: return source_seed(scale, options, threads, cut, cycling);
+    case SRC_MESH: (void)cut; return source_mesh(s->which, scale, options, threads, cycling);
     default: return source_workload(s->wl, s->frames, scale, options, threads, cycling);
     }
 }

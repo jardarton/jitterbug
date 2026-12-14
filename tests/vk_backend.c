@@ -243,9 +243,9 @@ static void compare_vram(const char *what)
 static uint8_t *frame_a, *frame_b, *rgba_a, *rgba_b;
 enum { FRAME_BYTES = JBI_VRAM_W * JBI_VRAM_H * 2 * JBI_MAX_SCALE * JBI_MAX_SCALE };
 
-/* backend.h's jbi_widen_fn written out a pixel at a time, as
-   jbi_frame_rgba widens (display.c; frame_widen checks it). */
-static void widen_each(const uint8_t *src, uint8_t *dst, size_t n, unsigned opaque)
+/* A row as jbi_frame_rgba widens it (display.c; frame_widen checks it), a
+   pixel at a time. */
+static void widen_row(const uint8_t *src, uint8_t *dst, size_t n, unsigned opaque)
 {
     for (size_t i = 0; i < n; ++i) {
         unsigned p = (unsigned)src[2 * i] | (unsigned)src[2 * i + 1] << 8;
@@ -255,6 +255,15 @@ static void widen_each(const uint8_t *src, uint8_t *dst, size_t n, unsigned opaq
         dst[4 * i + 2] = (uint8_t)(((p >> 10) & 31) << 3 | ((p >> 10) & 31) >> 2);
         dst[4 * i + 3] = (uint8_t)(opaque | (p >> 15) * 255u);
     }
+}
+
+/* backend.h's jbi_widen_fn written out with widen_row. */
+static void widen_each(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
+                       size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
+{
+    (void)user;
+    for (size_t k = 0; k < rows; ++k)
+        widen_row(src + k * src_pitch, dst + k * dst_pitch, n, opaque);
 }
 
 /*
@@ -276,7 +285,7 @@ static void compare_scanout_rgba(int x, int y, int w, int h, int rgb24, const ch
         int wb, hb;
 
         ++checks;
-        if (vk->scanout_rgba(vk, x, y, w, h, rgb24, widen_each, 255u, rgba_b, &wb, &hb) != 0) {
+        if (vk->scanout_rgba(vk, x, y, w, h, rgb24, widen_each, NULL, 255u, rgba_b, &wb, &hb) != 0) {
             snprintf(msg, sizeof msg, "%s: scanout_rgba (%d, %d) %dx%d rgb24 %d: a 24-bit area "
                      "not declined", what, x, y, w, h, rgb24);
             fail(msg);
@@ -287,9 +296,9 @@ static void compare_scanout_rgba(int x, int y, int w, int h, int rgb24, const ch
         size_t n = (size_t)wa * ha;
         int wb = -1, hb = -1, r;
 
-        widen_each(frame_a, rgba_a, n, opaque);
+        widen_row(frame_a, rgba_a, n, opaque);
         memset(rgba_b, 0xa5, n * 4);
-        r = vk->scanout_rgba(vk, x, y, w, h, rgb24, widen_each, opaque, rgba_b, &wb, &hb);
+        r = vk->scanout_rgba(vk, x, y, w, h, rgb24, widen_each, NULL, opaque, rgba_b, &wb, &hb);
         ++checks;
         if (r != 1 || wb != wa || hb != ha) {
             snprintf(msg, sizeof msg, "%s: scanout_rgba (%d, %d) %dx%d rgb24 %d opaque %u: %d %dx%d, "
@@ -6703,7 +6712,7 @@ static int failed_rgba_black(jbi_backend *b)
 
         memset(rgba_b, 0xa5, (size_t)640 * 480 * 4);
         if (b->scanout_rgba == NULL ||
-            b->scanout_rgba(b, 0, 0, 320, 240, 0, widen_each, opaque, rgba_b, &w, &h) != 1 ||
+            b->scanout_rgba(b, 0, 0, 320, 240, 0, widen_each, NULL, opaque, rgba_b, &w, &h) != 1 ||
             w != 640 || h != 480)
             return 0;
         for (size_t i = 0; i < (size_t)w * h; ++i)

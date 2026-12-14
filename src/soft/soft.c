@@ -851,6 +851,7 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->base.checkpoint_begin = soft_checkpoint_begin;
     s->base.checkpoint_rollback = soft_checkpoint_rollback;
     s->base.scanout = jbi_soft_scanout;
+    s->base.scanout_rgba = jbi_soft_scanout_rgba;
     s->base.depth = soft_depth;
     s->base.depth_scanout = jbi_soft_depth_scanout;
     s->test.plane_size = test_plane_size;

@@ -48,6 +48,7 @@
 #endif
 
 #include "api/api.h"
+#include "soft/workers.h"
 #include "raster/policy.h"
 #include "core/alloc.h"
 
@@ -245,14 +246,73 @@ static void widen555_mask(const uint8_t *restrict src, uint8_t *restrict dst, si
     widen555(src, dst, n, 0u);
 }
 
-/* backend.h's jbi_widen_fn, for a backend that widens as it reads a frame
-   out (scanout_rgba): the same bytes as jbi_frame_rgba's. */
-static void widen_rows(const uint8_t *src, uint8_t *dst, size_t n, unsigned opaque)
+/* Rows of a frame to widen (widen_rows), and the pixels from which they
+   are shared between workers. */
+typedef struct widen_job {
+    const uint8_t *src;
+    uint8_t *dst;
+    size_t src_pitch, dst_pitch, n;
+    unsigned opaque;
+} widen_job;
+
+enum { WIDEN_SHARED = 1 << 20 };
+
+/* Rows first..first+count-1 (jbi_pool_ordered's work: each row is its own,
+   whoever widens it). */
+static void widen_band(void *ctx, int worker, int first, int count)
 {
-    if (opaque)
-        widen555_opaque(src, dst, n);
-    else
-        widen555_mask(src, dst, n);
+    const widen_job *j = (const widen_job *)ctx;
+    const uint8_t *src = j->src + (size_t)first * j->src_pitch;
+    uint8_t *dst = j->dst + (size_t)first * j->dst_pitch;
+    size_t rows = (size_t)count, k;
+
+    (void)worker;
+    if (j->src_pitch == 2 * j->n && j->dst_pitch == 4 * j->n) {
+        /* Rows end to end: one run. */
+        rows *= j->n;
+        if (j->opaque)
+            widen555_opaque(src, dst, rows);
+        else
+            widen555_mask(src, dst, rows);
+        return;
+    }
+    for (k = 0; k < rows; ++k, src += j->src_pitch, dst += j->dst_pitch) {
+        if (j->opaque)
+            widen555_opaque(src, dst, j->n);
+        else
+            widen555_mask(src, dst, j->n);
+    }
+}
+
+/* backend.h's jbi_widen_fn, for a backend that widens as it reads a frame
+   out (scanout_rgba): the same bytes as jbi_frame_rgba's, the rows shared
+   between the context's workers (src/api/pool.c) for a frame of
+   WIDEN_SHARED pixels or more. user: the context. */
+static void widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
+                       size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
+{
+    jb_context *jb = (jb_context *)user;
+    widen_job j;
+    int workers;
+
+    j.src = src;
+    j.dst = dst;
+    j.src_pitch = src_pitch;
+    j.dst_pitch = dst_pitch;
+    j.n = n;
+    j.opaque = opaque;
+    if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED) {
+        jbi_pool *pool = jbi_api_pool(jb, &workers);
+
+        if (pool != NULL) {
+            int chunk = (int)(rows / (4 * (size_t)workers));
+
+            jbi_pool_ordered(pool, workers, (int)rows, chunk < 1 ? 1 : chunk, widen_band, NULL,
+                             &j);
+            return;
+        }
+    }
+    widen_band(&j, 0, 0, (int)rows);
 }
 
 void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
@@ -345,7 +405,7 @@ const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int 
     f = a->frame;
     if (a->display_off ||
         !jbi_scanout_rgba(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24, widen_rows,
-                          a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u, f, &fw, &fh)) {
+                          jb, a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u, f, &fw, &fh)) {
         format = jbi_scanout(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
                              !a->display_off, f, &fw, &fh, &stride);
         jbi_frame_rgba(f, (size_t)fw * (size_t)fh, format, !a->display_off, a->frame_alpha);

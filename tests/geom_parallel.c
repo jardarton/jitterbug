@@ -13,7 +13,8 @@
  * calling thread as on the workers), with the pool a backend without one
  * gets from the context (a software backend made to look like one), and
  * into frames too small for what is drawn (jb_config.max_primitives), so
- * that a draw stops part of the way through. A hash covers every call's
+ * that a draw stops part of the way through; at 1x, 2x and 4x, where
+ * jb_frame's widening is shared between the workers too (display.c). A hash covers every call's
  * result, the error details, the frames' RGBA bytes, statistics
  * (jb_frame_stats), draw IDs and depths, and the 1x VRAM; every run must
  * match the one-thread run of its frames, and the runs with workers must
@@ -277,7 +278,7 @@ int main(void)
 
     build();
     for (full = 0; full <= 1; ++full)
-        for (scale = 1; scale <= 2; ++scale)
+        for (scale = 1; scale <= 4; scale *= 2)
             for (options = 0; options <= 1; ++options) {
                 uint64_t want = run(&one, scale, options, full, &used);
 

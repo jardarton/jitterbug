@@ -287,6 +287,6 @@ int jbi_scanout(jb_context *ctx, int x, int y, int w, int h, int rgb24, int enab
 /* backend.h's scanout_rgba, shown: 0 where the backend has none or the
    area is 24-bit, having done nothing. */
 int jbi_scanout_rgba(jb_context *ctx, int x, int y, int w, int h, int rgb24, jbi_widen_fn widen,
-                     unsigned opaque, uint8_t *rgba, int *width, int *height);
+                     void *user, unsigned opaque, uint8_t *rgba, int *width, int *height);
 
 #endif

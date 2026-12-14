@@ -740,7 +740,8 @@ typedef struct {
     size_t stride; /* the frame's row, in bytes */
     uint32_t pitch; /* the readback buffer's, in words */
     uint32_t n, w;  /* the scale; 24-bit: the display pixels a row */
-    jbi_widen_fn widen; /* scanout_rgba's, with opaque */
+    jbi_widen_fn widen; /* scanout_rgba's, with its user and opaque */
+    void *user;
     unsigned opaque;
 } frame_rows;
 
@@ -759,20 +760,15 @@ static void out_15(void *user, uint32_t r, uint32_t count, const uint8_t *from)
 }
 
 /* 15-bit rows widened to RGBA8 as they are read (scanout_rgba): rows of
-   f->stride bytes, w N pixels each, in one run where no row was rounded
-   up. */
+   f->stride bytes, w N pixels each, from rows of the readback buffer's
+   pitch, all of the run in one call. */
 static void out_rgba(void *user, uint32_t r, uint32_t count, const uint8_t *from)
 {
     const frame_rows *f = user;
     size_t wn = (size_t)f->w * f->n;
-    uint8_t *d = f->frame + r * f->stride;
 
-    if ((size_t)f->pitch * 2 == wn) {
-        f->widen(from, d, count * wn, f->opaque);
-        return;
-    }
-    for (uint32_t k = 0; k < count; ++k, d += f->stride, from += f->pitch * 4)
-        f->widen(from, d, wn, f->opaque);
+    f->widen(f->user, from, (size_t)f->pitch * 4, f->frame + r * f->stride, f->stride, count, wn,
+             f->opaque);
 }
 
 /* 24-bit 1x rows: above 1x each display pixel's three bytes N times, and
@@ -847,8 +843,8 @@ int jbi_vk_op_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_
    widened as its rows are read back (out_rgba), black (A opaque) where
    the device failed, as scanout's zeros widened. */
 int jbi_vk_op_scanout_rgba(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_mode,
-                           jbi_widen_fn widen, unsigned opaque, uint8_t *rgba, int *width,
-                           int *height)
+                           jbi_widen_fn widen, void *user, unsigned opaque, uint8_t *rgba,
+                           int *width, int *height)
 {
     jbi_vk *s = (jbi_vk *)b;
     frame_rows f;
@@ -864,6 +860,7 @@ int jbi_vk_op_scanout_rgba(jbi_backend *b, int x0, int y0, int w0, int h0, int r
     f.n = (uint32_t)n;
     f.w = (uint32_t)w;
     f.widen = widen;
+    f.user = user;
     f.opaque = opaque;
     if (!pack_15(s, x, y, w, h, out_rgba, &f))
         for (size_t i = 0; i < (size_t)w * n * h * n; ++i) {

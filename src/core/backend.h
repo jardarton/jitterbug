@@ -37,10 +37,13 @@ enum { JBI_SCANOUT_BGR555 = 0, JBI_SCANOUT_RGB24 = 1 };
 typedef struct jbi_backend jbi_backend;
 typedef struct jbi_pool jbi_pool; /* src/soft/workers.h */
 
-/* n 15-bit pixels at src (scanout's, below) widened into 4n bytes of
-   RGBA8 at dst, A opaque (255 or 0) or'ed with each pixel's mask bit as
-   0xff (jb_frame's, src/api/display.c); src and dst do not overlap. */
-typedef void (*jbi_widen_fn)(const uint8_t *src, uint8_t *dst, size_t n, unsigned opaque);
+/* rows rows of n 15-bit pixels (scanout's, below), src_pitch bytes apart
+   from src, widened into rows of 4n bytes of RGBA8, dst_pitch bytes apart
+   from dst, A opaque (255 or 0) or'ed with each pixel's mask bit as 0xff
+   (jb_frame's, src/api/display.c, which may share the rows between
+   workers); src and dst do not overlap. user: scanout_rgba's. */
+typedef void (*jbi_widen_fn)(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
+                             size_t dst_pitch, size_t rows, size_t n, unsigned opaque);
 typedef struct jbi_backend_test jbi_backend_test;
 
 struct jbi_backend {
@@ -141,15 +144,16 @@ struct jbi_backend {
     /*
      * Optional (NULL: none), for jb_frame: a scanout shown (enabled 1)
      * whose display area is 15-bit (scanout's rgb24 0, or an area that
-     * jbi_display_area makes 15-bit) written straight as RGBA8, each run
-     * of n of the 15-bit pixels scanout would write widened by widen(src,
-     * dst, n, opaque) into rgba, rows of *width x 4 bytes, with no copy of
-     * the 15-bit frame between: as scanout followed by jbi_frame_rgba, in
-     * place of both. Returns 1 having done so; 0 for a 24-bit area, having
-     * done nothing (the caller then calls scanout).
+     * jbi_display_area makes 15-bit) written straight as RGBA8, the 15-bit
+     * pixels scanout would write widened by widen(user, ...) a run of rows
+     * at a time (each the same columns of some rows) into rgba, rows of
+     * *width x 4 bytes, with no copy of the 15-bit frame between: as
+     * scanout followed by jbi_frame_rgba, in place of both. Returns 1
+     * having done so; 0 for a 24-bit area, having done nothing (the caller
+     * then calls scanout).
      */
     int (*scanout_rgba)(jbi_backend *b, int x, int y, int w, int h, int rgb24, jbi_widen_fn widen,
-                        unsigned opaque, uint8_t *rgba, int *width, int *height);
+                        void *user, unsigned opaque, uint8_t *rgba, int *width, int *height);
 
     /*
      * Depth export (src/raster/depth.h, include/jitterbug.h's

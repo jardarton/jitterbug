@@ -90,6 +90,55 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
 }
 
 /*
+ * backend.h's scanout_rgba: a shown 15-bit area widened straight out of
+ * the plane it is drawn in (the scaled VRAM above 1x, the 1x one at 1x),
+ * with no copy of the 15-bit frame first: the bytes scanout followed by
+ * jbi_frame_rgba gives. Row r of the frame is row (y N + r) mod 512 N of
+ * the plane (y wrapping at 512, each row N times), and its columns start
+ * at x N, wrapping at the plane's width: at most two runs of rows (the
+ * plane's bottom edge) by two of columns (its right edge), each given to
+ * widen whole.
+ */
+int jbi_soft_scanout_rgba(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_mode,
+                          jbi_widen_fn widen, void *user, unsigned opaque, uint8_t *rgba,
+                          int *width, int *height)
+{
+    jbi_soft *s = (jbi_soft *)b;
+    int w, h, rgb24, n = s->scale;
+    const uint16_t *plane;
+    size_t hw, rows, wn, start, first, r0, r;
+    size_t stride;
+
+    jbi_display_area(w0, h0, rgb24_mode, &w, &h, &rgb24);
+    if (rgb24)
+        return 0;
+    jbi_policy_scanout(&s->policy, x0, y0, w, h, 0, 1);
+    plane = n > 1 ? s->hvram : s->vram;
+    hw = (size_t)JBI_VRAM_W * n;
+    rows = (size_t)JBI_VRAM_H * n;
+    wn = (size_t)w * n;
+    stride = wn * 4;
+    start = (size_t)(x0 & (JBI_VRAM_W - 1)) * n;
+    first = start + wn > hw ? hw - start : wn;
+    r0 = (size_t)(y0 & (JBI_VRAM_H - 1)) * n;
+    for (r = 0; r < (size_t)h * n;) {
+        size_t at = (r0 + r) % rows, count = (size_t)h * n - r;
+        const uint8_t *src = (const uint8_t *)(plane + at * hw);
+        uint8_t *dst = rgba + r * stride;
+
+        if (count > rows - at)
+            count = rows - at; /* up to the plane's bottom edge */
+        widen(user, src + start * 2, hw * 2, dst, stride, count, first, opaque);
+        if (first < wn)
+            widen(user, src, hw * 2, dst + first * 4, stride, count, wn - first, opaque);
+        r += count;
+    }
+    *width = w * n;
+    *height = h * n;
+    return 1;
+}
+
+/*
  * The depth of the display area (backend.h, depth_scanout): each scaled
  * pixel's from the plane where its 1x column lies in the window, else
  * +INFINITY; rows and columns wrap at the VRAM edges as the picture's do.

@@ -121,6 +121,9 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
 /* scanout.c */
 int jbi_soft_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
                      void *pixels, int *width, int *height, int *stride);
+int jbi_soft_scanout_rgba(jbi_backend *b, int x, int y, int w, int h, int rgb24,
+                          jbi_widen_fn widen, void *user, unsigned opaque, uint8_t *rgba,
+                          int *width, int *height);
 void jbi_soft_depth_scanout(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst);
 
 #endif

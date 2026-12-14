@@ -443,7 +443,7 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
 int jbi_vk_op_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int enabled,
                       void *pixels, int *width, int *height, int *stride);
 int jbi_vk_op_scanout_rgba(jbi_backend *b, int x, int y, int w, int h, int rgb24,
-                           jbi_widen_fn widen, unsigned opaque, uint8_t *rgba, int *width,
+                           jbi_widen_fn widen, void *user, unsigned opaque, uint8_t *rgba, int *width,
                            int *height);
 /* Depth export (backend.h, depth_scanout; read_depth). */
 void jbi_vk_op_depth_scanout(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst);

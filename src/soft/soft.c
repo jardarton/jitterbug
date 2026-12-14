@@ -525,6 +525,16 @@ static int start_threads(jbi_soft *s, int threads)
     return threads < 1 ? 1 : threads;
 }
 
+/* backend.h's pool: the rasterising workers, idle between the backend's
+   calls. */
+static jbi_pool *soft_pool(jbi_backend *b, int *workers)
+{
+    jbi_soft *s = (jbi_soft *)b;
+
+    *workers = s->pool != NULL && s->threads > 1 ? s->threads : 1;
+    return *workers > 1 ? s->pool : NULL;
+}
+
 static int soft_set_threads(jbi_backend *b, int threads)
 {
     jbi_soft *s = (jbi_soft *)b;
@@ -827,6 +837,7 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->base.configure = soft_configure;
     s->base.threads = soft_threads;
     s->base.set_threads = soft_set_threads;
+    s->base.pool = soft_pool;
     s->base.set_exact_1x = soft_set_exact_1x;
     s->base.set_clut_cache = soft_set_clut_cache;
     s->base.clear_cache = soft_clear_cache;

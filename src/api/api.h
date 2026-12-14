@@ -30,6 +30,8 @@
  *   debug.c    debug draw IDs: jb_set_debug_ids, jb_frame_ids, labels and
  *              the draws' descriptions (jb_debug_record)
  *   stats.c    the frame's statistics (jb_frame_stats): what the draws did
+ *   pool.c     the workers of the friendly level's parallel work (mesh
+ *              faces, jb_frame's widening): the backend's or the context's
  *   png.c      PNG files: jb_png_write, jb_frame_save_png
  */
 #ifndef JBI_API_API_H
@@ -125,6 +127,14 @@ struct jbi_api {
     jbi_scene scene;
 
     int threads; /* jb_config.threads as last set: 0 for one per CPU */
+
+    /* Workers for the friendly level's parallel work (pool.c): the
+       context's own pool, for a backend without one (NULL until wanted),
+       the workers it has, and the most asked for. */
+    struct jbi_pool *pool;
+    int pool_workers, pool_tried;
+    /* The tests' knobs (jbi_api_parallel_test; 0 for the defaults). */
+    int par_min_faces, par_chunk, par_poison;
 
     /* Textures placed in VRAM (texture.c): owned. */
     struct jbi_textures *textures;
@@ -346,5 +356,24 @@ void jbi_stats_refused(jb_context *jb, jb_result r);
 void jbi_frame_init(jb_context *jb, const jb_config *c);
 /* And of jb_destroy. */
 void jbi_frame_free(jb_context *jb);
+
+/*
+ * The workers the friendly level's parallel work runs on (pool.c): the
+ * backend's own (backend.h, pool) or, for a backend without, the
+ * context's, made when first wanted; *workers how many, the caller
+ * included. NULL (*workers 1) for the calling thread alone.
+ * jbi_api_pool_free: the context's pool joined and freed (jb_destroy).
+ */
+struct jbi_pool *jbi_api_pool(jb_context *jb, int *workers);
+void jbi_api_pool_free(jb_context *jb);
+
+/*
+ * For tests: mesh draws of min_faces faces or more go to the workers
+ * (draw3d.c; 0 for the default threshold) in chunks of chunk faces (0 for
+ * the default), and with poison not 0 the private GTE's data registers
+ * are overwritten before every face, billboard and 3D line, which must
+ * change nothing.
+ */
+void jbi_api_parallel_test(jb_context *jb, int min_faces, int chunk, int poison);
 
 #endif

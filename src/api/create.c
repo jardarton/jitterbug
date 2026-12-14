@@ -372,6 +372,7 @@ void jb_destroy(jb_context *jb)
 {
     if (jb == NULL)
         return;
+    jbi_api_pool_free(jb);
     jbi_meshes_destroy(jb);
     jbi_textures_destroy(jb);
     jbi_frame_free(jb);

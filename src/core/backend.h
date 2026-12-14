@@ -35,6 +35,7 @@ typedef struct jbi_mask {
 enum { JBI_SCANOUT_BGR555 = 0, JBI_SCANOUT_RGB24 = 1 };
 
 typedef struct jbi_backend jbi_backend;
+typedef struct jbi_pool jbi_pool; /* src/soft/workers.h */
 
 /* n 15-bit pixels at src (scanout's, below) widened into 4n bytes of
    RGBA8 at dst, A opaque (255 or 0) or'ed with each pixel's mask bit as
@@ -60,6 +61,16 @@ struct jbi_backend {
      * it could not be done, with the old threads kept.
      */
     int (*set_threads)(jbi_backend *b, int threads);
+    /*
+     * Optional (NULL: the backend has no CPU workers of its own): the pool
+     * of workers the backend rasterises with, for the friendly level's
+     * own parallel work (src/api/pool.c: mesh geometry, frame widening),
+     * which never runs while the backend is using it; *workers the
+     * workers it uses, the caller included. NULL (with *workers 1) when it
+     * draws on the calling thread alone. A backend without this hook gets
+     * a pool the context makes itself, sized by its threads.
+     */
+    jbi_pool *(*pool)(jbi_backend *b, int *workers);
     /* jbi_config.exact_1x, changed at run time. */
     void (*set_exact_1x)(jbi_backend *b, int exact);
     /*

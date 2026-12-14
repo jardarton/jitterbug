@@ -127,6 +127,62 @@ struct jbi_geom_poly;
 jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const struct jbi_geom_poly *p,
                               int count);
 
+/*
+ * Capture: what recording would do, kept for the calling thread to do
+ * later in order (draw3d.c's faces on worker threads, src/api/pool.c).
+ * A capture is a list of events: REC, a record (rec[index], made as the
+ * frame would make it, from its template and piece) for scene bucket
+ * where; WHY, the statistics' reasons (bits, stats.h) for a primitive
+ * that recorded nothing; MARK, the caller's own (bits: draw3d.c puts the
+ * face's notes there after each of its polygons). Making a capture reads
+ * the context (the frame's size and buffer, the draw's exponent) and
+ * writes nothing of it, so it may run on any thread while the calling
+ * thread waits or does the same; the capture's arrays are the caller's,
+ * sized beforehand (no allocation here). full: they had no room, and
+ * what was captured since the last mark is not to be used.
+ */
+enum { JBI_CAP_REC = 1, JBI_CAP_WHY, JBI_CAP_MARK };
+typedef struct jbi_cap_ev {
+    int kind; /* JBI_CAP_* */
+    int where;
+    unsigned bits;
+    int index; /* REC: in rec */
+} jbi_cap_ev;
+typedef struct jbi_capture {
+    jbi_cap_ev *ev;
+    jbi_record *rec;
+    int nev, ev_cap, nrec, rec_cap;
+    int full;
+} jbi_capture;
+
+/* jbi_frame_add_polys_persp (given 1) or the polygons of
+   jbi_frame_add_triangles (given as there), captured into cap, or
+   recorded with cap NULL. */
+jb_result jbi_frame_add_polys_cap(jb_context *jb, const char *fn, const int *where,
+                                  const jbi_record *const *tmpl,
+                                  const jbi_split_vertex *const *v, const int *n, int count,
+                                  int given, jbi_capture *cap);
+
+/* jbi_draw3d_add_face captured (cap not NULL): JB_OK, or
+   JB_ERROR_OUT_OF_MEMORY with cap->full when the capture had no room. */
+jb_result jbi_draw3d_add_face_cap(jb_context *jb, const char *fn, const struct jbi_geom_poly *p,
+                                  int count, jbi_capture *cap);
+/* A mark (above) after the events so far; 0 with cap->full set when there
+   is no room. */
+int jbi_capture_mark(jbi_capture *cap, unsigned bits);
+/*
+ * Events ev[0..n) of cap done as recording would have done them, on the
+ * calling thread: each REC's record added (jbi_frame_add_poly's record:
+ * its bucket's order, debug draw ID, statistics), each WHY given to the
+ * statistics, each MARK's bits into *bits. At the first record that
+ * cannot be added (a full frame: the failure latched as recording latches
+ * it), the rest up to the next MARK is dropped as recording drops the
+ * rest of a primitive and the polygons after it, *bits gets that MARK's,
+ * and the failure is returned; else JB_OK.
+ */
+jb_result jbi_capture_replay(jb_context *jb, const char *fn, const jbi_capture *cap, int first,
+                             int n, unsigned *bits);
+
 /* A line from a to b the same way (jbi_split_line), from tmpl's u.line
    gouraud and blend; flat takes a's colour. */
 jb_result jbi_frame_add_line(jb_context *jb, const char *fn, int where, const jbi_record *tmpl,

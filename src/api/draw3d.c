@@ -205,6 +205,12 @@ static void face_poly(const jbi_geom_poly *p, jbi_split_vertex *v, jbi_record *t
    output for overlapping one the other output draws. */
 jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_poly *p, int count)
 {
+    return jbi_draw3d_add_face_cap(jb, fn, p, count, NULL);
+}
+
+jb_result jbi_draw3d_add_face_cap(jb_context *jb, const char *fn, const jbi_geom_poly *p,
+                                  int count, jbi_capture *cap)
+{
     jbi_split_vertex v[2][JBI_GEOM_POLY_MAX];
     jbi_record tmpl[2];
     const jbi_split_vertex *pv[2];
@@ -212,9 +218,9 @@ jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_pol
     int k, n[2], where[2];
 
     if (count == 2 && p[0].passes != 0 && p[1].passes != 0 && p[0].passes != p[1].passes) {
-        jb_result r = jbi_draw3d_add_face(jb, fn, &p[0], 1);
+        jb_result r = jbi_draw3d_add_face_cap(jb, fn, &p[0], 1, cap);
 
-        return r != JB_OK ? r : jbi_draw3d_add_face(jb, fn, &p[1], 1);
+        return r != JB_OK ? r : jbi_draw3d_add_face_cap(jb, fn, &p[1], 1, cap);
     }
     for (k = 0; k < count; k++) {
         face_poly(&p[k], v[k], &tmpl[k]);
@@ -231,17 +237,26 @@ jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_pol
     }
     if (count == 1 && p->exact && p->n == 4) {
         /* The console's quad: whole when its two triangles (cyclic 0 1 3
-           and 1 3 2) meet the GPU's limits, else the two triangles. */
+           and 1 3 2) meet the GPU's limits, else the two triangles (as
+           jbi_frame_add_triangles takes them). */
         jbi_split_vertex a[3], b[3];
+        const jbi_split_vertex *ab[2];
+        int three[2] = {3, 3};
 
         if (jbi_split_triangle_fits(&v[0][0], &v[0][1], &v[0][3]) &&
-            jbi_split_triangle_fits(&v[0][1], &v[0][3], &v[0][2]))
-            return jbi_frame_add_poly_persp(jb, fn, p->bucket, &tmpl[0], v[0], 4);
+            jbi_split_triangle_fits(&v[0][1], &v[0][3], &v[0][2])) {
+            n[0] = 4;
+            return jbi_frame_add_polys_cap(jb, fn, where, pt, pv, n, 1, 1, cap);
+        }
         a[0] = v[0][0], a[1] = v[0][1], a[2] = v[0][3];
         b[0] = v[0][1], b[1] = v[0][2], b[2] = v[0][3];
-        return jbi_frame_add_triangles(jb, fn, p->bucket, &tmpl[0], a, b, 1);
+        ab[0] = a;
+        ab[1] = b;
+        pt[1] = pt[0];
+        where[1] = where[0];
+        return jbi_frame_add_polys_cap(jb, fn, where, pt, ab, three, 2, 1, cap);
     }
-    return jbi_frame_add_polys_persp(jb, fn, where, pt, pv, n, count);
+    return jbi_frame_add_polys_cap(jb, fn, where, pt, pv, n, count, 1, cap);
 }
 
 /* jbi_geom_mesh_face's polygons into the frame: jbi_draw3d_add_face,

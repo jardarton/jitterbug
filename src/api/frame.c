@@ -219,6 +219,8 @@ typedef struct {
     const jbi_record *const *tmpl; /* by polygon */
     uint32_t flat[JBI_SPLIT_MAX_PRIM]; /* the colour of a flat primitive, by polygon */
     jb_result r;       /* the first failure */
+    jbi_capture *cap;  /* captured, not recorded (frame.h), or NULL */
+    int captured;      /* records captured */
 } adder;
 
 static uint32_t rgb_of(const jbi_split_vertex *v)
@@ -231,10 +233,39 @@ static int clamp_int(int64_t q)
     return q < -0x7fffffff ? -0x7fffffff : q > 0x7fffffff ? 0x7fffffff : (int)q;
 }
 
+/* A record captured (frame.h): a copy of tmpl, as copy_at makes it before
+   the frame gives it its place, ID and depth class. */
+static jbi_record *capture_record(adder *ad, int poly)
+{
+    jbi_capture *c = ad->cap;
+    jbi_cap_ev *e;
+    jbi_record *rec;
+
+    if (c->nev >= c->ev_cap || c->nrec >= c->rec_cap) {
+        c->full = 1;
+        ad->r = JB_ERROR_OUT_OF_MEMORY;
+        return NULL;
+    }
+    rec = &c->rec[c->nrec];
+    *rec = *ad->tmpl[poly];
+    rec->next = -1;
+    rec->zclass = 0;
+    rec->id = 0;
+    e = &c->ev[c->nev++];
+    e->kind = JBI_CAP_REC;
+    e->where = ad->where[poly];
+    e->bits = 0;
+    e->index = c->nrec++;
+    ++ad->captured;
+    return rec;
+}
+
 static jbi_record *piece_record(adder *ad, int poly)
 {
     if (ad->r != JB_OK)
         return NULL; /* the frame is full: the rest are dropped, once reported */
+    if (ad->cap != NULL)
+        return capture_record(ad, poly);
     return copy_at(ad->jb, ad->fn, ad->where[poly], ad->tmpl[poly], &ad->r);
 }
 
@@ -333,9 +364,8 @@ static void poly_piece(void *user, int poly, const jbi_split_vertex *v, int n, u
  * order (stats.c). Only called when nothing was recorded, so a primitive
  * that records costs nothing more.
  */
-static void why_nothing(jb_context *jb, const jbi_split_view *view,
-                        const jbi_record *const *tmpl, const jbi_split_vertex *const *v,
-                        const int *ns, int count)
+static unsigned why_nothing(const jbi_split_view *view, const jbi_record *const *tmpl,
+                            const jbi_split_vertex *const *v, const int *ns, int count)
 {
     const unsigned both = JBI_SPLIT_PASS_1X | JBI_SPLIT_PASS_PRECISE;
     unsigned why = 0, pass;
@@ -352,28 +382,34 @@ static void why_nothing(jb_context *jb, const jbi_split_view *view,
                            ? JBI_GEOM_NOTE_OUTSIDE
                            : JBI_GEOM_NOTE_EMPTY;
     }
-    jbi_stats_why(jb, why);
+    return why;
 }
 
 /* The polygons v[k] (ns[k] vertices each, count of them, each recorded at
    where[k] from tmpl[k]) as one primitive (split.h: passed through if all meet the
    limits, else clipped together); given: the vertices'
    perspective-correct attributes are the caller's
-   (jbi_split_view.perspective_given). */
+   (jbi_split_view.perspective_given). With cap, captured instead
+   (frame.h): the caller has checked the frame and the counts. */
 static jb_result add_polys(jb_context *jb, const char *fn, const int *where,
                            const jbi_record *const *tmpl, const jbi_split_vertex *const *v,
-                           const int *ns, int count, int given)
+                           const int *ns, int count, int given, jbi_capture *cap)
 {
     adder ad;
     jbi_split_view view;
     int k, before;
 
-    if (not_in_frame(jb, fn))
+    if (cap == NULL && not_in_frame(jb, fn))
         return JB_ERROR_INVALID_ARGUMENT;
     for (k = 0; k < count; ++k) {
-        if (ns[k] < 3 || ns[k] > JBI_SPLIT_MAX_IN)
+        if (ns[k] < 3 || ns[k] > JBI_SPLIT_MAX_IN) {
+            if (cap != NULL) {
+                cap->full = 1; /* left to the calling thread, which reports it */
+                return JB_ERROR_INVALID_ARGUMENT;
+            }
             return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: %d vertices is outside 3..%d",
                                 fn, ns[k], JBI_SPLIT_MAX_IN);
+        }
         ad.flat[k] = rgb_of(&v[k][0]);
     }
     ad.jb = jb;
@@ -381,25 +417,84 @@ static jb_result add_polys(jb_context *jb, const char *fn, const int *where,
     ad.where = where;
     ad.tmpl = tmpl;
     ad.r = JB_OK;
+    ad.cap = cap;
+    ad.captured = 0;
     view = jbi_frame_view(jb, tmpl[0]->textured);
     view.perspective_given = given;
+    if (cap != NULL) {
+        jbi_split_polys(&view, v, ns, count, poly_piece, &ad, NULL);
+        if (ad.r == JB_OK && ad.captured == 0) {
+            if (cap->nev >= cap->ev_cap) {
+                cap->full = 1;
+                return JB_ERROR_OUT_OF_MEMORY;
+            }
+            cap->ev[cap->nev].kind = JBI_CAP_WHY;
+            cap->ev[cap->nev].where = 0;
+            cap->ev[cap->nev].index = -1;
+            cap->ev[cap->nev++].bits = why_nothing(&view, tmpl, v, ns, count);
+        }
+        return ad.r;
+    }
     before = jb->api->frame_ot->count;
     jbi_split_polys(&view, v, ns, count, poly_piece, &ad, NULL);
     if (ad.r == JB_OK && jb->api->frame_ot->count == before)
-        why_nothing(jb, &view, tmpl, v, ns, count);
+        jbi_stats_why(jb, why_nothing(&view, tmpl, v, ns, count));
     return ad.r;
+}
+
+int jbi_capture_mark(jbi_capture *cap, unsigned bits)
+{
+    jbi_cap_ev *e;
+
+    if (cap->nev >= cap->ev_cap) {
+        cap->full = 1;
+        return 0;
+    }
+    e = &cap->ev[cap->nev++];
+    e->kind = JBI_CAP_MARK;
+    e->where = 0;
+    e->bits = bits;
+    e->index = -1;
+    return 1;
+}
+
+jb_result jbi_capture_replay(jb_context *jb, const char *fn, const jbi_capture *cap, int first,
+                             int n, unsigned *bits)
+{
+    int i;
+
+    for (i = first; i < first + n; ++i) {
+        const jbi_cap_ev *e = &cap->ev[i];
+        jb_result r;
+
+        if (e->kind == JBI_CAP_WHY) {
+            jbi_stats_why(jb, e->bits);
+        } else if (e->kind == JBI_CAP_MARK) {
+            *bits = e->bits;
+        } else if (copy_at(jb, fn, e->where, &cap->rec[e->index], &r) == NULL) {
+            /* Recording stops here: the rest of this primitive, and the
+               polygons after it up to the mark, are dropped. */
+            for (++i; i < first + n; ++i)
+                if (cap->ev[i].kind == JBI_CAP_MARK) {
+                    *bits = cap->ev[i].bits;
+                    break;
+                }
+            return r;
+        }
+    }
+    return JB_OK;
 }
 
 jb_result jbi_frame_add_poly(jb_context *jb, const char *fn, int where, const jbi_record *tmpl,
                              const jbi_split_vertex *v, int n)
 {
-    return add_polys(jb, fn, &where, &tmpl, &v, &n, 1, 0);
+    return add_polys(jb, fn, &where, &tmpl, &v, &n, 1, 0, NULL);
 }
 
 jb_result jbi_frame_add_poly_persp(jb_context *jb, const char *fn, int where,
                                    const jbi_record *tmpl, const jbi_split_vertex *v, int n)
 {
-    return add_polys(jb, fn, &where, &tmpl, &v, &n, 1, 1);
+    return add_polys(jb, fn, &where, &tmpl, &v, &n, 1, 1, NULL);
 }
 
 jb_result jbi_frame_add_triangles(jb_context *jb, const char *fn, int where,
@@ -414,7 +509,7 @@ jb_result jbi_frame_add_triangles(jb_context *jb, const char *fn, int where,
     v[1] = b;
     t[0] = t[1] = tmpl;
     at[0] = at[1] = where;
-    return add_polys(jb, fn, at, t, v, ns, 2, given);
+    return add_polys(jb, fn, at, t, v, ns, 2, given, NULL);
 }
 
 jb_result jbi_frame_add_polys_persp(jb_context *jb, const char *fn, const int *where,
@@ -424,7 +519,15 @@ jb_result jbi_frame_add_polys_persp(jb_context *jb, const char *fn, const int *w
     if (count < 1 || count > JBI_SPLIT_MAX_PRIM)
         return jbi_api_fail(jb, JB_ERROR_INVALID_ARGUMENT, "%s: %d polygons is outside 1..%d", fn,
                             count, JBI_SPLIT_MAX_PRIM);
-    return add_polys(jb, fn, where, tmpl, v, n, count, 1);
+    return add_polys(jb, fn, where, tmpl, v, n, count, 1, NULL);
+}
+
+jb_result jbi_frame_add_polys_cap(jb_context *jb, const char *fn, const int *where,
+                                  const jbi_record *const *tmpl,
+                                  const jbi_split_vertex *const *v, const int *n, int count,
+                                  int given, jbi_capture *cap)
+{
+    return add_polys(jb, fn, where, tmpl, v, n, count, given, cap);
 }
 
 static void line_piece(void *user, const jbi_split_vertex *a, const jbi_split_vertex *b)
@@ -462,6 +565,8 @@ jb_result jbi_frame_add_line(jb_context *jb, const char *fn, int where, const jb
     ad.tmpl = &tmpl;
     ad.flat[0] = rgb_of(a);
     ad.r = JB_OK;
+    ad.cap = NULL;
+    ad.captured = 0;
     view = jbi_frame_view(jb, 0);
     if (jbi_split_line(&view, a, b, line_piece, &ad) == 0)
         jbi_stats_why(jb, JBI_GEOM_NOTE_OUTSIDE);

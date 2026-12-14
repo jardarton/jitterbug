@@ -358,7 +358,7 @@ The threaded module costs nothing at 1 thread compared with the single-threaded 
 | 4 threads | 10.08 / 10.11 |
 | 8 threads | 8.64 / 8.61 |
 
-**Why the demo scales less than `jb-bench`:** geometry and submission run on one thread, taking about 6 ms per frame. At 3x, a fit gives about 8 ms serial and 7 ms parallel. Native builds scale about the same (18.7 → 10.0 ms at 4x on 16 threads in the 0.1.0 table above), so the limit is the serial/parallel work split rather than WebAssembly. On the browser's main thread, Emscripten also busy-waits instead of calling `Atomics.wait`; because waits are frame-sized and the caller is worker 0, the cost is one core spinning.
+**Why the demo scales less than `jb-bench`:** geometry and submission ran on one thread, taking about 6 ms per frame (since then, mesh faces run on the worker threads: [Mesh geometry and frame widening on worker threads](#mesh-geometry-and-frame-widening-on-worker-threads); not re-measured under WebAssembly). At 3x, a fit gives about 8 ms serial and 7 ms parallel. Native builds scale about the same (18.7 → 10.0 ms at 4x on 16 threads in the 0.1.0 table above), so the limit is the serial/parallel work split rather than WebAssembly. On the browser's main thread, Emscripten also busy-waits instead of calling `Atomics.wait`; because waits are frame-sized and the caller is worker 0, the cost is one core spinning.
 
 ### `jb-bench` in WebAssembly (Node), ms/frame
 
@@ -668,3 +668,117 @@ Max round-to-round spread: 5.5%.
 
 Max round-to-round spread: 18.4% (lavapipe's 1x rows are noise).
 
+## Mesh geometry and frame widening on worker threads
+
+Unreleased (after 0.8.1). A mesh draw of 16 faces or more on a context with more than one thread splits its faces between worker threads, and `jb_frame` shares the widening of frames of 1 Mpx or more between them ([design.md](design.md#software-backend-and-threading), [determinism.md](determinism.md#how-the-code-keeps-it)). Pixels and every stored hash are unchanged.
+
+- **Machine and load:** AMD Ryzen 7 7700X (8 cores, 16 threads) with Radeon 610M (RADV), Linux 6.18.66. The machine was shared and heavily loaded: load average at the start of the demo runs 7.3–24.1 (median 18.7), 11–43 during the `jb-bench` runs, 15.7–23.1 during the Vulkan runs. These are observations, not exact figures.
+- **Builds:** Release, no `-march`, `JB_WERROR=ON`, GCC 16.2.0 and Clang 21.1.8 from `nix develop`. Before: `1bdbac0` (0.8.1 plus a test fix). After: the change described here.
+- **Demo method:** a driver calling `dm_scene_draw` and `dm_scene_frame` directly (console switches, no subdivision), 20 warm-up frames, then 346 frames (every 8th frame of the 2,768-frame loop) at 1x and 3x and 120 frames (every 23rd) at 8x, timed with `CLOCK_MONOTONIC`; three interleaved rounds (scale, threads, before/after), best round reported. "Mesh draws" is the time inside `jb_draw_mesh_ex`; "`jb_frame` serial" is `jb_frame` minus the time its rasterising pool jobs took (scanout and widening, plus the shared widening after).
+- **`jb-bench` method:** `--workloads first-light,heavy,fill --scales 3,4,8 --threads 1,8,16 --options off --frames 60 --warmup 5 --max-time 3`, before and after interleaved, two rounds, minimum of the medians.
+
+### Where the time went before (demo, 3x, 8 threads, GCC)
+
+Measured with the same driver (wrapping the calls) and `perf` (`task-clock:u`, frame-pointer call graphs, the calling thread):
+
+| Part | ms per frame |
+|---|---:|
+| Whole frame | 7.06 |
+| `jb_draw_mesh_ex` (282 calls, about 12,500 faces, about 5,500 records) | 3.71 |
+| of which per-face geometry (`jbi_geom_face`: GTE, lighting, clipping) | about 2.6 |
+| of which splitter and record creation (`jbi_draw3d_add_face`) | about 0.95 |
+| of which per-draw checks and set-up, statistics, debug IDs | about 0.14 |
+| The demo's own work and palette writes | about 0.55 |
+| `jb_end_frame` (ordering-table walk: GP0 words, decode, queue policy, set-up) | 0.55 |
+| `jb_frame` rasterising (worker pool) | 1.99 |
+| `jb_frame` scanout and widening (serial) | 0.26 |
+
+The workers were idle for about 5.0 ms of the 7.06 ms (71%); at 1x for 91% of the frame. At 8x the serial scanout and widening were 2.0–2.3 ms (about 55% widening and 45% copying the 15-bit frame).
+
+### Demo, software backend, ms per frame
+
+| Compiler | Scale | Threads | Frame before | Frame after | Speed-up | Mesh draws before | Mesh draws after | `jb_frame` serial before | `jb_frame` serial after |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| clang | 1x | 1 | 7.42 | 7.77 | 0.95x | 5.11 | 5.39 | 0.04 | 0.03 |
+| clang | 1x | 4 | 7.97 | 5.23 | 1.53x | 5.32 | 2.57 | 0.04 | 0.03 |
+| clang | 1x | 8 | 8.58 | 5.90 | 1.46x | 5.28 | 1.94 | 0.04 | 0.04 |
+| clang | 1x | 16 | 9.25 | 5.70 | 1.62x | 4.99 | 2.02 | 0.04 | 0.04 |
+| clang | 3x | 1 | 16.22 | 17.51 | 0.93x | 5.02 | 5.21 | 9.66 | 10.66 |
+| clang | 3x | 4 | 11.70 | 6.72 | 1.74x | 5.27 | 1.98 | 0.32 | 0.23 |
+| clang | 3x | 8 | 7.29 | 4.70 | 1.55x | 4.02 | 1.49 | 0.24 | 0.20 |
+| clang | 3x | 16 | 8.54 | 5.65 | 1.51x | 4.17 | 1.51 | 0.25 | 0.21 |
+| clang | 8x | 4 | 20.24 | 16.23 | 1.25x | 4.17 | 1.79 | 2.04 | 0.91 |
+| clang | 8x | 8 | 16.38 | 12.74 | 1.29x | 4.01 | 1.51 | 2.00 | 0.85 |
+| clang | 8x | 16 | 16.22 | 12.05 | 1.35x | 4.10 | 1.52 | 2.05 | 0.82 |
+| gcc | 1x | 1 | 5.87 | 6.17 | 0.95x | 3.77 | 3.94 | 0.06 | 0.03 |
+| gcc | 1x | 4 | 5.00 | 3.32 | 1.51x | 3.61 | 1.85 | 0.06 | 0.03 |
+| gcc | 1x | 8 | 6.76 | 4.21 | 1.60x | 4.39 | 1.64 | 0.07 | 0.03 |
+| gcc | 1x | 16 | 8.39 | 5.69 | 1.48x | 4.38 | 1.73 | 0.08 | 0.03 |
+| gcc | 3x | 1 | 16.66 | 17.26 | 0.97x | 4.69 | 5.08 | 10.26 | 10.41 |
+| gcc | 3x | 4 | 11.96 | 9.61 | 1.24x | 5.01 | 2.55 | 0.34 | 0.30 |
+| gcc | 3x | 8 | 11.12 | 8.33 | 1.34x | 4.90 | 1.85 | 0.33 | 0.30 |
+| gcc | 3x | 16 | 13.05 | 9.43 | 1.38x | 4.74 | 1.85 | 0.36 | 0.30 |
+| gcc | 8x | 4 | 24.34 | 19.74 | 1.23x | 4.57 | 1.98 | 2.47 | 1.01 |
+| gcc | 8x | 8 | 20.19 | 17.20 | 1.17x | 4.67 | 1.85 | 2.51 | 1.03 |
+| gcc | 8x | 16 | 24.24 | 21.77 | 1.11x | 5.16 | 2.23 | 2.83 | 1.14 |
+
+The one-thread rows take the unchanged serial path; their 3–7% differences are load. Six alternating runs of 1x on one thread (GCC) gave best frames of 5.52 ms before and 5.54 ms after (mesh draws 3.57 and 3.61 ms).
+
+At 3x with 8 threads the mesh draws went from about 4.0 ms to 1.5 ms. What remains of them on the calling thread is the in-order replay of the captured records (about 0.5 ms), per-draw set-up and job start (282 draws a frame, 44 faces each on average, so each job is short), and the calling thread's own share of the faces.
+
+### `jb-bench`, software backend, GCC, ms per frame
+
+`jb-bench`'s workloads use the console-level API, so only `jb_frame` changes: the software backend widens straight from its VRAM plane at every scale, and at 4x and 8x (1.2 and 4.9 Mpx) the rows are shared between the workers.
+
+| Workload | Scale | Threads | Frame before | Frame after | `jb_frame` before | `jb_frame` after |
+|---|---|---|---:|---:|---:|---:|
+| `first-light` | 3x | 1 | 2.44 | 2.38 | 0.22 | 0.18 |
+| `first-light` | 3x | 8 | 0.74 | 0.72 | 0.19 | 0.16 |
+| `first-light` | 3x | 16 | 0.83 | 0.81 | 0.18 | 0.16 |
+| `first-light` | 4x | 1 | 4.02 | 4.00 | 0.42 | 0.42 |
+| `first-light` | 4x | 8 | 1.23 | 0.95 | 0.36 | 0.08 |
+| `first-light` | 4x | 16 | 1.29 | 1.05 | 0.34 | 0.07 |
+| `first-light` | 8x | 1 | 15.25 | 14.61 | 1.95 | 1.71 |
+| `first-light` | 8x | 8 | 4.95 | 3.97 | 1.69 | 0.74 |
+| `first-light` | 8x | 16 | 4.89 | 3.75 | 1.73 | 0.71 |
+| `heavy` | 3x | 1 | 7.76 | 7.62 | 0.26 | 0.22 |
+| `heavy` | 3x | 8 | 2.40 | 2.35 | 0.21 | 0.17 |
+| `heavy` | 3x | 16 | 2.71 | 2.44 | 0.22 | 0.17 |
+| `heavy` | 4x | 1 | 12.48 | 12.07 | 0.48 | 0.45 |
+| `heavy` | 4x | 8 | 3.64 | 3.34 | 0.39 | 0.11 |
+| `heavy` | 4x | 16 | 3.85 | 3.48 | 0.40 | 0.11 |
+| `heavy` | 8x | 1 | 41.83 | 41.67 | 2.12 | 1.83 |
+| `heavy` | 8x | 8 | 11.82 | 10.55 | 2.08 | 0.84 |
+| `heavy` | 8x | 16 | 11.19 | 9.99 | 2.07 | 0.81 |
+| `fill` | 3x | 1 | 11.10 | 11.03 | 0.23 | 0.20 |
+| `fill` | 3x | 8 | 2.78 | 2.84 | 0.21 | 0.18 |
+| `fill` | 3x | 16 | 2.55 | 2.85 | 0.21 | 0.24 |
+| `fill` | 4x | 1 | 18.21 | 18.03 | 0.46 | 0.46 |
+| `fill` | 4x | 8 | 4.57 | 4.31 | 0.37 | 0.13 |
+| `fill` | 4x | 16 | 4.32 | 4.17 | 0.41 | 0.12 |
+| `fill` | 8x | 1 | 65.62 | 64.86 | 1.99 | 1.69 |
+| `fill` | 8x | 8 | 17.08 | 16.01 | 1.92 | 0.82 |
+| `fill` | 8x | 16 | 13.88 | 12.95 | 1.88 | 0.78 |
+
+Clang showed the same pattern. Its second "after" round ran at load average 31–43 and was discarded; three further alternating rounds gave, best of each: `fill` 8x 8 threads 16.69 → 15.43 ms (`jb_frame` 2.00 → 0.84 ms), `heavy` 8x 8 threads 11.21 → 10.14 ms (`jb_frame` 1.78 → 0.80 ms), `fill` 3x 1 thread 9.94 → 9.90 ms.
+
+### Demo on Vulkan (RADV, Radeon 610M), GCC, ms per frame
+
+Vulkan contexts now get a pool of their own for mesh faces and widening, sized by `jb_config.threads`; with one thread nothing changes. Two interleaved rounds, best reported:
+
+| Compiler | Scale | Threads | Frame before | Frame after | Speed-up | Mesh draws before | Mesh draws after | `jb_frame` before | `jb_frame` after |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| gcc | 1x | 1 | 10.89 | 10.99 | 0.99x | 5.51 | 5.61 | 3.60 | 3.56 |
+| gcc | 1x | 8 | 10.97 | 7.82 | 1.40x | 5.44 | 2.22 | 3.57 | 3.54 |
+| gcc | 3x | 1 | 16.38 | 16.10 | 1.02x | 5.75 | 5.57 | 8.01 | 7.95 |
+| gcc | 3x | 8 | 16.05 | 12.72 | 1.26x | 5.46 | 1.98 | 7.91 | 7.89 |
+| gcc | 8x | 1 | 26.06 | 26.35 | 0.99x | 5.34 | 5.45 | 17.84 | 17.94 |
+| gcc | 8x | 8 | 26.47 | 22.58 | 1.17x | 5.52 | 2.08 | 17.98 | 17.34 |
+
+On Vulkan "`jb_frame`" is the whole call, mostly waiting for the device and reading back; at 8x with 8 threads it went from 17.98 to 17.34 ms with the widening shared.
+
+### What still runs on one thread
+
+- The ordering-table walk in `jb_end_frame` (about 0.55 ms for the demo), and console-level `jb_prim_*` submission, which is most of `jb-bench`'s single-thread time at 1x. Rasterising queued batches while the caller keeps submitting would overlap these; it needs the queue policy to track batches in flight and is not done.
+- Per-draw costs of mesh draws: the demo makes 282 draws a frame, and each one starts and closes a pool job and replays its records in order. Batching consecutive draws would need meshes to stay valid after `jb_draw_mesh` returns and a full frame to be reported later than the call that filled it, so it would need an opt-in API.
+- The program's own work.

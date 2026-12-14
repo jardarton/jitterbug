@@ -32,7 +32,7 @@ Header section: `Contexts`.
 - `jb_create(const jb_config *config, jb_result *result)` — allocates and resets a context (`config == NULL` selects all defaults: the software backend, 1x scale, 320x240 display, auto thread count, console options on/off as on hardware, GTE geometry path, 8192 frame primitive records, 1024 ordering-table buckets).
 - `jb_destroy(jb_context *jb)` — joins worker threads and frees all context memory.
 - **Custom allocator and logging:** pass `alloc`/`free`/`alloc_user` and `log`/`log_user` in `jb_config`. After warm-up (first `jb_begin_frame` and first `jb_frame` at a given scale/size), drawing a frame makes no allocations.
-- **Threading contract:** use a single `jb_context` from one thread at a time. Distinct contexts are completely independent and may run concurrently on different threads. Internal rasterisation worker threads are hidden inside calls and never invoke user callbacks.
+- **Threading contract:** use a single `jb_context` from one thread at a time. Distinct contexts are completely independent and may run concurrently on different threads. Internal worker threads (rasterising, a large mesh draw's faces, and widening large `jb_frame` frames) are hidden inside calls and never invoke user callbacks, the allocator included. The friendly level's work uses the software backend's rasterising threads; a Vulkan context with `threads` other than 1 starts its own pool (`threads` 0: one per CPU, up to 16) at the first mesh draw of 16 faces or more or the first `jb_frame` of 1 Mpx or more, and joins it in `jb_destroy`.
 
 ## Backends
 

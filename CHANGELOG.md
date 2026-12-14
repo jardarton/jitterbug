@@ -2,6 +2,28 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+Mesh geometry and frame widening on worker threads. No public API change; pixels, depths, draw IDs, statistics and stored hashes are unchanged.
+
+### Changed
+
+- **Mesh faces on worker threads (`src/api/draw3d.c`, `src/api/frame.c`, `src/api/frame.h`, `src/api/pool.c`, `src/api/api.h`, `src/api/create.c`, `src/core/backend.h`, `src/soft/soft.c`, [docs/design.md](docs/design.md), [docs/determinism.md](docs/determinism.md)):**
+  - A `jb_draw_mesh`/`jb_draw_mesh_ex` call of 16 faces or more on a context with more than one thread splits its faces between worker threads in chunks; the calling thread adds the records in face order before the call returns, through the same code one thread uses. Records, bucket order, debug draw IDs, `jb_frame_stats`, return values and error details are the same at every thread count, including when the frame fills part of the way through a draw.
+  - The software backend lends its rasterising workers (new backend hook `pool`). A backend without one (Vulkan) gets a pool owned by the context, sized by `jb_config.threads` (one per CPU up to 16 for `0`), made at the first draw that wants it and freed by `jb_destroy`. A pool that cannot be made or threads that will not start leave the work on the calling thread without a log message.
+  - Per-worker capture scratch is allocated on the calling thread on demand (at most 2,048 records and 4,128 events a worker; about 0.7 MB) and kept for the context's lifetime; a face that does not fit is done again on the calling thread.
+- **Ordered pool jobs (`src/soft/workers.c`, `src/soft/workers.h`):** new `jbi_pool_ordered` (POSIX, Win32 and `JB_THREADS=OFF`) hands chunks to the caller and to whichever workers wake while it runs, merges results in order on the caller, never waits for a worker that has not started, and runs workers in the caller's floating-point environment. Ordinary jobs now use even generation numbers and ordered jobs odd ones.
+- **`jb_frame` widening (`src/api/display.c`, `src/soft/scanout.c`, `src/vk/transfer.c`, `src/core/backend.h`, `src/core/context.c`):** the software backend now widens shown 15-bit frames straight from its VRAM plane (`scanout_rgba`) instead of copying the 15-bit frame first, as Vulkan already did from its readback buffer. `jbi_widen_fn` takes runs of rows with pitches and a user pointer; frames of 1 Mpx or more (4x and above at 320x240) have their rows shared between the context's workers.
+- **Performance ([docs/performance.md](docs/performance.md#mesh-geometry-and-frame-widening-on-worker-threads)):** `examples/demo` on 8 threads, best of three interleaved rounds on a loaded machine: 1x 6.76 → 4.21 ms (GCC), 3x 7.29 → 4.70 ms (Clang), 8x 16.38 → 12.74 ms (Clang); one thread unchanged within noise. On Vulkan (RADV) with 8 threads: 3x 16.05 → 12.72 ms.
+
+### Tests
+
+- `determinism_threads` gains `mesh` and `mesh-full` sources (friendly 3D frames of 529-face meshes with near-plane cuts, the splitter, fog, debug draw IDs, subdivision, depth export and the float path; `mesh-full` with `max_primitives = 520` so draws fill the frame part of the way through), 12 new stored hashes.
+- New `geom_parallel` (`tests/geom_parallel.c`, built from the library's sources): mesh draws forced onto workers at 2, 4 and 16 threads, chunk sizes 1, 2, 3 and the default, GTE data registers poisoned between faces, the context's pool (a software backend without its hook), frames too small for the draws, at 1x, 2x and 4x, against the same frames on one thread.
+- New `pool_ordered` (`tests/pool_ordered.c`): 6,000 ordered jobs with ordinary jobs between them, checking order, single computation, stops and the rounding mode.
+- `fuzz_files` now makes its context with one thread, so the scratch a large mesh draw allocates for workers is not counted as the loaders' memory.
+- `vk_backend` follows the new `jbi_widen_fn` signature.
+
 ## 0.8.1 — 2026-12-13
 
 Interactive `jb-view show` window (built where raylib 6 and raygui 5.0+ are found) and mesh face probe options (`--only-face`, `--opaque`, `--unblend-face`) for `jb-view png` and `jb-view inspect`. No library, public API or ABI changes (shared-library soversion stays `0.8`, `find_package(jitterbug 0.8)`), and every stored pixel, hash and existing `jb-view inspect` output without probe options is unchanged.

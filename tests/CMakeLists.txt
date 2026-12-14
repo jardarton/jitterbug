@@ -554,6 +554,15 @@ jb_seed_test(checkpoint checkpoint.c)
 target_link_libraries(test_checkpoint PRIVATE jb_test_backend)
 list(APPEND _jb_backend_tests checkpoint)
 
+# pool_ordered: the worker pool's ordered job (src/soft/workers.h) on its
+# own: thousands of small and large jobs, some stopped by a merge, with
+# ordinary jobs between them; every item computed once and merged once in
+# order, in the caller's rounding mode where the host can set it.
+jb_seed_test(pool_ordered pool_ordered.c)
+if(NOT MSVC)
+  target_link_libraries(test_pool_ordered PRIVATE m)
+endif()
+
 # queue_policy: the queue policy (src/raster/policy.h) on its own, crafted
 # streams in and the events out, compared as text with what its rules say:
 # the sequences every backend acting on it is held to.

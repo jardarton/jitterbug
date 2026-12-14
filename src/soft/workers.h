@@ -1,9 +1,11 @@
 /*
  * A pool of worker threads for the software backend's parallel
- * rasterisation (soft.c), and the one place that includes a platform
- * thread header (workers.c).
+ * rasterisation (soft.c) and the friendly level's parallel geometry and
+ * frame widening (src/api: draw3d.c, display.c), and the one place that
+ * includes a platform thread header (workers.c).
  *
- * A pool belongs to one backend and is driven from one thread at a time.
+ * A pool belongs to one backend (or, for a backend without one, to the
+ * context: src/api/pool.c) and is driven from one thread at a time.
  * Pools are independent of each other.
  *
  * With JBI_NO_THREADS (JB_THREADS=OFF) the same interface is a pool that
@@ -54,5 +56,32 @@ int jbi_pool_grow(jbi_pool *p, int count);
 /* Runs fn(ctx, i) for every worker i of the pool, i = 0 on the calling
    thread, and returns when all have finished. */
 void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx);
+
+/*
+ * An ordered job: items 0..count-1, handed out in chunks of chunk items
+ * (at least 1) to the calling thread and to those of the pool's first
+ * `workers` workers (the caller included) that wake while the job runs.
+ * work(ctx, worker, first, n) computes items first..first+n-1 on worker
+ * `worker` (0: the caller), which only it touches meanwhile. merge(ctx,
+ * item), on the calling thread alone and in item order, takes each item
+ * once its chunk is computed (NULL: nothing to take); a merge that
+ * returns not 0 stops the job: no chunk is handed out after it, chunks
+ * already being computed are finished, and no item after it is merged.
+ * The caller computes chunks itself while the next item to merge is not
+ * ready, so a worker that has not woken by the time the items run out
+ * never takes part, and the job never waits for one to start: only for
+ * chunks a worker has taken. Workers compute in the caller's
+ * floating-point environment (fegetenv, fesetenv), and keep their own
+ * otherwise.
+ *
+ * With one worker (the caller alone, a NULL pool, JBI_NO_THREADS), or
+ * without memory for the job's chunk marks, every chunk is computed and
+ * merged in order on the caller: the same calls of work for the same
+ * chunks, and of merge for the same items, in an order a merged item
+ * never tells apart. Returns 1 when a merge stopped the job, else 0.
+ */
+int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
+                     void (*work)(void *ctx, int worker, int first, int n),
+                     int (*merge)(void *ctx, int item), void *ctx);
 
 #endif

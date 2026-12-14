@@ -135,6 +135,9 @@ struct jbi_api {
     int pool_workers, pool_tried;
     /* The tests' knobs (jbi_api_parallel_test; 0 for the defaults). */
     int par_min_faces, par_chunk, par_poison;
+    /* Mesh faces on the workers (draw3d.c): scratch, made when first
+       wanted. */
+    struct jbi_par *par;
 
     /* Textures placed in VRAM (texture.c): owned. */
     struct jbi_textures *textures;
@@ -366,6 +369,8 @@ void jbi_frame_free(jb_context *jb);
  */
 struct jbi_pool *jbi_api_pool(jb_context *jb, int *workers);
 void jbi_api_pool_free(jb_context *jb);
+/* draw3d.c's scratch for mesh faces on workers, freed (jb_destroy). */
+void jbi_draw3d_free(jb_context *jb);
 
 /*
  * For tests: mesh draws of min_faces faces or more go to the workers

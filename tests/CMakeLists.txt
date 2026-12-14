@@ -550,6 +550,20 @@ target_include_directories(test_stats_internal PRIVATE
 target_link_libraries(test_stats_internal PRIVATE jb_internal jb_build_flags)
 add_test(NAME stats_internal COMMAND test_stats_internal)
 
+# geom_parallel: a mesh draw's faces on worker threads give what one
+# thread gives (src/api/draw3d.c): frames of large meshes at 2, 4 and 16
+# threads, chunk sizes, the GTE's data registers poisoned between faces,
+# the context's own pool (for a backend without one) and frames too small
+# for the draws, against the same frames on one thread. Built from the
+# library's sources, as stats_internal is.
+add_executable(test_geom_parallel geom_parallel.c $<TARGET_OBJECTS:jb_api_objects>)
+set_target_properties(test_geom_parallel PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(test_geom_parallel PRIVATE
+  ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_geom_parallel PRIVATE jb_internal jb_build_flags)
+add_test(NAME geom_parallel COMMAND test_geom_parallel)
+
 jb_seed_test(checkpoint checkpoint.c)
 target_link_libraries(test_checkpoint PRIVATE jb_test_backend)
 list(APPEND _jb_backend_tests checkpoint)

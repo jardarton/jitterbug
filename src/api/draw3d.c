@@ -12,12 +12,33 @@
  * threshold (jb_mesh_draw.subdivision, else the context's). And
  * jb_frame_projection, the projection those draws would use, from the
  * same per-draw set-up.
+ *
+ * A mesh draw of PAR_MIN_FACES faces or more, with workers to share them
+ * (src/api/pool.c), has its faces done on the workers as an ordered job
+ * (src/soft/workers.h, jbi_pool_ordered): each worker does a chunk of
+ * faces at a time on its own copy of the loaded private GTE and of the
+ * draw's set-up, as far as records captured instead of recorded
+ * (frame.h), and the calling thread replays each face's records, in face
+ * order, as the faces become ready, through the same calls as drawing the
+ * face itself would make (the frame's statistics and debug draw IDs
+ * included). So the draw records what it would on one thread, and stops
+ * where it would: at the first record a full frame refuses, with the
+ * notes the face had there (captured at each polygon) and the faces after
+ * counted dropped; faces worked out beyond it are thrown away. A face's
+ * geometry reads only the GTE's control registers jbi_geom_load wrote,
+ * never data registers left by an earlier face (the tests poison them
+ * between faces: jbi_api_parallel_test), so it is the same on any copy. A
+ * face whose capture finds no room is done again on the calling thread,
+ * as is a draw whose scratch cannot be had, or into a frame already full
+ * (which records nothing, and should cost nothing). The workers compute
+ * in the caller's floating-point environment.
  */
 #include <string.h>
 
 #include "api/frame.h"
 #include "geom/pipeline.h"
 #include "raster/depth.h"
+#include "soft/workers.h"
 
 /* The splitter takes a face's polygon whole. */
 typedef char jbi_poly_max_fits[(int)JBI_GEOM_POLY_MAX <= (int)JBI_SPLIT_MAX_IN ? 1 : -1];
@@ -275,6 +296,283 @@ static int sink_face(void *user, const jbi_geom_poly *p, int count)
     return s->r != JB_OK;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Mesh faces on the workers */
+
+/* The default smallest draw that goes to the workers, and the chunk size
+   (faces / 4 a worker, 1..PAR_CHUNK_MAX); the scratch's limits a worker:
+   at most PAR_REC_MAX records captured in one draw (and twice the events),
+   beyond which faces are done again on the calling thread. */
+enum { PAR_MIN_FACES = 16, PAR_CHUNK_MAX = 8, PAR_REC_MIN = 64, PAR_REC_MAX = 2048 };
+
+typedef struct par_worker {
+    jbi_capture cap;
+    int rec_want; /* the records it should have room for next (grows when full) */
+    unsigned serial; /* the draw its copies below are for */
+    jbi_gte g;
+    jbi_geom_draw d;
+    unsigned notes;
+} par_worker;
+
+typedef struct par_face {
+    int worker, first, n; /* its events in that worker's capture */
+    unsigned notes;       /* at its end */
+    int ok;               /* captured whole */
+    int full;             /* not, for want of room */
+} par_face;
+
+struct jbi_par {
+    par_worker w[JBI_POOL_MAX];
+    par_face *face;
+    int face_cap;
+    unsigned serial;
+};
+
+typedef struct par_job {
+    jb_context *jb;
+    const char *fn;
+    const jbi_geom_draw *d;
+    const jb_mesh *mesh;
+    float bias;
+    int poison;
+    unsigned serial;
+    jb_result r;
+} par_job;
+
+/* The private GTE's data registers overwritten (jbi_api_parallel_test),
+   from a seed: nothing a face, billboard or line does may read them before
+   writing them. */
+static void poison_gte(jbi_gte *g, unsigned seed)
+{
+    uint32_t h = seed * 2654435761u + 0x9e3779b9u;
+    int k;
+
+    for (k = 0; k < 32; ++k) {
+        h ^= h >> 15;
+        h *= 2246822519u;
+        h ^= h >> 13;
+        jbi_gte_write_data(g, k, h);
+    }
+}
+
+static int par_grow(jb_context *jb, par_worker *w, int recs)
+{
+    int evs = 2 * recs + 32;
+
+    if (recs > w->cap.rec_cap) {
+        jbi_record *r = jbi_calloc(&jb->alloc, (size_t)recs, sizeof *r);
+
+        if (r == NULL)
+            return 0;
+        jbi_free(&jb->alloc, w->cap.rec);
+        w->cap.rec = r;
+        w->cap.rec_cap = recs;
+    }
+    if (evs > w->cap.ev_cap) {
+        jbi_cap_ev *e = jbi_calloc(&jb->alloc, (size_t)evs, sizeof *e);
+
+        if (e == NULL)
+            return 0;
+        jbi_free(&jb->alloc, w->cap.ev);
+        w->cap.ev = e;
+        w->cap.ev_cap = evs;
+    }
+    return 1;
+}
+
+/* Scratch for a draw of faces on workers: 0 without memory (the draw is
+   then done on the calling thread). */
+static int par_fit(jb_context *jb, int workers, int faces)
+{
+    struct jbi_api *a = jb->api;
+    struct jbi_par *p = a->par;
+    int k, share = (faces + workers - 1) / workers;
+
+    if (p == NULL) {
+        p = a->par = jbi_calloc(&jb->alloc, 1, sizeof *p);
+        if (p == NULL)
+            return 0;
+    }
+    if (faces > p->face_cap) {
+        par_face *f = jbi_calloc(&jb->alloc, (size_t)faces, sizeof *f);
+
+        if (f == NULL)
+            return 0;
+        jbi_free(&jb->alloc, p->face);
+        p->face = f;
+        p->face_cap = faces;
+    }
+    for (k = 0; k < workers; ++k) {
+        par_worker *w = &p->w[k];
+        /* Room for twice its share of the faces' records, more where a
+           draw filled it before. */
+        int want = 2 * share + PAR_REC_MIN;
+
+        if (want < w->rec_want)
+            want = w->rec_want;
+        if (want > PAR_REC_MAX)
+            want = PAR_REC_MAX;
+        if (!par_grow(jb, w, want) && w->cap.rec_cap == 0)
+            return 0;
+        w->cap.nev = 0;
+        w->cap.nrec = 0;
+        w->cap.full = 0;
+    }
+    return 1;
+}
+
+void jbi_draw3d_free(jb_context *jb)
+{
+    struct jbi_par *p = jb->api->par;
+    int k;
+
+    if (p == NULL)
+        return;
+    for (k = 0; k < JBI_POOL_MAX; ++k) {
+        jbi_free(&jb->alloc, p->w[k].cap.rec);
+        jbi_free(&jb->alloc, p->w[k].cap.ev);
+    }
+    jbi_free(&jb->alloc, p->face);
+    jbi_free(&jb->alloc, p);
+    jb->api->par = NULL;
+}
+
+typedef struct par_emitter {
+    const par_job *job;
+    par_worker *w;
+} par_emitter;
+
+/* jbi_geom_mesh_face's polygons captured, each followed by a mark of the
+   face's notes so far; 1 (stop) when the capture is full. */
+static int par_emit(void *user, const jbi_geom_poly *p, int count)
+{
+    par_emitter *e = (par_emitter *)user;
+
+    if (jbi_draw3d_add_face_cap(e->job->jb, e->job->fn, p, count, &e->w->cap) != JB_OK)
+        return 1;
+    return !jbi_capture_mark(&e->w->cap, e->w->notes);
+}
+
+/* Faces first..first+n-1 on worker index (jbi_pool_ordered's work). */
+static void par_work(void *ctx, int index, int first, int n)
+{
+    par_job *job = (par_job *)ctx;
+    struct jbi_par *p = job->jb->api->par;
+    par_worker *w = &p->w[index];
+    par_emitter e;
+    int i;
+
+    if (w->serial != job->serial) {
+        /* Its copies for this draw: the loaded GTE, and the set-up with its
+           own notes. */
+        w->serial = job->serial;
+        w->g = job->jb->api->scene.gte;
+        w->d = *job->d;
+        w->d.notes = &w->notes;
+    }
+    e.job = job;
+    e.w = w;
+    for (i = first; i < first + n; ++i) {
+        par_face *f = &p->face[i];
+
+        f->worker = index;
+        f->first = w->cap.nev;
+        f->ok = 0;
+        if (!w->cap.full) {
+            if (job->poison)
+                poison_gte(&w->g, (unsigned)i);
+            w->notes = 0;
+            f->ok = jbi_geom_mesh_face(&w->g, &w->d, job->mesh, i, par_emit, &e) == 0 &&
+                    !w->cap.full;
+            f->notes = w->notes;
+        }
+        f->full = w->cap.full;
+        f->n = w->cap.nev - f->first;
+    }
+}
+
+/* Face i into the frame on the calling thread (jbi_pool_ordered's merge),
+   as draw_mesh's loop does it: 1 when the draw stops there. */
+static int par_merge(void *ctx, int i)
+{
+    par_job *job = (par_job *)ctx;
+    jb_context *jb = job->jb;
+    struct jbi_par *p = jb->api->par;
+    const par_face *f = &p->face[i];
+    unsigned notes = 0;
+    jb_result r;
+
+    jbi_stats_item_begin(jb, JB_DEBUG_MESH_FACE);
+    jbi_debug_begin(jb, JB_DEBUG_MESH_FACE, i, job->bias);
+    if (f->ok) {
+        r = jbi_capture_replay(jb, job->fn, &p->w[f->worker].cap, f->first, f->n, &notes);
+        if (r == JB_OK)
+            notes = f->notes;
+    } else {
+        /* Not captured whole: done here, as on one thread, and the worker
+           that ran out of room gets more for the next draw. */
+        jbi_geom_draw d = *job->d;
+        face_sink sink;
+
+        if (f->full)
+            p->w[f->worker].rec_want = 2 * p->w[f->worker].cap.rec_cap;
+        sink.jb = jb;
+        sink.fn = job->fn;
+        sink.r = JB_OK;
+        d.notes = &notes;
+        if (job->poison)
+            poison_gte(&jb->api->scene.gte, (unsigned)i);
+        jbi_geom_mesh_face(&jb->api->scene.gte, &d, job->mesh, i, sink_face, &sink);
+        r = sink.r;
+    }
+    jbi_stats_why(jb, notes);
+    if (r != JB_OK) {
+        jbi_stats_faces_dropped(jb, r, job->mesh->face_count - i - 1);
+        job->r = r;
+        return 1;
+    }
+    jbi_stats_item_end(jb, 0);
+    return 0;
+}
+
+/* The draw's faces on the workers, if it should be: 1 with *res the draw's
+   result, or 0 to leave it to the calling thread. */
+static int par_draw(jb_context *jb, const char *fn, const jbi_geom_draw *d, const jb_mesh *mesh,
+                    float bias, jb_result *res)
+{
+    struct jbi_api *a = jb->api;
+    int min = a->par_min_faces > 0 ? a->par_min_faces : PAR_MIN_FACES;
+    int faces = mesh->face_count, workers, chunk;
+    jbi_pool *pool;
+    par_job job;
+
+    if (faces < min || a->frame_ot->count >= a->frame_ot->max_records)
+        return 0;
+    pool = jbi_api_pool(jb, &workers);
+    if (pool == NULL || workers < 2 || !par_fit(jb, workers, faces))
+        return 0;
+    chunk = a->par_chunk > 0 ? a->par_chunk : faces / (4 * workers);
+    chunk = chunk < 1 ? 1 : a->par_chunk <= 0 && chunk > PAR_CHUNK_MAX ? PAR_CHUNK_MAX : chunk;
+    job.jb = jb;
+    job.fn = fn;
+    job.d = d;
+    job.mesh = mesh;
+    job.bias = bias;
+    job.poison = a->par_poison;
+    job.serial = ++a->par->serial;
+    if (job.serial == 0) {
+        int k;
+
+        for (k = 0; k < JBI_POOL_MAX; ++k)
+            a->par->w[k].serial = 0;
+        job.serial = a->par->serial = 1;
+    }
+    job.r = JB_OK;
+    jbi_pool_ordered(pool, workers, faces, chunk, par_work, par_merge, &job);
+    *res = job.r;
+    return 1;
+}
+
 static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *draw)
 {
     char detail[200];
@@ -316,6 +614,8 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
         return r;
     sub = draw->subdivision == 0 ? jb->api->scene.subdivision : draw->subdivision;
     d.subdivision = sub > 0 ? sub : 0;
+    if (par_draw(jb, fn, &d, mesh, draw->depth_bias, &r))
+        return r;
     sink.jb = jb;
     sink.fn = fn;
     sink.r = JB_OK;
@@ -326,6 +626,8 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
         jbi_stats_item_begin(jb, JB_DEBUG_MESH_FACE);
         jbi_debug_begin(jb, JB_DEBUG_MESH_FACE, i, draw->depth_bias);
         notes = 0;
+        if (jb->api->par_poison)
+            poison_gte(&jb->api->scene.gte, (unsigned)i);
         jbi_geom_mesh_face(&jb->api->scene.gte, &d, mesh, i, sink_face, &sink);
         jbi_stats_why(jb, notes);
         if (sink.r != JB_OK) {
@@ -562,6 +864,8 @@ static jb_result draw_billboard(jb_context *jb, const jb_billboard *b)
     cx = (double)c.sx / 256.0;
     cy = (double)c.sy / 256.0;
     tint = b->tint == 0 ? JB_NEUTRAL : b->tint == JB_TINT_BLACK ? 0 : b->tint;
+    if (jb->api->par_poison)
+        poison_gte(&jb->api->scene.gte, 0x7f4a7c15u);
     tint = jbi_geom_fog(&jb->api->scene.gte, &d, tint, &c);
     /* Sorted by its centre's depth, or its sort point's (held within the
        planes, its position on the screen no matter); everything else by
@@ -698,6 +1002,8 @@ static jb_result draw_line3d(jb_context *jb, const jb_line3d *line)
     if (r != JB_OK)
         return r;
     d.notes = &notes;
+    if (jb->api->par_poison)
+        poison_gte(&jb->api->scene.gte, 0x2545f491u);
     if (!jbi_geom_segment(&jb->api->scene.gte, &d, line->a, line->b, line->color_a,
                           line->color_b, e, &bucket, &otz)) {
         jbi_stats_why(jb, notes); /* which plane, for the frame's statistics */

@@ -53,6 +53,10 @@ static inline int jbf_init(jbf_state *s)
     cfg.alloc = jbf_alloc;
     cfg.free = jbf_release;
     cfg.alloc_user = s;
+    /* One thread: with more, a large mesh draw makes the context's scratch
+       for faces on worker threads, kept from then on and grown by larger
+       meshes, which the count below would take for the loads' memory. */
+    cfg.threads = 1;
     s->jb = jb_create(&cfg, &r);
     if (s->jb == NULL || r != JB_OK)
         return -1;

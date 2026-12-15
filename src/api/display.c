@@ -246,7 +246,7 @@ static void widen555_mask(const uint8_t *restrict src, uint8_t *restrict dst, si
     widen555(src, dst, n, 0u);
 }
 
-/* Rows of a frame to widen (widen_rows), and the pixels from which they
+/* Rows of a frame to widen (jbi_widen_rows), and the pixels from which they
    are shared between workers. */
 typedef struct widen_job {
     const uint8_t *src;
@@ -288,8 +288,8 @@ static void widen_band(void *ctx, int worker, int first, int count)
    out (scanout_rgba): the same bytes as jbi_frame_rgba's, the rows shared
    between the context's workers (src/api/pool.c) for a frame of
    WIDEN_SHARED pixels or more. user: the context. */
-static void widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
-                       size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
+void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
+                    size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
 {
     jb_context *jb = (jb_context *)user;
     widen_job j;
@@ -361,25 +361,19 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
     }
 }
 
-const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int *height)
+int jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes)
 {
     struct jbi_api *a = jb->api;
     size_t need, reserved;
-    int scale, fw = 0, fh = 0, stride = 0, format;
-    uint8_t *f;
+    int scale = jbi_scale(jb);
 
-    if (width != NULL)
-        *width = 0;
-    if (height != NULL)
-        *height = 0;
-    scale = jbi_scale(jb);
     need = (size_t)a->disp_w * scale * (size_t)a->disp_h * scale * 4;
     /* The frame's reserved size at this scale too (frame.c: both widths
        when widescreen is reserved), checked on every call, so that a
        change of scale since the buffer was made is caught here and not at
        a later widescreen switch. */
     reserved = (size_t)a->res_w * scale * (size_t)a->res_h * scale * 4;
-    if (need > a->frame_bytes || reserved > a->frame_bytes) {
+    if (need > *bytes || reserved > *bytes) {
         /* The old buffer is given up only once there is a bigger one, so a
            failure here leaves every smaller frame still available. It is
            made large enough for the frame's reserved size too (frame.c:
@@ -391,21 +385,38 @@ const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int 
         if (bigger == NULL) {
             jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY, "%s: no memory for a %d x %d frame", fn,
                          a->disp_w * scale, a->disp_h * scale);
-            return NULL;
+            return 0;
         }
-        jbi_free(&jb->alloc, a->frame);
-        a->frame = bigger;
-        a->frame_bytes = size;
+        jbi_free(&jb->alloc, *buf);
+        *buf = bigger;
+        *bytes = size;
     }
+    return 1;
+}
+
+const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes,
+                              int *width, int *height)
+{
+    struct jbi_api *a = jb->api;
+    int fw = 0, fh = 0, stride = 0, format;
+    uint8_t *f;
+
+    if (width != NULL)
+        *width = 0;
+    if (height != NULL)
+        *height = 0;
+    if (!jbi_frame_room(jb, fn, buf, bytes))
+        return NULL;
     /* The backend writes 2 (15-bit) or 3 (24-bit) bytes a pixel into the
        start of the buffer (backend.h, scanout), widened here in place
        (jbi_frame_rgba), with A by the frame alpha mode; or, shown and
        15-bit, widens them itself as it reads them out where it can
        (scanout_rgba: no copy of the 15-bit frame first). */
-    f = a->frame;
+    f = *buf;
     if (a->display_off ||
-        !jbi_scanout_rgba(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24, widen_rows,
-                          jb, a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u, f, &fw, &fh)) {
+        !jbi_scanout_rgba(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
+                          jbi_widen_rows, jb, a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u,
+                          f, &fw, &fh)) {
         format = jbi_scanout(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
                              !a->display_off, f, &fw, &fh, &stride);
         jbi_frame_rgba(f, (size_t)fw * (size_t)fh, format, !a->display_off, a->frame_alpha);
@@ -416,6 +427,13 @@ const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int 
     if (height != NULL)
         *height = fh;
     return f;
+}
+
+const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int *height)
+{
+    struct jbi_api *a = jb->api;
+
+    return jbi_frame_into(jb, fn, &a->frame, &a->frame_bytes, width, height);
 }
 
 const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
@@ -550,17 +568,11 @@ jb_result jbi_set_debug_plane(jb_context *jb, int on, int *made)
     return JB_OK;
 }
 
-/* The plane's bits for the display area as jb_frame shows it, into
-   *buf (grown to the frame's size and the reserved one, *bytes its size):
-   the count of values, *wout and *hout their frame's size, or 0 without
-   memory (failed with fn's name, the frame called a what frame). */
-static size_t plane_frame(jb_context *jb, const char *fn, const char *what, void **buf,
-                          size_t *bytes, int *wout, int *hout)
+int jbi_plane_room(jb_context *jb, const char *fn, const char *what, void **buf, size_t *bytes)
 {
     struct jbi_api *a = jb->api;
-    size_t need, reserved, n, i;
+    size_t need, reserved;
     int scale = jbi_scale(jb), w, h, rgb24;
-    uint32_t fillv = 0;
 
     /* The display area as jb_frame shows it (its default and limits). */
     jbi_display_area(a->disp_w, a->disp_h, a->rgb24, &w, &h, &rgb24);
@@ -579,6 +591,20 @@ static size_t plane_frame(jb_context *jb, const char *fn, const char *what, void
         *buf = bigger;
         *bytes = size;
     }
+    return 1;
+}
+
+size_t jbi_plane_frame(jb_context *jb, const char *fn, const char *what, void **buf,
+                       size_t *bytes, int *wout, int *hout)
+{
+    struct jbi_api *a = jb->api;
+    size_t n, i;
+    int scale = jbi_scale(jb), w, h, rgb24;
+    uint32_t fillv = 0;
+
+    if (!jbi_plane_room(jb, fn, what, buf, bytes))
+        return 0;
+    jbi_display_area(a->disp_w, a->disp_h, a->rgb24, &w, &h, &rgb24);
     n = (size_t)w * scale * (size_t)h * scale;
     /* What is drawn finished first, whatever is shown, so that a device
        that fails on it is seen below (a depth scanout finishes it too). */
@@ -604,11 +630,28 @@ static size_t plane_frame(jb_context *jb, const char *fn, const char *what, void
     return n;
 }
 
+void jbi_depth_floats(void *buf, size_t n)
+{
+    float *z = (float *)buf;
+    size_t i;
+
+    /* The bits stored as floats, so that the buffer's values are floats
+       (C's effective type rules), not integers read as floats. */
+    for (i = 0; i < n; ++i) {
+        uint32_t bits;
+        float f;
+
+        memcpy(&bits, &z[i], sizeof bits);
+        memcpy(&f, &bits, sizeof f);
+        z[i] = f;
+    }
+}
+
 const float *jb_frame_depth(jb_context *jb, int *width, int *height)
 {
     struct jbi_api *a;
     void *buf;
-    size_t n, i;
+    size_t n;
     int w, h;
 
     if (width != NULL)
@@ -621,20 +664,11 @@ const float *jb_frame_depth(jb_context *jb, int *width, int *height)
     if (!a->depth_export || a->debug_ids)
         return NULL;
     buf = a->zframe;
-    n = plane_frame(jb, "jb_frame_depth", "depth", &buf, &a->zframe_bytes, &w, &h);
+    n = jbi_plane_frame(jb, "jb_frame_depth", "depth", &buf, &a->zframe_bytes, &w, &h);
     a->zframe = (float *)buf;
     if (n == 0)
         return NULL;
-    /* The bits stored as floats, so that the buffer's values are floats
-       (C's effective type rules), not integers read as floats. */
-    for (i = 0; i < n; ++i) {
-        uint32_t bits;
-        float f;
-
-        memcpy(&bits, &a->zframe[i], sizeof bits);
-        memcpy(&f, &bits, sizeof f);
-        a->zframe[i] = f;
-    }
+    jbi_depth_floats(a->zframe, n);
     if (width != NULL)
         *width = w;
     if (height != NULL)
@@ -659,7 +693,7 @@ const uint32_t *jb_frame_ids(jb_context *jb, int *width, int *height)
     if (!a->debug_ids)
         return NULL;
     buf = a->idframe;
-    n = plane_frame(jb, "jb_frame_ids", "ID", &buf, &a->idframe_bytes, &w, &h);
+    n = jbi_plane_frame(jb, "jb_frame_ids", "ID", &buf, &a->idframe_bytes, &w, &h);
     a->idframe = (uint32_t *)buf;
     if (n == 0)
         return NULL;

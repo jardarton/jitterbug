@@ -280,6 +280,38 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode);
 const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int *height);
 
 /*
+ * The same into any buffer (display.c): *buf, *bytes its size, grown as
+ * jb_frame's is (jbi_frame_room: only for a frame larger than any it has
+ * held, or than the reserved size at the scale, failing through
+ * jbi_api_fail with fn's name, the old buffer kept). jbi_frame_pixels is
+ * jbi_frame_into with jb_frame's own buffer; frames in flight (inflight.c)
+ * take theirs into their own.
+ */
+int jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes);
+const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes,
+                              int *width, int *height);
+
+/* backend.h's jbi_widen_fn that jb_frame gives a backend (display.c):
+   user is the context, whose workers share a large frame's rows. */
+void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
+                    size_t dst_pitch, size_t rows, size_t n, unsigned opaque);
+
+/*
+ * The depth plane's bits of the display area as jb_frame shows it now
+ * (display.c: jb_frame_depth's and jb_frame_ids's), into *buf grown as
+ * jbi_frame_room grows a frame's (jbi_plane_room; what names the frame in
+ * the failure: "depth", "ID"): what is drawn finished first, then
+ * +INFINITY for a disabled display or a failed device, 0 for a 24-bit
+ * one, else the plane. The count of values, *wout x *hout of them, or 0
+ * without memory. jbi_depth_floats makes n such bits the floats they are,
+ * in place.
+ */
+int jbi_plane_room(jb_context *jb, const char *fn, const char *what, void **buf, size_t *bytes);
+size_t jbi_plane_frame(jb_context *jb, const char *fn, const char *what, void **buf,
+                       size_t *bytes, int *wout, int *hout);
+void jbi_depth_floats(void *buf, size_t n);
+
+/*
  * Debug draw IDs (debug.c). Every friendly draw calls jbi_debug_begin
  * (kind JB_DEBUG_*, face its mesh face or -1, bias its depth_bias) before
  * its first record. jbi_debug_reserve makes sure the draw's description
@@ -334,6 +366,17 @@ jb_result jbi_set_debug_plane(jb_context *jb, int on, int *made);
 /* jb_frame_ids's values from the plane's bits of the display area as
    jb_frame shows it now, w x h at the scale (debug.c), in place. */
 void jbi_debug_ids(jb_context *jb, uint32_t *bits, int w, int h);
+/* The same in two halves, for a frame in flight (inflight.c), whose
+   values are made later from what was shown when it was submitted: what
+   the values depend on (the display area's corner, the scale, and the
+   VRAM rectangle the frame jb_end_frame ended last was drawn in), taken
+   now (debug IDs on); and the values made from it. */
+typedef struct jbi_ids_view {
+    int disp_x, disp_y, scale;
+    int sx, sy, sw, sh;
+} jbi_ids_view;
+void jbi_debug_view_now(const jb_context *jb, jbi_ids_view *v);
+void jbi_debug_ids_at(const jbi_ids_view *v, uint32_t *bits, int w, int h);
 
 /* jb_destroy's part: everything debug IDs hold. */
 void jbi_debug_free(jb_context *jb);

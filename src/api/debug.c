@@ -231,29 +231,49 @@ static uint32_t id_of(uint32_t bits)
    columns past a narrower frame), whose number may name a draw of this
    one: JB_DEBUG_ID_OTHER. Pixel (x, y) of the area shows VRAM
    ((disp_x + x / scale) mod 1024, (disp_y + y / scale) mod 512). */
-void jbi_debug_ids(jb_context *jb, uint32_t *bits, int w, int h)
+void jbi_debug_view_now(const jb_context *jb, jbi_ids_view *v)
 {
     const struct jbi_api *a = jb->api;
     const struct jbi_debug *g = a->debug;
-    int scale = jbi_scale(jb), x, y;
+
+    v->disp_x = a->disp_x;
+    v->disp_y = a->disp_y;
+    v->scale = jbi_scale(jb);
+    v->sx = g->sx;
+    v->sy = g->sy;
+    v->sw = g->sw;
+    v->sh = g->sh;
+}
+
+void jbi_debug_ids_at(const jbi_ids_view *v, uint32_t *bits, int w, int h)
+{
+    int scale = v->scale, x, y;
 
     for (y = 0; y < h; ++y) {
-        int vy = (a->disp_y + y / scale) & (JBI_VRAM_H - 1);
-        int iny = vy >= g->sy && vy < g->sy + g->sh;
+        int vy = (v->disp_y + y / scale) & (JBI_VRAM_H - 1);
+        int iny = vy >= v->sy && vy < v->sy + v->sh;
         uint32_t *row = bits + (size_t)y * (size_t)w;
 
         for (x = 0; x < w; ++x) {
             uint32_t id = id_of(row[x]);
 
             if (id != JB_DEBUG_ID_NONE && id != JB_DEBUG_ID_CONSOLE) {
-                int vx = (a->disp_x + x / scale) & (JBI_VRAM_W - 1);
+                int vx = (v->disp_x + x / scale) & (JBI_VRAM_W - 1);
 
-                if (!iny || vx < g->sx || vx >= g->sx + g->sw)
+                if (!iny || vx < v->sx || vx >= v->sx + v->sw)
                     id = JB_DEBUG_ID_OTHER;
             }
             row[x] = id;
         }
     }
+}
+
+void jbi_debug_ids(jb_context *jb, uint32_t *bits, int w, int h)
+{
+    jbi_ids_view v;
+
+    jbi_debug_view_now(jb, &v);
+    jbi_debug_ids_at(&v, bits, w, h);
 }
 
 /* ------------------------------------------------------------------------ */

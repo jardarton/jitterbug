@@ -835,6 +835,9 @@ void main()
 {
     uint lid = gl_LocalInvocationID.x;
 
+    // zput's mask, set for a serial draw too, whose zput reads it (and
+    // nothing then uses it): no read of an undefined value.
+    zmask = 0u;
     // Serially only in the PERSP pipelines (draw.c, draw_pipe), whose
     // code draws every record rightly: the others hold no copy of
     // draw_serial, which a driver inlines with apply again (over half of
@@ -856,7 +859,6 @@ void main()
     px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
     px_x = x0;
     px_y = y;
-    zmask = 0u;
     for (uint i = 0u; i < 4u; ++i) {
         words[i] = plane_word(i);
         px_set(2u * i, half_of(words[i], 0u));

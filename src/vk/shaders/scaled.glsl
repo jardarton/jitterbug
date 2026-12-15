@@ -576,9 +576,10 @@ int hline_colour(int c0, int64_t g12, int steps, int num, int den)
     return int(jbi_w_sar64(v, 12));
 }
 
-// The scaled line's pixel (x, y) at major pixel m, over dst: its colour
-// from the 1x line's first vertex, dithered by the 1x pixel (flat lines
-// too), mask checked, blended and masked (raster_hires.c, hi_plot).
+// The scaled line's pixel (x, y) at major pixel m, over dst (which
+// hline_put has mask checked): its colour from the 1x line's first
+// vertex, dithered by the 1x pixel (flat lines too), blended and masked
+// (raster_hires.c, hi_plot).
 uint hline_pixel(uint base, int m, int x, int y, uint dst)
 {
     uint mode = staging[base + 1u];
@@ -587,8 +588,6 @@ uint hline_pixel(uint base, int m, int x, int y, uint dst)
     int from = rec_int(base, 33u) != 0 ? den - clamp(num, 0, max(den, 0)) : num;
     int ch[3];
 
-    if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
-        return dst;
     for (uint k = 0u; k < 3u; ++k) {
         int c = hline_colour(rec_int(base, 39u + k), rec_wide(base, 22u + 2u * k),
                              rec_int(base, 38u), from, den);
@@ -601,16 +600,19 @@ uint hline_pixel(uint base, int m, int x, int y, uint dst)
                     staging[base + 8u]);
 }
 
-// The scaled line's pixel (x, y) at major pixel m into px, and its depth
-// (depth.glsl) at the colour's fraction where the pipeline writes depth
-// and the pixel is written without a blend.
+// The scaled line's pixel (x, y) at major pixel m into px, unless the
+// mask check keeps the pixel there, and its depth (depth.glsl) at the
+// colour's fraction where the pipeline writes depth and the pixel is
+// written without a blend. The mask is checked once, before anything is
+// written, as rect_line.glsl's line_put does it (and why).
 void hline_put(uint base, int m, int x, int y, int x0)
 {
-    uint xi = uint(x - x0), mode = staging[base + 1u], z;
-    bool kept = (mode & RM_CHECK_MASK) != 0u && (px_get(xi) & 0x8000u) != 0u;
+    uint xi = uint(x - x0), mode = staging[base + 1u], dst = px_get(xi), z;
 
-    put(xi, hline_pixel(base, m, x, y, px_get(xi)));
-    if (DEPTH && !kept && (mode & RM_SEMI) == 0u) {
+    if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
+        return;
+    put(xi, hline_pixel(base, m, x, y, dst));
+    if (DEPTH && (mode & RM_SEMI) == 0u) {
         int n = int(pc.n), den = 2 * rec_int(base, 36u);
         int num = 2 * (m - rec_int(base, 34u)) - (n - 1);
         int from = rec_int(base, 33u) != 0 ? den - clamp(num, 0, max(den, 0)) : num;

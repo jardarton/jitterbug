@@ -67,16 +67,14 @@ int rl_line_minor(int num, int steps, bool half_up)
     return floor_div(2 * num + steps - (half_up ? 0 : 1), 2 * steps);
 }
 
-// Step i's pixel at (x, y), over dst: the colour c + i cs (exact, as
-// soft's stepping), dithered with JBI_RM_DITHER (flat lines too), mask
-// checked, blended and masked.
+// Step i's pixel at (x, y), over dst (which line_put has mask checked):
+// the colour c + i cs (exact, as soft's stepping), dithered with
+// JBI_RM_DITHER (flat lines too), blended and masked.
 uint line_pixel(uint base, int i, int x, int y, uint dst)
 {
     uint mode = staging[base + 1u];
     int ch[3];
 
-    if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
-        return dst;
     for (uint k = 0u; k < 3u; ++k) {
         int c = jbi_w_hi32(jbi_w_addw64(rec_wide(base, 22u + 2u * k),
                                         jbi_w_mulw64(rec_wide(base, 28u + 2u * k),
@@ -90,15 +88,21 @@ uint line_pixel(uint base, int i, int x, int y, uint dst)
                     staging[base + 8u]);
 }
 
-// Step i's pixel at x (in px), and its depth (depth.glsl) where the
-// pipeline writes depth and the pixel is written without a blend.
+// Step i's pixel at x (in px), unless the mask check keeps the pixel
+// there, and its depth (depth.glsl) where the pipeline writes depth and
+// the pixel is written without a blend. The mask is checked once, before
+// anything is written, as draw_rect and apply_tri check it: with the
+// pixel functions checking it a second time, Intel's Windows driver
+// 101.2145 for the UHD Graphics 630 drew semi-transparent lines without
+// their blend in the DEPTH pipelines with PX_SHARED (docs/determinism.md).
 void line_put(uint base, int i, int x, int y, int x0)
 {
-    uint xi = uint(x - x0), mode = staging[base + 1u], z;
-    bool kept = (mode & RM_CHECK_MASK) != 0u && (px_get(xi) & 0x8000u) != 0u;
+    uint xi = uint(x - x0), mode = staging[base + 1u], dst = px_get(xi), z;
 
-    put(xi, line_pixel(base, i, x, y, px_get(xi)));
-    if (DEPTH && !kept && (mode & RM_SEMI) == 0u && depth_line_bits(base, LINE_Z, i, z))
+    if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
+        return;
+    put(xi, line_pixel(base, i, x, y, dst));
+    if (DEPTH && (mode & RM_SEMI) == 0u && depth_line_bits(base, LINE_Z, i, z))
         zput(xi, z);
 }
 

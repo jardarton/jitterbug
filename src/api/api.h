@@ -134,7 +134,7 @@ struct jbi_api {
     struct jbi_pool *pool;
     int pool_workers, pool_tried;
     /* The tests' knobs (jbi_api_parallel_test; 0 for the defaults). */
-    int par_min_faces, par_chunk, par_poison;
+    int par_min_faces, par_chunk, par_poison, par_rec_max;
     /* Mesh faces on the workers (draw3d.c): scratch, made when first
        wanted. */
     struct jbi_par *par;
@@ -375,10 +375,12 @@ void jbi_draw3d_free(jb_context *jb);
 /*
  * For tests: mesh draws of min_faces faces or more go to the workers
  * (draw3d.c; 0 for the default threshold) in chunks of chunk faces (0 for
- * the default), and with poison not 0 the private GTE's data registers
- * are overwritten before every face, billboard and 3D line, which must
- * change nothing.
+ * the default), with poison not 0 the private GTE's data registers are
+ * overwritten before every face, billboard and 3D line, and with rec_max
+ * above 0 each worker captures at most that many records a draw (so that
+ * faces that do not fit are done again on the calling thread); none of
+ * which may change anything drawn or counted.
  */
-void jbi_api_parallel_test(jb_context *jb, int min_faces, int chunk, int poison);
+void jbi_api_parallel_test(jb_context *jb, int min_faces, int chunk, int poison, int rec_max);
 
 #endif

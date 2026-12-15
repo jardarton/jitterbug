@@ -10,11 +10,17 @@
  * thread and then with every mesh draw on the workers: at 2, 4 and 16
  * threads, in chunks of 1, 3 or the default, with the GTE's data
  * registers poisoned between faces (which must change nothing, on the
- * calling thread as on the workers), with the pool a backend without one
- * gets from the context (a software backend made to look like one), and
- * into frames too small for what is drawn (jb_config.max_primitives), so
- * that a draw stops part of the way through; at 1x, 2x and 4x, where
- * jb_frame's widening is shared between the workers too (display.c). A hash covers every call's
+ * calling thread as on the workers), with the workers' capture scratch cut
+ * to a record or a few (so that faces that do not fit are done again on
+ * the calling thread while other workers are still starting), with the
+ * pool a backend without one gets from the context (a software backend
+ * made to look like one) and its thread count changed between draws
+ * (16, 2, 8, 1, 3, 4), with an allocation made during the mesh draws
+ * failing (each of the first ten in turn: the pool, the scratch, the
+ * chunk marks), and into frames too small for what is drawn
+ * (jb_config.max_primitives), so that a draw stops part of the way
+ * through; at 1x, 2x and 4x, where jb_frame's widening is shared between
+ * the workers too (display.c). A hash covers every call's
  * result, the error details, the frames' RGBA bytes, statistics
  * (jb_frame_stats), draw IDs and depths, and the 1x VRAM; every run must
  * match the one-thread run of its frames, and the runs with workers must
@@ -133,7 +139,52 @@ static jbi_backend *poolless(const jbi_config *cfg, void *user, int *scale,
 typedef struct {
     const char *name;
     int threads, min_faces, chunk, poison, poolless;
+    int rec_max; /* the capture scratch's records a worker (0: the default) */
+    int cycle;   /* change the thread count between draws */
+    int fail_at; /* fail this allocation made during mesh draws (0: none) */
 } config;
+
+/* An allocator that fails one chosen allocation made while armed (around
+   the mesh draws of frames without debug draw IDs, whose descriptions
+   failing would be the frame's own failure). */
+static struct {
+    int armed, count, fail_at, failed;
+} oom;
+
+static void *oom_alloc(void *user, size_t size)
+{
+    (void)user;
+    if (oom.armed && ++oom.count == oom.fail_at) {
+        oom.failed = 1;
+        return NULL;
+    }
+    return malloc(size);
+}
+
+static void oom_free(void *user, void *p)
+{
+    (void)user;
+    free(p);
+}
+
+static const int cycle[] = {16, 2, 8, 1, 3, 4};
+
+/* A mesh draw, with the allocator armed and the thread count cycled as
+   the run asks. */
+static jb_result mesh_draw(jb_context *jb, const config *cf, const jb_mesh_draw *d, int frame,
+                           int *at)
+{
+    jb_result r;
+
+    oom.armed = cf->fail_at > 0 && frame != 1;
+    r = jb_draw_mesh_ex(jb, d);
+    oom.armed = 0;
+    if (cf->cycle) {
+        check("jb_set_threads", jb_set_threads(jb, cycle[*at % 6]), JB_OK);
+        ++*at;
+    }
+    return r;
+}
 
 static uint64_t run(const config *cf, int scale, int options, int full, int *used)
 {
@@ -142,7 +193,7 @@ static uint64_t run(const config *cf, int scale, int options, int full, int *use
     jb_result res = JB_ERROR_UNSUPPORTED;
     jb_context *jb;
     uint64_t h = 0xcbf29ce484222325ull;
-    int f, i, w, hgt;
+    int f, i, w, hgt, at = 0;
     const uint8_t *px;
     uint16_t *vram;
 
@@ -152,12 +203,19 @@ static uint64_t run(const config *cf, int scale, int options, int full, int *use
     c.precise_vertices = options;
     c.perspective_correct = options;
     c.max_primitives = full ? 300 : 0;
+    if (cf->fail_at > 0) {
+        c.alloc = oom_alloc;
+        c.free = oom_free;
+        oom.count = 0;
+        oom.fail_at = cf->fail_at;
+        oom.failed = 0;
+    }
     jb = jbi_api_create(&c, cf->poolless ? poolless : NULL, NULL, &res);
     if (jb == NULL) {
         printf("FAIL jb_create (%s): %s\n", cf->name, jb_result_string(res));
         exit(2);
     }
-    jbi_api_parallel_test(jb, cf->min_faces, cf->chunk, cf->poison);
+    jbi_api_parallel_test(jb, cf->min_faces, cf->chunk, cf->poison, cf->rec_max);
     for (i = 0; i < 16 * 32; ++i)
         texels[i] = (uint16_t)(i * 40503u >> 3);
     for (i = 0; i < 256; ++i)
@@ -205,14 +263,14 @@ static uint64_t run(const config *cf, int scale, int options, int full, int *use
         d.mesh = &grid;
         d.model = &m[0];
         d.subdivision = f == 2 ? 12 : 0;
-        h = hash_int(h, jb_draw_mesh_ex(jb, &d));
+        h = hash_int(h, mesh_draw(jb, cf, &d, f, &at));
         memset(&b, 0, sizeof b);
         b.texture = &tex;
         b.position = (jb_vec3){-60.0f, 100.0f, 300.0f};
         b.width = 70.0f;
         h = hash_int(h, jb_draw_billboard(jb, &b));
         d.model = &m[1];
-        h = hash_int(h, jb_draw_mesh_ex(jb, &d));
+        h = hash_int(h, mesh_draw(jb, cf, &d, f, &at));
         memset(&l, 0, sizeof l);
         l.a = (jb_vec3){-300.0f, 10.0f, -500.0f};
         l.b = (jb_vec3){500.0f, 80.0f, 1800.0f};
@@ -222,7 +280,7 @@ static uint64_t run(const config *cf, int scale, int options, int full, int *use
         d.model = &m[2];
         d.depth_bias = f == 3 ? -40.0f : 0.0f;
         d.tint = f == 0 ? JB_RGB(255, 128, 64) : 0;
-        h = hash_int(h, jb_draw_mesh_ex(jb, &d));
+        h = hash_int(h, mesh_draw(jb, cf, &d, f, &at));
         memset(&r, 0, sizeof r);
         r.x = 4, r.y = 4, r.w = 60, r.h = 20, r.color = JB_RGB(200, 200, 0);
         h = hash_int(h, jb_draw_rect(jb, &r));
@@ -262,18 +320,23 @@ static uint64_t run(const config *cf, int scale, int options, int full, int *use
 
 int main(void)
 {
-    static const config one = {"one thread", 1, 0, 0, 0, 0};
+    static const config one = {"one thread", 1, 0, 0, 0, 0, 0, 0, 0};
     static const config runs[] = {
-        {"one thread, poisoned", 1, 1, 1, 1, 0},
-        {"2 threads, chunks of 1", 2, 1, 1, 0, 0},
-        {"4 threads, chunks of 3", 4, 1, 3, 0, 0},
-        {"16 threads, default chunks", 16, 1, 0, 0, 0},
-        {"4 threads, poisoned", 4, 1, 2, 1, 0},
-        {"4 threads, default threshold", 4, 0, 0, 0, 0},
-        {"context's pool, 3 threads", 3, 1, 1, 0, 1},
-        {"context's pool, 16 threads, poisoned", 16, 1, 0, 1, 1},
+        {"one thread, poisoned", 1, 1, 1, 1, 0, 0, 0, 0},
+        {"2 threads, chunks of 1", 2, 1, 1, 0, 0, 0, 0, 0},
+        {"4 threads, chunks of 3", 4, 1, 3, 0, 0, 0, 0, 0},
+        {"16 threads, default chunks", 16, 1, 0, 0, 0, 0, 0, 0},
+        {"4 threads, poisoned", 4, 1, 2, 1, 0, 0, 0, 0},
+        {"4 threads, default threshold", 4, 0, 0, 0, 0, 0, 0, 0},
+        {"4 threads, captures of 3 records", 4, 1, 1, 0, 0, 3, 0, 0},
+        {"16 threads, captures of 1 record, poisoned", 16, 1, 2, 1, 0, 1, 0, 0},
+        {"context's pool, 3 threads", 3, 1, 1, 0, 1, 0, 0, 0},
+        {"context's pool, 16 threads, poisoned", 16, 1, 0, 1, 1, 0, 0, 0},
+        {"context's pool, 8 threads, captures of 2 records", 8, 1, 1, 0, 1, 2, 0, 0},
+        {"context's pool, threads changing", 4, 1, 1, 0, 1, 0, 1, 0},
+        {"threads changing, poisoned", 4, 1, 2, 1, 0, 0, 1, 0},
     };
-    int scale, options, full, k, used;
+    int scale, options, full, k, used, failed_allocs = 0;
     int can = jbi_pool_can_grow();
 
     build();
@@ -300,8 +363,43 @@ int main(void)
                              runs[k].name, scale, options, full ? ", frames too small" : "");
                     check(what, used, can && runs[k].threads > 1);
                 }
+                /* An allocation during the mesh draws failing, each of the
+                   first ten in turn, with the backend's pool and the
+                   context's: everything still drawn as on one thread. */
+                for (k = 1; scale == 1 && k <= 10; ++k) {
+                    int pl;
+
+                    for (pl = 0; pl <= 1; ++pl) {
+                        config cf = {"allocation failing", 8, 1, 1, 0, 0, 0, 0, 0};
+                        char what[160];
+                        uint64_t got;
+
+                        cf.poolless = pl;
+                        cf.fail_at = k;
+                        got = run(&cf, scale, options, full, &used);
+                        snprintf(what, sizeof what,
+                                 "allocation %d failing (%s pool), options %d%s: hash", k,
+                                 pl ? "context's" : "backend's", options,
+                                 full ? ", frames too small" : "");
+                        if (got != want) {
+                            check(what, 1, 0);
+                            printf("    got %016llx, want %016llx\n", (unsigned long long)got,
+                                   (unsigned long long)want);
+                        } else {
+                            ++checks;
+                        }
+                        if (oom.failed)
+                            ++failed_allocs;
+                    }
+                }
             }
-    printf("geom_parallel: %d checks, %d failures%s\n", checks, failures,
+    /* The failing allocations must have happened (with threads, the
+       scratch and pools are made during the draws). */
+    if (can)
+        check("allocations failed during draws", failed_allocs > 0, 1);
+    printf("geom_parallel: %d checks, %d failures, %d runs with an allocation failing during "
+           "the draws%s\n",
+           checks, failures, failed_allocs,
            can ? "" : " (no threads in this build: every run on one thread)");
     return failures != 0;
 }

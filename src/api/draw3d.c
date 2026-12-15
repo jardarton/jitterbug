@@ -389,6 +389,7 @@ static int par_fit(jb_context *jb, int workers, int faces)
     struct jbi_api *a = jb->api;
     struct jbi_par *p = a->par;
     int k, share = faces / workers + (faces % workers != 0);
+    int max = a->par_rec_max > 0 && a->par_rec_max < PAR_REC_MAX ? a->par_rec_max : PAR_REC_MAX;
 
     if (p == NULL) {
         p = a->par = jbi_calloc(&jb->alloc, 1, sizeof *p);
@@ -412,8 +413,8 @@ static int par_fit(jb_context *jb, int workers, int faces)
 
         if (want < w->rec_want)
             want = w->rec_want;
-        if (want > PAR_REC_MAX)
-            want = PAR_REC_MAX;
+        if (want > max)
+            want = max;
         if (!par_grow(jb, w, want) && (w->cap.rec_cap == 0 || w->cap.ev_cap == 0))
             return 0;
         w->cap.nev = 0;

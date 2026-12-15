@@ -17,7 +17,8 @@
  * that did start), with nothing logged: the results are the same.
  *
  * The tests' knobs (jbi_api_parallel_test) make every mesh draw parallel
- * in chunks of a chosen size, and poison the GTE between faces.
+ * in chunks of a chosen size, poison the GTE between faces, and shrink the
+ * workers' capture scratch.
  */
 #include "api/api.h"
 #include "soft/workers.h"
@@ -66,9 +67,10 @@ void jbi_api_pool_free(jb_context *jb)
     jb->api->pool_tried = 0;
 }
 
-void jbi_api_parallel_test(jb_context *jb, int min_faces, int chunk, int poison)
+void jbi_api_parallel_test(jb_context *jb, int min_faces, int chunk, int poison, int rec_max)
 {
     jb->api->par_min_faces = min_faces;
     jb->api->par_chunk = chunk;
     jb->api->par_poison = poison;
+    jb->api->par_rec_max = rec_max;
 }

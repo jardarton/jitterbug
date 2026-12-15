@@ -195,13 +195,18 @@ typedef struct jb_config {
      */
     int width;
     int height;
-    /* Rasterising threads, 1 to 64; 0 for one per CPU, up to 16. The
-     * pixels do not depend on it. Out of range is
-     * JB_ERROR_INVALID_ARGUMENT. A single-threaded build (CMake
-     * JB_THREADS=OFF, always so for emscripten) draws on the calling
-     * thread alone: 0 means 1, and more than 1 is not an error but is
-     * clamped to 1 with a message to the log, as when threads would not
-     * start (jb_set_threads). */
+    /* Worker threads, 1 to 64 (including the calling thread); 0 for one
+     * per CPU, up to 16. Used for software rasterisation, and on both
+     * backends for large mesh draws and eligible jb_frame widening. For
+     * identical inputs and successful allocations in the supported
+     * floating-point environment, results do not depend on it. Out of
+     * range is JB_ERROR_INVALID_ARGUMENT. A single-threaded build (CMake
+     * JB_THREADS=OFF, the Emscripten default when JB_WASM_THREADS=OFF;
+     * -DJB_WASM_THREADS=ON enables threads) runs on the calling thread
+     * alone: 0 means 1, and more than 1 is not an error but is clamped
+     * to 1 (logged on the software backend, as when its threads will not
+     * start; Vulkan's lazy worker pool falls back silently; see
+     * jb_set_threads). */
     int threads;
     /*
      * Precise vertices, for scales above 1x. Not 0: the context's GTE
@@ -452,14 +457,20 @@ JB_API const char *jb_error_string(const jb_context *jb);
  * the device has failed (jb_check). With depth export on, the new scale's
  * depth plane counts too (jb_set_depth_export).
  *
- * jb_set_threads: jb_config.threads, with its range; the pixels do not
- * depend on it, and nothing drawn changes. The same value as now does
- * nothing. Fewer threads than asked for (without memory for them, or
- * threads that would not start) is logged, and drawing goes on with those
- * there are; no memory for the queue of primitives that more than one
- * thread at 1x needs is JB_ERROR_OUT_OF_MEMORY, the old threads kept. In a
+ * jb_set_threads: jb_config.threads, with its range; for identical inputs
+ * and successful allocations in the supported floating-point environment,
+ * results do not depend on it, and nothing drawn changes. The same value
+ * as now does nothing. On the software backend, fewer threads than asked
+ * for (without memory for them, or threads that will not start) is logged,
+ * and drawing goes on with those there are; no memory for the queue of
+ * primitives that more than one thread at 1x needs is
+ * JB_ERROR_OUT_OF_MEMORY, the old threads kept. On Vulkan, the context's
+ * lazy worker pool grows on demand and handles a creation or startup
+ * shortfall silently (using whichever workers started, or the calling
+ * thread alone if fewer than two slots are available). In a
  * single-threaded build every request is met with the calling thread
- * alone: more than 1 returns JB_OK and logs that fewer were started.
+ * alone: more than 1 returns JB_OK (and logs on the software backend that
+ * fewer were started).
  *
  * jb_set_precise_vertices, jb_set_perspective_correct: the two options of
  * that name, on for any value but 0. A primitive takes them as they are

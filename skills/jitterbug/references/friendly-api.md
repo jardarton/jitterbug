@@ -409,7 +409,7 @@ All switches change on a live context without recreating it:
 | Setter | `jb_config` field | Default | Effect & timing |
 |---|---|---|---|
 | `jb_set_scale(jb, 0..8)` | `scale` | `1` | `0` or `1` = 1x; negative -> `INVALID_ARGUMENT`, above 8 -> `UNSUPPORTED`. Remakes the scaled picture from the kept 1x VRAM; a depth or ID plane is emptied until redrawn. |
-| `jb_set_threads(jb, 0..64)` | `threads` | `0` (auto <= 16) | Worker count (software rasterisation, large mesh draws and large `jb_frame` widening on both backends; lazily started on Vulkan); results identical. |
+| `jb_set_threads(jb, 0..64)` | `threads` | `0` (auto <= 16) | Requested worker count including the caller as worker 0 (at most `n - 1` OS threads started; software rasterisation, large mesh draws and eligible `jb_frame` widening runs on both backends; lazily started on Vulkan and grows only); results identical for the same inputs and successful allocations. |
 | `jb_set_precise_vertices(jb, on)` | `precise_vertices` | `0` | Sub-pixel vertices above 1x only (applied at `jb_end_frame`). |
 | `jb_set_perspective_correct(jb, on)` | `perspective_correct` | `0` | Perspective texturing: 1x VRAM at 1x, scaled plane only above 1x (`jb_end_frame`). |
 | `jb_set_dither(jb, on)` | — | `0` | 4x4 PS1 dithering on 1x VRAM only (`jb_end_frame`). |

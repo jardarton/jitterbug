@@ -208,7 +208,7 @@ Orbit input wraps yaw to `(-180, 180]` and clamps pitch to `-89..89`; `x`/`y`/`z
 | `w` | Toggle `16:9` widescreen. |
 | `s` / `S` | Step subdivision forward/back (`off`, `8`, `16`, `32`, `64`, `128`, `256`, `512`, `1023`). |
 | `g` | Toggle geometry path (`GTE` / `Float`). |
-| `t` | Step rasterising threads (`0` one per CPU, `1`, `2`, `4`, `8`, `16`). |
+| `t` | Step worker threads (`0` one per CPU, `1`, `2`, `4`, `8`, `16`). |
 | `0` | Reset every runtime switch to console defaults (keeps thread count). |
 | `b` | Switch backend between software and Vulkan (opens a new context carrying current switches; falls back to software with a message if Vulkan is unavailable). |
 | `l` | Toggle lights on or off (`--no-lights`). |

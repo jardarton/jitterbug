@@ -3641,9 +3641,11 @@ JB_API jb_result jb_frame_stats(jb_context *jb, jb_stats *out);
  *   jb_frame_stats and jb_frame_projection would give now. Nothing called
  *   after it changes what it took: drawing, VRAM writes, a new frame,
  *   jb_set_scale or any other setting. On Vulkan it returns once the
- *   device has the work, without waiting for it (a frame it cannot hold
- *   in flight, for want of device memory, it takes at once, as jb_frame
- *   does); the software backend, which draws on the calling thread, takes
+ *   device has the work, without waiting for it to be done (it may wait,
+ *   as any call that gives the device work may, for the device to finish
+ *   work given it earlier when much is already in flight; a frame it
+ *   cannot hold in flight, for want of device memory, it takes at once,
+ *   as jb_frame does); the software backend, which draws on the calling thread, takes
  *   the frame during the call, and jb_frame_get then never waits. At most
  *   JB_FRAMES_IN_FLIGHT frames are pending. Memory for them (pixels, and
  *   the depths or IDs asked for) belongs to the context and is made by
@@ -3684,19 +3686,24 @@ JB_API jb_result jb_frame_stats(jb_context *jb, jb_stats *out);
  *
  * jb_frame_pending: the frames submitted and not yet taken by
  *   jb_frame_get, 0 to JB_FRAMES_IN_FLIGHT; 0 for jb NULL.
- * jb_frame_ready: 1 when jb_frame_get would not wait (a frame is pending
- *   and the backend has finished it, as always on the software backend);
- *   0 otherwise, and for jb NULL. It never waits.
+ * jb_frame_ready: 1 when jb_frame_get would not wait for the backend (a
+ *   frame is pending and the backend has finished it, or cannot finish it
+ *   any more, its device lost; always on the software backend); 0
+ *   otherwise, also while the device still runs the frame's work after a
+ *   later call failed, and for jb NULL. It never waits.
  *
- * What waits for pending frames: a call that reads back now (jb_frame,
- * jb_frame_depth, jb_frame_ids, jb_frame_save_png, jb_vram_read,
- * jb_gpuread after GP0(C0h)) and, on Vulkan, jb_set_scale and the
- * switches that finish what is queued (jb_set_depth_export,
- * jb_set_debug_ids) finish everything the device has been given, pending
- * frames' work included, so a jb_frame_get after them does not wait; none
- * of them takes, changes or drops a pending frame, and each gives what it
- * gives at its own call, as ever. jb_destroy waits for the device and
- * frees pending frames.
+ * What waits for pending frames, on Vulkan: a call that reads back from
+ * the device now (jb_frame, jb_frame_save_png, jb_frame_depth and
+ * jb_frame_ids with the display on, which read nothing with it off;
+ * jb_vram_read; a GP0(C0h) command, whose transfer reads VRAM when it is
+ * given, jb_gpuread then only handing out its words), and a change that
+ * finishes what is queued (jb_set_scale to another scale, not the one the
+ * context has; jb_set_depth_export and jb_set_debug_ids when they switch)
+ * finish everything the device has been given, pending frames' work
+ * included, so a jb_frame_get after them does not wait; none of them
+ * takes, changes or drops a pending frame, and each gives what it gives
+ * at its own call, as ever. jb_destroy waits for the device and frees
+ * pending frames.
  */
 enum { JB_FRAMES_IN_FLIGHT = 2 };
 enum { JB_SUBMIT_DEPTH = 1, JB_SUBMIT_IDS = 2 };

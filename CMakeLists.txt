@@ -559,6 +559,10 @@ if(JB_HAVE_VULKAN)
     if(JB_THREADS AND NOT WIN32)
       target_link_libraries(jitterbug_vk PRIVATE Threads::Threads)
     endif()
+    # Its copy of workers.c calls fegetenv and fesetenv, libm's.
+    if(UNIX AND NOT APPLE)
+      target_link_libraries(jitterbug_vk PRIVATE m)
+    endif()
     # Everything it calls is in it or in what it links (not on macOS,
     # whose linker has no -z defs; nor with the sanitizers, whose
     # runtime the program brings).

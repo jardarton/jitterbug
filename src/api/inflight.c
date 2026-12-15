@@ -51,6 +51,7 @@ typedef struct inflight_set {
     int width, height;
     int plane_kind;  /* PLANE_* */
     int on_device;   /* the backend holds it until jb_frame_get */
+    int enabled;     /* the display on */
     int rgb24;       /* a 24-bit display area */
     int mode;        /* JB_FRAME_ALPHA_* at the submit */
     jbi_ids_view view; /* PLANE_IDS: what the IDs are made with */
@@ -77,6 +78,33 @@ void jbi_inflight_free(jb_context *jb)
     }
     jbi_free(&jb->alloc, q);
     jb->api->inflight = NULL;
+}
+
+/* What a failed device gives for the frame (jb_frame, jb_frame_depth,
+   jb_frame_ids then), its size, display and alpha mode as submitted:
+   black, A as a failed scanout leaves it (255 for a 24-bit picture shown,
+   else the mode's opaque value), the plane +INFINITY (IDs
+   JB_DEBUG_ID_NONE); device_lost set. */
+static void failed_frame(inflight_set *f)
+{
+    size_t n = (size_t)f->width * (size_t)f->height, i;
+    uint8_t alpha = f->rgb24 && f->enabled ? 255 : f->mode == JB_FRAME_ALPHA_MASK ? 0 : 255;
+
+    for (i = 0; i < n; ++i) {
+        f->rgba[4 * i] = f->rgba[4 * i + 1] = f->rgba[4 * i + 2] = 0;
+        f->rgba[4 * i + 3] = alpha;
+    }
+    if (f->plane_kind != PLANE_NONE) {
+        uint32_t *z = (uint32_t *)f->plane;
+
+        for (i = 0; i < n; ++i)
+            z[i] = 0x7f800000u;
+        if (f->plane_kind == PLANE_DEPTH)
+            jbi_depth_floats(f->plane, n);
+        else
+            jbi_debug_ids_at(&f->view, z, f->width, f->height);
+    }
+    f->device_lost = 1;
 }
 
 int jb_frame_pending(const jb_context *jb)
@@ -146,6 +174,7 @@ jb_result jb_frame_submit(jb_context *jb, unsigned flags)
         jbi_debug_view_now(jb, &f->view);
     jbi_display_area(a->disp_w, a->disp_h, a->rgb24, &w, &h, &rgb24);
     f->rgb24 = rgb24;
+    f->enabled = !a->display_off;
     b = jbi_context_backend(jb);
     f->on_device = !a->display_off && b->frame_submit != NULL &&
                    b->frame_submit(b, (q->head_slot + pending) % JBI_FRAME_SLOTS, a->disp_x,
@@ -171,7 +200,12 @@ jb_result jb_frame_submit(jb_context *jb, unsigned flags)
             else
                 jbi_debug_ids(jb, (uint32_t *)f->plane, pw, ph);
         }
-        f->device_lost = b->lost != 0;
+        /* The device failed by the end of it (before, or during any of its
+           reads): one failed frame, whole, as jb_frame and the rest give
+           on a failed device, never a part read before the failure with
+           a part after it. */
+        if (b->lost)
+            failed_frame(f);
     }
     q->submitted = k;
     return JB_OK;
@@ -201,23 +235,20 @@ jb_result jb_frame_get(jb_context *jb, jb_frame_result *out)
         uint32_t *zbits = f->plane_kind != PLANE_NONE && !f->rgb24 ? (uint32_t *)f->plane : NULL;
         int ran = b->frame_collect(b, q->head_slot, jbi_widen_rows, jb, opaque,
                                    f->rgba, zbits, &f->width, &f->height);
-        size_t n = (size_t)f->width * (size_t)f->height, i;
+        size_t n = (size_t)f->width * (size_t)f->height;
 
-        if (f->rgb24)
-            jbi_frame_rgba(f->rgba, n, JBI_SCANOUT_RGB24, 1, f->mode);
-        if (f->plane_kind != PLANE_NONE) {
-            uint32_t *z = (uint32_t *)f->plane;
-
-            if (!ran)
-                for (i = 0; i < n; ++i)
-                    z[i] = 0x7f800000u; /* a failed device's: nothing shown */
+        f->on_device = 0;
+        if (!ran) {
+            failed_frame(f);
+        } else {
+            if (f->rgb24)
+                jbi_frame_rgba(f->rgba, n, JBI_SCANOUT_RGB24, 1, f->mode);
             if (f->plane_kind == PLANE_DEPTH)
                 jbi_depth_floats(f->plane, n);
-            else
-                jbi_debug_ids_at(&f->view, z, f->width, f->height);
+            else if (f->plane_kind == PLANE_IDS)
+                jbi_debug_ids_at(&f->view, (uint32_t *)f->plane, f->width, f->height);
+            f->device_lost = 0;
         }
-        f->device_lost = !ran;
-        f->on_device = 0;
     }
     q->taken = k;
     q->head_set = (q->head_set + 1) % SETS;

@@ -17,7 +17,7 @@ Both levels work on the same `jb_context`. For example, [examples/demo](../examp
 
 Header section: `Results`.
 
-- `JB_VERSION_MAJOR`, `JB_VERSION_MINOR`, `JB_VERSION_PATCH`, `JB_VERSION` — compile-time version macros (`0.8.2`).
+- `JB_VERSION_MAJOR`, `JB_VERSION_MINOR`, `JB_VERSION_PATCH`, `JB_VERSION` — compile-time version macros (`0.9.0`).
 - `jb_version()`, `jb_version_string()` — runtime version check.
 - `jb_result` — `JB_OK`, `JB_ERROR_INVALID_ARGUMENT`, `JB_ERROR_OUT_OF_MEMORY`, `JB_ERROR_UNSUPPORTED`, `JB_ERROR_DEVICE_LOST` (the backend's device failed; see [Backends](#backends)). `jb_result_string(r)` gives a short constant string.
 - `jb_error_string(jb)` — detail of the most recent failed call on `jb`.
@@ -40,7 +40,7 @@ Header sections: `Contexts` in [include/jitterbug.h](../include/jitterbug.h), an
 
 A context draws with the software backend (on the CPU) unless it is made with another. The Vulkan backend lives in a separate library, `jitterbug_vk`, which draws exactly the same pixels on a GPU, at every scale and with every option; every call behaves the same on either backend.
 
-- `jb_config.backend` — `NULL` (the default) for the software backend, or a backend library's entry point: `jb_vulkan` from `jitterbug_vk.h`. The program links that library (CMake: `find_package(jitterbug 0.8 REQUIRED COMPONENTS vulkan)` and `jitterbug::vulkan`; pkg-config: `jitterbug_vk`); `libjitterbug` itself never loads or links it, and `jitterbug_vk` does not link Vulkan but opens the Vulkan loader when a context is made, so a program linking it still starts where Vulkan is missing. Under Emscripten, `jitterbug_vk` builds as a stub with the same header, target and functions whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED`, so one program links `jitterbug::vulkan` on every platform and uses `backend_fallback`.
+- `jb_config.backend` — `NULL` (the default) for the software backend, or a backend library's entry point: `jb_vulkan` from `jitterbug_vk.h`. The program links that library (CMake: `find_package(jitterbug 0.9 REQUIRED COMPONENTS vulkan)` and `jitterbug::vulkan`; pkg-config: `jitterbug_vk`); `libjitterbug` itself never loads or links it, and `jitterbug_vk` does not link Vulkan but opens the Vulkan loader when a context is made, so a program linking it still starts where Vulkan is missing. Under Emscripten, `jitterbug_vk` builds as a stub with the same header, target and functions whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED`, so one program links `jitterbug::vulkan` on every platform and uses `backend_fallback`.
 - **Forced** (`backend_fallback = 0`, the default): the context is on that backend or `jb_create` fails — `JB_ERROR_UNSUPPORTED` when it cannot run here (no Vulkan loader, no device with Vulkan 1.2, `shaderInt64`, `timelineSemaphore` and a compute queue, a named device that is missing, ambiguous or unsuitable, a scale whose VRAM the device cannot hold, a driver that will not start, a `jitterbug_vk` of another release, or the Emscripten stub), `JB_ERROR_OUT_OF_MEMORY` when host or device memory runs out. It never falls back by itself.
 - **Fallback** (`jb_config.backend_fallback = 1`): where the backend is unsupported, the context is made on the software backend with the same configuration, and the reason goes to the log. Running out of memory is still `JB_ERROR_OUT_OF_MEMORY`.
 - `jb_config.backend_device` — `NULL` or `""` (the default) for the backend's own choice (on Vulkan, `JB_VULKAN_DEVICE` if set and non-empty, or automatic ranking only when both are unset/empty). Otherwise selects a Vulkan device (winning over `JB_VULKAN_DEVICE`): 32 hexadecimal digits in either case match `jb_vulkan_device.id` (an id shared by two devices is refused as ambiguous with `JB_ERROR_UNSUPPORTED`); else decimal digits alone match the device's `index` in the loader's list; else a case-sensitive substring matches the first device whose `name` contains it. Only that device is tried; missing, ambiguous or unsuitable devices fail with `JB_ERROR_UNSUPPORTED` (so `backend_fallback` applies). Ignored by the software backend; read only during `jb_create`.
@@ -72,7 +72,7 @@ The Vulkan backend ranks usable devices as discrete GPU first, then integrated, 
 
 Header section: `Contexts` (`Drawing` for `jb_set_dither`, `Output` for `jb_set_depth_export`).
 
-The renderer's runtime switches can be changed without recreating the context (15-bit colour, the 1024x512 VRAM model and back-to-front depth sorting have no switches in 0.8):
+The renderer's runtime switches can be changed without recreating the context (15-bit colour, the 1024x512 VRAM model and back-to-front depth sorting have no switches in 0.9):
 
 | Function | Config field | Default | At 1x | Above 1x |
 |---|---|---|---|---|
@@ -98,7 +98,7 @@ Header sections: `The frame`, `Output`.
 - `jb_set_layer(jb, layer)` — directs subsequent 2D draws to `JB_LAYER_BACKGROUND` (behind 3D) or `JB_LAYER_OVERLAY` (in front of 3D).
 - `jb_end_frame(jb)` — flushes background draws (call order), 3D scene buckets (farthest to nearest, call order within each bucket), and overlay draws (call order), switches the display start (`GP1(05h)`), enables the display on the first frame, and returns and clears the sticky error.
 - `jb_frame_size(jb, &w, &h)` — returns the frame dimensions in 1x pixels (useful for 2D layout across 4:3 and widescreen).
-- `jb_frame(jb, &w, &h)` — waits for pending work, scans out the display area at the current scale, and returns a pointer to tightly packed `R, G, B, A` bytes (the pointer stays valid until the next `jb_frame`, `GP1(00h)` or `jb_destroy`). `R`, `G` and `B` do not depend on `jb_set_frame_alpha`; `A` follows the active mode (`jb_set_frame_alpha` takes effect on the next `jb_frame` and rejects any invalid mode with `JB_ERROR_INVALID_ARGUMENT` leaving the current mode unchanged, just as `jb_create` rejects an invalid `jb_config.frame_alpha`; `Output` in [include/jitterbug.h](../include/jitterbug.h)):
+- `jb_frame(jb, &w, &h)` — waits for pending work, scans out the display area at the current scale, and returns a pointer to tightly packed `R, G, B, A` bytes (the pointer stays valid until the next `jb_frame`, `GP1(00h)` or `jb_destroy`). To overlap building the next frame with Vulkan drawing and read-back instead, use [Frames in flight](#frames-in-flight) (`jb_frame_submit` / `jb_frame_get`), which returns these same bytes a frame later. `R`, `G` and `B` do not depend on `jb_set_frame_alpha`; `A` follows the active mode (`jb_set_frame_alpha` takes effect on the next `jb_frame` and rejects any invalid mode with `JB_ERROR_INVALID_ARGUMENT` leaving the current mode unchanged, just as `jb_create` rejects an invalid `jb_config.frame_alpha`; `Output` in [include/jitterbug.h](../include/jitterbug.h)):
   - `JB_FRAME_ALPHA_OPAQUE` (default): `255` everywhere.
   - `JB_FRAME_ALPHA_MASK`: black with `A = 0` when the display is disabled (even in 24-bit mode); `255` on an enabled 24-bit display (which has no mask bit); otherwise `255` where the shown pixel's VRAM mask bit (bit 15) is set and `0` where it is clear. Above 1x, `A` follows each scaled pixel's own bit (for example, finer sloped edges). `A` is binary coverage (`0` or `255`), not blend opacity — semi-transparent primitives have already blended against VRAM.
   - **Friendly-level cutout recipe:** enable `JB_FRAME_ALPHA_MASK` (via `jb_config.frame_alpha` or `jb_set_frame_alpha`) on an enabled 15-bit display (`jb_set_mask` alone leaves output opaque; `jb_end_frame` enables the display on the first frame). Because `jb_begin_frame` clears with bit 15 off, calling `jb_set_mask(jb, 1, 0)` and leaving it on when `jb_end_frame` runs (recorded draws execute with the state active at `jb_end_frame`) gives `A = 255` on every drawn pixel and `A = 0` on untouched background. Even with mask-set off, semi-transparent texels (bit 15 set) and `jb_draw_text_blended` (whose palette entry has bit 15 set) still write bit 15 and appear with `A = 255`.
@@ -296,6 +296,75 @@ Header section: `Frame statistics` (`jb_frame_stats`, `jb_stats`, `JB_STATS_RESU
   When a clipped primitive records nothing, its polygon reasons (`culled_outside` vs `empty`) are judged at the positions clipping actually worked with (settled whole-pixel positions in the 1x pass and snapped seam vertices in the precise pass). A face with multiple reasons across triangles, subdivided pieces or passes takes the first in `culled_back`, `culled_near`, `culled_far`, `culled_outside`, `empty`.
 - **Stopping at a full frame:** as in 0.7.0, filling the last slot succeeds; a draw stops with `JB_ERROR_OUT_OF_MEMORY` at its first failed record reservation. Already-recorded primitives remain and `jb_end_frame` renders that prefix; an item that recorded nothing before that failure counts as `dropped_full`, while a partially recorded draw increments both `draws_recorded` and `draws_refused` (and a mesh face that recorded at least one primitive before the failure counts as `faces_recorded`). In a mesh draw, mesh validation has already visited all faces up front and faces before the failed reservation can still be projected or culled; once a face hits a failed reservation, all remaining faces after it are counted as `dropped_full` without projection or clipping (so some may have been faces that would have been culled). A mesh draw stopped by any other failure counts its remaining faces nowhere.
 - **Other fields in `jb_stats`:** `draws`, `draws_recorded`, `draws_refused`, `console_draws` (console-level drawing primitives issued during the frame: successful drawing `jb_prim_*` calls, completed fixed-length `jb_gp0` drawing commands — polygons, lines, rectangles — or the start of a GP0 polyline, and `jb_ot_draw` records, where a polyline is one record per segment; fills and VRAM transfers do not count), `faces`, `faces_recorded`, `faces_clipped`, `faces_subdivided`, `billboards_clipped` (recorded billboards whose quad was cut to the frame plus its 16-pixel margin, not every billboard crossing a frame edge; 1:1 rectangles never are), `lines3d_clipped`, `records` (`records_background + records_scene + records_overlay`), `records_limit`, `buckets`, `bucket_nearest` and `bucket_farthest` (`-1` if no scene records). As with `jb_projection`, there is no ABI promise before 1.0; once stable, `jb_stats`'s layout is fixed and future additions will add a new call rather than fields.
+
+## Frames in flight
+
+Header section: `Frames in flight` (`jb_frame_submit`, `jb_frame_get`, `jb_frame_pending`, `jb_frame_ready`, `jb_frame_result`, `JB_FRAMES_IN_FLIGHT`, `JB_SUBMIT_DEPTH`, `JB_SUBMIT_IDS`) in [include/jitterbug.h](../include/jitterbug.h).
+
+`jb_frame_submit` and `jb_frame_get` split `jb_frame` into two halves so a program can build the next frame while the Vulkan backend draws and reads back the one before. On Vulkan, synchronous `jb_frame` waits for the GPU to finish and read back before returning, leaving the GPU idle while the host builds the next frame; keeping up to `JB_FRAMES_IN_FLIGHT` (`2`) frames in flight lets CPU frame building and GPU drawing/read-back run at once. The API is opt-in and works on both friendly-level and console-level contexts: `jb_frame`, `jb_frame_depth`, `jb_frame_ids` and `jb_frame_stats` keep working unchanged whether frames are pending or not.
+
+### The pipelined loop and draining
+
+Submit each finished frame, and once `JB_FRAMES_IN_FLIGHT` (`2`) frames are pending, take the oldest one (`frame n - 1`) and present it while frame `n` runs on the GPU:
+
+```c
+for (int tick = 0; tick < total_ticks; ++tick) {
+    draw_scene(jb, tick);          /* jb_begin_frame .. jb_end_frame */
+    if (jb_frame_submit(jb, 0) != JB_OK)
+        handle_error(jb);
+
+    if (jb_frame_pending(jb) == JB_FRAMES_IN_FLIGHT) {
+        jb_frame_result f;
+        if (jb_frame_get(jb, &f) == JB_OK && !f.device_lost)
+            present(f.rgba, f.width, f.height);   /* tick - 1 */
+    }
+}
+
+/* Drain remaining pending frames when the loop stops or before a pause. */
+while (jb_frame_pending(jb) > 0) {
+    jb_frame_result f;
+    if (jb_frame_get(jb, &f) == JB_OK && !f.device_lost)
+        present(f.rgba, f.width, f.height);
+}
+```
+
+- **`jb_frame_submit(jb, flags)`:** snapshots what `jb_frame` would return at that moment — the display area, display mode, frame alpha mode and VRAM as left by everything sent before the call — plus `jb_frame_stats` and `jb_frame_projection`. Pass `JB_SUBMIT_DEPTH` (`1`) to include `jb_frame_depth`'s floats (none, and no error, if depth export is off or debug IDs are on), or `JB_SUBMIT_IDS` (`2`) to include `jb_frame_ids`'s values (none, and no error, if debug IDs are off). Nothing called afterwards — further drawing, VRAM writes, a new frame, `jb_set_scale` or any other switch — changes what was submitted. On Vulkan it submits the read-back work and returns without waiting for that frame to finish (it can still wait on batch-ring backpressure if earlier submissions are still busy, or take the frame synchronously if device memory or storage-buffer limits refuse a slot buffer). On the software backend it captures synchronously straight into the slot's host buffer during the call (no extra copy; no speed-up). Errors, with nothing submitted: `JB_ERROR_INVALID_ARGUMENT` (`jb == NULL`, unknown flag bits, or `JB_FRAMES_IN_FLIGHT` frames already pending) or `JB_ERROR_OUT_OF_MEMORY` (host buffer allocation failed).
+- **`jb_frame_get(jb, &out)`:** takes the oldest pending frame, waiting if the backend has not finished it, and fills `jb_frame_result`:
+  - `rgba`, `width`, `height`: byte-for-byte identical to calling `jb_frame` at the submit;
+  - `depth`: as `jb_frame_depth` at the submit (same dimensions), or `NULL`;
+  - `ids`: as `jb_frame_ids` at the submit, or `NULL`;
+  - `stats`: pointer to `jb_frame_stats` as captured at the submit;
+  - `projection`: pointer to `jb_frame_projection` as captured at the submit, or `NULL` if `jb_frame_projection` failed then;
+  - `number`: 1-based submission counter on this context (`1` for the first);
+  - `device_lost`: `1` if the device had failed by the time the frame was taken, else `0`.
+  Errors, with `*out` zeroed (when `out != NULL`): `JB_ERROR_INVALID_ARGUMENT` (`jb` or `out` `NULL`, or no frame pending).
+- **`jb_frame_pending(jb)`:** returns the number of submitted frames not yet taken (`0..JB_FRAMES_IN_FLIGHT`; `0` for `jb == NULL`).
+- **`jb_frame_ready(jb)`:** returns `1` when `jb_frame_get` would not wait for the backend (a frame is pending and its device work has finished, or the device has failed — always `1` on software when a frame is pending), and `0` otherwise (including when no frame is pending, `jb == NULL`, or the backend cannot read its device progress). Never waits.
+
+### Depth, projection and debug IDs in flight
+
+- **Host 3D compositing:** pass `JB_SUBMIT_DEPTH` to `jb_frame_submit`. Because `jb_frame_result` carries `f.rgba`, `f.depth` and `f.projection` together from the exact submit moment, a host compositor uses `f.projection` directly rather than calling `jb_frame_projection(jb, ...)` later (when the camera, scale or widescreen setting may already belong to frame `n + 1`). If your host animates its own shapes by a frame or tick number, queue that tick alongside the submission so host shapes match the collected frame — see `examples/raylib-settings` (`--inflight`), which keeps `shown_frame` and `flying_frame` paired with the pending submission.
+- **Debug draw IDs:** `f.ids` matches `jb_frame_ids` at the submit byte for byte (including `JB_DEBUG_ID_OTHER` outside that frame's rectangle). However, `jb_debug_record` and `jb_debug_record_count` always describe the frame `jb_end_frame` ended *last*, which in a pipelined loop is already a newer frame by the time `jb_frame_get` returns. To look up a frame's draw descriptions, take it before the next `jb_end_frame`, or use `jb_frame_ids`.
+
+### What waits on Vulkan
+
+On Vulkan, calls that read back from the device immediately — `jb_frame`, `jb_frame_save_png`, `jb_frame_depth` and `jb_frame_ids` (on a shown 15-bit display while the corresponding feature is on; they do not read from the device when disabled or in 24-bit mode), `jb_vram_read`, and a `GP0(C0h)` command (whose transfer reads VRAM when issued; `jb_gpuread` only reads out those words) — and settings changes that rebuild device buffers (`jb_set_scale` to a different scale; `jb_set_depth_export` and `jb_set_debug_ids` when they allocate or drop the depth/ID plane) wait for all work queued on the device, pending frames included. After any of these, a subsequent `jb_frame_get` will not wait on the device (and calling them every frame removes the overlap). None of them takes, modifies or drops a pending frame, and each returns the state of the moment it was called. `jb_destroy` waits for the device and frees any pending frames.
+
+### Device loss
+
+On a failed device (`jb_check` and `jb_end_frame` report `JB_ERROR_DEVICE_LOST`):
+
+- `jb_frame_submit` still succeeds (`JB_OK`), submitting a failed frame just as `jb_frame` returns a black frame.
+- Once the backend has failed — whether before the submit or while frames were in flight — **every** pending frame comes back from `jb_frame_get` with `JB_OK`, `device_lost = 1`, `rgba` black (`A` matching the frame's captured display and alpha mode), `depth` `+INFINITY` (if requested) and `ids` `JB_DEBUG_ID_NONE` (if requested), without waiting for or reading lost-device memory (even if that frame's drawing had already finished, because a lost Vulkan device's memory contents are undefined).
+- `jb_frame_ready` returns `1` once the backend has failed (for any pending frame), because `jb_frame_get` waits for nothing.
+
+Check `f.device_lost` (or `jb_check` / `jb_end_frame`) to detect loss and recreate the context.
+
+### Pointer lifetime and memory
+
+- **Pointer lifetime:** every pointer in `jb_frame_result` (`rgba`, `depth`, `ids`, `stats`, `projection`) belongs to the context and stays valid until the **next `jb_frame_get`** or **`jb_destroy`**. Calling `jb_frame_submit`, `jb_frame`, `jb_set_scale` or `GP1(00h)` does **not** invalidate the last `jb_frame_result` returned.
+- **No allocation in `jb_frame_get`:** the context keeps `JB_FRAMES_IN_FLIGHT + 1` (`3`) rotating host buffer sets (one for the last frame returned and two for the up to two pending frames). `jb_frame_submit` grows a set's pixel and optional depth/ID buffers only when a frame is larger than before (or than the reserved size at the current scale) and prepares the worker pool for parallel widening; `jb_frame_get` never allocates (if the pool lacks room to run a parallel widening job, it widens serially instead).
+- **Memory cost:** holding three host buffer sets costs up to `3x` the RGBA8 frame buffer (plus `3x` the float/ID frame buffer when `JB_SUBMIT_DEPTH` or `JB_SUBMIT_IDS` is used — e.g. at `8x` `320x240`, each RGBA8 buffer is `18.8 MiB` and each depth/ID buffer is `18.8 MiB`), and on Vulkan two additional host-visible read-back buffers (each holding packed 15-bit rows plus optional depth/ID rows, rounded up to whole MiB, grown on demand and kept until `jb_destroy`). When frames in flight are never used, none of this memory is allocated.
 
 ## Asset files
 

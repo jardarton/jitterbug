@@ -34,8 +34,8 @@
  * (placing textures and palettes in VRAM, for any call that takes a
  * texture; texture files), 2D drawing, Sprites and text, Scene geometry
  * (float maths, camera, lights, fog, meshes), 3D drawing (with mesh
- * files), and to look into what a frame did, Debug draw IDs and Frame
- * statistics.
+ * files), to look into what a frame did, Debug draw IDs and Frame
+ * statistics, and Frames in flight.
  *
  * Backends: a context draws with the software backend, on the CPU, unless
  * it is made with another (jb_config.backend), such as the Vulkan one of
@@ -401,7 +401,7 @@ enum { JB_SUBDIVISION_OFF = -1 };
  * without retrying that rounded size or larger until a scale change
  * succeeds; a scale drop attempts to replace a grown buffer with a 1 MB
  * one and keeps the grown buffer if that allocation fails; a failed
- * device leaves the buffer alone) and 6 MB of buffers that commands are
+ * device leaves the buffer alone) and 12 MB of buffers that commands are
  * staged in.
  */
 JB_API jb_context *jb_create(const jb_config *config, jb_result *result);

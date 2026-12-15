@@ -115,6 +115,7 @@ int main(void)
     static const frame_case cases[] = {
         {"320x240 4x wrapping right and bottom", 320, 240, 4, 900, 400, 0},
         {"427x240 4x wrapping right and bottom", 427, 240, 4, 1001, 333, 0},
+        {"427x240 5x wrapping right and bottom (odd scaled width)", 427, 240, 5, 1001, 333, 0},
         {"320x240 8x wrapping at the bottom", 320, 240, 8, 0, 300, 0},
         {"640x480 2x wrapping right", 640, 480, 2, 500, 20, 0},
         {"320x240 24-bit 4x wrapping", 320, 240, 4, 700, 450, 1},

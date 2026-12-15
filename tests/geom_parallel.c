@@ -16,7 +16,7 @@
  * pool a backend without one gets from the context (a software backend
  * made to look like one) and its thread count changed between draws
  * (16, 2, 8, 1, 3, 4), with an allocation made during the mesh draws
- * failing (each of the first ten in turn: the pool, the scratch, the
+ * failing (each of the first twenty-four in turn: the pool, the scratch, the
  * chunk marks), and into frames too small for what is drawn
  * (jb_config.max_primitives), so that a draw stops part of the way
  * through; at 1x, 2x and 4x, where jb_frame's widening is shared between
@@ -364,9 +364,9 @@ int main(void)
                     check(what, used, can && runs[k].threads > 1);
                 }
                 /* An allocation during the mesh draws failing, each of the
-                   first ten in turn, with the backend's pool and the
+                   first twenty-four in turn, with the backend's pool and the
                    context's: everything still drawn as on one thread. */
-                for (k = 1; scale == 1 && k <= 10; ++k) {
+                for (k = 1; scale == 1 && k <= 24; ++k) {
                     int pl;
 
                     for (pl = 0; pl <= 1; ++pl) {

@@ -849,10 +849,12 @@ int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
         }
         /* Every chunk is out: wait for the one item m is in. */
         while (at_load(&p->marks[c]) != serial) {
-            if (++spins < SPIN)
+            if (spins < SPIN) {
+                ++spins;
                 cpu_relax();
-            else
+            } else {
                 yield_now();
+            }
         }
     }
     at_store(&p->halt, 1);
@@ -863,10 +865,12 @@ int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
         int spins = 0;
 
         do {
-            if (++spins < SPIN)
+            if (spins < SPIN) {
+                ++spins;
                 cpu_relax();
-            else
+            } else {
                 yield_now();
+            }
         } while (at_load(&p->active) != 0);
     }
     return stopped;

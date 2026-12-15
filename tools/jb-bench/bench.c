@@ -314,9 +314,16 @@ static int run_inflight(workload *w, int frames, double max_time, double *total,
         if (n >= 30 && t2 - began > max_time * 1e3)
             break;
     }
+    /* The last one, untimed, held to what the timed ones are: drawn, with
+       its depths where asked for. */
     while (jb_frame_pending(w->jb) > 0)
-        if (jb_frame_get(w->jb, &f) != JB_OK)
+        if (jb_frame_get(w->jb, &f) != JB_OK || f.device_lost ||
+            (depth_export && f.depth == NULL)) {
+            if (!fail)
+                fprintf(stderr, "jb-bench: the last frame in flight failed: %s\n",
+                        f.device_lost ? "the device failed" : jb_error_string(w->jb));
             fail = 1;
+        }
     w->destroy(w);
     if (!fail)
         summarise(total, fr, n, wi, options, scale, threads, res);

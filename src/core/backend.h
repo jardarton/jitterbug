@@ -176,7 +176,9 @@ struct jbi_backend {
      * that holds no frame.
      *
      * frame_ready: 1 when frame_collect would not wait for the slot's
-     * frame (also once the device has failed), else 0.
+     * frame (finished, or its device lost, which finishes nothing more),
+     * else 0: also while the device still runs it after a later call
+     * failed.
      *
      * frame_collect: waits for the slot's frame, then writes it: a 15-bit
      * one widened by widen(user, ...) (backend.h's jbi_widen_fn, as
@@ -185,7 +187,8 @@ struct jbi_backend {
      * widen; with the plane, its bits into zbits, *width apart. Returns 1
      * when the frame's reads are known to have run (they finished before
      * any failure of the device: the same bytes as frame_submit's moment
-     * would have given), else 0, having written what a failed device's
+     * would have given; a frame a wait has reached is known so whatever
+     * fails after), else 0, having written what a failed device's
      * scanout gives: rgba black, A opaque (a 24-bit frame all zero bytes),
      * zbits +INFINITY. The slot holds no frame afterwards. *width,
      * *height: the frame's size, as scanout's.

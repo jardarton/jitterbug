@@ -843,6 +843,13 @@ endforeach()
 #                count, option and with debug IDs, a frame that fills, when
 #                they reset, the first refusal (also on Vulkan:
 #                api_stats_vk)
+#   api_inflight frames in flight (jb_frame_submit, jb_frame_get): every
+#                frame equal to what jb_frame, jb_frame_depth, jb_frame_ids,
+#                jb_frame_stats and jb_frame_projection give at the submit on
+#                a twin context, with VRAM writes and every setting changed
+#                while frames are in flight, at 1x to 8x on 1 and 4 threads;
+#                the frame last returned kept; misuse, teardown with frames
+#                pending, memory failures (also on Vulkan: api_inflight_vk)
 #   api_png      PNG files (jb_frame_save_png, jb_png_write): read back
 #                with stb_image, RGB and RGBA, the same bytes for the same
 #                pixels (stored hashes), compression, every error (also on
@@ -897,6 +904,8 @@ jb_api_test(api_debug)
 add_test(NAME api_debug COMMAND test_api_debug)
 jb_api_test(api_stats)
 add_test(NAME api_stats COMMAND test_api_stats)
+jb_api_test(api_inflight)
+add_test(NAME api_inflight COMMAND test_api_inflight)
 jb_api_test(api_png)
 target_link_libraries(test_api_png PRIVATE jb_stb)
 add_test(NAME api_png COMMAND test_api_png)
@@ -2741,6 +2750,12 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
         C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
       add_test(NAME api_stats_vk COMMAND test_api_stats_vk --short)
       list(APPEND _jb_vk_api api_stats_vk)
+      add_executable(test_api_inflight_vk api_inflight.c)
+      target_link_libraries(test_api_inflight_vk PRIVATE jb_vk_force jb_build_flags)
+      set_target_properties(test_api_inflight_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME api_inflight_vk COMMAND test_api_inflight_vk --short)
+      list(APPEND _jb_vk_api api_inflight_vk)
       add_executable(test_api_png_vk api_png.c)
       target_link_libraries(test_api_png_vk PRIVATE jb_vk_force jb_stb jb_build_flags)
       set_target_properties(test_api_png_vk PROPERTIES

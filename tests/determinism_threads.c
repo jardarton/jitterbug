@@ -52,8 +52,10 @@
  *
  * The hash (FNV-1a 64 over 64-bit little-endian lanes, below) covers, in
  * order: every word read back through jb_gpuread, the 1x VRAM at a few
- * points (jb_vram_read) and at the end, and the frame (jb_frame) at the
- * end, for seed at the end of every scene too; for random, flood and seed
+ * points (jb_vram_read) and at the end, and the frame (jb_frame; in the
+ * runs cut one word a call, and the workloads' at even thread counts,
+ * taken in flight instead, jb_frame_submit and jb_frame_get, which must
+ * give the same) at the end, for seed at the end of every scene too; for random, flood and seed
  * the display is all of VRAM (1024 x 512 at the context's scale), so the
  * frame is the whole scaled picture; for the workloads it is every frame
  * they show; for mesh and mesh-full every frame, and with it every draw's
@@ -139,6 +141,7 @@ typedef struct {
     uint32_t *pending; /* GP0 words not yet sent */
     size_t npending, cap;
     int failed;
+    int inflight; /* frames taken in flight (the runs cut one word a call) */
 } run;
 
 static uint16_t vram_copy[VRAM_PIXELS];
@@ -239,7 +242,17 @@ static void hash_frame(run *r)
     int w = 0, h = 0;
 
     send(r);
-    f = jb_frame(r->jb, &w, &h);
+    if (r->inflight) {
+        jb_frame_result fr;
+
+        run_check(r, "jb_frame_submit", jb_frame_submit(r->jb, 0));
+        if (jb_frame_get(r->jb, &fr) == JB_OK && !fr.device_lost)
+            f = fr.rgba, w = fr.width, h = fr.height;
+        else
+            f = NULL;
+    } else {
+        f = jb_frame(r->jb, &w, &h);
+    }
     if (f == NULL) {
         run_check(r, "jb_frame", JB_ERROR_OUT_OF_MEMORY);
         return;
@@ -272,6 +285,7 @@ static void run_start(run *r, int scale, int options, int threads, int cut, uint
     r->cut_rng = cut_seed;
     r->npending = 0;
     r->failed = 0;
+    r->inflight = cut == CUT_WORDS;
     run_check(r, "GP1(03h)", jb_gp1(r->jb, 0x03000000u));
 }
 
@@ -934,6 +948,7 @@ static uint64_t source_workload(const wl_info *wl, int frames, int scale, int op
     }
     r.jb = w->jb;
     r.h = HASH_INIT;
+    r.inflight = threads % 2 == 0;
     for (f = 0; f < frames; ++f) {
         run_check(&r, "draw", w->draw(w, (unsigned)f, NULL));
         hash_frame(&r);

@@ -1,6 +1,6 @@
 /* A program that uses an installed jitterbug (tests/package/check.cmake):
- * a context, a fill, one pixel read back. Strict C99, and C++ through
- * consumer.cpp. */
+ * a context, a fill, one pixel read back, and a frame in flight. Strict
+ * C99, and C++ through consumer.cpp. */
 #include <jitterbug.h>
 #include <stdio.h>
 
@@ -24,6 +24,17 @@ int main(void)
         printf("pixel 0x%04x, expected 0x001f: %s\n", (unsigned)pixel, jb_error_string(jb));
         jb_destroy(jb);
         return 1;
+    }
+    {
+        jb_frame_result f;
+
+        if (jb_frame_submit(jb, 0) != JB_OK || jb_frame_pending(jb) != 1 ||
+            jb_frame_get(jb, &f) != JB_OK || f.rgba == NULL || f.number != 1 ||
+            f.stats == NULL) {
+            printf("frame in flight: %s\n", jb_error_string(jb));
+            jb_destroy(jb);
+            return 1;
+        }
     }
     jb_destroy(jb);
     printf("jitterbug %s: ok\n", jb_version_string());

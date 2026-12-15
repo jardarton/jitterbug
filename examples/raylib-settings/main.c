@@ -25,14 +25,17 @@
  * close button quits.
  *
  *   raylib-settings [--vulkan] [--menu] [--scale N] [--widescreen]
- *                   [--no-composite] [--depth-view] [--frames N]
- *                   [--screenshot PATH]
+ *                   [--no-composite] [--depth-view] [--inflight]
+ *                   [--frames N] [--screenshot PATH]
  *   raylib-settings --self-test [--require-vulkan]
  *   raylib-settings --gl-test
  * --vulkan starts on Vulkan (automatic device); --menu starts with the menu
  * open; --scale N and --widescreen start at that scale and 16:9;
  * --no-composite starts with depth export and raylib's shapes off;
- * --depth-view starts showing the depths; --frames N quits after N frames,
+ * --depth-view starts showing the depths; --inflight draws with frames in
+ * flight (settings.h, rs_app.inflight: each frame shown a frame later,
+ * while the next is drawn, with the depths and projection it was drawn
+ * with); --frames N quits after N frames,
  * and --screenshot PATH then saves the last one, menu and all (a PNG).
  * --self-test tests the settings layer and the composite's arithmetic
  * without a window (selftest.c) and exits; --gl-test draws composites in
@@ -62,8 +65,9 @@ typedef struct view {
     int has_depth;   /* depth holds the frame on show's depths */
     int composited;  /* target holds the composite, shown instead of tex */
     unsigned frame;  /* the scene frame on show */
-    /* jitterbug's projection for it (jb_frame_projection, right after it
-       was drawn): the camera, the scale and the path it was drawn with */
+    /* jitterbug's projection for it (rs_app.proj: jb_frame_projection's
+       as it was drawn): the camera, the scale and the path it was drawn
+       with */
     jb_projection proj;
     char error[128]; /* why the last frame could not be uploaded, or "" */
 } view;
@@ -133,13 +137,15 @@ static void upload(view *v, const uint8_t *px, const float *z, int w, int h, uns
     v->has_depth = 1;
 }
 
-/* jitterbug's projection of the frame just drawn (rs_draw), taken right
-   after it, while the camera, the path and the switches are still the
-   ones it was drawn with: what the composite projects raylib's shapes
-   with. None (all 0, so nothing is composited) if it cannot be had. */
+/* jitterbug's projection of the frame rs_draw returned (rs_app.proj: taken
+   as it was drawn, with the camera, the path and the switches it was
+   drawn with, in flight too): what the composite projects raylib's shapes
+   with. None (all 0, so nothing is composited) if it could not be had. */
 static void frame_projection(view *v, const rs_app *a)
 {
-    if (jb_frame_projection(a->scene->jb, &v->proj) != JB_OK)
+    if (a->proj_ok)
+        v->proj = a->proj;
+    else
         memset(&v->proj, 0, sizeof v->proj);
 }
 
@@ -1020,6 +1026,8 @@ int main(int argc, char **argv)
             start.depth = 0;
         else if (strcmp(argv[i], "--depth-view") == 0)
             m.depth_view = 1;
+        else if (strcmp(argv[i], "--inflight") == 0)
+            app.inflight = 1;
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
             max_frames = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc)
@@ -1029,8 +1037,8 @@ int main(int argc, char **argv)
     }
     if (i < argc || argc == 0) {
         fprintf(stderr, "usage: raylib-settings [--vulkan] [--menu] [--scale N] [--widescreen]\n"
-                        "                       [--no-composite] [--depth-view] [--frames N]\n"
-                        "                       [--screenshot PATH]\n"
+                        "                       [--no-composite] [--depth-view] [--inflight]\n"
+                        "                       [--frames N] [--screenshot PATH]\n"
                         "       raylib-settings --self-test [--require-vulkan]\n"
                         "       raylib-settings --gl-test\n");
         return 2;

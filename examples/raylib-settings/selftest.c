@@ -22,18 +22,20 @@
  * one frame, and one frame's depths, must have been compared on Vulkan.
  *
  * Then the composite's camera match (composite.h: jb_frame_projection's
- * matrices), on a software context of its own: camera_match, below. Exit status 0 when every check passes,
- * 1 otherwise.
+ * matrices), on a software context of its own: camera_match, below. Then
+ * frames in flight (rs_app.inflight): in_flight, below. Exit status 0
+ * when every check passes, 1 otherwise.
  */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "composite.h"
 #include "selftest.h"
 #include "settings.h"
 
-static int failures, vulkan_frames, depth_frames, vulkan_depth_frames;
+static int failures, vulkan_frames, depth_frames, vulkan_depth_frames, vulkan_in_flight;
 
 static void fail(const char *step, const char *what)
 {
@@ -439,6 +441,130 @@ static void camera_match(void)
            configs, points, worst);
 }
 
+/*
+ * Frames in flight (rs_app.inflight): each frame rs_draw returns is the
+ * one drawn by the call before it (or, after a new context, the frame it
+ * drew), so it is compared with the software reference's frame of that
+ * draw, kept as it was then: its size and bytes, its depths where depth
+ * export was on when it was drawn (none where it was off), and its
+ * projection (rs_app.proj) with the reference's jb_frame_projection then.
+ * Through live switches (the frame in flight drawn before them), new
+ * contexts (backend and scale, whose own frame is in flight then), depth
+ * export off and on, on Vulkan where there is one.
+ */
+typedef struct {
+    uint8_t *px;
+    float *z;
+    int w, h, proj_ok;
+    jb_projection proj;
+} kept;
+
+static void kept_free(kept *k)
+{
+    free(k->px);
+    free(k->z);
+    memset(k, 0, sizeof *k);
+}
+
+/* The reference's frame f, drawn now and kept. */
+static void keep_ref(fl_scene *ref, int depth, unsigned f, kept *k)
+{
+    const uint8_t *q;
+    const float *rz;
+    int zw, zh;
+
+    kept_free(k);
+    if (fl_scene_draw(ref, f) != JB_OK || (q = fl_scene_frame(ref, &k->w, &k->h)) == NULL) {
+        fail("in flight", "the reference's frame failed");
+        return;
+    }
+    k->px = malloc((size_t)k->w * k->h * 4);
+    if (k->px != NULL)
+        memcpy(k->px, q, (size_t)k->w * k->h * 4);
+    if (depth && (rz = jb_frame_depth(ref->jb, &zw, &zh)) != NULL &&
+        (k->z = malloc((size_t)zw * zh * sizeof *rz)) != NULL)
+        memcpy(k->z, rz, (size_t)zw * zh * sizeof *rz);
+    memset(&k->proj, 0, sizeof k->proj);
+    k->proj_ok = jb_frame_projection(ref->jb, &k->proj) == JB_OK;
+}
+
+static void in_flight(void)
+{
+    static rs_app app; /* large, and its scenes must not move (settings.h) */
+    static fl_scene ref;
+    rs_settings s;
+    kept prev;
+    unsigned f = 0;
+    int step;
+
+    memset(&prev, 0, sizeof prev);
+    rs_settings_console(&s);
+    s.threads = 1, s.depth = 1;
+    app.log_stderr = 1;
+    app.inflight = 1;
+    if (rs_start(&app, &s) != JB_OK || fl_scene_init(&ref, &s.sw, 1) != JB_OK ||
+        jb_set_depth_export(ref.jb, 1) != JB_OK) {
+        printf("FAIL in flight: start: %s\n", app.message);
+        ++failures;
+        return;
+    }
+    keep_ref(&ref, s.depth, app.frame, &prev); /* rs_start's, in flight */
+    for (step = 0; step < 9; ++step) {
+        const fl_scene *before = app.scene;
+        const char *name = "";
+        int k;
+
+        switch (step) {
+        case 0: name = "in flight, software"; break;
+        case 1: name = "in flight, 2x (live)"; s.sw.scale = 2; break;
+        case 2: name = "in flight, depth off"; s.depth = 0; break;
+        case 3: name = "in flight, depth on, 16:9"; s.depth = 1, s.sw.widescreen = 1; break;
+        case 4: name = "in flight, Vulkan"; s.backend = RS_VULKAN; break;
+        case 5: name = "in flight, Vulkan, 3x"; s.sw.scale = 3; break;
+        case 6: name = "in flight, Vulkan, 4 threads"; s.threads = 4; break;
+        case 7: name = "in flight, Vulkan, precise"; s.sw.precise = 1; break;
+        default: name = "in flight, software again"; s.backend = RS_SOFTWARE; break;
+        }
+        if (rs_apply(&app, &s) != JB_OK)
+            fail(name, app.message);
+        if (fl_scene_set_switches(&ref, &app.now.sw) != JB_OK ||
+            jb_set_depth_export(ref.jb, app.now.depth) != JB_OK)
+            fail(name, "the reference refused the switches");
+        /* A new context left its own frame in flight, drawn with these
+           switches; the old one's went with it. */
+        if (app.scene != before)
+            keep_ref(&ref, app.now.depth, app.frame, &prev);
+        for (k = 0; k < 3; ++k) {
+            const uint8_t *p;
+            const float *z;
+            int w, h;
+
+            f += 17;
+            if (rs_draw(&app, f, &p, &z, &w, &h) != JB_OK) {
+                fail(name, app.frame_error);
+            } else if (w != prev.w || h != prev.h || prev.px == NULL ||
+                       memcmp(p, prev.px, (size_t)w * h * 4) != 0) {
+                fail(name, "not the reference's frame of the draw before");
+            } else if ((z != NULL) != (prev.z != NULL) ||
+                       (z != NULL && memcmp(z, prev.z, (size_t)w * h * sizeof *z) != 0)) {
+                fail(name, "not the reference's depths of the draw before");
+            } else if (app.proj_ok != prev.proj_ok ||
+                       (prev.proj_ok && memcmp(&app.proj, &prev.proj, sizeof prev.proj) != 0)) {
+                fail(name, "not the reference's projection of the draw before");
+            } else {
+                vulkan_in_flight += app.on_vulkan;
+                if (k == 0)
+                    printf("ok   %-28s %-48.48s %d x %d%s\n", name,
+                           jb_backend_name(app.scene->jb), w, h, z != NULL ? ", depths" : "");
+            }
+            keep_ref(&ref, app.now.depth, f, &prev);
+        }
+    }
+    kept_free(&prev);
+    rs_stop(&app);
+    fl_scene_free(&ref);
+}
+
 int rs_self_test(int require_vulkan)
 {
     static rs_app app; /* large, and its scenes must not move (settings.h) */
@@ -549,6 +675,9 @@ int rs_self_test(int require_vulkan)
     rs_stop(&app);
     fl_scene_free(&ref);
     camera_match();
+    in_flight();
+    if (require_vulkan && vulkan_in_flight == 0)
+        fail("--require-vulkan", "no frame in flight was compared on Vulkan");
     printf("%s: %d failure(s), %d frame(s) compared on Vulkan, %d with depths (%d on Vulkan)\n",
            failures ? "FAIL" : "PASS", failures, vulkan_frames, depth_frames,
            vulkan_depth_frames);

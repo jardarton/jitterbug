@@ -148,6 +148,59 @@ static jb_result read_back(fl_scene *sc, int with_depth, const uint8_t **pixels,
 }
 
 /*
+ * In flight (rs_app.inflight): the frame sc drew submitted, with its
+ * depths where with_depth, and the oldest in flight taken: as read_back,
+ * its pixels, its depths where it has them, and its projection into
+ * a->proj. A frame the device had failed on is JB_ERROR_DEVICE_LOST.
+ */
+static jb_result take_in_flight(rs_app *a, fl_scene *sc, int with_depth, const uint8_t **pixels,
+                                const float **depth, int *w, int *h, char *why, size_t n)
+{
+    const char *detail = "";
+    jb_frame_result f;
+    jb_result r = jb_frame_submit(sc->jb, with_depth ? JB_SUBMIT_DEPTH : 0), c;
+
+    if (depth != NULL)
+        *depth = NULL;
+    *pixels = NULL;
+    if (r == JB_OK)
+        r = jb_frame_get(sc->jb, &f);
+    if (r == JB_OK && f.device_lost) {
+        r = JB_ERROR_DEVICE_LOST;
+        snprintf(why, n, "the device failed");
+    } else if (r == JB_OK) {
+        *pixels = f.rgba, *w = f.width, *h = f.height;
+        if (depth != NULL)
+            *depth = f.depth;
+        a->proj_ok = f.projection != NULL;
+        if (a->proj_ok)
+            a->proj = *f.projection;
+        else
+            memset(&a->proj, 0, sizeof a->proj);
+    }
+    if ((c = jb_check(sc->jb, &detail)) != JB_OK) {
+        r = c;
+        snprintf(why, n, "%s", detail[0] ? detail : jb_result_string(c));
+    } else if (r != JB_OK && why[0] == 0) {
+        snprintf(why, n, "%s", jb_error_string(sc->jb));
+    }
+    if (r != JB_OK) {
+        *pixels = NULL, *w = *h = 0;
+        if (depth != NULL)
+            *depth = NULL;
+    }
+    return r;
+}
+
+/* The projection of the frame just drawn and read back (not in flight). */
+static void take_projection(rs_app *a)
+{
+    a->proj_ok = jb_frame_projection(a->scene->jb, &a->proj) == JB_OK;
+    if (!a->proj_ok)
+        memset(&a->proj, 0, sizeof a->proj);
+}
+
+/*
  * A new context with want, in the slot the scene is not in. It is made at
  * 1x, so the scale cannot decide which backend it gets, then given want's
  * switches, the scale capped by the device it is on, then it draws and
@@ -221,7 +274,18 @@ static jb_result recreate(rs_app *a, const rs_settings *want, const char *softwa
         return r;
     }
 
-    /* Its first frame is drawn: it replaces the old one. */
+    /* In flight, that frame is left in flight for the next rs_draw (the
+       pipeline started again on this context). */
+    if (a->inflight && (r = jb_frame_submit(next->jb, s.depth ? JB_SUBMIT_DEPTH : 0)) != JB_OK) {
+        snprintf(a->message, sizeof a->message,
+                 "the new context could not submit its frame (%s: %s); the old one goes on",
+                 jb_result_string(r), jb_error_string(next->jb));
+        fl_scene_free(next);
+        return r;
+    }
+
+    /* Its first frame is drawn: it replaces the old one (and the frames
+       the old one had in flight go with it). */
     if (a->scene != NULL)
         fl_scene_free(a->scene);
     a->scene = next;
@@ -244,10 +308,11 @@ static jb_result recreate(rs_app *a, const rs_settings *want, const char *softwa
 jb_result rs_start(rs_app *a, const rs_settings *want)
 {
     rs_settings s = *want;
-    int log_stderr = a->log_stderr;
+    int log_stderr = a->log_stderr, inflight = a->inflight;
 
     memset(a, 0, sizeof *a);
     a->log_stderr = log_stderr;
+    a->inflight = inflight;
     rs_list_devices(a);
     s.sw.log = rs_log, s.sw.log_user = a;
     return recreate(a, &s, NULL);
@@ -346,10 +411,13 @@ jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, const float
     a->frame = frame;
     if (r != JB_OK)
         snprintf(why, sizeof why, "%s", jb_error_string(a->scene->jb));
-    else
+    else if (a->inflight)
+        r = take_in_flight(a, a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why);
+    else if ((r = read_back(a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why)) ==
+             JB_OK)
         /* The frame, and its depths read right after it (jb_frame_depth
-           reads the plane when it is called). */
-        r = read_back(a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why);
+           reads the plane when it is called), and its projection. */
+        take_projection(a);
     if (r == JB_ERROR_DEVICE_LOST && a->on_vulkan) {
         char lost[512];
 
@@ -362,8 +430,13 @@ jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, const float
             a->stalled = 1;
             return r;
         }
-        /* recreate drew this frame on the new context and read it back */
-        r = read_back(a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why);
+        /* recreate drew this frame on the new context and read it back
+           (in flight, left it in flight: taken now) */
+        if (a->inflight)
+            r = take_in_flight(a, a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why);
+        else if ((r = read_back(a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why)) ==
+                 JB_OK)
+            take_projection(a);
     }
     if (r != JB_OK) {
         snprintf(a->frame_error, sizeof a->frame_error, "frame %u: %s", frame, why);

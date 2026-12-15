@@ -93,6 +93,19 @@ typedef struct rs_app {
        itself, frame after frame). */
     int stalled;
     int log_stderr; /* every message to stderr as well (not 0) */
+    /* Frames in flight (not 0; set before rs_start, and kept): rs_draw
+       submits the frame it draws (jb_frame_submit, with its depths when
+       depth export is on) and returns the one submitted before it
+       (jb_frame_get), so that the device draws and reads back a frame
+       while the next is built; a new context leaves the frame it drew in
+       flight, which the next rs_draw returns. */
+    int inflight;
+    /* The projection of the frame rs_draw returned last
+       (jb_frame_projection's as that frame was drawn: in flight, its
+       jb_frame_result's), what the composite projects raylib's shapes
+       with; proj_ok 0 where there is none (all of proj 0 then). */
+    jb_projection proj;
+    int proj_ok;
 } rs_app;
 
 /* Makes the first context, with want, and draws frame 0 on it. JB_OK, or
@@ -127,7 +140,9 @@ jb_result rs_retry(rs_app *a);
 /* Draws scene frame `frame` and reads it back: *pixels (jb_frame's, valid
    until the next call here or rs_apply, rs_retry or rs_stop), *w x *h,
    and with depth export on *depth, its depths (jb_frame_depth's, as
-   long), the same size; NULL with it off. JB_OK; or, with *pixels and
+   long), the same size; NULL with it off; a->proj its projection. With
+   a->inflight, the frame submitted before (above), with its depths where
+   depth export was on when it was drawn. JB_OK; or, with *pixels and
    *depth NULL and a->frame_error saying why, a frame that failed, which
    the caller does not show. A device that fails here
    (JB_ERROR_DEVICE_LOST) is replaced by a software context with the same

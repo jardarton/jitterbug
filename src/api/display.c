@@ -302,16 +302,28 @@ static void widen_on(jb_context *jb, int made, const uint8_t *src, size_t src_pi
     j.opaque = opaque;
     if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED) {
         jbi_pool *pool = made ? jbi_api_pool_made(jb, &workers) : jbi_api_pool(jb, &workers);
+        int chunk = (int)(rows / (4 * (size_t)workers));
 
-        if (pool != NULL) {
-            int chunk = (int)(rows / (4 * (size_t)workers));
-
-            jbi_pool_ordered(pool, workers, (int)rows, chunk < 1 ? 1 : chunk, widen_band, NULL,
-                             &j);
+        if (chunk < 1)
+            chunk = 1;
+        /* Without growing anything (made): on the pool only where its job
+           needs no room it lacks, else serially, the same bytes. */
+        if (pool != NULL && (!made || jbi_pool_has_room(pool, (int)rows, chunk))) {
+            jbi_pool_ordered(pool, workers, (int)rows, chunk, widen_band, NULL, &j);
             return;
         }
     }
     widen_band(&j, 0, 0, (int)rows);
+}
+
+void jbi_widen_prepare(jb_context *jb, size_t rows, size_t n)
+{
+    int workers;
+
+    /* Room for 8 chunks a worker (widen_on: a quarter-worker's rows each,
+       rounded down), for up to 127 workers. */
+    if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED)
+        (void)jbi_pool_reserve(jbi_api_pool(jb, &workers), 1024);
 }
 
 void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,

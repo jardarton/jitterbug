@@ -34,12 +34,8 @@
 #include "api/api.h"
 #include "core/alloc.h"
 #include "raster/policy.h"
-#include "soft/workers.h"
 
 enum { SETS = JB_FRAMES_IN_FLIGHT + 1 };
-/* The most chunks a frame's widening takes on a pool: 8 a worker, for up
-   to 127 workers. */
-enum { INFLIGHT_CHUNKS = 1024 };
 enum { PLANE_NONE = 0, PLANE_DEPTH = 1, PLANE_IDS = 2 };
 
 typedef char jbi_slots_fit[(int)JB_FRAMES_IN_FLIGHT == (int)JBI_FRAME_SLOTS ? 1 : -1];
@@ -185,18 +181,16 @@ jb_result jb_frame_submit(jb_context *jb, unsigned flags)
                                    a->disp_y,
                                    a->disp_w, a->disp_h, a->rgb24, kind != PLANE_NONE);
     if (f->on_device) {
-        int workers;
-
         /* A 24-bit picture's depth or ID bits: 0, as jb_frame_depth's
            (in front of everything); the backend reads no plane for it. */
         if (kind != PLANE_NONE && rgb24)
             memset(f->plane, 0, (size_t)w * jbi_scale(jb) * (size_t)h * jbi_scale(jb) * 4);
-        /* The workers that widen it at the get made now, if they are to
-           be, with room for the marks of its widening's chunks (fewer than
-           8 a worker: display.c), so that jb_frame_get allocates nothing
-           (it widens on the workers there are then, jbi_widen_rows_made,
-           whatever the thread count has become). */
-        (void)jbi_pool_reserve(jbi_api_pool(jb, &workers), INFLIGHT_CHUNKS);
+        /* The workers that widen a 15-bit frame at the get, and their
+           room, made now where they are to be, so that jb_frame_get
+           allocates nothing (it widens on what there is then, serially
+           where that is not enough: jbi_widen_rows_made). */
+        if (!rgb24)
+            jbi_widen_prepare(jb, (size_t)h * jbi_scale(jb), (size_t)w * jbi_scale(jb));
     } else {
         /* Taken now, as jb_frame (and jb_frame_depth or jb_frame_ids) would
            take it: no memory is needed any more. */

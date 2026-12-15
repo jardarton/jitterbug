@@ -86,7 +86,10 @@ int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
 
 /* Room made now for the marks of ordered jobs of up to `chunks` chunks,
    so that such a job allocates nothing (jb_frame_get's widening); 1, or
-   0 without memory (a job then runs serially, as above). */
+   0 without memory (a job then runs serially, as above). And whether an
+   ordered job of count items in chunks of chunk runs without making room
+   (1), or would allocate (0: the caller then runs it serially). */
 int jbi_pool_reserve(jbi_pool *p, int chunks);
+int jbi_pool_has_room(const jbi_pool *p, int count, int chunk);
 
 #endif

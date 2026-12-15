@@ -77,7 +77,8 @@
  *     before the failure; and jb_frame_get allocating nothing through the
  *     configuration's allocator on a fresh large frame (widened on four
  *     workers), also after the thread count went up between the submit
- *     and the get;
+ *     and the get, and where the submit could not make the widening's
+ *     room;
  *   - the loader: JB_VULKAN_LOADER naming one that is not there is
  *     unsupported, and an option naming one overrides it;
  *   - jb_vulkan_devices (jbi_vk_list with the faults): host memory running
@@ -141,16 +142,24 @@ static jbi_vk_options opt;
 static jbi_vk_fault fault[2];
 static int validation;
 
-/* Host allocations still live, and allocations made. */
-static long live, allocs;
+/* Host allocations still live, and allocations made; refuse_size: one
+   allocation of that size is refused (0: none), refused counting it. */
+static long live, allocs, refused;
+static size_t refuse_size;
 
 static void *count_alloc(void *user, size_t size)
 {
-    void *p = malloc(size);
+    void *p;
 
     (void)user;
-    live += p != NULL;
     ++allocs;
+    if (refuse_size != 0 && size == refuse_size) {
+        refuse_size = 0;
+        ++refused;
+        return NULL;
+    }
+    p = malloc(size);
+    live += p != NULL;
     return p;
 }
 
@@ -993,36 +1002,50 @@ static void inflight_fallback(void)
 }
 
 /* jb_frame_get allocates nothing through the configuration's allocator: a
-   fresh 4x frame widened on four workers, and again with the thread count
-   raised between the submit and the get. */
+   fresh 4x frame widened on four workers, again with the thread count
+   raised between the submit and the get, and on a fresh context whose
+   submit could not make room for the widening's chunks (the pool's chunk
+   marks refused once, 1024 of 32 bits: src/api/display.c,
+   jbi_widen_prepare), which the get then widens serially. */
 static void inflight_no_alloc(void)
 {
-    jb_result r = JB_OK;
-    jb_context *jb;
-    jb_frame_result f;
+    for (int fresh = 0; fresh < 2; ++fresh) {
+        jb_result r = JB_OK;
+        jb_context *jb;
+        jb_frame_result f;
 
-    set_fault(NULL, 0, 0);
-    create_scale = 4;
-    create_threads = 4;
-    jb = create(0, &r);
-    create_scale = 1;
-    create_threads = 0;
-    check("get without allocating: created", jb != NULL, 1);
-    if (jb == NULL)
-        return;
-    inflight_scene(jb, 0);
-    for (int k = 0; k < 2; ++k) {
-        check("get without allocating: submit", jb_frame_submit(jb, 0), JB_OK);
-        if (k == 1)
-            check("get without allocating: more threads", jb_set_threads(jb, 8), JB_OK);
-        allocs = 0;
-        check("get without allocating: get", jb_frame_get(jb, &f), JB_OK);
-        check(k == 0 ? "get without allocating: fresh, 4 workers"
-                     : "get without allocating: threads raised since the submit",
-              allocs, 0);
-        check("get without allocating: drawn", f.device_lost == 0 && f.width == 1280, 1);
+        set_fault(NULL, 0, 0);
+        create_scale = 4;
+        create_threads = 4;
+        jb = create(0, &r);
+        create_scale = 1;
+        create_threads = 0;
+        check("get without allocating: created", jb != NULL, 1);
+        if (jb == NULL)
+            return;
+        inflight_scene(jb, 0);
+        for (int k = 0; k < 2 - fresh; ++k) {
+            if (fresh) {
+                refused = 0;
+                refuse_size = 1024 * sizeof(uint32_t);
+            }
+            check("get without allocating: submit", jb_frame_submit(jb, 0), JB_OK);
+            refuse_size = 0;
+            if (fresh)
+                check("get without allocating: the chunks' room refused at the submit", refused,
+                      1);
+            if (k == 1)
+                check("get without allocating: more threads", jb_set_threads(jb, 8), JB_OK);
+            allocs = 0;
+            check("get without allocating: get", jb_frame_get(jb, &f), JB_OK);
+            check(fresh    ? "get without allocating: no room made at the submit"
+                  : k == 0 ? "get without allocating: fresh, 4 workers"
+                           : "get without allocating: threads raised since the submit",
+                  allocs, 0);
+            check("get without allocating: drawn", f.device_lost == 0 && f.width == 1280, 1);
+        }
+        jb_destroy(jb);
     }
-    jb_destroy(jb);
     check("get without allocating: every allocation freed", live, 0);
 }
 

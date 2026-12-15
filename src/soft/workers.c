@@ -129,6 +129,14 @@ int jbi_pool_reserve(jbi_pool *p, int chunks)
     return 1;
 }
 
+int jbi_pool_has_room(const jbi_pool *p, int count, int chunk)
+{
+    (void)p;
+    (void)count;
+    (void)chunk;
+    return 1;
+}
+
 #elif defined(_WIN32)
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -792,6 +800,17 @@ static int marks_fit(jbi_pool *p, int n)
 int jbi_pool_reserve(jbi_pool *p, int chunks)
 {
     return p == NULL || marks_fit(p, chunks);
+}
+
+int jbi_pool_has_room(const jbi_pool *p, int count, int chunk)
+{
+    int chunks;
+
+    if (p == NULL || count <= 0)
+        return 1;
+    chunk = chunk_of(count, chunk);
+    chunks = count / chunk + (count % chunk != 0);
+    return chunks <= 1 || chunks <= p->mark_cap;
 }
 
 int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,

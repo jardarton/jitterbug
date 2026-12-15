@@ -879,6 +879,13 @@ jb_api_test(api_frame INTERNAL)
 add_test(NAME api_frame COMMAND test_api_frame)
 jb_api_test(api_frame_alpha)
 add_test(NAME api_frame_alpha COMMAND test_api_frame_alpha)
+# frame_rows: jb_frame's bytes against a reference worked out from the VRAM
+# uploaded, for frames of 1 Mpx and more (whose widening is shared between
+# worker threads) and smaller ones: display areas wrapping at the right and
+# bottom edges, an odd width (427), 24-bit, both alpha modes, 1x to 8x, 1, 4
+# and 16 threads (also on Vulkan: frame_rows_vk).
+jb_api_test(frame_rows)
+add_test(NAME frame_rows COMMAND test_frame_rows)
 jb_api_test(api_depth)
 add_test(NAME api_depth COMMAND test_api_depth)
 jb_api_test(api_projection)
@@ -2701,6 +2708,12 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
         C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
       add_test(NAME api_frame_alpha_vk COMMAND test_api_frame_alpha_vk)
       list(APPEND _jb_vk_api api_frame_alpha_vk)
+      add_executable(test_frame_rows_vk frame_rows.c)
+      target_link_libraries(test_frame_rows_vk PRIVATE jb_vk_force jb_build_flags)
+      set_target_properties(test_frame_rows_vk PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      add_test(NAME frame_rows_vk COMMAND test_frame_rows_vk)
+      list(APPEND _jb_vk_api frame_rows_vk)
       add_executable(test_api_depth_vk api_depth.c)
       target_link_libraries(test_api_depth_vk PRIVATE jb_vk_force jb_build_flags)
       set_target_properties(test_api_depth_vk PROPERTIES

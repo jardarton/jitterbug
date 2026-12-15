@@ -380,6 +380,7 @@ void jb_destroy(jb_context *jb)
     jbi_free(&jb->alloc, jb->api->frame);
     jbi_free(&jb->alloc, jb->api->zframe);
     jbi_debug_free(jb);
+    jbi_inflight_free(jb);
     jbi_free(&jb->alloc, jb->api->rd_pix);
     jbi_free(&jb->alloc, jb->api->precise);
     jbi_free(&jb->alloc, jb->api);

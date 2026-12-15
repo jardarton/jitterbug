@@ -111,6 +111,8 @@ struct jbi_api {
     struct jbi_debug *debug;
     uint32_t *idframe;
     size_t idframe_bytes;
+    /* Frames in flight (inflight.c): NULL until the first jb_frame_submit. */
+    struct jbi_inflight *inflight;
     /* The exponent of the 3D draw being recorded (draw3d.c, begin):
        depths in GTE units x 256 are world units x 2^draw_zexp. */
     int draw_zexp;
@@ -380,6 +382,9 @@ void jbi_debug_ids_at(const jbi_ids_view *v, uint32_t *bits, int w, int h);
 
 /* jb_destroy's part: everything debug IDs hold. */
 void jbi_debug_free(jb_context *jb);
+
+/* jb_destroy's part: the frames in flight's memory (inflight.c). */
+void jbi_inflight_free(jb_context *jb);
 
 /*
  * The frame's statistics (stats.c, stats.h; include/jitterbug.h, Frame

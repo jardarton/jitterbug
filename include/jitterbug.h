@@ -1488,6 +1488,10 @@ JB_API void jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v, jb_gt
  * Returns NULL, with *width and *height 0, for jb NULL or without memory
  * (JB_ERROR_OUT_OF_MEMORY, see jb_error_string). width and height may be
  * NULL.
+ *
+ * To build the next frame while the backend finishes this one, take it in
+ * two halves instead: Frames in flight (jb_frame_submit, jb_frame_get),
+ * which give these same bytes later.
  */
 JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
 
@@ -3606,6 +3610,112 @@ typedef struct jb_stats {
 } jb_stats;
 
 JB_API jb_result jb_frame_stats(jb_context *jb, jb_stats *out);
+
+/* ------------------------------------------------------------------------ */
+/*
+ * Frames in flight
+ *
+ * jb_frame in two halves, so that a program can build the next frame
+ * while the backend draws and reads back the one before. On Vulkan,
+ * jb_frame waits for the device to draw the frame and read it back, and
+ * the device then has nothing to do while the program builds the next
+ * one; with a frame in flight the two run at once. Opt-in, and nothing
+ * else changes: jb_frame, jb_frame_depth, jb_frame_ids and jb_frame_stats
+ * keep working as they do, with frames in flight or not.
+ *
+ *     jb_end_frame(jb);                          (frame n)
+ *     jb_frame_submit(jb, 0);
+ *     if (jb_frame_pending(jb) == JB_FRAMES_IN_FLIGHT &&
+ *         jb_frame_get(jb, &f) == JB_OK)
+ *         present(f.rgba, f.width, f.height);    (frame n - 1)
+ * and where the loop stops (or pauses), jb_frame_get until
+ * jb_frame_pending is 0.
+ *
+ * jb_frame_submit: takes the frame jb_frame would return if it were
+ *   called now: the display area, the display mode and the frame alpha
+ *   mode (Output) as they are at the call, from VRAM as everything sent
+ *   before the call leaves it; with JB_SUBMIT_DEPTH, the depths
+ *   jb_frame_depth would return now (none, and no error, with depth
+ *   export off or debug IDs on); with JB_SUBMIT_IDS, the IDs jb_frame_ids
+ *   would return now (none, and no error, with debug IDs off); and what
+ *   jb_frame_stats and jb_frame_projection would give now. Nothing called
+ *   after it changes what it took: drawing, VRAM writes, a new frame,
+ *   jb_set_scale or any other setting. On Vulkan it returns once the
+ *   device has the work, without waiting for it (a frame it cannot hold
+ *   in flight, for want of device memory, it takes at once, as jb_frame
+ *   does); the software backend, which draws on the calling thread, takes
+ *   the frame during the call, and jb_frame_get then never waits. At most
+ *   JB_FRAMES_IN_FLIGHT frames are pending. Memory for them (pixels, and
+ *   the depths or IDs asked for) belongs to the context and is made by
+ *   this call, as jb_frame's is: only for a frame larger than any before
+ *   (or than the reserved size at the scale), in each of
+ *   JB_FRAMES_IN_FLIGHT + 1 sets that frames take in turn. Errors, with
+ *   nothing submitted: jb NULL, flags other than JB_SUBMIT_DEPTH and
+ *   JB_SUBMIT_IDS, or JB_FRAMES_IN_FLIGHT frames already pending
+ *   (JB_ERROR_INVALID_ARGUMENT); no memory (JB_ERROR_OUT_OF_MEMORY). On a
+ *   failed device (jb_check) it takes what jb_frame gives then (black)
+ *   and returns JB_OK, as jb_frame returns its black frame.
+ *
+ * jb_frame_get: the oldest pending frame, waiting for it if the backend
+ *   has not finished it, into *out:
+ *     rgba, width, height: as jb_frame returns them (Output): byte for
+ *       byte what jb_frame called at the submit would have returned;
+ *     depth: as jb_frame_depth's at the submit, the same size, or NULL;
+ *     ids: as jb_frame_ids's at the submit, or NULL (jb_debug_record
+ *       still describes the draws of the frame jb_end_frame ended last,
+ *       which by now may be a later one: to look a frame's IDs up, take
+ *       it before the next jb_end_frame, or use jb_frame_ids);
+ *     stats: jb_frame_stats's *out at the submit;
+ *     projection: jb_frame_projection's *out at the submit, or NULL where
+ *       it failed then;
+ *     number: the frames submitted on the context up to and including
+ *       this one, 1 for the first;
+ *     device_lost: 1 when the device had failed before this frame was
+ *       found finished: rgba black, depth +INFINITY and ids
+ *       JB_DEBUG_ID_NONE everywhere, as jb_frame, jb_frame_depth and
+ *       jb_frame_ids give on a failed device (and jb_check reports it); 0
+ *       otherwise, also for a frame that finished before the device
+ *       failed, which comes back as it was drawn.
+ *   The pointers belong to the context and stay valid until the next
+ *   jb_frame_get or jb_destroy: no jb_frame_submit writes the memory of
+ *   the frame jb_frame_get returned last. It never allocates. Errors,
+ *   with *out all zero (when out is not NULL): jb or out NULL, or no frame
+ *   pending (JB_ERROR_INVALID_ARGUMENT).
+ *
+ * jb_frame_pending: the frames submitted and not yet taken by
+ *   jb_frame_get, 0 to JB_FRAMES_IN_FLIGHT; 0 for jb NULL.
+ * jb_frame_ready: 1 when jb_frame_get would not wait (a frame is pending
+ *   and the backend has finished it, as always on the software backend);
+ *   0 otherwise, and for jb NULL. It never waits.
+ *
+ * What waits for pending frames: a call that reads back now (jb_frame,
+ * jb_frame_depth, jb_frame_ids, jb_frame_save_png, jb_vram_read,
+ * jb_gpuread after GP0(C0h)) and, on Vulkan, jb_set_scale and the
+ * switches that finish what is queued (jb_set_depth_export,
+ * jb_set_debug_ids) finish everything the device has been given, pending
+ * frames' work included, so a jb_frame_get after them does not wait; none
+ * of them takes, changes or drops a pending frame, and each gives what it
+ * gives at its own call, as ever. jb_destroy waits for the device and
+ * frees pending frames.
+ */
+enum { JB_FRAMES_IN_FLIGHT = 2 };
+enum { JB_SUBMIT_DEPTH = 1, JB_SUBMIT_IDS = 2 };
+
+typedef struct jb_frame_result {
+    const uint8_t *rgba;              /* width x height x 4, as jb_frame */
+    int width, height;
+    const float *depth;               /* as jb_frame_depth, or NULL */
+    const uint32_t *ids;              /* as jb_frame_ids, or NULL */
+    const jb_stats *stats;            /* as jb_frame_stats at the submit */
+    const jb_projection *projection;  /* as jb_frame_projection, or NULL */
+    uint32_t number;                  /* 1 for the first submitted */
+    int device_lost;
+} jb_frame_result;
+
+JB_API jb_result jb_frame_submit(jb_context *jb, unsigned flags);
+JB_API jb_result jb_frame_get(jb_context *jb, jb_frame_result *out);
+JB_API int jb_frame_pending(const jb_context *jb);
+JB_API int jb_frame_ready(jb_context *jb);
 
 #ifdef __cplusplus
 }

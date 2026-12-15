@@ -299,6 +299,7 @@ set(JB_API_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/frame.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/gte.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/gte_helpers.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/api/inflight.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/jbm.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/jbt.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/api/png.c

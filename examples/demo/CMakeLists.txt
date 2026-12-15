@@ -91,11 +91,15 @@ if(JB_TESTS)
   # validation, where the tests build has it: tour among them, made at 1x
   # and set to 2x, 4x, 3x and back. The gap, fade and pier checks are
   # scene-geometry checks covered on CPU below; Vulkan rasterisation parity
-  # is verified byte-for-byte by demo_vk and the parity suite.
-  if(TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
+  # is verified byte-for-byte by demo_vk and the parity suite. With
+  # JB_VK_TEST_PROGRAMS and no lavapipe, the program alone (the Windows
+  # package, tools/windows).
+  if(TARGET jb_vk_force)
     add_executable(demo-headless-vk main_headless.c)
     target_link_libraries(demo-headless-vk PRIVATE demo_scene demo_png jb_vk_force)
     jb_demo_c99(demo-headless-vk)
+  endif()
+  if(TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
     add_test(NAME demo_vk COMMAND demo-headless-vk --threads 1 --expect ${_demo_expected})
     # and with frames in flight, their reads on the device a tick ahead
     add_test(NAME demo_inflight_vk

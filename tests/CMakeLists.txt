@@ -2499,6 +2499,35 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
     endfunction()
   endif()
 endif()
+# The programs of the public API's tests forced onto Vulkan (jb_vk_force):
+# the stored-hash scenes and the self-checking API tests, registered below
+# in the FULL scope, and built with JB_VK_TEST_PROGRAMS for another
+# machine's drivers (the Windows package, tools/windows).
+if(TARGET jb_vk_force
+    AND ((_jb_vk_tests AND JB_VK_TEST_SUITE STREQUAL "FULL") OR JB_VK_TEST_PROGRAMS))
+  # jb_vk_force_program(NAME SOURCE [LIBRARY...]): the libraries before
+  # jb_vk_force, whose wrapped jb_create they call.
+  function(jb_vk_force_program _name _source)
+    add_executable(${_name} ${_source})
+    target_link_libraries(${_name} PRIVATE ${ARGN} jb_vk_force jb_build_flags)
+    set_target_properties(${_name} PROPERTIES
+      C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  endfunction()
+  foreach(_scene friendly_scene sprite_scene draw3d_scene)
+    jb_vk_force_program(test_${_scene}_vk ${_scene}.c)
+  endforeach()
+  jb_vk_force_program(test_api_golden_vk api_golden.c jb_trace)
+  jb_vk_force_program(test_console_scene_vk console_scene/main.c console_scene)
+  jb_vk_force_program(test_api_frame_alpha_vk api_frame_alpha.c)
+  jb_vk_force_program(test_frame_rows_vk frame_rows.c)
+  foreach(_api api_depth api_projection api_debug api_stats api_inflight)
+    jb_vk_force_program(test_${_api}_vk ${_api}.c)
+  endforeach()
+  jb_vk_force_program(test_api_png_vk api_png.c jb_stb)
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(test_api_projection_vk PRIVATE m)
+  endif()
+endif()
 if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
   set(_jb_vk_variants "")
   set(_jb_vk_lp256 "")
@@ -2741,83 +2770,27 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
     list(APPEND _jb_vk_variants ${_jb_vk_phase6} ${_jb_vk_phase6_seed})
 
     # Public API stored-hash scenes and self-checking API tests forced onto
-    # Vulkan via jb_vk_force.
-    if(TARGET jb_vk_force)
+    # Vulkan via jb_vk_force (their programs built above).
+    if(TARGET test_api_png_vk)
       set(_jb_vk_api)
       foreach(_scene friendly_scene sprite_scene draw3d_scene)
-        add_executable(test_${_scene}_vk ${_scene}.c)
-        target_link_libraries(test_${_scene}_vk PRIVATE jb_vk_force jb_build_flags)
-        set_target_properties(test_${_scene}_vk PROPERTIES
-          C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
         add_test(NAME ${_scene}_vk
           COMMAND test_${_scene}_vk ${CMAKE_CURRENT_SOURCE_DIR}/${_scene}.txt)
         list(APPEND _jb_vk_api ${_scene}_vk)
       endforeach()
-      add_executable(test_api_golden_vk api_golden.c)
-      target_link_libraries(test_api_golden_vk PRIVATE jb_vk_force jb_trace jb_build_flags)
-      set_target_properties(test_api_golden_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
       add_test(NAME api_golden_vk COMMAND test_api_golden_vk ${_jb_seed_traces})
       add_test(NAME api_golden_scale3_vk COMMAND test_api_golden_vk --scale 3 ${_jb_seed_traces})
-      add_executable(test_console_scene_vk console_scene/main.c)
-      target_link_libraries(test_console_scene_vk PRIVATE console_scene jb_vk_force jb_build_flags)
-      set_target_properties(test_console_scene_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
       add_test(NAME console_scene_vk
         COMMAND test_console_scene_vk --threads 1
           --expect ${CMAKE_CURRENT_SOURCE_DIR}/console_scene/expected.txt)
       list(APPEND _jb_vk_api api_golden_vk api_golden_scale3_vk console_scene_vk)
-      add_executable(test_api_frame_alpha_vk api_frame_alpha.c)
-      target_link_libraries(test_api_frame_alpha_vk PRIVATE jb_vk_force jb_build_flags)
-      set_target_properties(test_api_frame_alpha_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
       add_test(NAME api_frame_alpha_vk COMMAND test_api_frame_alpha_vk)
-      list(APPEND _jb_vk_api api_frame_alpha_vk)
-      add_executable(test_frame_rows_vk frame_rows.c)
-      target_link_libraries(test_frame_rows_vk PRIVATE jb_vk_force jb_build_flags)
-      set_target_properties(test_frame_rows_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
       add_test(NAME frame_rows_vk COMMAND test_frame_rows_vk)
-      list(APPEND _jb_vk_api frame_rows_vk)
-      add_executable(test_api_depth_vk api_depth.c)
-      target_link_libraries(test_api_depth_vk PRIVATE jb_vk_force jb_build_flags)
-      set_target_properties(test_api_depth_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-      add_test(NAME api_depth_vk COMMAND test_api_depth_vk --short)
-      list(APPEND _jb_vk_api api_depth_vk)
-      add_executable(test_api_projection_vk api_projection.c)
-      target_link_libraries(test_api_projection_vk PRIVATE jb_vk_force jb_build_flags)
-      if(UNIX AND NOT APPLE)
-        target_link_libraries(test_api_projection_vk PRIVATE m)
-      endif()
-      set_target_properties(test_api_projection_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-      add_test(NAME api_projection_vk COMMAND test_api_projection_vk --short)
-      list(APPEND _jb_vk_api api_projection_vk)
-      add_executable(test_api_debug_vk api_debug.c)
-      target_link_libraries(test_api_debug_vk PRIVATE jb_vk_force jb_build_flags)
-      set_target_properties(test_api_debug_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-      add_test(NAME api_debug_vk COMMAND test_api_debug_vk --short)
-      list(APPEND _jb_vk_api api_debug_vk)
-      add_executable(test_api_stats_vk api_stats.c)
-      target_link_libraries(test_api_stats_vk PRIVATE jb_vk_force jb_build_flags)
-      set_target_properties(test_api_stats_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-      add_test(NAME api_stats_vk COMMAND test_api_stats_vk --short)
-      list(APPEND _jb_vk_api api_stats_vk)
-      add_executable(test_api_inflight_vk api_inflight.c)
-      target_link_libraries(test_api_inflight_vk PRIVATE jb_vk_force jb_build_flags)
-      set_target_properties(test_api_inflight_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-      add_test(NAME api_inflight_vk COMMAND test_api_inflight_vk --short)
-      list(APPEND _jb_vk_api api_inflight_vk)
-      add_executable(test_api_png_vk api_png.c)
-      target_link_libraries(test_api_png_vk PRIVATE jb_vk_force jb_stb jb_build_flags)
-      set_target_properties(test_api_png_vk PROPERTIES
-        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-      add_test(NAME api_png_vk COMMAND test_api_png_vk --short)
-      list(APPEND _jb_vk_api api_png_vk)
+      list(APPEND _jb_vk_api api_frame_alpha_vk frame_rows_vk)
+      foreach(_api api_depth api_projection api_debug api_stats api_inflight api_png)
+        add_test(NAME ${_api}_vk COMMAND test_${_api}_vk --short)
+        list(APPEND _jb_vk_api ${_api}_vk)
+      endforeach()
       if(JB_THREADS)
         add_test(NAME console_scene_4t_vk
           COMMAND test_console_scene_vk --threads 4
@@ -2825,6 +2798,8 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
         list(APPEND _jb_vk_api console_scene_4t_vk)
       endif()
       list(APPEND _jb_vk_phase5_api ${_jb_vk_api})
+    endif()
+    if(TARGET jb_vk_force)
       add_executable(test_vk_force_undrawn vk_force_undrawn.c)
       target_link_libraries(test_vk_force_undrawn PRIVATE jb_vk_force jb_build_flags)
       set_target_properties(test_vk_force_undrawn PROPERTIES

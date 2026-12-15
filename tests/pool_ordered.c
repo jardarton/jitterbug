@@ -2,9 +2,11 @@
  * pool_ordered: the worker pool's ordered job (src/soft/workers.h,
  * jbi_pool_ordered) on its own.
  *
- * Thousands of jobs of random sizes, chunk sizes and worker counts, most
- * too small for a woken worker to find anything left, some stopped by a
- * merge part of the way, with ordinary jobs (jbi_pool_run) between them.
+ * Thousands of jobs of random sizes (none at all included), chunk sizes
+ * and worker counts, most too small for a woken worker to find anything
+ * left, some stopped by a merge part of the way, some with no merge at
+ * all, with ordinary jobs (jbi_pool_run) between them, and the pool grown
+ * from 2 workers to 8 as they go.
  * Every item must be computed once by one worker, chunk by chunk as the
  * job hands them out, and merged once, in order, on the calling thread,
  * after its chunk was computed; a stopped job must merge nothing after
@@ -105,20 +107,32 @@ static int below(int n)
 
 static job jb;
 
-/* One ordered job on pool p (or NULL) with workers workers, checked. */
+/* One ordered job on pool p (or NULL) with workers workers, checked; with
+   no merge (as jb_frame's widening runs) every item must be computed by
+   the time it returns. */
 static void one_job(jbi_pool *p, int workers, int rounding, float want_third)
 /* rounding: the caller's mode is not the default (for the message) */
 {
-    int i, got, want_merged;
+    int i, got, want_merged, merging = below(4) != 0;
 
     memset(&jb, 0, sizeof jb);
     jb.count = below(5) == 0 ? below(4) : 1 + below(MAX_ITEMS);
     jb.chunk = below(10);              /* 0 means 1 */
-    jb.stop_at = below(3) == 0 ? below(MAX_ITEMS) : -1;
+    jb.stop_at = merging && below(3) == 0 ? below(MAX_ITEMS) : -1;
     jb.spin = below(4) == 0 ? below(2000) : 0;
     jb.last = -1;
     (void)rounding;
-    got = jbi_pool_ordered(p, workers, jb.count, jb.chunk, work, merge, &jb);
+    got = jbi_pool_ordered(p, workers, jb.count, jb.chunk, work, merging ? merge : NULL, &jb);
+    if (!merging) {
+        check("no merge: not stopped", got, 0);
+        check("no merge: nothing merged", jb.merged, 0);
+        for (i = 0; i < jb.count; ++i) {
+            check("no merge: computed once", jb.computed[i], 1);
+            if (memcmp(&jb.third[i], &want_third, sizeof want_third) != 0)
+                check("no merge: caller's rounding mode", 1, 0);
+        }
+        return;
+    }
     want_merged = jb.stop_at >= 0 && jb.stop_at < jb.count ? jb.stop_at + 1 : jb.count;
     check("stopped", got, jb.stop_at >= 0 && jb.stop_at < jb.count);
     check("items merged", jb.merged, want_merged);
@@ -152,8 +166,13 @@ int main(void)
         return 1;
     }
     workers = jbi_pool_can_grow() ? 8 : 1;
-    n = jbi_pool_grow(p, workers);
-    check("workers started", n, workers);
+    n = jbi_pool_grow(p, workers > 2 ? 2 : workers);
+    check("workers started", n, workers > 2 ? 2 : workers);
+    /* Nothing to do: no call of either. */
+    memset(&jb, 0, sizeof jb);
+    jb.last = -1;
+    check("no items: not stopped", jbi_pool_ordered(p, workers, 0, 3, work, merge, &jb), 0);
+    check("no items: nothing computed or merged", jb.merged + jb.computed[0], 0);
 #ifdef FE_DOWNWARD
     if (fesetround(FE_DOWNWARD) == 0) {
         downward = one / three;
@@ -163,6 +182,14 @@ int main(void)
 #endif
     for (k = 0; k < JOBS; ++k) {
         int use_down = modes && below(4) == 0;
+
+        if (k % 1000 == 999 && n < workers) {
+            /* More workers between jobs: they join the next ones. */
+            int more = n + 2 < workers ? n + 2 : workers;
+
+            check("workers grown", jbi_pool_grow(p, more), more);
+            n = more;
+        }
         int w = 1 + below(workers + 2); /* sometimes more than the pool has */
 
 #ifdef FE_DOWNWARD

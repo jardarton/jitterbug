@@ -7,7 +7,7 @@ description: >
   the frame/debug APIs.
 ---
 
-# Jitterbug (0.8)
+# Jitterbug (0.9)
 
 `jitterbug` is a C99 PlayStation-GPU-style software (and optional Vulkan)
 renderer with deterministic output and no global state.
@@ -23,7 +23,8 @@ renderer with deterministic output and no global state.
   buffer -> draws record into `JB_LAYER_BACKGROUND`, the 3D scene ordering
   table, or `JB_LAYER_OVERLAY` -> `jb_end_frame` flushes background (call
   order), 3D scene (far-to-near buckets, call order per bucket), then overlay
-  (call order) and shows the buffer -> `jb_frame` or `jb_frame_save_png`.
+  (call order) and shows the buffer -> `jb_frame` or `jb_frame_save_png` (or
+  `jb_frame_submit` / `jb_frame_get` for frames in flight on Vulkan).
 - **Sticky errors:** A failing call returns its `jb_result`, and the context
   latches the *first* failure until `jb_check(jb, &detail)` or `jb_end_frame`
   takes it. Check `jb_begin_frame` itself: its first call allocates the
@@ -110,6 +111,9 @@ int main(void)
    export, debug IDs, or frame alpha leaves it valid. `jb_frame_depth` and
    `jb_frame_ids` follow the same rule with their own getter, and also end at
    `jb_set_depth_export(jb, 0)` and `jb_set_debug_ids(jb, 0)` respectively.
+   `jb_frame_get` pointers (`jb_frame_result`) stay valid until the next
+   `jb_frame_get` or `jb_destroy` (neither `jb_frame_submit` nor `GP1(00h)`
+   invalidates them).
 4. **`max_primitives` full frames:** Default `JB_DEFAULT_MAX_PRIMITIVES` (8192)
    records; clipped/subdivided faces take several. The draw that finds the
    frame full fails with `JB_ERROR_OUT_OF_MEMORY` (detail: "the frame is
@@ -161,9 +165,9 @@ Agents cannot watch a window. Always verify renders with this loop:
 
 ## References
 
-- [`references/friendly-api.md`](references/friendly-api.md) — Frames, textures,
-  2D/sprites/text, 3D meshes/billboards/lines, switches, depth export, and
-  `jb_frame_projection`.
+- [`references/friendly-api.md`](references/friendly-api.md) — Frames, frames in
+  flight, textures, 2D/sprites/text, 3D meshes/billboards/lines, switches, depth
+  export, and `jb_frame_projection`.
 - [`references/console-api.md`](references/console-api.md) — GP0/GP1, VRAM
   transfers, immediate primitives, ordering tables, GTE, mixing, and range rules.
 - [`references/build-and-link.md`](references/build-and-link.md) — CMake,

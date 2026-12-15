@@ -52,7 +52,7 @@ Every integration method below is tested against an installed build by [tests/pa
 cmake_minimum_required(VERSION 3.24)
 project(my_game LANGUAGES C)
 
-find_package(jitterbug 0.8 REQUIRED)
+find_package(jitterbug 0.9 REQUIRED)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
@@ -62,7 +62,7 @@ set_target_properties(my_game PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 To use the optional Vulkan backend as well, request the `vulkan` component and link `jitterbug::vulkan` (which brings `jitterbug::jitterbug` with it):
 
 ```cmake
-find_package(jitterbug 0.8 REQUIRED COMPONENTS vulkan)
+find_package(jitterbug 0.9 REQUIRED COMPONENTS vulkan)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::vulkan)
@@ -71,7 +71,7 @@ target_link_libraries(my_game PRIVATE jitterbug::vulkan)
 Or ask for it optionally so your project builds whether or not the install includes `jitterbug_vk`:
 
 ```cmake
-find_package(jitterbug 0.8 REQUIRED OPTIONAL_COMPONENTS vulkan)
+find_package(jitterbug 0.9 REQUIRED OPTIONAL_COMPONENTS vulkan)
 if(TARGET jitterbug::vulkan)
   target_link_libraries(my_game PRIVATE jitterbug::vulkan)
   target_compile_definitions(my_game PRIVATE MY_HAVE_VULKAN=1)
@@ -80,7 +80,7 @@ else()
 endif()
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.8.x` satisfies `find_package(jitterbug 0.8)` while `0.7`, `0.9` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.8`. The 0.8 API is additive (no existing struct changed), so when upgrading from 0.7, update `find_package(jitterbug 0.7)` to `find_package(jitterbug 0.8)` and rebuild consumers.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.9.x` satisfies `find_package(jitterbug 0.9)` while `0.8`, `0.10` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.9`. The 0.9 API is additive (no existing function or struct changed), so when upgrading from 0.8, update `find_package(jitterbug 0.8)` to `find_package(jitterbug 0.9)` and rebuild consumers.
 
 ### pkg-config
 
@@ -122,7 +122,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.8.0   # release tag (available once v0.8.0 is published)
+  GIT_TAG v0.9.0   # release tag (available once v0.9.0 is published)
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -145,7 +145,7 @@ When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTAL
 
 jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux` and `aarch64-linux`:
 
-- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.8)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
+- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.9)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
 - **NixOS Vulkan loader note:** on NixOS, `libvulkan.so.1` is typically not on a default library path. The flake's packages are built with `JB_VULKAN_LOADER_DEFAULT` pointing at their pinned `vulkan-loader` in the Nix store, which `jitterbug_vk` tries automatically if the platform's default loader names fail to open — so Nix-built programs find Vulkan without `LD_LIBRARY_PATH` or a wrapper (while `JB_VULKAN_LOADER` still overrides it).
 - `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, raylib, raygui, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools`.
 - `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.raylib-settings` builds the raylib 6 + raygui settings example; `packages.jb-view` builds `jb-view` with `show`'s interactive window (`JB_VIEW_WINDOW=ON`); `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package.
@@ -160,7 +160,7 @@ emcmake cmake -S . -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-wasm
 ```
 
-Under Emscripten, `JB_WASM_THREADS` is `OFF` by default (forcing `JB_THREADS=OFF`) so the default output runs in any compatible browser tab without requiring cross-origin isolation headers. Pass `-DJB_WASM_THREADS=ON` to build with WebAssembly threads instead: this forces `JB_THREADS=ON`, compiles and links with `-pthread` (also propagated through the installed `jitterbug::jitterbug` target and `jitterbug.pc`), and runs worker threads (rasterisation, large mesh draws and eligible `jb_frame` widening runs) on a pool of Web Workers created before the module starts (`-sPTHREAD_POOL_SIZE`, with `-sPTHREAD_POOL_SIZE_STRICT=2` so requesting more threads than the pool holds degrades cleanly and logs `"jitterbug: started only N of M"` on the software backend). In browsers, a threaded module requires cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers for `SharedArrayBuffer`) and WebAssembly threads — roughly Chrome/Edge 92+, Firefox 89+ and Safari 16.4+ when combined with the default SIMD module (`JB_WASM_SIMD=ON`, which is a separate option) — and memory growth remains enabled (Emscripten's 2 GB default maximum shared memory on pages). `JB_WASM_SIMD` stays `ON` by default in both builds (ignored on native builds), adding `-msimd128` (requiring Chrome 91+, Firefox 89+ or Safari 16.4+ for the default single-threaded SIMD module); pass `-DJB_WASM_SIMD=OFF` for a scalar module targeting older engines with identical pixels. The flake's web pages (`packages.demo-web`, `packages.first-light-web`) ship both SIMD modules (single-threaded and threaded) alongside `coi-serviceworker.js` for static hosts and fall back to single-threaded automatically when isolation or threads are unavailable (see [examples/demo/README.md](../examples/demo/README.md#browser-webassembly)). With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.8)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+Under Emscripten, `JB_WASM_THREADS` is `OFF` by default (forcing `JB_THREADS=OFF`) so the default output runs in any compatible browser tab without requiring cross-origin isolation headers. Pass `-DJB_WASM_THREADS=ON` to build with WebAssembly threads instead: this forces `JB_THREADS=ON`, compiles and links with `-pthread` (also propagated through the installed `jitterbug::jitterbug` target and `jitterbug.pc`), and runs worker threads (rasterisation, large mesh draws and eligible `jb_frame` widening runs) on a pool of Web Workers created before the module starts (`-sPTHREAD_POOL_SIZE`, with `-sPTHREAD_POOL_SIZE_STRICT=2` so requesting more threads than the pool holds degrades cleanly and logs `"jitterbug: started only N of M"` on the software backend). In browsers, a threaded module requires cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers for `SharedArrayBuffer`) and WebAssembly threads — roughly Chrome/Edge 92+, Firefox 89+ and Safari 16.4+ when combined with the default SIMD module (`JB_WASM_SIMD=ON`, which is a separate option) — and memory growth remains enabled (Emscripten's 2 GB default maximum shared memory on pages). `JB_WASM_SIMD` stays `ON` by default in both builds (ignored on native builds), adding `-msimd128` (requiring Chrome 91+, Firefox 89+ or Safari 16.4+ for the default single-threaded SIMD module); pass `-DJB_WASM_SIMD=OFF` for a scalar module targeting older engines with identical pixels. The flake's web pages (`packages.demo-web`, `packages.first-light-web`) ship both SIMD modules (single-threaded and threaded) alongside `coi-serviceworker.js` for static hosts and fall back to single-threaded automatically when isolation or threads are unavailable (see [examples/demo/README.md](../examples/demo/README.md#browser-webassembly)). With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.9)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
 
 ## Using the Vulkan backend
 
@@ -272,6 +272,17 @@ int main(void)
         jb_destroy(jb);
         return 1;
     }
+    {
+        jb_frame_result f;
+
+        if (jb_frame_submit(jb, 0) != JB_OK || jb_frame_pending(jb) != 1 ||
+            jb_frame_get(jb, &f) != JB_OK || f.rgba == NULL || f.number != 1 ||
+            f.stats == NULL) {
+            printf("frame in flight: %s\n", jb_error_string(jb));
+            jb_destroy(jb);
+            return 1;
+        }
+    }
     jb_destroy(jb);
     printf("jitterbug %s: ok\n", jb_version_string());
     return 0;
@@ -356,7 +367,7 @@ int main(void)
 }
 ```
 
-In a real game or tool, pass `rgba` directly to an SDL3 streaming texture (`SDL_PIXELFORMAT_RGBA32` / `SDL_PIXELFORMAT_ABGR8888`, see `examples/first-light/main_sdl.c`), a raylib texture (`examples/raylib-settings/main.c`), or a browser canvas `ImageData` (`examples/first-light/web/index.html`). To depth-test host 3D geometry against jitterbug's frame, enable `jb_set_depth_export(jb, 1)`, read matching linear view-space depth floats with `jb_frame_depth` right after `jb_frame`, and call `jb_frame_projection` under the same camera, geometry path and frame settings as the captured depth — checking its returned `jb_result` directly (it takes `const jb_context *`, does not latch into `jb_check`, and still returns `JB_OK` on a failed device, so it is not a device-health check; [docs/api.md](api.md#depth-export)).
+In a real game or tool, pass `rgba` directly to an SDL3 streaming texture (`SDL_PIXELFORMAT_RGBA32` / `SDL_PIXELFORMAT_ABGR8888`, see `examples/first-light/main_sdl.c`), a raylib texture (`examples/raylib-settings/main.c`), or a browser canvas `ImageData` (`examples/first-light/web/index.html`). On Vulkan, to overlap building frame `n + 1` with GPU drawing and read-back of frame `n`, replace `jb_frame` with `jb_frame_submit` / `jb_frame_get` ([docs/api.md](api.md#frames-in-flight)). To depth-test host 3D geometry against jitterbug's frame, enable `jb_set_depth_export(jb, 1)`, read matching linear view-space depth floats with `jb_frame_depth` right after `jb_frame`, and call `jb_frame_projection` under the same camera, geometry path and frame settings as the captured depth — checking its returned `jb_result` directly (it takes `const jb_context *`, does not latch into `jb_check`, and still returns `JB_OK` on a failed device, so it is not a device-health check; [docs/api.md](api.md#depth-export)) — or pass `JB_SUBMIT_DEPTH` to `jb_frame_submit` and read `f.depth` and `f.projection` together from `jb_frame_result`.
 
 ## Checking your output
 

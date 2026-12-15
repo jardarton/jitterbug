@@ -1,7 +1,8 @@
 # Friendly API Reference
 
 Authoritative source: `include/jitterbug.h` (`Contexts`, `Output`, `The frame`,
-`Textures`, `2D drawing`, `Sprites and text`, `Scene geometry`, `3D drawing`).
+`Textures`, `2D drawing`, `Sprites and text`, `Scene geometry`, `3D drawing`,
+`Frames in flight`).
 
 The snippets fit together: `assets_load` makes the textures and mesh that
 `draw_hud`, `draw_scene`, and `render_for_compositing` take, and
@@ -14,8 +15,8 @@ The snippets fit together: `assets_load` makes the textures and mesh that
   `JB_DEFAULT_MAX_PRIMITIVES` (8192) records, `JB_DEFAULT_OT_SIZE` (1024)
   buckets, all enhancements off). Always zero-initialise `jb_config` whole.
 - Free with `jb_destroy(jb)` (joins worker threads, frees loaded meshes and
-  all context memory; invalidates `jb_frame`/`jb_frame_depth`/`jb_frame_ids`
-  pointers).
+  all context memory; invalidates `jb_frame`/`jb_frame_depth`/`jb_frame_ids`/
+  `jb_frame_get` pointers).
 - Frame cycle:
   1. `jb_begin_frame(jb, clear_color)` — **check its result**. Its first call
      allocates the frame's records and can fail with `JB_ERROR_OUT_OF_MEMORY`;
@@ -518,6 +519,71 @@ static int render_for_compositing(jb_context *jb, const jb_camera *cam, const jb
     }
     double centre = to_gl_window_depth(&proj, depth[(size_t)(dh / 2) * (size_t)dw + (size_t)(dw / 2)]);
     (void)centre; /* upload rgba and the converted depths; draw with proj.view, proj.proj */
+    return 0;
+}
+```
+
+## 7. Frames in Flight (Asynchronous Vulkan Read-Back)
+
+`jb_frame_submit(jb, flags)` and `jb_frame_get(jb, &out)` split `jb_frame` into
+two halves so a program can build frame `n + 1` while the Vulkan backend draws
+and reads back frame `n` (`JB_FRAMES_IN_FLIGHT = 2`; opt-in, works on both
+friendly and console contexts, byte-identical to `jb_frame` / `jb_frame_depth` /
+`jb_frame_ids` / `jb_frame_stats` / `jb_frame_projection` at the submit). On the
+software backend, `jb_frame_submit` captures synchronously straight into the
+slot's host buffer with no speed-up (`jb_frame_ready` is always `1`).
+
+- **Flags (`jb_frame_submit`):** `0`, `JB_SUBMIT_DEPTH` (`1`), and/or
+  `JB_SUBMIT_IDS` (`2`). Requesting depth when depth export is off (or debug IDs
+  are on), or IDs when debug IDs are off, yields `NULL` in `jb_frame_result`
+  with no error.
+- **`jb_frame_result`:** `rgba`, `width`, `height`, `depth` (or `NULL`), `ids`
+  (or `NULL`), `stats`, `projection` (or `NULL` if `jb_frame_projection` failed
+  at submit), `number` (1-based submission count), `device_lost`.
+  - For compositing, use `f.depth` and `f.projection` from `jb_frame_result`
+    directly (and queue your own animation tick with the submit so host shapes
+    match the collected frame).
+  - For debug IDs, `jb_debug_record` still describes the frame `jb_end_frame`
+    ended *last*: take the frame before the next `jb_end_frame` if you need to
+    look up IDs.
+- **Pointer lifetime and allocations:** `jb_frame_result` pointers stay valid
+  until the **next `jb_frame_get`** or **`jb_destroy`** (rotating across `3`
+  host buffer sets; `jb_frame_submit` and `GP1(00h)` do not invalidate them).
+  `jb_frame_submit` allocates on demand; `jb_frame_get` never allocates.
+- **Device loss:** once the backend has failed, every pending frame comes back
+  with `JB_OK`, `device_lost = 1`, black `rgba` (in its captured alpha/display
+  mode), `+INFINITY` depth and `JB_DEBUG_ID_NONE` IDs without waiting, and
+  `jb_frame_ready` returns `1`. Check `f.device_lost` or `jb_check`.
+- **What waits on Vulkan:** immediate read-backs (`jb_frame`,
+  `jb_frame_save_png`, `jb_frame_depth`/`jb_frame_ids` on a shown 15-bit display
+  when enabled, `jb_vram_read`, `GP0(C0h)`) and buffer-rebuilding switches
+  (`jb_set_scale` to another scale, `jb_set_depth_export`/`jb_set_debug_ids`
+  when allocating or dropping the plane) wait for all queued device work
+  including pending frames without dropping them.
+
+```c
+static int run_inflight_loop(jb_context *jb, const jb_mesh *mesh, int ticks)
+{
+    for (int t = 0; t < ticks; ++t) {
+        if (jb_begin_frame(jb, JB_RGB(16, 24, 48)) != JB_OK)
+            return 1;
+        draw_scene(jb, mesh);
+        if (jb_end_frame(jb) != JB_OK || jb_frame_submit(jb, JB_SUBMIT_DEPTH) != JB_OK)
+            return 1;
+        if (jb_frame_pending(jb) == JB_FRAMES_IN_FLIGHT) {
+            jb_frame_result f;
+            if (jb_frame_get(jb, &f) != JB_OK || f.device_lost)
+                return 1;
+            /* Present f.rgba (f.width x f.height), f.depth and f.projection
+               (tick t - 1) here; valid until the next jb_frame_get. */
+        }
+    }
+    while (jb_frame_pending(jb) > 0) {
+        jb_frame_result f;
+        if (jb_frame_get(jb, &f) != JB_OK || f.device_lost)
+            return 1;
+        /* Present remaining drained frame(s). */
+    }
     return 0;
 }
 ```

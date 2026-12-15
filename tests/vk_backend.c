@@ -5036,8 +5036,9 @@ static void random_work(int n)
  *     fills and stores in between, rolled back;
  *   - 40 begin/rollback cycles, with and without work inside and between;
  *   - batches in flight: whole-VRAM loads just before begin (the saved
- *     plane must have them) and more than three batches' worth between
- *     begin and rollback (submissions counted);
+ *     plane must have them) and more than six batches' worth (the
+ *     backend's ring, src/vk/vk_state.h) between begin and rollback
+ *     (submissions counted);
  *   - the pool rolled over across begin: 200 palettes before it (queued
  *     with four threads, released on one), 300 after, filling the pool
  *     inside the checkpoint (with four threads, flushing; on one, started
@@ -5187,19 +5188,19 @@ static void test_checkpoints(void)
         if (!both_begin("batches in flight"))
             return;
         keep_at_begin();
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 16; ++i) {
             random_pixels(JBI_VRAM_W * JBI_VRAM_H);
             both_load(0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(0, 0));
             random_work(30);
         }
         jbi_vk_stats_get(jbi_vk_from(vk), &st1);
-        if (st1.submits - st0.submits < 4) {
+        if (st1.submits - st0.submits < 7) {
             snprintf(what, sizeof what, "batches in flight: %llu submissions inside a checkpoint",
                      (unsigned long long)(st1.submits - st0.submits));
             fail(what);
         }
         both_rollback();
-        snprintf(what, sizeof what, "more than three batches rolled back, %s", mode);
+        snprintf(what, sizeof what, "more than six batches rolled back, %s", mode);
         check_restored(what);
 
         /* the pool rolled over across begin */
@@ -6506,7 +6507,7 @@ static void test_wait_fault(void)
     uint16_t px[16];
     int result, i, frame_w, frame_h, stride;
 
-    /* Creation's wait (the first) succeeds; batches 1 and 2 open without a
+    /* Creation's wait (the first) succeeds; batches 1 to 5 open without a
        wait (never submitted); batch 0's reuse waits, and fails. */
     b = create_faulty("vkWaitSemaphores", 1, VK_OOM, &result);
     if (b == NULL) {
@@ -6516,7 +6517,7 @@ static void test_wait_fault(void)
     v = jbi_vk_from(b);
     quiet_log = 1;
     random_pixels(JBI_VRAM_W * JBI_VRAM_H);
-    for (i = 0; i < 8 && !jbi_vk_failed(v); ++i) {
+    for (i = 0; i < 16 && !jbi_vk_failed(v); ++i) {
         jbi_vk_stats_get(v, &st0);
         b->load(b, 0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(0, 0)); /* 1 MiB each */
     }
@@ -6576,7 +6577,7 @@ static void test_teardown_faults(void)
         fail("teardown fault: not created");
     } else {
         random_pixels(JBI_VRAM_W * JBI_VRAM_H);
-        for (i = 0; i < 8 && !jbi_vk_failed(jbi_vk_from(b)); ++i)
+        for (i = 0; i < 16 && !jbi_vk_failed(jbi_vk_from(b)); ++i)
             b->load(b, 0, 0, JBI_VRAM_W, JBI_VRAM_H, pixels, mask_of(0, 0));
         if (!jbi_vk_failed(jbi_vk_from(b)))
             fail("teardown fault: the wait did not fail");

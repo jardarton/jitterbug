@@ -21,8 +21,12 @@
 
 enum {
     /* Batches (vk.c, "Batches"): command buffers in flight at once, each
-       with its own staging. */
-    JBI_VK_BATCHES = 3,
+       with its own staging. Six, so that a frame in flight
+       (include/jitterbug.h, jb_frame_submit) of a few submissions can run
+       on the device while the next is recorded without the ring waiting
+       for it (a 3x frame of examples/demo takes about three); the
+       synchronous path takes no longer with more. */
+    JBI_VK_BATCHES = 6,
     /* A batch's staging: a whole-VRAM load (1 MiB) fits, as do two
        drawing dispatches (JBI_VK_CHUNK) and many row loads. */
     JBI_VK_STAGING = 2 << 20,

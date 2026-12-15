@@ -98,6 +98,16 @@ if(JB_TESTS AND TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
     list(APPEND _fl_vk first_light_4t_vk)
   endif()
   jb_vk_force_tests(${_fl_vk})
+  # first_light_depth_spr_vk: first_light_depth_vk with lavapipe's code
+  # made for a Sapphire Rapids CPU, whose 1x depth pipeline lavapipe
+  # miscompiled (tests/CMakeLists.txt, jb_vk_cpu_tests; skipped where this
+  # CPU cannot run that code).
+  if(COMMAND jb_vk_cpu_tests)
+    add_test(NAME first_light_depth_spr_vk
+      COMMAND first-light-headless-vk --threads 1 --expect ${_fl_expected_depth})
+    jb_vk_force_tests(first_light_depth_spr_vk)
+    jb_vk_cpu_tests(sapphirerapids first_light_depth_spr_vk)
+  endif()
 endif()
 
 # Re-recording expected.txt after a deliberate change, in one command:

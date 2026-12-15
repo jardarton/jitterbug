@@ -2457,10 +2457,52 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests)
       set_tests_properties(${ARGN} PROPERTIES ENVIRONMENT_MODIFICATION "${_mod}")
     endif()
   endfunction()
+  # jb_vk_cpu_tests(CPU TEST...): Vulkan tests, their environment already
+  # set, run with lavapipe's LLVM making its code for the x86 CPU that
+  # LLVM calls CPU rather than for this one (lavapipe_cpu.c, LD_PRELOADed),
+  # with llvmpipe's shader cache off; skipped (status 77) where this CPU
+  # cannot run that code, and failing if LLVM never took the name. Only on
+  # lavapipe on x86-64 Linux in the FULL scope, and not in sanitized
+  # builds (whose runtime must come first among the libraries a program
+  # loads); elsewhere the function is not defined, and examples/ test for
+  # it. The CPU these tests take is sapphirerapids, for which lavapipe
+  # (Mesa 26.3, LLVM 21) miscompiled draw.comp's 1x depth pipeline
+  # (draw.comp, DEPTH_SHARE): hosted CI drew wrong frames on the runners
+  # with such CPUs alone.
+  if(_jb_vk_on STREQUAL "lavapipe" AND JB_VK_TEST_SUITE STREQUAL "FULL"
+      AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+      AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT JB_SANITIZE)
+    add_library(jb_lavapipe_cpu MODULE lavapipe_cpu.c)
+    target_link_libraries(jb_lavapipe_cpu PRIVATE jb_build_flags)
+    set_target_properties(jb_lavapipe_cpu PROPERTIES
+      C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
+      PREFIX "lib" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    set_property(GLOBAL PROPERTY JB_VK_CPU_MODULE
+      "${CMAKE_CURRENT_BINARY_DIR}/libjb_lavapipe_cpu.so")
+    function(jb_vk_cpu_tests _cpu)
+      get_property(_lib GLOBAL PROPERTY JB_VK_CPU_MODULE)
+      foreach(_t ${ARGN})
+        get_test_property(${_t} ENVIRONMENT _env)
+        get_test_property(${_t} FAIL_REGULAR_EXPRESSION _fail)
+        if(NOT _env)
+          set(_env "")
+        endif()
+        if(NOT _fail)
+          set(_fail "")
+        endif()
+        list(APPEND _env "LD_PRELOAD=${_lib}" "JB_LAVAPIPE_CPU=${_cpu}"
+          "MESA_SHADER_CACHE_DISABLE=true")
+        list(APPEND _fail "jb_lavapipe_cpu: LLVM never asked")
+        set_tests_properties(${_t} PROPERTIES ENVIRONMENT "${_env}"
+          FAIL_REGULAR_EXPRESSION "${_fail}" SKIP_RETURN_CODE 77)
+      endforeach()
+    endfunction()
+  endif()
 endif()
 if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
   set(_jb_vk_variants "")
   set(_jb_vk_lp256 "")
+  set(_jb_vk_spr "")
   set(_jb_vk_phase5_api "")
   set(_jb_vk_force_guard "")
   set(_jb_vk_phantom "")
@@ -2632,6 +2674,20 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
         phase4,checkpoint,stale,rescale,depth,precise,preload)
     list(APPEND _jb_vk_depth parity_px_shared_1x_vk parity_px_shared_3x_vk
       parity_no_depth_share_1x_vk parity_no_depth_share_3x_vk)
+    # Perspective-correct triangles in the 1x depth pipeline (precise
+    # vertices make a stream's textured triangles perspective-correct,
+    # which the 1x runs above leave out); and the same with lavapipe's code
+    # made for Sapphire Rapids (jb_vk_cpu_tests, below), which seeds 3141,
+    # 3144 and 3147 drew wrongly before draw.comp's DEPTH_SHARE.
+    add_test(NAME parity_depth_persp_1x_vk
+      COMMAND test_parity --scale 1 --threads 4 fuzz 3141 3148 300 all,depth,precise)
+    list(APPEND _jb_vk_depth parity_depth_persp_1x_vk)
+    if(COMMAND jb_vk_cpu_tests)
+      add_test(NAME parity_depth_persp_1x_spr_vk
+        COMMAND test_parity --scale 1 --threads 4 fuzz 3141 3148 300 all,depth,precise)
+      list(APPEND _jb_vk_depth parity_depth_persp_1x_spr_vk)
+      set(_jb_vk_spr parity_depth_persp_1x_spr_vk)
+    endif()
     set_tests_properties(${_jb_vk_depth} PROPERTIES LABELS "backend;parity;vk")
     list(APPEND _jb_vk_variants ${_jb_vk_depth})
 
@@ -2809,6 +2865,9 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
   if(_jb_vk_lp256)
     set_tests_properties(${_jb_vk_lp256} PROPERTIES
       ENVIRONMENT "${_jb_vk_run_env};LP_NATIVE_VECTOR_WIDTH=256")
+  endif()
+  if(_jb_vk_spr)
+    jb_vk_cpu_tests(sapphirerapids ${_jb_vk_spr})
   endif()
   if(_jb_vk_phase5_api)
     jb_vk_force_tests(${_jb_vk_phase5_api})

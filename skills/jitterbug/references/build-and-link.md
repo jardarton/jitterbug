@@ -98,7 +98,7 @@ target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 |---|---|---|
 | `BUILD_SHARED_LIBS` | `OFF` | Build shared libs (`libjitterbug.so.0.8`, `libjitterbug_vk.so.0.8`) instead of static archives. |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON`, or `OFF`. Needs Vulkan headers + `glslangValidator`/`glslang` at build time (stub under Emscripten). |
-| `JB_THREADS` | `ON` | Software rasteriser worker threads (`OFF` drops pthread dependency; forced by `JB_WASM_THREADS` under Emscripten). |
+| `JB_THREADS` | `ON` | Worker threads for software rasterisation, large mesh draws and large `jb_frame` widening on both backends (`OFF` drops pthread dependency; forced by `JB_WASM_THREADS` under Emscripten). |
 | `JB_TOOLS` | `OFF` | Build/install `jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`. |
 | `JB_VIEW_WINDOW` | `AUTO` | `AUTO`, `ON`, or `OFF`. Build `jb-view show`'s interactive window when raylib 6 and raygui 5.0+ are found (`ON` is a fatal configure error if missing or under Emscripten; `AUTO` and `OFF` build headless under Emscripten). |
 | `JB_EXAMPLES` | `OFF` | Build `first-light`, `demo`, `header-images`, `sort-debug`, and (if raylib/raygui found) `raylib-settings`. |

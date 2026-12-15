@@ -1,8 +1,8 @@
 # Todo
 
-Planned work after 0.8.1. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
+Planned work after 0.8.2. Behaviour that is a limit by design is recorded in [README.md](README.md#limitations) and [include/jitterbug.h](include/jitterbug.h).
 
-## Planned after 0.8.1
+## Planned after 0.8.2
 
 Roughly in priority order:
 
@@ -14,7 +14,7 @@ Roughly in priority order:
 - **macOS support.** Windows x86-64 is now supported on both MinGW-w64 UCRT (`checks.windows`, native Win32 threads with no pthread dependency, 356 tests passing under Wine at 0.3.1; `packages.windows-vk-tests` / `tools/windows/run.ps1` verified natively on Windows 10 on NVIDIA and Intel GPUs; see [docs/testing.md](docs/testing.md#on-windows-toolswindows)) and native MSVC (`cl.exe` 19.44, `/W4 /WX /fp:strict`, two-word 128-bit integer fallback in `src/raster/wide.h`, native Win32 threads in `src/soft/workers.c`, 331/331 tests passing on Windows 10 at 0.3.1). Still to do: add macOS builds and tests.
 - **Faster WebAssembly build (remaining work after 0.5.3).** 0.5.1 enabled WebAssembly SIMD by default (`JB_WASM_SIMD`), vectorised `jb_frame` widening, removed 128-bit library calls from the hot paths named in [CHANGELOG.md](CHANGELOG.md) (cold fallbacks in `src/soft/raster_hires.c` and `src/geom/split.c` still reference `__divti3` and `__multi3`), and replaced power-of-two perspective step divisions with shifts; 0.5.3 added WebAssembly threads (`JB_WASM_THREADS=ON`) and cross-origin isolation on the web pages (`coi-serviceworker.js`), bringing `examples/demo` at 3x to ~8.9 ms/frame under Node and ~8.6 ms/frame in headless Chromium on 8 threads, and speeding up `jb-bench` 1.4x–3.9x across 1x–3x ([docs/performance.md](docs/performance.md#webassembly-threads-053)). What remains:
   - **Browser and mobile verification for WebAssembly threads:** only headless Chromium on Linux x86-64 has been verified; test threads and `coi-serviceworker.js` isolation in Firefox and Safari, and check whether Emscripten's 2 GB maximum shared memory allocates or falls back on mobile browsers.
-  - **Geometry and submission off the main thread:** geometry and primitive submission currently run serially on one thread (~6 ms/frame on `examples/demo`), capping multi-threaded scaling in both native and WebAssembly builds (and leaving the main browser thread busy-waiting while workers rasterise).
+  - **Geometry and submission off the main thread (remaining after 0.8.2):** 0.8.2 moved large mesh draws (`>= 16` faces, merged in face order before `jb_draw_mesh` returns, including a lazy context-owned worker pool for Vulkan) and large `jb_frame` widening (`>= 1` Mpx) onto worker threads ([docs/performance.md](docs/performance.md#mesh-geometry-and-frame-widening-on-worker-threads-082)). What remains: opt-in deferred/batched mesh draws (requiring meshes to stay live past the call and reporting full-frame errors later) to remove per-draw job overhead; pipelined rasterising inside `jb_end_frame` and for console-level `jb_prim_*` streams (tracking batches in flight in `src/raster/policy.c`); and re-measuring WebAssembly (`JB_WASM_THREADS=ON`) for 0.8.2 (the main browser thread still busy-waits while workers run).
   - **Per-pixel span loops (`hspan_*`):** the scaled span loops still dominate single-threaded rasterisation (in 0.5.1's 3x demo profile, the top three `hspan_*` functions took about 34%, and all `hspan_*` functions about 36%); vectorised and run-based span variants were tried and were slower on wasm under V8, so none was kept.
 - **True-colour drawing.** Render directly at 24/32-bit colour depth (both backends keep 15-bit VRAM, so it needs a second pixel path in each).
 - **Draw-only frames and transform interpolation helpers.** A draw-only frame mode that restores VRAM afterwards, paired with camera/transform blending helpers (with a cut threshold) for high-refresh-rate presentation.

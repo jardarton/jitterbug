@@ -2703,6 +2703,21 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
         phase4,checkpoint,stale,rescale,depth,precise,preload)
     list(APPEND _jb_vk_depth parity_px_shared_1x_vk parity_px_shared_3x_vk
       parity_no_depth_share_1x_vk parity_no_depth_share_3x_vk)
+    # Lines alone with depth export, semi-transparent and mask checked
+    # among them, in the scaled pass (and at 1x, the scale changed), also
+    # in workgroup memory as on a GPU: Intel's Windows driver for the UHD
+    # Graphics 630 drew every one of these scaled streams wrongly before
+    # rect_line.glsl's line_put and scaled.glsl's hline_put checked the mask
+    # once (docs/determinism.md).
+    add_test(NAME parity_depth_lines_2x_vk
+      COMMAND test_parity --scale 2 fuzz 3201 3212 100 line,mask,depth,precise,preload)
+    add_test(NAME parity_depth_lines_px_shared_3x_vk
+      COMMAND test_parity --backend vk-px-shared --scale 3 fuzz 3213 3224 100
+        line,mask,depth,precise,preload)
+    add_test(NAME parity_depth_lines_px_shared_1x_vk
+      COMMAND test_parity --backend vk-px-shared fuzz 3225 3236 100 line,mask,depth,rescale)
+    list(APPEND _jb_vk_depth parity_depth_lines_2x_vk parity_depth_lines_px_shared_3x_vk
+      parity_depth_lines_px_shared_1x_vk)
     # Perspective-correct triangles in the 1x depth pipeline (precise
     # vertices make a stream's textured triangles perspective-correct,
     # which the 1x runs above leave out); and the same with lavapipe's code

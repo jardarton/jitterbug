@@ -450,6 +450,20 @@ foreach ($k in "1x", "persp-1x", "3x") {
         $true "test_parity.exe" (@("--backend", "vk-no-depth-share", "--scale", $s, "fuzz") + $r +
             @("300", $features))
 }
+# Lines alone with depth export, semi-transparent and mask checked among
+# them: at 1x with the scale changed, and in the scaled pass, where
+# Intel's driver 101.2145 for the UHD Graphics 630 drew semi-transparent
+# lines without their blend until the shaders checked the mask once
+# (docs/determinism.md). After the steps above, whose seeds they leave as
+# they were.
+foreach ($s in 1, 2, 3, 8) {
+    if ($Quick -and $s -eq 8) { continue }
+    $features = "line,mask,depth,precise,preload"
+    if ($s -eq 1) { $features = "line,mask,depth,rescale" }
+    $n = Seeds 12
+    $null = Step "vk-parity-depth-lines-${s}x" "vk: $n fuzz seeds of lines with depths at ${s}x" `
+        $true "test_parity.exe" (@("--scale", "$s", "fuzz") + (Take $n) + @("100", $features))
+}
 
 # Parity over the seed traces and the conformance lists.
 $null = Step "vk-parity-seed" "vk: the seed traces in sequence, soft against Vulkan" `

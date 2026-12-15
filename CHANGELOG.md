@@ -2,7 +2,9 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
-## Unreleased
+## 0.9.1 — 2026-12-15
+
+A fix for the Vulkan backend on lavapipe running on Intel Sapphire Rapids-class CPUs, where an LLVM code-generation bug drew 1x perspective-correct pixels wrong with depth export on. It failed hosted CI for 0.9.0, so 0.9.0's web demo was never published; 0.9.1 publishes it. GPU drivers are not affected. No API or ABI change (soversion stays `0.9`), and every stored hash is unchanged.
 
 ### Fixed
 
@@ -13,6 +15,11 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 - **Tests (`tests/lavapipe_cpu.c`, `tests/CMakeLists.txt`, `examples/first-light/CMakeLists.txt`, [docs/testing.md](docs/testing.md)):**
   - Added `parity_depth_persp_1x_vk`: perspective-correct triangles in the 1x depth pipeline (fuzz seeds 3141–3148 with precise vertices, 4 threads). The 1x depth parity runs had left them out.
   - Added `first_light_depth_spr_vk` and `parity_depth_persp_1x_spr_vk` (lavapipe on x86-64 Linux, static `FULL`, unsanitized builds): `first_light_depth_vk` and `parity_depth_persp_1x_vk` with lavapipe's LLVM making its code for a Sapphire Rapids CPU. A preloaded module (`jb_vk_cpu_tests`) answers `llvm::sys::getHostCPUName()` with `JB_LAVAPIPE_CPU`, and the tests turn off llvmpipe's shader cache. Both fail without the fix (`dfloat1` with CI's `76a0826a312e1ae8`; seeds 3141, 3144 and 3147). They are skipped (status 77) on CPUs without the AVX-512 family, GFNI, VAES and VPCLMULQDQ, and fail if LLVM never asks for the CPU.
+
+### Changed
+
+- **Hosted CI (`.github/workflows/ci.yml`):** prints the runner's CPU model before the checks, since lavapipe's results can depend on it.
+- **Version (`include/jitterbug.h`):** bumped to `0.9.1` (shared-library soversion stays `0.9`).
 
 ## 0.9.0 — 2026-12-15
 

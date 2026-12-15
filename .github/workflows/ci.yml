@@ -27,6 +27,9 @@ jobs:
       - uses: cachix/install-nix-action@v31
         with:
           install_url: https://releases.nixos.org/nix/nix-2.34.9/install
+      # The runner's CPU model: lavapipe's LLVM compiles shaders for it, so
+      # Vulkan results on lavapipe can depend on it (CHANGELOG 0.9.1).
+      - run: grep -m1 'model name' /proc/cpuinfo
       # Evaluating the flake overflows the runner's default stack.
       - run: |
           ulimit -s unlimited

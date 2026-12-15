@@ -126,6 +126,17 @@ layout(constant_id = 2) const bool SCALED = false;
 // Where the pixels being drawn are kept (px_get, below): workgroup memory,
 // or the invocation's own arrays (shaders.c chooses).
 layout(constant_id = 3) const bool PX_SHARED = true;
+// Whether a DEPTH pipeline may take a perspective-correct triangle's
+// depths from its W plane's normalisation (persp_segment, ZD_SHARE), or
+// always evaluates them on their own (depth_tri_at): the same values
+// either way. shaders.c clears it in the 1x pass's pipelines on a CPU
+// device, whose 1x DEPTH pipeline with it lavapipe (Mesa 26.3, LLVM 21)
+// miscompiled for Sapphire Rapids and later Intel CPUs: LLVM's register
+// allocator put an all-ones vector its x86 backend can only encode in
+// ymm0-15 (AVX2_SETALLONES, a VEX vpcmpeqd) in ymm18, so the instruction
+// wrote ymm2 instead, a live value, and every perspective-correct pixel
+// drew wrong (tests/CMakeLists.txt, the lavapipe CPU tests).
+layout(constant_id = 4) const bool DEPTH_SHARE = true;
 // DEPTH: the pipeline writes depth export's depth (depth.glsl, below):
 // the pass displayed's records' (JBI_RM_ZCONST, JBI_RM_ZINTERP) and every
 // fill's +INFINITY. draw.c binds a DEPTH pipeline to every dispatch of the
@@ -572,10 +583,11 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // span is the record's (setup.c: both the pass's persp_span), so its
 // segments are these, and z.b is held as ends is. Each from the W plane's
 // normalisation persp_at made at that point where draw.c found the
-// depth's W 2^k times it (ZD_SHARE, depth_quot_w), else on its own
-// (depth_tri_at). All five attributes are stepped, persp_at's 0 for
-// those past the record's count: skipping them took radv 32 more
-// registers a lane in the scaled pass's pipeline.
+// depth's W 2^k times it (ZD_SHARE, depth_quot_w) and the pipeline
+// allows it (DEPTH_SHARE), else on its own (depth_tri_at). All five
+// attributes are stepped, persp_at's 0 for those past the record's count:
+// skipping them took radv 32 more registers a lane in the scaled pass's
+// pipeline.
 void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
                    inout int64_t step[5], out int next, inout bool held, inout int64_t ends[5],
                    uint zp, bool zon, inout zrun z)
@@ -584,7 +596,7 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     int s0 = xl + ((x - xl) / span) * span;
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
-    int share = DEPTH && zon ? rec_int(zp, ZD_SHARE) : 0;
+    int share = DEPTH && DEPTH_SHARE && zon ? rec_int(zp, ZD_SHARE) : 0;
     // a and b zeroed though every lane writes them before reading: left
     // undefined they reach LLVM as undef across the loop below, which
     // lavapipe (Mesa 26.3) miscompiled in the 1x DEPTH pipeline in

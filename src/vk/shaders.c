@@ -37,9 +37,9 @@ static const uint32_t spv_scanout[] = {
 #include "scanout.spv.inc"
 };
 
-/* draw.comp's specialisation constants (its constant_ids 0 to 3). */
+/* draw.comp's specialisation constants (its constant_ids 0 to 4). */
 typedef struct {
-    VkBool32 force_wide, persp, scaled, px_shared;
+    VkBool32 force_wide, persp, scaled, px_shared, depth_share;
 } draw_spec;
 
 /*
@@ -49,15 +49,19 @@ typedef struct {
  * (draw.comp), and PX_SHARED, where its pixels are kept: in workgroup
  * memory, but on a CPU device (lavapipe), where that measured slower than
  * the invocation's own arrays (up to a sixth of a frame at 3x), unless
- * jbi_vk_options.px_shared asks for it. *call: the Vulkan call that
- * failed, if one did.
+ * jbi_vk_options.px_shared asks for it, and DEPTH_SHARE, whether a DEPTH
+ * pipeline may take a triangle's depths from its W plane: always, but in
+ * the 1x pass on a CPU device, where lavapipe's LLVM miscompiled that
+ * pipeline with it for some x86 CPUs (draw.comp). The pipelines without
+ * depth export ignore DEPTH_SHARE (Vulkan ignores a map entry whose ID a
+ * module leaves unused). *call: the Vulkan call that failed, if one did.
  */
 static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint32_t *code,
                          size_t bytes, const draw_spec *spec, VkPipeline *out, const char **call)
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
-    VkSpecializationMapEntry entries[4];
+    VkSpecializationMapEntry entries[5];
     VkSpecializationInfo special;
     VkShaderModule m;
     VkResult r;
@@ -78,12 +82,12 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
     info.stage.module = m;
     info.stage.pName = "main";
     if (spec != NULL) {
-        for (uint32_t i = 0; i < 4; ++i) {
+        for (uint32_t i = 0; i < 5; ++i) {
             entries[i].constantID = i;
             entries[i].offset = i * (uint32_t)sizeof(VkBool32);
             entries[i].size = sizeof(VkBool32);
         }
-        special.mapEntryCount = 4;
+        special.mapEntryCount = 5;
         special.pMapEntries = entries;
         special.dataSize = sizeof *spec;
         special.pData = spec;
@@ -136,6 +140,8 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
     spec.scaled = (draw & 2) ? VK_TRUE : VK_FALSE;
     spec.px_shared =
         px_shared || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
+    spec.depth_share =
+        spec.scaled || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     r = pipeline(dev, layout, shaders[i].code, shaders[i].bytes,
                  draw >= 0 && draw < 8 ? &spec : NULL, out, &call);
     if (r == VK_SUCCESS)

@@ -100,7 +100,7 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 ## Status
 
-**0.8.2** — adds parallel mesh geometry (`>= 16` faces) and parallel `jb_frame` widening (`>= 1` Mpx) on worker threads (including a lazily created context-owned pool on Vulkan contexts), on top of 0.8.1's interactive `jb-view show` viewer and mesh face probes and 0.8.0's agent-verifiable output (`jb_frame_stats`, `jb_frame_save_png`/`jb_png_write`, `jb_frame_projection`, `JB_DEBUG_CLIPPED` on 3D lines, and headless `jb-view`). No API or ABI change from 0.8.0 (shared-library soversion stays `0.8`; consumers upgrading from 0.7 update `find_package(jitterbug 0.7)` to `find_package(jitterbug 0.8)` and rebuild). See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.8.2** — adds parallel mesh geometry (`>= 16` faces) and parallel `jb_frame` widening (eligible runs of `>= 2^20` shown BGR555 pixels with multiple available workers) on worker threads (including a lazily created context-owned CPU pool on Vulkan contexts), on top of 0.8.1's interactive `jb-view show` viewer and mesh face probes and 0.8.0's agent-verifiable output (`jb_frame_stats`, `jb_frame_save_png`/`jb_png_write`, `jb_frame_projection`, `JB_DEBUG_CLIPPED` on 3D lines, and headless `jb-view`). No API or ABI change from 0.8.0 (shared-library soversion stays `0.8`; consumers upgrading from 0.7 update `find_package(jitterbug 0.7)` to `find_package(jitterbug 0.8)` and rebuild). See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

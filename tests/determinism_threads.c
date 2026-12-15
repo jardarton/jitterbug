@@ -34,7 +34,11 @@
  *              do nothing there (no GTE), so only off
  *   first-light, heavy, fill
  *              jb-bench's workloads (tools/jb-bench/workload.h): the
- *              example's scene and two busy frames, a few frames each
+ *              example's scene and two busy frames, a few frames each,
+ *              taken with jb_frame and again with frames in flight, one
+ *              kept pending across the next frame's drawing (submitted,
+ *              then the one before taken), which must hash the same at
+ *              every thread count and while the count changes
  *   mesh       friendly 3D frames (320 x 240) of large meshes, hundreds
  *              of faces a draw, among billboards, 3D lines, a small mesh
  *              and a 2D overlay: cut at the near plane and by the frame's
@@ -53,9 +57,8 @@
  * The hash (FNV-1a 64 over 64-bit little-endian lanes, below) covers, in
  * order: every word read back through jb_gpuread, the 1x VRAM at a few
  * points (jb_vram_read) and at the end, and the frame (jb_frame; in the
- * runs cut one word a call, and the workloads' at even thread counts,
- * taken in flight instead, jb_frame_submit and jb_frame_get, which must
- * give the same) at the end, for seed at the end of every scene too; for random, flood and seed
+ * runs cut one word a call taken in flight instead, jb_frame_submit and
+ * jb_frame_get at once, which must give the same) at the end, for seed at the end of every scene too; for random, flood and seed
  * the display is all of VRAM (1024 x 512 at the context's scale), so the
  * frame is the whole scaled picture; for the workloads it is every frame
  * they show; for mesh and mesh-full every frame, and with it every draw's
@@ -259,6 +262,20 @@ static void hash_frame(run *r)
     }
     r->h = hash_lane(r->h, (uint64_t)w << 32 | (uint32_t)h);
     r->h = hash_bytes(r->h, f, (size_t)w * (size_t)h * 4);
+}
+
+/* The oldest frame in flight taken (jb_frame_get) into the hash, as
+   hash_frame hashes jb_frame's. */
+static void hash_taken(run *r)
+{
+    jb_frame_result fr;
+
+    if (jb_frame_get(r->jb, &fr) != JB_OK || fr.device_lost) {
+        run_check(r, "jb_frame_get", JB_ERROR_OUT_OF_MEMORY);
+        return;
+    }
+    r->h = hash_lane(r->h, (uint64_t)fr.width << 32 | (uint32_t)fr.height);
+    r->h = hash_bytes(r->h, fr.rgba, (size_t)fr.width * (size_t)fr.height * 4);
 }
 
 /* A context that shows all of VRAM. */
@@ -924,8 +941,11 @@ static uint64_t source_seed(int scale, int options, int threads, int cut, int cy
 /* ------------------------------------------------------------------------ */
 /* jb-bench's workloads */
 
-static uint64_t source_workload(const wl_info *wl, int frames, int scale, int options,
-                                int threads, int cycling)
+/* One pass of a workload: every frame taken with jb_frame, or (pipelined)
+   in flight, one kept pending across the next frame's drawing (submitted,
+   then the one before taken), the same frames hashed in the same order. */
+static uint64_t workload_pass(const wl_info *wl, int frames, int scale, int options, int threads,
+                              int cycling, int pipelined)
 {
     wl_options o;
     workload *w;
@@ -948,19 +968,44 @@ static uint64_t source_workload(const wl_info *wl, int frames, int scale, int op
     }
     r.jb = w->jb;
     r.h = HASH_INIT;
-    r.inflight = threads % 2 == 0;
     for (f = 0; f < frames; ++f) {
         run_check(&r, "draw", w->draw(w, (unsigned)f, NULL));
-        hash_frame(&r);
+        if (!pipelined) {
+            hash_frame(&r);
+        } else {
+            run_check(&r, "jb_frame_submit", jb_frame_submit(r.jb, 0));
+            if (jb_frame_pending(r.jb) == JB_FRAMES_IN_FLIGHT)
+                hash_taken(&r);
+        }
         if (cycling) {
             at = (at + 1) % CYCLE;
             run_check(&r, "jb_set_threads", jb_set_threads(r.jb, cycle[at]));
         }
     }
+    while (pipelined && jb_frame_pending(r.jb) > 0)
+        hash_taken(&r);
     hash_vram(&r);
     w->destroy(w);
     free(r.pending);
     return r.h;
+}
+
+/* A workload's hash with jb_frame, which the pass with frames in flight
+   (pipelined) must give too: where it does not, its hash is given, which
+   the stored one then fails on. */
+static uint64_t source_workload(const wl_info *wl, int frames, int scale, int options,
+                                int threads, int cycling)
+{
+    uint64_t h = workload_pass(wl, frames, scale, options, threads, cycling, 0);
+    uint64_t p = workload_pass(wl, frames, scale, options, threads, cycling, 1);
+
+    if (p != h) {
+        printf("FAIL %s at %dx, %d threads%s: frames in flight %016llx, jb_frame %016llx\n",
+               wl->name, scale, threads, cycling ? " (cycling)" : "", (unsigned long long)p,
+               (unsigned long long)h);
+        return p;
+    }
+    return h;
 }
 
 /* ------------------------------------------------------------------------ */

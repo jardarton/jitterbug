@@ -946,24 +946,21 @@ void jbi_vk_read_depth(jbi_vk *s, int x, int y, int w, int h, uint32_t *dst)
  * checkpoint copies all come after the barrier before their first
  * command. No copy of VRAM is made.
  *
- * Finding it run. Whenever a wait for a timeline value returns (any wait:
- * a batch reused, a readback, collecting), each frame in flight it
- * reaches is found run or not there and then, while the device can still
- * be read (jbi_vk_frames_finished): every batch submitted up to its value
- * has its mark (jbi_vk_marks_run: batch.c, "Marks"), so has the frame
- * (its own mark), and its rows and plane are invalidated for the host. A
- * frame so found run stays readable whatever happens to the device after.
- * Collecting a frame no wait has reached yet waits for it, which finds it
- * so. Once the device has failed, a frame not reached before is found run
- * only on the same evidence: a wait for its value made then must return
- * (it does not on a lost device), and the marks and invalidations must
- * hold. Its rows are then widened (15-bit) or copied out (24-bit) as
- * scanout_rgba and scanout do, and the plane's made as depth_rows makes
- * them, with the scale and window the frame was read at; a frame not
- * found run is what a failed device's scanout gives (black, +INFINITY).
- * frame_ready says whether collecting would wait: whether a wait has
- * reached the frame, or the timeline value has (or cannot be read, as on
- * a lost device, whose waits return at once).
+ * Collecting waits for the frame's timeline value and finds every batch
+ * up to it run (jbi_vk_wait_value: batch.c, "Marks") and the frame's own
+ * mark there, then invalidates its rows and plane for the host; only then
+ * are its rows widened (15-bit) or copied out (24-bit) as scanout_rgba and
+ * scanout do, and the plane's made as depth_rows makes them, with the
+ * scale and window the frame was read at. A missing mark is a lost device
+ * (jbi_vk_fail), and so is an invalidation that fails. Once the backend
+ * has failed, from then on or before, nothing is waited for or read: a
+ * lost device's memory may hold anything (Vulkan's "Lost Device"), so
+ * every frame still in flight is what a failed device's scanout gives
+ * (black, +INFINITY), as a jb_frame taken then would be, whether or not
+ * its work had finished. frame_ready says whether collecting would wait:
+ * not once the backend has failed, nor once a wait has reached the
+ * frame's value or the timeline counter says it is there; a counter that
+ * cannot be read says nothing, and the frame is not ready.
  *
  * A frame's buffer grows (whole MiB) to hold its rows and plane when it is
  * taken, and never shrinks; a buffer that cannot be had (no memory, a
@@ -1040,7 +1037,6 @@ int jbi_vk_op_frame_submit(jbi_backend *b, int slot, int x0, int y0, int w0, int
     if (f->zat > s->dev.props.limits.maxStorageBufferRange ||
         !frame_hold(s, f, f->zat + zrow * rows))
         return 0;
-    f->known = 0;
     jbi_vk_frame_bind(s, f);
     /* As scanout_rgba and scanout: the queue drawn, and for a 24-bit area
        its stale 1x tiles filled in. */
@@ -1087,64 +1083,44 @@ static VkDeviceSize frame_bytes(const jbi_vk_frame *f)
            (f->zplane && !f->zinf ? (VkDeviceSize)f->w * f->n * 4 * f->h * f->n : 0);
 }
 
-/* Whether the frame's work ran, the wait for its value having returned
-   (above): its batches' marks, its own mark, and its bytes invalidated.
-   Fails nothing. */
-static int frame_evidence(jbi_vk *s, int slot)
-{
-    jbi_vk_frame *f = &s->frames[slot];
-    VkDeviceSize at = JBI_VK_FRAME_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)slot;
-
-    return jbi_vk_marks_run(s, f->value) &&
-           jbi_vk_buffer_invalidate(&s->dev, &s->marks, at, 4) == VK_SUCCESS &&
-           ((const uint32_t *)s->marks.map)[at / 4] == f->mark &&
-           jbi_vk_buffer_invalidate(&s->dev, &f->buf, 0, frame_bytes(f)) == VK_SUCCESS;
-}
-
-void jbi_vk_frames_finished(jbi_vk *s)
-{
-    for (int i = 0; i < JBI_FRAME_SLOTS; ++i) {
-        jbi_vk_frame *f = &s->frames[i];
-
-        if (f->busy && f->known == 0 && f->value <= s->waited)
-            f->known = frame_evidence(s, i) ? 1 : -1;
-    }
-}
-
 int jbi_vk_op_frame_ready(jbi_backend *b, int slot)
 {
     jbi_vk *s = (jbi_vk *)b;
     const jbi_vk_frame *f = &s->frames[slot];
     uint64_t v = 0;
 
-    if (!f->busy || f->known != 0 || f->value <= s->waited)
-        return 1;
-    /* The value reached, or none to be had (a lost device: the wait then
-       returns at once); a failed backend alone says nothing of it. */
-    if (s->dev.vk.GetSemaphoreCounterValue(s->dev.device, s->timeline, &v) != VK_SUCCESS)
-        return 1;
+    if (s->failed || !f->busy || f->value <= s->waited)
+        return 1; /* collecting waits for nothing (above) */
+    if (JBI_VK_TRY(&s->dev, GetSemaphoreCounterValue, s->dev.device, s->timeline, &v) !=
+        VK_SUCCESS)
+        return 0; /* progress unknown */
     return v >= f->value;
 }
 
-/* Whether the frame's work ran (above), waiting for it if no wait has
-   reached it yet; a frame found not run on a device that has not failed
-   yet fails it, as a readback that did not run does. */
+/* Whether the frame can be read (above): waited for, every batch up to it
+   and the frame itself found run, its bytes invalidated; else the backend
+   fails, if it has not already. */
 static int frame_run(jbi_vk *s, int slot)
 {
     jbi_vk_frame *f = &s->frames[slot];
+    VkDeviceSize at = JBI_VK_FRAME_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)slot;
+    VkResult r;
 
-    if (f->known == 0) {
-        int failed = s->failed;
-
-        if (!jbi_vk_wait_run(s, f->value))
-            return 0;
-        if (f->known == 0) /* waited once failed: no wait hook ran */
-            f->known = frame_evidence(s, slot) ? 1 : -1;
-        if (f->known < 0 && !failed && !s->failed)
-            jbi_vk_fail(s, "a frame's readback (its submission did not run: the device was lost)",
-                        VK_ERROR_DEVICE_LOST);
+    if (s->failed || !jbi_vk_wait_value(s, f->value))
+        return 0;
+    r = jbi_vk_buffer_invalidate(&s->dev, &s->marks, at, 4);
+    if (r == VK_SUCCESS && ((const uint32_t *)s->marks.map)[at / 4] != f->mark) {
+        jbi_vk_fail(s, "a frame's readback (its submission did not run: the device was lost)",
+                    VK_ERROR_DEVICE_LOST);
+        return 0;
     }
-    return f->known > 0;
+    if (r == VK_SUCCESS)
+        r = jbi_vk_buffer_invalidate(&s->dev, &f->buf, 0, frame_bytes(f));
+    if (r != VK_SUCCESS) {
+        jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
+        return 0;
+    }
+    return 1;
 }
 
 int jbi_vk_op_frame_collect(jbi_backend *b, int slot, jbi_widen_fn widen, void *user,

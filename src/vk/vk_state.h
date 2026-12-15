@@ -198,7 +198,6 @@ typedef struct jbi_vk_frame {
     uint64_t value;
     uint32_t mark;
     int busy;
-    int known; /* 1: found run, its rows readable; -1: found not run; 0: not yet */
     int rgb24, zplane, zinf;
     uint32_t w, h, n, pitch, zw, zx;
     VkDeviceSize bytes, zat;
@@ -408,19 +407,10 @@ void jbi_vk_readback_bind(jbi_vk *s);
 void jbi_vk_frame_bind(jbi_vk *s, jbi_vk_frame *f);
 /* Submits the open batch, if it has commands; no wait. */
 void jbi_vk_submit(jbi_vk *s);
-/* Waits for timeline value `value`: 1 once a wait for it has returned
-   (now, or before: nothing then waits again), else 0. On a device that has
-   failed since, a wait made without failing again, 1 only if it returns
-   (transfer.c, "Frames in flight"). */
-int jbi_vk_wait_run(jbi_vk *s, uint64_t value);
-/* Every batch submitted up to timeline value `value` (waited for) found
-   run by its mark (batch.c, "Marks"), without failing the backend: 1 if
-   so. */
-int jbi_vk_marks_run(jbi_vk *s, uint64_t value);
-/* Each frame in flight the waits have reached since its submit, found run
-   or not while the device can still be read (transfer.c, "Frames in
-   flight"): called by every wait that returns. */
-void jbi_vk_frames_finished(jbi_vk *s);
+/* Waits for timeline value `value` and finds every submission up to it
+   run (its batch's mark, batch.c "Marks"): 1 if so; 0 once the backend has
+   failed (then or before). */
+int jbi_vk_wait_value(jbi_vk *s, uint64_t value);
 /* Submits and waits for everything submitted. */
 void jbi_vk_finish(jbi_vk *s);
 /* Logs a failed call and stops the backend using the device. */

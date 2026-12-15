@@ -3672,12 +3672,15 @@ JB_API jb_result jb_frame_stats(jb_context *jb, jb_stats *out);
  *       it failed then;
  *     number: the frames submitted on the context up to and including
  *       this one, 1 for the first;
- *     device_lost: 1 when the device had failed before this frame was
- *       found finished: rgba black, depth +INFINITY and ids
- *       JB_DEBUG_ID_NONE everywhere, as jb_frame, jb_frame_depth and
- *       jb_frame_ids give on a failed device (and jb_check reports it); 0
- *       otherwise, also for a frame that finished before the device
- *       failed, which comes back as it was drawn.
+ *     device_lost: 1 when the backend's device had failed (jb_check
+ *       reports JB_ERROR_DEVICE_LOST) by the time the frame was taken:
+ *       rgba black (A as jb_frame gives it in the frame's display and
+ *       alpha mode), depth +INFINITY and ids JB_DEBUG_ID_NONE everywhere,
+ *       as jb_frame, jb_frame_depth and jb_frame_ids give on a failed
+ *       device. Every frame still pending once the device has failed
+ *       comes back so, even one whose drawing had finished before (a lost
+ *       device's memory may hold anything), and jb_frame_get then does not
+ *       wait for the device; 0 otherwise.
  *   The pointers belong to the context and stay valid until the next
  *   jb_frame_get or jb_destroy: no jb_frame_submit writes the memory of
  *   the frame jb_frame_get returned last. It never allocates. Errors,
@@ -3687,10 +3690,10 @@ JB_API jb_result jb_frame_stats(jb_context *jb, jb_stats *out);
  * jb_frame_pending: the frames submitted and not yet taken by
  *   jb_frame_get, 0 to JB_FRAMES_IN_FLIGHT; 0 for jb NULL.
  * jb_frame_ready: 1 when jb_frame_get would not wait for the backend (a
- *   frame is pending and the backend has finished it, or cannot finish it
- *   any more, its device lost; always on the software backend); 0
- *   otherwise, also while the device still runs the frame's work after a
- *   later call failed, and for jb NULL. It never waits.
+ *   frame is pending and the backend has finished it, or its device has
+ *   failed, when jb_frame_get waits for nothing; always on the software
+ *   backend); 0 otherwise, also when the backend cannot tell how far its
+ *   device has got, and for jb NULL. It never waits.
  *
  * What waits for pending frames, on Vulkan: a call that reads back from
  * the device now (jb_frame, jb_frame_save_png, jb_frame_depth and

@@ -644,14 +644,10 @@ static void wait_for(jbi_vk *s, uint64_t value)
     info.pSemaphores = &s->timeline;
     info.pValues = &value;
     r = JBI_VK_TRY(&s->dev, WaitSemaphores, s->dev.device, &info, UINT64_MAX);
-    if (r != VK_SUCCESS) {
+    if (r != VK_SUCCESS)
         jbi_vk_fail(s, "vkWaitSemaphores", r);
-    } else if (value > s->waited) {
+    else if (value > s->waited)
         s->waited = value;
-        /* The frames in flight this wait finished, read while that is sure
-           to be possible (transfer.c, "Frames in flight"). */
-        jbi_vk_frames_finished(s);
-    }
 }
 
 void jbi_vk_submit(jbi_vk *s)
@@ -726,44 +722,13 @@ void jbi_vk_submit(jbi_vk *s)
     b->reads_back = 0;
 }
 
-int jbi_vk_wait_run(jbi_vk *s, uint64_t value)
+int jbi_vk_wait_value(jbi_vk *s, uint64_t value)
 {
-    VkSemaphoreWaitInfo info;
-
-    if (value == 0 || value <= s->waited)
-        return 1; /* a wait for it returned before */
-    if (!s->failed) {
-        wait_for(s, value);
-        return !s->failed;
-    }
-    /* Failed since: a wait for it now must return (on a lost device it
-       does not), as evidence that the work up to it finished. */
-    memset(&info, 0, sizeof info);
-    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-    info.semaphoreCount = 1;
-    info.pSemaphores = &s->timeline;
-    info.pValues = &value;
-    return JBI_VK_TRY(&s->dev, WaitSemaphores, s->dev.device, &info, UINT64_MAX) == VK_SUCCESS;
-}
-
-int jbi_vk_marks_run(jbi_vk *s, uint64_t value)
-{
-    /* Nothing is submitted once the device has failed, so no mark changes
-       but by work already submitted; a batch used again since a value up
-       to `value` was checked before it was (jbi_vk_submit), and one that
-       failed that check was never used again. */
-    for (int k = 0; k < JBI_VK_BATCHES; ++k) {
-        jbi_vk_batch *b = &s->batches[k];
-        VkDeviceSize at = JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)k;
-
-        if (b->value == 0 || b->value > value || b->checked == b->value)
-            continue;
-        if (jbi_vk_buffer_invalidate(&s->dev, &s->marks, at, 4) != VK_SUCCESS ||
-            ((const uint32_t *)s->marks.map)[at / 4] != (uint32_t)b->value)
-            return 0;
-        b->checked = b->value;
-    }
-    return 1;
+    wait_for(s, value);
+    for (int k = 0; k < JBI_VK_BATCHES; ++k)
+        if (s->batches[k].value != 0 && s->batches[k].value <= value)
+            check_mark(s, k);
+    return !s->failed;
 }
 
 void jbi_vk_finish(jbi_vk *s)

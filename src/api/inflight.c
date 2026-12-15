@@ -251,7 +251,7 @@ jb_result jb_frame_get(jb_context *jb, jb_frame_result *out)
 
         f->on_device = 0;
         if (!ran) {
-            failed_frame(f);
+            failed_frame(f); /* the backend failed: nothing was read */
         } else {
             if (f->rgb24)
                 jbi_frame_rgba(f->rgba, n, JBI_SCANOUT_RGB24, 1, f->mode);
@@ -262,6 +262,11 @@ jb_result jb_frame_get(jb_context *jb, jb_frame_result *out)
             f->device_lost = 0;
         }
     }
+    /* Once the backend has failed, every frame still pending is a failed
+       one, also one taken at its submit before the failure, as jb_frame
+       gives then. */
+    if (jbi_context_backend(jb)->lost && !f->device_lost)
+        failed_frame(f);
     q->taken = k;
     q->head_set = (q->head_set + 1) % SETS;
     q->head_slot = (q->head_slot + 1) % JBI_FRAME_SLOTS;

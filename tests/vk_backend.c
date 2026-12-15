@@ -6425,10 +6425,11 @@ static void test_frames_in_flight_large(void)
  *     frame_submit declines (0), the caller then taking the frame itself;
  *   - its reads dropped (drop_readbacks): taken (1), but collected as a
  *     lost device, black with A opaque (0), jbi_backend.lost set;
- *   - a frame that ran before a later submission was dropped
- *     (drop_submission): collected as drawn (1), soft's frame at its
- *     submit, though the backend failed meanwhile; the frame submitted
- *     after the dropped one black (0), its plane +INFINITY.
+ *   - a later submission dropped (drop_submission): the frame submitted
+ *     after it collected black (0), its plane +INFINITY, the backend lost;
+ *     and the frame before it, though it had finished (frame_ready),
+ *     black too, nothing being read once the backend has failed (a lost
+ *     device's memory may hold anything), without a wait.
  */
 static void test_frames_in_flight_faults(void)
 {
@@ -6509,9 +6510,17 @@ static void test_frames_in_flight_faults(void)
                 fail("frames in flight faults: a frame after a dropped submission not black");
                 break;
             }
-        if (want != NULL)
-            collect_compare(0, 255u, want, bytes, 0,
-                            "frames in flight faults: a frame that ran before the failure");
+        ++checks;
+        if (!vk->frame_ready(vk, 0))
+            fail("frames in flight faults: a frame on a failed backend not ready");
+        memset(rgba_b, 0xa5, 320 * 240 * 4);
+        if (vk->frame_collect(vk, 0, widen_each, NULL, 255u, rgba_b, NULL, &wb, &hb) != 0)
+            fail("frames in flight faults: a finished frame read after the failure");
+        for (int i = 0; i < 320 * 240; ++i)
+            if (rgba_b[4 * i + 1] != 0 || rgba_b[4 * i + 3] != 255) {
+                fail("frames in flight faults: a finished frame not black after the failure");
+                break;
+            }
         free(want);
     }
     if (soft != NULL)

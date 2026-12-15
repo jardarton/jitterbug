@@ -61,12 +61,15 @@
  *     JB_ERROR_UNSUPPORTED, with nothing submitted for it, the context
  *     still at 1x, drawing, never a lost device;
  *   - frames in flight (jb_frame_submit, jb_frame_get) as the device
- *     fails: a frame a plain jb_frame waited for before a later submission
- *     and every wait after it fail with VK_ERROR_DEVICE_LOST comes back as
- *     drawn, jb_frame's bytes; one nothing waited for, with every wait
- *     failing too, black with device_lost; one nothing waited for when a
- *     later submission runs out of memory, the device carrying on, drawn,
- *     found so by a wait made then; a frame whose own readback buffer is
+ *     fails: on a healthy device a frame comes back as drawn, jb_frame's
+ *     bytes, waited for by a plain jb_frame or not; once a later
+ *     submission has failed (VK_ERROR_DEVICE_LOST, every wait after it
+ *     too, or out of memory) every frame still pending comes back black
+ *     with device_lost, even one that had finished, ready and without a
+ *     wait, and frames submitted after that are taken at the submit,
+ *     black, using no slot of the device's; jb_frame_ready is 0 while the
+ *     timeline counter is behind or cannot be read on a healthy device,
+ *     and jb_frame_get then waits; a frame whose own readback buffer is
  *     refused (jbi_vk_options.readback_fixed) taken at the submit instead,
  *     its bytes and depths jb_frame's and jb_frame_depth's, and, where its
  *     depths' submission is lost after its colours were read, one failed
@@ -792,15 +795,22 @@ static int all_black(const jb_frame_result *f)
     return 1;
 }
 
+enum { FAIL_NONE, FAIL_LOST, FAIL_OOM };
+
 /*
- * A frame in flight and a device that fails after its submit: waited:
- * a plain jb_frame waits for everything first; lost: the later
- * submission's failure is VK_ERROR_DEVICE_LOST and every wait after it
- * fails so, else it is out of memory and waits go on working. The calls
- * are counted on a run of the same scene first (faults that never fire),
- * then failed from that count on.
+ * A frame in flight and, after its submit, a later submission that fails
+ * (lost: VK_ERROR_DEVICE_LOST, every wait after it failing so too; oom:
+ * out of memory, the device carrying on) or none; waited: a plain
+ * jb_frame waits for everything first. Healthy, the frame comes back as
+ * drawn, jb_frame's bytes, waited for or not. Once the backend has
+ * failed, every frame still pending comes back black with device_lost,
+ * even one that had finished, ready and without a wait (a lost device's
+ * memory may hold anything); and a frame submitted then is taken at the
+ * submit, black, no slot of the device's used again. The calls are
+ * counted on a run of the same scene first (faults that never fire, the
+ * waits' fault counting them), then failed from that count on.
  */
-static void inflight_lost(int waited, int lost, const char *name)
+static void inflight_after(int waited, int fail, const char *name)
 {
     char what[200];
     size_t bytes = 0;
@@ -811,15 +821,15 @@ static void inflight_lost(int waited, int lost, const char *name)
         jb_result r = JB_OK;
         jb_frame_result f;
         jb_context *jb;
+        jbi_vk_stats st0, st1;
         uint16_t px = 0;
+        int waits;
 
-        if (pass == 0) {
-            set_fault("vkQueueSubmit", 1 << 30, VK_LOST);
-            add_fault("vkWaitSemaphores", 1 << 30, VK_LOST);
-        } else {
-            set_fault("vkQueueSubmit", nsubmit, lost ? VK_LOST : VK_OOM_HOST);
-            if (lost)
-                add_fault("vkWaitSemaphores", nwait, VK_LOST);
+        set_fault("vkQueueSubmit", 1 << 30, VK_LOST);
+        add_fault("vkWaitSemaphores", 1 << 30, VK_LOST);
+        if (pass == 1 && fail != FAIL_NONE) {
+            set_fault("vkQueueSubmit", nsubmit, fail == FAIL_LOST ? VK_LOST : VK_OOM_HOST);
+            add_fault("vkWaitSemaphores", fail == FAIL_LOST ? nwait : 1 << 30, VK_LOST);
         }
         jb = create(0, &r);
         snprintf(what, sizeof what, "%s: created", name);
@@ -837,14 +847,19 @@ static void inflight_lost(int waited, int lost, const char *name)
             jb_destroy(jb);
             continue;
         }
-        /* a later submission, and a wait, failing */
+        /* a later submission (and a wait) */
         jb_vram_fill(jb, 0, 0, 16, 16, JB_RGB(0, 0, 255));
         jb_vram_read(jb, 0, 0, 1, 1, &px);
-        snprintf(what, sizeof what, "%s: the device failed", name);
-        check(what, jb_check(jb, NULL), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "%s: jb_check", name);
+        check(what, jb_check(jb, NULL), fail == FAIL_NONE ? JB_OK : JB_ERROR_DEVICE_LOST);
+        if (fail != FAIL_NONE) {
+            snprintf(what, sizeof what, "%s: ready, the backend failed", name);
+            check(what, jb_frame_ready(jb), 1);
+        }
+        waits = fault_calls(jb, 1);
         snprintf(what, sizeof what, "%s: get", name);
         check(what, jb_frame_get(jb, &f), JB_OK);
-        if (waited || !lost) {
+        if (fail == FAIL_NONE) {
             snprintf(what, sizeof what, "%s: drawn, jb_frame's bytes", name);
             check(what,
                   f.rgba != NULL && (size_t)f.width * f.height * 4 == bytes &&
@@ -853,12 +868,62 @@ static void inflight_lost(int waited, int lost, const char *name)
         } else {
             snprintf(what, sizeof what, "%s: black, device_lost", name);
             check(what, f.rgba != NULL && f.device_lost && all_black(&f), 1);
+            snprintf(what, sizeof what, "%s: get waited for nothing", name);
+            check(what, fault_calls(jb, 1), waits);
+            /* later frames: taken at the submit, black, no slot used */
+            jbi_vk_stats_get(jbi_vk_from(jbi_context_backend(jb)), &st0);
+            check("in flight after a failure: submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH), JB_OK);
+            check("in flight after a failure: submit", jb_frame_submit(jb, 0), JB_OK);
+            jbi_vk_stats_get(jbi_vk_from(jbi_context_backend(jb)), &st1);
+            check("in flight after a failure: no slot used",
+                  (long)(st1.frames_taken - st0.frames_taken), 0);
+            for (int k = 0; k < 2; ++k) {
+                check("in flight after a failure: get", jb_frame_get(jb, &f), JB_OK);
+                check("in flight after a failure: black, device_lost",
+                      f.device_lost && all_black(&f), 1);
+            }
         }
         logged[0] = '\0';
         jb_destroy(jb);
     }
     free(ref);
-    check("in flight lost: every allocation freed", live, 0);
+    check("in flight after a failure: every allocation freed", live, 0);
+}
+
+/*
+ * jb_frame_ready on a healthy device whose timeline counter says the frame
+ * is not there yet (vkGetSemaphoreCounterValue faulted to succeed without
+ * a value: 0) or cannot be read (out of memory): 0, progress unknown,
+ * and jb_frame_get then waits for the frame and gives it as drawn.
+ */
+static void inflight_ready_counter(int result, const char *name)
+{
+    char what[200];
+    size_t bytes = 0;
+    uint8_t *ref = inflight_reference(0, &bytes, NULL);
+    jb_result r = JB_OK;
+    jb_frame_result f;
+    jb_context *jb;
+
+    set_fault("vkGetSemaphoreCounterValue", 0, result);
+    jb = create(0, &r);
+    if (ref != NULL && jb != NULL) {
+        inflight_scene(jb, 0);
+        check("ready: submit", jb_frame_submit(jb, 0), JB_OK);
+        snprintf(what, sizeof what, "%s: not ready", name);
+        check(what, jb_frame_ready(jb), 0);
+        snprintf(what, sizeof what, "%s: get, drawn", name);
+        check(what,
+              jb_frame_get(jb, &f) == JB_OK && !f.device_lost &&
+                  (size_t)f.width * f.height * 4 == bytes && memcmp(f.rgba, ref, bytes) == 0,
+              1);
+        check("ready: none pending", jb_frame_ready(jb), 0);
+    } else {
+        check("ready: created", 0, 1);
+    }
+    jb_destroy(jb);
+    free(ref);
+    check("ready: every allocation freed", live, 0);
 }
 
 /* A frame whose own readback buffer is refused (readback_fixed): taken at
@@ -980,9 +1045,13 @@ int main(int argc, char **argv)
     test_readback_lost(1);
     test_scale_lost();
     test_depth_lost();
-    inflight_lost(1, 1, "in flight, waited for, then lost");
-    inflight_lost(0, 1, "in flight, not waited for, then lost");
-    inflight_lost(0, 0, "in flight, not waited for, then out of memory");
+    inflight_after(1, FAIL_NONE, "in flight, waited for, healthy");
+    inflight_after(0, FAIL_NONE, "in flight, not waited for, healthy");
+    inflight_after(1, FAIL_LOST, "in flight, waited for, then lost");
+    inflight_after(0, FAIL_LOST, "in flight, not waited for, then lost");
+    inflight_after(0, FAIL_OOM, "in flight, not waited for, then out of memory");
+    inflight_ready_counter(0, "ready, the counter behind");
+    inflight_ready_counter(VK_OOM_HOST, "ready, the counter unread");
     inflight_fallback();
     inflight_no_alloc();
     test_pipelines();

@@ -98,7 +98,7 @@ Header sections: `The frame`, `Output`.
 - `jb_set_layer(jb, layer)` — directs subsequent 2D draws to `JB_LAYER_BACKGROUND` (behind 3D) or `JB_LAYER_OVERLAY` (in front of 3D).
 - `jb_end_frame(jb)` — flushes background draws (call order), 3D scene buckets (farthest to nearest, call order within each bucket), and overlay draws (call order), switches the display start (`GP1(05h)`), enables the display on the first frame, and returns and clears the sticky error.
 - `jb_frame_size(jb, &w, &h)` — returns the frame dimensions in 1x pixels (useful for 2D layout across 4:3 and widescreen).
-- `jb_frame(jb, &w, &h)` — waits for pending work, scans out the display area at the current scale, and returns a pointer to tightly packed `R, G, B, A` bytes (the pointer stays valid until the next `jb_frame`, `GP1(00h)` or `jb_destroy`). To overlap building the next frame with Vulkan drawing and read-back instead, use [Frames in flight](#frames-in-flight) (`jb_frame_submit` / `jb_frame_get`), which returns these same bytes a frame later. `R`, `G` and `B` do not depend on `jb_set_frame_alpha`; `A` follows the active mode (`jb_set_frame_alpha` takes effect on the next `jb_frame` and rejects any invalid mode with `JB_ERROR_INVALID_ARGUMENT` leaving the current mode unchanged, just as `jb_create` rejects an invalid `jb_config.frame_alpha`; `Output` in [include/jitterbug.h](../include/jitterbug.h)):
+- `jb_frame(jb, &w, &h)` — scans out the display area at the current scale (draining queued Vulkan device work when the display is on; a disabled display returns black without a device read-back), and returns a pointer to tightly packed `R, G, B, A` bytes (the pointer stays valid until the next `jb_frame`, `GP1(00h)` or `jb_destroy`). To overlap building the next frame with Vulkan drawing and read-back instead, use [Frames in flight](#frames-in-flight) (`jb_frame_submit` / `jb_frame_get`), which returns these same bytes (while the backend stays healthy) without blocking on the submit. `R`, `G` and `B` do not depend on `jb_set_frame_alpha`; `A` follows the active mode (`jb_set_frame_alpha` takes effect on the next `jb_frame` and rejects any invalid mode with `JB_ERROR_INVALID_ARGUMENT` leaving the current mode unchanged, just as `jb_create` rejects an invalid `jb_config.frame_alpha`; `Output` in [include/jitterbug.h](../include/jitterbug.h)):
   - `JB_FRAME_ALPHA_OPAQUE` (default): `255` everywhere.
   - `JB_FRAME_ALPHA_MASK`: black with `A = 0` when the display is disabled (even in 24-bit mode); `255` on an enabled 24-bit display (which has no mask bit); otherwise `255` where the shown pixel's VRAM mask bit (bit 15) is set and `0` where it is clear. Above 1x, `A` follows each scaled pixel's own bit (for example, finer sloped edges). `A` is binary coverage (`0` or `255`), not blend opacity — semi-transparent primitives have already blended against VRAM.
   - **Friendly-level cutout recipe:** enable `JB_FRAME_ALPHA_MASK` (via `jb_config.frame_alpha` or `jb_set_frame_alpha`) on an enabled 15-bit display (`jb_set_mask` alone leaves output opaque; `jb_end_frame` enables the display on the first frame). Because `jb_begin_frame` clears with bit 15 off, calling `jb_set_mask(jb, 1, 0)` and leaving it on when `jb_end_frame` runs (recorded draws execute with the state active at `jb_end_frame`) gives `A = 255` on every drawn pixel and `A = 0` on untouched background. Even with mask-set off, semi-transparent texels (bit 15 set) and `jb_draw_text_blended` (whose palette entry has bit 15 set) still write bit 15 and appear with `A = 255`.
@@ -305,58 +305,66 @@ Header section: `Frames in flight` (`jb_frame_submit`, `jb_frame_get`, `jb_frame
 
 ### The pipelined loop and draining
 
-Submit each finished frame, and once `JB_FRAMES_IN_FLIGHT` (`2`) frames are pending, take the oldest one (`frame n - 1`) and present it while frame `n` runs on the GPU:
+Submit each finished frame, and once `JB_FRAMES_IN_FLIGHT` (`2`) frames are pending, take the oldest one (`frame n - 1`) and present it while frame `n` runs on the GPU (the one-frame delay is a choice of this loop; a lone pending frame can be collected immediately):
 
 ```c
 for (int tick = 0; tick < total_ticks; ++tick) {
     draw_scene(jb, tick);          /* jb_begin_frame .. jb_end_frame */
-    if (jb_frame_submit(jb, 0) != JB_OK)
+    if (jb_frame_submit(jb, 0) != JB_OK) {
         handle_error(jb);
+        break;
+    }
 
     if (jb_frame_pending(jb) == JB_FRAMES_IN_FLIGHT) {
         jb_frame_result f;
-        if (jb_frame_get(jb, &f) == JB_OK && !f.device_lost)
-            present(f.rgba, f.width, f.height);   /* tick - 1 */
+        if (jb_frame_get(jb, &f) != JB_OK || f.device_lost) {
+            handle_error(jb);
+            break;
+        }
+        present(f.rgba, f.width, f.height);   /* tick - 1 */
     }
 }
 
 /* Drain remaining pending frames when the loop stops or before a pause. */
 while (jb_frame_pending(jb) > 0) {
     jb_frame_result f;
-    if (jb_frame_get(jb, &f) == JB_OK && !f.device_lost)
-        present(f.rgba, f.width, f.height);
+    if (jb_frame_get(jb, &f) != JB_OK || f.device_lost) {
+        handle_error(jb);
+        break;
+    }
+    present(f.rgba, f.width, f.height);
 }
 ```
 
-- **`jb_frame_submit(jb, flags)`:** snapshots what `jb_frame` would return at that moment — the display area, display mode, frame alpha mode and VRAM as left by everything sent before the call — plus `jb_frame_stats` and `jb_frame_projection`. Pass `JB_SUBMIT_DEPTH` (`1`) to include `jb_frame_depth`'s floats (none, and no error, if depth export is off or debug IDs are on), or `JB_SUBMIT_IDS` (`2`) to include `jb_frame_ids`'s values (none, and no error, if debug IDs are off). Nothing called afterwards — further drawing, VRAM writes, a new frame, `jb_set_scale` or any other switch — changes what was submitted. On Vulkan it submits the read-back work and returns without waiting for that frame to finish (it can still wait on batch-ring backpressure if earlier submissions are still busy, or take the frame synchronously if device memory or storage-buffer limits refuse a slot buffer). On the software backend it captures synchronously straight into the slot's host buffer during the call (no extra copy; no speed-up). Errors, with nothing submitted: `JB_ERROR_INVALID_ARGUMENT` (`jb == NULL`, unknown flag bits, or `JB_FRAMES_IN_FLIGHT` frames already pending) or `JB_ERROR_OUT_OF_MEMORY` (host buffer allocation failed).
+- **`jb_frame_submit(jb, flags)`:** snapshots what `jb_frame` would return at that moment — the display area, display mode, frame alpha mode and VRAM as left by everything sent before the call — plus `jb_frame_stats` and `jb_frame_projection` for settings at the submit. Pass `JB_SUBMIT_DEPTH` (`1`) to include `jb_frame_depth`'s floats (none, and no error, if depth export is off or debug IDs are on), or `JB_SUBMIT_IDS` (`2`) to include `jb_frame_ids`'s values (none, and no error, if debug IDs are off). While the backend stays healthy, nothing called afterwards — further drawing, VRAM writes, a new frame, `jb_set_scale` or any other switch — changes what was submitted (a later detected failure overrides pending pixels and any captured plane). On Vulkan it submits the read-back work and returns without waiting for that frame to finish (it can still wait on batch-ring backpressure if earlier submissions are still busy, or take the frame synchronously if the display is off or device memory or storage-buffer limits refuse a slot buffer). On the software backend it captures synchronously straight into the slot's host buffer during the call using its usual CPU rasterisation and worker threads (no extra copy; no speed-up). Errors, with nothing submitted: `JB_ERROR_INVALID_ARGUMENT` (`jb == NULL`, unknown flag bits, or `JB_FRAMES_IN_FLIGHT` frames already pending) or `JB_ERROR_OUT_OF_MEMORY` (host buffer allocation failed).
 - **`jb_frame_get(jb, &out)`:** takes the oldest pending frame, waiting if the backend has not finished it, and fills `jb_frame_result`:
-  - `rgba`, `width`, `height`: byte-for-byte identical to calling `jb_frame` at the submit;
-  - `depth`: as `jb_frame_depth` at the submit (same dimensions), or `NULL`;
-  - `ids`: as `jb_frame_ids` at the submit, or `NULL`;
+  - `rgba`, `width`, `height`: byte-for-byte identical to calling `jb_frame` at the submit while the backend stays healthy;
+  - `depth`: as `jb_frame_depth` at the submit (same dimensions, while healthy), or `NULL`;
+  - `ids`: as `jb_frame_ids` at the submit (while healthy), or `NULL`;
   - `stats`: pointer to `jb_frame_stats` as captured at the submit;
-  - `projection`: pointer to `jb_frame_projection` as captured at the submit, or `NULL` if `jb_frame_projection` failed then;
-  - `number`: 1-based submission counter on this context (`1` for the first);
+  - `projection`: pointer to `jb_frame_projection` for settings at the submit, or `NULL` if `jb_frame_projection` failed then;
+  - `number`: 1-based wrapping `uint32_t` submission counter on this context (`1` for the first);
   - `device_lost`: `1` if the device had failed by the time the frame was taken, else `0`.
   Errors, with `*out` zeroed (when `out != NULL`): `JB_ERROR_INVALID_ARGUMENT` (`jb` or `out` `NULL`, or no frame pending).
 - **`jb_frame_pending(jb)`:** returns the number of submitted frames not yet taken (`0..JB_FRAMES_IN_FLIGHT`; `0` for `jb == NULL`).
-- **`jb_frame_ready(jb)`:** returns `1` when `jb_frame_get` would not wait for the backend (a frame is pending and its device work has finished, or the device has failed — always `1` on software when a frame is pending), and `0` otherwise (including when no frame is pending, `jb == NULL`, or the backend cannot read its device progress). Never waits.
+- **`jb_frame_ready(jb)`:** returns `0` for `jb == NULL` or an empty queue; with a frame pending, returns `1` for host-captured frames (including software and synchronous fallbacks), known backend failure, or finished device work, and `0` otherwise (including when device progress cannot be read). Never waits.
 
 ### Depth, projection and debug IDs in flight
 
-- **Host 3D compositing:** pass `JB_SUBMIT_DEPTH` to `jb_frame_submit`. Because `jb_frame_result` carries `f.rgba`, `f.depth` and `f.projection` together from the exact submit moment, a host compositor uses `f.projection` directly rather than calling `jb_frame_projection(jb, ...)` later (when the camera, scale or widescreen setting may already belong to frame `n + 1`). If your host animates its own shapes by a frame or tick number, queue that tick alongside the submission so host shapes match the collected frame — see `examples/raylib-settings` (`--inflight`), which keeps `shown_frame` and `flying_frame` paired with the pending submission.
-- **Debug draw IDs:** `f.ids` matches `jb_frame_ids` at the submit byte for byte (including `JB_DEBUG_ID_OTHER` outside that frame's rectangle). However, `jb_debug_record` and `jb_debug_record_count` always describe the frame `jb_end_frame` ended *last*, which in a pipelined loop is already a newer frame by the time `jb_frame_get` returns. To look up a frame's draw descriptions, take it before the next `jb_end_frame`, or use `jb_frame_ids`.
+- **Host 3D compositing:** pass `JB_SUBMIT_DEPTH` to `jb_frame_submit`. Because `jb_frame_result` carries `f.rgba`, `f.depth` and `f.projection` together from the exact submit moment (capturing camera, scale and widescreen settings *at submit*, so submit before changing the camera for the next frame), a host compositor uses `f.projection` directly rather than calling `jb_frame_projection(jb, ...)` later. If your host animates its own shapes by a frame or tick number, queue that tick alongside the submission so host shapes match the collected frame — see `examples/raylib-settings` (`--inflight`), which keeps `shown_frame` and `flying_frame` paired with the pending submission.
+- **Debug draw IDs:** while the backend stays healthy, `f.ids` matches `jb_frame_ids` at the submit byte for byte (remapping previously recorded friendly IDs outside the last ended frame's rectangle to `JB_DEBUG_ID_OTHER`, while leaving `JB_DEBUG_ID_NONE` and `JB_DEBUG_ID_CONSOLE` as-is). However, `jb_debug_record` and `jb_debug_record_count` always describe the frame `jb_end_frame` ended *last*, which in a pipelined loop is already a newer frame by the time `jb_frame_get` returns. Collect and look up descriptions before the next `jb_end_frame` or disabling IDs, or copy the descriptions (including any labels) while that frame's table is current; `jb_frame_ids` is the synchronous alternative if you need IDs and descriptions immediately.
 
 ### What waits on Vulkan
 
-On Vulkan, calls that read back from the device immediately — `jb_frame`, `jb_frame_save_png`, `jb_frame_depth` and `jb_frame_ids` (on a shown 15-bit display while the corresponding feature is on; they do not read from the device when disabled or in 24-bit mode), `jb_vram_read`, and a `GP0(C0h)` command (whose transfer reads VRAM when issued; `jb_gpuread` only reads out those words) — and settings changes that rebuild device buffers (`jb_set_scale` to a different scale; `jb_set_depth_export` and `jb_set_debug_ids` when they allocate or drop the depth/ID plane) wait for all work queued on the device, pending frames included. After any of these, a subsequent `jb_frame_get` will not wait on the device (and calling them every frame removes the overlap). None of them takes, modifies or drops a pending frame, and each returns the state of the moment it was called. `jb_destroy` waits for the device and frees any pending frames.
+On a healthy Vulkan device, actual synchronous device read-backs — `jb_frame` and `jb_frame_save_png` with the display on, `jb_frame_depth` and `jb_frame_ids` with an active plane on a shown 15-bit display, `jb_vram_read`, a completed `GP0(C0h)` command (whose transfer reads VRAM when issued; `jb_gpuread` only reads out those words), and partial-word paletted `jb_texture_write` calls — and settings switches that rebuild device buffers (`jb_set_scale` when it reaches buffer replacement; `jb_set_depth_export` and `jb_set_debug_ids` when they allocate, replace or drop the device plane — not same-value calls, early refusals, or `jb_set_depth_export` while debug IDs own the plane) drain all queued device work, pending frames included. Calls that skip a device copy do not guarantee a full drain, though submitting GPU work can still wait on batch-ring backpressure. After a full drain, `jb_frame_get` has no GPU execution left to wait for on already-pending frames (it still verifies marks and invalidates host-visible bytes; draining every frame removes the overlap). None of them takes, modifies or drops a pending frame, and each returns the state of the moment it was called. `jb_destroy` waits for the device and frees any pending frames.
 
 ### Device loss
 
-On a failed device (`jb_check` and `jb_end_frame` report `JB_ERROR_DEVICE_LOST`):
+On a failed device (`jb_check` or a valid `jb_end_frame` reports `JB_ERROR_DEVICE_LOST` once any earlier sticky error has been consumed):
 
-- `jb_frame_submit` still succeeds (`JB_OK`), submitting a failed frame just as `jb_frame` returns a black frame.
-- Once the backend has failed — whether before the submit or while frames were in flight — **every** pending frame comes back from `jb_frame_get` with `JB_OK`, `device_lost = 1`, `rgba` black (`A` matching the frame's captured display and alpha mode), `depth` `+INFINITY` (if requested) and `ids` `JB_DEBUG_ID_NONE` (if requested), without waiting for or reading lost-device memory (even if that frame's drawing had already finished, because a lost Vulkan device's memory contents are undefined).
-- `jb_frame_ready` returns `1` once the backend has failed (for any pending frame), because `jb_frame_get` waits for nothing.
+- A valid `jb_frame_submit` with queue room and host memory succeeds (`JB_OK`), enqueuing a failed frame just as `jb_frame` returns a black frame; invalid flags, a full queue or host OOM still fail with their usual errors.
+- Once the backend has failed — whether before the submit or while frames were in flight — **every** pending frame comes back from `jb_frame_get` with `JB_OK`, `device_lost = 1`, `rgba` black (`A` matching the frame's captured display and alpha mode), and `depth` `+INFINITY` or `ids` `JB_DEBUG_ID_NONE` only for whichever plane was actually captured (`NULL` otherwise), without waiting for or reading lost-device memory (even if that frame had already finished or been host-captured before the failure, because a lost Vulkan device's memory contents are undefined; captured `stats`, `projection` and `number` remain).
+- `jb_frame_ready` returns `1` for any pending frame once the backend has failed (`0` when empty), because `jb_frame_get` waits for nothing.
 
 Check `f.device_lost` (or `jb_check` / `jb_end_frame`) to detect loss and recreate the context.
 
@@ -364,7 +372,7 @@ Check `f.device_lost` (or `jb_check` / `jb_end_frame`) to detect loss and recrea
 
 - **Pointer lifetime:** every pointer in `jb_frame_result` (`rgba`, `depth`, `ids`, `stats`, `projection`) belongs to the context and stays valid until the **next `jb_frame_get`** or **`jb_destroy`**. Calling `jb_frame_submit`, `jb_frame`, `jb_set_scale` or `GP1(00h)` does **not** invalidate the last `jb_frame_result` returned.
 - **No allocation in `jb_frame_get`:** the context keeps `JB_FRAMES_IN_FLIGHT + 1` (`3`) rotating host buffer sets (one for the last frame returned and two for the up to two pending frames). `jb_frame_submit` grows a set's pixel and optional depth/ID buffers only when a frame is larger than before (or than the reserved size at the current scale) and prepares the worker pool for parallel widening; `jb_frame_get` never allocates (if the pool lacks room to run a parallel widening job, it widens serially instead).
-- **Memory cost:** holding three host buffer sets costs up to `3x` the RGBA8 frame buffer (plus `3x` the float/ID frame buffer when `JB_SUBMIT_DEPTH` or `JB_SUBMIT_IDS` is used — e.g. at `8x` `320x240`, each RGBA8 buffer is `18.8 MiB` and each depth/ID buffer is `18.8 MiB`), and on Vulkan two additional host-visible read-back buffers (each holding packed 15-bit rows plus optional depth/ID rows, rounded up to whole MiB, grown on demand and kept until `jb_destroy`). When frames in flight are never used, none of this memory is allocated.
+- **Memory cost:** up to three RGBA8 buffers and three optional shared depth/ID buffers, sized per set to its retained high-water mark (including any reserved widescreen dimensions, kept until `jb_destroy`). At `320x240` `8x` with no larger reservation, one RGBA8 or auxiliary host buffer is `18.75 MiB` (`56.25 MiB` for three of one kind). On Vulkan, two slot read-back buffers grow separately in whole MiB (packed scaled 15-bit colour plus any copied depth/ID plane, or packed 1x 24-bit colour alone — e.g. `10 MiB` colour-only or `29 MiB` with depth/IDs for shown 15-bit `320x240` `8x`; 24-bit planes are synthesised on the host) and stay allocated until `jb_destroy`. When frames in flight are never used, none of this memory is allocated.
 
 ## Asset files
 

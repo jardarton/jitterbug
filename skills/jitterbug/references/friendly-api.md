@@ -529,37 +529,49 @@ static int render_for_compositing(jb_context *jb, const jb_camera *cam, const jb
 two halves so a program can build frame `n + 1` while the Vulkan backend draws
 and reads back frame `n` (`JB_FRAMES_IN_FLIGHT = 2`; opt-in, works on both
 friendly and console contexts, byte-identical to `jb_frame` / `jb_frame_depth` /
-`jb_frame_ids` / `jb_frame_stats` / `jb_frame_projection` at the submit). On the
-software backend, `jb_frame_submit` captures synchronously straight into the
-slot's host buffer with no speed-up (`jb_frame_ready` is always `1`).
+`jb_frame_ids` / `jb_frame_stats` / `jb_frame_projection` at the submit while
+the backend stays healthy). On the software backend, `jb_frame_submit` captures
+synchronously straight into the slot's host buffer with no speed-up
+(`jb_frame_ready` returns `1` whenever a frame is pending).
 
 - **Flags (`jb_frame_submit`):** `0`, `JB_SUBMIT_DEPTH` (`1`), and/or
   `JB_SUBMIT_IDS` (`2`). Requesting depth when depth export is off (or debug IDs
   are on), or IDs when debug IDs are off, yields `NULL` in `jb_frame_result`
   with no error.
 - **`jb_frame_result`:** `rgba`, `width`, `height`, `depth` (or `NULL`), `ids`
-  (or `NULL`), `stats`, `projection` (or `NULL` if `jb_frame_projection` failed
-  at submit), `number` (1-based submission count), `device_lost`.
+  (or `NULL`), `stats`, `projection` (for settings at submit, or `NULL` if
+  `jb_frame_projection` failed then), `number` (1-based wrapping `uint32_t`
+  submission count), `device_lost`.
   - For compositing, use `f.depth` and `f.projection` from `jb_frame_result`
     directly (and queue your own animation tick with the submit so host shapes
     match the collected frame).
-  - For debug IDs, `jb_debug_record` still describes the frame `jb_end_frame`
-    ended *last*: take the frame before the next `jb_end_frame` if you need to
-    look up IDs.
+  - For debug IDs, `jb_debug_record` describes the frame `jb_end_frame` ended
+    *last*: collect and look up descriptions before the next `jb_end_frame` or
+    disabling IDs (or copy them while current); `jb_frame_ids` is the
+    synchronous alternative.
 - **Pointer lifetime and allocations:** `jb_frame_result` pointers stay valid
   until the **next `jb_frame_get`** or **`jb_destroy`** (rotating across `3`
   host buffer sets; `jb_frame_submit` and `GP1(00h)` do not invalidate them).
   `jb_frame_submit` allocates on demand; `jb_frame_get` never allocates.
-- **Device loss:** once the backend has failed, every pending frame comes back
-  with `JB_OK`, `device_lost = 1`, black `rgba` (in its captured alpha/display
-  mode), `+INFINITY` depth and `JB_DEBUG_ID_NONE` IDs without waiting, and
-  `jb_frame_ready` returns `1`. Check `f.device_lost` or `jb_check`.
-- **What waits on Vulkan:** immediate read-backs (`jb_frame`,
-  `jb_frame_save_png`, `jb_frame_depth`/`jb_frame_ids` on a shown 15-bit display
-  when enabled, `jb_vram_read`, `GP0(C0h)`) and buffer-rebuilding switches
-  (`jb_set_scale` to another scale, `jb_set_depth_export`/`jb_set_debug_ids`
-  when allocating or dropping the plane) wait for all queued device work
-  including pending frames without dropping them.
+- **Device loss:** once the backend has failed, a valid submit with room and
+  host memory still enqueues a failed frame (`JB_OK`), every pending frame comes
+  back with `JB_OK`, `device_lost = 1`, black `rgba` (in its captured
+  alpha/display mode), and `+INFINITY` depth or `JB_DEBUG_ID_NONE` IDs only for
+  whichever plane was captured (`NULL` otherwise) without waiting (captured
+  metadata remains), and `jb_frame_ready` returns `1` for any pending frame (`0`
+  when empty). Check `f.device_lost` or `jb_check` (once any earlier sticky
+  error is consumed).
+- **What waits on Vulkan:** on a healthy device, actual synchronous device
+  read-backs (`jb_frame`/`jb_frame_save_png` with display on,
+  `jb_frame_depth`/`jb_frame_ids` with an active plane on a shown 15-bit
+  display, `jb_vram_read`, completed `GP0(C0h)`, partial-word paletted
+  `jb_texture_write`) and buffer-rebuilding switches (`jb_set_scale` reaching
+  buffer replacement; `jb_set_depth_export`/`jb_set_debug_ids` allocating,
+  replacing or dropping the device plane — not same-value calls, early refusals,
+  or `jb_set_depth_export` while debug IDs own the plane) drain all queued
+  device work including pending frames without dropping them. Skipping a copy
+  does not guarantee a full drain, though submitting GPU work can still hit
+  batch-ring backpressure.
 
 ```c
 static int run_inflight_loop(jb_context *jb, const jb_mesh *mesh, int ticks)

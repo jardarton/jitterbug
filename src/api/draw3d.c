@@ -28,7 +28,9 @@
  * geometry reads only the GTE's control registers jbi_geom_load wrote,
  * never data registers left by an earlier face (the tests poison them
  * between faces: jbi_api_parallel_test), so it is the same on any copy. A
- * face whose capture finds no room is done again on the calling thread,
+ * face whose capture finds no room is done again on the calling thread
+ * (on its own copy of the loaded GTE: the scene's is only read while the
+ * job runs),
  * as is a draw whose scratch cannot be had, or into a frame already full
  * (which records nothing, and should cost nothing). The workers compute
  * in the caller's floating-point environment.
@@ -386,7 +388,7 @@ static int par_fit(jb_context *jb, int workers, int faces)
 {
     struct jbi_api *a = jb->api;
     struct jbi_par *p = a->par;
-    int k, share = (faces + workers - 1) / workers;
+    int k, share = faces / workers + (faces % workers != 0);
 
     if (p == NULL) {
         p = a->par = jbi_calloc(&jb->alloc, 1, sizeof *p);
@@ -406,13 +408,13 @@ static int par_fit(jb_context *jb, int workers, int faces)
         par_worker *w = &p->w[k];
         /* Room for twice its share of the faces' records, more where a
            draw filled it before. */
-        int want = 2 * share + PAR_REC_MIN;
+        int want = share > PAR_REC_MAX ? PAR_REC_MAX : 2 * share + PAR_REC_MIN;
 
         if (want < w->rec_want)
             want = w->rec_want;
         if (want > PAR_REC_MAX)
             want = PAR_REC_MAX;
-        if (!par_grow(jb, w, want) && w->cap.rec_cap == 0)
+        if (!par_grow(jb, w, want) && (w->cap.rec_cap == 0 || w->cap.ev_cap == 0))
             return 0;
         w->cap.nev = 0;
         w->cap.nrec = 0;
@@ -510,8 +512,11 @@ static int par_merge(void *ctx, int i)
             notes = f->notes;
     } else {
         /* Not captured whole: done here, as on one thread, and the worker
-           that ran out of room gets more for the next draw. */
+           that ran out of room gets more for the next draw. On a copy of
+           the loaded GTE: the scene's is read by workers still starting
+           (par_work), and a face reads only what the draw loaded. */
         jbi_geom_draw d = *job->d;
+        jbi_gte g = jb->api->scene.gte;
         face_sink sink;
 
         if (f->full)
@@ -521,8 +526,8 @@ static int par_merge(void *ctx, int i)
         sink.r = JB_OK;
         d.notes = &notes;
         if (job->poison)
-            poison_gte(&jb->api->scene.gte, (unsigned)i);
-        jbi_geom_mesh_face(&jb->api->scene.gte, &d, job->mesh, i, sink_face, &sink);
+            poison_gte(&g, (unsigned)i);
+        jbi_geom_mesh_face(&g, &d, job->mesh, i, sink_face, &sink);
         r = sink.r;
     }
     jbi_stats_why(jb, notes);

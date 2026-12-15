@@ -170,8 +170,9 @@ struct jbi_backend {
      * nothing after it, into the slot's own memory, the reads put in the
      * backend's order of work without waiting for them. Finishes queued
      * primitives first, as scanout does. Returns 1 having done so; 0
-     * having read nothing (a failed device, or no memory for the slot),
-     * the caller then taking the frame itself. Called only for a slot
+     * having read nothing (a failed device, no memory for the slot, or
+     * rows more than the device binds), the caller then taking the frame
+     * itself. Called only for a slot
      * that holds no frame.
      *
      * frame_ready: 1 when frame_collect would not wait for the slot's

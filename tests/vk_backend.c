@@ -6371,6 +6371,54 @@ static void test_frames_in_flight(void)
 }
 
 /*
+ * A frame in flight whose rows and plane together pass what one storage
+ * buffer binding reaches (maxStorageBufferRange, 128 MiB on lavapipe and
+ * radv): 800 x 512 at 8x with the depth plane, 52 MB of rows and 105 MB
+ * of plane. Only the rows are bound to scanout.comp (the plane is copied
+ * into the buffer after them), which validation, on in these runs, would
+ * report otherwise; the bytes are soft's, the plane +INFINITY as soft's
+ * depth scanout gives it.
+ */
+static void test_frames_in_flight_large(void)
+{
+    enum { W = 800, H = 512, N = 8 };
+    size_t pixels_n = (size_t)W * N * H * N, bytes = 0;
+    uint8_t *want = NULL, *got = malloc(pixels_n * 4);
+    uint32_t *z = malloc(pixels_n * 4), *zwant = malloc(pixels_n * 4);
+    int wb = 0, hb = 0;
+
+    both_configure(N, 1, "large frame in flight");
+    if (got == NULL || z == NULL || zwant == NULL) {
+        fail("large frame in flight: no memory for the test");
+    } else if (soft->depth(soft, W) != JBI_CREATE_OK || vk->depth(vk, W) != JBI_CREATE_OK) {
+        fail("large frame in flight: no depth plane");
+    } else {
+        scramble();
+        scramble_scaled(N);
+        want = soft_frame(0, 0, W, H, 0, 255u, &bytes);
+        soft->depth_scanout(soft, 0, 0, W, H, zwant);
+        ++checks;
+        if (vk->frame_submit(vk, 0, 0, 0, W, H, 0, 1) != 1) {
+            fail("large frame in flight: declined");
+        } else if (vk->frame_collect(vk, 0, widen_each, NULL, 255u, got, z, &wb, &hb) != 1 ||
+                   wb != W * N || hb != H * N) {
+            fail("large frame in flight: not collected");
+        } else if (want == NULL || bytes != pixels_n * 4 || memcmp(got, want, bytes) != 0) {
+            fail("large frame in flight: not soft's bytes");
+        } else if (memcmp(z, zwant, pixels_n * 4) != 0) {
+            fail("large frame in flight: not soft's depth scanout");
+        }
+        soft->depth(soft, 0);
+        vk->depth(vk, 0);
+    }
+    free(want);
+    free(got);
+    free(z);
+    free(zwant);
+    both_configure(1, 1, "large frame in flight: back to 1x");
+}
+
+/*
  * Frames in flight when things fail (src/vk/transfer.c, "Frames in
  * flight"):
  *   - no memory for a frame's own readback buffer (readback_fixed):
@@ -7757,6 +7805,7 @@ int main(int argc, char **argv)
         PART(test_scaled());
         PART(test_scanout_scales());
         PART(test_frames_in_flight());
+        PART(test_frames_in_flight_large());
         PART(test_held_self_sampling());
         PART(test_work_split());
         PART(test_bins_worst());

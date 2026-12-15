@@ -136,9 +136,10 @@ static VkResult batch_create(jbi_vk *s, jbi_vk_batch *b)
 }
 
 /* A descriptor set pointed at the buffers (bindings.glsl), with `third`
-   at binding 2: a batch's staging, or for the scanout's set the readback
-   buffer (transfer.c, "Scanout"). */
-static void bind_set(jbi_vk *s, VkDescriptorSet set, VkBuffer third)
+   at binding 2, its first `range` bytes (VK_WHOLE_SIZE: all): a batch's
+   staging, for the scanout's set the readback buffer (transfer.c,
+   "Scanout"), for a frame in flight's the rows of its readback buffer. */
+static void bind_set(jbi_vk *s, VkDescriptorSet set, VkBuffer third, VkDeviceSize range)
 {
     VkDescriptorBufferInfo bufs[JBI_VK_BINDINGS];
     VkWriteDescriptorSet write;
@@ -153,6 +154,7 @@ static void bind_set(jbi_vk *s, VkDescriptorSet set, VkBuffer third)
         bufs[i].offset = 0;
         bufs[i].range = VK_WHOLE_SIZE;
     }
+    bufs[2].range = range;
     memset(&write, 0, sizeof write);
     write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     write.dstSet = set;
@@ -165,18 +167,18 @@ static void bind_set(jbi_vk *s, VkDescriptorSet set, VkBuffer third)
 
 void jbi_vk_frame_bind(jbi_vk *s, jbi_vk_frame *f)
 {
-    bind_set(s, f->set, f->buf.buf);
+    bind_set(s, f->set, f->buf.buf, f->zat);
 }
 
 void jbi_vk_readback_bind(jbi_vk *s)
 {
-    bind_set(s, s->readback_set, s->readback.buf);
+    bind_set(s, s->readback_set, s->readback.buf, VK_WHOLE_SIZE);
 }
 
 void jbi_vk_batches_bind(jbi_vk *s)
 {
     for (int k = 0; k < JBI_VK_BATCHES; ++k)
-        bind_set(s, s->batches[k].set, s->batches[k].staging.buf);
+        bind_set(s, s->batches[k].set, s->batches[k].staging.buf, VK_WHOLE_SIZE);
     jbi_vk_readback_bind(s);
 }
 

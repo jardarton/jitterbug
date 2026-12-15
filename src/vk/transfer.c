@@ -958,9 +958,11 @@ void jbi_vk_read_depth(jbi_vk *s, int x, int y, int w, int h, uint32_t *dst)
  *
  * A frame's buffer grows (whole MiB) to hold its rows and plane when it is
  * taken, and never shrinks; a buffer that cannot be had (no memory, a
- * size refused before, jbi_vk_options.readback_fixed) makes frame_submit
- * decline, the caller then taking the frame at once as jb_frame does. Its
- * descriptor set is pointed at the buffers when it is taken: then no
+ * size refused before, jbi_vk_options.readback_fixed), or rows more than
+ * a storage buffer's binding reaches (maxStorageBufferRange), make
+ * frame_submit decline, the caller then taking the frame at once as
+ * jb_frame does. Its descriptor set is pointed at the rows alone (the
+ * plane after them is only copied into), when it is taken: then no
  * submission that uses it is in flight (its last frame was collected,
  * which waited, and a change of scale waits for everything). The buffers
  * go with the backend, after the device is idle (vk.c, "Teardown").
@@ -1024,7 +1026,10 @@ int jbi_vk_op_frame_submit(jbi_backend *b, int slot, int x0, int y0, int w0, int
     f->zat = f->bytes;
     if (f->zplane && !f->zinf)
         zrow = (VkDeviceSize)wn * 4;
-    if (!frame_hold(s, f, f->zat + zrow * rows))
+    /* The rows scanout.comp writes through binding 2, within its limit
+       (above); the plane after them only copied into. */
+    if (f->zat > s->dev.props.limits.maxStorageBufferRange ||
+        !frame_hold(s, f, f->zat + zrow * rows))
         return 0;
     jbi_vk_frame_bind(s, f);
     /* As scanout_rgba and scanout: the queue drawn, and for a 24-bit area

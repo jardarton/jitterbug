@@ -288,10 +288,9 @@ static void widen_band(void *ctx, int worker, int first, int count)
    out (scanout_rgba): the same bytes as jbi_frame_rgba's, the rows shared
    between the context's workers (src/api/pool.c) for a frame of
    WIDEN_SHARED pixels or more. user: the context. */
-void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
-                    size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
+static void widen_on(jb_context *jb, int made, const uint8_t *src, size_t src_pitch,
+                     uint8_t *dst, size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
 {
-    jb_context *jb = (jb_context *)user;
     widen_job j;
     int workers;
 
@@ -302,7 +301,7 @@ void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *d
     j.n = n;
     j.opaque = opaque;
     if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED) {
-        jbi_pool *pool = jbi_api_pool(jb, &workers);
+        jbi_pool *pool = made ? jbi_api_pool_made(jb, &workers) : jbi_api_pool(jb, &workers);
 
         if (pool != NULL) {
             int chunk = (int)(rows / (4 * (size_t)workers));
@@ -313,6 +312,18 @@ void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *d
         }
     }
     widen_band(&j, 0, 0, (int)rows);
+}
+
+void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
+                    size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
+{
+    widen_on((jb_context *)user, 0, src, src_pitch, dst, dst_pitch, rows, n, opaque);
+}
+
+void jbi_widen_rows_made(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
+                         size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
+{
+    widen_on((jb_context *)user, 1, src, src_pitch, dst, dst_pitch, rows, n, opaque);
 }
 
 void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)

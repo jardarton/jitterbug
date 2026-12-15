@@ -122,6 +122,13 @@ int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
     return count > 0 ? ordered_serial(count, chunk_of(count, chunk), work, merge, ctx) : 0;
 }
 
+int jbi_pool_reserve(jbi_pool *p, int chunks)
+{
+    (void)p;
+    (void)chunks;
+    return 1;
+}
+
 #elif defined(_WIN32)
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -780,6 +787,11 @@ static int marks_fit(jbi_pool *p, int n)
     p->mark_cap = cap;
     p->serial = 0; /* the new marks are all 0 */
     return 1;
+}
+
+int jbi_pool_reserve(jbi_pool *p, int chunks)
+{
+    return p == NULL || marks_fit(p, chunks);
 }
 
 int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,

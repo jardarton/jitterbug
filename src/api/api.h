@@ -297,6 +297,10 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
    user is the context, whose workers share a large frame's rows. */
 void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
                     size_t dst_pitch, size_t rows, size_t n, unsigned opaque);
+/* The same on the workers there are (jbi_api_pool_made), allocating
+   nothing: jb_frame_get's, whose submit made the pool. */
+void jbi_widen_rows_made(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
+                         size_t dst_pitch, size_t rows, size_t n, unsigned opaque);
 
 /*
  * The depth plane's bits of the display area as jb_frame shows it now
@@ -417,6 +421,10 @@ void jbi_frame_free(jb_context *jb);
  */
 struct jbi_pool *jbi_api_pool(jb_context *jb, int *workers);
 void jbi_api_pool_free(jb_context *jb);
+/* The same as it is now: the backend's, or the context's pool as made so
+   far, with no more workers than the thread count says, never made or
+   grown (so never allocating; inflight.c: jb_frame_get). */
+struct jbi_pool *jbi_api_pool_made(jb_context *jb, int *workers);
 /* draw3d.c's scratch for mesh faces on workers, freed (jb_destroy). */
 void jbi_draw3d_free(jb_context *jb);
 

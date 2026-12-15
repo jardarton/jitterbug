@@ -59,6 +59,25 @@ jbi_pool *jbi_api_pool(jb_context *jb, int *workers)
     return a->pool;
 }
 
+jbi_pool *jbi_api_pool_made(jb_context *jb, int *workers)
+{
+    struct jbi_api *a = jb->api;
+    jbi_backend *b = jb->backend;
+    int want, got;
+
+    *workers = 1;
+    if (b->pool != NULL)
+        return b->pool(b, workers);
+    want = jbi_threads(jb);
+    if (a->pool == NULL || want <= 1)
+        return NULL;
+    got = a->pool_workers < want ? a->pool_workers : want;
+    if (got <= 1)
+        return NULL;
+    *workers = got;
+    return a->pool;
+}
+
 void jbi_api_pool_free(jb_context *jb)
 {
     jbi_pool_destroy(jb->api->pool);

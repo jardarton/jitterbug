@@ -84,4 +84,9 @@ int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
                      void (*work)(void *ctx, int worker, int first, int n),
                      int (*merge)(void *ctx, int item), void *ctx);
 
+/* Room made now for the marks of ordered jobs of up to `chunks` chunks,
+   so that such a job allocates nothing (jb_frame_get's widening); 1, or
+   0 without memory (a job then runs serially, as above). */
+int jbi_pool_reserve(jbi_pool *p, int chunks);
+
 #endif

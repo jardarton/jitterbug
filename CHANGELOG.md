@@ -2,6 +2,18 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+### Fixed
+
+- **Lavapipe's 1x depth pipeline on Intel Sapphire Rapids-class CPUs (`src/vk/shaders/draw.comp`, `src/vk/shaders.c`):** on hosted CI runners with Sapphire, Emerald or Granite Rapids Xeons, Mesa 26.3 lavapipe (LLVM 21.1.8) drew every perspective-correct pixel of the 1x pass wrong while depth export was on (`first_light_depth_vk`'s `dfloat1`, `demo_inflight_vk`'s `tour` and `persp`, and in 0.6.2 `parity_depth_1x_4t_vk`), always with the same wrong hashes; other runners passed. Lavapipe's LLVM targets the CPU it runs on, and with Sapphire Rapids' scheduling model its greedy register allocator rematerialised an all-ones vector (`AVX2_SETALLONES`, a VEX `vpcmpeqd` that can only name `ymm0`–`ymm15`) into `ymm18`; the encoder dropped the register's high bit, so the instruction overwrote a live `ymm2` and never set `ymm18`. LLVM's machine verifier rejects that code ("Expected a VR256 register, but got a VR256X register"), and `llc` reproduces it from the pipeline's IR with `-mcpu=sapphirerapids` alone, so it is an LLVM bug, not undefined behaviour in the shader. A new specialisation constant, `DEPTH_SHARE`, now compiles W-plane depth sharing (`depth_quot_w`) out of the 1x pass's pipelines on CPU devices, so depths there are evaluated independently (`depth_tri_at`, the same values). With it the verifier passes every `first-light` pipeline for 13 x86 CPU models, from Haswell and Zen 2 to Granite Rapids. GPU pipelines are unchanged. On lavapipe, 1x frames with depth export and perspective-correct texturing take up to about 12% longer (`jb-bench --backend vk --depth --options on`, 1 thread on a Ryzen 7 7700X: `heavy` 3.16 → 3.55 ms, `first-light` 0.58 → 0.61 ms).
+
+### Added
+
+- **Tests (`tests/lavapipe_cpu.c`, `tests/CMakeLists.txt`, `examples/first-light/CMakeLists.txt`, [docs/testing.md](docs/testing.md)):**
+  - Added `parity_depth_persp_1x_vk`: perspective-correct triangles in the 1x depth pipeline (fuzz seeds 3141–3148 with precise vertices, 4 threads). The 1x depth parity runs had left them out.
+  - Added `first_light_depth_spr_vk` and `parity_depth_persp_1x_spr_vk` (lavapipe on x86-64 Linux, static `FULL`, unsanitized builds): `first_light_depth_vk` and `parity_depth_persp_1x_vk` with lavapipe's LLVM making its code for a Sapphire Rapids CPU. A preloaded module (`jb_vk_cpu_tests`) answers `llvm::sys::getHostCPUName()` with `JB_LAVAPIPE_CPU`, and the tests turn off llvmpipe's shader cache. Both fail without the fix (`dfloat1` with CI's `76a0826a312e1ae8`; seeds 3141, 3144 and 3147). They are skipped (status 77) on CPUs without the AVX-512 family, GFNI, VAES and VPCLMULQDQ, and fail if LLVM never asks for the CPU.
+
 ## 0.9.0 — 2026-12-15
 
 Opt-in frames in flight (asynchronous frame read-back): `jb_frame_submit`, `jb_frame_get`, `jb_frame_pending`, `jb_frame_ready`, `jb_frame_result`, `JB_FRAMES_IN_FLIGHT` (`2`), `JB_SUBMIT_DEPTH` and `JB_SUBMIT_IDS`, letting a program build frame `n + 1` while the Vulkan backend draws and reads back frame `n`, plus a 6-batch Vulkan command ring and `--inflight` support in `demo-headless`, `jb-bench` and `raylib-settings`. The public API grows by addition only (no existing function or struct changed), so 0.8 code compiles unchanged. Because both shared libraries bump to soversion `0.9` (`libjitterbug.so.0.9`, `libjitterbug_vk.so.0.9`), consumers upgrading from 0.8 must update `find_package(jitterbug 0.8)` to `find_package(jitterbug 0.9)` and rebuild. Existing calls are unchanged, and every rendered pixel, exported depth, debug draw ID, frame statistic and stored hash is unchanged.

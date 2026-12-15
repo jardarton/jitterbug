@@ -47,11 +47,10 @@
 static int ordered_serial(int count, int chunk, void (*work)(void *ctx, int worker, int first, int n),
                           int (*merge)(void *ctx, int item), void *ctx)
 {
-    int first, i;
+    int first, i, n;
 
-    for (first = 0; first < count; first += chunk) {
-        int n = count - first < chunk ? count - first : chunk;
-
+    for (first = 0; first < count; first += n) {
+        n = count - first < chunk ? count - first : chunk;
         work(ctx, 0, first, n);
         if (merge != NULL)
             for (i = first; i < first + n; ++i)
@@ -233,8 +232,10 @@ static inline LONG w_fetch_sub_acqrel(volatile LONG *p, LONG v)
 #endif
 
 /* For the ordered job: acquire loads and release stores, a counter's
-   fetch-and-add (the old value), and the sequentially consistent pair
-   that keeps a worker from entering a job the caller has closed. */
+   fetch-and-add (the old value), and the sequentially consistent
+   operations that keep a worker from entering a job the caller has
+   closed: the worker's add to active then load of open, against the
+   caller's store to open then load of active. */
 static inline unsigned at_load(at_u *a)
 {
     return w_load_acq(a);
@@ -248,6 +249,11 @@ static inline void at_store(at_u *a, unsigned v)
 static inline unsigned at_add(at_u *a, unsigned v)
 {
     return (unsigned)InterlockedExchangeAdd(a, (LONG)v);
+}
+
+static inline unsigned at_add_sc(at_u *a, unsigned v)
+{
+    return (unsigned)InterlockedExchangeAdd(a, (LONG)v); /* a full barrier */
 }
 
 static inline unsigned at_load_sc(at_u *a)
@@ -495,8 +501,10 @@ static inline void yield_now(void)
 }
 
 /* For the ordered job: acquire loads and release stores, a counter's
-   fetch-and-add (the old value), and the sequentially consistent pair
-   that keeps a worker from entering a job the caller has closed. */
+   fetch-and-add (the old value), and the sequentially consistent
+   operations that keep a worker from entering a job the caller has
+   closed: the worker's add to active then load of open, against the
+   caller's store to open then load of active. */
 static inline unsigned at_load(at_u *a)
 {
     return atomic_load_explicit(a, memory_order_acquire);
@@ -510,6 +518,11 @@ static inline void at_store(at_u *a, unsigned v)
 static inline unsigned at_add(at_u *a, unsigned v)
 {
     return atomic_fetch_add_explicit(a, v, memory_order_acq_rel);
+}
+
+static inline unsigned at_add_sc(at_u *a, unsigned v)
+{
+    return atomic_fetch_add(a, v);
 }
 
 static inline unsigned at_load_sc(at_u *a)
@@ -736,7 +749,7 @@ static void ordered_chunks(jbi_pool *p, int index)
    it), and only as one of its first o_workers workers. */
 static void ordered_worker(jbi_pool *p, int index, unsigned gen)
 {
-    at_add(&p->active, 1);
+    at_add_sc(&p->active, 1);
     if (at_load_sc(&p->open) == gen && index < p->o_workers) {
         fenv_t own;
 
@@ -808,7 +821,7 @@ int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
         int c = m / chunk, spins = 0;
 
         if (at_load(&p->marks[c]) == serial) {
-            int end = (c + 1) * chunk < count ? (c + 1) * chunk : count;
+            int end = count - c * chunk > chunk ? c * chunk + chunk : count;
 
             if (merge == NULL) {
                 m = end;
@@ -844,8 +857,18 @@ int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
     }
     at_store(&p->halt, 1);
     at_store_sc(&p->open, 0);
-    while (at_load_sc(&p->active) != 0)
-        cpu_relax();
+    if (at_load_sc(&p->active) != 0) {
+        /* Workers inside are finishing a chunk at most; one that comes in
+           from now on finds the job closed. */
+        int spins = 0;
+
+        do {
+            if (++spins < SPIN)
+                cpu_relax();
+            else
+                yield_now();
+        } while (at_load(&p->active) != 0);
+    }
     return stopped;
 }
 

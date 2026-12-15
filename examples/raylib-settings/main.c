@@ -953,7 +953,7 @@ static int gl_test(void)
                 gl_fail(app.frame_error);
                 continue;
             }
-            upload(&v, px, z, w, h, frames[fi]);
+            upload(&v, px, z, w, h, app.shown_frame);
             frame_projection(&v, &app);
             draw_composite(&v, &comp, 0);
             if (!v.composited) {
@@ -1093,7 +1093,7 @@ int main(int argc, char **argv)
 
             /* A frame that failed is not shown: the last good one stays. */
             if (rs_draw(&app, frame, &px, &z, &w, &h) == JB_OK) {
-                upload(&v, px, z, w, h, frame);
+                upload(&v, px, z, w, h, app.shown_frame);
                 frame_projection(&v, &app);
             }
             frame_ms = frame_ms * 0.9 + (GetTime() - t0) * 1000 * 0.1;

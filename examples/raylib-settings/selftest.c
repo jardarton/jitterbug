@@ -446,8 +446,11 @@ static void camera_match(void)
  * one drawn by the call before it (or, after a new context, the frame it
  * drew), so it is compared with the software reference's frame of that
  * draw, kept as it was then: its size and bytes, its depths where depth
- * export was on when it was drawn (none where it was off), and its
- * projection (rs_app.proj) with the reference's jb_frame_projection then.
+ * export was on when it was drawn (none where it was off), its
+ * projection (rs_app.proj) with the reference's jb_frame_projection then,
+ * and its scene frame (rs_app.shown_frame, which the composite animates
+ * its shapes for) with that draw's, the frames advancing unevenly (17,
+ * 22, 27 at a time) as a window's ticks do.
  * Through live switches (the frame in flight drawn before them), new
  * contexts (backend and scale, whose own frame is in flight then), depth
  * export off and on, on Vulkan where there is one.
@@ -457,6 +460,7 @@ typedef struct {
     float *z;
     int w, h, proj_ok;
     jb_projection proj;
+    unsigned tick; /* the scene frame it is */
 } kept;
 
 static void kept_free(kept *k)
@@ -474,6 +478,7 @@ static void keep_ref(fl_scene *ref, int depth, unsigned f, kept *k)
     int zw, zh;
 
     kept_free(k);
+    k->tick = f;
     if (fl_scene_draw(ref, f) != JB_OK || (q = fl_scene_frame(ref, &k->w, &k->h)) == NULL) {
         fail("in flight", "the reference's frame failed");
         return;
@@ -539,9 +544,11 @@ static void in_flight(void)
             const float *z;
             int w, h;
 
-            f += 17;
+            f += 17 + 5 * (unsigned)k;
             if (rs_draw(&app, f, &p, &z, &w, &h) != JB_OK) {
                 fail(name, app.frame_error);
+            } else if (app.shown_frame != prev.tick) {
+                fail(name, "not the scene frame of the draw before");
             } else if (w != prev.w || h != prev.h || prev.px == NULL ||
                        memcmp(p, prev.px, (size_t)w * h * 4) != 0) {
                 fail(name, "not the reference's frame of the draw before");

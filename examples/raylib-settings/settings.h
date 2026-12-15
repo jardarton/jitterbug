@@ -106,6 +106,10 @@ typedef struct rs_app {
        with; proj_ok 0 where there is none (all of proj 0 then). */
     jb_projection proj;
     int proj_ok;
+    /* The scene frame (tick) of the frame rs_draw returned last, which the
+       composite animates its shapes for: with inflight, the one drawn by
+       the call before (or by a new context), flying the one in flight. */
+    unsigned shown_frame, flying_frame;
 } rs_app;
 
 /* Makes the first context, with want, and draws frame 0 on it. JB_OK, or
@@ -140,9 +144,10 @@ jb_result rs_retry(rs_app *a);
 /* Draws scene frame `frame` and reads it back: *pixels (jb_frame's, valid
    until the next call here or rs_apply, rs_retry or rs_stop), *w x *h,
    and with depth export on *depth, its depths (jb_frame_depth's, as
-   long), the same size; NULL with it off; a->proj its projection. With
-   a->inflight, the frame submitted before (above), with its depths where
-   depth export was on when it was drawn. JB_OK; or, with *pixels and
+   long), the same size; NULL with it off; a->proj its projection and
+   a->shown_frame its scene frame. With a->inflight, the frame submitted
+   before (above), with its depths where depth export was on when it was
+   drawn, and its own scene frame. JB_OK; or, with *pixels and
    *depth NULL and a->frame_error saying why, a frame that failed, which
    the caller does not show. A device that fails here
    (JB_ERROR_DEVICE_LOST) is replaced by a software context with the same

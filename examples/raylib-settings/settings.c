@@ -148,23 +148,30 @@ static jb_result read_back(fl_scene *sc, int with_depth, const uint8_t **pixels,
 }
 
 /*
- * In flight (rs_app.inflight): the frame sc drew submitted, with its
- * depths where with_depth, and the oldest in flight taken: as read_back,
- * its pixels, its depths where it has them, and its projection into
- * a->proj. A frame the device had failed on is JB_ERROR_DEVICE_LOST.
+ * In flight (rs_app.inflight): the frame sc drew (scene frame tick)
+ * submitted, with its depths where with_depth, and the oldest in flight
+ * taken: as read_back, its pixels, its depths where it has them, its
+ * projection into a->proj and its scene frame into a->shown_frame. A
+ * frame the device had failed on is JB_ERROR_DEVICE_LOST.
  */
-static jb_result take_in_flight(rs_app *a, fl_scene *sc, int with_depth, const uint8_t **pixels,
-                                const float **depth, int *w, int *h, char *why, size_t n)
+static jb_result take_in_flight(rs_app *a, fl_scene *sc, unsigned tick, int with_depth,
+                                const uint8_t **pixels, const float **depth, int *w, int *h,
+                                char *why, size_t n)
 {
     const char *detail = "";
     jb_frame_result f;
     jb_result r = jb_frame_submit(sc->jb, with_depth ? JB_SUBMIT_DEPTH : 0), c;
+    unsigned before = a->flying_frame;
 
     if (depth != NULL)
         *depth = NULL;
     *pixels = NULL;
-    if (r == JB_OK)
+    if (r == JB_OK) {
+        a->flying_frame = tick; /* the one now in flight */
         r = jb_frame_get(sc->jb, &f);
+    }
+    if (r == JB_OK)
+        a->shown_frame = before;
     if (r == JB_OK && f.device_lost) {
         r = JB_ERROR_DEVICE_LOST;
         snprintf(why, n, "the device failed");
@@ -276,7 +283,9 @@ static jb_result recreate(rs_app *a, const rs_settings *want, const char *softwa
 
     /* In flight, that frame is left in flight for the next rs_draw (the
        pipeline started again on this context). */
-    if (a->inflight && (r = jb_frame_submit(next->jb, s.depth ? JB_SUBMIT_DEPTH : 0)) != JB_OK) {
+    if (a->inflight && (r = jb_frame_submit(next->jb, s.depth ? JB_SUBMIT_DEPTH : 0)) == JB_OK)
+        a->flying_frame = a->frame;
+    else if (a->inflight) {
         snprintf(a->message, sizeof a->message,
                  "the new context could not submit its frame (%s: %s); the old one goes on",
                  jb_result_string(r), jb_error_string(next->jb));
@@ -412,12 +421,15 @@ jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, const float
     if (r != JB_OK)
         snprintf(why, sizeof why, "%s", jb_error_string(a->scene->jb));
     else if (a->inflight)
-        r = take_in_flight(a, a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why);
+        r = take_in_flight(a, a->scene, frame, a->now.depth, pixels, depth, w, h, why,
+                           sizeof why);
     else if ((r = read_back(a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why)) ==
-             JB_OK)
+             JB_OK) {
         /* The frame, and its depths read right after it (jb_frame_depth
-           reads the plane when it is called), and its projection. */
+           reads the plane when it is called), its projection and frame. */
         take_projection(a);
+        a->shown_frame = frame;
+    }
     if (r == JB_ERROR_DEVICE_LOST && a->on_vulkan) {
         char lost[512];
 
@@ -433,10 +445,11 @@ jb_result rs_draw(rs_app *a, unsigned frame, const uint8_t **pixels, const float
         /* recreate drew this frame on the new context and read it back
            (in flight, left it in flight: taken now) */
         if (a->inflight)
-            r = take_in_flight(a, a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why);
+            r = take_in_flight(a, a->scene, frame, a->now.depth, pixels, depth, w, h, why,
+                               sizeof why);
         else if ((r = read_back(a->scene, a->now.depth, pixels, depth, w, h, why, sizeof why)) ==
                  JB_OK)
-            take_projection(a);
+            take_projection(a), a->shown_frame = frame;
     }
     if (r != JB_OK) {
         snprintf(a->frame_error, sizeof a->frame_error, "frame %u: %s", frame, why);

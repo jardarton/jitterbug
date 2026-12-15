@@ -2,6 +2,12 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+### Changed
+
+- **Windows test package (`tools/windows/run.ps1`, `tools/windows/package.sh`, `tests/CMakeLists.txt`, `examples/demo/CMakeLists.txt`, [docs/testing.md](docs/testing.md#on-windows-toolswindows)):** `run.ps1` now covers the Vulkan features added since 0.3.x. New parity steps play depth export (`depth`, with `alpha`) at 1x to 8x on one thread and four, perspective-correct 1x depth, `--backend vk-no-depth-share` on the 1x, perspective-correct 1x and 3x depth steps' seeds, `--reference vk-wide` at 2x, 3x and 8x, dense 1x texturing and 3x drawing with integer vertices. New program steps run `first-light` with depths, `demo` (also with frames in flight and depths), the `friendly`, `sprite`, `draw3d` and console scenes, `api_golden` at 1x and 3x, `clut_cache`, `gpu_smoke_stub`, `seed_fixes`, `seed_rtt`, `seed_multi` and `jb-bench --check` with `--depth` and `--inflight --depth`, each on soft and on Vulkan. They also run the API tests forced onto Vulkan: `api_frame_alpha`, `frame_rows`, `api_depth`, `api_projection`, `api_debug`, `api_stats`, `api_inflight` and `api_png` (in full; `--short` with `-Quick`). The package gains these programs and their data. With `JB_VK_TEST_PROGRAMS`, the programs of the forced API tests and `demo-headless-vk` are now built without lavapipe. The tests registered on Linux are unchanged.
+
 ## 0.9.1 — 2026-12-15
 
 A fix for the Vulkan backend on lavapipe running on Intel Sapphire Rapids-class CPUs, where an LLVM code-generation bug drew 1x perspective-correct pixels wrong with depth export on. It failed hosted CI for 0.9.0, so 0.9.0's web demo was never published; 0.9.1 publishes it. GPU drivers are not affected. No API or ABI change (soversion stays `0.9`), and every stored hash is unchanged.

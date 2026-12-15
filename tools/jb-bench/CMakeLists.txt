@@ -54,11 +54,15 @@ if(JB_TESTS)
   add_test(NAME jb_bench_check COMMAND jb-bench --check)
   # The same hashes with depth export on: it changes no pixel.
   add_test(NAME jb_bench_check_depth COMMAND jb-bench --depth --check)
+  # And with frames in flight (and their depths): the same.
+  add_test(NAME jb_bench_check_inflight COMMAND jb-bench --inflight --depth --check)
   # And on Vulkan, against the same hashes, in the Vulkan tests'
   # environment (tests/CMakeLists.txt, jb_vk_force_tests).
   if(_jb_bench_vk AND COMMAND jb_vk_force_tests)
     add_test(NAME jb_bench_check_vk COMMAND jb-bench --backend vk --check)
     add_test(NAME jb_bench_check_depth_vk COMMAND jb-bench --backend vk --depth --check)
-    jb_vk_force_tests(jb_bench_check_vk jb_bench_check_depth_vk)
+    add_test(NAME jb_bench_check_inflight_vk
+      COMMAND jb-bench --backend vk --inflight --depth --check)
+    jb_vk_force_tests(jb_bench_check_vk jb_bench_check_depth_vk jb_bench_check_inflight_vk)
   endif()
 endif()

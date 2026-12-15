@@ -36,6 +36,15 @@
  *                       (jb_set_depth_export), and each timed frame's
  *                       depths read (jb_frame_depth) after jb_frame, in
  *                       jb_frame's time
+ *     --inflight        frames in flight: each frame taken with
+ *                       jb_frame_submit (with --depth, its depths too)
+ *                       and jb_frame_get a frame later, two in flight, as
+ *                       a program building the next frame while the
+ *                       backend draws and reads back the last would; a
+ *                       frame's time is then the loop's (its drawing and
+ *                       submit, and the get of the one before), and the
+ *                       "jb_frame alone" figure the submit and get's;
+ *                       without the VRAM read below, which would wait
  *     --frames N        timed frames per configuration (120)
  *     --warmup N        frames drawn first, untimed (10)
  *     --max-time S      stop a configuration after S seconds once it has
@@ -50,7 +59,9 @@
  *                       difference. Times nothing. With --backend vk (given
  *                       first), on Vulkan, against the same hashes; with
  *                       --depth (given first), with depth export on, which
- *                       must give them too.
+ *                       must give them too; with --inflight (given first),
+ *                       each frame taken in flight (and with --depth its
+ *                       depths), which must give them too.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -83,6 +94,7 @@ static const char *const option_names[2] = {"off", "on"};
 static const char *const backend_names[2] = {"soft", "vk"};
 static int backend; /* 0 soft, 1 vk (--backend) */
 static int depth_export; /* --depth */
+static int inflight;     /* --inflight */
 
 typedef struct {
     int workload, options, scale, threads;
@@ -243,6 +255,76 @@ static int parse_count(const char *text, long max)
     return v >= 1 && v <= max ? (int)v : 0;
 }
 
+/* The median, quantiles and rate of n frames' times, into *res. */
+static void summarise(double *total, double *fr, int n, int wi, int options, int scale,
+                      int threads, result *res)
+{
+    qsort(total, (size_t)n, sizeof *total, cmp_double);
+    qsort(fr, (size_t)n, sizeof *fr, cmp_double);
+    res->workload = wi;
+    res->options = options;
+    res->scale = scale;
+    res->threads = threads;
+    res->frames = n;
+    res->median = quantile(total, n, 0.5);
+    res->p10 = quantile(total, n, 0.1);
+    res->p90 = quantile(total, n, 0.9);
+    res->frame_median = quantile(fr, n, 0.5);
+    res->fps = 1e3 / res->median;
+}
+
+/* --inflight: frame k drawn and submitted, then frame k - 1 taken; each
+   frame's time from its drawing's start to the get after its submit,
+   fr[] the submit and get's. The warm-up frames before (drawn and taken
+   at once) leave none in flight; the last one in flight is taken after
+   the timed frames, untimed. Frees total and fr and destroys w. */
+static int run_inflight(workload *w, int frames, double max_time, double *total, double *fr,
+                        result *res, int wi, int options, int scale, int threads)
+{
+    unsigned flags = depth_export ? JB_SUBMIT_DEPTH : 0;
+    double began = now_ms();
+    int k, n = 0, fail = 0;
+    jb_frame_result f;
+
+    for (k = 0; k < frames; ++k) {
+        double t0, t1, t2;
+        jb_result r;
+
+        t0 = now_ms();
+        r = w->draw(w, seq_frame(k), NULL);
+        t1 = now_ms();
+        if (r == JB_OK)
+            r = jb_frame_submit(w->jb, flags);
+        if (r == JB_OK && jb_frame_pending(w->jb) == JB_FRAMES_IN_FLIGHT)
+            r = jb_frame_get(w->jb, &f);
+        t2 = now_ms();
+        if (r != JB_OK || (k > 0 && (f.device_lost || (depth_export && f.depth == NULL)))) {
+            fprintf(stderr, "jb-bench: frame %u failed: %s\n", seq_frame(k),
+                    r != JB_OK ? jb_error_string(w->jb) : "no frame");
+            fail = 1;
+            break;
+        }
+        if (checked(w, seq_frame(k))) {
+            fail = 1;
+            break;
+        }
+        total[n] = t2 - t0;
+        fr[n] = t2 - t1;
+        ++n;
+        if (n >= 30 && t2 - began > max_time * 1e3)
+            break;
+    }
+    while (jb_frame_pending(w->jb) > 0)
+        if (jb_frame_get(w->jb, &f) != JB_OK)
+            fail = 1;
+    w->destroy(w);
+    if (!fail)
+        summarise(total, fr, n, wi, options, scale, threads, res);
+    free(total);
+    free(fr);
+    return fail;
+}
+
 static int run(int wi, int options, int scale, int threads, int frames, int warmup,
                double max_time, result *res)
 {
@@ -265,6 +347,8 @@ static int run(int wi, int options, int scale, int threads, int frames, int warm
         size_t bytes;
         fail = draw(w, seq_frame(k), NULL, &px, &bytes);
     }
+    if (inflight && !fail)
+        return run_inflight(w, frames, max_time, total, fr, res, wi, options, scale, threads);
     began = now_ms();
     for (k = 0; k < frames && !fail; ++k) {
         double t0, t1, t2;
@@ -300,20 +384,8 @@ static int run(int wi, int options, int scale, int threads, int frames, int warm
             break;
     }
     w->destroy(w);
-    if (!fail) {
-        qsort(total, (size_t)n, sizeof *total, cmp_double);
-        qsort(fr, (size_t)n, sizeof *fr, cmp_double);
-        res->workload = wi;
-        res->options = options;
-        res->scale = scale;
-        res->threads = threads;
-        res->frames = n;
-        res->median = quantile(total, n, 0.5);
-        res->p10 = quantile(total, n, 0.1);
-        res->p90 = quantile(total, n, 0.9);
-        res->frame_median = quantile(fr, n, 0.5);
-        res->fps = 1e3 / res->median;
-    }
+    if (!fail)
+        summarise(total, fr, n, wi, options, scale, threads, res);
     free(total);
     free(fr);
     return fail;
@@ -397,6 +469,34 @@ static const check_run checks[] = {
     {2, 1, 3, 2, 2, 0x227ed76eb1c7ef4bull},
 };
 
+/* --inflight --check: frame `frame` drawn and submitted, and the frames
+   taken that the loop takes (two in flight, all with last) into the hash
+   *h in turn. 0, or 1 on an error. */
+static int inflight_draw(workload *w, unsigned frame, int last, unsigned long long *h)
+{
+    jb_result r = w->draw(w, frame, NULL);
+    jb_frame_result f;
+
+    if (r == JB_OK)
+        r = jb_frame_submit(w->jb, depth_export ? JB_SUBMIT_DEPTH : 0);
+    while (r == JB_OK && (jb_frame_pending(w->jb) == JB_FRAMES_IN_FLIGHT ||
+                          (last && jb_frame_pending(w->jb) > 0))) {
+        r = jb_frame_get(w->jb, &f);
+        if (r == JB_OK && (f.device_lost || (depth_export && f.depth == NULL))) {
+            fprintf(stderr, "jb-bench: frame %u: no frame in flight\n", frame);
+            return 1;
+        }
+        if (r == JB_OK)
+            *h = fnv1a(*h, f.rgba, (size_t)f.width * (size_t)f.height * 4);
+    }
+    if (r != JB_OK) {
+        fprintf(stderr, "jb-bench: frame %u: %s (%s)\n", frame, jb_result_string(r),
+                jb_error_string(w->jb));
+        return 1;
+    }
+    return checked(w, frame);
+}
+
 static int check(void)
 {
     int i, failures = 0;
@@ -412,6 +512,11 @@ static int check(void)
         for (k = 0; k < c->frames && !fail; ++k) {
             const uint8_t *px;
             size_t bytes;
+
+            if (inflight) {
+                fail = inflight_draw(w, (unsigned)k, k + 1 == c->frames, &h);
+                continue;
+            }
             if ((fail = draw(w, (unsigned)k, NULL, &px, &bytes)) == 0)
                 h = fnv1a(h, px, bytes);
         }
@@ -725,6 +830,8 @@ int main(int argc, char **argv)
             stats_only = 1;
         else if (strcmp(o, "--depth") == 0)
             depth_export = 1;
+        else if (strcmp(o, "--inflight") == 0)
+            inflight = 1;
         else if (strcmp(o, "--quick") == 0) {
             scales[0] = 1, scales[1] = 2, nscale = 2;
             threads[0] = 1, threads[1] = 0, nthr = 2;
@@ -759,6 +866,10 @@ int main(int argc, char **argv)
     printf("frames: %d timed per configuration after %d warm-up (at most %.0f s each once 30 "
            "are done)%s\n",
            frames, warmup, max_time, depth_export ? "; depth export on, jb_frame_depth timed" : "");
+    if (inflight)
+        printf("%sframes in flight: each frame's time the loop's (drawn, submitted, the one "
+               "before taken); \"jb_frame alone\" the submit and get's\n",
+               csv ? "# " : markdown ? "- " : "");
 
     /* What the workloads draw, measured at 1x over frames 0..359. */
     if (!csv) {

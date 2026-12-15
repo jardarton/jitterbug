@@ -156,6 +156,47 @@ struct jbi_backend {
                         void *user, unsigned opaque, uint8_t *rgba, int *width, int *height);
 
     /*
+     * Optional (all three NULL: none, and the friendly level takes a frame
+     * in flight during jb_frame_submit, as jb_frame would take it then):
+     * frames in flight (include/jitterbug.h, jb_frame_submit;
+     * src/api/inflight.c), one in each of JBI_FRAME_SLOTS slots from its
+     * frame_submit to its frame_collect.
+     *
+     * frame_submit: the display area shown (enabled), w x h at (x, y) as
+     * scanout takes them (rgb24 its mode: a 15-bit frame as scanout_rgba
+     * reads it, a 24-bit one as scanout does), and with plane not 0 the
+     * depth plane's pixels of that area as depth_scanout reads them (15-bit
+     * only), both read as everything before the call leaves VRAM and
+     * nothing after it, into the slot's own memory, the reads put in the
+     * backend's order of work without waiting for them. Finishes queued
+     * primitives first, as scanout does. Returns 1 having done so; 0
+     * having read nothing (a failed device, or no memory for the slot),
+     * the caller then taking the frame itself. Called only for a slot
+     * that holds no frame.
+     *
+     * frame_ready: 1 when frame_collect would not wait for the slot's
+     * frame (also once the device has failed), else 0.
+     *
+     * frame_collect: waits for the slot's frame, then writes it: a 15-bit
+     * one widened by widen(user, ...) (backend.h's jbi_widen_fn, as
+     * scanout_rgba) into rgba, rows of *width x 4 bytes; a 24-bit one as
+     * scanout writes it (3 bytes a pixel, rows unpadded) for the caller to
+     * widen; with the plane, its bits into zbits, *width apart. Returns 1
+     * when the frame's reads are known to have run (they finished before
+     * any failure of the device: the same bytes as frame_submit's moment
+     * would have given), else 0, having written what a failed device's
+     * scanout gives: rgba black, A opaque (a 24-bit frame all zero bytes),
+     * zbits +INFINITY. The slot holds no frame afterwards. *width,
+     * *height: the frame's size, as scanout's.
+     */
+    int (*frame_submit)(jbi_backend *b, int slot, int x, int y, int w, int h, int rgb24,
+                        int plane);
+    int (*frame_ready)(jbi_backend *b, int slot);
+    int (*frame_collect)(jbi_backend *b, int slot, jbi_widen_fn widen, void *user,
+                         unsigned opaque, uint8_t *rgba, uint32_t *zbits, int *width,
+                         int *height);
+
+    /*
      * Depth export (src/raster/depth.h, include/jitterbug.h's
      * jb_set_depth_export). depth: width 1..1024 makes the depth plane, the
      * window of VRAM columns [0, width) by all 512 rows at the current
@@ -202,6 +243,10 @@ struct jbi_backend {
     int refused;
     int lost;
 };
+
+/* Frames in flight a backend holds at once (frame_submit): as many as
+   include/jitterbug.h's JB_FRAMES_IN_FLIGHT. */
+enum { JBI_FRAME_SLOTS = 2 };
 
 /* jbi_backend.kind, as include/jitterbug.h numbers them (JB_BACKEND_*). */
 enum { JBI_BACKEND_SOFTWARE = 0, JBI_BACKEND_VULKAN = 1 };

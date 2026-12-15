@@ -281,6 +281,9 @@ typedef struct jbi_vk_stats {
        batch has held since creation: over the budget only where one
        piece never cut is (src/vk/draw.c, "Work") */
     uint64_t work_budget, work_peak;
+    /* frames in flight taken on the device (src/vk/transfer.c, "Frames in
+       flight"), not by the caller in their place */
+    uint64_t frames_taken;
 } jbi_vk_stats;
 void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st);
 

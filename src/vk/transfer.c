@@ -535,10 +535,11 @@ void jbi_vk_readback_rescale(jbi_vk *s, int down)
     s->readback = fresh;
 }
 
-/* A dispatch of scanout.comp, groups x by y, through the scanout's
-   descriptor set; the batch's own bound again after it. */
-static void scanout_dispatch(jbi_vk *s, const uint32_t *push, uint32_t push_size, uint32_t gx,
-                             uint32_t gy)
+/* A dispatch of scanout.comp, groups x by y, through descriptor set
+   `set` (the scanout's, or a frame in flight's); the batch's own bound
+   again after it. */
+static void scanout_dispatch(jbi_vk *s, VkDescriptorSet set, const uint32_t *push,
+                             uint32_t push_size, uint32_t gx, uint32_t gy)
 {
     VkCommandBuffer c = jbi_vk_cmd(s);
     const jbi_vk_fns *vk = &s->dev.vk;
@@ -550,9 +551,10 @@ static void scanout_dispatch(jbi_vk *s, const uint32_t *push, uint32_t push_size
 
         if (p == VK_NULL_HANDLE)
             return;
-        s->batches[s->open].reads_back = 1;
-        vk->CmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->layout, 0, 1,
-                                  &s->readback_set, 0, NULL);
+        if (set == s->readback_set)
+            s->batches[s->open].reads_back = 1;
+        vk->CmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, s->layout, 0, 1, &set, 0,
+                                  NULL);
         vk->CmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     }
     vk->CmdPushConstants(c, s->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
@@ -581,8 +583,8 @@ static void scanout_dispatch(jbi_vk *s, const uint32_t *push, uint32_t push_size
  * rows of an 8x frame 5,120 wide), each its own copy command. Leaves the
  * last command buffer recorded in *c. 0 once the device failed.
  */
-static int depth_record(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t rows,
-                        VkDeviceSize at, VkCommandBuffer *c)
+static int depth_record(jbi_vk *s, VkBuffer to, uint32_t x, uint32_t y, uint32_t w,
+                        uint32_t rows, VkDeviceSize at, VkCommandBuffer *c)
 {
     enum { REGIONS = 256 };
     uint32_t n = (uint32_t)s->scale, pw = JBI_VRAM_W * n, ph = JBI_VRAM_H * n;
@@ -600,7 +602,8 @@ static int depth_record(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t 
         *c = jbi_vk_cmd(s);
         if (*c == VK_NULL_HANDLE)
             return 0;
-        s->batches[s->open].reads_back = 1;
+        if (to == s->readback.buf)
+            s->batches[s->open].reads_back = 1;
         for (uint32_t k = j; k < j + pieces; ++k) {
             uint32_t pr = (y + k) % ph;
             /* the row's runs: [x, pw) then [0, ...) where it wraps */
@@ -624,7 +627,7 @@ static int depth_record(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t 
                 }
                 if (nr == REGIONS) {
                     if (!s->drop_readbacks)
-                        s->dev.vk.CmdCopyBuffer(*c, s->pool.buf, s->readback.buf, nr, regions);
+                        s->dev.vk.CmdCopyBuffer(*c, s->pool.buf, to, nr, regions);
                     nr = 0;
                 }
                 regions[nr].srcOffset = src;
@@ -634,7 +637,7 @@ static int depth_record(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t 
             }
         }
         if (nr > 0 && !s->drop_readbacks)
-            s->dev.vk.CmdCopyBuffer(*c, s->pool.buf, s->readback.buf, nr, regions);
+            s->dev.vk.CmdCopyBuffer(*c, s->pool.buf, to, nr, regions);
         ++s->copies;
         j += pieces;
     }
@@ -642,11 +645,12 @@ static int depth_record(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t 
 }
 
 /* depth_record's rows read back, from `from`, into dst (w apart): the
-   runs' pixels inside the window as they are, the rest +INFINITY. */
-static void depth_out(const jbi_vk *s, uint32_t x, uint32_t w, uint32_t rows,
+   runs' pixels inside the window as they are, the rest +INFINITY; n the
+   scale and zwin the window's 1x columns when they were read. */
+static void depth_out(uint32_t n, uint32_t zwin, uint32_t x, uint32_t w, uint32_t rows,
                       const uint32_t *from, uint32_t *dst)
 {
-    uint32_t n = (uint32_t)s->scale, pw = JBI_VRAM_W * n, zw = (uint32_t)s->zwin * n;
+    uint32_t pw = JBI_VRAM_W * n, zw = zwin * n;
     uint32_t first = w < pw - x ? w : pw - x;
 
     for (uint32_t k = 0; k < rows; ++k, from += w, dst += w)
@@ -678,10 +682,11 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
         uint32_t count = rows - r < band ? rows - r : band;
         VkCommandBuffer c = VK_NULL_HANDLE;
 
-        if (!depth_record(s, x, (y + r) % ph, w, count, 0, &c) ||
+        if (!depth_record(s, s->readback.buf, x, (y + r) % ph, w, count, 0, &c) ||
             !readback_wait(s, c, row * count))
             return 0;
-        depth_out(s, x, w, count, s->readback.map, dst + (size_t)r * w);
+        depth_out((uint32_t)s->scale, (uint32_t)s->zwin, x, w, count, s->readback.map,
+                  dst + (size_t)r * w);
     }
     return 1;
 }
@@ -696,16 +701,17 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
    buffer holds; 0 once the device failed. Waits. */
 typedef void (*rows_out)(void *user, uint32_t r, uint32_t count, const uint8_t *from);
 
-static int pack(jbi_vk *s, int bytes, int plane, uint32_t x, uint32_t y, uint32_t width,
-                uint32_t rows, uint32_t pitch, uint64_t work, rows_out out, void *user)
+/* Rows y..y + count - 1 (wrapping) of a frame's packed rows (pack), of
+   width pixels or bytes from column x of the plane, recorded into the
+   buffer at binding 2 of set from its start, `pitch` words apart, in
+   dispatches of as many rows as the open batch has room for: 0 once the
+   device failed. */
+static int pack_record(jbi_vk *s, VkDescriptorSet set, int bytes, int plane, uint32_t x,
+                       uint32_t y, uint32_t width, uint32_t count, uint32_t pitch,
+                       uint64_t work)
 {
-    uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n, push[10], band, off;
-    VkDeviceSize row = (VkDeviceSize)pitch * 4;
+    uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n, push[10], off;
 
-    if (s->failed)
-        return 0;
-    (void)readback_hold(s, row * rows);
-    band = (uint32_t)(s->readback.size / row);
     push[0] = (uint32_t)bytes;
     push[1] = plane == JBI_PLANE_1X ? 0 : 1;
     push[2] = x;
@@ -713,21 +719,36 @@ static int pack(jbi_vk *s, int bytes, int plane, uint32_t x, uint32_t y, uint32_
     push[7] = pitch;
     push[8] = JBI_VRAM_W * n;
     push[9] = ph;
+    for (uint32_t j = 0; j < count;) {
+        uint32_t k = jbi_vk_pieces(s, work, count - j);
+
+        if (k == 0 || !jbi_vk_reserve_work(s, 0, k * work, &off))
+            return 0;
+        push[3] = (y + j) % ph;
+        push[5] = k;
+        push[6] = j * pitch;
+        scanout_dispatch(s, set, push, sizeof push, (pitch + 127) / 128, k);
+        j += k;
+    }
+    return !s->failed;
+}
+
+static int pack(jbi_vk *s, int bytes, int plane, uint32_t x, uint32_t y, uint32_t width,
+                uint32_t rows, uint32_t pitch, uint64_t work, rows_out out, void *user)
+{
+    uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n, band;
+    VkDeviceSize row = (VkDeviceSize)pitch * 4;
+
+    if (s->failed)
+        return 0;
+    (void)readback_hold(s, row * rows);
+    band = (uint32_t)(s->readback.size / row);
     for (uint32_t r = 0; r < rows; r += band) {
         uint32_t count = rows - r < band ? rows - r : band;
 
-        for (uint32_t j = 0; j < count;) {
-            uint32_t k = jbi_vk_pieces(s, work, count - j);
-
-            if (k == 0 || !jbi_vk_reserve_work(s, 0, k * work, &off))
-                return 0;
-            push[3] = (y + r + j) % ph;
-            push[5] = k;
-            push[6] = j * pitch;
-            scanout_dispatch(s, push, sizeof push, (pitch + 127) / 128, k);
-            j += k;
-        }
-        if (s->failed || !readback_wait(s, s->batches[s->open].cmd, row * count))
+        if (!pack_record(s, s->readback_set, bytes, plane, x, (y + r) % ph, width, count, pitch,
+                         work) ||
+            !readback_wait(s, s->batches[s->open].cmd, row * count))
             return 0;
         out(user, r, count, s->readback.map);
     }
@@ -900,4 +921,229 @@ void jbi_vk_read_depth(jbi_vk *s, int x, int y, int w, int h, uint32_t *dst)
 {
     if (s->zwin <= 0 || !depth_rows(s, (uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, dst))
         memset(dst, 0, (size_t)w * h * sizeof *dst);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Frames in flight */
+
+/*
+ * Frames in flight (backend.h, frame_submit; include/jitterbug.h,
+ * jb_frame_submit). A frame is read as a scanout is (above), its rows
+ * packed by the same dispatches of scanout.comp, and with the depth plane
+ * its rows copied as depth_rows copies them, but into the frame's own
+ * readback buffer (jbi_vk_frame, one a slot: the rows, then the plane's
+ * from byte zat), through its own descriptor set, and nothing waits: the
+ * batch holding the reads is submitted, so that the device starts at
+ * once, and its timeline value kept. Then the frame's mark is written
+ * (JBI_VK_FRAME_MARKS, a counter value of the backend's), and a barrier
+ * makes the writes visible to the host.
+ *
+ * What it reads: every command is recorded in the order the operations
+ * came, each after a barrier over everything recorded before it, in its
+ * batch and in batches submitted earlier (vk.c, "Synchronisation"). So
+ * the reads see VRAM and the plane as all work before the submit leaves
+ * them, and none after: the next frame's clear, loads, draws, copies and
+ * checkpoint copies all come after the barrier before their first
+ * command. No copy of VRAM is made.
+ *
+ * Collecting waits for the frame's timeline value and finds every batch
+ * up to it run (jbi_vk_wait_run: batch.c, "Marks") and its own mark there;
+ * only then are its rows invalidated and read, widened (15-bit) or copied
+ * out (24-bit) as scanout_rgba and scanout do, and the plane's made as
+ * depth_rows makes them, with the scale and window the frame was read
+ * at. Once the device has failed a frame is still read if its work is
+ * found to have run before the failure (the wait returns, every mark up to
+ * it is there), as a jb_frame taken then would have been; otherwise it is
+ * what a failed device's scanout gives (black, +INFINITY).
+ *
+ * A frame's buffer grows (whole MiB) to hold its rows and plane when it is
+ * taken, and never shrinks; a buffer that cannot be had (no memory, a
+ * size refused before, jbi_vk_options.readback_fixed) makes frame_submit
+ * decline, the caller then taking the frame at once as jb_frame does. Its
+ * descriptor set is pointed at the buffers when it is taken: then no
+ * submission that uses it is in flight (its last frame was collected,
+ * which waited, and a change of scale waits for everything). The buffers
+ * go with the backend, after the device is idle (vk.c, "Teardown").
+ */
+
+/* The frame's buffer made to hold bytes (above): 1 if it does. */
+static int frame_hold(jbi_vk *s, jbi_vk_frame *f, VkDeviceSize bytes)
+{
+    VkDeviceSize size = (bytes + JBI_VK_VRAM_BYTES - 1) / JBI_VK_VRAM_BYTES * JBI_VK_VRAM_BYTES;
+    jbi_vk_buffer fresh;
+
+    if (bytes <= f->buf.size)
+        return 1;
+    if (s->failed || s->readback_fixed ||
+        (s->readback_refused != 0 && size >= s->readback_refused))
+        return 0;
+    memset(&fresh, 0, sizeof fresh);
+    if (jbi_vk_buffer_create(&s->dev, &fresh, size, READBACK_USAGE,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != JBI_VK_OK) {
+        s->readback_refused = size;
+        return 0;
+    }
+    jbi_vk_buffer_destroy(&s->dev, &f->buf);
+    f->buf = fresh;
+    return 1;
+}
+
+int jbi_vk_op_frame_submit(jbi_backend *b, int slot, int x0, int y0, int w0, int h0,
+                           int rgb24_mode, int plane)
+{
+    jbi_vk *s = (jbi_vk *)b;
+    jbi_vk_frame *f = &s->frames[slot];
+    uint32_t n = (uint32_t)s->scale, x = (uint32_t)x0 & (JBI_VRAM_W - 1);
+    uint32_t y = (uint32_t)y0 & (JBI_VRAM_H - 1), rows, wn;
+    VkDeviceSize zrow = 0;
+    VkCommandBuffer c;
+    VkMemoryBarrier host;
+    int w, h, rgb24, ok;
+
+    if (s->failed || f->busy)
+        return 0;
+    jbi_display_area(w0, h0, rgb24_mode, &w, &h, &rgb24);
+    wn = (uint32_t)w * n;
+    f->rgb24 = rgb24;
+    f->zplane = plane && !rgb24;
+    f->zinf = f->zplane && s->zwin <= 0;
+    f->w = (uint32_t)w;
+    f->h = (uint32_t)h;
+    f->n = n;
+    f->zw = s->zwin > 0 ? (uint32_t)s->zwin : 0;
+    f->zx = x * n;
+    if (rgb24) {
+        f->pitch = ((uint32_t)w * 3 + 3) / 4;
+        rows = (uint32_t)h;
+    } else {
+        f->pitch = (wn + 1) / 2;
+        rows = (uint32_t)h * n;
+    }
+    f->bytes = (VkDeviceSize)f->pitch * 4 * rows;
+    f->zat = f->bytes;
+    if (f->zplane && !f->zinf)
+        zrow = (VkDeviceSize)wn * 4;
+    if (!frame_hold(s, f, f->zat + zrow * rows))
+        return 0;
+    jbi_vk_frame_bind(s, f);
+    /* As scanout_rgba and scanout: the queue drawn, and for a 24-bit area
+       its stale 1x tiles filled in. */
+    jbi_policy_scanout(&s->policy, x0, y0, w, h, rgb24, 1);
+    if (rgb24)
+        ok = pack_record(s, f->set, 1, JBI_PLANE_1X, x * 2, y, (uint32_t)w * 3, rows, f->pitch,
+                         ((uint32_t)w * 3 + 1) / 2 * JBI_VK_WORK_MOVE);
+    else
+        ok = pack_record(s, f->set, 0, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, x * n, y * n,
+                         wn, rows, f->pitch, wn * JBI_VK_WORK_MOVE);
+    c = VK_NULL_HANDLE;
+    if (ok && zrow != 0)
+        ok = depth_record(s, f->buf.buf, f->zx, y * n, wn, rows, f->zat, &c);
+    if (ok)
+        c = jbi_vk_cmd(s);
+    if (!ok || c == VK_NULL_HANDLE)
+        return 0;
+    f->mark = ++s->frame_marks;
+    if (!s->drop_readbacks)
+        s->dev.vk.CmdFillBuffer(c, s->marks.buf,
+                                JBI_VK_FRAME_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)slot, 4,
+                                f->mark);
+    memset(&host, 0, sizeof host);
+    host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+    /* Started now; nothing waits but the batches' usual backpressure. */
+    jbi_vk_submit(s);
+    if (s->failed)
+        return 0;
+    f->value = s->submitted;
+    f->busy = 1;
+    ++s->frames_taken;
+    return 1;
+}
+
+int jbi_vk_op_frame_ready(jbi_backend *b, int slot)
+{
+    jbi_vk *s = (jbi_vk *)b;
+    const jbi_vk_frame *f = &s->frames[slot];
+    uint64_t v = 0;
+
+    if (s->failed || !f->busy || f->value <= s->waited)
+        return 1;
+    if (s->dev.vk.GetSemaphoreCounterValue(s->dev.device, s->timeline, &v) != VK_SUCCESS)
+        return 1; /* the wait in frame_collect finds out */
+    return v >= f->value;
+}
+
+/* Whether the frame's work ran (above): its batches' marks and its own. */
+static int frame_run(jbi_vk *s, int slot)
+{
+    jbi_vk_frame *f = &s->frames[slot];
+    VkDeviceSize at = JBI_VK_FRAME_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)slot;
+    int failed = s->failed;
+
+    if (!jbi_vk_wait_run(s, f->value))
+        return 0;
+    if (jbi_vk_buffer_invalidate(&s->dev, &s->marks, at, 4) != VK_SUCCESS ||
+        ((const uint32_t *)s->marks.map)[at / 4] != f->mark) {
+        if (!failed)
+            jbi_vk_fail(s, "a frame's readback (its submission did not run: the device was lost)",
+                        VK_ERROR_DEVICE_LOST);
+        return 0;
+    }
+    if (jbi_vk_buffer_invalidate(&s->dev, &f->buf, 0,
+                                 f->zat + (f->zplane && !f->zinf
+                                               ? (VkDeviceSize)f->w * f->n * 4 * f->h * f->n
+                                               : 0)) != VK_SUCCESS) {
+        if (!failed)
+            jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", VK_ERROR_DEVICE_LOST);
+        return 0;
+    }
+    return 1;
+}
+
+int jbi_vk_op_frame_collect(jbi_backend *b, int slot, jbi_widen_fn widen, void *user,
+                            unsigned opaque, uint8_t *rgba, uint32_t *zbits, int *width,
+                            int *height)
+{
+    jbi_vk *s = (jbi_vk *)b;
+    jbi_vk_frame *f = &s->frames[slot];
+    uint32_t n = f->n, wn = f->w * n, rows = f->h * n;
+    size_t count = (size_t)wn * rows;
+    int ran = f->busy && frame_run(s, slot);
+
+    f->busy = 0;
+    *width = (int)wn;
+    *height = (int)rows;
+    if (ran && f->rgb24) {
+        frame_rows fr;
+
+        fr.frame = rgba;
+        fr.stride = (size_t)f->w * 3 * n;
+        fr.pitch = f->pitch;
+        fr.n = n;
+        fr.w = f->w;
+        out_24(&fr, 0, f->h, f->buf.map);
+    } else if (ran) {
+        widen(user, f->buf.map, (size_t)f->pitch * 4, rgba, (size_t)wn * 4, rows, wn, opaque);
+    } else if (f->rgb24) {
+        memset(rgba, 0, count * 3); /* as scanout's zeros, widened by the caller */
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = 0;
+            rgba[4 * i + 3] = (uint8_t)opaque;
+        }
+    }
+    if (f->zplane && zbits != NULL) {
+        if (ran && !f->zinf)
+            depth_out(n, f->zw, f->zx, wn, rows,
+                      (const uint32_t *)((const uint8_t *)f->buf.map + f->zat), zbits);
+        else
+            for (size_t i = 0; i < count; ++i)
+                zbits[i] = 0x7f800000u;
+    }
+    return ran;
 }

@@ -96,7 +96,9 @@ enum {
     /* The marks buffer (host-visible): the word each readback's command
        buffer writes after its copy (transfer.c, "the mark"), and a word
        for each batch, which its command buffer's last command writes, its
-       timeline value (batch.c, "Marks"), each the first word of a slot of
+       timeline value (batch.c, "Marks"), and a word for each frame in
+       flight, which its reads' command buffer writes after them
+       (transfer.c, "Frames in flight"), each the first word of a slot of
        its own of JBI_VK_MARK_SLOT bytes: nonCoherentAtomSize is at most
        256, so each is its own atoms, and invalidating one counts as
        accessing no other, which submissions still running may be
@@ -105,7 +107,8 @@ enum {
     JBI_VK_MARK_SLOT = 256,
     JBI_VK_READBACK_MARK = 0,
     JBI_VK_BATCH_MARKS = JBI_VK_MARK_SLOT,
-    JBI_VK_MARKS_BYTES = JBI_VK_MARK_SLOT * (1 + JBI_VK_BATCHES),
+    JBI_VK_FRAME_MARKS = JBI_VK_MARK_SLOT * (1 + JBI_VK_BATCHES),
+    JBI_VK_MARKS_BYTES = JBI_VK_MARK_SLOT * (1 + JBI_VK_BATCHES + JBI_FRAME_SLOTS),
     /* Scratch (scratch.glsl): a store's averaged pixels, at most all of
        the 1x VRAM, and the serial copy's row, at most a scaled one. It is
        the pool's buffer after its entries, from byte JBI_VK_SCRATCH_AT,
@@ -182,6 +185,24 @@ typedef struct jbi_vk_batch {
     int reads_back;       /* its last submission's commands write the readback buffer */
 } jbi_vk_batch;
 
+/* A frame in flight (transfer.c, "Frames in flight"): its own readback
+   buffer and the scanout's descriptor set pointed at it, the timeline
+   value of the submission that holds its reads, its mark's value, and
+   what it holds: a w x h display area at scale n (1x pixels), 15-bit rows
+   pitch words apart or 24-bit 1x rows, then with zplane the depth plane's
+   rows from byte zat (zinf: none to read, +INFINITY), the window's 1x
+   columns zw and the area's first scaled column zx at the submit. */
+typedef struct jbi_vk_frame {
+    jbi_vk_buffer buf;
+    VkDescriptorSet set;
+    uint64_t value;
+    uint32_t mark;
+    int busy;
+    int rgb24, zplane, zinf;
+    uint32_t w, h, n, pitch, zw, zx;
+    VkDeviceSize bytes, zat;
+} jbi_vk_frame;
+
 /* A load recorded but not yet in the command buffer, which the next row
    of the same transfer may extend (vk.c, "Loads"). */
 typedef struct jbi_vk_load {
@@ -226,6 +247,11 @@ struct jbi_vk {
     /* The scanout's descriptor set: the batches' bindings with the
        readback buffer in the staging's place (transfer.c, "Scanout"). */
     VkDescriptorSet readback_set;
+    /* Frames in flight (transfer.c), one a slot; frames_taken counts
+       those taken so (jbi_vk_stats). */
+    jbi_vk_frame frames[JBI_FRAME_SLOTS];
+    uint32_t frame_marks;
+    uint64_t frames_taken;
     VkPipeline pipes[JBI_VK_PIPES];
 
     VkSemaphore timeline;
@@ -375,8 +401,18 @@ void jbi_vk_batches_bind(jbi_vk *s);
    submission that may use it is in flight (every one that does is waited
    for at once: transfer.c, "Scanout"). */
 void jbi_vk_readback_bind(jbi_vk *s);
+/* Points a frame in flight's descriptor set at the buffers, with its
+   readback buffer at binding 2 (transfer.c, "Frames in flight"): only
+   while it is not in flight. */
+void jbi_vk_frame_bind(jbi_vk *s, jbi_vk_frame *f);
 /* Submits the open batch, if it has commands; no wait. */
 void jbi_vk_submit(jbi_vk *s);
+/* Waits for timeline value `value` and finds every submission up to it
+   run (its batch's mark, batch.c "Marks"): 1 if so. On a device that has
+   failed since, the same without failing again: 1 only if the wait
+   returns and every mark up to value is there, the work up to it having
+   run before the failure (transfer.c, "Frames in flight"); 0 otherwise. */
+int jbi_vk_wait_run(jbi_vk *s, uint64_t value);
 /* Submits and waits for everything submitted. */
 void jbi_vk_finish(jbi_vk *s);
 /* Logs a failed call and stops the backend using the device. */
@@ -449,6 +485,13 @@ int jbi_vk_op_scanout(jbi_backend *b, int x, int y, int w, int h, int rgb24, int
 int jbi_vk_op_scanout_rgba(jbi_backend *b, int x, int y, int w, int h, int rgb24,
                            jbi_widen_fn widen, void *user, unsigned opaque, uint8_t *rgba, int *width,
                            int *height);
+/* backend.h's frames in flight (transfer.c, "Frames in flight"). */
+int jbi_vk_op_frame_submit(jbi_backend *b, int slot, int x, int y, int w, int h, int rgb24,
+                           int plane);
+int jbi_vk_op_frame_ready(jbi_backend *b, int slot);
+int jbi_vk_op_frame_collect(jbi_backend *b, int slot, jbi_widen_fn widen, void *user,
+                            unsigned opaque, uint8_t *rgba, uint32_t *zbits, int *width,
+                            int *height);
 /* Depth export (backend.h, depth_scanout; read_depth). */
 void jbi_vk_op_depth_scanout(jbi_backend *b, int x, int y, int w, int h, uint32_t *dst);
 void jbi_vk_read_depth(jbi_vk *s, int x, int y, int w, int h, uint32_t *dst);

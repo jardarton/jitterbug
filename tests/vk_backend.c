@@ -6219,6 +6219,263 @@ static void test_scanout_scales(void)
 }
 
 /*
+ * Frames in flight (backend.h, frame_submit; src/vk/transfer.c, "Frames in
+ * flight"): a frame submitted is what soft's scanout gives at the submit
+ * (15-bit widened opaque and in the mask mode, 24-bit as scanout writes
+ * it), whatever is written after it: at every scale, over the scan areas,
+ * two in flight (one in each slot) with VRAM loaded, filled and copied
+ * over both between the submits and the collects; frame_ready 1 in the
+ * end; each frame taken on the device (jbi_vk_stats.frames_taken), its
+ * plane, with the depth plane made, +INFINITY where it shows none. Its
+ * readback buffer is its own: the readback buffer is not grown by it.
+ */
+
+/* The frame soft's scanout gives for the area now, as frame_collect writes
+   it: widened with opaque (15-bit) or as it is (24-bit). Its size in
+   *bytes, malloc'ed. */
+static uint8_t *soft_frame(int x, int y, int w, int h, int rgb24, unsigned opaque,
+                           size_t *bytes)
+{
+    int wa, ha, sa;
+    int f = soft->scanout(soft, x, y, w, h, rgb24, 1, frame_a, &wa, &ha, &sa);
+    size_t n = (size_t)wa * ha;
+    uint8_t *e = malloc(n * 4 + 1);
+
+    if (e == NULL)
+        return NULL;
+    if (f == JBI_SCANOUT_BGR555) {
+        widen_row(frame_a, e, n, opaque);
+        *bytes = n * 4;
+    } else {
+        memcpy(e, frame_a, (size_t)sa * ha);
+        *bytes = (size_t)sa * ha;
+    }
+    return e;
+}
+
+/* Collects slot's frame and compares it with want (bytes long). */
+static void collect_compare(int slot, unsigned opaque, const uint8_t *want, size_t bytes,
+                            int planes, const char *what)
+{
+    int wb = -1, hb = -1, r;
+    char msg[200];
+
+    memset(rgba_b, 0xa5, bytes);
+    r = vk->frame_collect(vk, slot, widen_each, NULL, opaque, rgba_b,
+                          planes ? (uint32_t *)rgba_b + bytes / 4 + 16 : NULL, &wb, &hb);
+    ++checks;
+    if (r != 1) {
+        snprintf(msg, sizeof msg, "%s: frame_collect %d", what, r);
+        fail(msg);
+    } else if (memcmp(rgba_b, want, bytes) != 0) {
+        snprintf(msg, sizeof msg, "%s: the frame's bytes differ from soft's at the submit", what);
+        fail(msg);
+    } else if (planes) {
+        const uint32_t *z = (const uint32_t *)rgba_b + bytes / 4 + 16;
+
+        for (size_t i = 0; i < (size_t)wb * hb; ++i)
+            if (z[i] != 0x7f800000u) {
+                snprintf(msg, sizeof msg, "%s: plane pixel %zu 0x%08x, want +INFINITY", what, i,
+                         (unsigned)z[i]);
+                fail(msg);
+                break;
+            }
+    }
+}
+
+static void test_frames_in_flight(void)
+{
+    static const int scales[] = {1, 2, 3, 8};
+    char what[200];
+
+    if (vk->frame_submit == NULL || vk->frame_collect == NULL || vk->frame_ready == NULL) {
+        fail("frames in flight: none on the Vulkan backend");
+        return;
+    }
+    for (size_t si = 0; si < sizeof scales / sizeof scales[0]; ++si) {
+        int n = scales[si];
+        uint64_t readback = 0;
+
+        both_configure(n, 1, "frames in flight");
+        readback = jbi_vk_readback_bytes(jbi_vk_from(vk));
+        for (int rgb24 = 0; rgb24 < 2; ++rgb24)
+            for (int i = 0; i < SCAN_AREAS; i += n == 8 ? 3 : 1) {
+                const int *a = scan_areas[i];
+                const int *b2 = scan_areas[(i + 5) % SCAN_AREAS];
+                unsigned opaque = (unsigned)(i & 1) * 255u;
+                size_t bytes_a = 0, bytes_b = 0;
+                uint8_t *want_a, *want_b;
+                jbi_vk_stats st0, st1;
+
+                if (n == 8 && (a[2] * a[3] > 400 * 300 || b2[2] * b2[3] > 400 * 300))
+                    continue; /* the test's buffers: kept under 8x a 400 x 300 frame */
+                scramble();
+                if (n > 1)
+                    scramble_scaled(n);
+                st0 = stats_now();
+                want_a = soft_frame(a[0], a[1], a[2], a[3], rgb24, opaque, &bytes_a);
+                if (vk->frame_submit(vk, 0, a[0], a[1], a[2], a[3], rgb24, 0) != 1)
+                    fail("frames in flight: the first frame declined");
+                /* written over before the second, which sees it */
+                both_fill(0, 0, 1024, 256, (uint16_t)next());
+                both_copy(0, 0, 512, 256, 512, 256, mask_of(0, 0));
+                random_pixels(200 * 100);
+                both_load(a[0] & 1023, a[1] & 511, 200, 100, pixels, mask_of(0, 0));
+                want_b = soft_frame(b2[0], b2[1], b2[2], b2[3], rgb24, opaque, &bytes_b);
+                if (vk->frame_submit(vk, 1, b2[0], b2[1], b2[2], b2[3], rgb24, 0) != 1)
+                    fail("frames in flight: the second frame declined");
+                /* and after both */
+                both_fill(0, 0, 1024, 512, 0x7fff);
+                if (want_a == NULL || want_b == NULL) {
+                    fail("frames in flight: no memory");
+                } else {
+                    snprintf(what, sizeof what, "%dx frame in flight %d rgb24 %d (first)", n, i,
+                             rgb24);
+                    collect_compare(0, opaque, want_a, bytes_a, 0, what);
+                    snprintf(what, sizeof what, "%dx frame in flight %d rgb24 %d (second)", n, i,
+                             rgb24);
+                    while (!vk->frame_ready(vk, 1))
+                        ;
+                    collect_compare(1, opaque, want_b, bytes_b, 0, what);
+                }
+                free(want_a);
+                free(want_b);
+                st1 = stats_now();
+                ++checks;
+                if (st1.frames_taken - st0.frames_taken != 2) {
+                    snprintf(what, sizeof what, "%dx frames in flight: %llu taken, want 2", n,
+                             (unsigned long long)(st1.frames_taken - st0.frames_taken));
+                    fail(what);
+                }
+            }
+        ++checks;
+        if (jbi_vk_readback_bytes(jbi_vk_from(vk)) != readback)
+            fail("frames in flight: the readback buffer changed by frames in flight");
+        /* with the depth plane: +INFINITY where nothing wrote one */
+        if (soft->depth(soft, 640) == JBI_CREATE_OK && vk->depth(vk, 640) == JBI_CREATE_OK) {
+            size_t bytes = 0;
+            uint8_t *want = soft_frame(0, 0, 320, 240, 0, 255u, &bytes);
+
+            if (vk->frame_submit(vk, 0, 0, 0, 320, 240, 0, 1) != 1)
+                fail("frames in flight: a frame with its plane declined");
+            else if (want != NULL)
+                collect_compare(0, 255u, want, bytes, 1, "frames in flight: with the plane");
+            free(want);
+            soft->depth(soft, 0);
+            vk->depth(vk, 0);
+        } else {
+            fail("frames in flight: no depth plane");
+        }
+    }
+    both_configure(1, 1, "frames in flight: back to 1x");
+}
+
+/*
+ * Frames in flight when things fail (src/vk/transfer.c, "Frames in
+ * flight"):
+ *   - no memory for a frame's own readback buffer (readback_fixed):
+ *     frame_submit declines (0), the caller then taking the frame itself;
+ *   - its reads dropped (drop_readbacks): taken (1), but collected as a
+ *     lost device, black with A opaque (0), jbi_backend.lost set;
+ *   - a frame that ran before a later submission was dropped
+ *     (drop_submission): collected as drawn (1), soft's frame at its
+ *     submit, though the backend failed meanwhile; the frame submitted
+ *     after the dropped one black (0), its plane +INFINITY.
+ */
+static void test_frames_in_flight_faults(void)
+{
+    jbi_backend *main_soft = soft, *main_vk = vk; /* NULL after main's */
+    jbi_vk_options o;
+    jbi_config cfg;
+    int scale, result, wb, hb;
+
+    jbi_config_default(&cfg);
+    cfg.log = on_log;
+    quiet_log = 1;
+
+    o = opt;
+    o.readback_fixed = 1;
+    vk = jbi_vk_create(&cfg, &o, &scale, &result);
+    ++checks;
+    if (vk == NULL)
+        fail("frames in flight faults: no backend");
+    else if (vk->frame_submit(vk, 0, 0, 0, 320, 240, 0, 0) != 0)
+        fail("frames in flight faults: a frame without memory for its buffer not declined");
+    if (vk != NULL)
+        vk->destroy(vk);
+
+    o = opt;
+    o.drop_readbacks = 1;
+    vk = jbi_vk_create(&cfg, &o, &scale, &result);
+    ++checks;
+    if (vk == NULL) {
+        fail("frames in flight faults: no backend");
+    } else {
+        vk->fill(vk, 0, 0, 64, 64, 0x1234);
+        if (vk->frame_submit(vk, 0, 0, 0, 320, 240, 0, 0) != 1)
+            fail("frames in flight faults: dropped reads: not taken");
+        memset(rgba_b, 0xa5, 320 * 240 * 4);
+        if (vk->frame_collect(vk, 0, widen_each, NULL, 255u, rgba_b, NULL, &wb, &hb) != 0 ||
+            !vk->lost || jbi_vk_failure(jbi_vk_from(vk)) != -4)
+            fail("frames in flight faults: dropped reads not a lost device");
+        for (int i = 0; i < 320 * 240; ++i)
+            if (rgba_b[4 * i] != 0 || rgba_b[4 * i + 3] != 255) {
+                fail("frames in flight faults: dropped reads not black");
+                break;
+            }
+        vk->destroy(vk);
+    }
+
+    /* creation is submission 1, the first frame's 2, the dropped load's 3 */
+    o = opt;
+    o.drop_submission = 3;
+    soft = jbi_soft_create(&cfg, &scale);
+    vk = jbi_vk_create(&cfg, &o, &scale, &result);
+    ++checks;
+    if (soft == NULL || vk == NULL) {
+        fail("frames in flight faults: no backends");
+    } else {
+        size_t bytes = 0;
+        uint8_t *want;
+        uint32_t *z = (uint32_t *)(rgba_b + 320 * 240 * 4);
+
+        random_pixels(320 * 240);
+        both_load(0, 0, 320, 240, pixels, mask_of(0, 0));
+        want = soft_frame(0, 0, 320, 240, 0, 255u, &bytes);
+        if (vk->frame_submit(vk, 0, 0, 0, 320, 240, 0, 0) != 1)
+            fail("frames in flight faults: the first frame not taken");
+        while (!vk->frame_ready(vk, 0))
+            ;
+        vk->depth(vk, 640);
+        random_pixels(64);
+        vk->load(vk, 0, 0, 8, 8, pixels, mask_of(0, 0));
+        vk->flush(vk); /* dropped */
+        if (vk->frame_submit(vk, 1, 0, 0, 320, 240, 0, 1) != 1)
+            fail("frames in flight faults: the second frame not taken");
+        memset(rgba_b, 0xa5, 320 * 240 * 4);
+        if (vk->frame_collect(vk, 1, widen_each, NULL, 255u, rgba_b, z, &wb, &hb) != 0 ||
+            !vk->lost)
+            fail("frames in flight faults: a frame after a dropped submission not lost");
+        for (int i = 0; i < 320 * 240; ++i)
+            if (rgba_b[4 * i + 1] != 0 || rgba_b[4 * i + 3] != 255 || z[i] != 0x7f800000u) {
+                fail("frames in flight faults: a frame after a dropped submission not black");
+                break;
+            }
+        if (want != NULL)
+            collect_compare(0, 255u, want, bytes, 0,
+                            "frames in flight faults: a frame that ran before the failure");
+        free(want);
+    }
+    if (soft != NULL)
+        soft->destroy(soft);
+    if (vk != NULL)
+        vk->destroy(vk);
+    soft = main_soft;
+    vk = main_vk;
+    quiet_log = 0;
+}
+
+/*
  * Scanout in bands, as where there is no memory for a frame's readback:
  * a backend whose readback buffer keeps its first megabyte
  * (jbi_vk_options.readback_fixed) and whose submissions hold 2^16 units
@@ -7499,6 +7756,7 @@ int main(int argc, char **argv)
         PART(test_checkpoints());
         PART(test_scaled());
         PART(test_scanout_scales());
+        PART(test_frames_in_flight());
         PART(test_held_self_sampling());
         PART(test_work_split());
         PART(test_bins_worst());
@@ -7525,6 +7783,7 @@ int main(int argc, char **argv)
         PART(test_checkpoint_device_fault());
         PART(test_readback_mark());
         PART(test_dropped_submission());
+        PART(test_frames_in_flight_faults());
         PART(test_sync_ranges());
         PART(test_scanout_bands());
         PART(test_readback_faults());

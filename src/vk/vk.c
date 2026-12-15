@@ -5,7 +5,8 @@
  * Memory
  * ------
  * Four buffers of the backend's own, a fifth above 1x, one or two more
- * once a checkpoint begins, and one per batch:
+ * once a checkpoint begins, one per batch, and one for each frame in
+ * flight once one is taken:
  *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
  *     pixels a word (src/vk/shaders/vram.glsl), device-local. Every shader
  *     gives each word one owner invocation, which reads, changes and writes
@@ -21,8 +22,9 @@
  *     it; draw.comp reads a 4- or 8-bit primitive's palette from the slot
  *     its record names (texture.glsl).
  *   - the marks, host-visible: a word (transfer.c, "the mark": a readback
- *     that did not run is a lost device) and a word a batch (batch.c,
- *     "Marks": a submission that did not run is one too), each in a slot
+ *     that did not run is a lost device), a word a batch (batch.c,
+ *     "Marks": a submission that did not run is one too) and a word a
+ *     frame in flight (transfer.c, "Frames in flight"), each in a slot
  *     of 256 bytes, whole atoms of its own (vk_state.h), zeroed by the
  *     host at creation (marks_zero).
  *   - the readback buffer, all of VRAM at first, host-visible (cached
@@ -37,6 +39,9 @@
  *     most every device has for a stage.
  *   - with depth export on, its plane, after scratch in the pool's
  *     buffer for the same reason ("Depth").
+ *   - a readback buffer for each frame in flight, host-visible (cached
+ *     where there is such memory), made when a frame is first taken so,
+ *     grown to hold its rows and depths (transfer.c, "Frames in flight").
  *   - the saved planes, device-local, made by the first checkpoint_begin
  *     (the scaled one by the first at that scale) and kept until the
  *     backend goes (the scaled one until the scale changes): what a
@@ -1381,6 +1386,9 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->base.checkpoint_rollback = vk_checkpoint_rollback;
     s->base.scanout = jbi_vk_op_scanout;
     s->base.scanout_rgba = jbi_vk_op_scanout_rgba;
+    s->base.frame_submit = jbi_vk_op_frame_submit;
+    s->base.frame_ready = jbi_vk_op_frame_ready;
+    s->base.frame_collect = jbi_vk_op_frame_collect;
     s->base.depth = vk_depth;
     s->base.depth_scanout = jbi_vk_op_depth_scanout;
     s->test.plane_size = test_plane_size;
@@ -1505,6 +1513,7 @@ void jbi_vk_stats_get(jbi_vk *v, jbi_vk_stats *st)
     st->snapshots = v->snapshots;
     st->snapshot_dispatches = v->snapshot_dispatches;
     st->readbacks = v->readbacks;
+    st->frames_taken = v->frames_taken;
     st->sync_checks = v->sync_checks;
     st->sync_faults = v->sync_faults;
     st->sync_marks_live = v->sync_marks_live;

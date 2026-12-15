@@ -79,12 +79,12 @@ static VkResult descriptors(jbi_vk *s)
     VkDescriptorPoolCreateInfo info;
     VkResult r;
 
-    /* a set for each batch, and the scanout's */
+    /* a set for each batch, the scanout's, and each frame in flight's */
     size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    size.descriptorCount = JBI_VK_BINDINGS * (JBI_VK_BATCHES + 1);
+    size.descriptorCount = JBI_VK_BINDINGS * (JBI_VK_BATCHES + 1 + JBI_FRAME_SLOTS);
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    info.maxSets = JBI_VK_BATCHES + 1;
+    info.maxSets = JBI_VK_BATCHES + 1 + JBI_FRAME_SLOTS;
     info.poolSizeCount = 1;
     info.pPoolSizes = &size;
     r = JBI_VK_TRY(&s->dev, CreateDescriptorPool, s->dev.device, &info, NULL, &s->descriptors);
@@ -163,6 +163,11 @@ static void bind_set(jbi_vk *s, VkDescriptorSet set, VkBuffer third)
     s->dev.vk.UpdateDescriptorSets(s->dev.device, 1, &write, 0, NULL);
 }
 
+void jbi_vk_frame_bind(jbi_vk *s, jbi_vk_frame *f)
+{
+    bind_set(s, f->set, f->buf.buf);
+}
+
 void jbi_vk_readback_bind(jbi_vk *s)
 {
     bind_set(s, s->readback_set, s->readback.buf);
@@ -207,6 +212,11 @@ int jbi_vk_batches_create(jbi_vk *s)
         set.descriptorSetCount = 1;
         set.pSetLayouts = &s->set_layout;
         r = JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set, &s->readback_set);
+        /* Each frame in flight's, pointed at its buffers when it is
+           first taken (transfer.c, "Frames in flight"). */
+        for (int i = 0; i < JBI_FRAME_SLOTS && r == VK_SUCCESS; ++i)
+            r = JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set,
+                           &s->frames[i].set);
     }
     if (r != VK_SUCCESS) {
         jbi_vk_log(&s->dev, "jitterbug: no Vulkan command buffers or staging (%d)", (int)r);
@@ -227,6 +237,11 @@ void jbi_vk_batches_destroy(jbi_vk *s)
         jbi_vk_buffer_destroy(&s->dev, &b->staging);
         vk->DestroyCommandPool(dev, b->pool, NULL); /* frees its command buffer */
         b->pool = VK_NULL_HANDLE;
+    }
+    for (int i = 0; i < JBI_FRAME_SLOTS; ++i) {
+        jbi_vk_buffer_destroy(&s->dev, &s->frames[i].buf);
+        s->frames[i].set = VK_NULL_HANDLE; /* freed with the pool below */
+        s->frames[i].busy = 0;
     }
     vk->DestroyDescriptorPool(dev, s->descriptors, NULL); /* frees the sets */
     if (s->shared == NULL) {
@@ -572,6 +587,17 @@ void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset
         else if (buf == &b->staging)
             why = "a running submission's staging";
     }
+    for (int i = 0; i < JBI_FRAME_SLOTS && why == NULL; ++i) {
+        const jbi_vk_frame *f = &s->frames[i];
+        VkDeviceSize slot = JBI_VK_FRAME_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)i;
+
+        if (!f->busy || f->value <= s->waited)
+            continue; /* nothing of it running */
+        if (buf == &f->buf)
+            why = "a running frame's pixels";
+        else if (buf == &s->marks && meets(offset, end, slot, slot + JBI_VK_MARK_SLOT))
+            why = "a running frame's mark";
+    }
     if (why != NULL) {
         ++s->sync_faults;
         jbi_vk_log(&s->dev, "jitterbug: check_sync: [%llu, %llu) of a buffer of %llu: %s",
@@ -692,6 +718,44 @@ void jbi_vk_submit(jbi_vk *s)
     b->commands = 0;
     b->work = 0;
     b->reads_back = 0;
+}
+
+int jbi_vk_wait_run(jbi_vk *s, uint64_t value)
+{
+    VkSemaphoreWaitInfo info;
+
+    if (!s->failed) {
+        wait_for(s, value);
+        for (int k = 0; k < JBI_VK_BATCHES; ++k)
+            if (s->batches[k].value != 0 && s->batches[k].value <= value)
+                check_mark(s, k);
+        return !s->failed;
+    }
+    /* Failed since: nothing is submitted any more, so no mark changes but
+       by work already submitted. The wait must return (not on a lost
+       device), and every batch submitted up to value must have written its
+       mark; a batch used again since was checked before (jbi_vk_submit),
+       and one that failed that check was never used again. */
+    if (value == 0)
+        return 1;
+    memset(&info, 0, sizeof info);
+    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+    info.semaphoreCount = 1;
+    info.pSemaphores = &s->timeline;
+    info.pValues = &value;
+    if (s->dev.vk.WaitSemaphores(s->dev.device, &info, UINT64_MAX) != VK_SUCCESS)
+        return 0;
+    for (int k = 0; k < JBI_VK_BATCHES; ++k) {
+        const jbi_vk_batch *b = &s->batches[k];
+        VkDeviceSize at = JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)k;
+
+        if (b->value == 0 || b->value > value || b->checked == b->value)
+            continue;
+        if (jbi_vk_buffer_invalidate(&s->dev, &s->marks, at, 4) != VK_SUCCESS ||
+            ((const uint32_t *)s->marks.map)[at / 4] != (uint32_t)b->value)
+            return 0;
+    }
+    return 1;
 }
 
 void jbi_vk_finish(jbi_vk *s)

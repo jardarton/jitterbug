@@ -60,6 +60,21 @@
  *     refused) is that jb_set_scale's JB_ERROR_OUT_OF_MEMORY or
  *     JB_ERROR_UNSUPPORTED, with nothing submitted for it, the context
  *     still at 1x, drawing, never a lost device;
+ *   - frames in flight (jb_frame_submit, jb_frame_get) as the device
+ *     fails: a frame a plain jb_frame waited for before a later submission
+ *     and every wait after it fail with VK_ERROR_DEVICE_LOST comes back as
+ *     drawn, jb_frame's bytes; one nothing waited for, with every wait
+ *     failing too, black with device_lost; one nothing waited for when a
+ *     later submission runs out of memory, the device carrying on, drawn,
+ *     found so by a wait made then; a frame whose own readback buffer is
+ *     refused (jbi_vk_options.readback_fixed) taken at the submit instead,
+ *     its bytes and depths jb_frame's and jb_frame_depth's, and, where its
+ *     depths' submission is lost after its colours were read, one failed
+ *     frame whole (black, +INFINITY, device_lost), never the colours read
+ *     before the failure; and jb_frame_get allocating nothing through the
+ *     configuration's allocator on a fresh large frame (widened on four
+ *     workers), also after the thread count went up between the submit
+ *     and the get;
  *   - the loader: JB_VULKAN_LOADER naming one that is not there is
  *     unsupported, and an option naming one overrides it;
  *   - jb_vulkan_devices (jbi_vk_list with the faults): host memory running
@@ -123,8 +138,8 @@ static jbi_vk_options opt;
 static jbi_vk_fault fault[2];
 static int validation;
 
-/* Host allocations still live. */
-static long live;
+/* Host allocations still live, and allocations made. */
+static long live, allocs;
 
 static void *count_alloc(void *user, size_t size)
 {
@@ -132,6 +147,7 @@ static void *count_alloc(void *user, size_t size)
 
     (void)user;
     live += p != NULL;
+    ++allocs;
     return p;
 }
 
@@ -167,7 +183,7 @@ static void add_fault(const char *call, int skip, int result)
     opt.nfaults = 2;
 }
 
-static int create_scale = 1;
+static int create_scale = 1, create_threads = 0;
 
 static jb_context *create(int fallback, jb_result *r)
 {
@@ -175,6 +191,7 @@ static jb_context *create(int fallback, jb_result *r)
 
     memset(&c, 0, sizeof c);
     c.scale = create_scale;
+    c.threads = create_threads;
     c.log = log_fn;
     c.alloc = count_alloc;
     c.free = count_free;
@@ -707,6 +724,243 @@ static void test_devices(void)
     check("devices: counted again", n == all && r == JB_OK, 1);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Frames in flight */
+
+enum { F_RED = 0x001f };
+
+/* The scene of the in-flight tests: the display on, a red block among
+   green; with depth, depth export on. The same on any context. */
+static void inflight_scene(jb_context *jb, int depth)
+{
+    static uint16_t red[64 * 64];
+
+    for (int i = 0; i < 64 * 64; ++i)
+        red[i] = F_RED;
+    jb_gp1(jb, 0x03000000u);
+    if (depth)
+        jb_set_depth_export(jb, 1);
+    jb_vram_fill(jb, 0, 0, 320, 240, JB_RGB(0, 255, 0));
+    jb_vram_load(jb, 16, 16, 64, 64, red);
+}
+
+/* What jb_frame and jb_frame_depth give for the scene, on the software
+   backend: malloc'ed, *bytes long. */
+static uint8_t *inflight_reference(int depth, size_t *bytes, float **z)
+{
+    jb_config c;
+    jb_context *jb;
+    const uint8_t *f;
+    uint8_t *copy = NULL;
+    int w = 0, h = 0;
+
+    memset(&c, 0, sizeof c);
+    c.scale = create_scale;
+    jb = jb_create(&c, NULL);
+    if (jb == NULL)
+        return NULL;
+    inflight_scene(jb, depth);
+    f = jb_frame(jb, &w, &h);
+    *bytes = (size_t)w * h * 4;
+    if (f != NULL && (copy = malloc(*bytes)) != NULL)
+        memcpy(copy, f, *bytes);
+    if (z != NULL) {
+        const float *d = jb_frame_depth(jb, NULL, NULL);
+
+        *z = d != NULL ? malloc((size_t)w * h * sizeof *d) : NULL;
+        if (*z != NULL)
+            memcpy(*z, d, (size_t)w * h * sizeof *d);
+    }
+    jb_destroy(jb);
+    return copy;
+}
+
+/* The calls of faults 0 and 1 so far (jbi_vk_fault_calls), the faults set
+   to count rather than fail. */
+static int fault_calls(jb_context *jb, int i)
+{
+    return jbi_vk_fault_calls(jbi_vk_from(jbi_context_backend(jb)), i);
+}
+
+/* A frame black, A 255, as a failed device gives it (opaque mode). */
+static int all_black(const jb_frame_result *f)
+{
+    for (size_t i = 0; i < (size_t)f->width * f->height; ++i)
+        if (f->rgba[4 * i] != 0 || f->rgba[4 * i + 1] != 0 || f->rgba[4 * i + 2] != 0 ||
+            f->rgba[4 * i + 3] != 255)
+            return 0;
+    return 1;
+}
+
+/*
+ * A frame in flight and a device that fails after its submit: waited:
+ * a plain jb_frame waits for everything first; lost: the later
+ * submission's failure is VK_ERROR_DEVICE_LOST and every wait after it
+ * fails so, else it is out of memory and waits go on working. The calls
+ * are counted on a run of the same scene first (faults that never fire),
+ * then failed from that count on.
+ */
+static void inflight_lost(int waited, int lost, const char *name)
+{
+    char what[200];
+    size_t bytes = 0;
+    uint8_t *ref = inflight_reference(0, &bytes, NULL);
+    int nsubmit = 0, nwait = 0;
+
+    for (int pass = 0; pass < 2 && ref != NULL; ++pass) {
+        jb_result r = JB_OK;
+        jb_frame_result f;
+        jb_context *jb;
+        uint16_t px = 0;
+
+        if (pass == 0) {
+            set_fault("vkQueueSubmit", 1 << 30, VK_LOST);
+            add_fault("vkWaitSemaphores", 1 << 30, VK_LOST);
+        } else {
+            set_fault("vkQueueSubmit", nsubmit, lost ? VK_LOST : VK_OOM_HOST);
+            if (lost)
+                add_fault("vkWaitSemaphores", nwait, VK_LOST);
+        }
+        jb = create(0, &r);
+        snprintf(what, sizeof what, "%s: created", name);
+        check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+        if (jb == NULL)
+            break;
+        inflight_scene(jb, 0);
+        check("in flight: submit", jb_frame_submit(jb, 0), JB_OK);
+        if (waited)
+            jb_frame(jb, NULL, NULL);
+        if (pass == 0) {
+            nsubmit = fault_calls(jb, 0);
+            nwait = fault_calls(jb, 1);
+            jb_frame_get(jb, &f);
+            jb_destroy(jb);
+            continue;
+        }
+        /* a later submission, and a wait, failing */
+        jb_vram_fill(jb, 0, 0, 16, 16, JB_RGB(0, 0, 255));
+        jb_vram_read(jb, 0, 0, 1, 1, &px);
+        snprintf(what, sizeof what, "%s: the device failed", name);
+        check(what, jb_check(jb, NULL), JB_ERROR_DEVICE_LOST);
+        snprintf(what, sizeof what, "%s: get", name);
+        check(what, jb_frame_get(jb, &f), JB_OK);
+        if (waited || !lost) {
+            snprintf(what, sizeof what, "%s: drawn, jb_frame's bytes", name);
+            check(what,
+                  f.rgba != NULL && (size_t)f.width * f.height * 4 == bytes &&
+                      memcmp(f.rgba, ref, bytes) == 0 && !f.device_lost,
+                  1);
+        } else {
+            snprintf(what, sizeof what, "%s: black, device_lost", name);
+            check(what, f.rgba != NULL && f.device_lost && all_black(&f), 1);
+        }
+        logged[0] = '\0';
+        jb_destroy(jb);
+    }
+    free(ref);
+    check("in flight lost: every allocation freed", live, 0);
+}
+
+/* A frame whose own readback buffer is refused (readback_fixed): taken at
+   the submit, with its depths, as jb_frame and jb_frame_depth give them;
+   with the submission of its depths' read lost after its colours' ran
+   (counted first, as above), one failed frame whole. */
+static void inflight_fallback(void)
+{
+    size_t bytes = 0;
+    float *zref = NULL;
+    uint8_t *ref = inflight_reference(1, &bytes, &zref);
+    int nsubmit = 0;
+
+    for (int pass = 0; pass < 3 && ref != NULL && zref != NULL; ++pass) {
+        jb_result r = JB_OK;
+        jb_frame_result f;
+        jb_context *jb;
+        jbi_vk_stats st0, st1;
+
+        if (pass == 2)
+            set_fault("vkQueueSubmit", nsubmit + 1, VK_LOST); /* the colours' runs */
+        else
+            set_fault("vkQueueSubmit", 1 << 30, VK_LOST);
+        opt.readback_fixed = 1;
+        jb = create(0, &r);
+        check("fallback: created", jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+        if (jb == NULL)
+            break;
+        inflight_scene(jb, 1);
+        if (pass == 1)
+            nsubmit = fault_calls(jb, 0);
+        jbi_vk_stats_get(jbi_vk_from(jbi_context_backend(jb)), &st0);
+        check("fallback: submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH), JB_OK);
+        jbi_vk_stats_get(jbi_vk_from(jbi_context_backend(jb)), &st1);
+        check("fallback: taken at the submit, not on the device",
+              (long)(st1.frames_taken - st0.frames_taken), 0);
+        check("fallback: get", jb_frame_get(jb, &f), JB_OK);
+        if (pass < 2) {
+            check("fallback: jb_frame's bytes",
+                  f.rgba != NULL && (size_t)f.width * f.height * 4 == bytes &&
+                      memcmp(f.rgba, ref, bytes) == 0 && !f.device_lost,
+                  1);
+            check("fallback: jb_frame_depth's depths",
+                  f.depth != NULL && memcmp(f.depth, zref, bytes) == 0, 1);
+        } else {
+            uint32_t bits = 0;
+            int inf = f.depth != NULL;
+
+            for (size_t i = 0; inf && i < (size_t)f.width * f.height; ++i) {
+                memcpy(&bits, &f.depth[i], sizeof bits);
+                inf = bits == 0x7f800000u;
+            }
+            check("fallback lost in its depths: device_lost", f.device_lost, 1);
+            check("fallback lost in its depths: black whole, not the colours read",
+                  f.rgba != NULL && all_black(&f), 1);
+            check("fallback lost in its depths: +INFINITY", inf, 1);
+            check("fallback lost in its depths: jb_check", jb_check(jb, NULL),
+                  JB_ERROR_DEVICE_LOST);
+        }
+        logged[0] = '\0';
+        jb_destroy(jb);
+    }
+    opt.readback_fixed = 0;
+    free(ref);
+    free(zref);
+    check("fallback: every allocation freed", live, 0);
+}
+
+/* jb_frame_get allocates nothing through the configuration's allocator: a
+   fresh 4x frame widened on four workers, and again with the thread count
+   raised between the submit and the get. */
+static void inflight_no_alloc(void)
+{
+    jb_result r = JB_OK;
+    jb_context *jb;
+    jb_frame_result f;
+
+    set_fault(NULL, 0, 0);
+    create_scale = 4;
+    create_threads = 4;
+    jb = create(0, &r);
+    create_scale = 1;
+    create_threads = 0;
+    check("get without allocating: created", jb != NULL, 1);
+    if (jb == NULL)
+        return;
+    inflight_scene(jb, 0);
+    for (int k = 0; k < 2; ++k) {
+        check("get without allocating: submit", jb_frame_submit(jb, 0), JB_OK);
+        if (k == 1)
+            check("get without allocating: more threads", jb_set_threads(jb, 8), JB_OK);
+        allocs = 0;
+        check("get without allocating: get", jb_frame_get(jb, &f), JB_OK);
+        check(k == 0 ? "get without allocating: fresh, 4 workers"
+                     : "get without allocating: threads raised since the submit",
+              allocs, 0);
+        check("get without allocating: drawn", f.device_lost == 0 && f.width == 1280, 1);
+    }
+    jb_destroy(jb);
+    check("get without allocating: every allocation freed", live, 0);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; ++i) {
@@ -726,6 +980,11 @@ int main(int argc, char **argv)
     test_readback_lost(1);
     test_scale_lost();
     test_depth_lost();
+    inflight_lost(1, 1, "in flight, waited for, then lost");
+    inflight_lost(0, 1, "in flight, not waited for, then lost");
+    inflight_lost(0, 0, "in flight, not waited for, then out of memory");
+    inflight_fallback();
+    inflight_no_alloc();
     test_pipelines();
     test_loader();
     test_devices();

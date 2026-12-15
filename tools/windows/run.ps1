@@ -6,8 +6,8 @@ jitterbug's Vulkan backend tested on this machine's own drivers.
 Runs the Windows build's test programs (bin\, from nix build
 .#windows-vk-tests) on one Vulkan device: first the software renderer
 alone against the stored hashes (no GPU), then the Vulkan backend against
-the software one (parity) and against the stored hashes, then jb-bench on
-both. Each step's output goes to a log of its own in the results
+the software one (parity, depth export too), against the stored hashes
+and in the public API's own tests, then jb-bench on both. Each step's output goes to a log of its own in the results
 directory, and summary.txt there lists every step's result, the pass and
 fail counts and the bench tables.
 
@@ -24,7 +24,7 @@ Multiplies the number of fuzz seeds of each parity step (default 1).
 
 .PARAMETER Quick
 A short run: a quarter of the fuzz seeds, the 8x steps and the bench left
-out.
+out, and the API tests in their short form (--short).
 
 .PARAMETER Only
 Runs only the steps whose names match this regular expression (as
@@ -84,6 +84,9 @@ $Lists = @(Get-ChildItem (Join-Path $Root "data\conformance") -Filter *.jbc | So
            ForEach-Object { Fwd $_.FullName })
 $Scaled = "$Data/seed/scaled"
 $Expected = "$Data/first-light/expected.txt"
+$ExpectedDepth = "$Data/first-light/expected-depth.txt"
+$DemoExpected = "$Data/demo/expected.txt"
+$Scenes = "$Data/scenes"
 
 foreach ($v in "JB_TEST_BACKEND", "JB_VULKAN_DEVICE", "JB_VULKAN_VALIDATION", "JB_VK_FORCE_PHANTOM") {
     Remove-Item "Env:$v" -ErrorAction SilentlyContinue
@@ -297,8 +300,38 @@ $null = Step "soft-checkpoint" "soft: drawing, transfers and resolves rolled bac
     $false "test_checkpoint.exe" @()
 $null = Step "soft-first-light" "soft: examples/first-light's runs against expected.txt, 4 threads" `
     $false "first-light-headless.exe" @("--threads", "4", "--expect", $Expected)
+$null = Step "soft-first-light-depth" "soft: first-light's runs with their depths against expected-depth.txt" `
+    $false "first-light-headless.exe" @("--threads", "4", "--expect", $ExpectedDepth)
+$null = Step "soft-demo" "soft: examples/demo's runs against its expected.txt, 4 threads" `
+    $false "demo-headless.exe" @("--threads", "4", "--expect", $DemoExpected)
+$null = Step "soft-demo-inflight" "soft: the demo with frames in flight and depth export" `
+    $false "demo-headless.exe" @("--threads", "4", "--inflight", "1", "--depth", "1", "--expect", $DemoExpected)
+foreach ($sc in "friendly", "sprite", "draw3d") {
+    $null = Step "soft-$sc-scene" "soft: the public API's ${sc}_scene against its stored hashes" `
+        $false "test_${sc}_scene.exe" @("$Scenes/${sc}_scene.txt")
+}
+$null = Step "soft-api-golden" "soft: the seed scenes through the public API, at their scales" `
+    $false "test_api_golden.exe" $Seeds
+$null = Step "soft-api-golden-scale3" "soft: the same at 3x" `
+    $false "test_api_golden.exe" (@("--scale", "3") + $Seeds)
+$null = Step "soft-console-scene" "soft: the console scene against its stored hashes, 4 threads" `
+    $false "test_console_scene.exe" @("--threads", "4", "--expect", "$Scenes/console_scene.txt")
+$null = Step "soft-clut-cache" "soft: the CLUT cache with the queue and workers, 1x to 3x" `
+    $false "test_clut_cache.exe" @()
+$null = Step "soft-gpu-smoke-stub" "soft: gpu_smoke with a precise source that records nothing" `
+    $false "test_gpu_smoke_stub.exe" @()
+$null = Step "soft-seed-fixes" "soft: the seed's small defects, fixed" `
+    $false "test_seed_fixes.exe" @()
+$null = Step "soft-seed-rtt" "soft: a drawn 15-bit texture sampled above 1x" `
+    $false "test_seed_rtt.exe" @()
+$null = Step "soft-seed-multi" "soft: pairs of seed scenes on two contexts, interleaved and at once" `
+    $false "test_seed_multi.exe" @("$Data/seed")
 $null = Step "soft-bench-check" "soft: jb-bench's workloads against their stored hashes" `
     $false "jb-bench.exe" @("--check")
+$null = Step "soft-bench-check-depth" "soft: the same with depth export" `
+    $false "jb-bench.exe" @("--depth", "--check")
+$null = Step "soft-bench-check-inflight" "soft: the same with depth export and frames in flight" `
+    $false "jb-bench.exe" @("--inflight", "--depth", "--check")
 
 # The Vulkan backend on its own.
 $expectDevice = @()
@@ -309,6 +342,12 @@ $null = Step "vk-wide" "vk: wide.glsl's 64- and 128-bit maths on the device agai
     $true "test_vk_wide.exe" @() "(?m)^ok: "
 $null = Step "vk-gpu-smoke" "vk: gpu_smoke on Vulkan" $true "test_gpu_smoke.exe" @()
 $null = Step "vk-checkpoint" "vk: checkpoint on Vulkan" $true "test_checkpoint.exe" @()
+$null = Step "vk-clut-cache" "vk: clut_cache on Vulkan" $true "test_clut_cache.exe" @()
+$null = Step "vk-gpu-smoke-stub" "vk: gpu_smoke_stub on Vulkan" $true "test_gpu_smoke_stub.exe" @()
+$null = Step "vk-seed-fixes" "vk: seed_fixes on Vulkan" $true "test_seed_fixes.exe" @()
+$null = Step "vk-seed-rtt" "vk: seed_rtt on Vulkan" $true "test_seed_rtt.exe" @()
+$null = Step "vk-seed-multi" "vk: seed_multi on Vulkan, two contexts on the device" `
+    $true "test_seed_multi.exe" @("$Data/seed")
 
 # Parity fuzz: random streams on soft and on Vulkan, compared wherever the
 # stream looks, at each scale with exact_1x on and off, on one thread and
@@ -344,6 +383,72 @@ foreach ($s in 2, 3, 4, 8) {
             $true "test_parity.exe" ($a + @("fuzz") + (Take $n) +
                 @("300", "tri,line,rect,tex,cache,config,mask,precise,preload"))
     }
+}
+# Dense texturing and CLUT streams at 1x, and the scaled drawing with
+# integer vertices alone (the narrow route).
+$n = Seeds 8
+$null = Step "vk-parity-tex-1x" "vk: $n texturing and CLUT cache fuzz seeds at 1x" `
+    $true "test_parity.exe" (@("fuzz") + (Take $n) + @("300", "phase3,tex,cache"))
+$n = Seeds 4
+$null = Step "vk-parity-draw-3x-int" "vk: $n drawing fuzz seeds at 3x, integer vertices" `
+    $true "test_parity.exe" (@("--scale", "3", "fuzz") + (Take $n) +
+        @("300", "tri,line,rect,tex,cache,config,mask,preload"))
+# Vulkan against itself: the scaled triangles all on the 128-bit route
+# (vk-wide, the reference) against the backend's own choice of route, with
+# sub-pixel and with integer vertices.
+foreach ($s in 2, 3, 8) {
+    if ($Quick -and $s -eq 8) { continue }
+    $n = Seeds 2
+    $r = Take $n
+    $null = Step "vk-parity-wide-${s}x" "vk: $n fuzz seeds at ${s}x against vk-wide, sub-pixel vertices" `
+        $true "test_parity.exe" (@("--reference", "vk-wide", "--scale", "$s", "fuzz") + $r +
+            @("300", "tri,tex,cache,config,mask,precise,preload"))
+    $null = Step "vk-parity-wide-${s}x-int" "vk: the same seeds with integer vertices" `
+        $true "test_parity.exe" (@("--reference", "vk-wide", "--scale", "$s", "fuzz") + $r +
+            @("300", "tri,tex,cache,config,mask,preload"))
+}
+# Depth export (jb_set_depth_export): the depth planes and every
+# scanout's depths compared too, triangles and lines given depths of their
+# own, some under a constant depth (as debug draw IDs are), with each
+# scanout widened in either frame alpha mode; at 1x every feature (and the
+# scale changed), above it the drawing with sub-pixel positions, stale
+# tiles and VRAM preloaded. On a GPU the depths of a perspective-correct
+# triangle share its W plane (DEPTH_SHARE): the persp steps give 1x's
+# textured triangles sub-pixel positions, which makes them
+# perspective-correct, and vk-no-depth-share replays the same seeds with
+# the depths evaluated on their own.
+$DepthSeeds = @{}
+foreach ($s in 1, 2, 3, 4, 8) {
+    if ($Quick -and $s -eq 8) { continue }
+    $features = "phase4,checkpoint,stale,rescale,depth,precise,preload,alpha"
+    $n = Seeds 4
+    if ($s -eq 1) { $features = "all,depth,rescale,alpha"; $n = Seeds 8 }
+    if ($s -eq 8) { $n = Seeds 2 }
+    foreach ($t in 1, 4) {
+        $a = @("--scale", "$s", "--threads", "$t")
+        if ($t -gt 1) { $a += @("--require-threads", "$t") }
+        $r = Take $n
+        if ($t -eq 1) { $DepthSeeds["${s}x"] = @($n, $r, $features) }
+        $null = Step "vk-parity-depth-${s}x-${t}t" "vk: $n depth fuzz seeds at ${s}x, $t thread(s)" `
+            $true "test_parity.exe" ($a + @("fuzz") + $r + @("300", $features))
+    }
+}
+foreach ($t in 1, 4) {
+    $n = Seeds 8
+    $a = @("--scale", "1", "--threads", "$t")
+    if ($t -gt 1) { $a += @("--require-threads", "$t") }
+    $r = Take $n
+    if ($t -eq 1) { $DepthSeeds["persp-1x"] = @($n, $r, "all,depth,precise") }
+    $null = Step "vk-parity-depth-persp-1x-${t}t" `
+        "vk: $n depth fuzz seeds at 1x, perspective-correct triangles, $t thread(s)" `
+        $true "test_parity.exe" ($a + @("fuzz") + $r + @("300", "all,depth,precise"))
+}
+foreach ($k in "1x", "persp-1x", "3x") {
+    $n, $r, $features = $DepthSeeds[$k]
+    $s = $k.Substring($k.Length - 2, 1)
+    $null = Step "vk-no-depth-share-$k" "vk-no-depth-share: vk-parity-depth-$k-1t's $n seeds, no W-plane sharing" `
+        $true "test_parity.exe" (@("--backend", "vk-no-depth-share", "--scale", $s, "fuzz") + $r +
+            @("300", $features))
 }
 
 # Parity over the seed traces and the conformance lists.
@@ -383,10 +488,54 @@ foreach ($t in 1, 4) {
         $true "first-light-headless-vk.exe" @("--threads", "$t", "--expect", $Expected) `
         "jb_vk_force: [0-9]+ contexts? on Vulkan"
 }
+$Forced = "jb_vk_force: [0-9]+ contexts? on Vulkan"
+foreach ($t in 1, 4) {
+    $null = Step "vk-first-light-depth-${t}t" `
+        "vk: first-light's runs with their depths against expected-depth.txt, $t thread(s)" `
+        $true "first-light-headless-vk.exe" @("--threads", "$t", "--expect", $ExpectedDepth) $Forced
+}
+foreach ($t in 1, 4) {
+    $null = Step "vk-demo-${t}t" "vk: examples/demo's runs (meshes; 1x set to 2x, 4x, 3x) against expected.txt, $t thread(s)" `
+        $true "demo-headless-vk.exe" @("--threads", "$t", "--expect", $DemoExpected) $Forced
+}
+$null = Step "vk-demo-inflight" "vk: the demo with frames in flight (jb_frame_submit, jb_frame_get) and depth export" `
+    $true "demo-headless-vk.exe" @("--threads", "1", "--inflight", "1", "--depth", "1", "--expect", $DemoExpected) `
+    $Forced
+# The public API's scenes on Vulkan, against the hashes the soft steps
+# compare.
+foreach ($sc in "friendly", "sprite", "draw3d") {
+    $null = Step "vk-$sc-scene" "vk: the public API's ${sc}_scene against its stored hashes" `
+        $true "test_${sc}_scene_vk.exe" @("$Scenes/${sc}_scene.txt") $Forced
+}
+$null = Step "vk-api-golden" "vk: the seed scenes through the public API, at their scales" `
+    $true "test_api_golden_vk.exe" $Seeds $Forced
+$null = Step "vk-api-golden-scale3" "vk: the same at 3x" `
+    $true "test_api_golden_vk.exe" (@("--scale", "3") + $Seeds) $Forced
+foreach ($t in 1, 4) {
+    $null = Step "vk-console-scene-${t}t" "vk: the console scene against its stored hashes, $t thread(s)" `
+        $true "test_console_scene_vk.exe" @("--threads", "$t", "--expect", "$Scenes/console_scene.txt") $Forced
+}
+# The public API's own tests on Vulkan (their checks their own): frames
+# widened with alpha and by rows, depth export and jb_frame_depth, the
+# projection, debug draw IDs, jb_frame_stats, frames in flight and PNGs;
+# with -Quick in their short form, as ctest plays them on lavapipe.
+$short = @()
+if ($Quick) { $short = @("--short") }
+$null = Step "vk-api-frame-alpha" "vk: jb_frame's alpha modes" $true "test_api_frame_alpha_vk.exe" @() $Forced
+$null = Step "vk-frame-rows" "vk: jb_frame's bytes for large frames, 1x to 8x, 1, 4 and 16 threads" $true "test_frame_rows_vk.exe" @() $Forced
+foreach ($api in "depth", "projection", "debug", "stats", "inflight", "png") {
+    $null = Step "vk-api-$api" "vk: api_$api, the public API's own checks" `
+        $true "test_api_${api}_vk.exe" $short $Forced
+}
+
 # jb-bench's workloads on Vulkan (jb_config.backend = jb_vulkan, as a
 # program links jitterbug_vk) against the hashes soft-bench-check compares.
 $null = Step "vk-bench-check" "vk: jb-bench's workloads against their stored hashes" `
     $true "jb-bench.exe" @("--backend", "vk", "--check")
+$null = Step "vk-bench-check-depth" "vk: the same with depth export" `
+    $true "jb-bench.exe" @("--backend", "vk", "--depth", "--check")
+$null = Step "vk-bench-check-inflight" "vk: the same with depth export and frames in flight" `
+    $true "jb-bench.exe" @("--backend", "vk", "--inflight", "--depth", "--check")
 
 # ---------------------------------------------------------------------------
 # jb-bench, soft and Vulkan: frame times at 1x, 2x, 4x and 8x. Timings are

@@ -14,20 +14,36 @@ set -euo pipefail
 build=$1 src=$2 out=$3
 pkg=$out/jitterbug-win
 
+# The programs on either backend (JB_TEST_BACKEND), those on soft alone
+# and their counterparts with jb_create forced onto Vulkan (jb_vk_force,
+# tests/vk_force.c), and the self-checking API tests forced onto Vulkan.
 programs=(
     tests/test_parity
     tests/test_vk_backend
     tests/test_vk_wide
     tests/test_seed_replay
+    tests/test_seed_multi
+    tests/test_seed_fixes
+    tests/test_seed_rtt
     tests/test_checkpoint
+    tests/test_clut_cache
     tests/test_gpu_smoke
+    tests/test_gpu_smoke_stub
     tools/jb-bench/jb-bench
-    examples/first-light/first-light-headless
-    examples/first-light/first-light-headless-vk
 )
+for p in friendly_scene sprite_scene draw3d_scene api_golden console_scene; do
+    programs+=("tests/test_$p" "tests/test_${p}_vk")
+done
+for p in first-light/first-light-headless demo/demo-headless; do
+    programs+=("examples/$p" "examples/$p-vk")
+done
+for p in api_frame_alpha frame_rows api_depth api_projection api_debug api_stats api_inflight \
+    api_png; do
+    programs+=("tests/test_${p}_vk")
+done
 
 mkdir -p "$pkg/bin" "$pkg/data/seed/scaled" "$pkg/data/conformance" "$pkg/data/first-light" \
-    "$pkg/licenses"
+    "$pkg/data/demo" "$pkg/data/scenes" "$pkg/licenses"
 for p in "${programs[@]}"; do
     install -m 644 "$build/$p.exe" "$pkg/bin/"
 done
@@ -52,7 +68,12 @@ if [ -n "$fetched" ]; then
     install -m 644 "$fetched/third_party/psn00bsdk/LICENSE.md" "$pkg/licenses/psn00bsdk-LICENSE.md"
 fi
 
-install -m 644 "$src/examples/first-light/expected.txt" "$pkg/data/first-light/"
+install -m 644 "$src/examples/first-light/expected.txt" \
+    "$src/examples/first-light/expected-depth.txt" "$pkg/data/first-light/"
+install -m 644 "$src/examples/demo/expected.txt" "$pkg/data/demo/"
+# The stored hashes of the public API's scenes.
+install -m 644 "$src"/tests/{friendly,sprite,draw3d}_scene.txt "$pkg/data/scenes/"
+install -m 644 "$src/tests/console_scene/expected.txt" "$pkg/data/scenes/console_scene.txt"
 install -m 644 "$src/tools/windows/run.ps1" "$pkg/"
 # jitterbug's licence and those of the code compiled into the programs.
 install -m 644 "$src/LICENSE" "$pkg/licenses/jitterbug-LICENSE"

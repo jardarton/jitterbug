@@ -80,6 +80,12 @@ if(JB_TESTS)
   endif()
   add_test(NAME demo_depth
     COMMAND demo-headless --threads ${_demo_depth_threads} --depth 1 --expect ${_demo_expected})
+  # Every run again with frames in flight (--inflight 1: each frame and its
+  # depths taken a tick later with jb_frame_submit and jb_frame_get): the
+  # same frames.
+  add_test(NAME demo_inflight
+    COMMAND demo-headless --threads ${_demo_depth_threads} --inflight 1 --depth 1
+      --expect ${_demo_expected})
   # demo_vk, demo_4t_vk: every run on one thread and four with jb_create
   # forced onto Vulkan (tests/vk_force.c, jb_vk_force), on lavapipe with
   # validation, where the tests build has it: tour among them, made at 1x
@@ -91,7 +97,10 @@ if(JB_TESTS)
     target_link_libraries(demo-headless-vk PRIVATE demo_scene demo_png jb_vk_force)
     jb_demo_c99(demo-headless-vk)
     add_test(NAME demo_vk COMMAND demo-headless-vk --threads 1 --expect ${_demo_expected})
-    set(_demo_vk demo_vk)
+    # and with frames in flight, their reads on the device a tick ahead
+    add_test(NAME demo_inflight_vk
+      COMMAND demo-headless-vk --threads 1 --inflight 1 --depth 1 --expect ${_demo_expected})
+    set(_demo_vk demo_vk demo_inflight_vk)
     if(JB_THREADS AND NOT JB_VK_TEST_SUITE STREQUAL "HOST")
       add_test(NAME demo_4t_vk COMMAND demo-headless-vk --threads 4 --expect ${_demo_expected})
       list(APPEND _demo_vk demo_4t_vk)

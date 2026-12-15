@@ -55,6 +55,15 @@
  *                       run as --threads is: each tick's depths read
  *                       (jb_frame_depth) after its frame, and not hashed,
  *                       so the hashes are the frames' alone, as without it
+ *     --inflight 0|1    frames in flight (0), for every run as --threads
+ *                       is: each tick's frame (and with --depth its
+ *                       depths) taken with jb_frame_submit and jb_frame_get
+ *                       a tick later, two in flight, as a program that
+ *                       builds the next frame while the last is drawn
+ *                       would, in place of jb_frame: the same hashes,
+ *                       printed and written a tick later (not with
+ *                       --gaps, --pier or --fade, which draw each frame
+ *                       again at once)
  *     --hash F          print the hash of tick F's frame (repeatable)
  *     --png F PATH      write tick F's frame as a PNG (repeatable)
  *     --expect FILE [NAME]
@@ -209,8 +218,8 @@ static int script(const char *s, options *o)
     return 0;
 }
 
-/* --depth: for the whole invocation, as --threads (render). */
-static int depth_export;
+/* --depth, --inflight: for the whole invocation, as --threads (render). */
+static int depth_export, inflight;
 
 static int binary(const char *opt, const char *s, int *out)
 {
@@ -258,6 +267,8 @@ static int parse_options(int argc, char **argv, int first, options *o)
             ok = binary(a, argv[++i], &o->sw.fog);
         else if (strcmp(a, "--depth") == 0 && more >= 1)
             ok = binary(a, argv[++i], &depth_export);
+        else if (strcmp(a, "--inflight") == 0 && more >= 1)
+            ok = binary(a, argv[++i], &inflight);
         else if (strcmp(a, "--panel") == 0 && more >= 1)
             ok = binary(a, argv[++i], &o->sw.panel);
         else if (strcmp(a, "--script") == 0 && more >= 1)
@@ -294,6 +305,11 @@ static int parse_options(int argc, char **argv, int first, options *o)
     if ((o->gaps != 0) + (o->pier != 0) + (o->fade != 0) > 1) {
         fprintf(stderr, "demo-headless: --gaps, --pier and --fade are checks of their own: give one "
                         "at a time\n");
+        return 2;
+    }
+    if (inflight && (o->gaps || o->pier || o->fade)) {
+        fprintf(stderr, "demo-headless: --inflight 1 takes each frame a tick later; --gaps, --pier "
+                        "and --fade draw each frame again at once\n");
         return 2;
     }
     return 0;
@@ -409,6 +425,60 @@ static long gaps(dm_scene *s, unsigned tick, unsigned frame, int paused, uint8_t
     return n;
 }
 
+/* --inflight: the ticks whose frames are in flight, oldest first. */
+typedef struct {
+    unsigned tick, frame;
+} flying;
+
+/* A tick's frame as it is shown: into the hash of all frames, its hash
+   printed and its PNGs written as asked. 0, or 1 on an error. */
+static int shown(const options *o, unsigned tick, unsigned frame, const uint8_t *px, int w,
+                 int h, unsigned long long *all)
+{
+    size_t bytes = (size_t)w * (size_t)h * 4;
+    int i;
+
+    *all = fnv1a(*all, px, bytes);
+    for (i = 0; i < o->nhash; ++i)
+        if (o->hash_at[i] == tick)
+            printf("tick %u (frame %u): %016llx\n", tick, frame, fnv1a(fnv_basis, px, bytes));
+    for (i = 0; i < o->npng; ++i)
+        if (o->png[i].frame == tick) {
+            if (!stbi_write_png(o->png[i].path, w, h, 4, px, w * 4)) {
+                fprintf(stderr, "demo: cannot write %s\n", o->png[i].path);
+                return 1;
+            }
+            printf("tick %u (frame %u): wrote %s (%d x %d)\n", tick, frame, o->png[i].path, w, h);
+        }
+    return 0;
+}
+
+/* --inflight: the oldest frame in flight taken and shown. 0, or 1 on an
+   error. */
+static int take_oldest(const options *o, jb_context *jb, flying *fly, int *n,
+                       unsigned long long *all)
+{
+    jb_frame_result f;
+    jb_result r = jb_frame_get(jb, &f);
+    int i;
+
+    if (r != JB_OK || f.device_lost) {
+        fprintf(stderr, "demo: tick %u: no frame (%s)\n", fly[0].tick,
+                r != JB_OK ? jb_error_string(jb) : "the device failed");
+        return 1;
+    }
+    if (depth_export && f.depth == NULL) {
+        fprintf(stderr, "demo: tick %u: no depths\n", fly[0].tick);
+        return 1;
+    }
+    if (shown(o, fly[0].tick, fly[0].frame, f.rgba, f.width, f.height, all) != 0)
+        return 1;
+    for (i = 1; i < *n; ++i)
+        fly[i - 1] = fly[i];
+    --*n;
+    return 0;
+}
+
 /* Runs the ticks o asks for; prints the hashes asked for, writes the PNGs
    asked for, and gives the hash of all frames in *all. With forwarding, checks them after the last frame
    (check_forwarding). 0, or 1 on an error or mismatch. */
@@ -425,6 +495,8 @@ static int render(const options *o, int forwarding, unsigned long long *all)
     int faded = 0, fade_tick = 0;
     long over = 0;
     uint8_t *nopost = NULL;
+    flying fly[JB_FRAMES_IN_FLIGHT];
+    int nfly = 0;
 
     if ((r = dm_scene_init(&scene, &sw, o->threads)) != JB_OK) {
         fprintf(stderr, "demo: cannot start: %s\n", jb_result_string(r));
@@ -463,6 +535,24 @@ static int render(const options *o, int forwarding, unsigned long long *all)
                     jb_error_string(scene.jb));
             status = 1;
             break;
+        }
+        if (inflight) {
+            /* This tick's frame submitted, the one before taken. */
+            if (jb_frame_submit(scene.jb, depth_export ? JB_SUBMIT_DEPTH : 0) != JB_OK) {
+                fprintf(stderr, "demo: tick %u: not submitted (%s)\n", tick,
+                        jb_error_string(scene.jb));
+                status = 1;
+                break;
+            }
+            fly[nfly].tick = tick;
+            fly[nfly++].frame = frame;
+            if (nfly == JB_FRAMES_IN_FLIGHT && take_oldest(o, scene.jb, fly, &nfly, all) != 0) {
+                status = 1;
+                break;
+            }
+            if (!paused)
+                frame += o->step;
+            continue;
         }
         if ((px = dm_scene_frame(&scene, &w, &h)) == NULL) {
             fprintf(stderr, "demo: tick %u: no frame\n", tick);
@@ -580,6 +670,9 @@ static int render(const options *o, int forwarding, unsigned long long *all)
         if (!paused)
             frame += o->step;
     }
+    while (status == 0 && nfly > 0)
+        if (take_oldest(o, scene.jb, fly, &nfly, all) != 0)
+            status = 1;
     if (status == 0 && forwarding && check_forwarding(&scene, &sw) != 0)
         status = 1;
     if (o->gaps) {

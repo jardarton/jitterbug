@@ -149,7 +149,7 @@ nix develop -c cmake --build build --target demo_record
 
 ## Frame time
 
-Measured on 0.1.0 with `demo-headless` (CMake Release, Clang; wasm without SIMD) over the full loop on an AMD Ryzen 7 7700X (shared machine, upper bounds; see [docs/performance.md](../../docs/performance.md) for dedicated benchmark measurements):
+Measured on 0.1.0 with `demo-headless` (CMake Release, Clang; wasm without SIMD) over the full loop on an AMD Ryzen 7 7700X (shared machine, observations under background load; see [docs/performance.md](../../docs/performance.md) for dedicated benchmark measurements):
 
 | Scale | 1 thread | 16 threads | wasm32 (Node, 1 thread) |
 |---|---|---|---|
@@ -166,4 +166,4 @@ In 0.5.3 with WebAssembly threads (`JB_WASM_THREADS=ON`, SIMD on) on the same Ry
 | 3x | 15.08 / 15.23 (0.5.2: 15.04) | 15.27 / 15.08 | 12.02 / 11.79 | 10.48 / 10.45 | 8.89 / 8.91 |
 | 4x | 20.16 | 20.20 / 20.26 | — | — | 10.31 / 10.28 |
 
-At 3x in headless Chromium 157 (two rounds, ms/frame): single-threaded `14.83` / `14.88`, threaded 1 thread `14.85` / `14.78`, 2 threads `11.39` / `11.58`, 4 threads `10.08` / `10.11`, 8 threads `8.64` / `8.61`. The threaded module adds no overhead at 1 thread, and 12–16 threads stop improving (`8.79`–`9.31` ms at 3x under Node), which is why the page caps threads at 8. Scaling is bounded by ~6 ms/frame of single-threaded geometry and submission (about 8 ms serial and 7 ms parallel at 3x, matching native scaling; the terrain submits roughly 10,400 triangles per frame across ~80 visible chunks, most back-face culled). See [docs/performance.md](../../docs/performance.md#webassembly-threads-053) for the full tables and `jb-bench` figures.
+At 3x in headless Chromium 157 (two rounds, ms/frame): single-threaded `14.83` / `14.88`, threaded 1 thread `14.85` / `14.78`, 2 threads `11.39` / `11.58`, 4 threads `10.08` / `10.11`, 8 threads `8.64` / `8.61`. The threaded module adds no overhead at 1 thread, and 12–16 threads stop improving (`8.79`–`9.31` ms at 3x under Node), which is why the page caps threads at 8. In 0.5.3, scaling was bounded by ~6 ms/frame of single-threaded geometry and submission (about 8 ms serial and 7 ms parallel at 3x, matching native scaling; the terrain submits roughly 10,400 triangles per frame across ~80 visible chunks, most back-face culled). Since 0.8.2, mesh draws of 16 faces or more and eligible `jb_frame` widening runs share work across worker threads (WebAssembly has not yet been re-measured for 0.8.2). See [docs/performance.md](../../docs/performance.md#webassembly-threads-053) for the 0.5.3 WebAssembly tables and [docs/performance.md](../../docs/performance.md#mesh-geometry-and-frame-widening-on-worker-threads-082) for the 0.8.2 native software and Vulkan demo measurements.

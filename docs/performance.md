@@ -1,6 +1,6 @@
 # Performance
 
-Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as `wasm32` under Node and in headless Chromium, single-threaded and threaded) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; [Automatic polygon subdivision](#automatic-polygon-subdivision) was measured on 0.5.0; [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) compares 0.5.0 against 0.5.1 (with and without SIMD, plus the native effect on `jb-bench` and the demo); [WebAssembly threads (0.5.3)](#webassembly-threads-053) compares single-threaded and threaded WebAssembly across 1–8 threads (`examples/demo` under Node and headless Chromium 157, and `jb-bench` under Node); the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1 or 0.6.2); [Depth export (0.6.0)](#depth-export-060) compares 0.5.3 against 0.6.0 with depth export off and on (software, Vulkan `radv` and lavapipe); and [Vulkan performance (0.6.2)](#vulkan-performance-062) compares 0.6.1 against 0.6.2 on AMD `radv` and Mesa lavapipe with depth export off and on.
+Frame times of the software renderer (natively on Linux x86-64, Windows x86-64 and as `wasm32` under Node and in headless Chromium, single-threaded and threaded) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; [Automatic polygon subdivision](#automatic-polygon-subdivision) was measured on 0.5.0; [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) compares 0.5.0 against 0.5.1 (with and without SIMD, plus the native effect on `jb-bench` and the demo); [WebAssembly threads (0.5.3)](#webassembly-threads-053) compares single-threaded and threaded WebAssembly across 1–8 threads (`examples/demo` under Node and headless Chromium 157, and `jb-bench` under Node); the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1 or 0.6.2); [Depth export (0.6.0)](#depth-export-060) compares 0.5.3 against 0.6.0 with depth export off and on (software, Vulkan `radv` and lavapipe); [Vulkan performance (0.6.2)](#vulkan-performance-062) compares 0.6.1 against 0.6.2 on AMD `radv` and Mesa lavapipe with depth export off and on; and [Mesh geometry and frame widening on worker threads (0.8.2)](#mesh-geometry-and-frame-widening-on-worker-threads-082) compares 0.8.1 against 0.8.2 on `examples/demo` (software and Vulkan `radv`) and `jb-bench` (software).
 
 > **Note (0.2.0 / 0.5.1 / 0.5.3):** the desktop tables below were measured on 0.1.0 (without WebAssembly SIMD or threads) and the laptop tables on a pre-0.1 build; neither has been re-measured as a full matrix since. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged. For current WebAssembly figures (SIMD, no-SIMD, threaded, and the 2.1–7.2% single-threaded native speedup with options on in 0.5.1), see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) and [WebAssembly threads (0.5.3)](#webassembly-threads-053).
 
@@ -134,7 +134,7 @@ Note that `packages.bench` (`nix build .#bench`) builds with `JB_VULKAN=OFF`; `p
 
 ### `jb_frame` scanout share (desktop)
 
-`jb_frame` runs serially on the calling thread and writes 19.7 MB of RGBA at 8x (320x240). Median `jb_frame` time and share of the frame on `heavy`, options off:
+In 0.1.0, `jb_frame` ran serially on the calling thread and wrote 19.7 MB of RGBA at 8x (320x240) (since 0.8.2, the software backend widens 15-bit frames straight from its VRAM plane and shares widening of frames of 1 Mpx or more across worker threads; see [Mesh geometry and frame widening on worker threads (0.8.2)](#mesh-geometry-and-frame-widening-on-worker-threads-082)). Historical 0.1.0 median `jb_frame` time and share of the frame on `heavy`, options off:
 
 | Scale | 1 thread | auto (16) |
 |---|---:|---:|
@@ -241,7 +241,7 @@ Two isolated before-and-after measurements taken on the desktop when the fixes l
 
 ## Demo scene frame times (0.1.0)
 
-Measured on 0.1.0 with `demo-headless` (CMake Release, Clang; wasm built without SIMD) over the full 2,768-frame archipelago loop (~10,400 terrain triangles submitted to the GTE per frame from ~80 chunks, plus sea, pier, lighthouse, stones, trees, sky and haze) on the Ryzen 7 7700X desktop shared with other builds (so these are upper bounds; see [examples/demo/README.md](../examples/demo/README.md) and the 0.5.0 vs 0.5.1 WebAssembly demo comparison [below](#webassembly-050-vs-051)):
+Measured on 0.1.0 with `demo-headless` (CMake Release, Clang; wasm built without SIMD) over the full 2,768-frame archipelago loop (~10,400 terrain triangles submitted to the GTE per frame from ~80 chunks, plus sea, pier, lighthouse, stones, trees, sky and haze) on the Ryzen 7 7700X desktop shared with other builds (so these are upper bounds; see [examples/demo/README.md](../examples/demo/README.md), the 0.5.0 vs 0.5.1 WebAssembly demo comparison [below](#webassembly-050-vs-051), and the 0.8.2 native software and Vulkan demo comparison [below](#mesh-geometry-and-frame-widening-on-worker-threads-082)):
 
 | Scale | 1 thread | 16 threads | `wasm32`, Node, 1 thread |
 |---|---:|---:|---:|
@@ -358,7 +358,7 @@ The threaded module costs nothing at 1 thread compared with the single-threaded 
 | 4 threads | 10.08 / 10.11 |
 | 8 threads | 8.64 / 8.61 |
 
-**Why the demo scales less than `jb-bench`:** geometry and submission ran on one thread, taking about 6 ms per frame (since then, mesh faces run on the worker threads: [Mesh geometry and frame widening on worker threads](#mesh-geometry-and-frame-widening-on-worker-threads); not re-measured under WebAssembly). At 3x, a fit gives about 8 ms serial and 7 ms parallel. Native builds scale about the same (18.7 → 10.0 ms at 4x on 16 threads in the 0.1.0 table above), so the limit is the serial/parallel work split rather than WebAssembly. On the browser's main thread, Emscripten also busy-waits instead of calling `Atomics.wait`; because waits are frame-sized and the caller is worker 0, the cost is one core spinning.
+**Why the demo scaled less than `jb-bench` in 0.5.3:** at the time of those measurements, geometry and submission ran serially on one thread, taking about 6 ms per frame (at 3x, a fit gave about 8 ms serial and 7 ms parallel; native builds scaled about the same — 18.7 → 10.0 ms at 4x on 16 threads in the 0.1.0 table above — so the limit was the serial/parallel work split rather than WebAssembly). Since 0.8.2, mesh draws of 16 faces or more run their faces on worker threads and `jb_frame` shares widening of frames of 1 Mpx or more across workers ([Mesh geometry and frame widening on worker threads (0.8.2)](#mesh-geometry-and-frame-widening-on-worker-threads-082)); WebAssembly has not yet been re-measured for 0.8.2. On a browser's main thread, Emscripten also busy-waits instead of calling `Atomics.wait`; because waits are frame-sized (or per-draw for parallel meshes) and the caller is worker 0, the cost is one core spinning.
 
 ### `jb-bench` in WebAssembly (Node), ms/frame
 
@@ -533,14 +533,14 @@ Remaining planned Vulkan performance work (see [todo.md](../todo.md)):
 
 ## Summary and limits
 
-The first three bullets summarise the historical software tables (0.1.0 desktop and pre-0.1 laptop) above; see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) and [WebAssembly threads (0.5.3)](#webassembly-threads-053) for current WebAssembly figures and [Vulkan backend](#vulkan-backend) for Vulkan figures.
+The first three bullets summarise the historical software tables (0.1.0 desktop and pre-0.1 laptop) above; see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) and [WebAssembly threads (0.5.3)](#webassembly-threads-053) for WebAssembly figures, [Vulkan backend](#vulkan-backend) and [Vulkan performance (0.6.2)](#vulkan-performance-062) for Vulkan figures, and [Mesh geometry and frame widening on worker threads (0.8.2)](#mesh-geometry-and-frame-widening-on-worker-threads-082) for 0.8.2 parallel mesh geometry and `jb_frame` widening figures.
 
 - **Thread scaling (historical software tables):** large scales scale cleanly up to physical core count (`heavy` off at 8x reaches 5.1x speedup on 8 threads of the desktop, `fill` off 6.3x; with options on, 5.5x and 6.9x on 8 threads, rising to 6.1x and 8.2x on 16). SMT threads add little with console options off (at most ~6%, with small regressions at lower scales under background load) and roughly 8–21% with options on at 3x–8x. At 1x, serial work (caller geometry, queue bookkeeping and `jb_frame`) caps `heavy` speedup under 2x.
 - **Options overhead (historical software tables, 0.1.0):** enabling both `precise_vertices` and `perspective_correct` added roughly 22–33% on `heavy` at 2x–8x (53% at 1x) on 1 thread, and 65–90% on `fill` at 2x–8x (123% at 1x) before 0.2.0 switched perspective-correct texturing to exact integer arithmetic (see the 0.2.0 note at the top of this page).
 - **60 fps envelope (16.7 ms budget, `heavy`, options off, historical software tables):**
   - Desktop (0.1.0): 4x on 1 thread (10.8 ms), 8x on 4+ threads (11.2 ms on 4); wasm32 under Node holds 1x–3x (9.0 ms at 3x).
   - Laptop (pre-0.1): 3x on 1 thread (14.7 ms), 4x on 2+ threads (13.7 ms on 2, 7.8 ms on 4), 6x on 4–8 threads (16.0 / 13.9 ms), while 8x peaks at 42 fps (23.8 ms); wasm32 under Node holds 1x and 2x (12.3 ms at 2x), not 3x (21.3 ms).
-- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, the 0.5.0 vs 0.5.1 and 0.5.3 desktop WebAssembly measurements, the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1, the 0.6.0 depth-export runs on software, `radv` and lavapipe, and the 0.6.1 vs 0.6.2 Vulkan comparison on `radv` and lavapipe) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1, 0.6.0 or 0.6.2) — with no arm64 hardware, no macOS machine, no Firefox/Safari browser and no mobile device measured; `jb-bench` workloads are synthetic; browser canvas upload time is not included in the Node runs (the headless Chromium 157 demo table includes the page's canvas draw loop); the 0.1.0 desktop software `jb-bench` runs, the 0.5.0 vs 0.5.1 comparison, the 0.5.3 WebAssembly thread runs, the 0.6.0 depth-export runs and the 0.6.1 vs 0.6.2 Vulkan runs were taken while the machine carried other background work (load average ~3–5 on 0.1.0, ~5–6 on 0.5.0 vs 0.5.1, 6–12 on 0.5.3, 7–14 on 0.6.0, and 1-minute load average 5.7–9.0 on 0.6.2 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.
+- **Limits of these numbers:** only three x86-64 machines are covered across this page — two Linux machines (the 0.1.0 desktop and pre-0.1 laptop software tables, the 0.5.0 vs 0.5.1 and 0.5.3 desktop WebAssembly measurements, the desktop `radv` comparisons of 0.3.1 against `main` at `e158784` and 0.4.0 against 0.4.1, the 0.6.0 depth-export runs on software, `radv` and lavapipe, the 0.6.1 vs 0.6.2 Vulkan comparison on `radv` and lavapipe, and the 0.8.1 vs 0.8.2 parallel mesh-geometry and widening runs on software and `radv`) and one Windows 10 laptop (0.3.2 software and 0.3.1 vs 0.3.2 NVIDIA GTX 1050 Ti figures, measured while charging from 12% and not yet re-measured for 0.4.1, 0.6.0, 0.6.2 or 0.8.2) — with no arm64 hardware, no macOS machine, no Firefox/Safari browser and no mobile device measured; WebAssembly has not yet been re-measured for 0.8.2; `jb-bench` workloads are synthetic; browser canvas upload time is not included in the Node runs (the headless Chromium 157 demo table includes the page's canvas draw loop); the 0.1.0 desktop software `jb-bench` runs, the 0.5.0 vs 0.5.1 comparison, the 0.5.3 WebAssembly thread runs, the 0.6.0 depth-export runs, the 0.6.1 vs 0.6.2 Vulkan runs and the 0.8.1 vs 0.8.2 runs were taken while the machine carried other background work (load average ~3–5 on 0.1.0, ~5–6 on 0.5.0 vs 0.5.1, 6–12 on 0.5.3, 7–14 on 0.6.0, 1-minute load average 5.7–9.0 on 0.6.2, and 7.3–24.1 / 11–43 / 15.7–23.1 on 0.8.2 on 16 logical CPUs); and the laptop tables still come from an earlier pre-0.1 build before the conformance fixes.
 
 ## Depth export (0.6.0)
 
@@ -668,34 +668,41 @@ Max round-to-round spread: 5.5%.
 
 Max round-to-round spread: 18.4% (lavapipe's 1x rows are noise).
 
-## Mesh geometry and frame widening on worker threads
+## Mesh geometry and frame widening on worker threads (0.8.2)
 
-Unreleased (after 0.8.1). A mesh draw of 16 faces or more on a context with more than one thread splits its faces between worker threads, and `jb_frame` shares the widening of frames of 1 Mpx or more between them ([design.md](design.md#software-backend-and-threading), [determinism.md](determinism.md#how-the-code-keeps-it)). Pixels and every stored hash are unchanged.
+0.8.2 moves two previously serial stages onto worker threads without changing the public API, ABI, pixels, exported depths, debug draw IDs, frame statistics or stored hashes ([docs/design.md](design.md#software-backend-and-threading), [docs/determinism.md](determinism.md#how-the-code-keeps-it)):
 
-- **Machine and load:** AMD Ryzen 7 7700X (8 cores, 16 threads) with Radeon 610M (RADV), Linux 6.18.66. The machine was shared and heavily loaded: load average at the start of the demo runs 7.3–24.1 (median 18.7), 11–43 during the `jb-bench` runs, 15.7–23.1 during the Vulkan runs. These are observations, not exact figures.
-- **Builds:** Release, no `-march`, `JB_WERROR=ON`, GCC 16.2.0 and Clang 21.1.8 from `nix develop`. Before: `1bdbac0` (0.8.1 plus a test fix). After: the change described here.
-- **Demo method:** a driver calling `dm_scene_draw` and `dm_scene_frame` directly (console switches, no subdivision), 20 warm-up frames, then 346 frames (every 8th frame of the 2,768-frame loop) at 1x and 3x and 120 frames (every 23rd) at 8x, timed with `CLOCK_MONOTONIC`; three interleaved rounds (scale, threads, before/after), best round reported. "Mesh draws" is the time inside `jb_draw_mesh_ex`; "`jb_frame` serial" is `jb_frame` minus the time its rasterising pool jobs took (scanout and widening, plus the shared widening after).
-- **`jb-bench` method:** `--workloads first-light,heavy,fill --scales 3,4,8 --threads 1,8,16 --options off --frames 60 --warmup 5 --max-time 3`, before and after interleaved, two rounds, minimum of the medians.
+- **Parallel mesh geometry:** `jb_draw_mesh` and `jb_draw_mesh_ex` calls of 16 faces or more on a context with more than one thread split their faces across worker threads in chunks and replay the captured records in face order on the calling thread before the call returns. Software contexts borrow their rasterising pool; Vulkan contexts create a lazy context-owned worker pool sized by `jb_config.threads` / `jb_set_threads`.
+- **Direct and parallel `jb_frame` widening:** the software backend now widens shown 15-bit frames straight from its VRAM plane (`scanout_rgba`) instead of copying the 15-bit frame first (matching Vulkan), and frames of 1 Mpx (`2^20` pixels; 4x and above at 320x240) or more share their rows across the context's workers on both backends.
 
-### Where the time went before (demo, 3x, 8 threads, GCC)
+### Method and conditions
 
-Measured with the same driver (wrapping the calls) and `perf` (`task-clock:u`, frame-pointer call graphs, the calling thread):
+- **Machine and load:** AMD Ryzen 7 7700X (8 cores, 16 threads) with integrated AMD Radeon 610M (`radv`), Linux 6.18.66. The machine was shared and heavily loaded throughout: 1-minute load average at the start of runs was `7.3–24.1` (median `18.7`) for the software demo runs, `11–43` for the `jb-bench` runs, and `15.7–23.1` (median `19.6`) for the Vulkan demo runs. Treat every figure below as an observation rather than an exact measurement.
+- **Builds:** Release, no `-march`, `JB_WERROR=ON`, built with GCC 16.2.0 and Clang 21.1.8 from `nix develop`. **Before:** `1bdbac0` (0.8.1 plus a test fix). **After:** the 0.8.2 parallel mesh-geometry and widening implementation.
+- **Demo method:** a standalone driver calling `dm_scene_draw` and `dm_scene_frame` directly (console switches, no subdivision) with `-Wl,--wrap` hooks around the API and pool calls; 20 warm-up frames, then 346 timed frames (every 8th frame of the 2,768-frame loop) at 1x and 3x and 120 timed frames (every 23rd) at 8x, measured with `CLOCK_MONOTONIC`. Three interleaved rounds (scale, threads, before/after) for software and two interleaved rounds for Vulkan; the best round is reported. "Mesh draws" is total time inside `jb_draw_mesh_ex`; "`jb_frame` serial" on software is `jb_frame` minus the time spent in `jbi_pool_run` rasterising jobs (so it covers scanout and widening — including the shared widening job after 0.8.2 — and, on 1 thread where `jbi_pool_run` is not used, software rasterising on the calling thread as well).
+- **`jb-bench` method:** `--workloads first-light,heavy,fill --scales 3,4,8 --threads 1,8,16 --options off --frames 60 --warmup 5 --max-time 3`, before and after interleaved, two rounds, reporting the minimum of the per-round medians.
+
+### Where caller time went before (demo, 3x, 8 threads, GCC)
+
+Measured with the same wrapped driver (best of two baseline rounds) and `perf` (`-e task-clock:u --call-graph fp`, filtered to the calling thread):
 
 | Part | ms per frame |
 |---|---:|
 | Whole frame | 7.06 |
 | `jb_draw_mesh_ex` (282 calls, about 12,500 faces, about 5,500 records) | 3.71 |
-| of which per-face geometry (`jbi_geom_face`: GTE, lighting, clipping) | about 2.6 |
-| of which splitter and record creation (`jbi_draw3d_add_face`) | about 0.95 |
-| of which per-draw checks and set-up, statistics, debug IDs | about 0.14 |
+| — of which per-face geometry (`jbi_geom_face`: GTE, lighting, clipping) | about 2.6 |
+| — of which splitter and record creation (`jbi_draw3d_add_face`) | about 0.95 |
+| — of which per-draw checks and set-up, statistics, debug IDs | about 0.14 |
 | The demo's own work and palette writes | about 0.55 |
 | `jb_end_frame` (ordering-table walk: GP0 words, decode, queue policy, set-up) | 0.55 |
 | `jb_frame` rasterising (worker pool) | 1.99 |
 | `jb_frame` scanout and widening (serial) | 0.26 |
 
-The workers were idle for about 5.0 ms of the 7.06 ms (71%); at 1x for 91% of the frame. At 8x the serial scanout and widening were 2.0–2.3 ms (about 55% widening and 45% copying the 15-bit frame).
+Before 0.8.2, the worker pool sat idle for about 5.0 ms of the 7.06 ms frame (71%), and for 91% of the frame at 1x. At 8x, serial scanout and widening took 2.0–2.3 ms (about 55% widening and 45% copying the 15-bit frame).
 
 ### Demo, software backend, ms per frame
+
+Best of three interleaved rounds (load average 7.3–24.1, median 18.7):
 
 | Compiler | Scale | Threads | Frame before | Frame after | Speed-up | Mesh draws before | Mesh draws after | `jb_frame` serial before | `jb_frame` serial after |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -722,13 +729,13 @@ The workers were idle for about 5.0 ms of the 7.06 ms (71%); at 1x for 91% of th
 | gcc | 8x | 8 | 20.19 | 17.20 | 1.17x | 4.67 | 1.85 | 2.51 | 1.03 |
 | gcc | 8x | 16 | 24.24 | 21.77 | 1.11x | 5.16 | 2.23 | 2.83 | 1.14 |
 
-The one-thread rows take the unchanged serial path; their 3–7% differences are load. Six alternating runs of 1x on one thread (GCC) gave best frames of 5.52 ms before and 5.54 ms after (mesh draws 3.57 and 3.61 ms).
+The 1-thread rows take the unchanged serial geometry path; their 3–7% variation is background-load noise (six alternating GCC runs at 1x on 1 thread gave best frames of 5.52 ms before and 5.54 ms after, with mesh draws 3.57 and 3.61 ms). On 1 thread at 3x, software rasterising runs on the calling thread outside `jbi_pool_run`, so it appears inside the "`jb_frame` serial" column.
 
-At 3x with 8 threads the mesh draws went from about 4.0 ms to 1.5 ms. What remains of them on the calling thread is the in-order replay of the captured records (about 0.5 ms), per-draw set-up and job start (282 draws a frame, 44 faces each on average, so each job is short), and the calling thread's own share of the faces.
+At 3x on 8 threads (Clang), mesh draw time dropped from 4.02 ms to 1.49 ms (whole frame 7.29 → 4.70 ms, 1.55x); at 8x on 8 threads, parallel mesh geometry and parallel widening together cut the frame from 16.38 to 12.74 ms (1.29x), with `jb_frame` scanout and widening dropping from 2.00 to 0.85 ms. What remains of mesh draws on the calling thread is the in-order replay of captured records (about 0.5 ms), per-draw set-up and job start/close across 282 draws per frame (44 faces on average, so each job is short), and the calling thread's own share of the faces.
 
 ### `jb-bench`, software backend, GCC, ms per frame
 
-`jb-bench`'s workloads use the console-level API, so only `jb_frame` changes: the software backend widens straight from its VRAM plane at every scale, and at 4x and 8x (1.2 and 4.9 Mpx) the rows are shared between the workers.
+`jb-bench`'s workloads use the console-level API rather than `jb_draw_mesh`, so only `jb_frame` changes: the software backend widens straight from its VRAM plane at every scale, and at 4x and 8x (1.2 and 4.9 Mpx) the rows are shared across worker threads. Minimum of per-round medians over two interleaved rounds (load average 11–43):
 
 | Workload | Scale | Threads | Frame before | Frame after | `jb_frame` before | `jb_frame` after |
 |---|---|---|---:|---:|---:|---:|
@@ -760,11 +767,11 @@ At 3x with 8 threads the mesh draws went from about 4.0 ms to 1.5 ms. What remai
 | `fill` | 8x | 8 | 17.08 | 16.01 | 1.92 | 0.82 |
 | `fill` | 8x | 16 | 13.88 | 12.95 | 1.88 | 0.78 |
 
-Clang showed the same pattern. Its second "after" round ran at load average 31–43 and was discarded; three further alternating rounds gave, best of each: `fill` 8x 8 threads 16.69 → 15.43 ms (`jb_frame` 2.00 → 0.84 ms), `heavy` 8x 8 threads 11.21 → 10.14 ms (`jb_frame` 1.78 → 0.80 ms), `fill` 3x 1 thread 9.94 → 9.90 ms.
+Clang showed the same pattern. Its second "after" round ran at load average 31–43 and was discarded; three further alternating rounds gave, best of each: `fill` 8x on 8 threads `16.69 → 15.43` ms (`jb_frame` `2.00 → 0.84` ms), `heavy` 8x on 8 threads `11.21 → 10.14` ms (`jb_frame` `1.78 → 0.80` ms), and `fill` 3x on 1 thread `9.94 → 9.90` ms.
 
-### Demo on Vulkan (RADV, Radeon 610M), GCC, ms per frame
+### Demo on Vulkan (`radv`, Radeon 610M), GCC, ms per frame
 
-Vulkan contexts now get a pool of their own for mesh faces and widening, sized by `jb_config.threads`; with one thread nothing changes. Two interleaved rounds, best reported:
+Vulkan contexts now create a lazy context-owned worker pool for mesh faces and large `jb_frame` widening, sized by `jb_config.threads` / `jb_set_threads`; at 1 thread nothing changes. Best of two interleaved rounds (load average 15.7–23.1, median 19.6):
 
 | Compiler | Scale | Threads | Frame before | Frame after | Speed-up | Mesh draws before | Mesh draws after | `jb_frame` before | `jb_frame` after |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -775,10 +782,10 @@ Vulkan contexts now get a pool of their own for mesh faces and widening, sized b
 | gcc | 8x | 1 | 26.06 | 26.35 | 0.99x | 5.34 | 5.45 | 17.84 | 17.94 |
 | gcc | 8x | 8 | 26.47 | 22.58 | 1.17x | 5.52 | 2.08 | 17.98 | 17.34 |
 
-On Vulkan "`jb_frame`" is the whole call, mostly waiting for the device and reading back; at 8x with 8 threads it went from 17.98 to 17.34 ms with the widening shared.
+On Vulkan, "`jb_frame`" is the whole call, dominated by GPU wait and read-back; at 8x on 8 threads, parallel widening cut it from 17.98 to 17.34 ms while parallel mesh geometry cut mesh draws from 5.52 to 2.08 ms.
 
 ### What still runs on one thread
 
-- The ordering-table walk in `jb_end_frame` (about 0.55 ms for the demo), and console-level `jb_prim_*` submission, which is most of `jb-bench`'s single-thread time at 1x. Rasterising queued batches while the caller keeps submitting would overlap these; it needs the queue policy to track batches in flight and is not done.
-- Per-draw costs of mesh draws: the demo makes 282 draws a frame, and each one starts and closes a pool job and replays its records in order. Batching consecutive draws would need meshes to stay valid after `jb_draw_mesh` returns and a full frame to be reported later than the call that filled it, so it would need an opt-in API.
-- The program's own work.
+- **Ordering-table walk and console-level submission:** the walk in `jb_end_frame` (about 0.55 ms on the demo) and console-level `jb_prim_*` submission (most of `jb-bench`'s single-threaded share at 1x) remain serial on the calling thread. Pipelining rasterisation of queued batches while the caller continues submitting would overlap these, and requires the shared queue policy (`src/raster/policy.c`) to track batches in flight (not yet implemented; see [todo.md](../todo.md)).
+- **Per-draw mesh overhead:** the demo makes 282 mesh draws per frame, each starting and closing an ordered pool job and replaying its captured records in order. Batching consecutive mesh draws would remove that per-draw overhead, but would require meshes to stay live past `jb_draw_mesh` and defer full-frame errors past the call that filled the frame, so it would need an opt-in API.
+- **The host program's own work.**

@@ -473,8 +473,29 @@ if(TARGET jitterbug_vk)
       list(APPEND _jb_vk_fake_tests api_backend_no_devices api_backend_no_int64
         api_backend_limit)
     endif()
+    # api_backend_moltenvk (macOS): api_backend_vulkan with MoltenVK itself
+    # opened as the loader, as the backend opens it where no loader is
+    # installed (src/vk/loader.c), when JB_VK_TEST_ICD is MoltenVK's
+    # manifest. With no loader there are no layers: no validation.
+    set(_jb_vk_direct_test "")
+    if(APPLE AND NOT _jb_vk_icd STREQUAL "" AND EXISTS "${_jb_vk_icd}")
+      file(READ "${_jb_vk_icd}" _jb_icd_json)
+      string(JSON _jb_icd_lib ERROR_VARIABLE _jb_icd_err GET "${_jb_icd_json}" ICD library_path)
+      if(_jb_icd_err STREQUAL "NOTFOUND" AND _jb_icd_lib MATCHES "libMoltenVK\\.dylib$")
+        if(NOT IS_ABSOLUTE "${_jb_icd_lib}")
+          get_filename_component(_jb_icd_dir "${_jb_vk_icd}" DIRECTORY)
+          set(_jb_icd_lib "${_jb_icd_dir}/${_jb_icd_lib}")
+        endif()
+        add_test(NAME api_backend_moltenvk
+          COMMAND test_api_backend vulkan "${_jb_vk_api_name}")
+        set_tests_properties(api_backend_moltenvk PROPERTIES ENVIRONMENT
+          "${_jb_vk_env};JB_VULKAN_LOADER=${_jb_icd_lib}")
+        set(_jb_vk_direct_test api_backend_moltenvk)
+      endif()
+    endif()
     set(_jb_vk_api_tests api_backend_no_driver api_backend_no_device api_backend_vulkan
-      api_backend_devices api_backend_devices_env ${_jb_vk_entry_test} ${_jb_vk_fake_tests})
+      api_backend_devices api_backend_devices_env ${_jb_vk_entry_test} ${_jb_vk_fake_tests}
+      ${_jb_vk_direct_test})
     set_tests_properties(${_jb_vk_api_tests} PROPERTIES
       FAIL_REGULAR_EXPRESSION "Vulkan validation error")
     if(_jb_vk_env_mod)

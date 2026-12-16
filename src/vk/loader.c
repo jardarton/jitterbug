@@ -85,9 +85,13 @@ static int open_loader(jbi_vk_device *d, const char *name)
 
     /* The one named, by the options or JB_VULKAN_LOADER (include/
        jitterbug_vk.h), as the platform finds a library; else the
-       platform's own by its names (on Windows, System32's alone:
-       dynlib.h), then the build's (CMake JB_VULKAN_LOADER_DEFAULT): where
-       the loader is on no library path, as in a Nix store. */
+       platform's own by its names (on Windows, System32's alone; on macOS
+       where loaders are installed: dynlib.h), then the build's (CMake
+       JB_VULKAN_LOADER_DEFAULT): where the loader is on no library path,
+       as in a Nix store. On macOS, with no loader anywhere, MoltenVK
+       itself, which has vkGetInstanceProcAddr as a loader does and is
+       often installed or bundled alone (Homebrew's molten-vk, an app's
+       Frameworks): its one device then, with no layers. */
     if (name != NULL) {
         d->lib = jbi_dynlib_open(name);
         said = name;
@@ -101,6 +105,13 @@ static int open_loader(jbi_vk_device *d, const char *name)
 #ifdef JBI_VK_LOADER_DEFAULT
         if (d->lib == NULL)
             d->lib = jbi_dynlib_open(JBI_VK_LOADER_DEFAULT);
+#endif
+#ifdef __APPLE__
+        if (d->lib == NULL) {
+            d->lib = jbi_dynlib_open_system("libMoltenVK.dylib");
+            if (d->lib != NULL)
+                jbi_vk_log(d, "jitterbug: no Vulkan loader; MoltenVK opened directly");
+        }
 #endif
     }
     if (d->lib == NULL) {

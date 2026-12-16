@@ -6,6 +6,9 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L /* dlopen */
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE /* RTLD_NODELETE, which <dlfcn.h> hides under _POSIX_C_SOURCE alone */
+#endif
 
 #include "vk/dynlib.h"
 
@@ -172,10 +175,48 @@ void *jbi_dynlib_open(const char *name)
     return dlopen(name, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
 }
 
+#ifdef __APPLE__
+/*
+ * On macOS, by the places a loader is installed, never by the name alone:
+ * dyld (macOS 27) looks for a bare name in the current directory, the
+ * program's LC_RPATHs and /usr/lib alone (and DYLD_LIBRARY_PATH and
+ * DYLD_FALLBACK_LIBRARY_PATH where set), so it would take a library of
+ * that name from whatever directory the program was started in and miss
+ * every usual install. In order: @rpath/name, the LC_RPATHs of the program
+ * and of jitterbug_vk where shared (an app bundle's Contents/Frameworks,
+ * and DYLD_LIBRARY_PATH, which dyld tries first for any path, as the
+ * Vulkan SDK's setup-env.sh sets it); /usr/local/lib (the LunarG Vulkan
+ * SDK's system install, and Homebrew on Intel); /opt/homebrew/lib
+ * (Homebrew on Apple silicon).
+ */
+void *jbi_dynlib_open_system(const char *name)
+{
+    /* Not static: a table of pointers would be relocated data, which the
+       library keeps none of (tests/exports.cmake). */
+    const char *const dirs[] = {"@rpath/", "/usr/local/lib/", "/opt/homebrew/lib/"};
+    char path[256];
+    size_t n = strlen(name);
+
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i) {
+        size_t d = strlen(dirs[i]);
+        void *lib;
+
+        if (d + n >= sizeof path)
+            continue;
+        memcpy(path, dirs[i], d);
+        memcpy(path + d, name, n + 1);
+        lib = jbi_dynlib_open(path);
+        if (lib != NULL)
+            return lib;
+    }
+    return NULL;
+}
+#else
 void *jbi_dynlib_open_system(const char *name)
 {
     return jbi_dynlib_open(name);
 }
+#endif
 
 int jbi_dynlib_open_env(const char *var, void **lib)
 {

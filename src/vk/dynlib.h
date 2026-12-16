@@ -28,8 +28,10 @@ void *jbi_dynlib_open(const char *name);
    System32, redirected for a 32-bit process as any of its loads are) and
    checked to be that file once loaded, never one of that name from the
    program's or the current directory or PATH, where anyone may have put
-   a vulkan-1.dll, nor one already loaded from elsewhere; elsewhere as
-   jbi_dynlib_open. */
+   a vulkan-1.dll, nor one already loaded from elsewhere; on macOS the
+   file of that name in the program's LC_RPATHs (@rpath), /usr/local/lib
+   or /opt/homebrew/lib, never in the current directory (dynlib.c);
+   elsewhere as jbi_dynlib_open. */
 void *jbi_dynlib_open_system(const char *name);
 
 /* The library the environment variable `var` names, as jbi_dynlib_open

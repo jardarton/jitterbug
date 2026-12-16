@@ -1067,6 +1067,99 @@
           };
         };
 
+      # macOS: the Vulkan backend on MoltenVK, Vulkan on the Mac's own GPU
+      # through Metal (Apple silicon: aarch64-darwin).
+      darwinVk = rec {
+        # nixpkgs' MoltenVK 1.4.2 is built against nixpkgs' SPIRV-Cross,
+        # newer than the revision MoltenVK pins (its
+        # ExternalRevisions/SPIRV-Cross_repo_revision), whose
+        # CompilerMSL::Options MoltenVK's cache serialisation no longer
+        # covers: every vkCreateInstance then prints "[MVK-BUILD-ERROR]
+        # Cereal serialization Archive ..." to stdout, into what the tools'
+        # tests compare (jb-view's JSON). This one is built against that
+        # revision. A new MoltenVK pins another: the assertion asks for it.
+        moltenvk =
+          pkgs:
+          assert lib.assertMsg (pkgs.moltenvk.version == "1.4.2")
+            "flake.nix: MoltenVK ${pkgs.moltenvk.version}: update darwinVk's SPIRV-Cross revision to its ExternalRevisions/SPIRV-Cross_repo_revision";
+          pkgs.moltenvk.override {
+            spirv-cross = pkgs.spirv-cross.overrideAttrs {
+              version = "1.4.2-moltenvk";
+              src = pkgs.fetchFromGitHub {
+                owner = "KhronosGroup";
+                repo = "SPIRV-Cross";
+                rev = "6c09849fe88c48eaed08413aa022aaa136a3a057";
+                hash = "sha256-HjAVP+yMeybM8VQQO3aKmuxpvjA03EGjKUPWVQKoRuc=";
+              };
+            };
+          };
+        # Its driver manifest, which the tests load alone (JB_VK_TEST_ICD).
+        icd = pkgs: "${moltenvk pkgs}/share/vulkan/icd.d/MoltenVK_icd.json";
+        # Every Vulkan test on the Mac's GPU (JB_VK_TEST_DEVICE=Apple: any
+        # Apple GPU's name begins with it) through MoltenVK, with Khronos'
+        # validation layer: ctest -L vk, the device programs (vk_smoke,
+        # vk_backend, vk_wide, vk_entry) and api_backend_* (the fake
+        # loader's devices, and MoltenVK opened as the loader). It needs the
+        # GPU, which a build reaches where Nix's sandbox is off, macOS's
+        # default (`nix config show sandbox`: false).
+        check =
+          pkgs:
+          pkgs.clangStdenv.mkDerivation {
+            pname = "jitterbug-vk-moltenvk";
+            inherit version src;
+            nativeBuildInputs = [
+              pkgs.cmake
+              pkgs.ninja
+              pkgs.glslang
+              # jb-view's JSON tests.
+              pkgs.python3
+            ];
+            buildInputs = [
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+            ];
+            cmakeFlags = [
+              (lib.cmakeBool "JB_WERROR" true)
+              (lib.cmakeBool "JB_TESTS" true)
+              (lib.cmakeBool "JB_TOOLS" true)
+              (lib.cmakeBool "JB_EXAMPLES" true)
+              (lib.cmakeFeature "JB_VULKAN" "ON")
+              (lib.cmakeFeature "JB_VK_TEST_DEVICE" "Apple")
+              (lib.cmakeFeature "JB_VK_TEST_ICD" (icd pkgs))
+              (lib.cmakeFeature "JB_VK_TEST_VALIDATION" "ON")
+              (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
+              (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" "${pkgs.vulkan-loader}/lib/libvulkan.1.dylib")
+            ];
+            doCheck = true;
+            nativeCheckInputs = [ pkgs.vulkan-validation-layers ];
+            checkPhase = ''
+              runHook preCheck
+              # Metal's shader cache.
+              export HOME=$TMPDIR
+              ctest -L vk --output-on-failure -j $NIX_BUILD_CORES 2>&1 | tee vk.log
+              [ "''${PIPESTATUS[0]}" = 0 ]
+              ctest -R '^(vk_smoke|vk_backend_[0-9]+|vk_wide|vk_entry|api_backend_.*)$' \
+                --output-on-failure -j $NIX_BUILD_CORES 2>&1 | tee device.log
+              [ "''${PIPESTATUS[0]}" = 0 ]
+              # On the GPU, and with MoltenVK as the loader too.
+              grep -Eq "api_backend_moltenvk +\.+ +Passed" device.log
+              grep -Eq "vk_backend_1 +\.+ +Passed" device.log
+              runHook postCheck
+            '';
+            installPhase = ''
+              runHook preInstall
+              mkdir -p $out
+              cp vk.log device.log $out/
+              runHook postInstall
+            '';
+            meta = {
+              description = "jitterbug's Vulkan tests on the Mac's GPU through MoltenVK";
+              license = lib.licenses.zlib;
+              platforms = [ "aarch64-darwin" ];
+            };
+          };
+      };
+
       # An example's web page, ready to serve from any static directory
       # (packages.first-light-web, packages.demo-web): index.html, the
       # single-threaded module (PAGE.js and .wasm), the threaded one
@@ -1509,6 +1602,12 @@
         // lib.optionalAttrs pkgs.stdenv.buildPlatform.isx86_64 {
           windows-vk-tests = windowsPackage pkgs;
         }
+        # macOS: the MoltenVK the Vulkan tests run on (darwinVk), whose
+        # share/vulkan/icd.d/MoltenVK_icd.json a build gives
+        # JB_VK_TEST_ICD.
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          moltenvk = darwinVk.moltenvk pkgs;
+        }
       );
 
       # Everything `nix flake check` builds. packages.quick-check is the
@@ -1595,6 +1694,11 @@
           # The Windows build (tools/windows), its software tests under
           # Wine.
           windows = windows pkgs;
+        }
+        # macOS on Apple silicon: every Vulkan test on the GPU through
+        # MoltenVK (darwinVk; Nix's sandbox off, as macOS has it).
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-darwin") {
+          vk-moltenvk = darwinVk.check pkgs;
         }
       );
 

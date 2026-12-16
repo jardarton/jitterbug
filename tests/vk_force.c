@@ -3,7 +3,10 @@
  * API alone (the stored-hash scenes, the examples' headless runners), so
  * that they run on Vulkan unchanged. Linked with -Wl,--wrap=jb_create (the
  * jb_vk_force library, tests/CMakeLists.txt): every call of jb_create in
- * the program comes here.
+ * the program comes here. Apple's ld has no --wrap: there the
+ * __wrap_ functions below are compiled as jb_create and jb_destroy
+ * themselves, and the __real_ ones are the library's from a renamed copy
+ * of its source (vk_force_real.c).
  *
  * Every context, at any scale, is made on Vulkan through the public API, as
  * a program asks for it: the program's configuration with jb_config.backend

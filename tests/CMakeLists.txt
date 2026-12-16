@@ -197,7 +197,14 @@ if(_jb_vk_tests)
   set(_jb_vk_env_mod "")
   if(Vulkan_LIBRARY)
     get_filename_component(_jb_vk_loader_dir "${Vulkan_LIBRARY}" DIRECTORY)
-    list(APPEND _jb_vk_env_mod "LD_LIBRARY_PATH=path_list_prepend:${_jb_vk_loader_dir}")
+    # macOS: dyld's DYLD_LIBRARY_PATH, tried first for any library a
+    # program opens (src/vk/dynlib.c), as the Vulkan SDK's setup-env.sh
+    # sets it.
+    if(APPLE)
+      list(APPEND _jb_vk_env_mod "DYLD_LIBRARY_PATH=path_list_prepend:${_jb_vk_loader_dir}")
+    else()
+      list(APPEND _jb_vk_env_mod "LD_LIBRARY_PATH=path_list_prepend:${_jb_vk_loader_dir}")
+    endif()
   endif()
   # Validation: always with synchronisation validation: a layer that can
   # enable it through neither VK_EXT_layer_settings nor
@@ -249,6 +256,10 @@ if(_jb_vk_tests AND TARGET Vulkan::Vulkan)
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   add_test(NAME vk_smoke COMMAND test_vk_smoke)
   set_tests_properties(vk_smoke PROPERTIES ENVIRONMENT "${_jb_vk_env}")
+elseif(_jb_vk_tests)
+  # It links the loader, which the backend and its other tests open
+  # themselves: they run without it.
+  message(STATUS "No Vulkan loader library found (Vulkan_LIBRARY): vk_smoke not built")
 elseif(JB_HAVE_VULKAN)
   message(STATUS "Neither JB_LAVAPIPE_ICD nor JB_VK_TEST_DEVICE set: skipping the Vulkan tests")
 endif()
@@ -390,7 +401,7 @@ if(TARGET jitterbug_vk)
     #   api_backend_limit       its storage buffers hold 5 MB: 3x is
     #                           unsupported at creation and as a resize,
     #                           which keeps the old scale and pixels
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
       add_library(jb_vk_fake_loader MODULE vk_fake_loader.c)
       target_include_directories(jb_vk_fake_loader SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
       target_link_libraries(jb_vk_fake_loader PRIVATE ${CMAKE_DL_LIBS})
@@ -2435,13 +2446,23 @@ endif()
 # Windows package, tools/windows).
 if(JB_HAVE_VULKAN AND NOT BUILD_SHARED_LIBS AND NOT MSVC
     AND ((_jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED") OR JB_VK_TEST_PROGRAMS))
-  add_library(jb_vk_force STATIC vk_force.c)
+  if(APPLE)
+    # Apple's ld has no --wrap: vk_force.c's wrappers are jb_create and
+    # jb_destroy themselves, and the library's own, renamed, come from a
+    # copy of src/api/create.c (vk_force_real.c), both linked as objects
+    # (an object library) so that they come before the library's.
+    add_library(jb_vk_force OBJECT vk_force.c vk_force_real.c)
+    set_source_files_properties(vk_force.c PROPERTIES COMPILE_DEFINITIONS
+      "__wrap_jb_create=jb_create;__wrap_jb_destroy=jb_destroy")
+  else()
+    add_library(jb_vk_force STATIC vk_force.c)
+    target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create -Wl,--wrap=jb_destroy)
+  endif()
   set_target_properties(jb_vk_force PROPERTIES
     C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   target_include_directories(jb_vk_force PRIVATE
     ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(jb_vk_force PRIVATE jb_build_flags PUBLIC jitterbug jitterbug_vk)
-  target_link_options(jb_vk_force INTERFACE -Wl,--wrap=jb_create -Wl,--wrap=jb_destroy)
 endif()
 if(JB_HAVE_VULKAN AND _jb_vk_tests)
   set(_jb_vk_run_env ${_jb_vk_env} JB_TEST_BACKEND=vk)

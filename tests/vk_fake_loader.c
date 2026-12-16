@@ -1,8 +1,8 @@
 /*
  * A Vulkan "loader" for the tests (JB_VULKAN_LOADER, include/jitterbug_vk.h):
- * a shared library that opens the real loader (libvulkan.so.1) and passes
- * every call through to it, but for what the environment asks it to change
- * in what the devices report. JB_FAKE_VULKAN:
+ * a shared library that opens the real loader (libvulkan.so.1; on macOS
+ * libvulkan.1.dylib) and passes every call through to it, but for what the
+ * environment asks it to change in what the devices report. JB_FAKE_VULKAN:
  *   no-devices           vkEnumeratePhysicalDevices finds none
  *   no-int64             every device lacks shaderInt64 (vkGetPhysicalDeviceFeatures2)
  *   storage=BYTES        every device's maxStorageBufferRange is BYTES
@@ -274,7 +274,12 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instan
     PFN_vkVoidFunction fn;
 
     if (real_gipa == NULL) {
+#ifdef __APPLE__
+        /* The test's DYLD_LIBRARY_PATH has it (tests/CMakeLists.txt). */
+        void *lib = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+#else
         void *lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
         void *sym = lib != NULL ? dlsym(lib, "vkGetInstanceProcAddr") : NULL;
 
         if (sym == NULL)

@@ -673,8 +673,10 @@ static void test_loader(void)
     check("JB_VULKAN_LOADER not there: unsupported", r, JB_ERROR_UNSUPPORTED);
     check("JB_VULKAN_LOADER not there: said", strstr(logged, "no Vulkan loader") != NULL, 1);
     jb_destroy(jb);
-#ifdef _WIN32
+#if defined(_WIN32)
     opt.loader = "vulkan-1.dll";
+#elif defined(__APPLE__)
+    opt.loader = "libvulkan.1.dylib"; /* on the test's DYLD_LIBRARY_PATH */
 #else
     opt.loader = "libvulkan.so.1";
 #endif

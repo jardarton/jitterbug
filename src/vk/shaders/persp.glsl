@@ -120,10 +120,19 @@ uint persp_quot(uint64_t n, uint m, uint r)
 
 // c = floor((2^32 - 1) / d), 1 <= d <= 64, for persp_step: a 32-bit
 // division, which persp_segment makes once a segment, for all five of its
-// attributes.
+// attributes. It divides x = 2^32 - d, not the constant 2^32 - 1: Apple's
+// Metal compiler (macOS 27.3, Apple M4, under MoltenVK) gets a 32-bit
+// unsigned division wrong when its dividend is a constant just under 2^32
+// (0xfffffff0u to 0xffffffffu, of those tried) and its divisor is not a
+// constant: 0xffffffffu / d is 0xd555557e at d = 3, and 0xfffffffeu / d
+// one too many at d = 5, 15 and 17 (tests/vk_miscompile/metal_udiv.comp).
+// With x = q d + r, 0 <= r < d, 2^32 - 1 = q d + r + d - 1, so c = q + 1
+// when r > 0, else q.
 uint persp_step_rcp(int d)
 {
-    return 0xffffffffu / uint(d);
+    uint ud = uint(d), x = 0u - ud, q = x / ud;
+
+    return x - q * ud != 0u ? q + 1u : q;
 }
 
 // trunc(n / d) for |n| < 2^48 and 1 <= d <= 64 (draw.comp's persp_segment:

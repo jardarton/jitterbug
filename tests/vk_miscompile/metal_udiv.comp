@@ -1,0 +1,47 @@
+// NOT BUILT. A record of a shader Apple's Metal compiler miscompiles under
+// MoltenVK (macOS 27.3, Apple M4; MoltenVK 1.4.2, with SPIRV-Cross at its
+// pinned revision or nixpkgs' 1.4.363 alike): a 32-bit unsigned division
+// whose dividend is a constant just under 2^32 and whose divisor is not a
+// constant. Each invocation divides by the word it reads (word 2 of its
+// 48), as src/vk/shaders/persp.glsl's persp_step_rcp did with
+// 0xffffffffu / uint(d):
+//
+//     0xffffffffu / 3u   0xd555557e, not 0x55555555 (% gives 0x7fffff85)
+//     0xfffffffeu / 5u   0x33333333, not 0x33333332 (and so at 3, 15, 17,
+//                        51, 85 and 255: divisors of 2^32 - 1)
+//     0xfffffff0u / 1u   0xfffffffe, not 0xfffffff0 (44 of 1036 divisors
+//                        wrong for this dividend)
+//
+// The SPIR-V (spirv-val) and the MSL MoltenVK makes of it
+// (MVK_CONFIG_SHADER_DUMP_DIR: "4294967295u / uint(d)") are both right:
+// the Metal compiler gets it wrong. Of 24 dividends tried, 0xfffffff0,
+// 0xfffffffd, 0xfffffffe and 0xffffffff divide wrong; 0xff000000 and below
+// (0xc0000000, 0x80000001, 0x7fffffff, ...) divide right, as does a
+// dividend read from the buffer (c[b + 3u] / uint(d)), at every divisor
+// tried (1 to 1024 and others). lavapipe and radv ran the old
+// persp_step_rcp right. With it, vk_wide failed 200 persp_step checks at
+// d = 3 on the M4, and vk_backend_1's perspective extremes and segments
+// differed from soft at 1x to 8x; persp_step_rcp now divides 2^32 - d,
+// which is not a constant (persp.glsl).
+//
+// To reproduce on a Mac with MoltenVK, put the old body back in
+// persp_step_rcp (return 0xffffffffu / uint(d);), rebuild and run vk_wide;
+// or run this shader over 22 cases of 48 words, word 2 of each a divisor,
+// with pc.count 22, and read word 40 of each.
+
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer Cases { uint c[]; };
+layout(push_constant) uniform Push { uint op, count, from, per; } pc;
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+
+    if (i >= pc.count)
+        return;
+    uint b = i * 48u;
+    int d = int(c[b + 2u]);
+
+    c[b + 40u] = 0xffffffffu / uint(d);
+}

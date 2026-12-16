@@ -121,15 +121,16 @@ static int open_loader(jbi_vk_device *d, const char *name)
 static const char validation_layer[] = "VK_LAYER_KHRONOS_validation";
 
 /*
- * Whether the loader lists the layer `name` (layer NULL), or the layer
- * `layer` provides the instance extension `name`, in *found: 0 if not,
- * else the extension's specVersion (at least 1), or 1 for a layer.
+ * Whether the loader lists the layer `name` (ext 0), or the instance
+ * extension `name` is provided (ext 1) by the layer `layer`, or with layer
+ * NULL by the loader and its drivers, in *found: 0 if not, else the
+ * extension's specVersion (at least 1), or 1 for a layer.
  * Returns JBI_VK_OK, or why the question could not be answered. A query
  * that runs out of memory (the driver's or the configuration's
  * allocator) is JBI_VK_NO_MEMORY, not a missing layer; any other failed
  * query is JBI_VK_UNSUPPORTED.
  */
-static int query(jbi_vk_device *d, const jbi_allocator *alloc, const char *layer,
+static int query(jbi_vk_device *d, const jbi_allocator *alloc, int ext, const char *layer,
                  const char *name, int *found)
 {
     uint32_t n = 0, i;
@@ -137,13 +138,13 @@ static int query(jbi_vk_device *d, const jbi_allocator *alloc, const char *layer
     VkResult r;
 
     *found = 0;
-    r = layer == NULL ? JBI_VK_TRY(d, EnumerateInstanceLayerProperties, &n, NULL)
-                      : JBI_VK_TRY(d, EnumerateInstanceExtensionProperties, layer, &n, NULL);
+    r = !ext ? JBI_VK_TRY(d, EnumerateInstanceLayerProperties, &n, NULL)
+             : JBI_VK_TRY(d, EnumerateInstanceExtensionProperties, layer, &n, NULL);
     if (r != VK_SUCCESS)
         return jbi_vk_result(r);
     if (n == 0)
         return JBI_VK_OK;
-    if (layer == NULL) {
+    if (!ext) {
         VkLayerProperties *l = jbi_calloc(alloc, n, sizeof *l);
 
         if ((props = l) == NULL)
@@ -199,8 +200,9 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     VkApplicationInfo app;
     VkInstanceCreateInfo info;
     VkDebugUtilsMessengerCreateInfoEXT messenger;
-    const char *layers[1], *extensions[2];
+    const char *layers[1], *extensions[3];
     uint32_t nlayers = 0, nextensions = 0;
+    int portability = 0, q;
     VkResult r;
     const VkValidationFeatureEnableEXT sync =
         VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
@@ -241,6 +243,23 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     info.pApplicationInfo = &app;
 
+    /* Drivers that implement Vulkan on another API (MoltenVK on Metal:
+       macOS, iOS) are portability drivers, which the loader lists only to
+       an instance that asks for them with VK_KHR_portability_enumeration;
+       a device of theirs then says what it lacks of Vulkan through
+       VK_KHR_portability_subset (create_device). Every loader since 1.3.216
+       has the extension, on every platform; an older one has no such
+       drivers to hide. */
+#ifdef VK_KHR_portability_enumeration
+    q = query(d, alloc, 1, NULL, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, &portability);
+    if (q != JBI_VK_OK)
+        return q;
+    if (portability) {
+        extensions[nextensions++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+        info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+#endif
+
     memset(&messenger, 0, sizeof messenger);
     messenger.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
     messenger.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
@@ -252,18 +271,18 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     messenger.pUserData = d;
 
     if (validation) {
-        int layer = 0, debug = 0, settings_ext = 0, features_ext = 0, q;
+        int layer = 0, debug = 0, settings_ext = 0, features_ext = 0;
 
-        q = query(d, alloc, NULL, validation_layer, &layer);
+        q = query(d, alloc, 0, NULL, validation_layer, &layer);
         if (q == JBI_VK_OK && layer)
-            q = query(d, alloc, validation_layer, VK_EXT_DEBUG_UTILS_EXTENSION_NAME, &debug);
+            q = query(d, alloc, 1, validation_layer, VK_EXT_DEBUG_UTILS_EXTENSION_NAME, &debug);
 #ifdef VK_EXT_layer_settings
         if (q == JBI_VK_OK && debug)
-            q = query(d, alloc, validation_layer, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME,
+            q = query(d, alloc, 1, validation_layer, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME,
                       &settings_ext);
 #endif
         if (q == JBI_VK_OK && debug && !settings_ext)
-            q = query(d, alloc, validation_layer, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME,
+            q = query(d, alloc, 1, validation_layer, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME,
                       &features_ext);
         if (q != JBI_VK_OK)
             return q;
@@ -777,14 +796,63 @@ static int choose_device(jbi_vk_device *d, const jbi_allocator *alloc, const cha
     return JBI_VK_OK;
 }
 
-static int create_device(jbi_vk_device *d)
+/*
+ * VK_KHR_portability_subset (vulkan_beta.h, which the backend does not
+ * include for one name): a device that has it implements Vulkan on
+ * another API (MoltenVK on Metal) short of what
+ * VkPhysicalDevicePortabilitySubsetFeaturesKHR lists, and must have it
+ * enabled. Every feature there is of graphics, images, samplers or
+ * events (triangle fans, point polygons, image view reinterpretation,
+ * events, ...), none of which the backend uses: it records compute
+ * dispatches, barriers and copies on storage buffers alone. So the
+ * extension is enabled with no feature of the struct asked for, and a
+ * device is taken whatever the struct says.
+ */
+static const char portability_subset[] = "VK_KHR_portability_subset";
+
+/* Whether the device lists the extension `name`, in *found. JBI_VK_OK, or
+   why it could not be told (jbi_vk_result). */
+static int device_extension(jbi_vk_device *d, const jbi_allocator *alloc, const char *name,
+                            int *found)
+{
+    VkExtensionProperties *e;
+    uint32_t n = 0;
+    VkResult r;
+
+    *found = 0;
+    r = JBI_VK_TRY(d, EnumerateDeviceExtensionProperties, d->phys, NULL, &n, NULL);
+    if (r != VK_SUCCESS)
+        return jbi_vk_result(r);
+    if (n == 0)
+        return JBI_VK_OK;
+    e = jbi_calloc(alloc, n, sizeof *e);
+    if (e == NULL)
+        return JBI_VK_NO_MEMORY;
+    r = JBI_VK_TRY(d, EnumerateDeviceExtensionProperties, d->phys, NULL, &n, e);
+    for (uint32_t i = 0; r >= 0 && i < n && !*found; ++i)
+        *found = strcmp(e[i].extensionName, name) == 0;
+    jbi_free(alloc, e);
+    /* VK_INCOMPLETE: the list grew in between; what was read stands. */
+    return r >= 0 ? JBI_VK_OK : jbi_vk_result(r);
+}
+
+static int create_device(jbi_vk_device *d, const jbi_allocator *alloc)
 {
     const float priority = 1.0f;
+    const char *extensions[1];
+    uint32_t nextensions = 0;
     VkDeviceQueueCreateInfo queue;
     VkPhysicalDeviceVulkan12Features f12;
     VkPhysicalDeviceFeatures2 f;
     VkDeviceCreateInfo info;
     VkResult r;
+    int subset, q;
+
+    q = device_extension(d, alloc, portability_subset, &subset);
+    if (q != JBI_VK_OK)
+        return q;
+    if (subset)
+        extensions[nextensions++] = portability_subset;
 
     memset(&queue, 0, sizeof queue);
     queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -803,6 +871,8 @@ static int create_device(jbi_vk_device *d)
     info.pNext = &f;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue;
+    info.enabledExtensionCount = nextensions;
+    info.ppEnabledExtensionNames = nextensions > 0 ? extensions : NULL;
     r = JBI_VK_TRY(d, CreateDevice, d->phys, &info, NULL, &d->device);
     if (r != VK_SUCCESS) {
         d->device = VK_NULL_HANDLE;
@@ -862,7 +932,7 @@ int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_al
     if (r == JBI_VK_OK)
         r = choose_device(d, alloc, want);
     if (r == JBI_VK_OK)
-        r = create_device(d);
+        r = create_device(d, alloc);
     if (r != JBI_VK_OK)
         jbi_vk_device_close(d);
     return r;

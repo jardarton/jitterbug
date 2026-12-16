@@ -21,7 +21,8 @@
  *          probing it
  * Each is a handle of this library's own (a fake VkPhysicalDevice) that it
  * turns back into the real one in every call taking one that the backend
- * makes (properties, features, queue families, memory, vkCreateDevice).
+ * makes (properties, features, queue families, memory, device extensions,
+ * vkCreateDevice).
  * The real device under them is lavapipe (llvmpipe) where the loader has
  * it, else its first.
  * JB_FAKE_INCOMPLETE=K, with JB_FAKE_DEVICES: for each instance, the first
@@ -53,6 +54,7 @@ static PFN_vkGetPhysicalDeviceProperties2 real_properties2;
 static PFN_vkGetPhysicalDeviceQueueFamilyProperties real_families;
 static PFN_vkGetPhysicalDeviceMemoryProperties real_memory;
 static PFN_vkCreateDevice real_create_device;
+static PFN_vkEnumerateDeviceExtensionProperties real_device_extensions;
 
 enum { MAX_FAKES = 8 };
 
@@ -256,6 +258,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL fake_create_device(VkPhysicalDevice phys,
     return real_create_device(real_of(phys), info, alloc, device);
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL fake_device_extensions(VkPhysicalDevice phys,
+                                                             const char *layer, uint32_t *count,
+                                                             VkExtensionProperties *props)
+{
+    return real_device_extensions(real_of(phys), layer, count, props);
+}
+
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance,
                                                               const char *name);
 
@@ -314,6 +323,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instan
     if (strcmp(name, "vkCreateDevice") == 0) {
         KEEP(real_create_device);
         return (PFN_vkVoidFunction)fake_create_device;
+    }
+    if (strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0) {
+        KEEP(real_device_extensions);
+        return (PFN_vkVoidFunction)fake_device_extensions;
     }
 #undef KEEP
     return real_gipa(instance, name);

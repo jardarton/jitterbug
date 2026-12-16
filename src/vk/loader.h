@@ -44,6 +44,7 @@
     X(GetPhysicalDeviceFeatures2)                                                              \
     X(GetPhysicalDeviceQueueFamilyProperties)                                                  \
     X(GetPhysicalDeviceMemoryProperties)                                                       \
+    X(EnumerateDeviceExtensionProperties)                                                      \
     X(CreateDevice)                                                                            \
     X(GetDeviceProcAddr)
 

@@ -8,6 +8,9 @@
  * the name). It tests the machine, not jitterbug: the Vulkan backend's
  * tests (vk_backend, vk_wide) need exactly this to work in the sandbox
  * that `nix flake check` builds in, and this says plainly when it does not.
+ * As the backend does, it asks for portability drivers (MoltenVK on macOS)
+ * where the loader has VK_KHR_portability_enumeration, and enables
+ * VK_KHR_portability_subset on a device that has it.
  */
 #include <vulkan/vulkan.h>
 
@@ -17,6 +20,23 @@
 
 #define MAX_DEVICES 8
 #define MAX_FAMILIES 16
+#define MAX_EXTENSIONS 512
+
+/* Whether the instance (phys NULL) or the device lists the extension. */
+static int has_extension(VkPhysicalDevice phys, const char *name)
+{
+    static VkExtensionProperties ext[MAX_EXTENSIONS];
+    uint32_t n = MAX_EXTENSIONS;
+    VkResult r = phys == VK_NULL_HANDLE ? vkEnumerateInstanceExtensionProperties(NULL, &n, ext)
+                                        : vkEnumerateDeviceExtensionProperties(phys, NULL, &n, ext);
+
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE)
+        return 0;
+    for (uint32_t i = 0; i < n; ++i)
+        if (strcmp(ext[i].extensionName, name) == 0)
+            return 1;
+    return 0;
+}
 
 int main(void)
 {
@@ -35,6 +55,8 @@ int main(void)
     const char *named = getenv("JB_VULKAN_DEVICE");
     uint32_t device_count = MAX_DEVICES, family_count = MAX_FAMILIES, family, version = 0;
     const float priority = 1.0f;
+    const char *portability_enumeration = "VK_KHR_portability_enumeration";
+    const char *portability_subset = "VK_KHR_portability_subset";
     VkResult r;
 
     if (vkEnumerateInstanceVersion(&version) != VK_SUCCESS || version < VK_API_VERSION_1_2) {
@@ -46,6 +68,11 @@ int main(void)
     app.apiVersion = VK_API_VERSION_1_2;
     instance_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     instance_info.pApplicationInfo = &app;
+    if (has_extension(VK_NULL_HANDLE, portability_enumeration)) {
+        instance_info.flags = 0x00000001; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
+        instance_info.enabledExtensionCount = 1;
+        instance_info.ppEnabledExtensionNames = &portability_enumeration;
+    }
     r = vkCreateInstance(&instance_info, NULL, &instance);
     if (r != VK_SUCCESS) {
         printf("FAIL: vkCreateInstance returned %d\n", (int)r);
@@ -114,6 +141,10 @@ int main(void)
         device_info.pNext = &features;
         device_info.queueCreateInfoCount = 1;
         device_info.pQueueCreateInfos = &queue_info;
+        if (has_extension(chosen, portability_subset)) {
+            device_info.enabledExtensionCount = 1;
+            device_info.ppEnabledExtensionNames = &portability_subset;
+        }
         r = vkCreateDevice(chosen, &device_info, NULL, &device);
     }
     if (r != VK_SUCCESS) {

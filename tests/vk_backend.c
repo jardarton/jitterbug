@@ -6745,7 +6745,8 @@ static void test_creation_faults(void)
     const char *const calls[] = {
         "vkEnumerateInstanceVersion", "vkEnumerateInstanceLayerProperties",
         "vkEnumerateInstanceExtensionProperties", "vkCreateInstance",
-        "vkCreateDebugUtilsMessengerEXT", "vkEnumeratePhysicalDevices", "vkCreateDevice",
+        "vkCreateDebugUtilsMessengerEXT", "vkEnumeratePhysicalDevices",
+        "vkEnumerateDeviceExtensionProperties", "vkCreateDevice",
         "vkCreateBuffer", "vkAllocateMemory", "vkBindBufferMemory", "vkMapMemory",
         "vkCreateSemaphore", "vkCreateDescriptorSetLayout", "vkCreatePipelineLayout",
         "vkCreateDescriptorPool", "vkCreateCommandPool", "vkAllocateCommandBuffers",
@@ -6758,9 +6759,10 @@ static void test_creation_faults(void)
 
     quiet_log = 1;
     for (size_t c = 0; c < sizeof calls / sizeof calls[0]; ++c) {
-        /* The layer's queries and messenger are made only with validation. */
+        /* The layer's queries and messenger are made only with validation;
+           the instance's extensions are asked for every time (portability
+           enumeration, loader.c), and the device's (portability subset). */
         int validation_only = strstr(calls[c], "Layer") != NULL ||
-                              strstr(calls[c], "Extension") != NULL ||
                               strstr(calls[c], "Debug") != NULL;
 
         if (validation_only && !opt.validation)

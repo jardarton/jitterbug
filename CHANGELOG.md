@@ -2,6 +2,27 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+Adds the **Afterglow** showcase reel (`examples/afterglow`) as jitterbug's live GitHub Pages flagship demo (moving the sunset archipelago demo to `/archipelago/` as the regression and benchmark scene) and the README banner, together with its headless runner, WebAssembly player, Nix packages and browser/reel checks. No library, public API or ABI changes (shared-library soversion stays `0.9`), and all existing stored hashes are unchanged.
+
+### Added
+
+- **Afterglow showcase reel and WebAssembly player (`examples/afterglow/`, [examples/afterglow/README.md](examples/afterglow/README.md)):**
+  - Added a 74-second, 30 fps (`2,220` frames), deterministic, seekable continuous camera take through a rainy-night TV repair shop rendered at `320 x 240` through `<jitterbug.h>` alone (`afterglow.c`, `afterglow.h`), featuring five live `224 x 168` 15-bit render-to-texture feeds in shared `1024 x 512` VRAM, a live `6x` circular magnifier (`52 x 52` at `312 x 312`) with a 24-sided mask-bit stencil, a live `224 x 112` VRAM monitor, palette animation from a precomputed 32-phase VRAM bank (neon sign, aurora, water, kelp caustics and static) with a CLUT-cache demonstration on the sign, Guided bitmap-font captions and comparison sweeps, and a deterministic 48 kHz procedural stereo soundtrack (`sound.js`, `transport.js`).
+  - Added `afterglow_scene`, `afterglow_set_threads` and `afterglow-headless` (`main_headless.c`) for 64-bit FNV-1a RGBA8 hashing, RGB PNG output via `jb_png_write`, `--expect` verification and `--record` (`afterglow_record` target).
+  - Added the interactive WebAssembly player (`player.html`, `worker.js`, `web/renderer.js`, `web/assemble.cjs`, `web/coi.html`, `web/reference.cjs`) with Guided, PS1 `1x`, Enhanced `3x` and Compare (draggable diagonal) modes, live switches, per-segment "Try this" hints, muted-by-default procedural audio, live native-hash verification (`matches native ✓`) and a threads readout. On served pages, the renderer worker loads `afterglow-threads.{js,wasm}` (`3 * (threads - 1)` Worker pool, capped at 8 on desktop and 4 on touch screens, `?threads=N` override) where cross-origin isolated (including via `coi-serviceworker.js` on static hosts), falling back automatically to single-threaded `afterglow.{js,wasm}` on non-secure origins, load/factory errors or a 15-second startup deadline; `afterglow-offline.html` bundles the single-threaded module inline for offline `file://` playback.
+- **Afterglow tests and flake outputs (`examples/afterglow/CMakeLists.txt`, `examples/afterglow/web/`, `flake.nix`, [docs/testing.md](docs/testing.md), [docs/determinism.md](docs/determinism.md)):**
+  - Added `examples/afterglow/expected.txt` pinning 64-bit FNV-1a hashes for all `6,660` frames (`1x`, `3x` and `Guided`, `2,220` frames each).
+  - Added CTests sampling every `JB_AFTERGLOW_STEP`-th frame (default `23`, `111` under `JB_DETERMINISM_SHORT`): `afterglow` (1 thread), `afterglow_4t` (4 threads), forced-Vulkan `afterglow_vk` (via `tests/vk_force.c`), and under Emscripten `afterglow_reference`, `afterglow_web_module`, `afterglow_web_module_4t` and `afterglow_page`.
+  - Added flake packages `packages.afterglow-web` and `packages.pages` (Afterglow at the root and `packages.demo-web` under `archipelago/`), plus flake checks `checks.afterglow-reel` (all `6,660` frames natively at default threads and at 1 thread on `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`) and `checks.browser-afterglow` (headless Chromium via `web/check-browser.cjs` and `check-player.cjs` on Linux), bringing `nix flake check` to 24 checks on `x86_64-linux`, 19 on `aarch64-linux` and 14 on `aarch64-darwin`.
+
+### Changed
+
+- **GitHub Pages site and README banner (`.github/workflows/ci.yml`, `examples/header-images/header-images.c`, `examples/header-images/CMakeLists.txt`, `docs/images/banner.png`, [README.md](README.md), [examples/demo/README.md](examples/demo/README.md)):**
+  - Hosted CI's `pages` job now publishes `packages.pages` instead of `packages.demo-web`, serving Afterglow at [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) and keeping the sunset archipelago demo at [https://jardarton.github.io/jitterbug/archipelago/](https://jardarton.github.io/jitterbug/archipelago/) as the regression and benchmark scene.
+  - `examples/header-images` now generates `docs/images/banner.png` from Afterglow frame `1980` (a `1x`/`4x` diagonal split across the kelp, sunset and aurora TVs; `logo.png` and `beetle.png` are unchanged, and `header_images` checks all three byte for byte).
+
 ## 0.9.2 — 2026-12-17
 
 macOS arm64 (Apple silicon) support for both the software renderer and the Vulkan compute backend (via MoltenVK), plus a fix for semi-transparent lines with depth export on Intel's Windows driver and an expanded Windows Vulkan test matrix. No API or ABI change (shared-library soversion stays `0.9`), and every stored hash is unchanged.

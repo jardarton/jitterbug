@@ -103,7 +103,7 @@ target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 
 | Option | Default | Effect |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | Build shared libs (`libjitterbug.so.0.9` / `.dylib`, `libjitterbug_vk.so.0.9` / `.dylib`) instead of static archives. |
+| `BUILD_SHARED_LIBS` | `OFF` | Build shared libs (`libjitterbug.so.0.9`, `libjitterbug_vk.so.0.9` on Linux; install IDs `@rpath/libjitterbug.0.9.dylib` and `@rpath/libjitterbug_vk.0.9.dylib`, compatibility `0.9.0`, current `0.9.2`, beside unversioned `.dylib` link names on macOS) instead of static archives. |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON`, or `OFF`. Needs Vulkan headers + `glslangValidator`/`glslang` at build time (stub under Emscripten). |
 | `JB_THREADS` | `ON` | Worker threads for software rasterisation, large mesh draws and eligible `jb_frame` widening runs on both backends (`OFF` drops pthread dependency; forced by `JB_WASM_THREADS` under Emscripten). |
 | `JB_TOOLS` | `OFF` | Build/install `jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`. |
@@ -204,12 +204,16 @@ static jb_context *create_with_vulkan_fallback(void)
 - **Environment variables (read at `jb_create`):** `JB_VULKAN_DEVICE`,
   `JB_VULKAN_VALIDATION=1` (Khronos validation + sync validation; fails if
   layer absent), `JB_VULKAN_LOADER` (authoritative override loader
-  filename/path, no fallback). Without `JB_VULKAN_LOADER`, automatic search
-  skips libraries lacking `vkGetInstanceProcAddr`; on macOS it checks `@rpath/`
-  (app `Frameworks` and `DYLD_LIBRARY_PATH`), `/usr/local/lib/` (LunarG SDK)
-  and `/opt/homebrew/lib/` (Homebrew) directory by directory (never the current
-  directory), then `JB_VULKAN_LOADER_DEFAULT`, then `libMoltenVK.dylib`
-  directly in those same three directories (no layers/validation).
+  filename/path, no further loader search, though `backend_fallback = 1` still
+  falls back to software on `JB_ERROR_UNSUPPORTED`). Without `JB_VULKAN_LOADER`,
+  automatic search skips libraries lacking `vkGetInstanceProcAddr` and stops at
+  the first accepted library even if later Vulkan initialisation fails; on macOS
+  it checks `@rpath/` (e.g. app `Contents/Frameworks`; `DYLD_LIBRARY_PATH` is a
+  separate dyld override checked first), `/usr/local/lib/` (LunarG SDK) and
+  `/opt/homebrew/lib/` (Homebrew) directory by directory (never the current
+  directory for these built-in candidates), then `JB_VULKAN_LOADER_DEFAULT`,
+  then `libMoltenVK.dylib` directly in those same three directories (no
+  layers/validation).
 
 ## 4. Emscripten (WebAssembly)
 
@@ -245,23 +249,35 @@ cmake --build build-wasm
   CMake's headless Vulkan test setup on Mesa lavapipe; on macOS
   (`aarch64-darwin`) it exports `JB_VK_TEST_DEVICE=Apple`, `JB_VK_TEST_ICD`
   (the flake's MoltenVK manifest) and `JB_VK_LAYER_PATH` (note: `-DJB_SANITIZE=ON`
-  under the darwin dev shell's Clang 21 hangs at startup on macOS 27 — use
-  Apple Clang outside `nix develop` or `.#checks.aarch64-darwin.sanitize`).
-- **Standalone Vulkan in the dev shell:** those two variables do not set up
-  the loader for a program run by hand, and the dev shell's `libvulkan.so.1`
-  is on no library path, so `jb-view --require-vulkan` fails (status `1`,
-  "unsupported"). Name the loader by absolute path and pin the driver to
-  lavapipe (without `VK_DRIVER_FILES` the loader may pick a host GPU):
-  ```sh
-  nix develop -c sh -c 'JB_VULKAN_LOADER="$(pkg-config --variable=libdir vulkan)/libvulkan.so.1" \
-    VK_DRIVER_FILES="$JB_LAVAPIPE_ICD" \
-    build/tools/jb-view/jb-view inspect --require-vulkan model.jbm'
-  ```
-  The report's `backend` line then reads `Vulkan: llvmpipe (...)`. For a
-  local build, configuring
-  `-DJB_VULKAN_LOADER_DEFAULT=<that absolute libvulkan.so.1 path>` builds the
-  path in, leaving only `VK_DRIVER_FILES`; the flake package already does
-  this.
+  under the darwin dev shell's Clang 21 hangs when instrumented binaries start
+  on macOS 27 — use Apple Clang outside `nix develop` or
+  `.#checks.aarch64-darwin.sanitize`).
+- **Standalone Vulkan in the dev shell:** the CMake test variables above do not
+  configure the Vulkan loader or `VK_DRIVER_FILES` for a program run by hand,
+  and the dev shell's `vulkan-loader` is on no library path (an unconfigured
+  run may pick up a host loader/driver install if present, or fail if none is
+  found). Configure the loader and driver manifest separately:
+  - **Linux:** name `libvulkan.so.1` by absolute path and pin the driver to
+    lavapipe (without `VK_DRIVER_FILES` the loader may pick a host GPU):
+    ```sh
+    nix develop -c sh -c 'JB_VULKAN_LOADER="$(pkg-config --variable=libdir vulkan)/libvulkan.so.1" \
+      VK_DRIVER_FILES="$JB_LAVAPIPE_ICD" \
+      build/tools/jb-view/jb-view inspect --require-vulkan model.jbm'
+    ```
+    The report's `backend` line then reads `Vulkan: llvmpipe (...)`.
+  - **macOS (`aarch64-darwin`):** the dev shell sets `JB_VK_TEST_ICD` (not
+    `VK_DRIVER_FILES`), so pass both the store loader (`libvulkan.1.dylib`) and
+    MoltenVK's manifest:
+    ```sh
+    nix develop -c sh -c 'JB_VULKAN_LOADER="$(pkg-config --variable=libdir vulkan)/libvulkan.1.dylib" \
+      VK_DRIVER_FILES="$JB_VK_TEST_ICD" \
+      build/tools/jb-view/jb-view inspect --require-vulkan model.jbm'
+    ```
+  For a local build, configuring
+  `-DJB_VULKAN_LOADER_DEFAULT=<absolute loader path>` builds the loader path in
+  (leaving only `VK_DRIVER_FILES` to choose the driver manifest); the flake's
+  native Vulkan-enabled packages already set `JB_VULKAN_LOADER_DEFAULT`, which
+  finds the loader only (not a driver).
 - **Quick build with tools in Nix shell:**
   ```sh
   nix develop -c cmake -S . -B build -G Ninja -DJB_TOOLS=ON -DJB_TESTS=OFF
@@ -272,8 +288,10 @@ cmake --build build-wasm
 - **Flake packages:** `nix build` (`packages.default`) installs static
   `libjitterbug.a`, `libjitterbug_vk.a`, headers, CMake/`pkg-config` files, and
   tools (`jb-tex`, `jb-mesh`, `jb-view` without raylib, `jb-bench`), pinning
-  `JB_VULKAN_LOADER_DEFAULT` so NixOS/Nix binaries find Vulkan without
-  `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH`. `nix build .#jb-view` builds
+  `JB_VULKAN_LOADER_DEFAULT` so NixOS/Nix binaries find the Vulkan loader
+  without `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` (the loader still needs a
+  system driver or `VK_DRIVER_FILES`, e.g. `"$JB_VK_TEST_ICD"` in the macOS dev
+  shell). `nix build .#jb-view` builds
   `jb-view` with `show`'s interactive window (`JB_VIEW_WINDOW=ON`). On
   `aarch64-darwin`, `nix build -L --no-link .#gpu-checks` runs the opt-in Metal
   Vulkan checks (`vk-moltenvk`, `raylib-settings-gpu`).

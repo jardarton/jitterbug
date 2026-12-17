@@ -23,15 +23,16 @@ The hardware probe (`tools/probe/`) is a freestanding PlayStation program (`prob
 
 ## Building
 
-Build the console executable (`probe.exe`, `probe.elf`, `probe.map`):
+Build the console executable (`probe.exe`, `probe.elf`, `probe.map`) on Linux (the MIPS cross-toolchain and `packages.probe` / `checks.probe` are Linux-only, not available on macOS):
 
 ```sh
+# Linux only
 nix build .#probe
-# or inside the dev shell:
+# or inside the Linux dev shell:
 nix develop -c tools/probe/probe/psx/build.sh out-probe
 ```
 
-`jbprobe` is built automatically with the tests (`build/tests/jbprobe`) on POSIX hosts (not Emscripten). `nix flake check` builds and verifies `probe.exe` (`checks.probe`, on x86-64 hosts) and runs the simulation and `jbprobe` tests in every test build.
+Separately from the console cross-build, the host tool `jbprobe` is built automatically with the tests (`build/tests/jbprobe`) on POSIX hosts (including macOS, not Emscripten). `nix flake check` builds and verifies `probe.exe` (`checks.probe`, on `x86_64-linux` hosts) and runs the host simulation and `jbprobe` tests (`probe_sim_*`, `probe_host_*`, `probe_runner_*`, `probe_cli_*`, `probe_pty_*`, `probe_line_*`) in every native POSIX test build, macOS included.
 
 ### Why freestanding (no SDK)
 

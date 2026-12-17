@@ -73,7 +73,7 @@ With synchronous `jb_frame`, the CPU waits for the GPU to draw and read back eac
 
 ## Which platforms are supported?
 
-In 0.9.2, jitterbug is built and tested on:
+Supported platforms and verification history:
 
 - **Linux (`x86_64-linux` and `aarch64-linux`):** native x86-64, cross-compiled arm64 under QEMU, and native arm64 in an Apple silicon NixOS virtual machine.
 - **macOS arm64 (`aarch64-darwin`, Apple silicon):** software renderer and Vulkan compute backend via MoltenVK, verified natively on an Apple M4 (Apple Clang 21 / Xcode 27.3 and the Nix flake's `aarch64-darwin` checks and opt-in GPU packages). Intel Macs (`x86_64-darwin`) are not built or tested.

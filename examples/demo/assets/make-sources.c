@@ -195,7 +195,7 @@ static void textures(void)
             pal[0] = 0;
             for (k = 1; k <= 15; ++k)
                 pal[k] = water[1 + (k - 1 + f) % 15];
-            sprintf(name, "water%02d.png", f);
+            snprintf(name, sizeof name, "water%02d.png", f);
             png_indexed(name, 64, 64, t8, pal);
         }
     }

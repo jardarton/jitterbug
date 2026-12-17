@@ -925,7 +925,7 @@ static int record(const char *path, int threads)
             return 1;
         }
     for (i = 0; i < 1000 && fp == NULL; ++i) {
-        sprintf(tmp, "%s.%d.tmp", path, i);
+        snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, i);
         fp = fopen(tmp, "wbx");
     }
     if (fp == NULL) {
@@ -935,7 +935,7 @@ static int record(const char *path, int threads)
     }
     ok = 1;
     for (i = 0; i < n; ++i) {
-        sprintf(hash, "%016llx", runs[i].hash);
+        snprintf(hash, sizeof hash, "%016llx", runs[i].hash);
         ok = ok && fwrite(text + at, 1, runs[i].hash_at - at, fp) == runs[i].hash_at - at &&
              fwrite(hash, 1, 16, fp) == 16;
         at = runs[i].hash_end;

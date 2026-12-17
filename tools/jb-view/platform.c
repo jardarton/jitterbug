@@ -158,7 +158,14 @@ static int destination(const char *path, char *out)
             return 0;
         if (strlen(real) + 1 + strlen(name) >= PATH_MAX)
             return 0;
-        sprintf(out, "%s%s%s", real, strcmp(real, "/") == 0 ? "" : "/", name);
+        {
+            size_t n = strlen(real);
+
+            memcpy(out, real, n);
+            if (strcmp(real, "/") != 0)
+                out[n++] = '/';
+            strcpy(out + n, name);
+        }
     }
     return 1;
 }

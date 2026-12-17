@@ -1034,9 +1034,9 @@ static int make_logo(const char *dir)
                 }
     if (bx1 < 0)
         bx0 = by0 = bx1 = by1 = 0;
-    sprintf(path, "%s/logo.png", dir);
+    snprintf(path, sizeof path, "%s/logo.png", dir);
     ok = ok && write_apng(path, frames, LOGO_FRAMES, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1, 1, LOGO_FPS);
-    sprintf(path, "%s/beetle.png", dir);
+    snprintf(path, sizeof path, "%s/beetle.png", dir);
     ok = ok && write_png(path, &square, 4);
     for (i = 0; i < LOGO_FRAMES; ++i)
         free(frames[i].px);
@@ -1162,7 +1162,7 @@ static int make_banner(const char *dir)
         }
     ok = label(&out, "1x, console", 14, H - 14 - 8 * FONT_ZOOM, 0) &&
          label(&out, "4x, switches off", W - 14, H - 14 - 8 * FONT_ZOOM, 1);
-    sprintf(path, "%s/banner.png", dir);
+    snprintf(path, sizeof path, "%s/banner.png", dir);
     ok = ok && write_png(path, &out, 3);
     free(one.px);
     free(four.px);

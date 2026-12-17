@@ -21,7 +21,7 @@ int main(void)
             failed = 1;
         }
     }
-    sprintf(expected, "%d.%d.%d", JB_VERSION_MAJOR, JB_VERSION_MINOR, JB_VERSION_PATCH);
+    snprintf(expected, sizeof expected, "%d.%d.%d", JB_VERSION_MAJOR, JB_VERSION_MINOR, JB_VERSION_PATCH);
     if (strcmp(jb_version_string(), expected) != 0) {
         printf("jb_version_string() is \"%s\", expected \"%s\"\n", jb_version_string(), expected);
         failed = 1;

@@ -1683,7 +1683,7 @@
           # with 8 cores and 16 threads after a change in src/ (with the
           # pre-warmed Emscripten cache already in /nix/store), before
           # jb-view joined: ~9.5 minutes, against ~24 minutes for all 21
-          # checks (now 22) of `nix flake check -L`. A
+          # checks (now 24) of `nix flake check -L`. A
           # machine with fewer cores or less memory for builds lowers -j and
           # --cores.
           # It leaves out sanitize (ASan/UBSan): the first check to add, by
@@ -1692,7 +1692,7 @@
           # when a change touches memory handling or integer arithmetic.
           # It also leaves out shared (exports), O0, x86-64-v3, arm64 and
           # arm64-clang, package and package-nix, the browser pages,
-          # raylib-settings and the probe: run the full check before a
+          # afterglow-reel, raylib-settings and the probe: run the full check before a
           # release or tag, and when changing those. Each member, with what
           # it catches:
           quick-check = pkgs.linkFarm "jitterbug-quick-check" (

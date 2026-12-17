@@ -261,7 +261,7 @@ static void palette_bank(void)
                 case NEON: {
                     const Color pink[] = {0x3d0c1b, 0x500e20, 0x4d0b25, 0x71102a,
                                           0xb81938, 0xed1c45, 0xff4062, 0xffb5a8};
-                    pal[i] = word(dim(pink[i % 8],
+                    pal[i] = JB_TEXEL_SEMI | word(dim(pink[i % 8],
                                       phase % 3 == 0 && i > 10 ? (phase == 3 ? .21f : .67f) : 1));
                     break;
                 }
@@ -1840,7 +1840,7 @@ static void neon_strips(void)
     check(jb_prim_rect(gpu, &row));
     /* No GP0(01h) here. With the cache disabled AIR burns amber. */
     for (int i = 0; i < 16; i++)
-        pal[i] = (pal[i] & 31) | ((pal[i] & 31) * 3 / 4 << 5) | (pal[i] & 0x3e0) << 5;
+        pal[i] = JB_TEXEL_SEMI | (pal[i] & 31) | ((pal[i] & 31) * 3 / 4 << 5) | (pal[i] & 0x3e0) << 5;
     check(jb_vram_load(gpu, src->clut_x, src->clut_y, 16, 1, pal));
     row.y = 32;
     row.v += 32;
@@ -1861,19 +1861,21 @@ static void sign(void)
         bias = -1420;
         patch(delta(p, 0, 546, 0), delta(p, 460, 546, 0), delta(p, 460, 0, 0), p, 0x808080,
               0x808080, 0x808080, 0x808080, &active->neon, u, t, u + 20, t + 31, 4, 0);
-        /* Mirror the letter below the road around a lowered sign origin.
-           A narrow strip of the texture per ripple, offset in world X. */
-        /* The ripple is a virtual image under the road. Sort it
-           in front of even the nearest strip of wet asphalt. */
+        /* The virtual image sits below the road. Add its light in
+           front of the asphalt so dark texels still show the puddle.
+           Adjacent letters share the same travelling wave. */
+        blend = ADD;
         bias = -3100;
         for (int j = 0; j < 16; j++) {
-            float dx = 37 * jb_sinf(2.43 * j + tick * .061f) + 31 * (rnd() - .5);
+            float dx = 37 * jb_sinf(2.43f * j + tick * .061f) +
+                       14 * jb_sinf(4.1f * j - tick * .145f);
             V a = v(p.x + dx, -400 - j * 36, 1770);
-            Color tint = dim(0x888888, .48 + .52 * rnd());
+            Color tint = dim(0x737373, .62f + .32f * jb_cosf(3.7f * j + tick * .103f));
             patch(a, delta(a, 460, 0, 0), delta(a, 460, -36, 0), delta(a, 0, -36, 0), tint, tint,
                   tint, tint, &active->neon, u, t + 31 - j * 2, u + 20,
                   t + (j == 15 ? 0 : 29 - j * 2), 4, 0);
         }
+        blend = 0;
     }
     bias = 0;
 }
@@ -1985,6 +1987,29 @@ static void pavement(void)
         float width = 38 + 178 * rnd();
         if (z < cam.eye.z - 920 && jb_vec3_dot(forward, sub(p, cam.eye)) > 265)
             line(p, delta(p, width, 0, -23), 0x020710, p.x < -1260 ? 0x5a9aba : 0x9d3b5a);
+    }
+    /* Sparse impacts catch the blue street light and the red sign.
+       Use their own clock so the glass streaks keep their seed. */
+    bias = -1180;
+    for (int i = 0; i < 23; i++) {
+        int period = 39 + i * 13 % 28;
+        int age = tick + i * 37;
+        int cycle = age / period;
+        float t = (age % period) / 22.f;
+        if (t >= 1)
+            continue;
+        V p = v(-4050 + (i * 1453 + cycle * 853) % 5400, -110,
+                2830 + (i * 421 + cycle * 617) % 1970);
+        if (p.z > cam.eye.z - 1000)
+            continue;
+        float r = 18 + 136 * t;
+        Color c = dim(p.x < -1380 ? 0x9dcfeb : 0xff8293, 1 - ease(t));
+        V x = v(r, 0, 0), z = v(0, 0, r), a = add(p, x);
+        for (int j = 1; j <= 10; j++) {
+            V b = circle(p, x, z, tau * j / 10);
+            line(a, b, c, c);
+            a = b;
+        }
     }
     bias = 0;
     blend = 0;

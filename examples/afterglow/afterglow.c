@@ -1291,6 +1291,8 @@ static void sunset(int small)
     fog(0xcb5874, 2200, 9600);
     for (int i = -6; i <= 6; i++) {
         float h = 215 + 730 * rnd();
+        /* Stagger overlapping folds of the neighbouring islands. */
+        bias = (i & 1) ? 34 : 0;
         peak(v(880 * i, -50, -6800 + 900 * rnd()), 1120, h, 0x763252, 0x3b1a41, RIDGE);
     }
     /* Adjacent water tiles share wave heights and light. Along the
@@ -1607,9 +1609,15 @@ static void tv(V p, float w, float h, int ch, int kind, float lum)
                                      : 0x2b424c;
     Color rim = wood ? 0xb87a49 : kind == SILVER ? 0x97aeb7 : 0x657e88;
     int m = wood ? GRAIN : BRUSH;
+    /* Give the entire cabinet one local sorting origin. At an
+       oblique angle the nearer foot otherwise cuts into the glass. */
+    V origin = delta(p, w * .5f, h * .5f, 0);
+    anchor = &origin;
     float gap = .052 * h, d = h * .74, base = bias;
+    bias = base + 54;
     for (int i = 0; i < 2; i++)
         block(BRUSH, delta(p, w * (.09 + .69 * i), 0, -22), w * .12, gap + 6, d * .68, TEAL, DARK);
+    bias = base + 42;
     p.y += gap;
     h -= gap;
     V r = delta(p, w, 0, 0), u = delta(p, 0, h, 0), q = delta(r, 0, h, 0), back = v(0, 0, -d);
@@ -1620,6 +1628,7 @@ static void tv(V p, float w, float h, int ch, int kind, float lum)
     grad(m, p, r, add(r, back), add(p, back), TEAL, DARK);
     cull = 0;
     if (kind == PORTABLE) {
+        bias = base + 26;
         V top = delta(u, .52 * w, 0, -d * .6);
         for (int i = -1; i <= 1; i += 2)
             rod(top, delta(top, i * w * .32, h * (i == 1 ? .51 : .34), -w * .13), h * .008, 4,
@@ -1635,7 +1644,6 @@ static void tv(V p, float w, float h, int ch, int kind, float lum)
     V center = delta(p, x + sw * .5, y + sh * .5, -e);
     /* Recess, curved raster, glass, bevel and controls form a single
        faceplate. A long bevel must never win against half the raster. */
-    anchor = &center;
     for (int i = 0; i < 4; i++) {
         int j = (i + 1) % 4;
         bias = base - 36;
@@ -1655,18 +1663,15 @@ static void tv(V p, float w, float h, int ch, int kind, float lum)
               0x0c1218);
     bias = base;
     tube(ch, center, sw * .955, sh * .94, lum, detail);
-    anchor = NULL;
     bias = base - w * .05;
     glow(delta(center, 0, -sh * .38, 40), sw * 1.36, h * .42,
          dim(spill(ch), .13 * lum * (1 - enter)), -20);
-    anchor = &center;
+    bias = base - 64;
     if (side) {
         float a = x + sw + e, b = w - a - x * .77;
         V panel = delta(p, a, y, e + 2);
-        bias = base - 64;
         front(CONTROL, panel, b, sh, wood ? 0xb07343 : 0x888888, wood ? 0x8b5430 : 0x707777);
     } else {
-        bias = base - 64;
         front(TRIM, delta(p, x, h * .045, e + 5), sw, h * .105, 0x899293, 0x63707b);
     }
     anchor = NULL;
@@ -1683,7 +1688,7 @@ static const Set sets[] = {{-1280, 1330, -55, 590, 518, BARS, SILVER, .76},
                            {151, 1330, 0, 1000, 688, SEA, SILVER, 1},
                            {-1280, 590, -50, 654, 623, SEA, WALNUT, .86},
                            {-585, 590, 0, 760, 676, SUNSET, WALNUT, 1},
-                           {231, 590, 0, 963, 696, SNOW, SILVER, 1},
+                           {231, 590, 0, 963, 677, SNOW, SILVER, 1},
                            {-1230, 70, -239, 610, 384, STATIC, PORTABLE, .14},
                            {-555, 70, -223, 619, 381, BARS, SILVER, .12},
                            {237, 70, -237, 681, 401, SEA, WALNUT, .16},
@@ -1709,7 +1714,7 @@ static void rack(void)
 {
     int along = cam.eye.z > 1720 || cam.eye.x > -1100;
     int bays = along ? 16 : 7;
-    bias = 560;
+    bias = 1060;
     for (int i = -19; i < (along ? 17 : 10); i++)
         for (int j = 0; j < 18; j++) {
             float x = 250 * i, y = 240 * j;
@@ -1741,7 +1746,9 @@ static void rack(void)
             /* Continuous planks, with no internal end caps. Split the
                depth so the rear edge can't hide a set on the front. */
             Color wood = j ? 0x34241e : 0x100d11;
-            bias = j ? -50 : 360;
+            /* A plank hides the row beyond it, never the one
+               standing between it and the eye. */
+            bias = j == 0 ? 720 : cam.eye.y > h ? 230 : 50;
             cull = 1;
             for (int k = 0; k < 3; k++) {
                 V p = v(x, h - 59, -201 * k), r = delta(p, 200, 0, 0);
@@ -1751,11 +1758,14 @@ static void rack(void)
                     grad(GRAIN, p, r, delta(r, 0, 0, -201), delta(p, 0, 0, -201), 0x080608, DARK);
             }
             cull = 0;
-            bias = -86;
             Color a = j == 0 ? 0x1c1317 : mix(0x3a261f, 0x6e4f3e, pool(x, 0, 1770, 1));
-            ground(GRAIN, v(x, h, 163), 200, 163, dim(a, .61), a);
+            if (cam.eye.y > h) {
+                bias = j == 0 ? 820 : 370;
+                ground(GRAIN, v(x, h, 163), 200, 163, dim(a, .61), a);
+            }
+            bias = -310;
             front(GRAIN, v(x, h - 59, 163), 200, 59, a, 0x241b1c);
-            bias = -105;
+            bias = -330;
             front(GRAIN, v(x, h - 13, 166), 200, 11, 0x946f50, 0x3f342b);
         }
     }
@@ -1768,15 +1778,14 @@ static void rack(void)
             t.lum += .38f * ease((tick - 2010) / 60.f);
         if (i == 4 && tick >= SWITCH_OFF)
             t.lum *= 1 - ease((tick - SWITCH_OFF - 8) / 7.f);
-        bias = 0;
-        if (i >= 6 && i < 9)
-            bias = 205;
+        bias = t.y == 70 ? 390 : 0;
+        if (cam.eye.y < t.y)
+            bias += 320;
         tv(v(t.x, t.y, t.z), t.w, t.h, t.ch, t.kind, t.lum);
         V glowpoint = v(t.x + t.w * .45, t.y + 21, 113);
         glow(glowpoint, t.w * 1.37, 215, dim(spill(t.ch), t.lum * .52 * (1 - enter)), -486);
     }
-    bias = 0;
-    bias = 90;
+    bias = -135;
     for (int i = 0; i < 2; i++)
         block(BRUSH, v(i ? 1340 : -1390, 0, 144), 51, 2630, 122, 0x32464e, DARK);
     bias = 0;
@@ -1904,7 +1913,7 @@ static void storefront(void)
         float x = i == 0 ? -3000 : i == 1 ? -870 : i == 2 ? 493 : 1455;
         block(BRUSH, v(x, 310, 1640), i == 0 ? 152 : 87, 2090, 226, 0x873349, 0x171520);
     }
-    bias = -330;
+    bias = -420;
     for (int i = 0; i < 3; i++) {
         block(BRUSH, v(-3020 + 1520 * i, 344, 1700), 1520, 86, 379, 0x684149, TEAL);
         block(BRUSH, v(-3020 + 1520 * i, 2290, 1640), 1520, 121, 260, 0x60152c, DARK);
@@ -2393,18 +2402,18 @@ static void bench(void)
     chassis();
     /* The service shelf hides the bracket top. Keep its front strip
        in front of the support and the back strip behind the feet. */
-    bias = 175;
+    bias = 310;
     box(BRUSH, desk(788, 0, -340), 48, 269, 567, BLUE, DARK, 0);
-    bias = -60;
+    bias = cam.eye.y > 1127 ? 65 : -240;
     box(GRAIN, desk(175, 269, -292), 670, 46, 699, 0x523628, 0x25171a, 0);
     cull = 1;
-    for (int i = 0; i < 3; i++) {
-        bias = i ? 0 : -60;
+    bias = 155;
+    for (int i = 0; i < 3; i++)
         ground(GRAIN, desk(175, 315, -292 - 233 * i), 670, 233, 0x38251c, 0x523628);
-    }
     cull = 0;
-    bias = 0;
+    bias = cam.eye.y > 1127 ? -110 : 100;
     tv(desk(212, 315, -370), 576, 399, DIAGNOSTIC, STUDIO, 1);
+    bias = 0;
     glow(desk(475, 326, -280), 854, 161, 0x3d6a7e, -85);
     glow(desk(-210, 232, 245), 1240, 1190, dim(0x753217, ease((cam.eye.z - 1500) / 2000)), -240);
     mug(desk(-335, 0, 204));

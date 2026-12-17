@@ -1056,12 +1056,13 @@ static int make_logo(const char *dir)
  * runs from x CUT_TOP at the top of the banner to CUT_BOTTOM at its
  * bottom (in its pixels).
  *
- * BANNER_FRAME is a placeholder (1396: the aurora and sunset sets on the
- * shelf); BAND_Y and the cut are chosen for it. To change the frame, set
+ * BANNER_FRAME 1980 is the return past the lower shelf: the kelp, sunset
+ * and aurora sets side by side, the cut through the sunset screen; BAND_Y
+ * and the cut are chosen for it. To change the frame, set
  * these four and draw the images again (header_images_regen).
  */
-enum { BANNER_FRAME = 1396, BAND_Y = 78, BAND_H = 120, ZOOM = 4 };
-enum { CUT_TOP = 808, CUT_BOTTOM = 740 };
+enum { BANNER_FRAME = 1980, BAND_Y = 80, BAND_H = 120, ZOOM = 4 };
+enum { CUT_TOP = 660, CUT_BOTTOM = 590 };
 
 /* A label in the library's font, FONT_ZOOM larger, light over a shadow,
    its corner at (x, y) of im; its right edge at x when right. */

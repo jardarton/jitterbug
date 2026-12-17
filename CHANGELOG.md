@@ -2,7 +2,7 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
-## Unreleased
+## 0.9.3 — 2026-12-17
 
 Adds the **Afterglow** showcase reel (`examples/afterglow`) as jitterbug's live GitHub Pages flagship demo (moving the sunset archipelago demo to `/archipelago/` as the regression and benchmark scene) and the README banner, together with its headless runner, WebAssembly player, Nix packages and browser/reel checks. No library, public API or ABI changes (shared-library soversion stays `0.9`), and all existing stored hashes are unchanged.
 
@@ -19,6 +19,7 @@ Adds the **Afterglow** showcase reel (`examples/afterglow`) as jitterbug's live 
 
 ### Changed
 
+- **Version (`include/jitterbug.h`):** bumped to `0.9.3` (shared-library soversion stays `0.9`).
 - **GitHub Pages site and README banner (`.github/workflows/ci.yml`, `examples/header-images/header-images.c`, `examples/header-images/CMakeLists.txt`, `docs/images/banner.png`, [README.md](README.md), [examples/demo/README.md](examples/demo/README.md)):**
   - Hosted CI's `pages` job now publishes `packages.pages` instead of `packages.demo-web`, serving Afterglow at [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) and keeping the sunset archipelago demo at [https://jardarton.github.io/jitterbug/archipelago/](https://jardarton.github.io/jitterbug/archipelago/) as the regression and benchmark scene.
   - `examples/header-images` now generates `docs/images/banner.png` from Afterglow frame `1980` (a `1x`/`4x` diagonal split across the kelp, sunset and aurora TVs; `logo.png` and `beetle.png` are unchanged, and `header_images` checks all three byte for byte).

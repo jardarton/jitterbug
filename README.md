@@ -100,7 +100,7 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 ## Status
 
-**0.9.2** — adds macOS arm64 (Apple silicon) support for both the software renderer and the Vulkan compute backend (via MoltenVK), plus a fix for semi-transparent lines with depth export on Intel's Windows driver, on top of 0.9.0's opt-in frames in flight (`jb_frame_submit` / `jb_frame_get`). No API or ABI change from 0.9.0 (shared-library soversion stays `0.9`; consumers upgrading from 0.8 update `find_package(jitterbug 0.8)` to `find_package(jitterbug 0.9)` and rebuild). See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.9.3** — adds the **Afterglow** showcase reel ([examples/afterglow](examples/afterglow/README.md)), now the live web demo, with no library, API or ABI change. 0.9.2 added macOS arm64 (Apple silicon) support for both the software renderer and the Vulkan compute backend (via MoltenVK), on top of 0.9.0's opt-in frames in flight (`jb_frame_submit` / `jb_frame_get`). No API or ABI change from 0.9.0 (shared-library soversion stays `0.9`; consumers upgrading from 0.8 update `find_package(jitterbug 0.8)` to `find_package(jitterbug 0.9)` and rebuild). See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

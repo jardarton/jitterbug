@@ -22,6 +22,7 @@ Adds the **Afterglow** showcase reel (`examples/afterglow`) as jitterbug's live 
 - **GitHub Pages site and README banner (`.github/workflows/ci.yml`, `examples/header-images/header-images.c`, `examples/header-images/CMakeLists.txt`, `docs/images/banner.png`, [README.md](README.md), [examples/demo/README.md](examples/demo/README.md)):**
   - Hosted CI's `pages` job now publishes `packages.pages` instead of `packages.demo-web`, serving Afterglow at [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) and keeping the sunset archipelago demo at [https://jardarton.github.io/jitterbug/archipelago/](https://jardarton.github.io/jitterbug/archipelago/) as the regression and benchmark scene.
   - `examples/header-images` now generates `docs/images/banner.png` from Afterglow frame `1980` (a `1x`/`4x` diagonal split across the kelp, sunset and aurora TVs; `logo.png` and `beetle.png` are unchanged, and `header_images` checks all three byte for byte).
+- **macOS Vulkan loader search checked in app bundles ([docs/testing.md](docs/testing.md#vulkan-tests-on-macos-jb_vk_test_icd-jb_vk_test_moltenvk-and-moltenvk-alone-mode), [docs/determinism.md](docs/determinism.md), [todo.md](todo.md)):** on the Apple M4, a `.app` bundle with the loader and MoltenVK (and its driver manifest) or MoltenVK alone in `Contents/Frameworks` drew on Vulkan through `@rpath`, and SIP was confirmed to strip `DYLD_LIBRARY_PATH` from a program started through `/bin/sh`. Real LunarG SDK and Homebrew installs remain unverified.
 
 ## 0.9.2 — 2026-12-17
 

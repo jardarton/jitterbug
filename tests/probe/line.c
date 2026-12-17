@@ -183,14 +183,15 @@ int main(int argc, char **argv)
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         if (other < 0 || setsockopt(other, SOL_SOCKET, SO_RCVBUF, &small, sizeof small) != 0 ||
-            bind(other, (struct sockaddr *)&a, sizeof a) != 0 || listen(other, connect_case ? 0 : 1) != 0 ||
+            bind(other, (struct sockaddr *)&a, sizeof a) != 0 || listen(other, 1) != 0 ||
             getsockname(other, (struct sockaddr *)&a, &len) != 0) {
             printf("no loopback here: skipped\n");
             return 77;
         }
         if (connect_case) {
             /* The listener's queue filled by connections never accepted:
-               a SYN to it then goes unanswered. */
+               a SYN to it then goes unanswered. Its backlog is 1, not 0,
+               which macOS takes as its default (SOMAXCONN). */
             for (k = 0; k < 4; ++k) {
                 fill[k] = socket(AF_INET, SOCK_STREAM, 0);
                 if (fill[k] < 0)

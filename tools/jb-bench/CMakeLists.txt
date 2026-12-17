@@ -13,7 +13,10 @@ if(NOT TARGET console_scene)
 endif()
 
 add_executable(jb-bench bench.c firstlight.c heavy.c stats.c)
-target_link_libraries(jb-bench PRIVATE console_scene jitterbug jb_build_flags)
+# jitterbug through console_scene (PUBLIC): named here too, it would come
+# twice on the link line, before and after jitterbug_vk's, which Apple's
+# ld warns of.
+target_link_libraries(jb-bench PRIVATE console_scene jb_build_flags)
 set_target_properties(jb-bench PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
 if(NOT MSVC)
   target_compile_options(jb-bench PRIVATE -pedantic-errors)

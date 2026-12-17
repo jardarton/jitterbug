@@ -64,7 +64,7 @@ sheet() {
 sheet "select='eq(n,610)+eq(n,633)+eq(n,656)',tile=3x1" sweep-floor
 sheet "select='not(mod(n,15))',scale=320:240:flags=neighbor,tile=10x15" reel-sheet
 # Labels are added to the contact sheet only. The captions are in C.
-shots="eq(n,111)+eq(n,210)+eq(n,560)+eq(n,876)+eq(n,1141)"
+shots="eq(n,100)+eq(n,210)+eq(n,560)+eq(n,876)+eq(n,1141)"
 shots="$shots+eq(n,1470)+eq(n,1630)+eq(n,1812)+eq(n,1940)+eq(n,2092)"
 labels=""
 i=0

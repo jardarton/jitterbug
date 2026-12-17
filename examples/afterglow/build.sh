@@ -8,5 +8,4 @@ cmake --build "$out" --target jitterbug
 "${CC:-cc}" -std=c99 -O2 -ffp-contract=off -Wall -Wextra -DAFTERGLOW_MAIN -I"$root/include" \
     "$root/examples/afterglow/afterglow.c" "$out/libjitterbug.a" -lm -pthread -o "$out/afterglow"
 cp "$root/examples/afterglow/README.md" "$out/README.md"
-cp "$root/examples/afterglow/NOTES.md" "$out/NOTES.md"
 "$out/afterglow" camera > "$out/camera.txt"

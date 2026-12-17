@@ -117,13 +117,17 @@ static const float tau = 6.28318530718f;
 #define AMBER 0xffb060
 #define RED 0xff3a5c
 
-static void check(jb_result r)
+/* A failed call ends the program, with the detail of the context it was
+   made on. */
+static void check_on(const jb_context *context, jb_result r)
 {
     if (r != JB_OK) {
-        fprintf(stderr, "%s - %s\n", jb_result_string(r), jb_error_string(gpu));
+        fprintf(stderr, "%s - %s\n", jb_result_string(r), jb_error_string(context));
         exit(1);
     }
 }
+
+static void check(jb_result r) { check_on(gpu, r); }
 
 static float rnd(void)
 {
@@ -2630,13 +2634,19 @@ static void prepare_labels(void)
     jb_config cfg = {.width = 96, .height = 48, .threads = 1};
     jb_result r;
     jb_context *ctx = jb_create(&cfg, &r);
-    check(r);
-    check(jb_begin_frame(ctx, rgb(DARK)));
+    check_on(ctx, r);
+    check_on(ctx, jb_begin_frame(ctx, rgb(DARK)));
     const char *names[] = {"affine", "perspective", "1x", "enhanced"};
     for (int i = 0; i < 4; i++)
-        check(jb_draw_text(ctx, 4, i * 12 + 2, rgb(0xe5f7ff), names[i]));
-    check(jb_end_frame(ctx));
-    memcpy(labels, jb_frame(ctx, NULL, NULL), sizeof labels);
+        check_on(ctx, jb_draw_text(ctx, 4, i * 12 + 2, rgb(0xe5f7ff), names[i]));
+    check_on(ctx, jb_end_frame(ctx));
+    int w, h;
+    const uint8_t *data = jb_frame(ctx, &w, &h);
+    if (!data || w != 96 || h != 48) {
+        fprintf(stderr, "labels: no frame - %s\n", jb_error_string(ctx));
+        exit(1);
+    }
+    memcpy(labels, data, sizeof labels);
     jb_destroy(ctx);
     have_labels = 1;
 }
@@ -2666,8 +2676,10 @@ static const uint8_t *lens_view(Key k)
     check(jb_set_frame_alpha(gpu, JB_FRAME_ALPHA_MASK));
     int w, h;
     const uint8_t *data = jb_frame(gpu, &w, &h);
-    if (!data || w != LENS_SIZE || h != LENS_SIZE)
+    if (!data || w != LENS_SIZE || h != LENS_SIZE) {
+        fprintf(stderr, "bad lens scanout\n");
         exit(1);
+    }
     return data;
 }
 

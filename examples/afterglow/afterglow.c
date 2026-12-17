@@ -2427,7 +2427,7 @@ static void bench(void)
     cull = 0;
     /* When viewed from the street, keep the service set behind
        the upright at the end of the main rack. */
-    bias = cam.eye.x > -1350 ? 185 : cam.eye.y > 1127 ? -110 : 100;
+    bias = cam.eye.z > 1530 ? 185 : cam.eye.y > 1127 ? -110 : 100;
     tv(desk(212, 315, -370), 576, 399, DIAGNOSTIC, STUDIO, 1);
     bias = 0;
     glow(desk(475, 326, -280), 854, 161, 0x3d6a7e, -85);

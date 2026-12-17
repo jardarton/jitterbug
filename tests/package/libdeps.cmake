@@ -13,10 +13,14 @@
 #                      it opens); shared, no libvulkan among what it needs
 # For ELF libraries: NEEDED is read where readelf is given; for Mach-O
 # (macOS) the libraries a dylib loads (otool -l's LC_*_DYLIB but its own
-# LC_ID_DYLIB) where otool is, and the undefined symbols without their
-# leading underscore (nm lists them as " U _name" with no flags).
+# LC_ID_DYLIB), for which otool is required, and the undefined symbols
+# without their leading underscore (nm lists them as " U _name" with no
+# flags).
 if(NOT LIB OR NOT TYPE OR NOT NM OR NOT ROLE MATCHES "^(core|vk)$")
   message(FATAL_ERROR "set LIB, TYPE, NM and ROLE (core or vk)")
+endif()
+if(CMAKE_HOST_APPLE AND TYPE STREQUAL "SHARED_LIBRARY" AND NOT OTOOL)
+  message(FATAL_ERROR "set OTOOL (otool or llvm-otool) to read what ${LIB} loads")
 endif()
 get_filename_component(_name "${LIB}" NAME)
 set(_vk OFF)

@@ -1232,10 +1232,9 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
   # libraries are read with otool.
   set(_jb_libdeps -DNM=${CMAKE_NM})
   if(APPLE)
+    # Not found (-NOTFOUND), a shared build's libdeps fails saying so.
     find_program(_jb_otool NAMES otool llvm-otool)
-    if(_jb_otool)
-      list(APPEND _jb_libdeps -DOTOOL=${_jb_otool})
-    endif()
+    list(APPEND _jb_libdeps -DOTOOL=${_jb_otool})
   else()
     set(_jb_readelf "${CMAKE_READELF}")
     if(NOT _jb_readelf)

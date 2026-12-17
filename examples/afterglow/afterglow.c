@@ -1212,7 +1212,6 @@ static void snow(int small)
             peak(v(i * 820 + 330 * rnd(), -180, z), 1000, h, 0xc8c5ed, 0x373760, CRAG);
         }
     fog(0x8089bf, 2320, 7060);
-    bias = 220;
     for (int j = travel > 298 ? 1 : 0; j < 14; j++)
         for (int i = -10; i < 10; i++) {
             if (abs(i * 410) > 990 + 310 * j)
@@ -1220,6 +1219,8 @@ static void snow(int small)
             Color a, b, c, d;
             V A = drift(i, j + 1, &a), B = drift(i + 1, j + 1, &b), D = drift(i, j, &d),
               E = drift(i + 1, j, &c);
+            /* Break near ties on the folded edge of each drift. */
+            bias = 220 + (i & 1) * 14;
             patch(A, B, E, D, a, b, c, d, &pattern[POWDER], (i & 1) * 32, (j & 1) * 32,
                   (i & 1) * 32 + 31, (j & 1) * 32 + 31, 4, 0);
         }
@@ -1620,13 +1621,14 @@ static void tv(V p, float w, float h, int ch, int kind, float lum)
     bias = base + 54;
     for (int i = 0; i < 2; i++)
         block(BRUSH, delta(p, w * (.09 + .69 * i), 0, -22), w * .12, gap + 6, d * .68, TEAL, DARK);
-    bias = base + 42;
+    bias = base + 78;
     p.y += gap;
     h -= gap;
     V r = delta(p, w, 0, 0), u = delta(p, 0, h, 0), q = delta(r, 0, h, 0), back = v(0, 0, -d);
     cull = 1;
     grad(VENTS, q, add(q, back), add(r, back), r, 0x586677, 0x18202a);
     grad(VENTS, add(u, back), u, p, add(p, back), 0x616974, 0x18202a);
+    bias = base + 64;
     ground(m, u, w, d, dim(metal, .43), metal);
     grad(m, p, r, add(r, back), add(p, back), TEAL, DARK);
     cull = 0;
@@ -2297,8 +2299,9 @@ static void chassis(void)
         }
     }
     front(TRIM, desk(-240, 11, 230), 280, 46, 0xd58c55, 0x843921);
+    bias = -44;
     block(GRAIN, desk(-208, 65, -14), 83, 126, 120, 0xc08849, 0x452a21);
-    bias = -24;
+    bias = -66;
     front(VENTS, desk(-201, 73, -11), 70, 110, 0xb98142, 0x814524);
     bias = 0;
     for (int i = 0; i < 3; i++) {
@@ -2422,7 +2425,9 @@ static void bench(void)
     for (int i = 0; i < 3; i++)
         ground(GRAIN, desk(175, 315, -292 - 233 * i), 670, 233, 0x38251c, 0x523628);
     cull = 0;
-    bias = cam.eye.y > 1127 ? -110 : 100;
+    /* When viewed from the street, keep the service set behind
+       the upright at the end of the main rack. */
+    bias = cam.eye.x > -1350 ? 185 : cam.eye.y > 1127 ? -110 : 100;
     tv(desk(212, 315, -370), 576, 399, DIAGNOSTIC, STUDIO, 1);
     bias = 0;
     glow(desk(475, 326, -280), 854, 161, 0x3d6a7e, -85);
@@ -2747,7 +2752,7 @@ static int bench_visible(Key k)
 {
     /* Allow the service screen to enter from the left before the
        eye reaches the walnut set. It remains in place behind the lens. */
-    return k.eye.z > 1950 || (tick >= 535 && tick < 1460);
+    return k.eye.z > 1530 || (tick >= 480 && tick < 1460);
 }
 
 static void shop(Key k)

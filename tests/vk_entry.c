@@ -673,13 +673,19 @@ static void test_loader(void)
     check("JB_VULKAN_LOADER not there: unsupported", r, JB_ERROR_UNSUPPORTED);
     check("JB_VULKAN_LOADER not there: said", strstr(logged, "no Vulkan loader") != NULL, 1);
     jb_destroy(jb);
+    /* The tests' loader, by its path (JB_TEST_VK_LOADER: on MoltenVK
+       alone MoltenVK's, tests/CMakeLists.txt), else by the platform's
+       name for it. */
+    opt.loader = getenv("JB_TEST_VK_LOADER");
+    if (opt.loader == NULL || opt.loader[0] == '\0') {
 #if defined(_WIN32)
-    opt.loader = "vulkan-1.dll";
+        opt.loader = "vulkan-1.dll";
 #elif defined(__APPLE__)
-    opt.loader = "libvulkan.1.dylib"; /* on the test's DYLD_LIBRARY_PATH */
+        opt.loader = "libvulkan.1.dylib"; /* on the test's DYLD_LIBRARY_PATH */
 #else
-    opt.loader = "libvulkan.so.1";
+        opt.loader = "libvulkan.so.1";
 #endif
+    }
     jb = create(0, &r);
     check("a loader option over JB_VULKAN_LOADER", jb_backend(jb), JB_BACKEND_VULKAN);
     jb_destroy(jb);

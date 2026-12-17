@@ -212,6 +212,7 @@ if(SOURCE OR TOOLS)
   # build finds the library through the tools' relative RPATH.
   if(NOT TOOLCHAIN)
     unset(ENV{LD_LIBRARY_PATH})
+    unset(ENV{DYLD_LIBRARY_PATH})
     foreach(_t jb-tex jb-mesh)
       run(${PREFIX}/bin/${_t} --help)
     endforeach()
@@ -236,15 +237,15 @@ foreach(_f ${_package} ${_pcs})
     endif()
   endforeach()
 endforeach()
-# A static library brings its private dependencies as link-only; a
-# shared one none at all.
+# A static library brings its private dependencies as link-only (libm,
+# which macOS has in its C library); a shared one none at all.
 file(GLOB _targets ${_cmakedir}/jitterbugTargets.cmake)
 file(READ ${_targets} _text)
 if(SHARED)
   if(_text MATCHES "INTERFACE_LINK_LIBRARIES")
     message(FATAL_ERROR "${_targets}: the shared library passes on link libraries")
   endif()
-elseif(NOT TOOLCHAIN AND NOT _text MATCHES "\\$<LINK_ONLY:m>")
+elseif(NOT TOOLCHAIN AND NOT CMAKE_HOST_APPLE AND NOT _text MATCHES "\\$<LINK_ONLY:m>")
   message(FATAL_ERROR "${_targets}: the static library does not bring libm")
 endif()
 # jitterbug::vulkan brings jitterbug::jitterbug, and a static one the
@@ -263,14 +264,21 @@ if(VULKAN)
 endif()
 
 # What the libraries need (libdeps.cmake): no Vulkan in jitterbug, and
-# jitterbug_vk opening it rather than linking it. ELF only: not for wasm,
-# whose libraries have no Vulkan anyway.
+# jitterbug_vk opening it rather than linking it. ELF and Mach-O (macOS,
+# otool) only: not for wasm, whose libraries have no Vulkan anyway.
 if(NOT TOOLCHAIN)
   find_program(_nm NAMES nm llvm-nm REQUIRED)
-  find_program(_readelf NAMES readelf llvm-readelf)
   set(_deps -DNM=${_nm})
-  if(_readelf)
-    list(APPEND _deps -DREADELF=${_readelf})
+  if(CMAKE_HOST_APPLE)
+    find_program(_otool NAMES otool llvm-otool)
+    if(_otool)
+      list(APPEND _deps -DOTOOL=${_otool})
+    endif()
+  else()
+    find_program(_readelf NAMES readelf llvm-readelf)
+    if(_readelf)
+      list(APPEND _deps -DREADELF=${_readelf})
+    endif()
   endif()
   set(_type STATIC_LIBRARY)
   if(SHARED)
@@ -350,7 +358,7 @@ if(NOT TOOLCHAIN)
     endif()
     if(_way STREQUAL "--static")
       pkgconfig(_flags ${_module} --cflags --libs --static)
-      if(NOT _flags MATCHES "-lm")
+      if(NOT CMAKE_HOST_APPLE AND NOT _flags MATCHES "-lm")
         message(FATAL_ERROR "pkg-config --static ${_module} gives no -lm: ${_flags}")
       endif()
     else()

@@ -14,7 +14,12 @@
 # AddressSanitizer's own globals are not the library's, nor are the
 # copies of local initialisers it makes the compiler keep in read-only
 # data (__const.<function>.<variable>, in .data.rel.ro when they hold
-# pointers), which other builds build on the stack.
+# pointers), which other builds build on the stack. Nor, on macOS, is
+# _MergedGlobals (__DATA), where LLVM 22 at -O3 merges the unnamed
+# source locations of UndefinedBehaviorSanitizer's checks (which it
+# writes as it reports): every other build has no writable data at all.
+#
+# On macOS (Mach-O) nm's lines are made like ELF's (jb_nm, below).
 if(NOT MACRO)
   set(MACRO JB_API)
 endif()
@@ -36,12 +41,68 @@ if(_count LESS MIN)
   message(FATAL_ERROR "found only ${_count} ${MACRO} declarations in ${HEADER}: ${_api}")
 endif()
 
-if(TYPE STREQUAL "SHARED_LIBRARY")
-  execute_process(COMMAND "${NM}" -D --defined-only "${LIB}"
-    OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
-  if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "${NM} -D failed on ${LIB}")
+# jb_nm(<out> <dynamic>): LIB's defined symbols as nm gives them on ELF,
+# "<address> <type> <name>" lines; with <dynamic> ON those of the dynamic
+# symbol table alone (nm -D), what a shared library exports. On macOS
+# (Mach-O, where every C name has a leading underscore, dropped here)
+# they are made from nm -m, which names each symbol's segment and section
+# and says whether it is external (exported): type D for any data
+# (__DATA: __data, __bss, __common and __const, the last the counterpart
+# of ELF's .data.rel.ro; and common symbols), T for code (__TEXT,__text), R for anything
+# else; lower case when not external, and only external ones for
+# <dynamic>.
+function(jb_nm out dynamic)
+  if(NOT CMAKE_HOST_APPLE)
+    set(_flags --defined-only)
+    if(dynamic)
+      set(_flags -D --defined-only)
+    endif()
+    execute_process(COMMAND "${NM}" ${_flags} "${LIB}" OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR "${NM} ${_flags} failed on ${LIB}")
+    endif()
+    set(${out} "${_out}" PARENT_SCOPE)
+    return()
   endif()
+  execute_process(COMMAND "${NM}" -m -U "${LIB}" OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "${NM} -m -U failed on ${LIB}")
+  endif()
+  string(REPLACE "\n" ";" _lines "${_out}")
+  set(_made "")
+  foreach(_l ${_lines})
+    if(_l MATCHES "^([0-9a-fA-F]+) \\(common\\) (.* )?_([^ ]+)$")
+      # A tentative definition (int x;) left common: data.
+      string(APPEND _made "${CMAKE_MATCH_1} D ${CMAKE_MATCH_3}\n")
+      continue()
+    elseif(NOT _l MATCHES "^([0-9a-fA-F]+) \\(([^,)]+),([^)]+)\\) (.* )?_([^ ]+)$")
+      continue()
+    endif()
+    set(_addr "${CMAKE_MATCH_1}")
+    set(_seg "${CMAKE_MATCH_2}")
+    set(_sect "${CMAKE_MATCH_3}")
+    set(_how "${CMAKE_MATCH_4}")
+    set(_name "${CMAKE_MATCH_5}")
+    if(_seg MATCHES "^__DATA")
+      set(_type D)
+    elseif(_seg STREQUAL "__TEXT" AND _sect STREQUAL "__text")
+      set(_type T)
+    else()
+      set(_type R)
+    endif()
+    if(NOT _how MATCHES "^(weak )?external ")
+      if(dynamic)
+        continue()
+      endif()
+      string(TOLOWER "${_type}" _type)
+    endif()
+    string(APPEND _made "${_addr} ${_type} ${_name}\n")
+  endforeach()
+  set(${out} "${_made}" PARENT_SCOPE)
+endfunction()
+
+if(TYPE STREQUAL "SHARED_LIBRARY")
+  jb_nm(_out ON)
   string(REPLACE "\n" ";" _lines "${_out}")
   set(_exported "")
   foreach(_l ${_lines})
@@ -56,11 +117,7 @@ if(TYPE STREQUAL "SHARED_LIBRARY")
   message(STATUS "exports: the shared library exports exactly the ${_count} jb_ functions "
                  "the header declares")
 else()
-  execute_process(COMMAND "${NM}" --defined-only "${LIB}"
-    OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
-  if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "${NM} failed on ${LIB}")
-  endif()
+  jb_nm(_out OFF)
   string(REPLACE "\n" ";" _lines "${_out}")
   set(_data "")
   set(_text "")
@@ -69,7 +126,8 @@ else()
       set(_sym "${CMAKE_MATCH_1}")
       if(NOT (_sym MATCHES "^\\.(bss|data)$"
               OR _sym MATCHES "^_+(odr_)?asan"
-              OR (SANITIZED AND _sym MATCHES "^__const\\.")))
+              OR (SANITIZED AND _sym MATCHES "^__const\\.")
+              OR (SANITIZED AND CMAKE_HOST_APPLE AND _sym MATCHES "^_MergedGlobals(\\.[0-9]+)?$")))
         list(APPEND _data "${_sym}")
       endif()
     elseif(_l MATCHES "^[0-9a-fA-F]+ T (jb_.+)$")
@@ -90,10 +148,7 @@ endif()
 # Symbols it must not define, hidden or not (the symbol table of a shared
 # library that is not stripped).
 if(ABSENT)
-  execute_process(COMMAND "${NM}" --defined-only "${LIB}" OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
-  if(NOT _rc EQUAL 0)
-    message(FATAL_ERROR "${NM} failed on ${LIB}")
-  endif()
+  jb_nm(_out OFF)
 endif()
 foreach(_sym ${ABSENT})
   if(_out MATCHES "[0-9a-fA-F]+ [A-Za-z] ${_sym}\n")

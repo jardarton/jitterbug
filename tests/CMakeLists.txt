@@ -1168,16 +1168,24 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
   # jitterbug_vk refers to no Vulkan function and does not need libvulkan,
   # which it opens (tests/package/libdeps.cmake, run on the installed
   # libraries too). libdeps_bites: the check fails jitterbug_vk taken for
-  # the core, which opens the loader (dlopen).
-  set(_jb_readelf "${CMAKE_READELF}")
-  if(NOT _jb_readelf)
-    find_program(_jb_readelf NAMES readelf)
-  endif()
+  # the core, which opens the loader (dlopen). On macOS a dylib's
+  # libraries are read with otool.
   set(_jb_libdeps -DNM=${CMAKE_NM})
-  if(_jb_readelf)
-    list(APPEND _jb_libdeps -DREADELF=${_jb_readelf})
+  if(APPLE)
+    find_program(_jb_otool NAMES otool llvm-otool)
+    if(_jb_otool)
+      list(APPEND _jb_libdeps -DOTOOL=${_jb_otool})
+    endif()
+  else()
+    set(_jb_readelf "${CMAKE_READELF}")
+    if(NOT _jb_readelf)
+      find_program(_jb_readelf NAMES readelf)
+    endif()
+    if(_jb_readelf)
+      list(APPEND _jb_libdeps -DREADELF=${_jb_readelf})
+    endif()
   endif()
-  if(NOT APPLE AND NOT WIN32)
+  if(NOT WIN32)
     add_test(NAME libdeps COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug>
       -DTYPE=${_jb_type} -DROLE=core ${_jb_libdeps}
       -P ${PROJECT_SOURCE_DIR}/tests/package/libdeps.cmake)

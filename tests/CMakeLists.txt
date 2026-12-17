@@ -422,7 +422,9 @@ if(TARGET jitterbug_vk)
       set_target_properties(jb_vk_fake_loader PROPERTIES
         C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
         PREFIX "lib" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-      set(_jb_fake "JB_VULKAN_LOADER=${CMAKE_CURRENT_BINARY_DIR}/libjb_vk_fake_loader.so")
+      # By the generator's own path for it: a multi-config one (Ninja
+      # Multi-Config, Xcode, Visual Studio) puts it under the configuration.
+      set(_jb_fake "JB_VULKAN_LOADER=$<TARGET_FILE:jb_vk_fake_loader>")
       add_test(NAME api_backend_no_devices
         COMMAND test_api_backend unavailable "jitterbug: no Vulkan device" 0)
       add_test(NAME api_backend_no_int64

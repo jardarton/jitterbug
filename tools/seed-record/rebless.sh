@@ -92,16 +92,40 @@ undo() {
 }
 cp -r "$cand"/. "$stage"/ || undo "copying the candidate beside tests/seed failed"
 diff -r "$cand" "$stage" >/dev/null || undo "the copy beside tests/seed differs from the candidate"
-# tests/seed's mode (GNU stat, else BSD's: macOS).
-mode=$(stat -c %a "$src" 2>/dev/null || stat -f %Lp "$src") || undo "reading the mode of tests/seed failed"
-chmod "$mode" "$stage" || undo "chmod failed"
 [ ! -e "$prev" ] || undo "$prev exists"
-# Plain renames (no GNU mv -T): neither target exists, so neither is taken
-# for a directory to move into.
-mv "$src" "$prev" || undo "moving tests/seed aside failed"
-if [ -e "$src" ] || ! mv "$stage" "$src"; then
-    [ ! -e "$src" ] && mv "$prev" "$src" || { echo "tests/seed is at $prev: move it back by hand"; exit 1; }
-    undo "moving the candidate into place failed"
-fi
+# tests/seed's mode copied exactly (a setgid bit the stage inherited
+# cleared too) and the two renames as rename(2) makes them, which never
+# moves a directory into another (GNU's mv -T): Python's, the same on
+# macOS. Status 3: tests/seed is at $prev; any other failure changed
+# nothing.
+rc=0
+msg=$(python3 -I - "$src" "$stage" "$prev" 2>&1 <<'PY'
+import os, shutil, sys
+src, stage, prev = sys.argv[1:4]
+try:
+    shutil.copymode(src, stage)
+except OSError as e:
+    sys.exit(f"copying the mode of tests/seed failed: {e}")
+try:
+    os.rename(src, prev)
+except OSError as e:
+    sys.exit(f"moving tests/seed aside failed: {e}")
+try:
+    os.rename(stage, src)
+except OSError as e:
+    try:
+        os.rename(prev, src)
+    except OSError as e2:
+        print(f"tests/seed is at {prev}: move it back by hand ({e2})")
+        sys.exit(3)
+    print(f"moving the candidate into place failed: {e}")
+    sys.exit(2)
+PY
+) || rc=$?
+case $rc in
+    0) ;;
+    3) echo "$msg"; exit 1 ;;
+    *) undo "$msg" ;;
+esac
 rm -rf "$prev"
 echo "re-blessed $src; git diff --stat tests/seed shows what moved"

@@ -208,8 +208,11 @@ void *jbi_dynlib_open(const char *name)
 
 /* Opened without RTLD_NODELETE, so that one accept turns down is unloaded
    again when closed; one it takes is then made RTLD_NODELETE as
-   jbi_dynlib_open's are, by opening it again with RTLD_NOLOAD (which only
-   finds it loaded), and the first reference dropped. */
+   jbi_dynlib_open's are, by opening it again, and the first reference
+   dropped. Again with RTLD_NOLOAD, which only finds it loaded; but dyld
+   (macOS 27) finds no library with it that was opened through a symbolic
+   link (an install's libvulkan.dylib), so there by its name as before,
+   which finds it loaded too: kept only if that is the same library. */
 void *jbi_dynlib_open_if(const char *name, jbi_dynlib_accept accept, void *user)
 {
     void *lib = dlopen(name, RTLD_NOW | RTLD_LOCAL), *kept;
@@ -221,6 +224,12 @@ void *jbi_dynlib_open_if(const char *name, jbi_dynlib_accept accept, void *user)
         return NULL;
     }
     kept = dlopen(name, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE | RTLD_NOLOAD);
+    if (kept == NULL)
+        kept = dlopen(name, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
+    if (kept != NULL && kept != lib) {
+        dlclose(kept);
+        kept = NULL;
+    }
     dlclose(lib);
     return kept;
 }

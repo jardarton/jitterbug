@@ -25,10 +25,12 @@
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE /* the Mach headers' types */
 #include <mach/mach.h>
+#include <mach/mach_error.h>
 #endif
 #endif
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "core/context.h"
 
@@ -44,7 +46,8 @@ static void check(const char *what, long long got, long long want)
     }
 }
 
-/* The process's threads, or -1 if they cannot be counted. */
+/* The process's threads, or -1 if they cannot be counted here. On macOS
+   they always can: a failure of task_threads fails the test. */
 static int thread_count(void)
 {
 #if defined(_WIN32) || defined(__EMSCRIPTEN__)
@@ -52,9 +55,12 @@ static int thread_count(void)
 #elif defined(__APPLE__)
     thread_act_array_t list;
     mach_msg_type_number_t n, i;
+    kern_return_t kr = task_threads(mach_task_self(), &list, &n);
 
-    if (task_threads(mach_task_self(), &list, &n) != KERN_SUCCESS)
-        return -1;
+    if (kr != KERN_SUCCESS) {
+        printf("FAIL: task_threads: %s (%d)\n", mach_error_string(kr), (int)kr);
+        exit(1);
+    }
     for (i = 0; i < n; ++i)
         mach_port_deallocate(mach_task_self(), list[i]);
     vm_deallocate(mach_task_self(), (vm_address_t)list, n * sizeof *list);

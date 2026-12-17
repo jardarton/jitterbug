@@ -1,0 +1,35 @@
+<!-- Threads need the page cross-origin isolated (COOP and COEP headers), which a static host
+     such as GitHub Pages cannot send. Where the server does not, coi-serviceworker.js
+     (third_party/coi-serviceworker) registers a service worker beside the page that adds them,
+     and the page loads again once under it; until then, or where service workers are not to be
+     had, the renderer runs single-threaded (renderer.js). As examples/demo/web/index.html. -->
+<script>
+"use strict";
+// The shim's settings (window.coi). require-corp, not credentialless: the page loads nothing
+// from another origin. It reloads the page only once its worker is active, and only once in a
+// tab session until a load is isolated, so a worker that never takes the page cannot reload it
+// in a loop. Without sessionStorage it never reloads.
+(() => {
+  const key = "afterglow-coi-reload";
+  let store = null;
+  try {
+    store = window.sessionStorage;
+    if (self.crossOriginIsolated) store.removeItem(key);
+  } catch {
+    store = null;
+  }
+  window.coi = {
+    coepCredentialless: () => false,
+    doReload: () => {
+      try {
+        if (!store || store.getItem(key)) return;
+        store.setItem(key, "1");
+      } catch {
+        return;
+      }
+      navigator.serviceWorker.ready.then(() => location.reload());
+    },
+  };
+})();
+</script>
+<script src="coi-serviceworker.js"></script>

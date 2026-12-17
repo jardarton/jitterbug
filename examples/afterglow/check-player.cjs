@@ -6,8 +6,10 @@ const {pathToFileURL} = require('node:url');
 const {spawn} = require('node:child_process');
 const {once} = require('node:events');
 const {setTimeout: delay} = require('node:timers/promises');
-const out = path.resolve(__dirname, '../../build-afterglow');
-const page = pathToFileURL(path.join(out, 'web/index.html')).href;
+// Integration: web/check-browser.cjs gives the page (served, or the single
+// file) and a scratch directory for the profile, screenshots and cues.json.
+const out = process.env.AFTERGLOW_OUT || path.resolve(__dirname, '../../build-afterglow');
+const page = process.env.AFTERGLOW_PAGE || pathToFileURL(path.join(out, 'web/index.html')).href;
 const expected = fs.readFileSync(path.join(__dirname, 'expected.txt'), 'utf8').match(/[0-9a-f]{16}/g);
 const profile = fs.mkdtempSync(path.join(out, 'chromium-'));
 const browser = spawn(process.env.CHROMIUM || 'chromium', [
@@ -151,7 +153,7 @@ async function test() {
         await delay(100);
     }
     assert.deepEqual(errors,[]);
-    assert.equal(await js('location.protocol'),'file:');
+    if (!process.env.AFTERGLOW_PAGE) assert.equal(await js('location.protocol'),'file:');
     for(let i=0;i<350 && await js('!!reserve');i++) await delay(30);
     const first = await js('+seek.value');
     await delay(800);

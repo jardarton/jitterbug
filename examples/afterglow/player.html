@@ -215,7 +215,11 @@ const options = [...document.querySelectorAll('#options input')];
 const modes = [...document.querySelectorAll('#modes button')];
 const contexts = [el('low'),el('high')].map(c=>c.getContext('2d',{alpha:false}));
 const pad = n => String(n).padStart(2,'0');
-const workerURL = URL.createObjectURL(new Blob([el('renderer').textContent],{type:'text/javascript'}));
+// Integration: the served page (web/assemble.cjs) leaves the renderer part
+// empty and loads web/renderer.js beside it, which picks the module.
+const inline = el('renderer').textContent;
+const workerURL = inline.trim() ? URL.createObjectURL(new Blob([inline],{type:'text/javascript'}))
+  : 'renderer.js' + location.search;
 const worker = new Worker(workerURL);
 let frame = 0, mode = 3, playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 let origin, sample, shown = 0, fps = 0, shot = -1, serial = 0, ready = false, busy = false;

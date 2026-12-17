@@ -128,7 +128,7 @@ static void check(jb_result r)
 static float rnd(void)
 {
     seed = seed * 1664525u + 1013904223u;
-    return (seed >> 8) / 16777216.f;
+    return (float)(seed >> 8) / 16777216.f;
 }
 
 static float clamp(float v) { return fmaxf(0, fminf(1, v)); }
@@ -150,7 +150,7 @@ static Color mix(Color a, Color b, float f)
     f = clamp(f);
     Color c = 0;
     for (int i = 0; i < 24; i += 8)
-        c |= (int)(((a >> i) & 255) * (1 - f) + ((b >> i) & 255) * f + .5f) << i;
+        c |= (int)((float)((a >> i) & 255) * (1 - f) + (float)((b >> i) & 255) * f + .5f) << i;
     return c;
 }
 
@@ -186,7 +186,8 @@ static void palette_bank(void)
         uint16_t pal[16];
         for (int k = 0; k < PATTERNS; k++) {
             for (int i = 0; i < 16; i++) {
-                float f = i / 15.f, s = .5f + .5f * jb_sinf(tau * (i + phase * .5f) / 16.f);
+                float f = (float)i / 15.f,
+                      s = .5f + .5f * jb_sinf(tau * ((float)i + (float)phase * .5f) / 16.f);
                 switch (k) {
                 case FIR:
                 case TRACK:
@@ -205,16 +206,17 @@ static void palette_bank(void)
                     pal[i] = word(paint[FIR][i]);
                     break;
                 case CRAG: {
-                    Color c = i < 8 ? mix(0x363450, 0x787088, i / 7.f)
-                                    : mix(0x9b9cc2, 0xd1d9ed, (i - 8) / 7.f);
-                    pal[i] = word(mix(c, 0x808080, phase / (PHASES - 1.f)));
+                    Color c = i < 8 ? mix(0x363450, 0x787088, (float)i / 7.f)
+                                    : mix(0x9b9cc2, 0xd1d9ed, (float)(i - 8) / 7.f);
+                    pal[i] = word(mix(c, 0x808080, (float)phase / ((float)PHASES - 1.f)));
                     break;
                 }
                 case RIDGE:
                     /* Share the rock page between all haze levels. Vertex
                        fog targets the sky, so the last CLUT is neutral grey. */
                     pal[i] =
-                        word(mix(mix(0x444456, 0xb1bacd, f), 0x808080, phase / (PHASES - 1.f)));
+                        word(mix(mix(0x444456, 0xb1bacd, f), 0x808080,
+                                 (float)phase / ((float)PHASES - 1.f)));
                     break;
                 case VINYL:
                     pal[i] = word(i ? mix(0x485861, 0xc1bfaa, f) : 0x31363b);
@@ -236,7 +238,7 @@ static void palette_bank(void)
                     pal[i] = word(mix(0x080910, 0x666a78, f));
                     break;
                 case WATER: {
-                    float crest = 1 - ((i + phase) % 16) / 16.f;
+                    float crest = 1 - (float)((i + phase) % 16) / 16.f;
                     pal[i] = word(mix(0x646278, 0xc6b398, crest * crest * crest));
                     break;
                 }
@@ -247,7 +249,7 @@ static void palette_bank(void)
                     pal[i] = word(mix(0x707070, 0x8f8f8f, f));
                     break;
                 case HISS:
-                    pal[i] = word(mix(0x506878, 0xd3ecfc, ((i * 7 + phase * 5) % 16) / 15.f));
+                    pal[i] = word(mix(0x506878, 0xd3ecfc, (float)((i * 7 + phase * 5) % 16) / 15.f));
                     break;
                 case RIBBON:
                     pal[i] = 0x8000 | word(mix(0x4c7897, 0x8cd6ae, s));
@@ -315,7 +317,7 @@ static int lettering(int x, int y)
     const char *paths[] = {"AQAAIAKCKEIHAH IHKQ", "KAAAAQKQ AHIH", "AQAAIAKCKFIHAH",
                            "AQEAGAKQ CHIH",       "FAFQ",          "AQAAIAKCKEIHAH IHKQ"};
     int i = (x / 21) % 3 + 3 * (y / 32);
-    float u = x % 21, v = y % 32, d = 30, a = 0, b = 0;
+    float u = (float)(x % 21), v = (float)(y % 32), d = 30, a = 0, b = 0;
     int pen = 0;
     for (const char *p = paths[i]; *p;) {
         if (*p == ' ') {
@@ -323,7 +325,7 @@ static int lettering(int x, int y)
             pen = 0;
             continue;
         }
-        float r = 4 + 1.2 * (p[0] - 'A'), t = 5 + 1.34 * (p[1] - 'A');
+        float r = (float)(4 + 1.2 * (p[0] - 'A')), t = (float)(5 + 1.34 * (p[1] - 'A'));
         if (pen) {
             float dx = r - a, dy = t - b,
                   f = clamp(((u - a) * dx + (v - b) * dy) / (dx * dx + dy * dy));
@@ -346,7 +348,7 @@ static int lettering(int x, int y)
 
 static int knob(float x, float y, int flip)
 {
-    float r = fmaxf(fmaxf(fabsf(x), fabsf(y)), .7071 * (fabsf(x) + fabsf(y)));
+    float r = fmaxf(fmaxf(fabsf(x), fabsf(y)), (float)(.7071 * (fabsf(x) + fabsf(y))));
     if (r > 1.16)
         return 2;
     if (r > 1.02)
@@ -355,14 +357,14 @@ static int knob(float x, float y, int flip)
         return y < .1 ? 9 : 4;
     if (fabsf(x + (flip ? -1 : 1) * y * .61f) < .11 && y < -.28)
         return 11;
-    return 2 + 3 * clamp(1 - r - y * .3);
+    return (int)(2 + 3 * clamp((float)(1 - r - y * .3)));
 }
 
 static int detail_texel(int k, int x, int y)
 {
     if (k == CONTROL) {
         if (y < 34)
-            return knob((x - 31) / 23.f, ((y % 17) - 8) / 6.4f, y >= 17);
+            return knob((float)(x - 31) / 23.f, (float)((y % 17) - 8) / 6.4f, y >= 17);
         if (y == 35 && x > 9 && x < 15)
             return 13;
         if (y > 38 && y < 55 && x > 6 && x < 58)
@@ -373,7 +375,7 @@ static int detail_texel(int k, int x, int y)
     }
     if (k == TRIM) {
         if (x > 49)
-            return knob(((x - 50) % 7 - 3) / 2.4f, (y - 31) / 21.f, 0);
+            return knob((float)((x - 50) % 7 - 3) / 2.4f, (float)(y - 31) / 21.f, 0);
         if (x == 48 && y > 27 && y < 37)
             return 13;
         if (x < 21 && x % 5 < 4 && y > 22 && y < 40)
@@ -397,15 +399,16 @@ static int fir_texel(int x, int y, int variant)
     int ink = u < 3 && y > 34 ? (x == 30 ? 15 : x == 34 ? 1 : 14) : 0;
     int tiers = variant == 1 ? 10 : variant == 2 ? 7 : 8;
     for (int j = 0; j <= tiers; j++) {
-        float base = j * 40.f / tiers, side = x < 32 ? 1 : 4;
-        float length = (4 + base * .64f) * (.94f + .07f * jb_sinf(j * 4 + side));
+        float base = (float)j * 40.f / (float)tiers, side = x < 32 ? 1 : 4;
+        float length = (4 + base * .64f) * (.94f + .07f * jb_sinf((float)(j * 4) + side));
         if (variant)
-            length *= .91f + .18f * jb_sinf(j * 7 + side * variant);
-        float t = u / length;
-        if (t > 1 || y < base)
+            length *= .91f + .18f * jb_sinf((float)(j * 7) + side * (float)variant);
+        float t = (float)u / length;
+        if (t > 1 || (float)y < base)
             continue;
-        float tip = .54f * jb_sinf(x * 1.8f + j) + .54f * jb_cosf(x * .61f - j);
-        float dy = y - base - (4 + j * .67f - variant) * t - tip;
+        float tip =
+            .54f * jb_sinf((float)x * 1.8f + (float)j) + .54f * jb_cosf((float)x * .61f - (float)j);
+        float dy = (float)y - base - (4 + (float)j * .67f - (float)variant) * t - tip;
         if (dy < 0 || dy > (8 + tip * 1.6f) * (1 - t * t) + 1)
             continue;
         int light = x < 32 ? 2 : 0;
@@ -413,7 +416,7 @@ static int fir_texel(int x, int y, int variant)
         float cap = (variant == 2 ? 3.4f
                      : variant    ? 1.25f
                                   : 2.1f) +
-                    1.2f * jb_sinf(.47f * x + j * 7) + .7f * tip;
+                    1.2f * jb_sinf(.47f * (float)x + (float)(j * 7)) + .7f * tip;
         if (dy < cap && dy < 4)
             ink = 7 + light + (dy < 1.2f ? 2 : 0) + (rnd() > .7f) + (j < 3);
     }
@@ -461,18 +464,18 @@ static int marine_texel(int k, int x, int y)
         return y < 4 || y > 60 ? 1 : (y / 15 % 2 ? 2 : 7) + (u > 0) + (rnd() > .85f);
     }
     if (k == KELP) {
-        int u = x - 32 - (int)(4 * jb_sinf(.18f * y));
+        int u = x - 32 - (int)(4 * jb_sinf(.18f * (float)y));
         int ink = abs(u) < 2 + y / 18 ? 3 + (u < 0) : 0;
         for (int j = 0; j < 10; j++) {
-            float t = (j % 2 ? 1 : -1) * u / (14.f + j);
-            float d = y - 13 - 5 * j + 13 * t + 2 * jb_sinf(t * 6 + j);
+            float t = (float)((j % 2 ? 1 : -1) * u) / (14.f + (float)j);
+            float d = (float)(y - 13 - 5 * j) + 13 * t + 2 * jb_sinf(t * 6 + (float)j);
             float w = 4 * jb_sinf(t * 3.14f);
             if (t >= 0 && t < 1 && fabsf(d) < w)
                 ink = 2 + j % 3 + (d < 0 ? 2 : 0) + (fabsf(d) < 1 ? 3 : 0) + (t > .85f);
         }
         return ink;
     }
-    float u = (x - 37) / 26.f, v = (y - 32) / 17.f;
+    float u = (float)(x - 37) / 26.f, v = (float)(y - 32) / 17.f;
     if (u * u + v * v < 1) {
         if (abs(x - 53) <= 2 && abs(y - 28) <= 3)
             return x == 52 ? 9 : 10;
@@ -496,7 +499,7 @@ static int workshop_texel(int k, int x, int y)
         return 0;
     }
     if (k == JOINT) {
-        float d = length2(x - 32, y - 32);
+        float d = length2((float)(x - 32), (float)(y - 32));
         return d > 31                ? 0
                : d > 28              ? 2
                : d > 24              ? (x + y < 60 ? 14 : 5)
@@ -528,11 +531,12 @@ static void textures(void)
         uint8_t tex[64 * 64];
         for (int y = 0; y < 64; y++)
             for (int x = 0; x < 64; x++) {
-                float a = x * tau / 64, b = y * tau / 64;
+                float a = (float)x * tau / 64, b = (float)y * tau / 64;
                 int index = 0;
                 switch (k) {
                 case HALO:
-                    index = 15 * square(clamp(1 - length2(x - 31.5f, y - 31.5f) / 32)) + .5f;
+                    index = (int)(15 * square(clamp(1 - length2((float)x - 31.5f, (float)y - 31.5f) / 32)) +
+                                  .5f);
                     break;
                 case VINYL: {
                     /* Four squares per edge, worn lips and a few heel scuffs. */
@@ -545,34 +549,35 @@ static void textures(void)
                     break;
                 }
                 case GRAIN:
-                    index = 7 + 5 * jb_sinf(5 * b + 1.6 * jb_sinf(a + b)) +
-                            2 * jb_sinf(15 * b + jb_sinf(3 * a)) + 2 * rnd();
+                    index = (int)(7 + 5 * jb_sinf((float)(5 * b + 1.6 * jb_sinf(a + b))) +
+                            2 * jb_sinf(15 * b + jb_sinf(3 * a)) + 2 * rnd());
                     if (y == 0 || y == 32)
                         index = 0;
                     if (y == 1 || y == 33)
                         index = 15;
                     break;
                 case BRUSH:
-                    index = 6 + 4 * jb_sinf(9 * b + .4 * jb_sinf(2 * a)) + 5 * rnd();
+                    index = (int)(6 + 4 * jb_sinf((float)(9 * b + .4 * jb_sinf(2 * a))) + 5 * rnd());
                     break;
                 case WALL:
-                    index = x % 16 < 2 ? (x % 16 ? 15 : 0)
-                                       : 5 + 4 * jb_sinf(2 * a + jb_sinf(3 * b)) + 6 * rnd();
+                    index = (int)(x % 16 < 2 ? (x % 16 ? 15 : 0)
+                                             : 5 + 4 * jb_sinf(2 * a + jb_sinf(3 * b)) + 6 * rnd());
                     break;
                 case ROAD:
-                    index = 5 + 3 * jb_sinf(a + 3 * jb_sinf(7 * b)) + 8 * rnd();
+                    index = (int)(5 + 3 * jb_sinf(a + 3 * jb_sinf(7 * b)) + 8 * rnd());
                     break;
                 case BRICK:
-                    index = y % 8 == 0 || (x + 8 * (y / 8)) % 16 == 0 ? 0
-                            : y % 8 == 1
-                                ? 15
-                                : 4 + 4 * jb_sinf(y / 8 + (x + 8 * (y / 8)) / 16) + 7 * rnd();
+                    index = (int)(y % 8 == 0 || (x + 8 * (y / 8)) % 16 == 0 ? 0
+                                  : y % 8 == 1
+                                      ? 15
+                                      : 4 + 4 * jb_sinf((float)(y / 8 + (x + 8 * (y / 8)) / 16)) +
+                                            7 * rnd());
                     break;
                 case POWDER: {
                     /* A 32-texel repeat, with broken lips on wind-carved drifts. */
                     float drift =
                         jb_sinf(4 * b + 1.4f * jb_sinf(2 * a + 2 * b) + .5f * jb_sinf(6 * a));
-                    index = 6 + 3 * drift + 2 * jb_sinf(2 * a + 6 * b) + 3 * rnd();
+                    index = (int)(6 + 3 * drift + 2 * jb_sinf(2 * a + 6 * b) + 3 * rnd());
                     if (drift > .83f)
                         index += 3;
                     if (rnd() < .026f)
@@ -580,17 +585,17 @@ static void textures(void)
                     break;
                 }
                 case BARK:
-                    index = 5 + 4 * jb_sinf(12 * a + jb_sinf(2 * b)) + 5 * rnd();
+                    index = (int)(5 + 4 * jb_sinf(12 * a + jb_sinf(2 * b)) + 5 * rnd());
                     break;
                 case WATER:
-                    index = 8 + 3.7f * (jb_sinf(2 * a + b) + .7f * jb_sinf(a - 3 * b + 1.25f) -
-                                        .4f * jb_sinf(3 * a + 2 * b));
+                    index = (int)(8 + 3.7f * (jb_sinf(2 * a + b) + .7f * jb_sinf(a - 3 * b + 1.25f) -
+                                        .4f * jb_sinf(3 * a + 2 * b)));
                     break;
                 case RIDGE: {
                     float gully =
                         jb_sinf(4 * a + 2 * b + jb_sinf(3 * b) + .7f * jb_sinf(7 * b + a)) +
                         .6f * jb_sinf(9 * a + 4 * b);
-                    index = 7 + 3 * gully + 3 * rnd() + (y < 23 + 10 * gully ? 4 : -2);
+                    index = (int)(7 + 3 * gully + 3 * rnd() + ((float)y < 23 + 10 * gully ? 4 : -2));
                     if (gully < -.8f && (y + x / 3) % 7 < 4)
                         index -= 3;
                     break;
@@ -606,13 +611,13 @@ static void textures(void)
                     float line =
                         26 + 11 * jb_sinf(rib) + 7 * jb_cosf(2 * rib + b) + 4 * jb_sinf(a + 9 * b);
                     int talus = (int)(3 * rnd() + 2 * jb_sinf(3 * rib + b));
-                    index = (y < line || (jb_sinf(rib) > .7f && y < 51) ? 11 : 3) + talus;
+                    index = ((float)y < line || (jb_sinf(rib) > .7f && y < 51) ? 11 : 3) + talus;
                     break;
                 }
                 case TRACK: {
-                    float u = (x - 32 + (y - 32) * .17f) / 23;
-                    float d = length2(u, (y - 23) / 22.f);
-                    d = fminf(d, length2(u * 1.2f, (y - 49) / 13.f));
+                    float u = ((float)(x - 32) + (float)(y - 32) * .17f) / 23;
+                    float d = length2(u, (float)(y - 23) / 22.f);
+                    d = fminf(d, length2(u * 1.2f, (float)(y - 49) / 13.f));
                     index = d > 1.14f ? 0 : d > 1 ? 7 : d > .8f ? 3 : 3 + y / 23;
                     break;
                 }
@@ -621,20 +626,20 @@ static void textures(void)
                     index = cabin_texel(k, x, y);
                     break;
                 case TILE:
-                    index = 8 + 2 * jb_sinf(2 * a + b) + 4 * rnd();
-                    if (y > 47 + 6 * jb_sinf(3 * a) + 3 * jb_sinf(11 * a))
+                    index = (int)(8 + 2 * jb_sinf(2 * a + b) + 4 * rnd());
+                    if ((float)y > 47 + 6 * jb_sinf(3 * a) + 3 * jb_sinf(11 * a))
                         index = y > 60 ? 14 : 3 + (x % 9 != 0) * 2;
                     break;
                 case SUN:
                 case MOON: {
-                    float d = length2(x - 32, y - 32);
-                    index = d > 31 || (k == MOON && length2(x - 45, y - 22) < 29) ? 0
+                    float d = length2((float)(x - 32), (float)(y - 32));
+                    index = d > 31 || (k == MOON && length2((float)(x - 45), (float)(y - 22)) < 29) ? 0
                             : d > 28                                              ? 5
                                                                                   : 15 - y / 12;
                     break;
                 }
                 case SAND:
-                    index = 6 + 3 * jb_sinf(6 * b + 2 * jb_sinf(a + b)) + 6 * rnd();
+                    index = (int)(6 + 3 * jb_sinf(6 * b + 2 * jb_sinf(a + b)) + 6 * rnd());
                     break;
                 case TOWER:
                 case KELP:
@@ -652,11 +657,11 @@ static void textures(void)
                     break;
                 case RIBBON:
                     index =
-                        32 + 3 * jb_sinf(2 * a + .4f * jb_sinf(b)) + 2 * jb_sinf(13 * a) + rnd();
+                        (int)(32 + 3 * jb_sinf(2 * a + .4f * jb_sinf(b)) + 2 * jb_sinf(13 * a) + rnd());
                     break;
                 case CAUSTIC:
-                    index = 32 + 6 * jb_sinf(2 * a + 1.4f * jb_sinf(b * 2)) +
-                            5 * jb_sinf(2 * b + jb_sinf(2 * a));
+                    index = (int)(32 + 6 * jb_sinf(2 * a + 1.4f * jb_sinf(b * 2)) +
+                            5 * jb_sinf(2 * b + jb_sinf(2 * a)));
                     break;
                 case NEON:
                     index = lettering(x, y);
@@ -667,15 +672,15 @@ static void textures(void)
                     index = detail_texel(k, x, y);
                     break;
                 case WET:
-                    index = 5 + 4 * jb_sinf(9 * b + 2 * jb_sinf(a)) + 6 * rnd();
+                    index = (int)(5 + 4 * jb_sinf(9 * b + 2 * jb_sinf(a)) + 6 * rnd());
                     break;
                 case GLINT: {
-                    float d = length2(x - 19, y - 18);
+                    float d = length2((float)(x - 19), (float)(y - 18));
                     index = d < 17 && x + y < 23 ? (d > 15 ? 15 : 0) : 0;
                     break;
                 }
                 case RAIN:
-                    index = fabsf(x - 48 + .53f * y) < 6 ? 2 + y / 5 : 0;
+                    index = fabsf((float)(x - 48) + .53f * (float)y) < 6 ? 2 + y / 5 : 0;
                     break;
                 }
                 if (k >= GRAIN || k == WET)
@@ -776,11 +781,11 @@ static void prepare_track(Knot *k, int aim)
         V last = p->point;
         for (int j = 1; j <= SAMPLES; j++) {
             V q = cubic(p->point, p[1].point, mul(p->dir, p->length), mul(p[1].dir, p->length),
-                        j / (float)SAMPLES);
+                        (float)j / (float)SAMPLES);
             p->arc[j] = p->arc[j - 1] + distance(q, last);
             last = q;
         }
-        float speed = p->arc[SAMPLES] / (rail[i + 1].t - rail[i].t);
+        float speed = p->arc[SAMPLES] / (float)(rail[i + 1].t - rail[i].t);
         p->speed = i ? 2 * prev * speed / (prev + speed) : speed * .6f;
         prev = speed;
     }
@@ -789,17 +794,17 @@ static void prepare_track(Knot *k, int aim)
 
 static V follow(const Knot *p, float t, int dt)
 {
-    float d = p->arc[SAMPLES] * ease(t) + dt * t * (1 - t) * ((1 - t) * p->speed - t * p[1].speed);
+    float d = p->arc[SAMPLES] * ease(t) + (float)dt * t * (1 - t) * ((1 - t) * p->speed - t * p[1].speed);
     int j = 1;
     while (j < SAMPLES && p->arc[j] < d)
         j++;
-    float u = (j - 1 + (d - p->arc[j - 1]) / (p->arc[j] - p->arc[j - 1])) / SAMPLES;
+    float u = ((float)(j - 1) + (d - p->arc[j - 1]) / (p->arc[j] - p->arc[j - 1])) / (float)SAMPLES;
     return cubic(p->point, p[1].point, mul(p->dir, p->length), mul(p[1].dir, p->length), u);
 }
 
 static Key pose(int f)
 {
-    if (!tracks[0][0].length) {
+    if (!(_Bool)tracks[0][0].length) {
         prepare_track(tracks[0], 0);
         prepare_track(tracks[1], 1);
     }
@@ -807,7 +812,7 @@ static Key pose(int f)
     while (f > rail[i + 1].t)
         i++;
     int dt = rail[i + 1].t - rail[i].t;
-    float t = (f - rail[i].t) / (float)dt;
+    float t = (float)(f - rail[i].t) / (float)dt;
     return (Key){f, follow(tracks[0] + i, t, dt), follow(tracks[1] + i, t, dt),
                  rail[i].focal + (rail[i + 1].focal - rail[i].focal) * ease(t)};
 }
@@ -824,7 +829,7 @@ enum { PLAIN = -1 };
 
 static void fog(Color c, int start, int finish)
 {
-    check(jb_set_fog(gpu, rgb(c), start, switches & FOG ? finish : 0));
+    check(jb_set_fog(gpu, rgb(c), (float)start, (float)(switches & FOG ? finish : 0)));
 }
 
 static void begin(void)
@@ -839,13 +844,14 @@ static void begin(void)
 
 static void look(V eye, V at, int h, int far)
 {
-    cam = (jb_camera){.eye = eye, .target = at, .projection = h, .z_near = 60, .z_far = far};
+    cam = (jb_camera){
+        .eye = eye, .target = at, .projection = (float)h, .z_near = 60, .z_far = (float)far};
     forward = jb_vec3_normalize(sub(at, eye));
     right = jb_vec3_normalize(jb_vec3_cross(forward, v(0, 1, 0)));
     up = jb_vec3_cross(right, forward);
     check(jb_set_camera(gpu, &cam));
-    jb_light key = {{.55, -.85, -.7}, rgb(0x675e57), 1};
-    jb_light fill = {{-.8, -.32, .15}, rgb(0x26394a), 1};
+    jb_light key = {{.55f, -.85f, -.7f}, rgb(0x675e57), 1};
+    jb_light fill = {{-.8f, -.32f, .15f}, rgb(0x26394a), 1};
     check(jb_set_ambient(gpu, rgb(0xbcc2cf)));
     check(jb_set_light(gpu, 0, &key));
     check(jb_set_light(gpu, 1, &fill));
@@ -903,8 +909,9 @@ static void patch(V a, V b, V c, V d, Color ca, Color cb, Color cc, Color cd, co
         if (lens)
             corners = ((x + y > 41 * z) << 6) | ((x - y > 41 * z) << 7) |
                       ((y - x > 41 * z) << 8) | ((-x - y > 41 * z) << 9);
-        outside &= corners | (z < cam.projection * .5f + 3) | ((x > hw * z) << 1) | ((x < -hw * z) << 2) |
-                   ((y > hh * z) << 3) | ((y < -hh * z) << 4) |
+        outside &= corners | (z < cam.projection * .5f + 3) | ((x > (float)hw * z) << 1) |
+                   ((x < (float)(-hw) * z) << 2) |
+                   ((y > (float)hh * z) << 3) | ((y < (float)(-hh) * z) << 4) |
                    /* The 16:9 crop ends 90 pixels below centre. A tile
                       straddling the eye can miss the bottom-right corner
                       without being entirely below or right of the view. */
@@ -914,10 +921,12 @@ static void patch(V a, V b, V c, V d, Color ca, Color cb, Color cc, Color cd, co
         return;
     jb_gte_vec pos[4];
     for (int i = 0; i < 4; i++)
-        pos[i] = (jb_gte_vec){lroundf(p[i].x), lroundf(p[i].y), lroundf(p[i].z)};
+        pos[i] = (jb_gte_vec){(int16_t)lroundf(p[i].x), (int16_t)lroundf(p[i].y),
+                              (int16_t)lroundf(p[i].z)};
     uint32_t cols[] = {rgb(ca), rgb(cb), rgb(cc), rgb(cd)};
-    uint8_t uv[] = {u, t, r, t, r, bot, u, bot};
-    jb_mesh_face face = {{2, 1, 0, 3}, n, 0};
+    uint8_t uv[] = {(uint8_t)u, (uint8_t)t,   (uint8_t)r, (uint8_t)t,
+                    (uint8_t)r, (uint8_t)bot, (uint8_t)u, (uint8_t)bot};
+    jb_mesh_face face = {{2, 1, 0, 3}, (uint16_t)n, 0};
     jb_material mat = {.texture = tex, .blend = blend, .unlit = !lit, .double_sided = !cull};
     jb_mesh mesh = {4, pos, NULL, cols, uv, 1, &face, 1, &mat};
     jb_mesh_draw draw = {.mesh = &mesh, .depth_bias = bias};
@@ -962,11 +971,11 @@ static void box(int m, V p, float w, float h, float d, Color a, Color b, int lid
     cull = 1;
     front(m, p, w, h, a, b);
     grad(m, add(q, back), add(u, back), add(p, back), add(r, back), a, b);
-    grad(m, q, add(q, back), add(r, back), r, dim(a, .68), dim(b, .62));
-    grad(m, add(u, back), u, p, add(p, back), dim(a, .77), dim(b, .7));
+    grad(m, q, add(q, back), add(r, back), r, dim(a, .68f), dim(b, .62f));
+    grad(m, add(u, back), u, p, add(p, back), dim(a, .77f), dim(b, .7f));
     if (lid)
-        ground(m, u, w, d, dim(a, .7), a);
-    grad(m, p, r, add(r, back), add(p, back), dim(b, .4), DARK);
+        ground(m, u, w, d, dim(a, .7f), a);
+    grad(m, p, r, add(r, back), add(p, back), dim(b, .4f), DARK);
     cull = 0;
 }
 
@@ -1010,8 +1019,8 @@ static V circle(V p, V u, V w, float a)
 static void disc(V p, V u, V w, Color c, Color rim, int n)
 {
     for (int i = 0; i < n; i++)
-        tri(PLAIN, p, circle(p, u, w, i * tau / n), circle(p, u, w, (i + 1) * tau / n), c, rim,
-            rim);
+        tri(PLAIN, p, circle(p, u, w, (float)i * tau / (float)n),
+            circle(p, u, w, (float)(i + 1) * tau / (float)n), c, rim, rim);
 }
 
 static void rod(V a, V b, float radius, int n, Color c)
@@ -1021,9 +1030,9 @@ static void rod(V a, V b, float radius, int n, Color c)
               radius);
     V t = jb_vec3_cross(axis, u);
     for (int i = 0; i < n; i++) {
-        float f = tau * i / n, g = tau * (i + 1) / n;
+        float f = tau * (float)i / (float)n, g = tau * (float)(i + 1) / (float)n;
         grad(BRUSH, circle(b, u, t, f), circle(b, u, t, g), circle(a, u, t, g), circle(a, u, t, f),
-             c, dim(c, .68));
+             c, dim(c, .68f));
     }
 }
 
@@ -1045,7 +1054,7 @@ static void aurora(void)
     sky(0x050b29, 0x384f93, 0xff9cb8);
     for (int i = 0; i < 30; i++) {
         float y = 1250 + 6450 * rnd();
-        V p = v(14600 * (rnd() - .5), y, -11000);
+        V p = v((float)(14600 * (rnd() - .5)), y, -11000);
         float r = 42 + 24 * rnd();
         jb_billboard star = {
             .position = p, .width = r, .height = r, .tint = rgb(mix(0x7b99c3, ICE, rnd()))};
@@ -1059,15 +1068,16 @@ static void aurora(void)
         V prev[4];
         Color col[4];
         for (int i = 0; i <= 48; i++) {
-            float t = i / 48.f, a = t * tau;
-            float z = -8200 + 970 * jb_sinf(2 * a + .1) + j * 700;
-            float x = 12800 * (t - .5) + 350 * jb_sinf(a * 2 + 1.4);
-            float y = 2960 - 730 * jb_sinf(a + 1) - 395 * jb_sinf(2 * a + .4) -
-                      155 * jb_sinf(3 * a) - j * 800;
+            float t = (float)i / 48.f, a = t * tau;
+            float z = -8200 + 970 * jb_sinf((float)(2 * a + .1)) + (float)(j * 700);
+            float x = (float)(12800 * (t - .5) + 350 * jb_sinf((float)(a * 2 + 1.4)));
+            float y = 2960 - 730 * jb_sinf(a + 1) - 395 * jb_sinf((float)(2 * a + .4)) -
+                      155 * jb_sinf(3 * a) - (float)(j * 800);
             float h = 2300 + 480 * jb_sinf(a + 1) + 260 * jb_sinf(a * 3) + 180 * jb_sinf(19 * a);
-            float k = (.53 + .44 * jb_cosf(2 * a + 1.4) + .05 * jb_sinf(17 * a)) * (j ? .42 : 1);
+            float k = (float)((.53 + .44 * jb_cosf((float)(2 * a + 1.4)) + .05 * jb_sinf(17 * a)) *
+                              (j ? .42 : 1));
             V b = v(x, y, z);
-            V edge[] = {delta(b, -780, h * 1.5, -530), delta(b, -310, h * .4, -200), b,
+            V edge[] = {delta(b, -780, (float)(h * 1.5), -530), delta(b, -310, (float)(h * .4), -200), b,
                         delta(b, 70, -225, 25)};
             Color shade[] = {0, dim(0x0a6356, k), dim(0x38cd79, k), 0};
             if (i)
@@ -1093,15 +1103,15 @@ static void peak(V p, float radius, float h, Color snow, Color shadow, int mater
     V summit = delta(p, radius * .28f * jb_sinf(p.x), h, 0);
     V last = delta(p, -radius, 0, 0), shoulder = lerp(last, summit, .52f);
     for (int i = 1; i <= 6; i++) {
-        float a = i * tau / 12;
-        V next = delta(p, -radius * jb_cosf(a), 0, radius * .55 * jb_sinf(a));
-        V edge = lerp(next, summit, .45f + .15f * jb_sinf(i * 7 + p.x));
-        edge.x += radius * .1f * jb_sinf(i * 4 + p.z);
-        Color sun = mix(snow, shadow, i <= 3 ? .05 : .57);
-        Color fold = mix(sun, shadow, .33f + .23f * jb_sinf(4 * i + p.x));
+        float a = (float)i * tau / 12;
+        V next = delta(p, -radius * jb_cosf(a), 0, (float)(radius * .55 * jb_sinf(a)));
+        V edge = lerp(next, summit, .45f + .15f * jb_sinf((float)(i * 7) + p.x));
+        edge.x += radius * .1f * jb_sinf((float)(i * 4) + p.z);
+        Color sun = mix(snow, shadow, (float)(i <= 3 ? .05 : .57));
+        Color fold = mix(sun, shadow, .33f + .23f * jb_sinf((float)(4 * i) + p.x));
         int u = material == CRAG ? (i * 11 + (int)fabsf(p.x)) % 34 : 0;
         patch(shoulder, edge, summit, summit, fold, fold, sun, sun, &rock, u, 29, u + 30, 0, 3, 0);
-        patch(shoulder, edge, next, last, fold, fold, shadow, dim(shadow, .9), &rock, u, 29, u + 30,
+        patch(shoulder, edge, next, last, fold, fold, shadow, dim(shadow, .9f), &rock, u, 29, u + 30,
               63, 4, 0);
         last = next;
         shoulder = edge;
@@ -1117,7 +1127,7 @@ static void pine(V p, float h, int near)
     V across = jb_vec3_normalize(v(-p.z, 0, -p.x));
     V along = v(-across.z, 0, across.x);
     for (int i = 0; i < 2; i++) {
-        float a = -.48f + i * tau / 4;
+        float a = -.48f + (float)i * tau / 4;
         V w = mul(add(mul(across, jb_cosf(a)), mul(along, jb_sinf(a))), r);
         Color light = near ? 0x8690a0 : 0x505e76;
         Color top = i ? dim(light, .77f) : light, foot = dim(light, .66f);
@@ -1136,7 +1146,7 @@ static void pine(V p, float h, int near)
 
 static V chalet_point(V p, float s, float x, float y, float z)
 {
-    return delta(p, (x * .82 - z * .57) * s, y * s, (z * .82 + x * .57) * s);
+    return delta(p, (float)((x * .82 - z * .57) * s), y * s, (float)((z * .82 + x * .57) * s));
 }
 
 static void cabin(V p, float s)
@@ -1152,8 +1162,8 @@ static void cabin(V p, float s)
           &pattern[LOGS], 4, 35, 22, 0, 3, 0);
     for (int j = 0; j < 2; j++)
         for (int i = 0; i < 2; i++) {
-            V q = j ? C(168, 43, 96 - 192 * i) : C(96 - 192 * i, 43, 173);
-            V dx = mul(j ? v(.57, 0, -.82) : v(.82, 0, .57), s * 48);
+            V q = j ? C(168, 43, (float)(96 - 192 * i)) : C((float)(96 - 192 * i), 43, 173);
+            V dx = mul(j ? v(.57f, 0, -.82f) : v(.82f, 0, .57f), s * 48);
             V dy = v(0, s * 117, 0);
             bias = -32 * s;
             grad(PANE, add(sub(q, dx), dy), add(add(q, dx), dy), add(q, dx), sub(q, dx), 0x988482,
@@ -1162,8 +1172,8 @@ static void cabin(V p, float s)
         }
     glow(C(0, 92, 190), 188 * s, 274 * s, 0xe36619, -93 * s);
     for (int i = -1; i <= 1; i += 2) {
-        V a = C(0, 383, 205), b = C(0, 383, -205), c = C(202 * i, 200, -205),
-          d = C(202 * i, 200, 205);
+        V a = C(0, 383, 205), b = C(0, 383, -205), c = C((float)(202 * i), 200, -205),
+          d = C((float)(202 * i), 200, 205);
         bias = -55 * s;
         grad(TILE, a, b, c, d, 0xcfdefa, 0x87a2da);
         bias = -168 * s;
@@ -1180,14 +1190,14 @@ static void cabin(V p, float s)
 
 static V drift(int i, int j, Color *c)
 {
-    float x = i * 410, z = -520 - j * 326;
+    float x = (float)(i * 410), z = (float)(-520 - j * 326);
     float ridge = clamp((fabsf(x) - 530) / 900);
-    float y = ridge * (110 + 88 * jb_sinf(x * .004 + z * .005)) +
-              clamp((-z - 2240) / 850) * 74 * jb_sinf(x * .004);
+    float y = ridge * (110 + 88 * jb_sinf((float)(x * .004 + z * .005))) +
+              clamp((-z - 2240) / 850) * 74 * jb_sinf((float)(x * .004));
     float l = clamp((-z - 510) / 1550);
-    *c = mix(0x3e559d, 0xc4dbff, l * .89 + ridge * .11);
-    *c = mix(*c, 0xffdfdf, pool(x - 180, z + 1610, 505, 465) * .59);
-    *c = dim(*c, .92f + .08f * jb_cosf(x * .004 + z * .002));
+    *c = mix(0x3e559d, 0xc4dbff, (float)(l * .89 + ridge * .11));
+    *c = mix(*c, 0xffdfdf, (float)(pool(x - 180, z + 1610, 505, 465) * .59));
+    *c = dim(*c, .92f + .08f * jb_cosf((float)(x * .004 + z * .002)));
     return v(x, y, z);
 }
 
@@ -1195,9 +1205,9 @@ static void snow(int small)
 {
     /* Same eye, axis and animation on both sides of the handover. Scale the
        focal length by the broadcast crop (224 / 320). */
-    float glide = ease((tick - THROUGH - 2) / 185.f);
-    float lift = ease((tick - THROUGH - 14) / 173.f);
-    float travel = 184 * ease((tick - THROUGH + 34) / 123.f) + 160 * glide;
+    float glide = ease((float)(tick - THROUGH - 2) / 185.f);
+    float lift = ease((float)(tick - THROUGH - 14) / 173.f);
+    float travel = 184 * ease((float)(tick - THROUGH + 34) / 123.f) + 160 * glide;
     V eye = v(0, 367 + 43 * lift, -travel);
     look(eye, delta(eye, 0, 306 + 49 * lift, -2000), small ? 165 : 236, 15400);
     aurora();
@@ -1205,9 +1215,9 @@ static void snow(int small)
     fog(0x505699, 3100, 7040);
     for (int j = 0; j < 2; j++)
         for (int i = -6; i <= 6; i++) {
-            float h = 830 + 920 * rnd() - j * 290;
-            float z = -6650 + j * 1480 + 300 * rnd();
-            peak(v(i * 820 + 330 * rnd(), -180, z), 1000, h, 0xc8c5ed, 0x373760, CRAG);
+            float h = 830 + 920 * rnd() - (float)(j * 290);
+            float z = (float)(-6650 + j * 1480) + 300 * rnd();
+            peak(v((float)(i * 820) + 330 * rnd(), -180, z), 1000, h, 0xc8c5ed, 0x373760, CRAG);
         }
     fog(0x8089bf, 2320, 7060);
     for (int j = travel > 298 ? 1 : 0; j < 14; j++)
@@ -1218,31 +1228,31 @@ static void snow(int small)
             V A = drift(i, j + 1, &a), B = drift(i + 1, j + 1, &b), D = drift(i, j, &d),
               E = drift(i + 1, j, &c);
             /* Break near ties on the folded edge of each drift. */
-            bias = 220 + (i & 1) * 14;
+            bias = (float)(220 + (i & 1) * 14);
             patch(A, B, E, D, a, b, c, d, &pattern[POWDER], (i & 1) * 32, (j & 1) * 32,
                   (i & 1) * 32 + 31, (j & 1) * 32 + 31, 4, 0);
         }
     bias = 0;
     for (int i = 0; i < 51; i++) {
-        float x = (rnd() - .5) * 5400, z = -3250 - 1350 * rnd();
+        float x = (float)((rnd() - .5) * 5400), z = -3250 - 1350 * rnd();
         pine(v(x, 0, z), 220 + rnd() * 475, 0);
     }
     for (int i = 0; i < 14; i++) {
         float h = 245 + rnd() * 320;
-        pine(v(-730 + 109 * i, 0, -2590 - 360 * rnd()), h, 0);
+        pine(v((float)(-730 + 109 * i), 0, -2590 - 360 * rnd()), h, 0);
     }
-    cabin(v(-1280, 81, -3010), .76);
+    cabin(v(-1280, 81, -3010), .76f);
     for (int i = 0; i < 12; i++) {
-        float f = i / 12.f, x = 188 - 440 * f + 93 * jb_sinf(f * 5) + (i % 2) * 56;
+        float f = (float)i / 12.f, x = 188 - 440 * f + 93 * jb_sinf(f * 5) + (float)((i % 2) * 56);
         Color light = mix(0xa5a4a8, 0x454e67, f);
-        ground(TRACK, v(x, 4, -1660 + 80 * i), 43, 60, light, light);
+        ground(TRACK, v(x, 4, (float)(-1660 + 80 * i)), 43, 60, light, light);
     }
     blend = HALF;
     bias = 50;
     quad(PLAIN, v(251, 4, -2050), v(528, 4, -2030), v(950, 4, -1540), v(488, 4, -1430), 0x091236,
          0x091236, 0x698ac3, 0x465795);
     blend = 0;
-    cabin(v(343, 0, -1980), 1.14);
+    cabin(v(343, 0, -1980), 1.14f);
     pine(v(-1180, 0, -2110), 502, 1);
     pine(v(-1300, 0, -2200), 741, 1);
     pine(v(-1020, 0, -2020), 323, 1);
@@ -1263,8 +1273,8 @@ static void snow(int small)
     for (int i = 0; i < 132; i++) {
         float z = -845 - 1970 * rnd(), x = -z * 1.54f * (rnd() - .5f);
         int period = 240 + (int)(rnd() * 205);
-        float y = (380 - .81f * z) * (1 - ((tick + i * 73) % period) / (float)period);
-        x += 71 * jb_sinf(i * 2.2f + tick * .026f);
+        float y = (380 - .81f * z) * (1 - ((float)((tick + i * 73) % period)) / (float)period);
+        x += 71 * jb_sinf((float)i * 2.2f + (float)tick * .026f);
         Color c = dim(0xb6dbf9, (.42f + .37f * rnd()) * clamp(y / 150));
         front(PLAIN, v(x, y, z), 8, 10, c, dim(c, .63f));
     }
@@ -1273,7 +1283,7 @@ static void snow(int small)
 
 static void sunset(int small)
 {
-    float drift = tick < ISLANDS ? 0 : 52 * (1 - ease((tick - ISLANDS) / 106.f));
+    float drift = tick < ISLANDS ? 0 : 52 * (1 - ease((float)(tick - ISLANDS) / 106.f));
     look(v(-drift, 290 + drift * .18f, drift), v(0, 260, -1000), small ? 157 : 224, 15500);
     sky(0x241c53, 0xe95b70, 0xffc562);
     jb_billboard sun = {
@@ -1293,7 +1303,7 @@ static void sunset(int small)
         float h = 215 + 730 * rnd();
         /* Stagger overlapping folds of the neighbouring islands. */
         bias = (i & 1) ? 34 : 0;
-        peak(v(880 * i, -50, -6800 + 900 * rnd()), 1120, h, 0x763252, 0x3b1a41, RIDGE);
+        peak(v((float)(880 * i), -50, -6800 + 900 * rnd()), 1120, h, 0x763252, 0x3b1a41, RIDGE);
     }
     /* Adjacent water tiles share wave heights and light. Along the
        sun path the pale ripple crests pick up more of the orange sky. */
@@ -1307,7 +1317,7 @@ static void sunset(int small)
             Color c[4];
             for (int k = 0; k < 4; k++) {
                 float z = -depth[j + (k < 2)];
-                float x = 650 * (i + (k == 1 || k == 2));
+                float x = (float)(650 * (i + (k == 1 || k == 2)));
                 float f = clamp((-z - 430) / 1720);
                 float swell = jb_sinf(.007f * x + z * .023f) + .4f * jb_sinf(.016f * x - z * .03f);
                 q[k] = v(x, 5 * swell, z);
@@ -1320,7 +1330,7 @@ static void sunset(int small)
     bias = 0;
     for (int i = 0; i < 190; i++) {
         float z = -580 - 2460 * rnd(), r = rnd();
-        float x = -z * (.095 + .66 * r * r * r * (rnd() - .5));
+        float x = (float)(-z * (.095 + .66 * r * r * r * (rnd() - .5)));
         blend = ADD;
         float d = 6 + 30 * rnd();
         ground(PLAIN, v(x, 5, z), 20 + 85 * rnd(), d, 0xffb45a, 0x8c4328);
@@ -1333,11 +1343,11 @@ static void sunset(int small)
             V q = delta(p, -38, 96, 0);
             V foot = delta(q, 38, 0, -38), top = delta(foot, 0, 314, 0);
             for (int k = 0; k < 8; k++) {
-                float a = k * tau / 8, b = (k + 1) * tau / 8;
+                float a = (float)k * tau / 8, b = (float)(k + 1) * tau / 8;
                 V l = v(jb_cosf(a), 0, jb_sinf(a)), r = v(jb_cosf(b), 0, jb_sinf(b));
                 Color sunlit = mix(0x452f4a, 0xa79b87, .5f + .5f * jb_cosf(a));
                 patch(add(top, mul(l, 45)), add(top, mul(r, 45)), add(foot, mul(r, 75)),
-                      add(foot, mul(l, 75)), sunlit, sunlit, dim(sunlit, .65), dim(sunlit, .65),
+                      add(foot, mul(l, 75)), sunlit, sunlit, dim(sunlit, .65f), dim(sunlit, .65f),
                       &pattern[TOWER], 0, 0, 15, 63, 4, 0);
             }
             block(BRUSH, delta(q, -13, 300, 10), 103, 68, 102, 0xfffcba, AMBER);
@@ -1346,7 +1356,7 @@ static void sunset(int small)
         }
     }
     for (int i = 0; i < 6; i++) {
-        V p = v(-1190 + 140 * i, 980 + rnd() * 260, -2800);
+        V p = v((float)(-1190 + 140 * i), 980 + rnd() * 260, -2800);
         line(delta(p, -53, 20, 20), p, 0x45223b, 0x200e25);
         line(p, delta(p, 55, 25, -16), 0x200e25, 0x45223b);
     }
@@ -1354,7 +1364,8 @@ static void sunset(int small)
 
 static void fish(V p, float s, Color col)
 {
-    front(FISH, delta(p, -1.35 * s, -.5 * s, 0), 2.36 * s, s, col, dim(col, .68));
+    front(FISH, delta(p, (float)(-1.35 * s), (float)(-.5 * s), 0), (float)(2.36 * s), s, col,
+          dim(col, .68f));
 }
 
 /* Bend a pair of crossed fronds in four sections. Both faces share
@@ -1363,14 +1374,14 @@ static void frond(V root, float h, float phase, float sway)
 {
     V p = root;
     for (int j = 0; j < 4; j++) {
-        float t = (j + 1) * .25f;
+        float t = (float)(j + 1) * .25f;
         V q = delta(root, h * t * .11f * jb_sinf(phase + t * 6 + sway), t * h,
                     48 * t * jb_cosf(phase + t * 4 + sway));
         for (int i = 0; i < 2; i++) {
-            float a = phase + i * tau / 4;
+            float a = phase + (float)i * tau / 4;
             V w = v(jb_cosf(a) * h * .12f, 0, jb_sinf(a) * h * .12f);
             Color c = mix(0x354360, 0x7fa090, t);
-            patch(sub(q, w), add(q, w), add(p, w), sub(p, w), c, c, dim(c, .8), dim(c, .8),
+            patch(sub(q, w), add(q, w), add(p, w), sub(p, w), c, c, dim(c, .8f), dim(c, .8f),
                   &pattern[KELP], 0, (3 - j) * 16, 63, (4 - j) * 16 - 1, 4, 0);
         }
         p = q;
@@ -1384,11 +1395,12 @@ static void sea(float sway)
     glow(v(-800, 5300, -9600), 13900, 10100, 0x58ffed, 0);
     for (int i = -5; i < 5; i++)
         for (int j = 0; j < 7; j++)
-            ground(WATER, v(i * 850, 2250, -800 - j * 780), 850, 780, 0x0f719e, 0x2491aa);
+            ground(WATER, v((float)(i * 850), 2250, (float)(-800 - j * 780)), 850, 780, 0x0f719e,
+                   0x2491aa);
     fog(0x084875, 1600, 6300);
     for (int i = -5; i < 5; i++)
         for (int j = 0; j < 6; j++) {
-            V p = v(i * 780, 0, -620 - j * 780);
+            V p = v((float)(i * 780), 0, (float)(-620 - j * 780));
             bias = 350;
             patch(delta(p, 0, 0, -780), delta(p, 780, 0, -780), delta(p, 780, 0, 0), p, 0x104667,
                   0x104667, 0x0b2545, 0x0b2545, &pattern[SAND], 0, 0, 31, 31, 4, 0);
@@ -1399,19 +1411,19 @@ static void sea(float sway)
         }
     bias = 0;
     for (int i = 0; i < 40; i++) {
-        float z = -970 - 3300 * rnd(), x = (i % 2 ? 1 : -1) * (-z) * (.29 + .49 * rnd());
+        float z = -970 - 3300 * rnd(), x = (float)((i % 2 ? 1 : -1) * (-z) * (.29 + .49 * rnd()));
         float h = 640 + 1270 * rnd();
-        frond(v(x, -10, z), h, i * 2.3f, sway);
+        frond(v(x, -10, z), h, (float)i * 2.3f, sway);
     }
     check(jb_set_fog(gpu, 0, 0, 0));
     blend = ADD;
     for (int i = 0; i < 9; i++) {
-        float x = -950 + 365 * i, z = -1800 - rnd() * 1400;
+        float x = (float)(-950 + 365 * i), z = -1800 - rnd() * 1400;
         V p = v(x, 2550, z);
         float width = 72 + rnd() * 290;
         Color c = dim(0x36e8ef, .55f + .45f * rnd());
         quad(WET, p, delta(p, width, 0, 0), delta(p, width - 1110, -2600, 174),
-             delta(p, -1430, -2600, 174), c, dim(c, .41), 0, 0);
+             delta(p, -1430, -2600, 174), c, dim(c, .41f), 0, 0);
     }
     blend = 0;
     fish(v(-85 + 295 * jb_sinf(sway * .38f), 750 + 42 * jb_sinf(sway * 1.3f), -1630), 218,
@@ -1420,7 +1432,7 @@ static void sea(float sway)
     fish(v(-214, 482, -1940), 72, 0x6c7994);
     for (int i = 0; i < 82; i++) {
         float z = -1020 - 1350 * rnd(), y = 1600 * rnd();
-        V p = v(2140 * (rnd() - .5), y, z);
+        V p = v((float)(2140 * (rnd() - .5)), y, z);
         front(PLAIN, p, 9, 10, 0x7eedef, 0x155ea6);
     }
 }
@@ -1447,8 +1459,8 @@ static void card(int noise)
                        .gouraud = 1,
                        .v = {{x, 36, rgb(bars[i]), 0, 0},
                              {x + 32, 36, rgb(bars[i]), 0, 0},
-                             {x, 143, rgb(dim(bars[i], .6)), 0, 0},
-                             {x + 32, 143, rgb(dim(bars[i], .6)), 0, 0}}};
+                             {x, 143, rgb(dim(bars[i], .6f)), 0, 0},
+                             {x + 32, 143, rgb(dim(bars[i], .6f)), 0, 0}}};
         jb_draw_poly(gpu, &bar);
         jb_rect r = {.x = x, .y = 143, .w = 32, .h = 15, .color = rgb(i % 2 ? DARK : bars[6 - i])};
         jb_draw_rect(gpu, &r);
@@ -1462,7 +1474,7 @@ static void card(int noise)
     jb_draw_poly(gpu, &ramp);
     for (int i = 0; i < 8; i++) {
         jb_rect r = {
-            .x = 48 + 28 * i, .y = 184, .w = 28, .h = 20, .color = rgb(mix(DARK, ICE, i / 7.f))};
+            .x = 48 + 28 * i, .y = 184, .w = 28, .h = 20, .color = rgb(mix(DARK, ICE, (float)i / 7.f))};
         jb_draw_rect(gpu, &r);
     }
 }
@@ -1499,7 +1511,7 @@ static void broadcast(int i)
         snow(1);
         break;
     case SEA:
-        sea(tau * ((i + 1) / (float)PHASES + tick / 141.f));
+        sea(tau * ((float)(i + 1) / (float)PHASES + (float)tick / 141.f));
         break;
     default:
         card(i == STATIC);
@@ -1530,8 +1542,9 @@ static Color spill(int ch)
 static V glass(V center, float w, float h, float u, float t)
 {
     float x = u * 2 - 1, y = 1 - t * 2;
-    return delta(center, w * .5 * x * (1 - .114 * sixth(y)), h * .5 * y * (1 - .1 * sixth(x)),
-                 h * (.061 - .044 * (x * x + y * y)));
+    return delta(center, (float)(w * .5 * x * (1 - .114 * sixth(y))),
+                 (float)(h * .5 * y * (1 - .1 * sixth(x))),
+                 (float)(h * (.061 - .044 * (x * x + y * y))));
 }
 
 static void tube(int ch, V p, float w, float h, float lum, int detail)
@@ -1542,21 +1555,21 @@ static void tube(int ch, V p, float w, float h, float lum, int detail)
        its live raster against the dark recess before the phosphor dies. */
     if (tick >= SWITCH_OFF && ch == SUNSET && p.x < 0) {
         int f = tick - SWITCH_OFF;
-        float line = ease(f / 10.f), dot = ease((f - 12) / 7.f);
+        float line = ease((float)f / 10.f), dot = ease((float)(f - 12) / 7.f);
         h *= 1 - .95f * line;
         w *= 1 - .92f * dot;
         if (f >= 9) {
             if (f < 36) {
                 bias -= 100;
-                Color c = dim(0xdaffff, 1 - ease((f - 30) / 6.f));
+                Color c = dim(0xdaffff, 1 - ease((float)(f - 30) / 6.f));
                 front(PLAIN, delta(p, -w * .5f, -16, 31), w, 34, c, c);
-                glow(delta(p, 0, 0, 40), w + 278, 295, dim(c, .92), -30);
+                glow(delta(p, 0, 0, 40), w + 278, 295, dim(c, .92f), -30);
                 bias += 100;
             }
             return;
         }
     }
-    float steps[] = {0, .095, .5, .905, 1}, fine[] = {0, .06, .22, .5, .78, .94, 1};
+    float steps[] = {0, .095f, .5, .905f, 1}, fine[] = {0, .06f, .22f, .5, .78f, .94f, 1};
     float *s = detail ? fine : steps;
     int n = detail ? 6 : 4;
     for (int i = 0; i < n; i++)
@@ -1566,7 +1579,7 @@ static void tube(int ch, V p, float w, float h, float lum, int detail)
             for (int k = 0; k < 4; k++) {
                 float u = s[i + (k == 1 || k == 2)], t = s[j + (k >= 2)];
                 q[k] = glass(p, w, h, u, t);
-                col[k] = dim(0x838383, lum * (1 - .16 * (sixth(2 * u - 1) + sixth(2 * t - 1))));
+                col[k] = dim(0x838383, (float)(lum * (1 - .16 * (sixth(2 * u - 1) + sixth(2 * t - 1)))));
                 if (hero && enter > 0) {
                     /* Ease the outer glass to the tangent plane. Its four
                        corners clear frame before we switch resolutions. */
@@ -1576,22 +1589,23 @@ static void tube(int ch, V p, float w, float h, float lum, int detail)
                 }
             }
             patch(q[0], q[1], q[2], q[3], col[0], col[1], col[2], col[3], tex,
-                  lroundf(s[i] * (tex->width - 1)), lroundf(s[j] * (tex->height - 1)),
-                  lroundf(s[i + 1] * (tex->width - 1)), lroundf(s[j + 1] * (tex->height - 1)), 4,
-                  0);
+                  (int)lroundf(s[i] * (float)(tex->width - 1)),
+                  (int)lroundf(s[j] * (float)(tex->height - 1)),
+                  (int)lroundf(s[i + 1] * (float)(tex->width - 1)),
+                  (int)lroundf(s[j + 1] * (float)(tex->height - 1)), 4, 0);
         }
     float shine = hero ? 1 - enter : 1;
-    if (!shine)
+    if (!(_Bool)shine)
         return;
     bias -= 10;
     blend = QTR;
-    grad(GLINT, glass(p, w, h, .01, .01), glass(p, w, h, .56, .01), glass(p, w, h, .56, .57),
-         glass(p, w, h, .01, .57), dim(0x98b3bc, shine), dim(0x465269, shine));
+    grad(GLINT, glass(p, w, h, .01f, .01f), glass(p, w, h, .56f, .01f), glass(p, w, h, .56f, .57f),
+         glass(p, w, h, .01f, .57f), dim(0x98b3bc, shine), dim(0x465269, shine));
     if (hero && detail) {
         blend = QTR;
         bias -= 10;
-        grad(REFLECTION, glass(p, w, h, .02, .03), glass(p, w, h, .97, .03),
-             glass(p, w, h, .97, .68), glass(p, w, h, .02, .68), dim(0x818181, shine),
+        grad(REFLECTION, glass(p, w, h, .02f, .03f), glass(p, w, h, .97f, .03f),
+             glass(p, w, h, .97f, .68f), glass(p, w, h, .02f, .68f), dim(0x818181, shine),
              dim(0x494949, shine));
         bias += 10;
     }
@@ -1615,10 +1629,11 @@ static void tv(V p, float w, float h, int ch, int kind, float lum)
     const V *parent = anchor;
     if (!parent)
         anchor = &origin;
-    float gap = .052 * h, d = h * .74, base = bias;
+    float gap = (float)(.052 * h), d = (float)(h * .74), base = bias;
     bias = base + 54;
     for (int i = 0; i < 2; i++)
-        block(BRUSH, delta(p, w * (.09 + .69 * i), 0, -22), w * .12, gap + 6, d * .68, TEAL, DARK);
+        block(BRUSH, delta(p, (float)(w * (.09 + .69 * i)), 0, -22), (float)(w * .12), gap + 6,
+              (float)(d * .68), TEAL, DARK);
     bias = base + 78;
     p.y += gap;
     h -= gap;
@@ -1627,55 +1642,57 @@ static void tv(V p, float w, float h, int ch, int kind, float lum)
     grad(VENTS, q, add(q, back), add(r, back), r, 0x586677, 0x18202a);
     grad(VENTS, add(u, back), u, p, add(p, back), 0x616974, 0x18202a);
     bias = base + 64;
-    ground(m, u, w, d, dim(metal, .43), metal);
+    ground(m, u, w, d, dim(metal, .43f), metal);
     grad(m, p, r, add(r, back), add(p, back), TEAL, DARK);
     cull = 0;
     if (kind == PORTABLE) {
         bias = base + 26;
-        V top = delta(u, .52 * w, 0, -d * .6);
+        V top = delta(u, (float)(.52 * w), 0, (float)(-d * .6));
         for (int i = -1; i <= 1; i += 2)
-            rod(top, delta(top, i * w * .32, h * (i == 1 ? .51 : .34), -w * .13), h * .008, 4,
-                0x9dc4d3);
+            rod(top,
+                delta(top, (float)((float)i * w * .32), (float)(h * (i == 1 ? .51 : .34)),
+                      (float)(-w * .13)),
+                (float)(h * .008), 4, 0x9dc4d3);
         block(BRUSH, delta(top, -42, 0, 44), 84, 24, 80, 0x738692, TEAL);
     }
-    float e = h * .023, x = h * .054, y = side ? h * .058 : h * .185;
-    float sw = w - x - (side ? w * (wood ? .235 : .191) : x), sh = h - y - x;
+    float e = (float)(h * .023), x = (float)(h * .054), y = (float)(side ? h * .058 : h * .185);
+    float sw = (float)(w - x - (side ? w * (wood ? .235 : .191) : x)), sh = h - y - x;
     V outside[] = {u, q, r, p},
       inner[] = {delta(u, e, -e, e), delta(q, -e, -e, e), delta(r, -e, e, e), delta(p, e, e, e)};
     V hole[] = {delta(p, x, y + sh, e), delta(p, x + sw, y + sh, e), delta(p, x + sw, y, e),
                 delta(p, x, y, e)};
-    V center = delta(p, x + sw * .5, y + sh * .5, -e);
+    V center = delta(p, (float)(x + sw * .5), (float)(y + sh * .5), -e);
     /* Recess, curved raster, glass, bevel and controls form a single
        faceplate. A long bevel must never win against half the raster. */
     for (int i = 0; i < 4; i++) {
         int j = (i + 1) % 4;
         bias = base - 36;
-        grad(m, outside[i], outside[j], inner[j], inner[i], i == 0 ? rim : dim(metal, .45),
+        grad(m, outside[i], outside[j], inner[j], inner[i], i == 0 ? rim : dim(metal, .45f),
              i == 0 ? metal : DARK);
         bias = base - 48;
         grad(m, inner[i], inner[j], hole[j], hole[i], i == 0 ? metal : dim(metal, .75),
-             i == 2 ? mix(metal, spill(ch), .18) : metal);
-        V a = lerp(hole[i], center, .038), b = lerp(hole[j], center, .038);
+             i == 2 ? mix(metal, spill(ch), .18f) : metal);
+        V a = lerp(hole[i], center, .038f), b = lerp(hole[j], center, .038f);
         a.z = b.z = p.z - e;
         bias = base - 24;
         grad(BRUSH, hole[i], hole[j], b, a, i == 2 ? rim : DARK, DARK);
     }
     bias = base + 32;
     for (int i = 0; i < 4; i++)
-        front(BRUSH, delta(p, x - 1 + i * sw / 4, y - 1, -e - 12), sw / 4 + 2, sh + 2, 0x04080d,
+        front(BRUSH, delta(p, x - 1 + (float)i * sw / 4, y - 1, -e - 12), sw / 4 + 2, sh + 2, 0x04080d,
               0x0c1218);
     bias = base;
-    tube(ch, center, sw * .955, sh * .94, lum, detail);
-    bias = base - w * .05;
-    glow(delta(center, 0, -sh * .38, 40), sw * 1.36, h * .42,
-         dim(spill(ch), .13 * lum * (1 - enter)), -20);
+    tube(ch, center, (float)(sw * .955), (float)(sh * .94), lum, detail);
+    bias = (float)(base - w * .05);
+    glow(delta(center, 0, (float)(-sh * .38), 40), (float)(sw * 1.36), (float)(h * .42),
+         dim(spill(ch), (float)(.13 * lum * (1 - enter))), -20);
     bias = base - 64;
     if (side) {
-        float a = x + sw + e, b = w - a - x * .77;
+        float a = x + sw + e, b = (float)(w - a - x * .77);
         V panel = delta(p, a, y, e + 2);
         front(CONTROL, panel, b, sh, wood ? 0xb07343 : 0x888888, wood ? 0x8b5430 : 0x707777);
     } else {
-        front(TRIM, delta(p, x, h * .045, e + 5), sw, h * .105, 0x899293, 0x63707b);
+        front(TRIM, delta(p, x, (float)(h * .045), e + 5), sw, (float)(h * .105), 0x899293, 0x63707b);
     }
     anchor = parent;
     bias = base;
@@ -1686,25 +1703,25 @@ typedef struct {
     float lum;
 } Set;
 
-static const Set sets[] = {{-1280, 1330, -55, 590, 518, BARS, SILVER, .76},
-                           {-634, 1330, -45, 725, 594, STATIC, PORTABLE, .57},
+static const Set sets[] = {{-1280, 1330, -55, 590, 518, BARS, SILVER, .76f},
+                           {-634, 1330, -45, 725, 594, STATIC, PORTABLE, .57f},
                            {151, 1330, 0, 1000, 688, SEA, SILVER, 1},
-                           {-1280, 590, -50, 654, 623, SEA, WALNUT, .86},
+                           {-1280, 590, -50, 654, 623, SEA, WALNUT, .86f},
                            {-585, 590, 0, 760, 676, SUNSET, WALNUT, 1},
                            {231, 590, 0, 963, 677, SNOW, SILVER, 1},
-                           {-1230, 70, -239, 610, 384, STATIC, PORTABLE, .14},
-                           {-555, 70, -223, 619, 381, BARS, SILVER, .12},
-                           {237, 70, -237, 681, 401, SEA, WALNUT, .16},
-                           {1445, 590, -38, 684, 636, BARS, STUDIO, .78},
-                           {1470, 1330, -82, 599, 475, SUNSET, PORTABLE, .91},
-                           {2200, 590, -46, 751, 608, SEA, WALNUT, .87},
-                           {2150, 1330, -65, 815, 517, STATIC, SILVER, .49}};
+                           {-1230, 70, -239, 610, 384, STATIC, PORTABLE, .14f},
+                           {-555, 70, -223, 619, 381, BARS, SILVER, .12f},
+                           {237, 70, -237, 681, 401, SEA, WALNUT, .16f},
+                           {1445, 590, -38, 684, 636, BARS, STUDIO, .78f},
+                           {1470, 1330, -82, 599, 475, SUNSET, PORTABLE, .91f},
+                           {2200, 590, -46, 751, 608, SEA, WALNUT, .87f},
+                           {2150, 1330, -65, 815, 517, STATIC, SILVER, .49f}};
 
 static Color plaster(float x, float y)
 {
     float teal = pool(x - 560, y - 1620, 1320, 1150);
     float warm = pool(x + 2090, y - 1070, 1060, 852);
-    return mix(mix(0x090f16, 0x365a68, teal * .75), 0x8b4021, warm * .26);
+    return mix(mix(0x090f16, 0x365a68, (float)(teal * .75)), 0x8b4021, (float)(warm * .26));
 }
 
 static Color vinyl(float x, float z)
@@ -1720,14 +1737,14 @@ static void rack(void)
     bias = 2400;
     for (int i = -19; i < (along ? 17 : 10); i++)
         for (int j = 0; j < 18; j++) {
-            float x = 250 * i, y = 240 * j;
+            float x = (float)(250 * i), y = (float)(240 * j);
             quad(WALL, v(x, y + 240, -650), v(x + 250, y + 240, -650), v(x + 250, y, -650),
                  v(x, y, -650), plaster(x, y + 240), plaster(x + 250, y + 240), plaster(x + 250, y),
                  plaster(x, y));
         }
     /* The side wall meets the plaster behind the left upright. */
     for (int j = 0; j < 7; j++) {
-        V p = v(-3820, 620 * j, -650);
+        V p = v(-3820, (float)(620 * j), -650);
         grad(BRICK, delta(p, 0, 620, 2050), delta(p, 0, 620, 0), p, delta(p, 0, 0, 2050), TEAL,
              DARK);
     }
@@ -1736,7 +1753,7 @@ static void rack(void)
     bias = 3100;
     for (int i = -4; i < 3; i++)
         for (int j = 0; j < 3; j++) {
-            float x = 960 * i, z = 960 * j;
+            float x = (float)(960 * i), z = (float)(960 * j);
             V a = v(x, 0, z - 960), b = delta(a, 960, 0, 0);
             quad(VINYL, a, b, delta(b, 0, 0, 960), delta(a, 0, 0, 960),
                  vinyl(x, z - 960), vinyl(x + 960, z - 960), vinyl(x + 960, z), vinyl(x, z));
@@ -1751,9 +1768,9 @@ static void rack(void)
     anchor = &origin;
     for (int j = 0; j < 3; j++) {
         int h = j == 0 ? 70 : j == 1 ? 590 : 1330;
-        float plank = back + 240 * fabsf(j - .5f - row);
+        float plank = back + 240 * fabsf((float)j - .5f - (float)row);
         for (int i = -7; i < bays; i++) {
-            float x = i * 200;
+            float x = (float)(i * 200);
             /* Continuous planks, with no internal end caps. Split the
                depth so the rear edge can't hide a set on the front. */
             Color wood = j ? 0x34241e : 0x100d11;
@@ -1762,22 +1779,22 @@ static void rack(void)
             bias = plank;
             cull = 1;
             for (int k = 0; k < 3; k++) {
-                V p = v(x, h - 59, -201 * k), r = delta(p, 200, 0, 0);
-                if (cam.eye.y > h)
-                    ground(GRAIN, delta(p, 0, 59, 0), 200, 201, dim(wood, .7), wood);
-                else if (cam.eye.y < h - 59)
+                V p = v(x, (float)(h - 59), (float)(-201 * k)), r = delta(p, 200, 0, 0);
+                if (cam.eye.y > (float)h)
+                    ground(GRAIN, delta(p, 0, 59, 0), 200, 201, dim(wood, .7f), wood);
+                else if (cam.eye.y < (float)(h - 59))
                     grad(GRAIN, p, r, delta(r, 0, 0, -201), delta(p, 0, 0, -201), 0x080608, DARK);
             }
             cull = 0;
             Color a = j == 0 ? 0x1c1317 : mix(0x3a261f, 0x6e4f3e, pool(x, 0, 1770, 1));
-            if (cam.eye.y > h) {
+            if (cam.eye.y > (float)h) {
                 bias = plank - 12;
-                ground(GRAIN, v(x, h, 163), 200, 163, dim(a, .61), a);
+                ground(GRAIN, v(x, (float)h, 163), 200, 163, dim(a, .61f), a);
             }
             bias = back - 135;
-            front(GRAIN, v(x, h - 59, 163), 200, 59, a, 0x241b1c);
+            front(GRAIN, v(x, (float)(h - 59), 163), 200, 59, a, 0x241b1c);
             bias = back - 150;
-            front(GRAIN, v(x, h - 13, 166), 200, 11, 0x946f50, 0x3f342b);
+            front(GRAIN, v(x, (float)(h - 13), 166), 200, 11, 0x946f50, 0x3f342b);
         }
     }
     bias = 0;
@@ -1786,14 +1803,15 @@ static void rack(void)
         if (i == 4)
             t.ch = tick < RETUNE ? BARS : tick < RETUNE_END ? STATIC : SUNSET;
         if (i == 4)
-            t.lum += .38f * ease((tick - 2010) / 60.f);
+            t.lum += .38f * ease((float)(tick - 2010) / 60.f);
         if (i == 4 && tick >= SWITCH_OFF)
-            t.lum *= 1 - ease((tick - SWITCH_OFF - 8) / 7.f);
+            t.lum *= 1 - ease((float)(tick - SWITCH_OFF - 8) / 7.f);
         int level = t.y == 70 ? 0 : t.y == 590 ? 1 : 2;
-        bias = back + 240 * abs(level - row);
-        tv(v(t.x, t.y, t.z), t.w, t.h, t.ch, t.kind, t.lum);
-        V glowpoint = v(t.x + t.w * .45, t.y + 21, 113);
-        glow(glowpoint, t.w * 1.37, 215, dim(spill(t.ch), t.lum * .52 * (1 - enter)), -486);
+        bias = back + (float)(240 * abs(level - row));
+        tv(v((float)t.x, (float)t.y, (float)t.z), (float)t.w, (float)t.h, t.ch, t.kind, t.lum);
+        V glowpoint = v((float)(t.x + t.w * .45), (float)(t.y + 21), 113);
+        glow(glowpoint, (float)(t.w * 1.37), 215,
+             dim(spill(t.ch), (float)(t.lum * .52 * (1 - enter))), -486);
     }
     bias = back - 95;
     for (int i = 0; i < 2; i++)
@@ -1804,7 +1822,7 @@ static void rack(void)
 
 static void wall(float shift)
 {
-    look(v(1490 + shift, 1335, 1480), v(389 + shift * .3, 1315, 0), 214, 7100);
+    look(v(1490 + shift, 1335, 1480), v((float)(389 + shift * .3), 1315, 0), 214, 7100);
     rack();
 }
 
@@ -1814,7 +1832,7 @@ static float strike(int i)
 {
     int t = tick - FIRST_STRIKE - i * STRIKE_INTERVAL;
     if (tick >= 2134)
-        return 1 - ease((tick - 2134 + i) / 10.f);
+        return 1 - ease((float)(tick - 2134 + i) / 10.f);
     if (t < 0)
         return 0;
     if (t == 2 || t == 3 || t == 6 || (i == 4 && t >= 10 && t < 17))
@@ -1843,10 +1861,10 @@ static void neon_strips(void)
         for (int i = 0; i < 6; i++) {
             uint16_t ramp[16];
             for (int j = 0; j < 16; j++) {
-                int p = pal[j], level = lroundf(31 * strike(i));
-                ramp[j] = JB_TEXEL_BLACK | (p & 31) * level / 31 |
+                int p = pal[j], level = (int)lroundf(31 * strike(i));
+                ramp[j] = (uint16_t)(JB_TEXEL_BLACK | (p & 31) * level / 31 |
                           (((p >> 5 & 31) * level / 31) << 5) |
-                          (((p >> 10 & 31) * level / 31) << 10);
+                          (((p >> 10 & 31) * level / 31) << 10));
             }
             check(jb_palette_write(gpu, src, 0, 16, ramp));
             row.x = i % 3 * 21;
@@ -1860,7 +1878,8 @@ static void neon_strips(void)
     check(jb_prim_rect(gpu, &row));
     /* No GP0(01h) here. With the cache disabled AIR burns amber. */
     for (int i = 0; i < 16; i++)
-        pal[i] = JB_TEXEL_SEMI | (pal[i] & 31) | ((pal[i] & 31) * 3 / 4 << 5) | (pal[i] & 0x3e0) << 5;
+        pal[i] = (uint16_t)(JB_TEXEL_SEMI | (pal[i] & 31) | ((pal[i] & 31) * 3 / 4 << 5) |
+                            (pal[i] & 0x3e0) << 5);
     check(jb_vram_load(gpu, src->clut_x, src->clut_y, 16, 1, pal));
     row.y = 32;
     row.v += 32;
@@ -1877,7 +1896,7 @@ static void sign(void)
          dim(0x650419, neon_light() * ease((cam.eye.z - 2600) / 960)), -1560);
     for (int i = 0; i < 6; i++) {
         int u = i % 3 * 21, t = i / 3 * 32;
-        V p = v(-1650 + 460 * i, 2948, 1770);
+        V p = v((float)(-1650 + 460 * i), 2948, 1770);
         bias = -1420;
         patch(delta(p, 0, 546, 0), delta(p, 460, 546, 0), delta(p, 460, 0, 0), p, 0x808080,
               0x808080, 0x808080, 0x808080, &active->neon, u, t, u + 20, t + 31, 4, 0);
@@ -1887,10 +1906,10 @@ static void sign(void)
         blend = ADD;
         bias = -3100;
         for (int j = 0; j < 16; j++) {
-            float dx = 37 * jb_sinf(2.43f * j + tick * .061f) +
-                       14 * jb_sinf(4.1f * j - tick * .145f);
-            V a = v(p.x + dx, -400 - j * 36, 1770);
-            Color tint = dim(0x737373, .62f + .32f * jb_cosf(3.7f * j + tick * .103f));
+            float dx = 37 * jb_sinf(2.43f * (float)j + (float)tick * .061f) +
+                       14 * jb_sinf(4.1f * (float)j - (float)tick * .145f);
+            V a = v(p.x + dx, (float)(-400 - j * 36), 1770);
+            Color tint = dim(0x737373, .62f + .32f * jb_cosf(3.7f * (float)j + (float)tick * .103f));
             patch(a, delta(a, 460, 0, 0), delta(a, 460, -36, 0), delta(a, 0, -36, 0), tint, tint,
                   tint, tint, &active->neon, u, t + 31 - j * 2, u + 20,
                   t + (j == 15 ? 0 : 29 - j * 2), 4, 0);
@@ -1905,8 +1924,8 @@ static void storefront(void)
 {
     bias = 220;
     for (int i = -5; i <= 2; i++) {
-        front(BRICK, v(i * 1024, 2310, 1500), 1024, 1860, 0x0b1520, i > -3 ? 0x55182b : TEAL);
-        front(BRICK, v(i * 1024, 0, 1500), 1024, 381, 0x2f1821, 0x0d1018);
+        front(BRICK, v((float)(i * 1024), 2310, 1500), 1024, 1860, 0x0b1520, i > -3 ? 0x55182b : TEAL);
+        front(BRICK, v((float)(i * 1024), 0, 1500), 1024, 381, 0x2f1821, 0x0d1018);
     }
     bias = 0;
     block(BRICK, v(-5170, 0, 1530), 939, 2500, 540, 0x14202c, DARK);
@@ -1926,20 +1945,20 @@ static void storefront(void)
     }
     bias = -560;
     for (int i = 0; i < 3; i++) {
-        block(BRUSH, v(-3020 + 1520 * i, 344, 1700), 1520, 86, 379, 0x684149, TEAL);
-        block(BRUSH, v(-3020 + 1520 * i, 2290, 1640), 1520, 121, 260, 0x60152c, DARK);
+        block(BRUSH, v((float)(-3020 + 1520 * i), 344, 1700), 1520, 86, 379, 0x684149, TEAL);
+        block(BRUSH, v((float)(-3020 + 1520 * i), 2290, 1640), 1520, 121, 260, 0x60152c, DARK);
     }
     bias = -800;
     for (int i = 0; i < 26; i++) {
-        V a = v(-4460 + 243 * i, 2760, 1530), b = delta(a, 0, -515, 655);
+        V a = v((float)(-4460 + 243 * i), 2760, 1530), b = delta(a, 0, -515, 655);
         Color c = i % 2 ? 0x741a36 : 0x361424;
-        grad(GRAIN, a, delta(a, 243, 0, 0), delta(b, 243, 0, 0), b, c, dim(c, .53));
-        front(BRUSH, delta(b, 0, -103, 0), 243, 103, dim(c, .52), c);
+        grad(GRAIN, a, delta(a, 243, 0, 0), delta(b, 243, 0, 0), b, c, dim(c, .53f));
+        front(BRUSH, delta(b, 0, -103, 0), 243, 103, dim(c, .52f), c);
         strip(delta(b, 0, -104, 4), delta(b, 243, -104, 4), 13, 0xba3654, 0x4c0e24);
     }
     bias = -360;
     for (int i = 0; i < 5; i++) {
-        V a = v(-4670 + i * 1520, 3850, 1530);
+        V a = v((float)(-4670 + i * 1520), 3850, 1530);
         block(BRUSH, a, 835, 1220, 181, 0x30404b, DARK);
         front(PLAIN, delta(a, 55, 50, 32), 723, 1120, 0x0a1620, 0x060d14);
     }
@@ -1952,7 +1971,7 @@ static void storefront(void)
     const int left[] = {-2848, -783, 580}, right_edge[] = {-870, 493, 1455};
     bias = -60;
     for (int i = 0; i < 3 && transmission > 0; i++)
-        front(GLINT, v(left[i], 430, GLASS_Z), right_edge[i] - left[i], 1720,
+        front(GLINT, v((float)left[i], 430, GLASS_Z), (float)(right_edge[i] - left[i]), 1720,
               dim(0x243f51, transmission), dim(0x192632, transmission));
     blend = 0;
     bias = 0;
@@ -1963,7 +1982,7 @@ static void storefront(void)
 static void pavement(void)
 {
     for (int i = -8; i <= 6; i++) {
-        V p = v(i * 802, 0, 2530);
+        V p = v((float)(i * 802), 0, 2530);
         bias = 760;
         ground(ROAD, p, 802, 1090, 0x211e26, 0x35303a);
         bias = 0;
@@ -1972,7 +1991,7 @@ static void pavement(void)
     bias = 680;
     for (int i = -10; i < 5; i++)
         for (int j = 0; j < 9; j++) {
-            float x = 850 * i, z = 3000 + j * 478;
+            float x = (float)(850 * i), z = (float)(3000 + j * 478);
             if (z > cam.eye.z - 1100 || (i >= 3 && z > 3900))
                 continue;
             Color a = mix(0x0e1b28, 0x34546c, pool(x + 3460, z - 2740, 2600, 2450));
@@ -1983,20 +2002,20 @@ static void pavement(void)
     blend = ADD;
     for (int i = -12; i < 12; i++)
         for (int j = 0; j < 11; j++) {
-            float x = i * 340, z = 2520 + j * 375;
+            float x = (float)(i * 340), z = (float)(2520 + j * 375);
             if (z > cam.eye.z - 1050 || (i >= 8 && z > 3900))
                 continue;
             float pink = pool(x - 200, z - 3430, 2700, 2780);
             float blue = pool(x + 3700, z - 3650, 1690, 3300);
-            Color a = mix(0, 0x64102a, pink * .61 * neon_light());
-            a = mix(a, 0x21445b, blue * .72);
-            ground(PLAIN, v(x, -123, z), 340, 375, a, dim(a, .8));
+            Color a = mix(0, 0x64102a, (float)(pink * .61 * neon_light()));
+            a = mix(a, 0x21445b, (float)(blue * .72));
+            ground(PLAIN, v(x, -123, z), 340, 375, a, dim(a, .8f));
         }
     blend = HALF;
     bias = -275;
     for (int i = -3; i < 4; i++)
         for (int j = 0; j < 3; j++) {
-            float x = i * 545, z = 3400 + j * 588;
+            float x = (float)(i * 545), z = (float)(3400 + j * 588);
             ground(WET, v(x, -121, z), 545, 590, 0x2e1527, 0x1c182a);
         }
     blend = QTR;
@@ -2015,18 +2034,18 @@ static void pavement(void)
         int period = 39 + i * 13 % 28;
         int age = tick + i * 37;
         int cycle = age / period;
-        float t = (age % period) / 22.f;
+        float t = (float)(age % period) / 22.f;
         if (t >= 1)
             continue;
-        V p = v(-4050 + (i * 1453 + cycle * 853) % 5400, -110,
-                2830 + (i * 421 + cycle * 617) % 1970);
+        V p = v((float)(-4050 + (i * 1453 + cycle * 853) % 5400), -110,
+                (float)(2830 + (i * 421 + cycle * 617) % 1970));
         if (p.z > cam.eye.z - 1000)
             continue;
         float r = 18 + 136 * t;
         Color c = dim(p.x < -1380 ? 0x9dcfeb : 0xff8293, 1 - ease(t));
         V x = v(r, 0, 0), z = v(0, 0, r), a = add(p, x);
         for (int j = 1; j <= 10; j++) {
-            V b = circle(p, x, z, tau * j / 10);
+            V b = circle(p, x, z, tau * (float)j / 10);
             line(a, b, c, c);
             a = b;
         }
@@ -2040,8 +2059,8 @@ static void exterior(void)
     float fade = ease((cam.eye.z - 2060) / 1800.f);
     fog(0x213a50, 7600, 20300);
     for (int i = 0; i < 6; i++) {
-        V p = v(-6100 - i * 1730, 0, 1270 - i * 1630);
-        block(BRICK, p, 1360, 2770 + 490 * i, 1430, 0x0e1b2b, 0x060d12);
+        V p = v((float)(-6100 - i * 1730), 0, (float)(1270 - i * 1630));
+        block(BRICK, p, 1360, (float)(2770 + 490 * i), 1430, 0x0e1b2b, 0x060d12);
         block(BRUSH, delta(p, 450, 0, 711), 95, 5760, 113, TEAL, DARK);
     }
     check(jb_set_fog(gpu, 0, 0, 0));
@@ -2057,7 +2076,7 @@ static void exterior(void)
         float x = 7200 * rnd() - 4450;
         {
             int period = 26 + i % 17;
-            float fall = ((tick + (int)y) % period) / (float)period;
+            float fall = ((float)((tick + (int)y) % period)) / (float)period;
             y = 4790 - 5080 * fall;
             x += 685 - 1370 * fall;
         }
@@ -2090,10 +2109,10 @@ static void window_light(void)
         front(PLAIN, v(-86, 1589, 1712), 14, 16, dim(0xffe5a4, light), dim(0xffcc90, light));
         for (int i = 0; i < 159; i++) {
             float x = -1450 + 2860 * rnd();
-            float y = 478 + 1680 * rnd() - .54f * (tick < PULL ? tick - WINDOW : tick - PULL);
+            float y = 478 + 1680 * rnd() - .54f * (float)(tick < PULL ? tick - WINDOW : tick - PULL);
             if ((x > -918 && x < -783) || (x > 445 && x < 580) || y < 430)
                 continue;
-            front(RAIN, v(x, y, 1714), 27 + i % 22, 35 + i % 63, 0, dim(ICE, light));
+            front(RAIN, v(x, y, 1714), (float)(27 + i % 22), (float)(35 + i % 63), 0, dim(ICE, light));
         }
         bias = 0;
         blend = 0;
@@ -2109,7 +2128,7 @@ static void cable(V a, V b, V c, float radius, Color color)
 {
     V p = a;
     for (int i = 1; i <= 12; i++) {
-        float t = i / 12.f;
+        float t = (float)i / 12.f;
         V q = lerp(lerp(a, b, t), lerp(b, c, t), t);
         strip(p, q, radius, color, color);
         p = q;
@@ -2121,7 +2140,7 @@ static void contact(V p, float w, float d, Color c)
 {
     blend = JB_BLEND_SUB;
     bias = 117;
-    ground(HALO, delta(p, -w * .5, 1, d * .5), w, d, c, c);
+    ground(HALO, delta(p, (float)(-w * .5), 1, (float)(d * .5)), w, d, c, c);
     bias = 0;
     blend = 0;
 }
@@ -2131,18 +2150,18 @@ static void mug(V p)
     contact(p, 257, 238, 0xcf7334);
     V x = v(51, 0, 0), z = v(0, 0, 51), a = delta(p, 0, 120, 0);
     for (int i = 0; i < 8; i++) {
-        float t = tau * i / 8, f = tau * (i + 1) / 8;
+        float t = tau * (float)i / 8, f = tau * (float)(i + 1) / 8;
         V q = circle(a, x, z, t), r = circle(a, x, z, f);
-        Color c = mix(0x31201b, 0xe19b63, .5 + .5 * jb_cosf(t + .2));
+        Color c = mix(0x31201b, 0xe19b63, (float)(.5 + .5 * jb_cosf((float)(t + .2))));
         /* Only the outside of the opaque mug is visible. */
         if (jb_vec3_dot(sub(lerp(q, r, .5f), a), sub(cam.eye, q)) > 0)
-            grad(BRUSH, q, r, circle(p, x, z, f), circle(p, x, z, t), c, dim(c, .45));
+            grad(BRUSH, q, r, circle(p, x, z, f), circle(p, x, z, t), c, dim(c, .45f));
         bias = -152;
-        grad(PLAIN, q, r, lerp(r, a, .12), lerp(q, a, .12), AMBER, 0xffd698);
+        grad(PLAIN, q, r, lerp(r, a, .12f), lerp(q, a, .12f), AMBER, 0xffd698);
         bias = 0;
     }
     bias = -89;
-    disc(a, mul(x, .88), mul(z, .88), 0x110b0b, 0x24120e, 8);
+    disc(a, mul(x, .88f), mul(z, .88f), 0x110b0b, 0x24120e, 8);
     bias = 0;
     cable(delta(p, -43, 93, 0), delta(p, -141, 62, 1), delta(p, -43, 19, 0), 17, 0x4d2316);
 }
@@ -2151,17 +2170,17 @@ static void coil(V p)
 {
     contact(p, 234, 192, 0x28323e);
     for (int j = 0; j < 4; j++) {
-        V q = delta(p, 3 * j, 7 * j, 3 * j);
+        V q = delta(p, (float)(3 * j), (float)(7 * j), (float)(3 * j));
         for (int i = 0; i < 15; i++) {
-            V a = circle(q, v(87, 0, 0), v(0, 0, 72), tau * i / 15);
-            V b = circle(q, v(87, 0, 0), v(0, 0, 72), tau * (i + 1) / 15);
+            V a = circle(q, v(87, 0, 0), v(0, 0, 72), tau * (float)i / 15);
+            V b = circle(q, v(87, 0, 0), v(0, 0, 72), tau * (float)(i + 1) / 15);
             V u = mul(right, 5), w = mul(up, -5);
-            V t = circle(v(0, 0, 0), u, w, tau * i / 15);
-            V s = circle(v(0, 0, 0), u, w, tau * (i + 1) / 15);
-            float gleam = .78f + .22f * jb_cosf(tau * i / 15);
+            V t = circle(v(0, 0, 0), u, w, tau * (float)i / 15);
+            V s = circle(v(0, 0, 0), u, w, tau * (float)(i + 1) / 15);
+            float gleam = .78f + .22f * jb_cosf(tau * (float)i / 15);
             Color c = dim(0x827f82, gleam);
-            bias = -6 * j;
-            grad(CORD, add(a, t), add(b, s), sub(b, s), sub(a, t), c, dim(c, .6));
+            bias = (float)(-6 * j);
+            grad(CORD, add(a, t), add(b, s), sub(b, s), sub(a, t), c, dim(c, .6f));
             bias = 0;
         }
     }
@@ -2172,7 +2191,7 @@ static void arm(V a, V b, float width, Color shade)
     V n = mul(jb_vec3_normalize(jb_vec3_cross(forward, sub(b, a))), width * .5f);
     if (jb_vec3_dot(n, up) < 0)
         n = mul(n, -1);
-    grad(ARM, add(a, n), add(b, n), sub(b, n), sub(a, n), shade, dim(shade, .8));
+    grad(ARM, add(a, n), add(b, n), sub(b, n), sub(a, n), shade, dim(shade, .8f));
 }
 
 static void joint(V p, float size, Color shade)
@@ -2200,18 +2219,18 @@ static void lamp(void)
     rod(base, delta(base, 0, 19, 0), 104, 8, 0x654536);
     disc(delta(base, 0, 19, 0), v(102, 0, 0), v(0, 0, 102), 0x965934, 0x2a1513, 8);
     for (int i = 0; i < 2; i++) {
-        V o = v(i * 25, 0, 0);
-        bias = -32 * i;
+        V o = v((float)(i * 25), 0, 0);
+        bias = (float)(-32 * i);
         arm(add(base, o), add(mid, o), 18, 0x966443);
         arm(add(mid, o), add(top, o), 21, 0xae734e);
     }
     bias = 0;
     rod(delta(mid, 12, 0, -19), delta(mid, 12, 0, 21), 28, 8, 0x825533);
     joint(delta(mid, 12, 0, 22), 57, 0x896348);
-    V axis = v(.53, -.82, .23), x = v(.84, .54, 0), z = jb_vec3_cross(x, axis);
+    V axis = v(.53f, -.82f, .23f), x = v(.84f, .54f, 0), z = jb_vec3_cross(x, axis);
     V center = add(top, mul(axis, 117));
     for (int i = 0; i < 8; i++) {
-        float a = tau * i / 8, b = tau * (i + 1) / 8;
+        float a = tau * (float)i / 8, b = tau * (float)(i + 1) / 8;
         V q = circle(center, mul(x, 104), mul(z, 104), a),
           r = circle(center, mul(x, 104), mul(z, 104), b);
         grad(BRUSH, circle(top, mul(x, 45), mul(z, 45), a), circle(top, mul(x, 45), mul(z, 45), b),
@@ -2229,34 +2248,34 @@ static void lamp(void)
 static void valve(V p, float radius, float h)
 {
     V x = v(radius, 0, 0), z = v(0, 0, radius);
-    V top = delta(p, 0, h, 0), neck = delta(top, 0, -radius * .46, 0);
+    V top = delta(p, 0, h, 0), neck = delta(top, 0, (float)(-radius * .46), 0);
     bias = 16;
-    rod(p, delta(p, 0, 20, 0), radius * 1.18, 8, 0x412829);
+    rod(p, delta(p, 0, 20, 0), (float)(radius * 1.18), 8, 0x412829);
     bias = 6;
-    disc(delta(p, 0, 20, 0), mul(x, 1.17), mul(z, 1.17), 0x120d10, 0x593430, 8);
+    disc(delta(p, 0, 20, 0), mul(x, 1.17f), mul(z, 1.17f), 0x120d10, 0x593430, 8);
     bias = -10;
     for (int i = -1; i <= 1; i += 2) {
-        V a = delta(p, i * .47 * radius, 18, 0), b = delta(a, 0, h - 37, 0);
+        V a = delta(p, (float)(i * .47 * radius), 18, 0), b = delta(a, 0, h - 37, 0);
         rod(a, b, 3, 6, 0xd69857);
     }
     bias = -20;
     for (int i = 0; i < 8; i++) {
-        V q = delta(p, 0, 29 + i * (h - 56) / 8, 3);
-        strip(sub(q, mul(x, .55)), add(q, mul(x, .55)), 3, 0xf48c37, 0xffd581);
+        V q = delta(p, 0, 29 + (float)i * (h - 56) / 8, 3);
+        strip(sub(q, mul(x, .55f)), add(q, mul(x, .55f)), 3, 0xf48c37, 0xffd581);
     }
     bias = -32;
     for (int i = 0; i < 3; i++) {
-        V q = delta(p, (i - 1) * radius * .29, 19, 7);
+        V q = delta(p, (float)((float)(i - 1) * radius * .29), 19, 7);
         strip(q, delta(q, 0, h - 42, 0), 3, 0xff7717, 0xffd850);
     }
     bias = 0;
-    glow(delta(p, 0, h * .49, radius), radius * 4.4, h * 1.4, 0xff740c, -20);
-    glow(delta(p, 0, h * .49, radius), radius * 1.76, h * .94, 0xffb431, -24);
+    glow(delta(p, 0, (float)(h * .49), radius), (float)(radius * 4.4), (float)(h * 1.4), 0xff740c, -20);
+    glow(delta(p, 0, (float)(h * .49), radius), (float)(radius * 1.76), (float)(h * .94), 0xffb431, -24);
     for (int i = 0; i < 8; i++) {
-        float a = tau * i / 8, b = tau * (i + 1) / 8;
+        float a = tau * (float)i / 8, b = tau * (float)(i + 1) / 8;
         V q = circle(neck, x, z, a), r = circle(neck, x, z, b);
-        V u = circle(top, mul(x, .48), mul(z, .48), a),
-          t = circle(top, mul(x, .48), mul(z, .48), b);
+        V u = circle(top, mul(x, .48f), mul(z, .48f), a),
+          t = circle(top, mul(x, .48f), mul(z, .48f), b);
         V bottom = circle(delta(p, 0, 20, 0), x, z, a);
         blend = QTR;
         bias = -36;
@@ -2266,11 +2285,11 @@ static void valve(V p, float radius, float h)
         blend = 0;
         bias = -60;
         if (i == 0 || i == 4 || i == 3) {
-            strip(bottom, q, 2.8, 0xa46632, 0xffdb8f);
+            strip(bottom, q, 2.8f, 0xa46632, 0xffdb8f);
             strip(q, u, 3, 0xffea9f, AMBER);
         }
         if (i < 4)
-            strip(q, r, 2.1, 0xffc47a, 0xa45827);
+            strip(q, r, 2.1f, 0xffc47a, 0xa45827);
         bias = 0;
     }
 }
@@ -2283,15 +2302,15 @@ static void chassis(void)
     ground(BRUSH, desk(-262, 63, 222), 524, 405, 0x5a3928, 0x815139);
     bias = 90;
     for (int i = 0; i < 4; i++) {
-        V p = desk(-246, 63, 208 - i * 95);
-        bias = 100 - i * 38;
-        ground(BRUSH, p, 493, 95, mix(0x4a3026, 0x281917, (i + 1) * .25f),
-               mix(0x4a3026, 0x281917, i * .25f));
+        V p = desk(-246, 63, (float)(208 - i * 95));
+        bias = (float)(100 - i * 38);
+        ground(BRUSH, p, 493, 95, mix(0x4a3026, 0x281917, (float)(i + 1) * .25f),
+               mix(0x4a3026, 0x281917, (float)i * .25f));
     }
     bias = 0;
     for (int j = 0; j < 4; j++) {
         for (int i = 0; i < 4; i++) {
-            V p = desk(-215 + 104 * i, 65, 183 - j * 41);
+            V p = desk((float)(-215 + 104 * i), 65, (float)(183 - j * 41));
             strip(p, delta(p, 64, 0, -24), 5, 0xb87d4a, 0x815e47);
             rod(delta(p, 19, 5, -9), delta(p, 45, 5, -19), 6, 6, 0xa66836);
         }
@@ -2303,7 +2322,7 @@ static void chassis(void)
     front(VENTS, desk(-201, 73, -11), 70, 110, 0xb98142, 0x814524);
     bias = 0;
     for (int i = 0; i < 3; i++) {
-        V p = desk(139 + i * 32, 63, -62);
+        V p = desk((float)(139 + i * 32), 63, -62);
         rod(p, delta(p, 0, 79, 0), 14, 6, 0x5a5d57);
     }
     valve(desk(-64, 68, 6), 31, 122);
@@ -2315,13 +2334,13 @@ static void chassis(void)
 
 static void magnifier(void)
 {
-    const float dist = 702, r = dist * LR / 270.f;
+    const float dist = 702, r = (float)dist * (float)LR / 270.f;
     V axis = jb_vec3_normalize(v(0, -385, -1015)), across = v(1, 0, 0),
       vertical = jb_vec3_cross(across, axis);
     V center = add(desk(0, 542, 1015), mul(axis, dist));
-    center = add(center, mul(across, (lens_x - LX) * dist / 270));
-    center = add(center, mul(vertical, (LY - lens_y) * dist / 270));
-    V edge = circle(center, mul(across, r), mul(vertical, r), .79);
+    center = add(center, mul(across, (lens_x - (float)LX) * dist / 270));
+    center = add(center, mul(vertical, ((float)LY - lens_y) * dist / 270));
+    V edge = circle(center, mul(across, r), mul(vertical, r), .79f);
     V pivot = desk(317, 366, 175);
     V foot = desk(283, 0, 24);
     block(BRUSH, delta(foot, -32, 0, 22), 64, 17, 45, 0x476073, TEAL);
@@ -2333,7 +2352,7 @@ static void magnifier(void)
     joint(delta(pivot, 0, 0, 20), 65, 0x638193);
     bias = -60;
     for (int i = 0; i < 24; i++) {
-        float a = i * tau / 24, b = (i + 1) * tau / 24;
+        float a = (float)i * tau / 24, b = (float)(i + 1) * tau / 24;
         V x = circle(v(0, 0, 0), across, vertical, a), y = circle(v(0, 0, 0), across, vertical, b);
         V q = add(center, mul(x, r)), t = add(center, mul(y, r));
         V A = add(center, mul(x, r + 12)), B = add(center, mul(y, r + 12));
@@ -2348,7 +2367,7 @@ static Color oak(float x, float z)
 {
     float lamp = pool(x + 235, z - 32, 545, 513);
     Color a = mix(0x0b0d11, 0x9b4e24, lamp);
-    return mix(a, 0x49768f, pool(x - 487, z + 132, 387, 350) * .72);
+    return mix(a, 0x49768f, (float)(pool(x - 487, z + 132, 387, 350) * .72));
 }
 
 /* The monitor sits on a shelf above the iron. All cameras see this
@@ -2369,7 +2388,7 @@ static void bench(void)
             box(GRAIN, desk(x, -812, z), 334, 730, side ? 502 : 780, 0x513828, DARK, 0);
             anchor = &face;
             for (int j = 0; j < 4; j++) {
-                V p = desk(x + 9, -724 + 157 * j, z + 5);
+                V p = desk(x + 9, (float)(-724 + 157 * j), z + 5);
                 bias = 360;
                 front(GRAIN, p, 316, 150, 0x50372a, 0x211920);
                 bias = 340;
@@ -2384,7 +2403,7 @@ static void bench(void)
     bias = below ? -125 : 290;
     for (int i = -5; i < 4; i++)
         for (int j = -4; j <= 3; j++) {
-            float x = i * 200, z = j * 154;
+            float x = (float)(i * 200), z = (float)(j * 154);
 
             if (i == 3 && cam.eye.x > -1520) {
                 V p = desk(800, 0, z);
@@ -2400,12 +2419,12 @@ static void bench(void)
         }
     bias = below ? -145 : 0;
     for (int i = -5; i < 4; i++)
-        front(GRAIN, desk(200 * i, -84, 462), 200, 84, 0x4a3124, DARK);
+        front(GRAIN, desk((float)(200 * i), -84, 462), 200, 84, 0x4a3124, DARK);
     bias = 0;
     if (active == &magnified) {
         /* The moving crop never reaches the lamp body, service shelf,
            iron or mug. Keep the lamp spill on the valves and the oak. */
-        V center = add(desk(-348, 479, -22), mul(v(.53, -.82, .23), 117));
+        V center = add(desk(-348, 479, -22), mul(v(.53f, -.82f, .23f), 117));
         lamp_light(center);
         chassis();
         return;
@@ -2421,7 +2440,7 @@ static void bench(void)
     cull = 1;
     bias = 155;
     for (int i = 0; i < 3; i++)
-        ground(GRAIN, desk(175, 315, -292 - 233 * i), 670, 233, 0x38251c, 0x523628);
+        ground(GRAIN, desk(175, 315, (float)(-292 - 233 * i)), 670, 233, 0x38251c, 0x523628);
     cull = 0;
     /* When viewed from the street, keep the service set behind
        the upright at the end of the main rack. */
@@ -2436,7 +2455,7 @@ static void bench(void)
     contact(lerp(a, b, .5), 340, 87, 0x3d382f);
     rod(a, b, 14, 7, 0x655657);
     rod(b, delta(b, -78, 0, 27), 5, 6, 0xc1a47d);
-    rod(lerp(a, b, .93), b, 16, 7, 0xb65f31);
+    rod(lerp(a, b, .93f), b, 16, 7, 0xb65f31);
     cable(a, delta(a, 307, 0, -51), delta(a, 114, 0, 234), 7, DARK);
     magnifier();
 }
@@ -2448,14 +2467,15 @@ static void mark_lens(void)
     check(jb_prim_rect(gpu, &clear));
     check(jb_set_mask(gpu, 1, 0));
     int cx = LR / 2, cy = LR / 2;
-    V center = v(cx, cy, 0), x = v(LR / 2, 0, 0), y = v(0, LR / 2, 0);
+    V center = v((float)cx, (float)cy, 0), x = v(LR / 2, 0, 0), y = v(0, LR / 2, 0);
     for (int i = 0; i < 24; i++) {
-        V a = circle(center, x, y, i * tau / 24), b = circle(center, x, y, (i + 1) * tau / 24);
+        V a = circle(center, x, y, (float)i * tau / 24),
+          b = circle(center, x, y, (float)(i + 1) * tau / 24);
         jb_poly q = {.vertices = 3,
                      .blend = ADD,
                      .v = {{cx, cy, 0, 0, 0},
-                           {lroundf(a.x), lroundf(a.y), 0, 0, 0},
-                           {lroundf(b.x), lroundf(b.y), 0, 0, 0}}};
+                           {(int)lroundf(a.x), (int)lroundf(a.y), 0, 0, 0},
+                           {(int)lroundf(b.x), (int)lroundf(b.y), 0, 0, 0}}};
         check(jb_prim_poly(gpu, &q));
     }
     check(jb_set_mask(gpu, 0, 0));
@@ -2518,7 +2538,7 @@ static const uint8_t *frame(void)
 static const uint8_t *composite(const uint8_t *ordinary, const uint8_t *lens, int s)
 {
     static uint32_t output[W * H * 8 * 8];
-    float power = ease((tick - 797) / 12.f) * ease((983 - tick) / 13.f);
+    float power = ease((float)(tick - 797) / 12.f) * ease((float)(983 - tick) / 13.f);
     if (scale == s) {
         memcpy(output, ordinary, W * H * s * s * 4);
     } else {
@@ -2534,7 +2554,8 @@ static const uint8_t *composite(const uint8_t *ordinary, const uint8_t *lens, in
     int coverage = 0;
     for (int y = 0; y < 2 * LR * s; y++) {
         int sy = (2 * y + 1) * LENS_SCALE / (4 * s);
-        uint32_t *row = output + (lroundf((lens_y - LR) * s) + y) * W * s + lroundf((lens_x - LR) * s);
+        uint32_t *row = output + (lroundf((lens_y - (float)LR) * (float)s) + y) * W * s +
+                        lroundf((lens_x - (float)LR) * (float)s);
         for (int x = 0; x < 2 * LR * s; x++) {
             int sx = (2 * x + 1) * LENS_SCALE / (4 * s);
             const uint8_t *p = lens + 4 * (sy * LENS_SIZE + sx);
@@ -2546,12 +2567,12 @@ static const uint8_t *composite(const uint8_t *ordinary, const uint8_t *lens, in
             else {
                 uint8_t *dst = (uint8_t *)(row + x);
                 for (int k = 0; k < 3; k++)
-                    dst[k] = lroundf(dst[k] + power * (p[k] - dst[k]));
+                    dst[k] = (uint8_t)lroundf(dst[k] + power * (p[k] - dst[k]));
             }
         }
     }
-    float expected = tau * .5f * LR * LR * s * s;
-    if (fabsf(coverage - expected) > .035f * expected || lens[3]) {
+    float expected = tau * .5f * (float)LR * (float)LR * (float)s * (float)s;
+    if (fabsf((float)coverage - expected) > .035f * expected || lens[3]) {
         fprintf(stderr, "bad coverage %d\n", coverage);
         exit(1);
     }
@@ -2635,9 +2656,10 @@ static const uint8_t *lens_view(Key k)
     V axis = jb_vec3_normalize(sub(k.aim, k.eye));
     V across = jb_vec3_normalize(jb_vec3_cross(axis, v(0, 1, 0)));
     V vertical = jb_vec3_cross(across, axis);
-    V ray = add(mul(axis, k.focal), add(mul(across, lens_x - LX), mul(vertical, LY - lens_y)));
+    V ray = add(mul(axis, k.focal),
+                add(mul(across, lens_x - (float)LX), mul(vertical, (float)LY - lens_y)));
     begin();
-    look(k.eye, add(k.eye, ray), lroundf(k.focal), 5100);
+    look(k.eye, add(k.eye, ray), (int)lroundf(k.focal), 5100);
     bench();
     end("Lens");
     mark_lens();
@@ -2698,7 +2720,10 @@ static void caption(int x, int y, const char *text, float amount)
     jb_draw_text_blended(gpu, x, y, rgb(dim(0xe5f7ff, amount)), ADD, text);
 }
 
-static float envelope(int a, int b) { return ease((tick - a) / 12.f) * ease((b - tick) / 12.f); }
+static float envelope(int a, int b)
+{
+    return ease((float)(tick - a) / 12.f) * ease((float)(b - tick) / 12.f);
+}
 
 enum { AFFINE_START = 567, AFFINE_END = 699, SPLIT_START = 1920, SPLIT_END = 2000 };
 static int resolution(void)
@@ -2712,7 +2737,7 @@ static float split_position(int floor_split)
 {
     int start = floor_split ? AFFINE_START : SPLIT_START;
     int end = floor_split ? AFFINE_END : SPLIT_END;
-    float t = (tick - start) / (float)(end - start);
+    float t = (float)(tick - start) / (float)(end - start);
     /* Linger in the middle, where both sides have room to read. */
     return 1020 - 1080 * (.44f * t + .28f * (ease(t * 6) + ease(t * 6 - 5)));
 }
@@ -2743,7 +2768,7 @@ static void title(void)
 {
     jb_rect black = {.w = W, .h = H};
     jb_draw_rect(gpu, &black);
-    float a = ease((tick - TITLE) / 9.f);
+    float a = ease((float)(tick - TITLE) / 9.f);
     jb_draw_text(gpu, 124, 88, rgb(dim(ICE, a)), "jitterbug");
     jb_draw_text(gpu, 68, 111, rgb(dim(0xd3d4d8, a)), "PS1 GPU renderer in C99");
     jb_draw_text(gpu, 84, 133, rgb(dim(0x8eafbd, a)), "same pixels on CPU,");
@@ -2760,14 +2785,14 @@ static int bench_visible(Key k)
 static void shop(Key k)
 {
     float fov = (switches & WIDE) ? .75f + .25f * fmaxf(enter, envelope(750, 1020)) : 1;
-    look(k.eye, k.aim, lroundf(k.focal * fov), 22900);
+    look(k.eye, k.aim, (int)lroundf(k.focal * fov), 22900);
     rack();
     if (bench_visible(k))
         bench();
     if (cam.eye.z > 1970)
         exterior();
     window_light();
-    float light = fminf(ease((tick - 5) / 40.f), 1 - ease((tick - 2136) / 12.f));
+    float light = fminf(ease((float)(tick - 5) / 40.f), 1 - ease((float)(tick - 2136) / 12.f));
     if (light < 1) {
         jb_rect black = {.w = W,
                          .h = H,
@@ -2868,7 +2893,7 @@ static void copy_scanout(const uint8_t *pixels, int s, float split)
 {
 
     for (int y = 0; y < H * 3; y++) {
-        int start = lroundf(split + (360 - y) / 7.f);
+        int start = (int)lroundf(split + (float)(360 - y) / 7.f);
         const uint8_t *row = pixels + 4 * (y * s / 3) * W * s;
         for (int x = start < 0 ? 0 : start; x < W * 3; x++)
             if (x < start + 4 && (y < 639 || y >= 681 || x > 756))
@@ -2885,7 +2910,7 @@ static void split_labels(int floor_split, float edge)
     for (int side = 0; side < 2; side++) {
         int id = (floor_split ? 0 : 2) + side;
         int w = widths[id] * 2;
-        int offset = lroundf(edge) + 45 + (side ? 12 : -12 - w);
+        int offset = (int)(lroundf(edge) + 45 + (side ? 12 : -12 - w));
         if (offset < 4 || offset + w > 3 * W - 4)
             continue;
         for (int y = 0; y < 24; y++)
@@ -2900,8 +2925,8 @@ const uint8_t *render(int f, int flags, int s)
         return NULL;
     tick = f;
     total_records = total_primitives = 0;
-    enter = tick < PULL ? ease((tick - 1510) / 47.f) : 1 - ease((tick - PULL) / 36.f);
-    float move = ease((tick - 805) / 165.f);
+    enter = tick < PULL ? ease((float)(tick - 1510) / 47.f) : 1 - ease((float)(tick - PULL) / 36.f);
+    float move = ease((float)(tick - 805) / 165.f);
     lens_x = 201 - 70 * move;
     lens_y = 136 - 8 * move - 13 * jb_sinf(move * tau * .5f);
     if (!(flags & GUIDED))

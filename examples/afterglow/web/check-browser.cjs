@@ -23,9 +23,11 @@
 //   3. the same as fallback.test (mapped to 127.0.0.1, not a secure
 //      context: no service worker): single-threaded, one load;
 //   4. isolated, but the threaded module cannot start: without its .wasm,
-//      or without the script of the pthreads' Workers (renderer.js asked
-//      for by the renderer worker itself: the factory then never settles,
-//      and renderer.js's 15 s deadline takes over): single-threaded, frames
+//      without afterglow-threads.js itself (importScripts throws in
+//      renderer.js, as on a page built by CMake alone), or without the
+//      script of the pthreads' Workers (renderer.js asked for by the
+//      renderer worker itself: the factory then never settles, and
+//      renderer.js's 15 s deadline takes over): single-threaded, frames
 //      still matching.
 // Then check-player.cjs, the player's own test (every switch, mode,
 // chapter, hint, the audio and the phone layout, 60 canvas readbacks
@@ -78,6 +80,7 @@ const serve = async kind => {
     const dest = req.headers["sec-fetch-dest"];
     try {
       if (name.includes("..") || kind === "no-wasm" && name === "afterglow-threads.wasm" ||
+          kind === "no-js" && name === "afterglow-threads.js" ||
           kind === "no-worker" && name === "renderer.js" && dest === "worker" &&
           /renderer\.js/.test(req.headers.referer || ""))
         throw new Error("left out");
@@ -189,7 +192,7 @@ function player(url, name) {
 
 async function main() {
   const isolated = await serve("isolated"), plain = await serve("plain");
-  const noWasm = await serve("no-wasm"), noWorker = await serve("no-worker");
+  const noWasm = await serve("no-wasm"), noJs = await serve("no-js"), noWorker = await serve("no-worker");
   const fallback = plain.replace("127.0.0.1", "fallback.test");
 
   browser = spawn(wrapper, ["--headless", "--remote-debugging-pipe", "--no-first-run",
@@ -263,6 +266,7 @@ async function main() {
 
   // 4. The threaded module cannot start.
   for (const [base, why] of [[noWasm, "without afterglow-threads.wasm"],
+                             [noJs, "without afterglow-threads.js"],
                              [noWorker, "without its pthreads' script"]]) {
     await load(base + "?threads=2");
     s = await state();

@@ -11,9 +11,10 @@
 //                  first of each context's), THREADS one a core up to 8, or
 //                  ?threads=N (1 to 8) on the page's address;
 //   single-threaded  elsewhere, or with one thread, or when the threaded
-//                  module has not started in 15 s (one of its Workers
-//                  did not: emscripten's loader cannot fail there):
-//                  afterglow.js.
+//                  module cannot load (afterglow-threads.js missing or
+//                  failing as it loads, or its factory throwing) or has not
+//                  started in 15 s (one of its Workers did not: emscripten's
+//                  loader cannot fail there): afterglow.js.
 // The threaded module's pthreads are Workers this worker makes from its own
 // script, this one (emscripten's _scriptName; its Module.mainScriptUrlOrBlob
 // is not among the options this build reads), named em-pthread: there it
@@ -38,8 +39,17 @@ if (/^em-pthread/.test(self.name)) {
       single();
       return;
     }
-    importScripts('afterglow-threads.js');
-    const threaded = self.Afterglow;
+    // A missing or broken afterglow-threads.js throws here, not in a promise.
+    let threaded;
+    try {
+      importScripts('afterglow-threads.js');
+      threaded = self.Afterglow;
+      if (typeof threaded !== 'function') throw Error('afterglow-threads.js made no Afterglow()');
+    } catch (e) {
+      console.warn('Afterglow: the threaded module did not load, so one thread:', e);
+      single();
+      return;
+    }
     self.afterglowThreads = threads;
     self.Afterglow = options => {
       let timer;
@@ -47,10 +57,15 @@ if (/^em-pthread/.test(self.name)) {
         timer = setTimeout(() => reject(Error('afterglow-threads.js did not start in ' + DEADLINE_MS / 1000 + ' s')),
           DEADLINE_MS);
       });
-      const made = threaded({...options, jbPoolSize: 3 * (threads - 1)}).then(m => {
-        m._afterglow_set_threads(threads);
-        return m;
-      });
+      let made;
+      try {
+        made = threaded({...options, jbPoolSize: 3 * (threads - 1)}).then(m => {
+          m._afterglow_set_threads(threads);
+          return m;
+        });
+      } catch (e) {
+        made = Promise.reject(e);
+      }
       return Promise.race([made, late]).finally(() => clearTimeout(timer)).catch(e => {
         console.warn('Afterglow: the threaded module failed, so one thread:', e);
         single();

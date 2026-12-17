@@ -4,7 +4,7 @@ It is 2:13 a.m. outside a closed TV repair shop. Afterglow is jitterbug's flagsh
 
 A live WebAssembly build is published at [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/). (The earlier sunset archipelago demo remains published at [https://jardarton.github.io/jitterbug/archipelago/](https://jardarton.github.io/jitterbug/archipelago/) as the regression and benchmark scene; see [examples/demo/README.md](../demo/README.md).)
 
-Everything in the reel is rendered at `320 x 240` by jitterbug through its public API ([include/jitterbug.h](../../include/jitterbug.h)): all geometry, 39 procedural 4-bit textures, palettes, five live render-to-texture broadcasts, the live `6x` magnifier, the live `1024 x 512` VRAM monitor and the bitmap-font captions come from C (`afterglow.c`). The player has no video files, downloaded assets or external network dependencies, and a deterministic procedural stereo soundtrack (`sound.js`) follows the same frame clock in the browser and in exported movies.
+Everything in the reel is rendered at `320 x 240` by jitterbug through its public API ([include/jitterbug.h](../../include/jitterbug.h)): all geometry, 39 procedural 4-bit textures, palettes, five live render-to-texture broadcasts, the live `6x` magnifier, the live `1024 x 512` VRAM monitor and the bitmap-font captions come from C (`afterglow.c`). The player has no video files, downloaded assets or external network dependencies, and a deterministic procedural stereo soundtrack (`sound.js`) follows the same frame clock in the browser and in the exported Guided movie.
 
 ## What it shows
 
@@ -15,7 +15,7 @@ Everything in the reel is rendered at `320 x 240` by jitterbug through its publi
 | Service VRAM monitor | Live `224 x 112` snapshot of the whole `1024 x 512` 16-bit VRAM (both alternating display buffers, the five live feeds, an enlarged strip of four animated CLUTs and their phase bank, and the 4-bit material textures) | `jb_vram_read`, `jb_vram_load` |
 | Palette animation | Precomputed 32-phase palette bank reserved at `(400, 176)` in VRAM driving the striking/flickering neon sign, aurora sky ribbons, water ripples, kelp caustics and static hiss by palette writes alone | `jb_vram_reserve`, `jb_palette_write` |
 | `REPAIR` neon sign & CLUT cache | `neon_strips()` draws `REP` (top half) into a `64 x 64` 15-bit off-screen texture, then overwrites the sign's 4-bit CLUT via `jb_vram_load` without flushing the CLUT cache (`GP0(01h)`) before drawing `AIR`: with the cache on, `AIR` stays pink; with the cache off, `AIR` burns amber | `jb_prim_rect`, `jb_vram_load`, `jb_set_clut_cache` |
-| Guided tour & runtime switches | On-the-fly switching of internal scale (`1x`–`8x`), 4 x 4 dithering, perspective-correct texturing, precise sub-pixel vertices, automatic polygon subdivision (48-pixel threshold), GTE depth fog, 16:9 widescreen framing, debug draw IDs and bitmap-font captions over subtractive boxes | `jb_set_*`, `jb_set_debug_ids`, `jb_draw_text_blended` |
+| Guided tour & runtime switches | On-the-fly switching of internal scale (`1x` and `3x` manually in the player, `1x`–`3x` in Guided, `1x`–`8x` through the C API), 4 x 4 dithering, perspective-correct texturing, precise sub-pixel vertices, automatic polygon subdivision (48-pixel threshold), GTE depth fog, 16:9 widescreen framing, debug draw IDs and bitmap-font captions over subtractive boxes | `jb_set_*`, `jb_set_debug_ids`, `jb_draw_text_blended` |
 
 ### Where to look
 
@@ -23,15 +23,15 @@ The reel is divided into ten chapters (`0`–`9`, labelled `A`–`J` on contact 
 
 | Chapter | Frames | Time | Scene & Guided features | "Try this" cue |
 |---|---:|---:|---|---|
-| `0` (`A`) **Neon** | `0`–`119` | `0:00`–`0:04` | Wet street at night; the `REPAIR` neon sign strikes letter by letter (`15`–`105`) and reflects in the road; Guided holds `1x` dithered (`1x  15-bit colour  4x4 dither`, from `105`) | **CLUT cache** (`110`): watch `AIR` turn amber |
+| `0` (`A`) **Neon** | `0`–`119` | `0:00`–`0:04` | Wet street at night; the `REPAIR` neon sign strikes letter by letter (`15`–`105`) and reflects in the road; Guided holds `1x` dithered (`1x  15-bit colour  4x4 dither`, from `107`) | **CLUT cache** (`110`): watch `AIR` turn amber |
 | `1` (`B`) **Window** | `120`–`449` | `0:04`–`0:15` | Camera glides towards and through the shop window; Guided holds `1x` until `239` (8 s), then steps `2x` (`240`–`299`), `3x` (`300`–`359`), `2x` (`360`–`419`) and back to `1x` (`420`+) with precise vertices above `1x` while the `224 x 168` TV feeds stay at `1x` | **Dither** (`190`): look at the wet road |
 | `2` (`C`) **TV wall** | `450`–`749` | `0:15`–`0:25` | Wall of curved sets (`5 live feeds rendered into VRAM`; the central walnut set retunes from test card through static at `559`–`566` to the sunset sea); low along the tiled vinyl aisle, Guided sweeps an `affine` / `perspective` diagonal divider across `1x` frames `567`–`698` | **Perspective** (`633`): watch the floor tiles |
 | `3` (`D`) **Bench** | `750`–`1019` | `0:25`–`0:34` | Oak workbench, desk lamp and open valve chassis; the live `6x` magnifier sweeps across frames `798`–`982` (`6x inside the lens, 1x outside` in Guided; manual modes keep their chosen resolution and switches outside the lens) | **Draw IDs** (`882`): see the valve geometry |
-| `4` (`E`) **Live VRAM** | `1020`–`1259` | `0:34`–`0:42` | Studio monitor on the bench shelf displaying the live `1024 x 512` VRAM snapshot (alternating wall and bench feeds in buffers A and B every half second); Guided labels `buffer A`, `buffer B`, `live feeds`, `CLUTs` and `textures` (`1101`–`1258`) | **Draw IDs** (`1160`): see the curved screen mesh |
+| `4` (`E`) **Live VRAM** | `1020`–`1259` | `0:34`–`0:42` | Studio monitor on the bench shelf displaying the live `1024 x 512` VRAM snapshot (alternating wall and bench feeds in buffers A and B every half second); Guided labels `buffer A`, `buffer B`, `live feeds`, `CLUTs` and `textures` (`1103`–`1256`) | **Draw IDs** (`1160`): see the curved screen mesh |
 | `5` (`F`) **Push in** | `1260`–`1559` | `0:42`–`0:52` | Camera pulls back from the bench, pans across the shelves and pushes into the silver set's curved aurora screen | **Subdivision** (`1440`): watch the bezel edges |
-| `6` (`G`) **Aurora** | `1560`–`1739` | `0:52`–`0:58` | Full-screen aurora snowfield (firs, cabin, distant peaks and fog); Guided captions `aurora: palette cycling only` (`1575`–`1715`) | **Fog** (`1630`): look at the distant peaks |
+| `6` (`G`) **Aurora** | `1560`–`1739` | `0:52`–`0:58` | Full-screen aurora snowfield (firs, cabin, distant peaks and fog); Guided captions `aurora: palette cycling only` (`1577`–`1713`) | **Fog** (`1630`): look at the distant peaks |
 | `7` (`H`) **Sunset** | `1740`–`1859` | `0:58`–`1:02` | Fourteen frames of full-screen palette-animated static (`1740`–`1753`) retune into the sunset sea, lighthouse and distant islands (`1754`–`1859`) | **Fog** (`1810`): watch the islands emerge |
-| `8` (`I`) **Return** | `1860`–`2069` | `1:02`–`1:09` | Camera pulls out of the walnut set past the shelves (frame `1980` is the README banner) and back into the rainy street; Guided sweeps a `1x` / `enhanced` (`2x`) diagonal divider across `1920`–`1999` and captions `CLUT cache on` from `2045` | **Perspective** (`1940`): look along the shelves |
+| `8` (`I`) **Return** | `1860`–`2069` | `1:02`–`1:09` | Camera pulls out of the walnut set past the shelves (frame `1980` is the README banner) and back into the rainy street; Guided sweeps a `1x` / `enhanced` (`2x`) diagonal divider across `1920`–`1999` and captions `CLUT cache on` from `2047` | **Perspective** (`1940`): look along the shelves |
 | `9` (`J`) **Last light** | `2070`–`2219` | `1:09`–`1:14` | Back outside the shop; Guided disables the CLUT cache for `2075`–`2113` (`CLUT cache off`, turning `AIR` amber), the central walnut tube collapses at `2100`, and the end card fades in at `2148` | **CLUT cache** (`2092`): watch `AIR` change colour |
 
 ## The player
@@ -47,12 +47,12 @@ Guided starts automatically unless `prefers-reduced-motion: reduce` is active.
   - **Enhanced · 3×:** `960 x 720` enhanced preset (precise sub-pixel vertices, perspective-correct textures, fog; `flags = 23`; dithering is disabled above `1x`).
   - **Compare:** renders the same frame twice — `1x` snapped affine on the left, `3x` on the right (controlled by the perspective and precision switches) — separated by a diagonal divider you can drag with a pointer or nudge in 2% steps with `ArrowLeft` / `ArrowRight` while focused.
 - **Try this:** toggles one switch relevant to the current chapter (leaving Guided for `PS1 · 1×` when needed) and seeks to that chapter's cue frame if the subject is currently out of view (lead-in black, static, off-cue frames or end card).
-- **Under the hood:** exposes live switches for **Dither** (disabled in `Enhanced · 3×`), **Perspective textures**, **Precise vertices** (disabled in `PS1 · 1×`), **Subdivision** (48-pixel edge threshold), **Fog**, **CLUT cache**, **16:9 widescreen** (widens the shop camera and crops vertical overscan; the lens, full-screen broadcasts and handover keep their original projection), **Draw IDs** (colours the last opaque writer in the final pass; the header count sums records and primitives across live feeds and both sides of Compare, showing one count when equal) and **Restore preset**.
+- **Under the hood:** exposes live switches for **Dither** (disabled in `Enhanced · 3×`), **Perspective textures**, **Precise vertices** (disabled in `PS1 · 1×`), **Subdivision** (48-pixel edge threshold), **Fog**, **CLUT cache**, **16:9 widescreen** (widens the shop camera and crops vertical overscan; the lens, full-screen broadcasts and handover keep their original projection), **Draw IDs** (colours the last opaque writer in the final pass; the **Under the hood** summary count sums records and primitives across live feeds and both sides of Compare, showing one count when equal) and **Restore preset**.
 - **Sound:** starts muted. Click the speaker button beside Play to enable the procedural soundtrack (`localStorage` remembers the preference under `afterglow.sound` when storage is available; on later visits Web Audio still waits for a trusted user gesture). Audio follows seeks, pauses and mode changes.
 - **Live readouts:**
-  - **Frame proof (footer):** hashes every rendered frame in the browser (64-bit FNV-1a over uncompressed RGBA8) and compares it against the embedded native reference (`matches native ✓`, `native mismatch`, or `switches changed` when switches differ from the preset). Guided hashes include the C captions and composites; Compare verifies its `1x` side.
+  - **Frame proof (footer):** verifies each presented preset frame in the browser (64-bit FNV-1a over uncompressed RGBA8) against the embedded native reference (`matches native ✓` or `native mismatch`; when switches are modified, no comparison is performed and it displays `switches changed`). Guided hashes include the C captions and composites; in Compare only the `1x` side is hashed and verified.
   - **Threads readout (footer):** displays `threads: N` when running the threaded WebAssembly module, or `single-threaded` otherwise.
-  - **Speed readout (header):** displays presentation `fps` (or `paused` / `Buffering N / M`) alongside render time in `ms`.
+  - **Speed readout (header):** displays presentation `fps` (or `paused`) alongside render time in `ms`, replaced by `Buffering N / M` while buffering.
 
 ### Renderer worker, threads and fallback
 
@@ -74,6 +74,7 @@ With `-DJB_EXAMPLES=ON`, CMake builds `afterglow_scene` (strict C99 with the lib
 ```sh
 nix develop -c cmake -S . -B build -G Ninja -DJB_EXAMPLES=ON
 nix develop -c cmake --build build
+mkdir -p out
 build/examples/afterglow/afterglow-headless --start 1980 --frames 1 --png out
 ```
 
@@ -88,16 +89,16 @@ afterglow-headless --help
 - `--guided`: render the Guided tour (`960 x 720`, `expected.txt`'s `Guided` run). Mutually exclusive with `--scale`.
 - `--scale S`: scale `1` to `8` (default `1`). Scale `1` uses the console preset (`DITHER | FOG`, flags `3`, the `1x` run); scales `2`–`8` use the enhanced preset (`DITHER | FOG | PRECISE | PERSPECTIVE`, flags `23`; scale `3` is the `3x` run).
 - `--start N`: first frame, `0` to `2219` (default `0`).
-- `--frames N`: number of frames from `--start` at stride `--step`, `1` to `2220` (default: through the end of the reel).
+- `--frames N`: number of frames from `--start` at stride `--step`, `1` to `2220`, provided the last requested frame (`start + (frames - 1) * step`) is at most `2219` (default: through the end of the reel).
 - `--step N`: frame stride, `1` to `2220` (default `1`).
-- `--threads N`: worker threads for every context, `1` to `64` (default: the player's own `2` at `1x` and `8` above via `afterglow_set_threads`).
+- `--threads N`: worker threads for the three persistent contexts, `1` to `64` (the temporary nameplate context always uses `1` thread; default: the player's own `2` at `1x` and `8` above via `afterglow_set_threads`).
 - `--png DIR`: write each rendered frame into existing directory `DIR`:
   - `DIR/NNN.png` (zero-padded to at least 3 digits, e.g. `000.png`..`2219.png`) for a single run (`--guided`, `--scale S`, or printing without `--expect`);
   - `DIR/1x-NNN.png`, `DIR/3x-NNN.png` and `DIR/guided-NNN.png` when `--expect` plays all three runs (neither `--guided` nor `--scale`).
 - `--expect FILE`: check each frame's hash against `FILE` (`expected.txt`). With neither `--guided` nor `--scale`, checks all three runs (`1x`, `3x` and `Guided`); with `--scale`, only `1` and `3` are accepted. Mutually exclusive with `--record`.
-- `--record FILE`: rewrite `FILE` with every frame of all three runs (`1x`, `3x` and `Guided`, each from a fresh player, staged to `FILE.new` then renamed into place). Cannot be combined with `--guided`, `--scale`, `--start`, `--frames`, `--step` or `--png`. In native builds, `cmake --build build --target afterglow_record` runs this on `examples/afterglow/expected.txt`.
+- `--record FILE`: rewrite `FILE` with every frame of all three runs (`1x`, `3x` and `Guided`, each from a fresh player, staged to `FILE.new` then renamed into place). Cannot be combined with `--guided`, `--scale`, `--frames`, `--png`, a nonzero `--start`, or a `--step` other than `1` (an explicit `--start 0 --step 1` is accepted). In native builds, `cmake --build build --target afterglow_record` runs this on `examples/afterglow/expected.txt`.
 
-Without `--expect` or `--record`, `afterglow-headless` prints `FRAME HASH` lines under the run's header to `stdout`. Exit statuses are `0` on success, `1` on a mismatch or render/write failure, and `2` on an invalid command line or reference file.
+Without `--expect` or `--record`, `afterglow-headless` prints `FRAME HASH` lines under the run's header to `stdout`. Exit statuses are `0` on success, `1` on a hash mismatch, missing requested hashes in the reference, or a render/write failure, and `2` on an invalid command line or an unreadable or malformed reference file.
 
 ### Browser (WebAssembly)
 
@@ -150,7 +151,7 @@ CTest samples every `JB_AFTERGLOW_STEP`-th frame of all three runs in [expected.
 - `afterglow_4t` (`JB_THREADS=ON`): `afterglow-headless --threads 4 --start 11` against `expected.txt`.
 - `afterglow_vk` (static builds with Vulkan tests configured): `afterglow-headless-vk --threads 1 --start 0` with every context forced onto Vulkan (`tests/vk_force.c`), run on Mesa lavapipe with Khronos' validation layer in the Linux `clang`, `gcc`, `sanitize` and `O0` checks (and on real GPUs when configured with `JB_VK_TEST_DEVICE`, or on Apple silicon in `packages.aarch64-darwin.vk-moltenvk`).
 - `afterglow_reference` (Emscripten, under Node): `web/test-reference.cjs` checks `web/reference.cjs`'s strict parser of `expected.txt` (LF/CRLF, reordered rows and malformed-file refusals).
-- `afterglow_web_module` and `afterglow_web_module_4t` (Emscripten, under Node; `_4t` when `JB_WASM_THREADS=ON`): `web/test-module.cjs` checks every export `worker.js` and `renderer.js` call (`wasmMemory`, `HEAPU8`), cold-start `worker.js` behaviour (starting on a `3x` Draw IDs frame at frame `900` that grows memory, then `1x` and `Guided` frames, then an out-of-range error preserving its request serial), and sampled frames (`--start 5`, or `--start 17` on 4 threads per context) hashed by both `afterglow_hash` and `hash.js`.
+- `afterglow_web_module` and `afterglow_web_module_4t` (Emscripten, under Node; `_4t` when `JB_WASM_THREADS=ON`): `web/test-module.cjs` (taking positional `STEP START [THREADS]`) checks every export `worker.js` and `renderer.js` call (`wasmMemory`, `HEAPU8`), cold-start `worker.js` behaviour (starting on a `3x` Draw IDs frame at frame `900` that grows memory, then frame `900` without IDs, then `1x` and `Guided` frames, then an out-of-range error preserving its request serial), and sampled frames (starting at frame `5`, or frame `17` with four threads per context) hashed by both `afterglow_hash` and `hash.js`.
 - `afterglow_page` (Emscripten with `JB_WASM_THREADS=OFF`, under Node): `web/test-page.cjs` checks that every file `index.html`, `renderer.js` and its modules load is present in `web/` (with `afterglow-threads.js` optional) and that `web/`'s own `worker.js` and `afterglow.js` draw matching frames for `1x`, `3x` and `Guided`.
 
 Separately, `header_images` ([examples/header-images/README.md](../header-images/README.md)) re-renders `docs/images/banner.png` from Afterglow frame `1980` and compares it byte for byte.
@@ -172,8 +173,8 @@ nix build -L .#checks.x86_64-linux.browser-afterglow
 [expected.txt](expected.txt) pins 64-bit FNV-1a hashes over the uncompressed RGBA8 output for all `2,220` frames of each of three runs (`1x`, `3x` and `Guided` — `6,660` frames in total).
 
 - **Native CPU (software):** `checks.afterglow-reel` verifies all `6,660` frames at the player's default thread counts (`2` at `1x`, `8` above) and at `1` thread; `afterglow` (1 thread) and `afterglow_4t` (4 threads) verify sampled frames across every renderer check (`clang`, `gcc`, `sanitize`, `shared`, `O0`, `x86-64-v3`, `arm64`, `arm64-clang`, `windows`).
-- **Vulkan:** `afterglow_vk` forces all contexts onto `jitterbug_vk` (`tests/vk_force.c`) and verifies sampled frames against the exact same `expected.txt` hashes on Mesa lavapipe with Khronos' validation layer in the Linux `clang`, `gcc`, `sanitize` and `O0` checks (and runs on a real GPU when configured with `JB_VK_TEST_DEVICE` or via `packages.aarch64-darwin.vk-moltenvk`).
-- **WebAssembly:** `afterglow`, `afterglow_4t`, `afterglow_web_module`, `afterglow_web_module_4t` and `afterglow_page` verify sampled frames under Node across `wasm`, `wasm-nosimd` and `wasm-threads`; `checks.browser-afterglow` independently hashes displayed canvas pixels in headless Chromium across threaded, single-threaded and `file://` offline runs; and the live player hashes every rendered frame against the embedded native table (`matches native ✓`).
+- **Vulkan:** `afterglow_vk` forces all contexts onto `jitterbug_vk` (`tests/vk_force.c`) and verifies sampled frames against the exact same `expected.txt` hashes on Mesa lavapipe with Khronos' validation layer in the Linux `clang`, `gcc`, `sanitize` and `O0` checks (and runs on a real GPU when configured with `JB_VK_TEST_DEVICE` or via `packages.aarch64-darwin.vk-moltenvk`). The full reel (all `6,660` frames of `1x`, `3x` and `Guided`) was also verified by hand on an AMD GPU with Mesa `radv` via `afterglow-headless-vk --threads 1 --start 0 --step 1 --expect examples/afterglow/expected.txt` with `VK_DRIVER_FILES` pointing at the `radv` ICD; the automated checks use lavapipe.
+- **WebAssembly:** `afterglow`, `afterglow_4t`, `afterglow_web_module`, `afterglow_web_module_4t` and `afterglow_page` verify sampled frames under Node across `wasm`, `wasm-nosimd` and `wasm-threads`; `checks.browser-afterglow` independently hashes displayed canvas pixels in headless Chromium across threaded, single-threaded and `file://` offline runs; and the live player verifies each presented preset frame against the embedded native table (`matches native ✓`; in Compare only the `1x` side is hashed, and modified switches skip comparison).
 
 See [docs/determinism.md](../../docs/determinism.md) for the library's full cross-platform verification matrix.
 
@@ -181,7 +182,7 @@ See [docs/determinism.md](../../docs/determinism.md) for the library's full cros
 
 No Afterglow frame-time benchmark table is recorded in the repository yet (see [docs/performance.md](../../docs/performance.md) for jitterbug's benchmark measurements on `jb-bench` and `examples/demo`). To measure Afterglow on your own machine:
 
-- **Native per-frame times and worst frame:** run `AFTERGLOW_TIMES=1 build-afterglow/afterglow 1|3|guided -` (prints `FRAME MS` and the worst frame to `stderr`).
+- **Native per-frame times and worst frame:** run `AFTERGLOW_TIMES=1 build-afterglow/afterglow guided -` (substitute `1` or `3` for the `1x` or `3x` preset; prints `FRAME MS` and the worst frame to `stderr`).
 - **Headless Chromium worker render times** (every 10th frame of `1x`, `Guided` and `Enhanced 3x`, threaded vs single-threaded):
   ```sh
   nix build .#afterglow-web
@@ -210,7 +211,7 @@ Every bench inspection frame (`798`–`982`) renders a fresh `52 x 52` view thro
 
 ### C entry point (`afterglow.h`)
 
-Include `afterglow.h`. Call `afterglow_set_threads(n)` before the first render (or after `afterglow_shutdown()`) to override context thread counts (`0` keeps the default `2` at `1x` and `8` above), and optionally call `afterglow_prepare()` to pre-allocate the `6x` lens context and divider nameplates. `render(frame, flags, scale)` accepts frames `0`–`2219` and scales `1`–`8`, returning an RGBA8 buffer (`320 * scale` by `240 * scale`, or `960 x 720` for `GUIDED`) valid until the next `render()` or `afterglow_shutdown()`. `afterglow_hash(pixels, output_scale)` hashes that buffer (`output_scale = 3` for Guided); `afterglow_records()`, `afterglow_primitives()` and `afterglow_ids()` report the last rendered frame's counts and last-writer debug IDs.
+Include `afterglow.h`. Call `afterglow_set_threads(n)` before `afterglow_prepare()` or the first render (or after `afterglow_shutdown()`) to override the three persistent contexts' thread counts (`0` keeps the default `2` at `1x` and `8` above; the temporary nameplate context always uses `1` thread), and optionally call `afterglow_prepare()` to pre-allocate the `6x` lens context and divider nameplates. `render(frame, flags, scale)` accepts frames `0`–`2219` and scales `1`–`8`, returning an RGBA8 buffer (`320 * scale` by `240 * scale`, or `960 x 720` for `GUIDED`) valid until the next `render()` or `afterglow_shutdown()`. `afterglow_hash(pixels, output_scale)` hashes that buffer (`output_scale = 3` for Guided); `afterglow_records()`, `afterglow_primitives()` and `afterglow_ids()` report the last rendered frame's counts and last-writer debug IDs.
 
 | Flag | Value | Effect |
 |---|---:|---|

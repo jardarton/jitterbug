@@ -19,7 +19,9 @@ if (!file) {
 let failures = 0;
 const report = (ok, msg) => { console.log((ok ? "ok   " : "FAIL ") + msg); if (!ok) failures++; };
 
-const text = fs.readFileSync(file, "utf8");
+// Normalised to LF, so that the copies made below are what they say on a
+// checkout with CRLF line ends too.
+const text = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 const ref = reference.load(file);
 report(ref.table.length === 3 * reference.FRAMES && ref.table.every(h => /^[0-9a-f]{16}$/.test(h)),
   "expected.txt: " + ref.table.length + " hashes");

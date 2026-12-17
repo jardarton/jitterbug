@@ -242,6 +242,8 @@ async function test() {
         await verify(n,3);
     }
     await seek(876);
+    const highPixels = `Array.from(new Uint32Array(el('high').getContext('2d').getImageData(0,0,960,720).data.buffer))`;
+    await js(`window.plainHigh=${highPixels}`);
     // The ID plane the renderer returns: 3x, a word a pixel, presented as
     // it came (not packed), and spread over many draws, none of which
     // covers most of the picture.
@@ -262,6 +264,10 @@ async function test() {
     console.log('3x IDs at 876:',colours,'colours, the largest',(top*100).toFixed(1)+'% of the picture');
     assert.ok(colours>400,'3x ID colours '+colours);
     assert.ok(top<.2,'3x ID largest share '+top);
+    // Not the ordinary picture: the IDs share almost none of its pixels.
+    const same = await js(`(() => { const ids=${highPixels}; let n=0;
+        for (let i=0;i<ids.length;i++) if (ids[i]===plainHigh[i]) n++; return n; })()`);
+    assert.ok(same<960*720/20,'3x IDs share '+same+' pixels with the picture');
     await click('#ids');
     await verify(876,3);
     console.log('Enhanced lens boundaries, 3x surround and 3x IDs passed');

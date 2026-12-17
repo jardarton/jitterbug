@@ -1,10 +1,11 @@
 // expected.txt read strictly, for every JavaScript that needs the reference
 // (web/assemble.cjs, web/test-module.cjs, web/check-browser.cjs,
-// check-player.cjs), as main_headless.c's load_reference reads it: runs
-// under "# NAME ..." headers (1x, 3x and Guided, each once), "FRAME HASH"
-// lines under them (FRAME 0 to 2219, each once a run, HASH 16 lowercase
-// hex digits), blank lines ignored, CRLF or LF. Anything else, and any run
-// or frame missing, throws an Error naming the file and line.
+// check-player.cjs): runs under "# NAME ..." headers (1x, 3x and Guided,
+// each once), "FRAME HASH" lines under them (FRAME 0 to 2219, each once a
+// run, HASH 16 lowercase hex digits), blank lines ignored, CRLF or LF.
+// Anything else, and any run or frame missing, throws an Error naming the
+// file and line. (main_headless.c's load_reference is more lenient: it
+// checks only the frames it renders.)
 //
 //   const reference = require("./web/reference.cjs");
 //   const ref = reference.load("expected.txt");
@@ -21,7 +22,7 @@ const FRAMES = 2220;
 function parse(text, name = "expected.txt") {
   const runs = {};
   let run = null;
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
   if (lines[lines.length - 1] === "") lines.pop();
   lines.forEach((line, i) => {
     const where = name + ":" + (i + 1) + ": ";

@@ -12,12 +12,17 @@ emcc -std=c99 -O3 -flto -ffp-contract=off -I"$root/include" "$here/afterglow.c" 
     -sEXPORTED_RUNTIME_METHODS=HEAPU8 -sMODULARIZE -sEXPORT_NAME=Afterglow -sENVIRONMENT=web,node,worker -sSINGLE_FILE -sSINGLE_FILE_BINARY_ENCODE=0 \
     -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB -o "$out/afterglow.js"
 node "$here/check-wasm.cjs" "$out/afterglow.js" > "$out/hashes.txt"
-awk '/^#/ { use = $2 != "3x" } use && /^[0-9]/ && $1 % 10 == 0 {print}' "$here/expected.txt" > "$out/native.txt"
+# expected.txt through web/reference.cjs, by frame number, not line order.
+node -e 'const r = require(process.argv[1]).load(process.argv[2]);
+for (const run of ["1x", "Guided"])
+  r.runs[run].forEach((h, f) => { if (f % 10 == 0) console.log(String(f).padStart(3, "0") + " " + h); });' \
+    "$here/web/reference.cjs" "$here/expected.txt" > "$out/native.txt"
 diff -u "$out/native.txt" "$out/hashes.txt"
 echo "WebAssembly matches native on $(wc -l < "$out/hashes.txt") frames."
 
 mkdir -p "$root/build-afterglow/web"
-awk '/^[0-9]/ {print $2}' "$here/expected.txt" > "$out/table.txt"
+node -e 'console.log(require(process.argv[1]).load(process.argv[2]).table.join("\n"))' \
+    "$here/web/reference.cjs" "$here/expected.txt" > "$out/table.txt"
 test "$(wc -l < "$out/table.txt")" = 6660
 "$root/build-afterglow/afterglow" cues > "$out/cues.json"
 sed -e "/<!-- sound -->/r $here/sound.js" \

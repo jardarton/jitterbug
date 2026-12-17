@@ -67,6 +67,17 @@ async function coldWorker() {
       r.high.data.length !== 960 * 720 || new Set(r.high.data).size < 100)
     fail("worker.js cold, Draw IDs at 3x, frame 900: " + (r.error || "a wrong reply"));
   else console.log("worker.js cold, Draw IDs at 3x, frame 900: " + new Set(r.high.data).size + " colours");
+  // The ID picture is not the ordinary picture: the same frame without IDs
+  // shares almost none of its pixels.
+  const ids = r.high && r.high.data;
+  r = await renderer.ask({ serial: 10, frame: 900, mode: 1, flags: 87 & ~64 });
+  if (ids && !r.error && r.high) {
+    const plain = new Uint32Array(r.high.data.buffer || r.high.data);
+    let same = 0;
+    for (let i = 0; i < ids.length; i++) if (ids[i] === plain[i]) same++;
+    if (same > ids.length / 20) fail("worker.js Draw IDs at 3x, frame 900: " + same + " pixels as without IDs");
+    else console.log("worker.js Draw IDs at 3x, frame 900: " + same + " pixels as without IDs");
+  } else if (ids) fail("worker.js frame 900 without IDs: " + (r.error || "a wrong reply"));
   for (const [mode, flags, run, frame] of [[0, 3, "1x", 655], [3, 131, "Guided", 900], [3, 131, "Guided", 1940]]) {
     r = await renderer.ask({ serial: 8, frame, mode, flags });
     if (r.error || r.low.digest !== expected[run][frame]) fail("worker.js " + run + " frame " + frame + ": " +

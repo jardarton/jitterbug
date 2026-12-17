@@ -1451,7 +1451,7 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
         -DTYPE=${_jb_vk_type} -DROLE=core ${_jb_libdeps}
         -P ${PROJECT_SOURCE_DIR}/tests/package/libdeps.cmake)
       set_tests_properties(libdeps_bites PROPERTIES
-        PASS_REGULAR_EXPRESSION "refers to(.|\n)*dlopen")
+        PASS_REGULAR_EXPRESSION "refers[ \n]+to(.|\n)*dlopen")
     endif()
   endif()
 endif()

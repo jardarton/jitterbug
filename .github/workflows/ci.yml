@@ -2,9 +2,12 @@
 # the WebAssembly builds, single-threaded and with threads, with their
 # tests under Node; and on macOS (Apple silicon) the clang build with its
 # tests. The full check stays the local one (CONTRIBUTING.md).
-# On main, the demo page is published too: packages.demo-web, both of its
-# modules (demo.js, and demo-threads.js for an isolated page) and the
-# service worker that isolates it on GitHub Pages (coi-serviceworker.js).
+# On main, the site is published too (packages.pages): Afterglow at its
+# root (packages.afterglow-web: both of its modules, afterglow.js and
+# afterglow-threads.js for an isolated page, its renderer worker, and the
+# service worker that isolates it on GitHub Pages, coi-serviceworker.js),
+# and the archipelago demo under archipelago/ (packages.demo-web, the same
+# with demo.js and demo-threads.js).
 name: ci
 
 on:
@@ -70,7 +73,7 @@ jobs:
           install_url: https://releases.nixos.org/nix/nix-2.34.9/install
       - run: |
           ulimit -s unlimited
-          nix build -L .#demo-web
+          nix build -L .#pages
           cp -rL result site
           chmod -R u+w site
       - uses: actions/upload-pages-artifact@v5

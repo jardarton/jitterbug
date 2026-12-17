@@ -476,6 +476,22 @@ if(TARGET jitterbug_vk)
         "${_jb_vk_api_env};${_jb_fake};JB_FAKE_VULKAN=storage=5242880")
       list(APPEND _jb_vk_fake_tests api_backend_no_devices api_backend_no_int64
         api_backend_limit)
+      # Extension lists that grow between count and fill, cut short before
+      # the portability extensions (JB_FAKE_EXT_INCOMPLETE), which the fake
+      # loader requires enabled wherever they are listed:
+      #   api_backend_fake_short_lists     once a list: read again, the
+      #                                    tests' device as ever
+      #   api_backend_fake_unsettled_lists never settling: no Vulkan
+      add_test(NAME api_backend_fake_short_lists
+        COMMAND test_api_backend devices "${_jb_vk_api_name}")
+      set_tests_properties(api_backend_fake_short_lists PROPERTIES ENVIRONMENT
+        "${_jb_vk_api_env};${_jb_fake};JB_FAKE_EXT_INCOMPLETE=1")
+      add_test(NAME api_backend_fake_unsettled_lists
+        COMMAND test_api_backend unavailable "instance extensions kept changing" none)
+      set_tests_properties(api_backend_fake_unsettled_lists PROPERTIES ENVIRONMENT
+        "${_jb_vk_env};${_jb_fake};JB_FAKE_EXT_INCOMPLETE=1000")
+      list(APPEND _jb_vk_fake_tests api_backend_fake_short_lists
+        api_backend_fake_unsettled_lists)
     endif()
     # api_backend_moltenvk (macOS): api_backend_vulkan with MoltenVK itself
     # opened as the loader, as the backend opens it where no loader is

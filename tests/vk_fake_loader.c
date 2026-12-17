@@ -30,6 +30,18 @@
  * given room for no more, VK_INCOMPLETE (a device that appeared in
  * between). JB_FAKE_VANISH set, with JB_FAKE_DEVICES: the count says them
  * all and the fill gives none with VK_SUCCESS (all gone in between).
+ * JB_FAKE_EXT_INCOMPLETE=K: the same for the loader's instance extensions
+ * (vkEnumerateInstanceExtensionProperties, no layer) and the devices'
+ * extensions, each list K times from one vkCreateInstance to the next,
+ * with VK_KHR_portability_enumeration and VK_KHR_portability_subset moved
+ * last, so that the entry a list cut short loses is one of them where it
+ * is there.
+ * Whatever the environment says, vkCreateInstance fails
+ * (VK_ERROR_INITIALIZATION_FAILED, said on stderr) when the loader lists
+ * VK_KHR_portability_enumeration and the instance does not enable it with
+ * VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR, and vkCreateDevice
+ * when the device lists VK_KHR_portability_subset and it is not enabled:
+ * what the backend does wherever they are (src/vk/loader.c), made a rule.
  *
  * So the Vulkan backend's handling of devices, features and limits can be
  * shown on a machine whose one device (lavapipe) has everything
@@ -55,6 +67,11 @@ static PFN_vkGetPhysicalDeviceQueueFamilyProperties real_families;
 static PFN_vkGetPhysicalDeviceMemoryProperties real_memory;
 static PFN_vkCreateDevice real_create_device;
 static PFN_vkEnumerateDeviceExtensionProperties real_device_extensions;
+static PFN_vkEnumerateInstanceExtensionProperties real_instance_extensions;
+static PFN_vkCreateInstance real_create_instance;
+
+static const char portability_enumeration[] = "VK_KHR_portability_enumeration";
+static const char portability_subset[] = "VK_KHR_portability_subset";
 
 enum { MAX_FAKES = 8 };
 
@@ -70,6 +87,9 @@ typedef struct fake {
 static fake fakes[MAX_FAKES];
 static int nfakes = -1;      /* -1: JB_FAKE_DEVICES not read yet */
 static int incomplete_left; /* JB_FAKE_INCOMPLETE, for this instance */
+/* JB_FAKE_EXT_INCOMPLETE left for the instance's and the devices'
+   extensions until the next vkCreateInstance; -1: not read yet. */
+static int ext_left[2] = {-1, -1};
 
 static const char *mode(void)
 {
@@ -250,19 +270,165 @@ static VKAPI_ATTR void VKAPI_CALL fake_memory(VkPhysicalDevice phys,
     real_memory(real_of(phys), memory);
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL fake_create_device(VkPhysicalDevice phys,
-                                                         const VkDeviceCreateInfo *info,
-                                                         const VkAllocationCallbacks *alloc,
-                                                         VkDevice *device)
+
+static void ext_reset(void)
 {
-    return real_create_device(real_of(phys), info, alloc, device);
+    const char *k = getenv("JB_FAKE_EXT_INCOMPLETE");
+
+    ext_left[0] = ext_left[1] = k != NULL ? atoi(k) : 0;
+}
+
+/* The whole list (instance's: phys NULL), the portability extensions
+   last, in *all (malloc'd, NULL for none) and *n; VK_SUCCESS or the real
+   call's failure. */
+static VkResult whole_list(VkPhysicalDevice phys, VkExtensionProperties **all, uint32_t *n)
+{
+    VkResult r;
+
+    *all = NULL;
+    for (;;) {
+        r = phys == NULL ? real_instance_extensions(NULL, n, NULL)
+                         : real_device_extensions(phys, NULL, n, NULL);
+        if (r != VK_SUCCESS || *n == 0)
+            return r;
+        *all = malloc(*n * sizeof **all);
+        if (*all == NULL)
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        r = phys == NULL ? real_instance_extensions(NULL, n, *all)
+                         : real_device_extensions(phys, NULL, n, *all);
+        if (r != VK_INCOMPLETE)
+            break;
+        free(*all);
+    }
+    if (r != VK_SUCCESS) {
+        free(*all);
+        *all = NULL;
+        return r;
+    }
+    for (uint32_t i = 0, moved = 0; i + moved < *n;) {
+        if (strncmp((*all)[i].extensionName, "VK_KHR_portability_", 19) == 0) {
+            VkExtensionProperties e = (*all)[i];
+
+            memmove(&(*all)[i], &(*all)[i + 1], (*n - i - 1) * sizeof e);
+            (*all)[*n - 1] = e;
+            ++moved;
+        } else {
+            ++i;
+        }
+    }
+    return VK_SUCCESS;
+}
+
+static int has(const VkExtensionProperties *all, uint32_t n, const char *name)
+{
+    for (uint32_t i = 0; i < n; ++i)
+        if (strcmp(all[i].extensionName, name) == 0)
+            return 1;
+    return 0;
+}
+
+static int enabled(const char *const *names, uint32_t n, const char *name)
+{
+    for (uint32_t i = 0; i < n; ++i)
+        if (strcmp(names[i], name) == 0)
+            return 1;
+    return 0;
+}
+
+/* A list as JB_FAKE_EXT_INCOMPLETE has it reported: a count one short
+   while *left lasts, and a fill short of the list VK_INCOMPLETE (which
+   takes one from *left). */
+static VkResult report(VkPhysicalDevice phys, int *left, uint32_t *count,
+                       VkExtensionProperties *props)
+{
+    VkExtensionProperties *all;
+    uint32_t n, i;
+    VkResult r;
+
+    if (ext_left[0] < 0)
+        ext_reset();
+    r = whole_list(phys, &all, &n);
+    if (r != VK_SUCCESS)
+        return r;
+    if (props == NULL) {
+        *count = n - (*left > 0 && n > 1 ? 1 : 0);
+        free(all);
+        return VK_SUCCESS;
+    }
+    for (i = 0; i < *count && i < n; ++i)
+        props[i] = all[i];
+    free(all);
+    r = i < n ? VK_INCOMPLETE : VK_SUCCESS;
+    if (r == VK_INCOMPLETE && *left > 0)
+        --*left;
+    *count = i;
+    return r;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_instance_extensions(const char *layer, uint32_t *count,
+                                                               VkExtensionProperties *props)
+{
+    if (layer != NULL)
+        return real_instance_extensions(layer, count, props);
+    return report(NULL, &ext_left[0], count, props);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL fake_device_extensions(VkPhysicalDevice phys,
                                                              const char *layer, uint32_t *count,
                                                              VkExtensionProperties *props)
 {
-    return real_device_extensions(real_of(phys), layer, count, props);
+    if (layer != NULL)
+        return real_device_extensions(real_of(phys), layer, count, props);
+    return report(real_of(phys), &ext_left[1], count, props);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_create_instance(const VkInstanceCreateInfo *info,
+                                                           const VkAllocationCallbacks *alloc,
+                                                           VkInstance *instance)
+{
+    VkExtensionProperties *all;
+    uint32_t n;
+    VkResult r = whole_list(NULL, &all, &n);
+    int missing;
+
+    ext_reset();
+    if (r != VK_SUCCESS)
+        return r;
+    missing = has(all, n, portability_enumeration) &&
+              (!(info->flags & 0x00000001u) ||
+               !enabled(info->ppEnabledExtensionNames, info->enabledExtensionCount,
+                        portability_enumeration));
+    free(all);
+    if (missing) {
+        fprintf(stderr, "fake loader: the loader lists %s, and the instance does not enable it\n",
+                portability_enumeration);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    return real_create_instance(info, alloc, instance);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fake_create_device(VkPhysicalDevice phys,
+                                                         const VkDeviceCreateInfo *info,
+                                                         const VkAllocationCallbacks *alloc,
+                                                         VkDevice *device)
+{
+    VkExtensionProperties *all;
+    uint32_t n;
+    VkResult r = whole_list(real_of(phys), &all, &n);
+    int missing;
+
+    if (r != VK_SUCCESS)
+        return r;
+    missing = has(all, n, portability_subset) &&
+              !enabled(info->ppEnabledExtensionNames, info->enabledExtensionCount,
+                       portability_subset);
+    free(all);
+    if (missing) {
+        fprintf(stderr, "fake loader: the device lists %s, and it is not enabled\n",
+                portability_subset);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    return real_create_device(real_of(phys), info, alloc, device);
 }
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance,
@@ -290,6 +456,21 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instan
     }
     if (strcmp(name, "vkGetInstanceProcAddr") == 0)
         return (PFN_vkVoidFunction)vkGetInstanceProcAddr;
+    if (instance == VK_NULL_HANDLE && strcmp(name, "vkEnumerateInstanceExtensionProperties") == 0) {
+        real_instance_extensions =
+            (PFN_vkEnumerateInstanceExtensionProperties)real_gipa(NULL, name);
+        return real_instance_extensions != NULL ? (PFN_vkVoidFunction)fake_instance_extensions
+                                                : NULL;
+    }
+    if (instance == VK_NULL_HANDLE && strcmp(name, "vkCreateInstance") == 0) {
+        real_create_instance = (PFN_vkCreateInstance)real_gipa(NULL, name);
+        /* The list it checks against. */
+        real_instance_extensions = (PFN_vkEnumerateInstanceExtensionProperties)real_gipa(
+            NULL, "vkEnumerateInstanceExtensionProperties");
+        return real_create_instance != NULL && real_instance_extensions != NULL
+                   ? (PFN_vkVoidFunction)fake_create_instance
+                   : NULL;
+    }
     if (instance == VK_NULL_HANDLE)
         return real_gipa(instance, name);
     if (strcmp(name, "vkDestroyInstance") == 0 && strcmp(mode(), "no-destroy-instance") == 0)
@@ -327,6 +508,9 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instan
     }
     if (strcmp(name, "vkCreateDevice") == 0) {
         KEEP(real_create_device);
+        /* The list it checks against. */
+        real_device_extensions = (PFN_vkEnumerateDeviceExtensionProperties)real_gipa(
+            instance, "vkEnumerateDeviceExtensionProperties");
         return (PFN_vkVoidFunction)fake_create_device;
     }
     if (strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0) {

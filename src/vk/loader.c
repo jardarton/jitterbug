@@ -137,51 +137,80 @@ static const char validation_layer[] = "VK_LAYER_KHRONOS_validation";
 static const char portability_enumeration[] = "VK_KHR_portability_enumeration";
 enum { ENUMERATE_PORTABILITY = 0x00000001 };
 
+/* The lists query reads, and how many times a list is read again when it
+   grows between its count and its fill (query, enumerate). */
+enum { LAYERS, INSTANCE_EXTENSIONS, DEVICE_EXTENSIONS };
+enum { ENUMERATE_TRIES = 4 };
+
+/* One call of the list `kind`'s function: the count (props NULL) or the
+   fill. */
+static VkResult list_call(jbi_vk_device *d, int kind, const char *layer, uint32_t *n,
+                          void *props)
+{
+    switch (kind) {
+    case LAYERS: return JBI_VK_TRY(d, EnumerateInstanceLayerProperties, n, props);
+    case INSTANCE_EXTENSIONS:
+        return JBI_VK_TRY(d, EnumerateInstanceExtensionProperties, layer, n, props);
+    default: return JBI_VK_TRY(d, EnumerateDeviceExtensionProperties, d->phys, layer, n, props);
+    }
+}
+
 /*
- * Whether the loader lists the layer `name` (ext 0), or the instance
- * extension `name` is provided (ext 1) by the layer `layer`, or with layer
- * NULL by the loader and its drivers, in *found: 0 if not, else the
- * extension's specVersion (at least 1), or 1 for a layer.
+ * Whether `name` is listed, in *found: 0 if not, else the extension's
+ * specVersion (at least 1), or 1 for a layer. The list is kind's: the
+ * loader's layers (LAYERS); the instance extensions provided by the layer
+ * `layer`, or with layer NULL by the loader and its drivers
+ * (INSTANCE_EXTENSIONS); or d->phys's device extensions
+ * (DEVICE_EXTENSIONS, layer NULL).
+ * A fill that comes back VK_INCOMPLETE without the name (the list grew
+ * between the count and the fill) proves nothing: the list is counted and
+ * read again, up to ENUMERATE_TRIES times, as the devices are (enumerate),
+ * and one that never settles is JBI_VK_UNSUPPORTED, logged. A short list
+ * that has the name is enough.
  * Returns JBI_VK_OK, or why the question could not be answered. A query
  * that runs out of memory (the driver's or the configuration's
  * allocator) is JBI_VK_NO_MEMORY, not a missing layer; any other failed
  * query is JBI_VK_UNSUPPORTED.
  */
-static int query(jbi_vk_device *d, const jbi_allocator *alloc, int ext, const char *layer,
+static int query(jbi_vk_device *d, const jbi_allocator *alloc, int kind, const char *layer,
                  const char *name, int *found)
 {
-    uint32_t n = 0, i;
-    void *props;
-    VkResult r;
+    size_t size = kind == LAYERS ? sizeof(VkLayerProperties) : sizeof(VkExtensionProperties);
 
     *found = 0;
-    r = !ext ? JBI_VK_TRY(d, EnumerateInstanceLayerProperties, &n, NULL)
-             : JBI_VK_TRY(d, EnumerateInstanceExtensionProperties, layer, &n, NULL);
-    if (r != VK_SUCCESS)
-        return jbi_vk_result(r);
-    if (n == 0)
-        return JBI_VK_OK;
-    if (!ext) {
-        VkLayerProperties *l = jbi_calloc(alloc, n, sizeof *l);
+    for (int tries = 0; tries < ENUMERATE_TRIES; ++tries) {
+        uint32_t n = 0, i;
+        void *props;
+        VkResult r = list_call(d, kind, layer, &n, NULL);
 
-        if ((props = l) == NULL)
+        if (r != VK_SUCCESS)
+            return jbi_vk_result(r);
+        if (n == 0)
+            return JBI_VK_OK;
+        props = jbi_calloc(alloc, n, size);
+        if (props == NULL)
             return JBI_VK_NO_MEMORY;
-        r = JBI_VK_TRY(d, EnumerateInstanceLayerProperties, &n, l);
-        for (i = 0; r >= 0 && i < n && !*found; ++i)
-            *found = strcmp(l[i].layerName, name) == 0;
-    } else {
-        VkExtensionProperties *e = jbi_calloc(alloc, n, sizeof *e);
+        r = list_call(d, kind, layer, &n, props);
+        for (i = 0; r >= 0 && i < n && !*found; ++i) {
+            if (kind == LAYERS) {
+                *found = strcmp(((const VkLayerProperties *)props)[i].layerName, name) == 0;
+            } else {
+                const VkExtensionProperties *e = (const VkExtensionProperties *)props + i;
 
-        if ((props = e) == NULL)
-            return JBI_VK_NO_MEMORY;
-        r = JBI_VK_TRY(d, EnumerateInstanceExtensionProperties, layer, &n, e);
-        for (i = 0; r >= 0 && i < n && !*found; ++i)
-            if (strcmp(e[i].extensionName, name) == 0)
-                *found = e[i].specVersion > 0 ? (int)e[i].specVersion : 1;
+                if (strcmp(e->extensionName, name) == 0)
+                    *found = e->specVersion > 0 ? (int)e->specVersion : 1;
+            }
+        }
+        jbi_free(alloc, props);
+        if (r != VK_INCOMPLETE || *found)
+            return r >= 0 ? JBI_VK_OK : jbi_vk_result(r);
     }
-    jbi_free(alloc, props);
-    /* VK_INCOMPLETE: the list grew in between; what was read stands. */
-    return r >= 0 ? JBI_VK_OK : jbi_vk_result(r);
+    jbi_vk_log(d, "jitterbug: the list of Vulkan %s kept changing (VK_INCOMPLETE %d times)",
+               kind == LAYERS                ? "layers"
+               : kind == INSTANCE_EXTENSIONS ? "instance extensions"
+                                             : "device extensions",
+               ENUMERATE_TRIES);
+    return JBI_VK_UNSUPPORTED;
 }
 
 /* The validation layer's messages: every one logged, errors counted. */
@@ -269,7 +298,7 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
        drivers to hide. Asked for by name and flag value, whatever the
        headers the backend is built with (portability_enumeration), since
        what counts is what the loader it runs on lists. */
-    q = query(d, alloc, 1, NULL, portability_enumeration, &portability);
+    q = query(d, alloc, INSTANCE_EXTENSIONS, NULL, portability_enumeration, &portability);
     if (q != JBI_VK_OK)
         return q;
     if (portability) {
@@ -290,17 +319,18 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
     if (validation) {
         int layer = 0, debug = 0, settings_ext = 0, features_ext = 0;
 
-        q = query(d, alloc, 0, NULL, validation_layer, &layer);
+        q = query(d, alloc, LAYERS, NULL, validation_layer, &layer);
         if (q == JBI_VK_OK && layer)
-            q = query(d, alloc, 1, validation_layer, VK_EXT_DEBUG_UTILS_EXTENSION_NAME, &debug);
+            q = query(d, alloc, INSTANCE_EXTENSIONS, validation_layer,
+                      VK_EXT_DEBUG_UTILS_EXTENSION_NAME, &debug);
 #ifdef VK_EXT_layer_settings
         if (q == JBI_VK_OK && debug)
-            q = query(d, alloc, 1, validation_layer, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME,
-                      &settings_ext);
+            q = query(d, alloc, INSTANCE_EXTENSIONS, validation_layer,
+                      VK_EXT_LAYER_SETTINGS_EXTENSION_NAME, &settings_ext);
 #endif
         if (q == JBI_VK_OK && debug && !settings_ext)
-            q = query(d, alloc, 1, validation_layer, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME,
-                      &features_ext);
+            q = query(d, alloc, INSTANCE_EXTENSIONS, validation_layer,
+                      VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME, &features_ext);
         if (q != JBI_VK_OK)
             return q;
         if (!layer || !debug) {
@@ -593,8 +623,6 @@ static int matches(const char *want, const jbi_vk_desc *desc)
     return strstr(desc->props.deviceName, want) != NULL;
 }
 
-enum { ENUMERATE_TRIES = 4 };
-
 /*
  * The instance's devices in *devs (*n of them; NULL for none), to be
  * freed with alloc. A list that grows between the count and the fill
@@ -827,32 +855,6 @@ static int choose_device(jbi_vk_device *d, const jbi_allocator *alloc, const cha
  */
 static const char portability_subset[] = "VK_KHR_portability_subset";
 
-/* Whether the device lists the extension `name`, in *found. JBI_VK_OK, or
-   why it could not be told (jbi_vk_result). */
-static int device_extension(jbi_vk_device *d, const jbi_allocator *alloc, const char *name,
-                            int *found)
-{
-    VkExtensionProperties *e;
-    uint32_t n = 0;
-    VkResult r;
-
-    *found = 0;
-    r = JBI_VK_TRY(d, EnumerateDeviceExtensionProperties, d->phys, NULL, &n, NULL);
-    if (r != VK_SUCCESS)
-        return jbi_vk_result(r);
-    if (n == 0)
-        return JBI_VK_OK;
-    e = jbi_calloc(alloc, n, sizeof *e);
-    if (e == NULL)
-        return JBI_VK_NO_MEMORY;
-    r = JBI_VK_TRY(d, EnumerateDeviceExtensionProperties, d->phys, NULL, &n, e);
-    for (uint32_t i = 0; r >= 0 && i < n && !*found; ++i)
-        *found = strcmp(e[i].extensionName, name) == 0;
-    jbi_free(alloc, e);
-    /* VK_INCOMPLETE: the list grew in between; what was read stands. */
-    return r >= 0 ? JBI_VK_OK : jbi_vk_result(r);
-}
-
 static int create_device(jbi_vk_device *d, const jbi_allocator *alloc)
 {
     const float priority = 1.0f;
@@ -865,7 +867,7 @@ static int create_device(jbi_vk_device *d, const jbi_allocator *alloc)
     VkResult r;
     int subset, q;
 
-    q = device_extension(d, alloc, portability_subset, &subset);
+    q = query(d, alloc, DEVICE_EXTENSIONS, NULL, portability_subset, &subset);
     if (q != JBI_VK_OK)
         return q;
     if (subset)

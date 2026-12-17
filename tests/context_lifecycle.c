@@ -7,8 +7,8 @@
  * never joined); under AddressSanitizer, LeakSanitizer checks at exit that
  * nothing was leaked.
  *
- * Threads are counted in /proc/self/task, so that part needs Linux; without
- * it the test only creates and destroys. Under emscripten (JB_WASM_THREADS)
+ * Threads are counted in /proc/self/task on Linux and with task_threads on
+ * macOS; elsewhere the test only creates and destroys. Under emscripten (JB_WASM_THREADS)
  * they are not counted either: a thread is a Web Worker from a pool made
  * before the program starts, which outlives the thread (pthread_join gives
  * it back to the pool), so Node's /proc/self/task does not change.
@@ -22,6 +22,10 @@
 #define _POSIX_C_SOURCE 200809L
 #include <dirent.h>
 #include <time.h>
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE /* the Mach headers' types */
+#include <mach/mach.h>
+#endif
 #endif
 #include <stdint.h>
 #include <stdio.h>
@@ -45,6 +49,16 @@ static int thread_count(void)
 {
 #if defined(_WIN32) || defined(__EMSCRIPTEN__)
     return -1;
+#elif defined(__APPLE__)
+    thread_act_array_t list;
+    mach_msg_type_number_t n, i;
+
+    if (task_threads(mach_task_self(), &list, &n) != KERN_SUCCESS)
+        return -1;
+    for (i = 0; i < n; ++i)
+        mach_port_deallocate(mach_task_self(), list[i]);
+    vm_deallocate(mach_task_self(), (vm_address_t)list, n * sizeof *list);
+    return (int)n;
 #else
     DIR *d = opendir("/proc/self/task");
     struct dirent *e;
@@ -183,7 +197,7 @@ int main(void)
     jbi_context_destroy(NULL);
 
     if (base <= 0)
-        printf("context_lifecycle: threads not counted here (no /proc/self/task, or emscripten)\n");
+        printf("context_lifecycle: threads not counted here (no /proc/self/task nor task_threads, or emscripten)\n");
     printf("context_lifecycle: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

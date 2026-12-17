@@ -623,8 +623,9 @@ list(APPEND _jb_backend_tests seed_fixes)
 # one thread and at once on two; every result of each matches the scene
 # alone.
 # Neither is built single-threaded: context_lifecycle checks that each
-# context runs the threads it asked for and counts them in /proc/self/task
-# (not under emscripten, where they are Web Workers kept in a pool);
+# context runs the threads it asked for and counts them (/proc/self/task,
+# task_threads on macOS; not under emscripten, where they are Web Workers
+# kept in a pool);
 # seed_multi starts two threads of its own (pthreads), and its scenes check
 # the thread counts they recorded.
 if(JB_THREADS)

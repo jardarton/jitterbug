@@ -1,10 +1,10 @@
 # examples/header-images: the README's header images (README.md here).
 #   header-images         draws docs/images/logo.png (an animated PNG),
-#                         beetle.png and banner.png, with the demo's scene
-#                         (examples/demo) for the banner
+#                         beetle.png and banner.png, with the Afterglow reel
+#                         (examples/afterglow) for the banner
 #   header_images_regen   writes them into docs/images again
 #                         (cmake --build build --target header_images_regen)
-# Strict C99 against <jitterbug.h> and the demo's scene; the PNG encoder is
+# Strict C99 against <jitterbug.h> and afterglow.h; the PNG encoder is
 # the vendored stb_image_write (encode.c), built without the warning flags.
 
 add_library(header_images_encode STATIC encode.c)
@@ -12,13 +12,16 @@ target_include_directories(header_images_encode SYSTEM PRIVATE ${PROJECT_SOURCE_
 set_target_properties(header_images_encode PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 
 add_executable(header-images header-images.c)
-target_link_libraries(header-images PRIVATE demo_scene header_images_encode)
+target_link_libraries(header-images PRIVATE afterglow_scene header_images_encode)
 jb_demo_c99(header-images)
 if(EMSCRIPTEN)
   # Under Node: the real file system, the exit status, and memory to grow
-  # into for the demo's 4x VRAM.
+  # into for Afterglow's 4x VRAM (its static frame buffers in the initial
+  # memory, which with threads does not size itself), and with
+  # JB_WASM_THREADS the Node pool for its contexts' threads.
   target_link_options(header-images PRIVATE
-    -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=1MB)
+    -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=64MB -sMAXIMUM_MEMORY=4GB
+    -sSTACK_SIZE=1MB ${JB_WASM_NODE_POOL})
 endif()
 
 set(_hi_images ${PROJECT_SOURCE_DIR}/docs/images)

@@ -17,11 +17,12 @@
  *   the background is transparent.
  * beetle.png: the beetle alone, the logo's first frame, square, for a
  *   favicon and the repository's social image.
- * banner.png: the demo's lighthouse at sunset (examples/demo, its own scene
- *   code and assets, from a fixed camera of the banner's own) drawn twice
- *   and cut diagonally through the middle of the tower: on the left the
- *   console (1x, every artefact on) shown 4 times larger with hard pixels,
- *   on the right the same frame drawn at 4x with every switch off.
+ * banner.png: a frame of the Afterglow reel (examples/afterglow, through
+ *   afterglow.h) drawn twice and cut diagonally through the middle of the
+ *   picture: on the left the console preset (1x, dithered, affine, snapped
+ *   vertices) shown 4 times larger with hard pixels, on the right the same
+ *   frame drawn with the enhanced preset (precise vertices and
+ *   perspective-correct textures) at 4x.
  *
  * Everything drawn goes through jitterbug's public API; this program only
  * composes the frames it gives (transparency, upscaling, the diagonal cut,
@@ -37,8 +38,8 @@
 
 #include <jitterbug.h>
 
+#include "afterglow.h"
 #include "encode.h"
-#include "scene.h"
 
 #define PI 3.14159265f
 
@@ -1048,24 +1049,19 @@ static int make_logo(const char *dir)
 /* The banner */
 
 /*
- * The banner's moment: the demo's frame BANNER_FRAME (its waves, clouds
- * and the lighthouse's beams, here turned to sweep out to both sides)
- * seen from a fixed camera of its own (dm_scene.shot) rather than the
- * flight's: SHOT_DIST across the ground from the lighthouse, at SHOT_TURN
- * of a turn round it from +z towards +x, SHOT_HEIGHT above its foot,
- * looking back at it SHOT_PITCH turns below the horizon, with the low sun
- * to its left and the sea behind. The band shown is 1x rows from BAND_Y,
- * BAND_H high, and the cut runs from x CUT_TOP at the top of the banner
- * to CUT_BOTTOM at its bottom (in its pixels), through the middle of the
- * tower, so that one half of it is the console's and the other half the
- * switches off.
+ * The banner's moment: Afterglow's frame BANNER_FRAME, the same tick drawn
+ * with its 1x preset (flags DITHER | FOG at scale 1, expected.txt's "1x"
+ * run) and its enhanced one (DITHER | FOG | PRECISE | PERSPECTIVE) at
+ * ZOOM. The band shown is 1x rows from BAND_Y, BAND_H high, and the cut
+ * runs from x CUT_TOP at the top of the banner to CUT_BOTTOM at its
+ * bottom (in its pixels).
+ *
+ * BANNER_FRAME is a placeholder (1396: the aurora and sunset sets on the
+ * shelf); BAND_Y and the cut are chosen for it. To change the frame, set
+ * these four and draw the images again (header_images_regen).
  */
-enum { BANNER_FRAME = 150, BAND_Y = 52, BAND_H = 120, ZOOM = 4 };
-enum { CUT_TOP = 676, CUT_BOTTOM = 608 };
-#define SHOT_TURN 0.79f
-#define SHOT_DIST 580.0f
-#define SHOT_HEIGHT 250.0f
-#define SHOT_PITCH 0.025f
+enum { BANNER_FRAME = 1396, BAND_Y = 78, BAND_H = 120, ZOOM = 4 };
+enum { CUT_TOP = 808, CUT_BOTTOM = 740 };
 
 /* A label in the library's font, FONT_ZOOM larger, light over a shadow,
    its corner at (x, y) of im; its right edge at x when right. */
@@ -1096,44 +1092,24 @@ static int label(image *im, const char *text, int x, int y, int right)
 static int make_banner(const char *dir)
 {
     char path[4096];
-    dm_switches console = DM_SWITCHES_CONSOLE, off;
-    dm_scene *s = malloc(sizeof *s);
-    dm_shot shot;
     image one = {0, 0, NULL}, four = {0, 0, NULL}, out;
-    const uint8_t *px = NULL;
-    int w = 0, h = 0, x, y, ok, W = 320 * ZOOM, H = BAND_H * ZOOM;
+    const uint8_t *px;
+    int x, y, ok, W = 320 * ZOOM, H = BAND_H * ZOOM;
     float dx = (float)(CUT_BOTTOM - CUT_TOP), len;
-    jb_result r;
 
-    if (s == NULL)
-        return 0;
-    console.panel = 0;
-    off = console;
-    off.scale = ZOOM, off.precise = 1, off.perspective = 1, off.dither = 0;
-    off.geometry = JB_GEOMETRY_FLOAT, off.clut_cache = 0;
-    if ((r = dm_scene_init(s, &console, 1)) != JB_OK) {
-        fprintf(stderr, "header-images: the demo: %s\n", jb_result_string(r));
-        free(s);
-        return 0;
-    }
-    shot.eye = v3(s->lighthouse.x + SHOT_DIST * jb_sinf(SHOT_TURN * 2 * PI), s->lighthouse.y + SHOT_HEIGHT,
-                  s->lighthouse.z + SHOT_DIST * jb_cosf(SHOT_TURN * 2 * PI));
-    shot.yaw = SHOT_TURN + 0.5f; /* back towards the lighthouse */
-    shot.pitch = SHOT_PITCH;
-    s->shot = &shot;
-    ok = dm_scene_draw(s, BANNER_FRAME, 0) == JB_OK && (px = dm_scene_frame(s, &w, &h)) != NULL &&
-         w == 320 && h == 240 && image_new(&one, w, h);
+    /* Both presets on one player, as the page's compare view; the returned
+       frame is valid until the next render. */
+    px = render(BANNER_FRAME, DITHER | FOG, 1);
+    ok = px != NULL && image_new(&one, 320, 240);
     if (ok)
-        memcpy(one.px, px, (size_t)w * (size_t)h * 4);
-    ok = ok && dm_scene_set_switches(s, &off) == JB_OK && dm_scene_draw(s, BANNER_FRAME, 0) == JB_OK &&
-         (px = dm_scene_frame(s, &w, &h)) != NULL && w == 320 * ZOOM && h == 240 * ZOOM &&
-         image_new(&four, w, h);
+        memcpy(one.px, px, (size_t)320 * 240 * 4);
+    px = ok ? render(BANNER_FRAME, DITHER | FOG | PRECISE | PERSPECTIVE, ZOOM) : NULL;
+    ok = px != NULL && image_new(&four, 320 * ZOOM, 240 * ZOOM);
     if (ok)
-        memcpy(four.px, px, (size_t)w * (size_t)h * 4);
+        memcpy(four.px, px, (size_t)320 * ZOOM * 240 * ZOOM * 4);
     else
-        fprintf(stderr, "header-images: the demo's frame: %s\n", jb_error_string(s->jb));
-    dm_scene_free(s);
-    free(s);
+        fprintf(stderr, "header-images: Afterglow's frame %d was not drawn\n", BANNER_FRAME);
+    afterglow_shutdown();
     if (!ok || !image_new(&out, W, H)) {
         free(one.px);
         free(four.px);
@@ -1161,7 +1137,7 @@ static int make_banner(const char *dir)
             o[3] = 255;
         }
     ok = label(&out, "1x, console", 14, H - 14 - 8 * FONT_ZOOM, 0) &&
-         label(&out, "4x, switches off", W - 14, H - 14 - 8 * FONT_ZOOM, 1);
+         label(&out, "4x, enhanced", W - 14, H - 14 - 8 * FONT_ZOOM, 1);
     snprintf(path, sizeof path, "%s/banner.png", dir);
     ok = ok && write_png(path, &out, 3);
     free(one.px);

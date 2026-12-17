@@ -281,13 +281,16 @@ static void ext_reset(void)
 
 /* The whole list (instance's: phys NULL), the portability extensions
    last, in *all (malloc'd, NULL for none) and *n; VK_SUCCESS or the real
-   call's failure. */
+   call's failure. A real list that grows between count and fill is read
+   again, a few times at most (VK_INCOMPLETE if it never settles). */
 static VkResult whole_list(VkPhysicalDevice phys, VkExtensionProperties **all, uint32_t *n)
 {
-    VkResult r;
+    VkResult r = VK_INCOMPLETE;
 
     *all = NULL;
-    for (;;) {
+    for (int tries = 0; tries < 8 && r == VK_INCOMPLETE; ++tries) {
+        free(*all);
+        *all = NULL;
         r = phys == NULL ? real_instance_extensions(NULL, n, NULL)
                          : real_device_extensions(phys, NULL, n, NULL);
         if (r != VK_SUCCESS || *n == 0)
@@ -297,9 +300,6 @@ static VkResult whole_list(VkPhysicalDevice phys, VkExtensionProperties **all, u
             return VK_ERROR_OUT_OF_HOST_MEMORY;
         r = phys == NULL ? real_instance_extensions(NULL, n, *all)
                          : real_device_extensions(phys, NULL, n, *all);
-        if (r != VK_INCOMPLETE)
-            break;
-        free(*all);
     }
     if (r != VK_SUCCESS) {
         free(*all);

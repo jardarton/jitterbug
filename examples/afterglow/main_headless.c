@@ -6,6 +6,7 @@
  *   afterglow-headless [--guided | --scale S] [--start N] [--frames N]
  *                      [--step N] [--threads N] [--png DIR]
  *                      [--expect FILE | --record FILE]
+ *   afterglow-headless --help
  *
  *   --guided      the Guided tour (always 960 x 720; its reference is
  *                 expected.txt's "Guided" run)
@@ -19,7 +20,10 @@
  *   --step N      the stride, 1 to 2220 (default 1)
  *   --threads N   every context's threads, 1 to 64 (default: the player's
  *                 own, 2 at 1x and 8 above; afterglow_set_threads)
- *   --png DIR     writes each frame to DIR/NNN.png (DIR must exist)
+ *   --png DIR     writes each frame to DIR/NNN.png (DIR must exist); when
+ *                 one command plays all three runs (--expect with neither
+ *                 --guided nor --scale), to DIR/1x-NNN.png,
+ *                 DIR/3x-NNN.png and DIR/guided-NNN.png
  *   --expect FILE checks each frame's hash against FILE (expected.txt):
  *                 with neither --guided nor --scale, the frames of all
  *                 three runs (1x, 3x and Guided), else the chosen one's
@@ -49,10 +53,13 @@ enum { RUNS = 3 };
 /* The runs as expected.txt names them, in its order. */
 static const char *const run_names[RUNS] = {"1x", "3x", "Guided"};
 
-static void usage(void)
+static void usage(FILE *to)
 {
-    fprintf(stderr, "usage: afterglow-headless [--guided | --scale S] [--start N] [--frames N] [--step N]\n"
-                    "                          [--threads N] [--png DIR] [--expect FILE | --record FILE]\n");
+    fprintf(to, "usage: afterglow-headless [--guided | --scale S] [--start N] [--frames N] [--step N]\n"
+                "                          [--threads N] [--png DIR] [--expect FILE | --record FILE]\n"
+                "--png DIR writes DIR/NNN.png for each frame, or DIR/1x-NNN.png, DIR/3x-NNN.png and\n"
+                "DIR/guided-NNN.png when --expect plays all three runs (neither --guided nor --scale).\n"
+                "The options are described at the top of examples/afterglow/main_headless.c.\n");
 }
 
 /* A whole number in [lo, hi], or -1 (with a message naming the option). */
@@ -155,6 +162,7 @@ static int load_reference(const char *path, reference *ref)
 typedef struct {
     int start, frames, step;
     const char *png;
+    int png_run_names; /* the run's name before each PNG's frame number */
     const reference *ref; /* NULL: print */
     FILE *out;
 } pass;
@@ -185,10 +193,12 @@ static int play(int run, int scale, const pass *p)
         }
         hash = afterglow_hash(pixels, output);
         if (p->png != NULL) {
+            static const char *const png_names[RUNS] = {"1x-", "3x-", "guided-"};
+            const char *prefix = p->png_run_names ? png_names[run] : "";
             char name[4096];
-            if (snprintf(name, sizeof name, "%s/%03d.png", p->png, frame) >= (int)sizeof name ||
+            if (snprintf(name, sizeof name, "%s/%s%03d.png", p->png, prefix, frame) >= (int)sizeof name ||
                 jb_png_write(name, pixels, 320 * output, 240 * output, 0) != JB_OK) {
-                fprintf(stderr, "afterglow-headless: %s/%03d.png not written\n", p->png, frame);
+                fprintf(stderr, "afterglow-headless: %s/%s%03d.png not written\n", p->png, prefix, frame);
                 return -1;
             }
         }
@@ -223,6 +233,10 @@ int main(int argc, char **argv)
 
     for (i = 1; i < argc; ++i) {
         const char *o = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
+        if (strcmp(o, "--help") == 0) {
+            usage(stdout);
+            return 0;
+        }
         if (strcmp(o, "--guided") == 0) {
             guided = 1;
             continue;
@@ -232,7 +246,7 @@ int main(int argc, char **argv)
                           strcmp(o, "--threads") != 0 && strcmp(o, "--png") != 0 &&
                           strcmp(o, "--expect") != 0 && strcmp(o, "--record") != 0)) {
             fprintf(stderr, "afterglow-headless: %s: %s\n", o, v == NULL ? "wants a value" : "unknown option");
-            usage();
+            usage(stderr);
             return 2;
         }
         ++i;
@@ -286,6 +300,7 @@ int main(int argc, char **argv)
     p.frames = (int)frames;
     p.step = (int)step;
     p.png = png;
+    p.png_run_names = expect != NULL && !guided && !scale_given;
     p.ref = expect != NULL ? &ref : NULL;
     p.out = stdout;
 

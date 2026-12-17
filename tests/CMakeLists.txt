@@ -1196,6 +1196,33 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
       -DABSENT=jbi_vk_faulted -DSANITIZED=${JB_SANITIZE}
       -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   endif()
+  # exports_bites*: on macOS, where exports.cmake reads Mach-O, the check
+  # fails a library that exports an absolute symbol and writable data
+  # named without C's leading underscore (exports_bites.c), dylib and
+  # archive; exports_fixture* the same library without them passes.
+  if(APPLE)
+    foreach(_jb_bites fixture bites)
+      foreach(_jb_kind SHARED STATIC)
+        set(_jb_t jb_exports_${_jb_bites}_${_jb_kind})
+        add_library(${_jb_t} ${_jb_kind} exports_bites.c)
+        if(_jb_bites STREQUAL "bites")
+          target_compile_definitions(${_jb_t} PRIVATE JB_BITES)
+        endif()
+        set(_jb_n exports_${_jb_bites})
+        if(_jb_kind STREQUAL "STATIC")
+          set(_jb_n ${_jb_n}_static)
+        endif()
+        add_test(NAME ${_jb_n} COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:${_jb_t}>
+          -DTYPE=${_jb_kind}_LIBRARY -DNM=${CMAKE_NM}
+          -DHEADER=${CMAKE_CURRENT_SOURCE_DIR}/exports_bites.c -DMACRO=JB_BITES_API -DMIN=1
+          -DSANITIZED=${JB_SANITIZE} -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+      endforeach()
+    endforeach()
+    set_tests_properties(exports_bites PROPERTIES
+      PASS_REGULAR_EXPRESSION "exports\n *absolute_extra;counter;jb_bites\n")
+    set_tests_properties(exports_bites_static PROPERTIES
+      PASS_REGULAR_EXPRESSION "holds writable data: counter\n")
+  endif()
   # libdeps: jitterbug refers to no Vulkan function and nothing of
   # jitterbug_vk, and (shared) needs neither libvulkan nor libjitterbug_vk;
   # jitterbug_vk refers to no Vulkan function and does not need libvulkan,

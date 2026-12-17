@@ -2,6 +2,12 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+### Fixed
+
+- **Vulkan: tiled perspective-correct and depth-export work over-counted at 1x (`src/vk/draw.c`, [docs/performance.md](docs/performance.md#tiled-work-weights-apple-m4-after-093)):** the work estimate that cuts drawing into submissions charged a perspective-correct triangle drawn tiled at 1x the serial weight (`32` units a pixel, `64` with depth export), four times its tiled cost, so a 1x frame was cut into several dispatches, each a strip of the screen, and more submissions than the batch ring holds. On an Apple M4 through MoltenVK this made `heavy` with options on slower at 1x than at 2x. Tiled records now weigh by their span in both passes (`8` at a span of 1, down to `2` above 4), a depth sharing the triangle's W plane adds a quarter, and serial drawing keeps its weights. On the M4, `heavy` options on at 1x is 28–55% faster (`3.594` → `2.594` ms synchronous, `4.447` → `1.980` in flight with depth) and now faster than at 2x, and perspective-correct and depth-export frames at 2x–8x gain 4–23%. Pixels and stored hashes are unchanged. The cause was found with Gemini 4 Neon (through Antigravity).
+
 ## 0.9.3 — 2026-12-17
 
 Adds the **Afterglow** showcase reel (`examples/afterglow`) as jitterbug's live GitHub Pages flagship demo (moving the sunset archipelago demo to `/archipelago/` as the regression and benchmark scene) and the README banner, together with its headless runner, WebAssembly player, Nix packages and browser/reel checks. No library, public API or ABI changes (shared-library soversion stays `0.9`), and all existing stored hashes are unchanged.

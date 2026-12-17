@@ -389,6 +389,10 @@ if(TARGET jitterbug_vk)
       target_link_libraries(test_vk_entry PRIVATE jitterbug_vk_faults jb_internal jb_build_flags)
       set_target_properties(test_vk_entry PROPERTIES
         C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      # JB_THREADS=OFF: a pool with no chunk marks (src/soft/workers.c).
+      if(NOT JB_THREADS)
+        target_compile_definitions(test_vk_entry PRIVATE JBI_NO_THREADS)
+      endif()
       add_test(NAME vk_entry COMMAND test_vk_entry ${_jb_vk_validation})
       set_tests_properties(vk_entry PROPERTIES ENVIRONMENT "${_jb_vk_env}")
       set(_jb_vk_entry_test vk_entry)

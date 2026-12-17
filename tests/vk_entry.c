@@ -1033,9 +1033,11 @@ static void inflight_no_alloc(void)
             }
             check("get without allocating: submit", jb_frame_submit(jb, 0), JB_OK);
             refuse_size = 0;
+#ifndef JBI_NO_THREADS /* without workers there are no marks to make room for */
             if (fresh)
                 check("get without allocating: the chunks' room refused at the submit", refused,
                       1);
+#endif
             if (k == 1)
                 check("get without allocating: more threads", jb_set_threads(jb, 8), JB_OK);
             allocs = 0;

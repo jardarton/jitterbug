@@ -259,7 +259,11 @@
             # jitterbug.pc is checked as it is installed.
             pkgs.validatePkgConfig
           ]
-          ++ vulkan.nativeBuildInputs;
+          ++ vulkan.nativeBuildInputs
+          # On macOS, jb-view's JSON tests (python3), the UTF-8 file name
+          # among them (jb_view_show_bytes), in the checks hosted CI runs;
+          # on Linux checks.jb-view runs them.
+          ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.python3 ];
           buildInputs = vulkan.buildInputs ++ [
             # The examples' windows (built, not run, by the checks).
             pkgs.sdl3

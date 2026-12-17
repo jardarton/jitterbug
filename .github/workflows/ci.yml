@@ -37,9 +37,9 @@ jobs:
           nix build -L --no-link .#checks.x86_64-linux.clang .#checks.x86_64-linux.wasm \
             .#checks.x86_64-linux.wasm-threads
 
-  # macOS on Apple silicon (aarch64-darwin): the clang build of the software
-  # renderer and its tests, natively (the flake's withVulkan: no Vulkan
-  # backend there yet).
+  # macOS on Apple silicon (aarch64-darwin): the clang build and the shared
+  # one (the dylibs' exports and dependencies), natively, with their tests
+  # (the Vulkan backend built, its tests on the GPU left to vk-moltenvk).
   check-macos:
     runs-on: macos-15
     steps:
@@ -51,7 +51,7 @@ jobs:
       # As much stack as macOS allows (it refuses unlimited).
       - run: |
           ulimit -s "$(ulimit -Hs)"
-          nix build -L --no-link .#checks.aarch64-darwin.clang
+          nix build -L --no-link .#checks.aarch64-darwin.clang .#checks.aarch64-darwin.shared
 
   pages:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

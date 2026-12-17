@@ -242,9 +242,26 @@ async function test() {
         await verify(n,3);
     }
     await seek(876);
+    // The ID plane the renderer returns: 3x, a word a pixel, presented as
+    // it came (not packed), and spread over many draws, none of which
+    // covers most of the picture.
+    await js(`window.idPlanes=[]; window.plainPresent=present;
+        present=packet=>{ if (packet.high) idPlanes.push([packet.high.scale,packet.high.size,
+            packet.high.data.length]); plainPresent(packet); }`);
     await click('#ids');
+    await js('present=plainPresent');
+    assert.deepEqual(await js('idPlanes[idPlanes.length-1]'),[3,3,960*720],'3x ID plane');
     assert.equal(await js("el('high').width"),960);
     assert.equal(await js("el('high').height"),720);
+    const [colours,top] = await js(`(() => {
+        const ids = new Uint32Array(el('high').getContext('2d').getImageData(0,0,960,720).data.buffer);
+        const count = new Map();
+        for (const id of ids) count.set(id,(count.get(id)||0)+1);
+        return [count.size,Math.max(...count.values())/ids.length];
+    })()`);
+    console.log('3x IDs at 876:',colours,'colours, the largest',(top*100).toFixed(1)+'% of the picture');
+    assert.ok(colours>400,'3x ID colours '+colours);
+    assert.ok(top<.2,'3x ID largest share '+top);
     await click('#ids');
     await verify(876,3);
     console.log('Enhanced lens boundaries, 3x surround and 3x IDs passed');

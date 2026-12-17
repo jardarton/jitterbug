@@ -723,8 +723,8 @@ static const Key rail[] = {{0, {2110, 787, 9140}, {-1210, 1285, 1500}, 332},
                            {450, {104, 1310, 1390}, {75, 1270, 0}, 213},
                            {516, {706, 1300, 1155}, {265, 1264, 0}, 211},
                            {549, {902, 1100, 1060}, {30, 1080, 0}, 204},
-                           {608, {695, 325, 1160}, {-595, 60, 85}, 185},
-                           {657, {-94, 271, 1130}, {-1400, 42, 152}, 183},
+                           {608, {695, 385, 1160}, {-595, 18, 85}, 185},
+                           {657, {-94, 330, 1130}, {-1400, 12, 152}, 183},
                            {698, {-865, 567, 1175}, {-1850, 426, 238}, 199},
                            {750, {-1815, 1370, 1390}, {-2080, 996, 338}, 253},
                            {804, {-2315, 1356, 1429}, {-2318, 970, 412}, 270},
@@ -950,7 +950,7 @@ static void ground(int m, V p, float w, float depth, Color a, Color b)
 }
 
 /* Origin at bottom left on the front face. */
-static void block(int m, V p, float w, float h, float d, Color a, Color b)
+static void box(int m, V p, float w, float h, float d, Color a, Color b, int lid)
 {
     V r = delta(p, w, 0, 0), u = delta(p, 0, h, 0), q = delta(r, 0, h, 0);
     V back = v(0, 0, -d);
@@ -959,9 +959,15 @@ static void block(int m, V p, float w, float h, float d, Color a, Color b)
     grad(m, add(q, back), add(u, back), add(p, back), add(r, back), a, b);
     grad(m, q, add(q, back), add(r, back), r, dim(a, .68), dim(b, .62));
     grad(m, add(u, back), u, p, add(p, back), dim(a, .77), dim(b, .7));
-    ground(m, u, w, d, dim(a, .7), a);
+    if (lid)
+        ground(m, u, w, d, dim(a, .7), a);
     grad(m, p, r, add(r, back), add(p, back), dim(b, .4), DARK);
     cull = 0;
+}
+
+static void block(int m, V p, float w, float h, float d, Color a, Color b)
+{
+    box(m, p, w, h, d, a, b, 1);
 }
 
 static void line(V a, V b, Color x, Color y)
@@ -2076,7 +2082,9 @@ static void mug(V p)
         float t = tau * i / 8, f = tau * (i + 1) / 8;
         V q = circle(a, x, z, t), r = circle(a, x, z, f);
         Color c = mix(0x31201b, 0xe19b63, .5 + .5 * jb_cosf(t + .2));
-        grad(BRUSH, q, r, circle(p, x, z, f), circle(p, x, z, t), c, dim(c, .45));
+        /* Only the outside of the opaque mug is visible. */
+        if (jb_vec3_dot(sub(lerp(q, r, .5f), a), sub(cam.eye, q)) > 0)
+            grad(BRUSH, q, r, circle(p, x, z, f), circle(p, x, z, t), c, dim(c, .45));
         bias = -152;
         grad(PLAIN, q, r, lerp(r, a, .12), lerp(q, a, .12), AMBER, 0xffd698);
         bias = 0;
@@ -2135,9 +2143,11 @@ static void lamp(void)
     disc(delta(base, 0, 19, 0), v(102, 0, 0), v(0, 0, 102), 0x965934, 0x2a1513, 8);
     for (int i = 0; i < 2; i++) {
         V o = v(i * 25, 0, 0);
+        bias = -32 * i;
         arm(add(base, o), add(mid, o), 18, 0x966443);
         arm(add(mid, o), add(top, o), 21, 0xae734e);
     }
+    bias = 0;
     rod(delta(mid, 12, 0, -19), delta(mid, 12, 0, 21), 28, 8, 0x825533);
     joint(delta(mid, 12, 0, 22), 57, 0x896348);
     V axis = v(.53, -.82, .23), x = v(.84, .54, 0), z = jb_vec3_cross(x, axis);
@@ -2163,20 +2173,26 @@ static void valve(V p, float radius, float h)
 {
     V x = v(radius, 0, 0), z = v(0, 0, radius);
     V top = delta(p, 0, h, 0), neck = delta(top, 0, -radius * .46, 0);
+    bias = 16;
     rod(p, delta(p, 0, 20, 0), radius * 1.18, 8, 0x412829);
+    bias = 6;
     disc(delta(p, 0, 20, 0), mul(x, 1.17), mul(z, 1.17), 0x120d10, 0x593430, 8);
+    bias = -10;
     for (int i = -1; i <= 1; i += 2) {
         V a = delta(p, i * .47 * radius, 18, 0), b = delta(a, 0, h - 37, 0);
         rod(a, b, 3, 6, 0xd69857);
     }
+    bias = -20;
     for (int i = 0; i < 8; i++) {
         V q = delta(p, 0, 29 + i * (h - 56) / 8, 3);
         strip(sub(q, mul(x, .55)), add(q, mul(x, .55)), 3, 0xf48c37, 0xffd581);
     }
+    bias = -32;
     for (int i = 0; i < 3; i++) {
         V q = delta(p, (i - 1) * radius * .29, 19, 7);
         strip(q, delta(q, 0, h - 42, 0), 3, 0xff7717, 0xffd850);
     }
+    bias = 0;
     glow(delta(p, 0, h * .49, radius), radius * 4.4, h * 1.4, 0xff740c, -20);
     glow(delta(p, 0, h * .49, radius), radius * 1.76, h * .94, 0xffb431, -24);
     for (int i = 0; i < 8; i++) {
@@ -2206,9 +2222,15 @@ static void chassis(void)
 {
     contact(desk(0, 0, 95), 883, 567, 0x6c4537);
     bias = 130;
-    block(BRUSH, desk(-262, 6, 222), 524, 57, 405, 0x815139, 0x36211d);
+    box(BRUSH, desk(-262, 6, 222), 524, 57, 405, 0x815139, 0x36211d, 0);
+    ground(BRUSH, desk(-262, 63, 222), 524, 405, 0x5a3928, 0x815139);
     bias = 90;
-    ground(BRUSH, desk(-246, 63, 208), 493, 380, 0x281917, 0x4a3026);
+    for (int i = 0; i < 4; i++) {
+        V p = desk(-246, 63, 208 - i * 95);
+        bias = 100 - i * 38;
+        ground(BRUSH, p, 493, 95, mix(0x4a3026, 0x281917, (i + 1) * .25f),
+               mix(0x4a3026, 0x281917, i * .25f));
+    }
     bias = 0;
     for (int j = 0; j < 4; j++) {
         for (int i = 0; i < 4; i++) {
@@ -2219,7 +2241,9 @@ static void chassis(void)
     }
     front(TRIM, desk(-240, 11, 230), 280, 46, 0xd58c55, 0x843921);
     block(GRAIN, desk(-208, 65, -14), 83, 126, 120, 0xc08849, 0x452a21);
+    bias = -24;
     front(VENTS, desk(-201, 73, -11), 70, 110, 0xb98142, 0x814524);
+    bias = 0;
     for (int i = 0; i < 3; i++) {
         V p = desk(139 + i * 32, 63, -62);
         rod(p, delta(p, 0, 79, 0), 14, 6, 0x5a5d57);
@@ -2244,7 +2268,9 @@ static void magnifier(void)
     V foot = desk(283, 0, 24);
     block(BRUSH, delta(foot, -32, 0, 22), 64, 17, 45, 0x476073, TEAL);
     arm(foot, pivot, 26, 0x456577);
+    bias = -30;
     arm(pivot, edge, 22, 0x6d8a97);
+    bias = 0;
     arm(delta(pivot, 0, -19, 0), delta(edge, 0, -19, 0), 11, 0x425767);
     joint(delta(pivot, 0, 0, 20), 65, 0x638193);
     bias = -60;
@@ -2275,28 +2301,62 @@ static void bench(void)
     glow(desk(491, 410, -826), 1230, 1170, 0x17415c, 0);
     /* The knee space and two drawer pedestals come into view from the aisle. */
     for (int side = 0; side < 2; side++) {
-        float x = side ? 424 : -955;
-        block(GRAIN, desk(x, -812, 408), 334, 730, 780, 0x37261f, DARK);
+        float x = side ? 290 : -955;
+        /* Recess the aisle pedestal and leave the top to the worktop.
+           Each drawer and pull sorts from the cabinet face. */
+        float z = side ? 263 : 408;
+        V face = desk(x + 167, -447, z);
+        bias = 380;
+        box(GRAIN, desk(x, -812, z), 334, 730, side ? 502 : 780, 0x513828, DARK, 0);
+        anchor = &face;
         for (int j = 0; j < 4; j++) {
-            V p = desk(x + 9, -724 + 157 * j, 413);
+            V p = desk(x + 9, -724 + 157 * j, z + 5);
+            bias = 360;
             front(GRAIN, p, 316, 150, 0x50372a, 0x211920);
+            bias = 340;
             front(BRUSH, delta(p, 107, 101, 5), 102, 19, 0x849494, 0x292429);
         }
+        anchor = NULL;
     }
-    bias = 290;
+    /* Close the exposed end of the worktop. From the floor its
+       underside occludes the tools, from above the oak supports them. */
+    int below = cam.eye.y < 812;
+    bias = below ? -125 : 290;
     for (int i = -5; i < 4; i++)
         for (int j = -4; j <= 3; j++) {
             float x = i * 200, z = j * 154;
 
+            if (i == 3 && cam.eye.x > -1520) {
+                V p = desk(800, 0, z);
+                grad(GRAIN, p, delta(p, 0, 0, -154), delta(p, 0, -84, -154),
+                     delta(p, 0, -84, 0), 0x462e23, DARK);
+            }
+            if (cam.eye.y <= 728) {
+                ground(GRAIN, desk(x, -84, z), 200, 154, 0x21191a, DARK);
+                continue;
+            }
             quad(GRAIN, desk(x, 0, z - 154), desk(x + 200, 0, z - 154), desk(x + 200, 0, z),
                  desk(x, 0, z), oak(x, z - 154), oak(x + 200, z - 154), oak(x + 200, z), oak(x, z));
         }
+    bias = below ? -145 : 0;
+    for (int i = -5; i < 4; i++)
+        front(GRAIN, desk(200 * i, -84, 462), 200, 84, 0x4a3124, DARK);
     bias = 0;
-    front(GRAIN, desk(-1000, -84, 462), 1800, 84, 0x4a3124, DARK);
     lamp();
     chassis();
-    block(GRAIN, desk(175, 269, -292), 670, 46, 699, 0x523628, 0x25171a);
-    block(BRUSH, desk(788, 0, -340), 48, 270, 567, BLUE, DARK);
+    /* The service shelf hides the bracket top. Keep its front strip
+       in front of the support and the back strip behind the feet. */
+    bias = 175;
+    box(BRUSH, desk(788, 0, -340), 48, 269, 567, BLUE, DARK, 0);
+    bias = -60;
+    box(GRAIN, desk(175, 269, -292), 670, 46, 699, 0x523628, 0x25171a, 0);
+    cull = 1;
+    for (int i = 0; i < 3; i++) {
+        bias = i ? 0 : -60;
+        ground(GRAIN, desk(175, 315, -292 - 233 * i), 670, 233, 0x38251c, 0x523628);
+    }
+    cull = 0;
+    bias = 0;
     tv(desk(212, 315, -370), 576, 399, DIAGNOSTIC, STUDIO, 1);
     glow(desk(475, 326, -280), 854, 161, 0x3d6a7e, -85);
     glow(desk(-210, 232, 245), 1240, 1190, dim(0x753217, ease((cam.eye.z - 1500) / 2000)), -240);
@@ -2587,7 +2647,7 @@ static void guide(void)
     caption(15, 217, "1x  15-bit colour  4x4 dither", envelope(105, 239));
     caption(15, 217, text, envelope(239, 456));
     caption(15, 217, "5 live feeds rendered into VRAM", envelope(457, 558));
-    caption(15, 217, "affine vs perspective-correct", envelope(567, 716));
+    caption(15, 217, "texture mapping", envelope(567, 716));
     caption(15, 217, "6x inside the lens, 1x outside", envelope(800, 983));
     float a = envelope(1101, 1258);
     caption(15, 217, "1024 x 512 VRAM, live", a);

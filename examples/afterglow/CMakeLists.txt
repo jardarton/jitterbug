@@ -106,6 +106,12 @@ if(EMSCRIPTEN)
   target_link_options(afterglow-web PRIVATE ${_afterglow_module_options} ${JB_WASM_PAGE_THREADS})
 
   if(JB_TESTS)
+    # The JavaScript's reader of expected.txt (web/reference.cjs, which
+    # the pages' table and the checks use): the file itself, CRLF and
+    # reordered copies read the same, broken ones are refused.
+    add_test(NAME afterglow_reference
+      COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${CMAKE_CURRENT_SOURCE_DIR}/web/test-reference.cjs
+        ${_afterglow_expected})
     # The page's own module under Node: the functions worker.js calls
     # exist, and frames of every run hash as expected.txt says, both by
     # afterglow_hash and over the module's memory in JavaScript (hash.js).
@@ -148,7 +154,7 @@ if(EMSCRIPTEN)
     # third_party/coi-serviceworker, with its licence, MIT) and in one
     # file (afterglow-offline.html).
     set(_afterglow_parts player.html worker.js sound.js transport.js hash.js expected.txt
-      web/assemble.cjs web/renderer.js web/coi.html)
+      web/assemble.cjs web/reference.cjs web/renderer.js web/coi.html)
     list(TRANSFORM _afterglow_parts PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/)
     set(_afterglow_web ${CMAKE_CURRENT_BINARY_DIR}/web)
     add_custom_command(

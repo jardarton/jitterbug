@@ -10,7 +10,8 @@ const {setTimeout: delay} = require('node:timers/promises');
 // file) and a scratch directory for the profile, screenshots and cues.json.
 const out = process.env.AFTERGLOW_OUT || path.resolve(__dirname, '../../build-afterglow');
 const page = process.env.AFTERGLOW_PAGE || pathToFileURL(path.join(out, 'web/index.html')).href;
-const expected = fs.readFileSync(path.join(__dirname, 'expected.txt'), 'utf8').match(/[0-9a-f]{16}/g);
+// Every frame of the 1x run, then 3x, then Guided (web/reference.cjs).
+const expected = require('./web/reference.cjs').load(path.join(__dirname, 'expected.txt')).table;
 const profile = fs.mkdtempSync(path.join(out, 'chromium-'));
 const browser = spawn(process.env.CHROMIUM || 'chromium', [
     '--headless', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',

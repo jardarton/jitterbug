@@ -35,11 +35,9 @@ const read = name => fs.readFileSync(path.join(src, name), "utf8");
 
 const cues = execFileSync(process.execPath, [tool, "cues"], { encoding: "utf8", maxBuffer: 1 << 26 });
 JSON.parse(cues); // whole
-// The reference, one hash a line in expected.txt's order (wasm.sh's table).
-const table = read("expected.txt").split("\n").filter(l => /^[0-9]/.test(l))
-  .map(l => l.split(/\s+/)[1]).join("\n") + "\n";
-if (table.split("\n").length - 1 !== 3 * 2220)
-  throw new Error("expected.txt: want 6660 frames, 2220 a run");
+// The reference, one hash a line: every frame of the 1x run, then 3x,
+// then Guided (web/reference.cjs; wasm.sh's table).
+const table = require("./reference.cjs").load(path.join(src, "expected.txt")).table.join("\n") + "\n";
 
 // The page's parts: name -> text. A part's line is replaced by the text,
 // which ends with a newline as a file read by sed's r does.

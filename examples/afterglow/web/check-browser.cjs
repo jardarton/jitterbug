@@ -53,7 +53,8 @@ if (!src) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failures = 0;
 const report = (ok, msg) => { console.log((ok ? "ok   " : "FAIL ") + msg); if (!ok) failures++; };
-const expected = fs.readFileSync(path.join(src, "expected.txt"), "utf8").match(/[0-9a-f]{16}/g);
+// Every frame of the 1x run, then 3x, then Guided (web/reference.cjs).
+const expected = require(path.resolve(src, "web/reference.cjs")).load(path.join(src, "expected.txt")).table;
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "afterglow-check-"));
 // Chromium as the checks run it: no sandbox of its own (the build's

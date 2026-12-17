@@ -30,22 +30,17 @@ const worker = ["worker.js", "web/renderer.js"].map(f => fs.readFileSync(path.jo
 let failures = 0;
 const fail = msg => { console.log("FAIL " + msg); failures++; };
 
-// expected.txt: runs under "# NAME ..." headers, "FRAME HASH" lines.
-const expected = {};
-let run = null;
-for (const line of fs.readFileSync(expectedPath, "utf8").split("\n")) {
-  const head = /^# (\S+) /.exec(line);
-  if (head) expected[run = head[1]] = new Map();
-  else if (/^[0-9]+ [0-9a-f]{16}$/.test(line)) expected[run].set(Number(line.split(" ")[0]), line.split(" ")[1]);
+// expected.txt, every frame of every run (web/reference.cjs).
+let expected;
+try {
+  expected = require(path.resolve(src, "web/reference.cjs")).load(expectedPath).runs;
+} catch (e) {
+  console.log("FAIL " + e.message);
+  process.exit(1);
 }
 // The runs as the page draws them: render(frame, flags, scale), and the
 // scale of the frame it returns.
 const runs = [["1x", 3, 1, 1], ["3x", 23, 3, 3], ["Guided", 131, 1, 3]];
-for (const [name] of runs)
-  if (!expected[name] || expected[name].size !== 2220) {
-    console.log("FAIL " + expectedPath + ": no run " + name + " of 2220 frames");
-    process.exit(1);
-  }
 
 const options = threads ? { jbPoolSize: 3 * (threads - 1) } : {};
 require(path.resolve(modulePath))(options).then(m => {
@@ -66,7 +61,7 @@ require(path.resolve(modulePath))(options).then(m => {
       if (!ptr) { fail(name + " frame " + frame + ": not drawn"); continue; }
       const own = BigInt.asUintN(64, m._afterglow_hash(ptr, output)).toString(16).padStart(16, "0");
       const js = hash(m.HEAPU8.subarray(ptr, ptr + 320 * 240 * 4 * output * output));
-      const want = expected[name].get(frame);
+      const want = expected[name][frame];
       if (own === want && js === want) ok++;
       else fail(name + " frame " + frame + ": afterglow_hash " + own + ", hash.js " + js + ", want " + want);
     }

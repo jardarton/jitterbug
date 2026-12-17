@@ -194,42 +194,72 @@ if(_jb_vk_tests)
       set(_jb_vk_expect_device --expect-device "${_jb_vk_device}")
     endif()
   endif()
-  # The loader the tests have (Vulkan_LIBRARY, else the build's
-  # JB_VULKAN_LOADER_DEFAULT), for the tests of the loader itself: a
-  # driver manifest it is to read (api_backend_no_driver), the fake loader
-  # in front of it, a library on the path before it
-  # (api_backend_not_a_loader), the validation layer.
+  # The loader the tests have, by its path where it is known: Vulkan_LIBRARY
+  # (not on Windows, where it is the SDK's import library, vulkan-1.lib),
+  # else the build's JB_VULKAN_LOADER_DEFAULT; on macOS also one on
+  # DYLD_LIBRARY_PATH. "" where the tests find it at run time by its name
+  # (libvulkan.so.1 on the library path, vulkan-1.dll).
   set(_jb_vk_loader "")
-  if(Vulkan_LIBRARY AND NOT Vulkan_LIBRARY MATCHES "MoltenVK")
+  if(Vulkan_LIBRARY AND NOT WIN32 AND NOT Vulkan_LIBRARY MATCHES "MoltenVK")
     set(_jb_vk_loader "${Vulkan_LIBRARY}")
   elseif(NOT JB_VULKAN_LOADER_DEFAULT STREQUAL "")
     set(_jb_vk_loader "${JB_VULKAN_LOADER_DEFAULT}")
   endif()
-  # macOS, JB_VK_TEST_ICD MoltenVK's manifest: MoltenVK's library (its
-  # library_path), which the backend opens itself where there is no loader
-  # (src/vk/loader.c). With no loader, the tests run on it so (MoltenVK
-  # alone, its directory on DYLD_LIBRARY_PATH), without the loader's
-  # tests and without validation, which is a layer of the loader's.
-  set(_jb_vk_moltenvk "")
-  if(APPLE AND NOT _jb_vk_icd STREQUAL "" AND EXISTS "${_jb_vk_icd}")
-    file(READ "${_jb_vk_icd}" _jb_icd_json)
-    string(JSON _jb_icd_lib ERROR_VARIABLE _jb_icd_err GET "${_jb_icd_json}" ICD library_path)
-    if(_jb_icd_err STREQUAL "NOTFOUND" AND _jb_icd_lib MATCHES "libMoltenVK\\.dylib$")
-      if(NOT IS_ABSOLUTE "${_jb_icd_lib}")
-        get_filename_component(_jb_icd_dir "${_jb_vk_icd}" DIRECTORY)
-        set(_jb_icd_lib "${_jb_icd_dir}/${_jb_icd_lib}")
-      endif()
-      set(_jb_vk_moltenvk "${_jb_icd_lib}")
+  set(_jb_dyld_dirs "")
+  if(APPLE)
+    string(REPLACE ":" ";" _jb_dyld_dirs "$ENV{DYLD_LIBRARY_PATH}")
+  endif()
+  if(APPLE AND _jb_vk_loader STREQUAL "")
+    find_library(_jb_vk_dyld_loader NAMES vulkan.1 vulkan HINTS ${_jb_dyld_dirs} NO_CACHE)
+    if(_jb_vk_dyld_loader)
+      set(_jb_vk_loader "${_jb_vk_dyld_loader}")
     endif()
   endif()
+  # macOS: MoltenVK's library, which the backend opens itself where there
+  # is no loader (src/vk/loader.c): JB_VK_TEST_MOLTENVK, else the
+  # JB_VK_TEST_ICD manifest's library_path, else one found on
+  # DYLD_LIBRARY_PATH or where libraries are installed.
+  set(_jb_vk_moltenvk "")
+  if(APPLE)
+    set(JB_VK_TEST_MOLTENVK "" CACHE FILEPATH
+      "macOS: MoltenVK's library for the Vulkan tests (default: JB_VK_TEST_ICD's, or found)")
+    set(_jb_vk_moltenvk "${JB_VK_TEST_MOLTENVK}")
+    if(_jb_vk_moltenvk STREQUAL "" AND NOT _jb_vk_icd STREQUAL "" AND EXISTS "${_jb_vk_icd}")
+      file(READ "${_jb_vk_icd}" _jb_icd_json)
+      string(JSON _jb_icd_lib ERROR_VARIABLE _jb_icd_err GET "${_jb_icd_json}" ICD library_path)
+      if(_jb_icd_err STREQUAL "NOTFOUND" AND _jb_icd_lib MATCHES "libMoltenVK\\.dylib$")
+        if(NOT IS_ABSOLUTE "${_jb_icd_lib}")
+          get_filename_component(_jb_icd_dir "${_jb_vk_icd}" DIRECTORY)
+          set(_jb_icd_lib "${_jb_icd_dir}/${_jb_icd_lib}")
+        endif()
+        set(_jb_vk_moltenvk "${_jb_icd_lib}")
+      endif()
+    endif()
+    if(_jb_vk_moltenvk STREQUAL "")
+      find_library(_jb_vk_found_moltenvk NAMES MoltenVK HINTS ${_jb_dyld_dirs} NO_CACHE)
+      if(_jb_vk_found_moltenvk)
+        set(_jb_vk_moltenvk "${_jb_vk_found_moltenvk}")
+      endif()
+    endif()
+  endif()
+  # The loader's own tests (a driver manifest it reads, the fake loader in
+  # front of it, the validation layer) run wherever there is a loader,
+  # known by its path or not: everywhere but macOS with no loader found,
+  # where the tests run on MoltenVK alone (its directory on
+  # DYLD_LIBRARY_PATH where it is known) without them.
+  set(_jb_vk_has_loader ON)
   set(_jb_vk_env_mod "")
   set(_jb_vk_lib_dir "")
-  if(Vulkan_LIBRARY)
+  if(APPLE AND _jb_vk_loader STREQUAL "")
+    set(_jb_vk_has_loader OFF)
+    if(NOT _jb_vk_moltenvk STREQUAL "")
+      get_filename_component(_jb_vk_lib_dir "${_jb_vk_moltenvk}" DIRECTORY)
+    endif()
+    message(STATUS "No Vulkan loader (Vulkan_LIBRARY, JB_VULKAN_LOADER_DEFAULT, "
+      "DYLD_LIBRARY_PATH): the Vulkan tests run on MoltenVK alone "
+      "(${_jb_vk_moltenvk}), without validation and without the loader's own tests")
+  elseif(Vulkan_LIBRARY)
     get_filename_component(_jb_vk_lib_dir "${Vulkan_LIBRARY}" DIRECTORY)
-  elseif(_jb_vk_loader STREQUAL "" AND NOT _jb_vk_moltenvk STREQUAL "")
-    get_filename_component(_jb_vk_lib_dir "${_jb_vk_moltenvk}" DIRECTORY)
-    message(STATUS "No Vulkan loader (Vulkan_LIBRARY, JB_VULKAN_LOADER_DEFAULT): the Vulkan "
-      "tests run on MoltenVK alone, without validation and the loader's own tests")
   endif()
   if(NOT _jb_vk_lib_dir STREQUAL "")
     # macOS: dyld's DYLD_LIBRARY_PATH, tried first for any library a
@@ -250,7 +280,7 @@ if(_jb_vk_tests)
   if(NOT JB_VK_TEST_VALIDATION MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR "JB_VK_TEST_VALIDATION is AUTO, ON or OFF, not ${JB_VK_TEST_VALIDATION}")
   endif()
-  if(_jb_vk_loader STREQUAL "" AND NOT _jb_vk_moltenvk STREQUAL "")
+  if(NOT _jb_vk_has_loader)
     if(JB_VK_TEST_VALIDATION STREQUAL "ON")
       message(FATAL_ERROR "JB_VK_TEST_VALIDATION=ON needs a Vulkan loader (Vulkan_LIBRARY or "
         "JB_VULKAN_LOADER_DEFAULT): MoltenVK alone has no layers")
@@ -275,7 +305,7 @@ if(_jb_vk_tests)
       "JB_VK_LAYER_PATH to the directory of VkLayer_khronos_validation.json")
   elseif(JB_VK_TEST_VALIDATION STREQUAL "OFF")
     message(STATUS "JB_VK_TEST_VALIDATION=OFF: the Vulkan tests run without validation")
-  elseif(_jb_vk_loader STREQUAL "" AND NOT _jb_vk_moltenvk STREQUAL "")
+  elseif(NOT _jb_vk_has_loader)
     # MoltenVK alone: said above.
   else()
     message(STATUS "No Vulkan validation layer (JB_VK_LAYER_PATH): the Vulkan tests run without it")
@@ -418,9 +448,9 @@ if(TARGET jitterbug_vk)
       "${_jb_vk_api_env};JB_VULKAN_DEVICE=no such device")
     set_tests_properties(api_backend_no_device PROPERTIES ENVIRONMENT
       "${_jb_vk_env};JB_VULKAN_DEVICE=no such device")
-    # The loader's own tests (_jb_vk_loader): none on MoltenVK alone.
+    # The loader's own tests (_jb_vk_has_loader): none on MoltenVK alone.
     set(_jb_vk_loader_tests "")
-    if(NOT _jb_vk_loader STREQUAL "")
+    if(_jb_vk_has_loader)
       add_test(NAME api_backend_no_driver
         COMMAND test_api_backend unavailable "no Vulkan driver the loader can use" none)
       set(_jb_vk_no_driver "${CMAKE_CURRENT_BINARY_DIR}/no-such-driver.json")
@@ -441,15 +471,18 @@ if(TARGET jitterbug_vk)
         target_compile_definitions(test_vk_entry PRIVATE JBI_NO_THREADS)
       endif()
       add_test(NAME vk_entry COMMAND test_vk_entry ${_jb_vk_validation})
-      # The library it names as the loader option: the tests' loader, or
-      # on MoltenVK alone MoltenVK's.
-      set(_jb_entry_loader "${_jb_vk_loader}")
-      if(_jb_entry_loader STREQUAL "")
-        set(_jb_entry_loader "${_jb_vk_moltenvk}")
-      endif()
+      # The library it names as the loader option (JB_TEST_VK_LOADER): on
+      # macOS the tests' loader by its path, which may be on no library
+      # path (JB_VULKAN_LOADER_DEFAULT), or on MoltenVK alone MoltenVK's,
+      # by its name where its path is not known; elsewhere the platform's
+      # name for the loader (vk_entry.c: vulkan-1.dll, libvulkan.so.1).
       set(_jb_entry_env ${_jb_vk_env})
-      if(NOT _jb_entry_loader STREQUAL "")
-        list(APPEND _jb_entry_env "JB_TEST_VK_LOADER=${_jb_entry_loader}")
+      if(APPLE AND _jb_vk_has_loader)
+        list(APPEND _jb_entry_env "JB_TEST_VK_LOADER=${_jb_vk_loader}")
+      elseif(APPLE AND NOT _jb_vk_moltenvk STREQUAL "")
+        list(APPEND _jb_entry_env "JB_TEST_VK_LOADER=${_jb_vk_moltenvk}")
+      elseif(APPLE)
+        list(APPEND _jb_entry_env "JB_TEST_VK_LOADER=libMoltenVK.dylib")
       endif()
       set_tests_properties(vk_entry PROPERTIES ENVIRONMENT "${_jb_entry_env}")
       set(_jb_vk_entry_test vk_entry)
@@ -462,7 +495,8 @@ if(TARGET jitterbug_vk)
     #   api_backend_limit       its storage buffers hold 5 MB: 3x is
     #                           unsupported at creation and as a resize,
     #                           which keeps the old scale and pixels
-    if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND NOT _jb_vk_loader STREQUAL "")
+    set(_jb_vk_fake_tests)
+    if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND _jb_vk_has_loader)
       add_library(jb_vk_fake_loader MODULE vk_fake_loader.c)
       target_include_directories(jb_vk_fake_loader SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
       target_link_libraries(jb_vk_fake_loader PRIVATE ${CMAKE_DL_LIBS})
@@ -471,8 +505,12 @@ if(TARGET jitterbug_vk)
         PREFIX "lib" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
       # By the generator's own path for it: a multi-config one (Ninja
       # Multi-Config, Xcode, Visual Studio) puts it under the configuration.
-      set(_jb_fake "JB_VULKAN_LOADER=$<TARGET_FILE:jb_vk_fake_loader>"
-        "JB_FAKE_REAL_LOADER=${_jb_vk_loader}")
+      # The real loader by its path where it is known, else by its name on
+      # the library path (vk_fake_loader.c).
+      set(_jb_fake "JB_VULKAN_LOADER=$<TARGET_FILE:jb_vk_fake_loader>")
+      if(NOT _jb_vk_loader STREQUAL "")
+        list(APPEND _jb_fake "JB_FAKE_REAL_LOADER=${_jb_vk_loader}")
+      endif()
       add_test(NAME api_backend_no_devices
         COMMAND test_api_backend unavailable "jitterbug: no Vulkan device" 0)
       add_test(NAME api_backend_no_int64
@@ -499,7 +537,6 @@ if(TARGET jitterbug_vk)
         "unsettled|i:Fake A:f1,d:Fake B:f2|JB_FAKE_INCOMPLETE=100"
         "unrelated|d:Fake Huge:a7:h,c:Fake Small:a8|"
         "vanish|i:Fake A:f1,d:Fake B:f2|JB_FAKE_VANISH=1")
-      set(_jb_vk_fake_tests)
       # The general devices test on the duplicate ids too: by id ambiguous.
       add_test(NAME api_backend_fake_devices_dup COMMAND test_api_backend devices "Fake Twin")
       set_tests_properties(api_backend_fake_devices_dup PROPERTIES ENVIRONMENT
@@ -578,8 +615,12 @@ if(TARGET jitterbug_vk)
     # api_backend_not_a_loader: a library named as the loader is by its
     # first name, with no vkGetInstanceProcAddr (vk_not_a_loader.c), first
     # on the library path: the backend's search opens it first, passes
-    # over it (logged) and goes on to the real loader by its other name
-    # (or the build's default), on which the tests' device works.
+    # over it (logged) and goes on to the real loader by its other name,
+    # on which the tests' device works. The real loader is reached through
+    # a link of that other name of the test's own, next on the path: not
+    # by the name the decoy has, which dyld would take from the decoy's
+    # directory for any path (DYLD_LIBRARY_PATH matches the file name), the
+    # build's default included.
     if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND NOT _jb_vk_loader STREQUAL "")
       if(APPLE)
         set(_jb_first libvulkan.1.dylib)
@@ -590,23 +631,31 @@ if(TARGET jitterbug_vk)
         set(_jb_second libvulkan.so)
         set(_jb_path_var LD_LIBRARY_PATH)
       endif()
-      get_filename_component(_jb_loader_dir "${_jb_vk_loader}" DIRECTORY)
-      if(EXISTS "${_jb_loader_dir}/${_jb_second}" OR NOT JB_VULKAN_LOADER_DEFAULT STREQUAL "")
-        add_library(jb_vk_not_a_loader MODULE vk_not_a_loader.c)
-        set_target_properties(jb_vk_not_a_loader PROPERTIES
-          C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
-          PREFIX "" SUFFIX "" OUTPUT_NAME "${_jb_first}"
-          LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/not-a-loader")
-        add_test(NAME api_backend_not_a_loader COMMAND test_api_backend vulkan
-          "${_jb_vk_api_name}" "not a Vulkan loader; passed over")
-        set(_jb_mod ${_jb_vk_env_mod}
-          "${_jb_path_var}=path_list_prepend:$<TARGET_FILE_DIR:jb_vk_not_a_loader>")
-        set_tests_properties(api_backend_not_a_loader PROPERTIES
-          ENVIRONMENT "${_jb_vk_api_env}" ENVIRONMENT_MODIFICATION "${_jb_mod}"
-          FAIL_REGULAR_EXPRESSION "Vulkan validation error")
-      else()
-        message(STATUS "No ${_jb_second} beside ${_jb_vk_loader}: api_backend_not_a_loader not built")
-      endif()
+      file(REAL_PATH "${_jb_vk_loader}" _jb_loader_file)
+      set(_jb_real "${CMAKE_CURRENT_BINARY_DIR}/not-a-loader-real")
+      file(MAKE_DIRECTORY "${_jb_real}")
+      file(CREATE_LINK "${_jb_loader_file}" "${_jb_real}/${_jb_second}" SYMBOLIC)
+      add_library(jb_vk_not_a_loader MODULE vk_not_a_loader.c)
+      set_target_properties(jb_vk_not_a_loader PROPERTIES
+        C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
+        PREFIX "" SUFFIX "" OUTPUT_NAME "${_jb_first}"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/not-a-loader")
+      add_test(NAME api_backend_not_a_loader COMMAND test_api_backend vulkan
+        "${_jb_vk_api_name}" "not a Vulkan loader; passed over")
+      set(_jb_mod ${_jb_vk_env_mod} "${_jb_path_var}=path_list_prepend:${_jb_real}"
+        "${_jb_path_var}=path_list_prepend:$<TARGET_FILE_DIR:jb_vk_not_a_loader>")
+      set_tests_properties(api_backend_not_a_loader PROPERTIES
+        ENVIRONMENT "${_jb_vk_api_env}" ENVIRONMENT_MODIFICATION "${_jb_mod}"
+        FAIL_REGULAR_EXPRESSION "Vulkan validation error")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
+      message(STATUS "Vulkan loader test off: api_backend_not_a_loader (the loader's path is "
+        "not known: Vulkan_LIBRARY, JB_VULKAN_LOADER_DEFAULT)")
+    endif()
+    if(NOT _jb_vk_has_loader)
+      message(STATUS "Vulkan loader tests off: api_backend_no_driver and the fake loader's "
+        "(MoltenVK alone, no loader)")
+    elseif(NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE))
+      message(STATUS "Vulkan loader tests off: the fake loader's (Linux and macOS only)")
     endif()
 
     # api_backend_moltenvk_alone (macOS): with no loader anywhere the

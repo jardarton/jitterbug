@@ -817,6 +817,9 @@ static Key pose(int f)
 static jb_camera cam;
 static V forward, right, up;
 static float bias;
+/* Like a billboard sort point for a stack of mesh decals. Keep the
+   layer offsets relative to one point even at a grazing angle. */
+static const V *anchor;
 static int cull;
 
 enum { PLAIN = -1 };
@@ -913,6 +916,10 @@ static void patch(V a, V b, V c, V d, Color ca, Color cb, Color cc, Color cd, co
     jb_material mat = {.texture = tex, .blend = blend, .unlit = !lit, .double_sided = !cull};
     jb_mesh mesh = {4, pos, NULL, cols, uv, 1, &face, 1, &mat};
     jb_mesh_draw draw = {.mesh = &mesh, .depth_bias = bias};
+    if (anchor) {
+        V middle = mul(add(add(a, b), add(c, d)), .25f);
+        draw.depth_bias += jb_vec3_dot(forward, sub(*anchor, middle));
+    }
     jb_draw_mesh_ex(gpu, &draw);
 }
 
@@ -1104,8 +1111,14 @@ static void pine(V p, float h, int near)
         Color top = i ? dim(light, .77f) : light, foot = dim(light, .66f);
         V crown = mul(w, .73f);
         int u = (choice >= 3) ^ i ? 63 : 0;
+        /* Both crossed cards share a centre. Resolve the one-unit
+           rounding differences in their average GTE depths consistently. */
+        if (i)
+            bias -= 12;
         patch(sub(t, crown), add(t, crown), add(p, w), sub(p, w), top, top, foot, foot,
               &pattern[fir], u, 0, 63 - u, 63, 4, 0);
+        if (i)
+            bias += 12;
     }
 }
 
@@ -1555,20 +1568,20 @@ static void tube(int ch, V p, float w, float h, float lum, int detail)
     float shine = hero ? 1 - enter : 1;
     if (!shine)
         return;
-    bias -= w * .099;
+    bias -= 10;
     blend = QTR;
     grad(GLINT, glass(p, w, h, .01, .01), glass(p, w, h, .56, .01), glass(p, w, h, .56, .57),
          glass(p, w, h, .01, .57), dim(0x98b3bc, shine), dim(0x465269, shine));
     if (hero && detail) {
         blend = QTR;
-        bias -= w * .09f;
+        bias -= 10;
         grad(REFLECTION, glass(p, w, h, .02, .03), glass(p, w, h, .97, .03),
              glass(p, w, h, .97, .68), glass(p, w, h, .02, .68), dim(0x818181, shine),
              dim(0x494949, shine));
-        bias += w * .09f;
+        bias += 10;
     }
     blend = 0;
-    bias += w * .099;
+    bias += 10;
 }
 
 static void tv(V p, float w, float h, int ch, int kind, float lum)
@@ -1607,35 +1620,43 @@ static void tv(V p, float w, float h, int ch, int kind, float lum)
     V hole[] = {delta(p, x, y + sh, e), delta(p, x + sw, y + sh, e), delta(p, x + sw, y, e),
                 delta(p, x, y, e)};
     V center = delta(p, x + sw * .5, y + sh * .5, -e);
+    /* Recess, curved raster, glass, bevel and controls form a single
+       faceplate. A long bevel must never win against half the raster. */
+    anchor = &center;
     for (int i = 0; i < 4; i++) {
         int j = (i + 1) % 4;
-        bias = base;
+        bias = base - 36;
         grad(m, outside[i], outside[j], inner[j], inner[i], i == 0 ? rim : dim(metal, .45),
              i == 0 ? metal : DARK);
+        bias = base - 48;
         grad(m, inner[i], inner[j], hole[j], hole[i], i == 0 ? metal : dim(metal, .75),
              i == 2 ? mix(metal, spill(ch), .18) : metal);
         V a = lerp(hole[i], center, .038), b = lerp(hole[j], center, .038);
         a.z = b.z = p.z - e;
+        bias = base - 24;
         grad(BRUSH, hole[i], hole[j], b, a, i == 2 ? rim : DARK, DARK);
     }
-    bias = base + sw * .126;
+    bias = base + 32;
     for (int i = 0; i < 4; i++)
         front(BRUSH, delta(p, x - 1 + i * sw / 4, y - 1, -e - 12), sw / 4 + 2, sh + 2, 0x04080d,
               0x0c1218);
-    bias = base - 9;
+    bias = base;
     tube(ch, center, sw * .955, sh * .94, lum, detail);
+    anchor = NULL;
     bias = base - w * .05;
     glow(delta(center, 0, -sh * .38, 40), sw * 1.36, h * .42,
          dim(spill(ch), .13 * lum * (1 - enter)), -20);
+    anchor = &center;
     if (side) {
         float a = x + sw + e, b = w - a - x * .77;
         V panel = delta(p, a, y, e + 2);
-        bias = base - w * .076;
+        bias = base - 64;
         front(CONTROL, panel, b, sh, wood ? 0xb07343 : 0x888888, wood ? 0x8b5430 : 0x707777);
     } else {
-        bias = base - w * .073;
+        bias = base - 64;
         front(TRIM, delta(p, x, h * .045, e + 5), sw, h * .105, 0x899293, 0x63707b);
     }
+    anchor = NULL;
     bias = base;
 }
 
@@ -1704,15 +1725,24 @@ static void rack(void)
         int h = j == 0 ? 70 : j == 1 ? 590 : 1330;
         for (int i = -7; i < bays; i++) {
             float x = i * 200;
-            bias = 110;
-            if (j == 0)
-                bias = 370;
-            block(GRAIN, v(x, h - 59, 0), 200, 59, 603, j == 0 ? 0x100d11 : 0x34241e, 0x140f12);
-            bias = -36;
+            /* Continuous planks, with no internal end caps. Split the
+               depth so the rear edge can't hide a set on the front. */
+            Color wood = j ? 0x34241e : 0x100d11;
+            bias = j ? -50 : 360;
+            cull = 1;
+            for (int k = 0; k < 3; k++) {
+                V p = v(x, h - 59, -201 * k), r = delta(p, 200, 0, 0);
+                if (cam.eye.y > h)
+                    ground(GRAIN, delta(p, 0, 59, 0), 200, 201, dim(wood, .7), wood);
+                else if (cam.eye.y < h - 59)
+                    grad(GRAIN, p, r, delta(r, 0, 0, -201), delta(p, 0, 0, -201), 0x080608, DARK);
+            }
+            cull = 0;
+            bias = -86;
             Color a = j == 0 ? 0x1c1317 : mix(0x3a261f, 0x6e4f3e, pool(x, 0, 1770, 1));
             ground(GRAIN, v(x, h, 163), 200, 163, dim(a, .61), a);
             front(GRAIN, v(x, h - 59, 163), 200, 59, a, 0x241b1c);
-            bias = -45;
+            bias = -105;
             front(GRAIN, v(x, h - 13, 166), 200, 11, 0x946f50, 0x3f342b);
         }
     }
@@ -1727,14 +1757,16 @@ static void rack(void)
             t.lum *= 1 - ease((tick - SWITCH_OFF - 8) / 7.f);
         bias = 0;
         if (i >= 6 && i < 9)
-            bias = 38;
+            bias = 205;
         tv(v(t.x, t.y, t.z), t.w, t.h, t.ch, t.kind, t.lum);
         V glowpoint = v(t.x + t.w * .45, t.y + 21, 113);
         glow(glowpoint, t.w * 1.37, 215, dim(spill(t.ch), t.lum * .52 * (1 - enter)), -486);
     }
     bias = 0;
+    bias = 90;
     for (int i = 0; i < 2; i++)
         block(BRUSH, v(i ? 1340 : -1390, 0, 144), 51, 2630, 122, 0x32464e, DARK);
+    bias = 0;
 }
 
 static void wall(float shift)
@@ -1805,7 +1837,9 @@ static void neon_strips(void)
 static void sign(void)
 {
     neon_strips();
+    bias = -525;
     block(BRICK, v(-1780, 2930, 1720), 2970, 576, 155, 0x381422, 0x170e19);
+    bias = 0;
     glow(v(-300, 3150, 1750), 5830, 2550,
          dim(0x650419, neon_light() * ease((cam.eye.z - 2600) / 960)), -1560);
     for (int i = 0; i < 6; i++) {
@@ -1816,7 +1850,9 @@ static void sign(void)
               0x808080, 0x808080, 0x808080, &active->neon, u, t, u + 20, t + 31, 4, 0);
         /* Mirror the letter below the road around a lowered sign origin.
            A narrow strip of the texture per ripple, offset in world X. */
-        bias = -1850;
+        /* The ripple is a virtual image under the road. Sort it
+           in front of even the nearest strip of wet asphalt. */
+        bias = -3100;
         for (int j = 0; j < 16; j++) {
             float dx = 37 * jb_sinf(2.43 * j + tick * .061f) + 31 * (rnd() - .5);
             V a = v(p.x + dx, -400 - j * 36, 1770);
@@ -1853,10 +1889,12 @@ static void storefront(void)
         float x = i == 0 ? -3000 : i == 1 ? -870 : i == 2 ? 493 : 1455;
         block(BRUSH, v(x, 310, 1640), i == 0 ? 152 : 87, 2090, 226, 0x873349, 0x171520);
     }
+    bias = -330;
     for (int i = 0; i < 3; i++) {
         block(BRUSH, v(-3020 + 1520 * i, 344, 1700), 1520, 86, 379, 0x684149, TEAL);
         block(BRUSH, v(-3020 + 1520 * i, 2290, 1640), 1520, 121, 260, 0x60152c, DARK);
     }
+    bias = -550;
     for (int i = 0; i < 26; i++) {
         V a = v(-4460 + 243 * i, 2760, 1530), b = delta(a, 0, -515, 655);
         Color c = i % 2 ? 0x741a36 : 0x361424;
@@ -1864,19 +1902,23 @@ static void storefront(void)
         front(BRUSH, delta(b, 0, -103, 0), 243, 103, dim(c, .52), c);
         strip(delta(b, 0, -104, 4), delta(b, 243, -104, 4), 13, 0xba3654, 0x4c0e24);
     }
+    bias = -360;
     for (int i = 0; i < 5; i++) {
         V a = v(-4670 + i * 1520, 3850, 1530);
         block(BRUSH, a, 835, 1220, 181, 0x30404b, DARK);
         front(PLAIN, delta(a, 55, 50, 32), 723, 1120, 0x0a1620, 0x060d14);
     }
+    bias = 0;
     if (cam.eye.z > 2600)
         sign();
     float transmission = ease((cam.eye.z - 2020) / 1920.f);
     blend = QTR;
-    bias = -275;
+    /* Stop the reflection at the actual mullions. */
+    const int left[] = {-2848, -783, 580}, right_edge[] = {-870, 493, 1455};
+    bias = -60;
     for (int i = 0; i < 3 && transmission > 0; i++)
-        front(GLINT, v(-2860 + 1460 * i, 430, GLASS_Z), 1450, 1720, dim(0x243f51, transmission),
-              dim(0x192632, transmission));
+        front(GLINT, v(left[i], 430, GLASS_Z), right_edge[i] - left[i], 1720,
+              dim(0x243f51, transmission), dim(0x192632, transmission));
     blend = 0;
     bias = 0;
     glow(v(-534, 1140, 1870), 4650, 2050, dim(0x1e3447, transmission), -685);
@@ -1991,6 +2033,8 @@ static void window_light(void)
         for (int i = 0; i < 159; i++) {
             float x = -1450 + 2860 * rnd();
             float y = 478 + 1680 * rnd() - .54f * (tick < PULL ? tick - WINDOW : tick - PULL);
+            if ((x > -918 && x < -783) || (x > 445 && x < 580) || y < 430)
+                continue;
             front(RAIN, v(x, y, 1714), 27 + i % 22, 35 + i % 63, 0, dim(ICE, light));
         }
         bias = 0;

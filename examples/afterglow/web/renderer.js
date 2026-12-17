@@ -9,7 +9,9 @@
 //                  enhanced view and the lens) to draw on THREADS threads
 //                  (afterglow_set_threads; the worker's own thread is the
 //                  first of each context's), THREADS one a core up to 8, or
-//                  ?threads=N (1 to 8) on the page's address;
+//                  up to 4 where the page says so (?cap=4: index.html on a
+//                  touch screen, where 8 threads would start 21 Workers),
+//                  or ?threads=N (1 to 8) on the page's address;
 //   single-threaded  elsewhere, or with one thread, or when the threaded
 //                  module cannot load (afterglow-threads.js missing or
 //                  failing as it loads, or its factory throwing) or has not
@@ -21,15 +23,18 @@
 // loads the module alone, which then waits for its thread's work. The
 // renders block this worker while its threads draw, which a Worker may do
 // (a page may not). self.afterglowThreads says which it took (1:
-// single-threaded), for the checks (web/check-browser.cjs).
+// single-threaded), for worker.js to tell the page and for the checks
+// (web/check-browser.cjs).
 'use strict';
 if (/^em-pthread/.test(self.name)) {
   importScripts('afterglow-threads.js');
 } else {
   (() => {
     const MAX = 8, DEADLINE_MS = 15000;
-    const asked = Number(new URLSearchParams(location.search).get('threads'));
-    const cores = Math.max(1, Math.min(navigator.hardwareConcurrency || 1, MAX));
+    const search = new URLSearchParams(location.search);
+    const asked = Number(search.get('threads'));
+    const cap = Math.max(1, Math.min(Math.floor(Number(search.get('cap'))) || MAX, MAX));
+    const cores = Math.max(1, Math.min(navigator.hardwareConcurrency || 1, cap));
     const threads = Number.isInteger(asked) && asked >= 1 && asked <= MAX ? asked : cores;
     const single = () => {
       self.afterglowThreads = 1;

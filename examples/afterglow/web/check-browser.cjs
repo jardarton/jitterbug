@@ -29,6 +29,8 @@
 //      renderer worker itself: the factory then never settles, and
 //      renderer.js's 15 s deadline takes over): single-threaded, frames
 //      still matching.
+// Each time the page's footer says which it took (#backend: "threads: N"
+// or "single-threaded").
 // Then check-player.cjs, the player's own test (every switch, mode,
 // chapter, hint, the audio and the phone layout, 60 canvas readbacks
 // against expected.txt), on the page served isolated (threaded), on the
@@ -137,10 +139,11 @@ async function state() {
   if (!shown || !renderer) return {};
   const page = JSON.parse(await js(`JSON.stringify({isolated: self.crossOriginIsolated,
     loads: Number(sessionStorage.getItem("check-loads")), frame, mode,
-    digest: el('digest').textContent})`));
+    digest: el('digest').textContent, backend: el('backend').textContent})`));
   const worker = JSON.parse(await js(`JSON.stringify({threads: self.afterglowThreads,
     isolated: self.crossOriginIsolated})`, rendererSession));
-  page.matches = page.digest === expected[(page.mode === 3 ? 2 : page.mode === 1 ? 1 : 0) * 2220 + page.frame];
+  page.matches = page.digest === expected[(page.mode === 3 ? 2 : page.mode === 1 ? 1 : 0) * 2220 + page.frame] &&
+    page.backend === (worker.threads > 1 ? "threads: " + worker.threads : "single-threaded");
   return { page, worker };
 }
 async function load(url) {

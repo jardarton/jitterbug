@@ -183,6 +183,12 @@ async function test() {
         }
     }
     console.log('Guided default, all chapters, 60 guided and plain hash labels and canvas readbacks passed');
+    await mode(3);
+    for (const n of [239,240,299,300,359,360,419,420]) {
+        await seek(n);
+        await verify(n,0);
+    }
+    console.log('All four Guided resolution transitions passed');
     const copy = `new Uint32Array(el('low').getContext('2d').getImageData(0,0,320,240).data.buffer)`;
     for (let i=0;i<10;i++) {
         const n=await js('tips['+i+'][1]');
@@ -225,6 +231,20 @@ async function test() {
         await verify(n,m ? 3 : 1);
         console.log(id,'changed pixels and restored them');
     }
+    // The inspection uses the current Enhanced resolution even outside
+    // the circular crop. Check scanout and the independent ID plane.
+    await mode(1);
+    for (const n of [797,798,876,982,983]) {
+        await seek(n);
+        await verify(n,3);
+    }
+    await seek(876);
+    await click('#ids');
+    assert.equal(await js("el('high').width"),960);
+    assert.equal(await js("el('high').height"),720);
+    await click('#ids');
+    await verify(876,3);
+    console.log('Enhanced lens boundaries, 3x surround and 3x IDs passed');
     await click('summary');
     await mode(2);
     await seek(655);

@@ -249,14 +249,14 @@ elseif(NOT TOOLCHAIN AND NOT CMAKE_HOST_APPLE AND NOT _text MATCHES "\\$<LINK_ON
   message(FATAL_ERROR "${_targets}: the static library does not bring libm")
 endif()
 # jitterbug::vulkan brings jitterbug::jitterbug, and a static one the
-# dynamic loader's library (dlopen) too.
+# dynamic loader's library (dlopen) too, which macOS has in its C library.
 if(VULKAN)
   file(READ ${_cmakedir}/jitterbugVulkanTargets.cmake _text)
   # The WebAssembly stub (TOOLCHAIN) opens nothing: jitterbug alone.
-  if((SHARED OR TOOLCHAIN)
+  if((SHARED OR TOOLCHAIN OR CMAKE_HOST_APPLE)
       AND NOT _text MATCHES "INTERFACE_LINK_LIBRARIES \"jitterbug::jitterbug\"\n")
     message(FATAL_ERROR "jitterbugVulkanTargets.cmake: the library links more than jitterbug")
-  elseif(NOT SHARED AND NOT TOOLCHAIN
+  elseif(NOT SHARED AND NOT TOOLCHAIN AND NOT CMAKE_HOST_APPLE
       AND NOT _text MATCHES "INTERFACE_LINK_LIBRARIES \"jitterbug::jitterbug;\\\\?\\$<LINK_ONLY:dl>\"")
     message(FATAL_ERROR "jitterbugVulkanTargets.cmake: the static library does not bring "
       "jitterbug and libdl")

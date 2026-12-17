@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/banner.png" alt="A frame from Afterglow, the jitterbug showcase reel, split diagonally between the 1x PlayStation look and the 4x enhanced look">
+  <img src="docs/images/banner.png" alt="Afterglow frame 1980 split diagonally between jitterbug's 1x PlayStation look (left) and 4x enhanced look (right) across three TVs showing live kelp, sunset and aurora worlds">
 </p>
 
 <p align="center">
-  <strong><a href="https://jardarton.github.io/jitterbug/">Watch Afterglow live</a></strong> — the 74-second showcase reel rendered by jitterbug as WebAssembly in your browser (multi-threaded where cross-origin isolated, with automatic single-threaded fallback), with every PlayStation GPU artefact switchable live. The <a href="https://jardarton.github.io/jitterbug/archipelago/">archipelago demo</a> is still there too.
+  <strong><a href="https://jardarton.github.io/jitterbug/">Watch Afterglow live in your browser</a></strong> — a 74-second continuous camera take through a rainy-night TV repair shop rendered in WebAssembly by jitterbug, with live PlayStation GPU switches and native-hash verification (the <a href="https://jardarton.github.io/jitterbug/archipelago/">archipelago demo</a> remains at <code>/archipelago/</code>).
 </p>
 
 **jitterbug** is a standalone C99/C11 PlayStation 1 (PS1 / PSX) software renderer — with an optional Vulkan compute backend that draws the exact same pixels — for new PS1-style games, homebrew, and native ports or clean-room reimplementations. It is a renderer, not an engine: it renders headlessly to an RGBA8 frame buffer with no GPU or window required, so you bring your own game loop, window, input and audio — or drop it straight into SDL3, raylib, a browser canvas or automated visual tests.
@@ -67,7 +67,7 @@ int main(void)
 }
 ```
 
-For a 3D lit scene see [first-light](examples/first-light/README.md) (and [the archipelago demo](examples/demo/README.md), which runs [live on the web](https://jardarton.github.io/jitterbug/archipelago/), and [Afterglow](examples/afterglow/README.md), the [live](https://jardarton.github.io/jitterbug/) showcase reel); for raw GP0/GP1/GTE packets and the rest of the library see the [API tour](docs/api.md) and [include/jitterbug.h](include/jitterbug.h).
+For a 3D lit scene see [first-light](examples/first-light/README.md), [Afterglow](examples/afterglow/README.md) (the [live showcase reel](https://jardarton.github.io/jitterbug/)) and [the archipelago demo](examples/demo/README.md) (the regression and benchmark scene, [live at `/archipelago/`](https://jardarton.github.io/jitterbug/archipelago/)); for raw GP0/GP1/GTE packets and the rest of the library see the [API tour](docs/api.md) and [include/jitterbug.h](include/jitterbug.h).
 
 ## Quick start
 
@@ -112,7 +112,7 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 - [Agent skill](skills/jitterbug/SKILL.md) — concise guide for coding agents using jitterbug and `jb-view`
 - [Conformance](docs/conformance.md) & [Hardware probe](docs/probe.md) — console evidence, fitted rules, open questions and the MIPS probe
 - [Determinism](docs/determinism.md) & [Performance](docs/performance.md) — cross-platform verification and benchmark numbers
-- [Examples](examples/demo/README.md) — the archipelago demo, [first-light](examples/first-light/README.md), [raylib-settings](examples/raylib-settings/README.md) and [sort-debug](examples/sort-debug/README.md)
+- [Examples](examples/afterglow/README.md) — [Afterglow](examples/afterglow/README.md), [the archipelago demo](examples/demo/README.md), [first-light](examples/first-light/README.md), [raylib-settings](examples/raylib-settings/README.md) and [sort-debug](examples/sort-debug/README.md)
 - [Testing](docs/testing.md), [Contributing](CONTRIBUTING.md) & [Todo](todo.md) — test suite, philosophy, rules and roadmap
 - [Changelog](CHANGELOG.md) & [Security](SECURITY.md) — release history and vulnerability reporting
 

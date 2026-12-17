@@ -28,7 +28,7 @@ function air() {
                      (.48 + .46 * outside) * (pane - bass)) +
            room * (.84 * (body - bass) + 1.4 * (bass - wind)) +
            rush * (1.5 * (body - wind) + .52 * (pane - body)) +
-           snow * (.38 * (n - rain) + .56 * (hiss - body));
+           snow * (.19 * (n - rain) + .62 * (hiss - body));
   };
 }
 function renderSecond(c, second) {
@@ -39,7 +39,7 @@ function renderSecond(c, second) {
   const strike = c.strike / c.fps, interval = c.interval / c.fps;
   const through = c.through / c.fps, pull = c.pull / c.fps;
   const off = c.off / c.fps, end = c.title / c.fps;
-  let gate = 0, bank = 0;
+  let gate = 0, bank = 0, strikeNoise = 0;
   for (let i = -rate / 8; i < rate; ++i) {
     const sample = second * rate + i, t = sample / rate;
     if (sample < 0 || t >= end) continue;
@@ -60,6 +60,7 @@ function renderSecond(c, second) {
       smooth((t - burst[0]/c.fps)*230) * smooth((burst[1]/c.fps - t)*60) *
       (.89 + .11 * sin(turn * 59.94 * t)) : 0;
     const nl = noise(2*sample), nr = noise(2*sample+1);
+    strikeNoise += .48 * (nl - strikeNoise);
     let l = airL(nl, outside, shower, room, rush, snow);
     let r = airR(nr, outside, shower, room, rush, snow);
 
@@ -69,9 +70,10 @@ function renderSecond(c, second) {
     const age = t - slot * .25 - .083 * (noise(key+1) + 1);
     if (age >= 0 && age < .08 && noise(key+2) > -.06) {
       const pitch = 1080 + 530 * noise(key+3);
-      const drop = (.15 + .85 * outside) * (.115 + .052 * noise(key+4)) *
+      const drop = (.15 + .85 * outside) * (.105 + .043 * noise(key+4)) *
+        smooth(age * 1000) * smooth((.08 - age) * 250) *
         (sin(turn * age * (pitch + 5600 * age)) * exp(-80 * age) +
-         1.4 * (nl + nr) * exp(-550 * age));
+         .87 * (nl + nr) * exp(-440 * age));
       l += drop * (1 - .86 * noise(key+5));
       r += drop * (1 + .86 * noise(key+5));
     }
@@ -85,8 +87,9 @@ function renderSecond(c, second) {
     const ignition = t - strike, letter = floor(ignition / interval);
     if (letter >= 0 && letter < 6) {
       const dt = ignition - letter * interval;
-      buzz += .34 * (nl + .55*sin(turn * (1810 + 67*letter)*dt)) * exp(-240*dt) +
-              .094 * sin(phase*8) * exp(-19*dt);
+      buzz += smooth(dt * 920) *
+        (.29 * (strikeNoise + .55*sin(turn * (1810 + 67*letter)*dt)) * exp(-195*dt) +
+         .094 * sin(phase*8) * exp(-19*dt));
     }
     l += buzz * (1 - pan);
     r += buzz * (1 + pan);
@@ -96,12 +99,13 @@ function renderSecond(c, second) {
     const dt = Math.max(0, t - off);
     const fan = room * (.049*sin(phase*2+.4) + .033*sin(turn*99.41*t) +
                        .025*sin(turn*150.3*t) + .017*sin(turn*200*t+.1));
-    const whine = (.0016 * room + .0011 * smooth(t-off+1)) *
-        sin(turn * (15734*t - 8700*dt*dt)) * exp(-7 * dt);
-    const relay = t < off ? 0 :
-        .46 * (nl + .65*sin(turn*2430*dt)) * exp(-250*dt) +
+    // Keep the flyback just audible without a steady piercing line.
+    const whine = (.00047 * room + .00065 * smooth(t-off+1)) *
+        sin(turn * (15734*t - 8700*dt*dt) + .55*sin(2.3*t)) * exp(-7 * dt);
+    const relay = smooth(dt * 1200) * (
+        .39 * (strikeNoise + .65*sin(turn*2430*dt)) * exp(-225*dt) +
         .25 * sin(turn*390*dt) * exp(-64*dt) +
-        .018 * sin(turn * (3220*dt - 2030*dt*dt)) * exp(-6*dt);
+        .018 * sin(turn * (3220*dt - 2030*dt*dt)) * exp(-6*dt));
     const mono = fan + whine + relay;
     const gain = .84 * smooth(t*4) * smooth((end-t)/1.32);
     if (i >= 0) {

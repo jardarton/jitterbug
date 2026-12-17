@@ -59,11 +59,11 @@ for s in $scales; do
     args=()
     [ "$s" = 1 ] || args=(--scale "$s" tests/seed/scaled)
     mkdir -p "$work/old$s" "$work/new$s"
-    replay "$work/old$s.log" "$old" "${args[@]}" --dump "$work/old$s" --sequence "${traces[@]}"
+    replay "$work/old$s.log" "$old" ${args[@]+"${args[@]}"} --dump "$work/old$s" --sequence "${traces[@]}"
     echo "== sequence${args[*]:+ at ${s}x}"
-    replay "$work/new$s.log" "$new" "${args[@]}" --dump "$work/new$s" --compare "$work/old$s" \
+    replay "$work/new$s.log" "$new" ${args[@]+"${args[@]}"} --dump "$work/new$s" --compare "$work/old$s" \
         --sequence "${traces[@]}"
-    n=$(find "$work/old$s" -name '*.raw' | wc -l)
+    n=$(find "$work/old$s" -name '*.raw' | wc -l | tr -d ' ')
     [ "$n" -gt 0 ] || die "no dumps from $old at ${s}x"
     diff <(cd "$work/old$s" && ls) <(cd "$work/new$s" && ls) >/dev/null ||
         die "the two runs at ${s}x dumped different sets of images"

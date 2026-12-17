@@ -91,7 +91,7 @@ if(EMSCRIPTEN)
   set(_afterglow_exports
     _render,_afterglow_prepare,_afterglow_shutdown,_afterglow_hash,_afterglow_records,_afterglow_primitives,_afterglow_ids,_afterglow_set_threads)
   set(_afterglow_module_options
-    --no-entry -sEXPORTED_FUNCTIONS=${_afterglow_exports} -sEXPORTED_RUNTIME_METHODS=HEAPU8
+    --no-entry -sEXPORTED_FUNCTIONS=${_afterglow_exports} -sEXPORTED_RUNTIME_METHODS=HEAPU8,wasmMemory
     -sMODULARIZE=1 -sEXPORT_NAME=Afterglow -sENVIRONMENT=web,node,worker -sFILESYSTEM=0
     -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=64MB -sSTACK_SIZE=1MB)
   add_executable(afterglow-web afterglow.c)

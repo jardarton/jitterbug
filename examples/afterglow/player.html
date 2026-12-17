@@ -308,11 +308,13 @@ function fill() {
 }
 worker.onmessage = ({data}) => {
   busy=false;
-  if (data.error) return failed(data.error);
+  // Without a serial: the renderer did not start.
+  if (data.error && data.serial===undefined) return failed(data.error);
   if (data.ready) {
     ready=true;
     URL.revokeObjectURL(workerURL);
   } else if (data.serial===serial) {
+    if (data.error) return failed(data.error);
     if (pending) {
       pending=false;
       present(data);

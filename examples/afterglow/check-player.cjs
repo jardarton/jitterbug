@@ -248,6 +248,13 @@ async function test() {
     await click('#ids');
     await verify(876,3);
     console.log('Enhanced lens boundaries, 3x surround and 3x IDs passed');
+    // A renderer error from a request a seek has made obsolete is dropped:
+    // no verdict, playback state as it was, and the next seek is drawn.
+    await js(`worker.onmessage({data:{serial:serial-1,frame:876,error:'Error: stale'}})`);
+    assert.notEqual(await js("el('verdict').textContent"),'Error: stale');
+    await seek(982);
+    await verify(982,3);
+    console.log('A stale renderer error is dropped');
     await click('summary');
     await mode(2);
     await seek(655);

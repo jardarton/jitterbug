@@ -2887,6 +2887,9 @@ if(JB_HAVE_VULKAN AND _jb_vk_tests AND NOT JB_VK_TEST_SUITE STREQUAL "SHARED")
         add_test(NAME ${_api}_vk COMMAND test_${_api}_vk --short)
         list(APPEND _jb_vk_api ${_api}_vk)
       endforeach()
+      # api_png and api_png_vk write the same files (api_png_*.png, in
+      # the tests' directory): never at once.
+      set_tests_properties(api_png api_png_vk PROPERTIES RESOURCE_LOCK api_png_files)
       if(JB_THREADS)
         add_test(NAME console_scene_4t_vk
           COMMAND test_console_scene_vk --threads 4

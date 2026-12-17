@@ -92,11 +92,15 @@ undo() {
 }
 cp -r "$cand"/. "$stage"/ || undo "copying the candidate beside tests/seed failed"
 diff -r "$cand" "$stage" >/dev/null || undo "the copy beside tests/seed differs from the candidate"
-chmod --reference="$src" "$stage" || undo "chmod failed"
+# tests/seed's mode (GNU stat, else BSD's: macOS).
+mode=$(stat -c %a "$src" 2>/dev/null || stat -f %Lp "$src") || undo "reading the mode of tests/seed failed"
+chmod "$mode" "$stage" || undo "chmod failed"
 [ ! -e "$prev" ] || undo "$prev exists"
-mv -T "$src" "$prev" || undo "moving tests/seed aside failed"
-if ! mv -T "$stage" "$src"; then
-    mv -T "$prev" "$src" || { echo "tests/seed is at $prev: move it back by hand"; exit 1; }
+# Plain renames (no GNU mv -T): neither target exists, so neither is taken
+# for a directory to move into.
+mv "$src" "$prev" || undo "moving tests/seed aside failed"
+if [ -e "$src" ] || ! mv "$stage" "$src"; then
+    [ ! -e "$src" ] && mv "$prev" "$src" || { echo "tests/seed is at $prev: move it back by hand"; exit 1; }
     undo "moving the candidate into place failed"
 fi
 rm -rf "$prev"

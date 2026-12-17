@@ -969,6 +969,14 @@ static int rec_scale(const jbi_vk *s, int k)
  * 13.5 us at 1x (spans 8 and 1) and 4.5 us scaled. The weights below
  * follow those, rounded up: a full submission (JBI_VK_BATCH_WORK, 2^24)
  * is then about 30 ms of serial drawing there and 90 ms of tiled drawing.
+ * Tiled, a perspective-correct record weighs by its span (tiled_weight),
+ * in either pass, never by the serial 1x factor: through 0.9.3 a 1x one
+ * weighed 32 (64 with depth), four times what it costs, which cut one
+ * 1x dispatch into several, each a strip of the screen, and on the Apple
+ * M4's ten cores made heavy perspective-correct scenes slower at 1x than
+ * at 2x (docs/performance.md). A depth sharing the triangle's W plane
+ * (depth_share) adds a quarter; one evaluated on its own, its span's
+ * weight again.
  * Transfers count too, a unit a pixel moved (JBI_VK_WORK_MOVE: a copy of
  * all of an 8x plane, 33.5 million pixels, took 6 ms there, a quarter of
  * that), four a pixel of a serial copy (transfer.c, copy_plane), and are
@@ -982,12 +990,14 @@ static int rec_scale(const jbi_vk *s, int k)
  * 2^24: the largest, a bin of 128, is a hundred-and-twenty-eighth of it.
  */
 enum {
-    WORK_SERIAL = 256, /* a pixel drawn serially, against one tiled */
-    WORK_SCALED = 4,   /* in the scaled pass, drawn serially */
-    WORK_PERSP_1X = 32, /* perspective-correct, at 1x */
-    WORK_PERSP = 8,     /* perspective-correct, in the scaled pass */
+    WORK_SERIAL = 256,  /* a pixel drawn serially, against one tiled */
+    WORK_SCALED = 4,    /* in the scaled pass, drawn serially */
+    WORK_PERSP_1X = 32, /* perspective-correct, drawn serially at 1x */
+    WORK_PERSP = 8,     /* perspective-correct, scaled serially or tiled at span 1 */
 };
 
+/* Weight for a serially drawn record (draw_serial): WORK_SCALED applies
+   separately in draw_serial, so 1x (32) and scaled (4 x 8) weigh alike. */
 static uint64_t persp_weight(const jbi_rec_draw *d, int scaled)
 {
     /* a triangle's interpolated depth (depth export) costs as a
@@ -999,21 +1009,65 @@ static uint64_t persp_weight(const jbi_rec_draw *d, int scaled)
     return z * (scaled ? WORK_PERSP : WORK_PERSP_1X);
 }
 
+/* Tiled perspective-correct weight per bin pixel from a record's span:
+   8 at span 1 (measured tiled: eight times affine at span 1, twice at 8),
+   scaling down for larger spans instead of charging the serial 1x factor
+   (WORK_PERSP_1X = 32) on tiled 1x dispatches. */
+static uint64_t tiled_span_weight(int span)
+{
+    if (span <= 1)
+        return WORK_PERSP;
+    if (span <= 2)
+        return 5;
+    if (span <= 4)
+        return 3;
+    return 2;
+}
+
+/* Weight for a queued record drawn tiled (tiled_work), in either pass. */
+static uint64_t tiled_weight(const jbi_vk *s, const uint32_t *rec, int scaled)
+{
+    jbi_rec_draw d;
+    uint64_t w = 0;
+    int persp, zinterp;
+
+    if (rec[0] == JBI_PRIM_FILL)
+        return 1;
+    memcpy(&d, rec, sizeof d);
+    if (d.kind != JBI_PRIM_TRI)
+        return 1;
+    persp = (d.mode & JBI_RM_PERSP) != 0;
+    zinterp = (d.mode & JBI_RM_ZINTERP) != 0;
+    if (!persp && !zinterp)
+        return 1;
+    if (persp) {
+        size_t off = scaled ? offsetof(jbi_htri_rec, persp) : offsetof(jbi_tri_rec, persp);
+        jbi_persp_rec pr;
+
+        memcpy(&pr, (const uint8_t *)rec + off, sizeof pr);
+        w = tiled_span_weight(pr.span);
+    }
+    if (zinterp) {
+        jbi_depth_rec zr;
+
+        memcpy(&zr, rec + (scaled ? HTRI_WORDS : TRI_WORDS), sizeof zr);
+        if (persp && zr.w.pad > 0 &&
+            (scaled || s->dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU))
+            w += (w + 3) / 4;
+        else
+            w += tiled_span_weight(zr.w.span);
+    }
+    return w;
+}
+
 /* A queued record's work, drawn tiled: its bins' pixels. */
 static uint64_t tiled_work(const jbi_vk *s, int k, uint32_t bins)
 {
     const uint32_t *rec = s->recs + s->rec_at[k];
     int scaled = (s->rec_flags[k] & REC_SCALED) != 0;
     int shift = jbi_vk_bin_shift(rec_scale(s, k));
-    uint64_t w = 1;
 
-    if (rec[0] != JBI_PRIM_FILL) {
-        jbi_rec_draw d;
-
-        memcpy(&d, rec, sizeof d);
-        w = persp_weight(&d, scaled);
-    }
-    return ((uint64_t)bins << (2 * shift)) * w;
+    return ((uint64_t)bins << (2 * shift)) * tiled_weight(s, rec, scaled);
 }
 
 /*

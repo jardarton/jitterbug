@@ -31,8 +31,9 @@ enum {
     RETURN = 2070,
     RETUNE = 559,
     RETUNE_END = RETUNE + 8,
-    FIRST_STRIKE = 10,
-    STRIKE_INTERVAL = 11,
+    FIRST_STRIKE = 15,
+    STRIKE_INTERVAL = 15,
+    BURNING = FIRST_STRIKE + 6 * STRIKE_INTERVAL,
     GLASS_Z = 1710,
     SWITCH_OFF = 2100,
     TITLE = 2148,
@@ -716,8 +717,8 @@ typedef struct {
 } Key;
 static const Key rail[] = {{0, {2110, 787, 9140}, {-1210, 1285, 1500}, 332},
                            {120, {1760, 843, 8040}, {-1030, 1490, 1500}, 330},
-                           {221, {986, 945, 6110}, {-540, 1825, 1370}, 323},
-                           {302, {338, 1110, 3880}, {-307, 1420, 680}, 279},
+                           {250, {986, 945, 6110}, {-540, 1825, 1370}, 323},
+                           {322, {338, 1110, 3880}, {-307, 1420, 680}, 279},
                            {390, {-132, 1275, 2020}, {-140, 1290, 0}, 235},
                            {450, {104, 1310, 1390}, {75, 1270, 0}, 213},
                            {516, {706, 1300, 1155}, {265, 1264, 0}, 211},
@@ -1772,7 +1773,7 @@ static void neon_strips(void)
     check(jb_set_draw_area(gpu, x, y, x + 63, y + 63));
     check(jb_set_draw_offset(gpu, x, y));
     jb_rect row = {.w = 64, .h = 32, .texture = src, .raw = 1, .u = src->u, .v = src->v};
-    if (tick < 79 || tick >= 2134) {
+    if (tick < BURNING || tick >= 2134) {
         row.w = 21;
         for (int i = 0; i < 6; i++) {
             uint16_t ramp[16];
@@ -2521,9 +2522,9 @@ static float envelope(int a, int b) { return ease((tick - a) / 12.f) * ease((b -
 enum { AFFINE_START = 567, AFFINE_END = 699, SPLIT_START = 1920, SPLIT_END = 2000 };
 static int resolution(void)
 {
-    if (tick < 184 || tick >= 265)
+    if (tick < 240 || tick >= 420)
         return 1;
-    return tick < 206 || tick >= 243 ? 2 : 3;
+    return tick < 300 || tick >= 360 ? 2 : 3;
 }
 
 static float split_position(int floor_split)
@@ -2539,8 +2540,9 @@ static void guide(void)
 {
     char text[40];
     snprintf(text, sizeof text, "internal resolution  %dx", resolution());
-    caption(15, 217, text, envelope(145, 294));
-    caption(15, 217, "5 live feeds rendered into VRAM", envelope(370, 490));
+    caption(15, 217, "1x  15-bit colour  4x4 dither", envelope(105, 239));
+    caption(15, 217, text, envelope(239, 456));
+    caption(15, 217, "5 live feeds rendered into VRAM", envelope(457, 558));
     caption(15, 217, "affine vs perspective-correct", envelope(567, 716));
     caption(15, 217, "6x inside the lens, 1x outside", envelope(800, 983));
     float a = envelope(1101, 1258);

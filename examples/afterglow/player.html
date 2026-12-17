@@ -190,7 +190,7 @@ const names = ['Neon','Window','TV wall','Bench','Live VRAM','Push in','Aurora',
 // A cue inside each segment also makes the experiment reproducible if the
 // viewer clicks during black, static, or the credits.
 const tips = [
-  ['cache',91,'CLUT cache','Watch AIR turn amber'],
+  ['cache',110,'CLUT cache','Watch AIR turn amber'],
   ['dither',190,'Dither','Look at the wet road'],
   ['perspective',633,'Perspective','Watch the floor tiles'],
   ['ids',882,'Draw IDs','See the valve geometry'],
@@ -320,7 +320,7 @@ worker.onmessage = ({data}) => {
       if (mode===3 && reserve && frame===0 && ahead.length<=32) {
         renderCost+=data.low.ms;
         if (ahead.length===32)
-          reserve=Math.round(Math.max(40,Math.min(210,40+(renderCost/32-17)*22)));
+          reserve=Math.round(Math.max(40,Math.min(210,70+(renderCost/32-17)*24)));
       }
     }
   }
@@ -362,8 +362,8 @@ function jump(to){
   renderCost=0;
   reserve=mode===0 && to===0 ? 18 : 0;
   if (mode===3) {
-    if (to<206) reserve=40;
-    else if (to<265) reserve=265-to;
+    if (to<150) reserve=40;
+    else if (to<420) reserve=Math.min(112,Math.ceil((420-to)*.58));
     else if (to>=530 && to<699) reserve=Math.min(85,Math.ceil((983-to)*.38));
     else if (to>=705 && to<983) reserve=Math.min(90,Math.ceil((983-to)*.43));
     else if (to>=1800 && to<2000) reserve=Math.min(68,Math.ceil((2000-to)*.83));
@@ -440,7 +440,7 @@ el('try').onclick=()=>{
     mode=0;
     options.forEach(c=>c.checked=c.defaultChecked);
   }
-  if (frame<79 || frame>=2134 || (shot===7 && frame<1754) ||
+  if (frame<105 || frame>=2134 || (shot===7 && frame<1754) ||
       (shot===2 && (frame<590 || frame>681)) || (shot===5 && frame>1500) || (shot===1 && frame>240)) frame=cue;
   el(id).checked=demoMode ? !el(id).defaultChecked : !was;
   preset(mode,false);

@@ -298,7 +298,7 @@ async function test() {
             fs.writeFileSync(path.join(out,m===3?'chromium-guided.json':'chromium-1.json'),JSON.stringify(rows));
             console.log('Startup lead',await js('loopCheck.warmup'),'ms');
             if (m===3) {
-                for(const [start,end] of [[184,265],[206,243],[567,699],[798,983],[1920,2000]]) {
+                for(const [start,end] of [[240,420],[300,360],[567,699],[798,983],[1920,2000]]) {
                     const span=rows[end-2][1]-rows[start-2][1];
                     const minimum=Math.min(...rows.slice(start-1,end-1).map(r=>r[3]));
                     const ms=rows.slice(start-1,end-1).map(r=>r[2]);

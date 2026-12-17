@@ -1,6 +1,7 @@
 # A small subset of `nix flake check`: the clang build with its tests, and
 # the WebAssembly builds, single-threaded and with threads, with their
-# tests under Node. The full check stays the local one (CONTRIBUTING.md).
+# tests under Node; and on macOS (Apple silicon) the clang build with its
+# tests. The full check stays the local one (CONTRIBUTING.md).
 # On main, the demo page is published too: packages.demo-web, both of its
 # modules (demo.js, and demo-threads.js for an isolated page) and the
 # service worker that isolates it on GitHub Pages (coi-serviceworker.js).
@@ -35,6 +36,22 @@ jobs:
           ulimit -s unlimited
           nix build -L --no-link .#checks.x86_64-linux.clang .#checks.x86_64-linux.wasm \
             .#checks.x86_64-linux.wasm-threads
+
+  # macOS on Apple silicon (aarch64-darwin): the clang build of the software
+  # renderer and its tests, natively (the flake's withVulkan: no Vulkan
+  # backend there yet).
+  check-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.34.9/install
+      - run: sysctl -n machdep.cpu.brand_string hw.ncpu
+      # As much stack as macOS allows (it refuses unlimited).
+      - run: |
+          ulimit -s "$(ulimit -Hs)"
+          nix build -L --no-link .#checks.aarch64-darwin.clang
 
   pages:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

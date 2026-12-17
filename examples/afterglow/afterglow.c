@@ -889,7 +889,8 @@ static void patch(V a, V b, V c, V d, Color ca, Color cb, Color cc, Color cd, co
     /* Cull whole faces behind the eye and outside the view before
        submitting to the GTE. Leave intersecting edges to its clipper. */
     int wide_floor = tex == &pattern[VINYL] && (switches & WIDE);
-    int outside = wide_floor ? 63 : 31;
+    int lens = active == &magnified;
+    int outside = lens ? 991 : wide_floor ? 63 : 31;
     int hw = active == &magnified ? LR / 2 + 3 : 164;
     /* The large floor faces can straddle the eye while entirely below
        the last scanline. Reject them at the actual bottom of the view. */
@@ -898,7 +899,13 @@ static void patch(V a, V b, V c, V d, Color ca, Color cb, Color cc, Color cd, co
         V d = sub(p[i], cam.eye);
         float z = jb_vec3_dot(d, forward), x = jb_vec3_dot(d, right) * cam.projection,
               y = jb_vec3_dot(d, up) * cam.projection;
-        outside &= (z < cam.projection * .5f + 3) | ((x > hw * z) << 1) | ((x < -hw * z) << 2) |
+        /* Four more separating planes bound the circular mask.
+           41 = ceil(sqrt(2) * 26) plus four pixels of GTE margin. */
+        int corners = 0;
+        if (lens)
+            corners = ((x + y > 41 * z) << 6) | ((x - y > 41 * z) << 7) |
+                      ((y - x > 41 * z) << 8) | ((-x - y > 41 * z) << 9);
+        outside &= corners | (z < cam.projection * .5f + 3) | ((x > hw * z) << 1) | ((x < -hw * z) << 2) |
                    ((y > hh * z) << 3) | ((y < -hh * z) << 4) |
                    /* The 16:9 crop ends 90 pixels below centre. A tile
                       straddling the eye can miss the bottom-right corner
@@ -2135,6 +2142,12 @@ static void joint(V p, float size, Color shade)
         jb_draw_billboard(gpu, &hinge);
 }
 
+static void lamp_light(V center)
+{
+    glow(delta(center, 0, -18, 32), 485, 424, 0xb7560f, -119);
+    glow(delta(center, 73, -190, 34), 612, 544, 0x8c3c0c, -225);
+}
+
 static void lamp(void)
 {
     V base = desk(-493, 0, -107), mid = desk(-549, 349, -45), top = desk(-348, 479, -22);
@@ -2165,8 +2178,7 @@ static void lamp(void)
     bias = -10;
     disc(center, mul(x, 102), mul(z, 102), 0xffd580, 0xa95416, 8);
     bias = 0;
-    glow(delta(center, 0, -18, 32), 485, 424, 0xb7560f, -119);
-    glow(delta(center, 73, -190, 34), 612, 544, 0x8c3c0c, -225);
+    lamp_light(center);
 }
 
 static void valve(V p, float radius, float h)
@@ -2299,24 +2311,26 @@ static void bench(void)
 {
     glow(desk(-275, 216, -840), 1620, 1450, 0x31180e, 0);
     glow(desk(491, 410, -826), 1230, 1170, 0x17415c, 0);
-    /* The knee space and two drawer pedestals come into view from the aisle. */
-    for (int side = 0; side < 2; side++) {
-        float x = side ? 290 : -955;
-        /* Recess the aisle pedestal and leave the top to the worktop.
-           Each drawer and pull sorts from the cabinet face. */
-        float z = side ? 263 : 408;
-        V face = desk(x + 167, -447, z);
-        bias = 380;
-        box(GRAIN, desk(x, -812, z), 334, 730, side ? 502 : 780, 0x513828, DARK, 0);
-        anchor = &face;
-        for (int j = 0; j < 4; j++) {
-            V p = desk(x + 9, -724 + 157 * j, z + 5);
-            bias = 360;
-            front(GRAIN, p, 316, 150, 0x50372a, 0x211920);
-            bias = 340;
-            front(BRUSH, delta(p, 107, 101, 5), 102, 19, 0x849494, 0x292429);
+    if (active != &magnified) {
+        /* The knee space and two drawer pedestals come into view from the aisle. */
+        for (int side = 0; side < 2; side++) {
+            float x = side ? 290 : -955;
+            /* Recess the aisle pedestal and leave the top to the worktop.
+               Each drawer and pull sorts from the cabinet face. */
+            float z = side ? 263 : 408;
+            V face = desk(x + 167, -447, z);
+            bias = 380;
+            box(GRAIN, desk(x, -812, z), 334, 730, side ? 502 : 780, 0x513828, DARK, 0);
+            anchor = &face;
+            for (int j = 0; j < 4; j++) {
+                V p = desk(x + 9, -724 + 157 * j, z + 5);
+                bias = 360;
+                front(GRAIN, p, 316, 150, 0x50372a, 0x211920);
+                bias = 340;
+                front(BRUSH, delta(p, 107, 101, 5), 102, 19, 0x849494, 0x292429);
+            }
+            anchor = NULL;
         }
-        anchor = NULL;
     }
     /* Close the exposed end of the worktop. From the floor its
        underside occludes the tools, from above the oak supports them. */
@@ -2342,6 +2356,14 @@ static void bench(void)
     for (int i = -5; i < 4; i++)
         front(GRAIN, desk(200 * i, -84, 462), 200, 84, 0x4a3124, DARK);
     bias = 0;
+    if (active == &magnified) {
+        /* The moving crop never reaches the lamp body, service shelf,
+           iron or mug. Keep the lamp spill on the valves and the oak. */
+        V center = add(desk(-348, 479, -22), mul(v(.53, -.82, .23), 117));
+        lamp_light(center);
+        chassis();
+        return;
+    }
     lamp();
     chassis();
     /* The service shelf hides the bracket top. Keep its front strip
@@ -2368,8 +2390,7 @@ static void bench(void)
     rod(b, delta(b, -78, 0, 27), 5, 6, 0xc1a47d);
     rod(lerp(a, b, .93), b, 16, 7, 0xb65f31);
     cable(a, delta(a, 307, 0, -51), delta(a, 114, 0, 234), 7, DARK);
-    if (active != &magnified)
-        magnifier();
+    magnifier();
 }
 
 /* Additive black writes the centred 24-sided stencil without changing RGB. */
@@ -2450,13 +2471,17 @@ static const uint8_t *composite(const uint8_t *ordinary, const uint8_t *lens, in
 {
     static uint32_t output[W * H * 8 * 8];
     float power = ease((tick - 797) / 12.f) * ease((983 - tick) / 13.f);
-    for (int y = 0; y < s * H; y++) {
-        uint32_t *row = output + y * W * s;
-        if (y % s)
-            memcpy(row, row - W * s, W * s * 4);
-        else
-            for (int x = 0; x < W * s; x++)
-                memcpy(row + x, ordinary + 4 * (y / s * W + x / s), 4);
+    if (scale == s) {
+        memcpy(output, ordinary, W * H * s * s * 4);
+    } else {
+        for (int y = 0; y < s * H; y++) {
+            uint32_t *row = output + y * W * s;
+            if (y % s)
+                memcpy(row, row - W * s, W * s * 4);
+            else
+                for (int x = 0; x < W * s; x++)
+                    memcpy(row + x, ordinary + 4 * (y / s * W + x / s), 4);
+        }
     }
     int coverage = 0;
     for (int y = 0; y < 2 * LR * s; y++) {
@@ -2709,8 +2734,8 @@ static const uint8_t *pass(int s, int flags)
     /* Only scanout resolution steps on the street. The same live
        224x168 programs go to each receiver at all three scales. */
     int street_step = (flags & GUIDED) && s > 1 && tick < WALL_MOVE;
-    setup(s == 1 || lens || street_step ? &main_view : &enhanced_view, lens || street_step ? 1 : s,
-          lens && s > 1 ? flags & ~(PRECISE | PERSPECTIVE) : flags);
+    int surround = street_step || (lens && (flags & GUIDED)) ? 1 : s;
+    setup(surround == 1 ? &main_view : &enhanced_view, surround, flags);
     /* The second side of the floor comparison changes just the shop's
        mapping. Reuse the five broadcasts drawn moments ago. */
     int reuse =
@@ -2722,7 +2747,10 @@ static const uint8_t *pass(int s, int flags)
             broadcast(SUNSET);
         else {
             int monitor = bench_visible(k);
-            int service = tick > 450 && tick < 1460 && monitor;
+            /* Outside the inspection the monitor shows the actual last
+               two feed buffers. Stage the wall/bench pair only as the
+               camera rises to read them, saving two full scene passes. */
+            int service = tick >= SERVICE && tick < 1460 && monitor;
             if (monitor && !service && parity) {
                 begin();
                 end("Align buffers");

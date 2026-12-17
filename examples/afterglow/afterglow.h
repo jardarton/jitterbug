@@ -24,7 +24,7 @@ void afterglow_prepare(void);
 uint64_t afterglow_hash(const uint8_t *pixels, int output_scale);
 int afterglow_records(void);
 int afterglow_primitives(void);
-/* Last opaque writer in the final pass. Bench IDs use the 1x surround. */
+/* Last opaque writer in the final pass. Bench IDs follow the surround scale. */
 const uint32_t *afterglow_ids(void);
 void afterglow_shutdown(void);
 

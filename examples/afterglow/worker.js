@@ -23,7 +23,6 @@ function pass(frame, flags, s, verify) {
   const buffer = engine.HEAPU8.buffer;
   let data, scale = size;
   if (flags & 64) {
-    if (frame >= 798 && frame <= 982) scale = 1;
     const ids = new Uint32Array(buffer,engine._afterglow_ids(),320*240*scale*scale);
     data = new Uint32Array(ids.length);
     for (let i = 0; i < ids.length; ++i) {

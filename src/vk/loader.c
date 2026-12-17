@@ -69,6 +69,18 @@ static void close_lib(void *lib)
     jbi_dynlib_close(lib);
 }
 
+/* jbi_dynlib_open_system's test of what its search finds: a Vulkan loader,
+   or MoltenVK, has vkGetInstanceProcAddr; a library of the name without
+   it is passed over (logged) for the next. */
+static int is_loader(void *user, void *lib, const char *path)
+{
+    if (entry_point(lib) != NULL)
+        return 1;
+    jbi_vk_log(user, "jitterbug: %s has no vkGetInstanceProcAddr: not a Vulkan loader; passed "
+                     "over", path);
+    return 0;
+}
+
 static int open_loader(jbi_vk_device *d, const char *name)
 {
     /* Not static: a table of pointers would be relocated data, which the
@@ -77,21 +89,25 @@ static int open_loader(jbi_vk_device *d, const char *name)
     const char *const names[] = {"vulkan-1.dll"};
 #elif defined(__APPLE__)
     const char *const names[] = {"libvulkan.1.dylib", "libvulkan.dylib"};
+    const char *const moltenvk[] = {"libMoltenVK.dylib"};
 #else
     const char *const names[] = {"libvulkan.so.1", "libvulkan.so"};
 #endif
     const char *said = names[0];
-    size_t i;
 
     /* The one named, by the options or JB_VULKAN_LOADER (include/
-       jitterbug_vk.h), as the platform finds a library; else the
-       platform's own by its names (on Windows, System32's alone; on macOS
-       where loaders are installed: dynlib.h), then the build's (CMake
+       jitterbug_vk.h), as the platform finds a library, and nothing else:
+       one that cannot be opened or is no loader fails. Else a search,
+       which takes the first library that is a loader (is_loader) and goes
+       past any that is not: the platform's own by its names (on Windows,
+       System32's alone; on macOS where loaders are installed, a bundled
+       one first: dynlib.h), then the build's (CMake
        JB_VULKAN_LOADER_DEFAULT): where the loader is on no library path,
        as in a Nix store. On macOS, with no loader anywhere, MoltenVK
        itself, which has vkGetInstanceProcAddr as a loader does and is
        often installed or bundled alone (Homebrew's molten-vk, an app's
-       Frameworks): its one device then, with no layers. */
+       Frameworks), searched for as the loader is: its one device then,
+       with no layers. */
     if (name != NULL) {
         d->lib = jbi_dynlib_open(name);
         said = name;
@@ -100,15 +116,20 @@ static int open_loader(jbi_vk_device *d, const char *name)
         if (said == NULL)
             said = "JB_VULKAN_LOADER's";
     } else {
-        for (i = 0; i < sizeof names / sizeof names[0] && d->lib == NULL; ++i)
-            d->lib = jbi_dynlib_open_system(names[i]);
+        d->lib = jbi_dynlib_open_system(names, sizeof names / sizeof names[0], is_loader, d);
 #ifdef JBI_VK_LOADER_DEFAULT
-        if (d->lib == NULL)
-            d->lib = jbi_dynlib_open(JBI_VK_LOADER_DEFAULT);
+        if (d->lib == NULL) {
+            void *lib = jbi_dynlib_open(JBI_VK_LOADER_DEFAULT);
+
+            if (lib != NULL && is_loader(d, lib, JBI_VK_LOADER_DEFAULT))
+                d->lib = lib;
+            else if (lib != NULL)
+                close_lib(lib);
+        }
 #endif
 #ifdef __APPLE__
         if (d->lib == NULL) {
-            d->lib = jbi_dynlib_open_system("libMoltenVK.dylib");
+            d->lib = jbi_dynlib_open_system(moltenvk, 1, is_loader, d);
             if (d->lib != NULL)
                 jbi_vk_log(d, "jitterbug: no Vulkan loader; MoltenVK opened directly");
         }

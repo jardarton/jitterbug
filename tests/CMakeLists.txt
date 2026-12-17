@@ -194,6 +194,16 @@ if(_jb_vk_tests)
       set(_jb_vk_expect_device --expect-device "${_jb_vk_device}")
     endif()
   endif()
+  # The loader the tests have (Vulkan_LIBRARY, else the build's
+  # JB_VULKAN_LOADER_DEFAULT), for the tests of the loader itself; none
+  # where Vulkan is MoltenVK alone, which the backend then opens itself
+  # (src/vk/loader.c).
+  set(_jb_vk_loader "")
+  if(Vulkan_LIBRARY AND NOT Vulkan_LIBRARY MATCHES "MoltenVK")
+    set(_jb_vk_loader "${Vulkan_LIBRARY}")
+  elseif(NOT JB_VULKAN_LOADER_DEFAULT STREQUAL "")
+    set(_jb_vk_loader "${JB_VULKAN_LOADER_DEFAULT}")
+  endif()
   set(_jb_vk_env_mod "")
   if(Vulkan_LIBRARY)
     get_filename_component(_jb_vk_loader_dir "${Vulkan_LIBRARY}" DIRECTORY)
@@ -521,6 +531,40 @@ if(TARGET jitterbug_vk)
     if(_jb_vk_env_mod)
       set_tests_properties(${_jb_vk_api_tests} PROPERTIES ENVIRONMENT_MODIFICATION
         "${_jb_vk_env_mod}")
+    endif()
+
+    # api_backend_not_a_loader: a library named as the loader is by its
+    # first name, with no vkGetInstanceProcAddr (vk_not_a_loader.c), first
+    # on the library path: the backend's search opens it first, passes
+    # over it (logged) and goes on to the real loader by its other name
+    # (or the build's default), on which the tests' device works.
+    if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND NOT _jb_vk_loader STREQUAL "")
+      if(APPLE)
+        set(_jb_first libvulkan.1.dylib)
+        set(_jb_second libvulkan.dylib)
+        set(_jb_path_var DYLD_LIBRARY_PATH)
+      else()
+        set(_jb_first libvulkan.so.1)
+        set(_jb_second libvulkan.so)
+        set(_jb_path_var LD_LIBRARY_PATH)
+      endif()
+      get_filename_component(_jb_loader_dir "${_jb_vk_loader}" DIRECTORY)
+      if(EXISTS "${_jb_loader_dir}/${_jb_second}" OR NOT JB_VULKAN_LOADER_DEFAULT STREQUAL "")
+        add_library(jb_vk_not_a_loader MODULE vk_not_a_loader.c)
+        set_target_properties(jb_vk_not_a_loader PROPERTIES
+          C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
+          PREFIX "" SUFFIX "" OUTPUT_NAME "${_jb_first}"
+          LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/not-a-loader")
+        add_test(NAME api_backend_not_a_loader COMMAND test_api_backend vulkan
+          "${_jb_vk_api_name}" "not a Vulkan loader; passed over")
+        set(_jb_mod ${_jb_vk_env_mod}
+          "${_jb_path_var}=path_list_prepend:$<TARGET_FILE_DIR:jb_vk_not_a_loader>")
+        set_tests_properties(api_backend_not_a_loader PROPERTIES
+          ENVIRONMENT "${_jb_vk_api_env}" ENVIRONMENT_MODIFICATION "${_jb_mod}"
+          FAIL_REGULAR_EXPRESSION "Vulkan validation error")
+      else()
+        message(STATUS "No ${_jb_second} beside ${_jb_vk_loader}: api_backend_not_a_loader not built")
+      endif()
     endif()
   endif()
 endif()

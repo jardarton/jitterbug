@@ -42,8 +42,9 @@
  *     that is not there: the field wins over it, and NULL or "" are
  *     JB_ERROR_UNSUPPORTED.
  *
- *   test_api_backend vulkan DEVICE
- *     Vulkan works here, on a device whose name contains DEVICE. Forced
+ *   test_api_backend vulkan DEVICE [TEXT]
+ *     Vulkan works here, on a device whose name contains DEVICE (and with
+ *     TEXT, each context's creation logs it). Forced
  *     and with backend_fallback, at 1x and 3x, the context is on Vulkan
  *     (jb_backend, and jb_backend_name with the device), and a scene drawn
  *     through the friendly and console levels gives the frame and the 1x
@@ -398,7 +399,7 @@ static void unavailable(const char *why, const char *devices)
 
 static void alloc_in_turn(long made);
 
-static void vulkan(const char *device)
+static void vulkan(const char *device, const char *said)
 {
     char what[400];
     int scales[2] = {1, 3};
@@ -434,6 +435,10 @@ static void vulkan(const char *device)
                   1);
             snprintf(what, sizeof what, "%dx %s: no fallback said", s, mode);
             check(what, has("instead"), 0);
+            if (said != NULL) {
+                snprintf(what, sizeof what, "%dx %s: said \"%s\"", s, mode, said);
+                check(what, has(said), 1);
+            }
             got = scene(jb);
             snprintf(what, sizeof what, "%dx %s: the software backend's pixels", s, mode);
             check(what, got != 0 && got == want, 1);
@@ -1063,8 +1068,8 @@ int main(int argc, char **argv)
     }
     if ((argc == 3 || argc == 4) && strcmp(argv[1], "unavailable") == 0) {
         unavailable(argv[2], argc == 4 ? argv[3] : NULL);
-    } else if (argc == 3 && strcmp(argv[1], "vulkan") == 0) {
-        vulkan(argv[2]);
+    } else if ((argc == 3 || argc == 4) && strcmp(argv[1], "vulkan") == 0) {
+        vulkan(argv[2], argc == 4 ? argv[3] : NULL);
     } else if ((argc == 3 || (argc == 4 && strcmp(argv[3], "env") == 0)) &&
                strcmp(argv[1], "devices") == 0) {
         devices(argv[2], argc == 4);
@@ -1072,7 +1077,7 @@ int main(int argc, char **argv)
         fake(argv[2]);
     } else {
         fprintf(stderr, "usage: test_api_backend unavailable TEXT [none|COUNT|lacks:WHAT] | "
-                        "vulkan DEVICE | devices DEVICE [env] | fake SCENARIO | limit\n");
+                        "vulkan DEVICE [TEXT] | devices DEVICE [env] | fake SCENARIO | limit\n");
         return 2;
     }
     printf("api_backend %s: %d checks, %d failures\n", argv[1], checks, failures);

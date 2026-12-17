@@ -105,15 +105,16 @@ static int module_in(HMODULE lib, const wchar_t *dir, UINT n)
 }
 
 /*
- * By its full path in the system directory (GetSystemDirectoryW: System32,
- * which a 32-bit process on 64-bit Windows has redirected to SysWOW64 as
- * for any of its loads), not by its name alone, which would also take a
- * module of that name already loaded from anywhere (say one a program
- * named by JB_VULKAN_LOADER first); and kept only if the module loaded
- * is that file (GetModuleFileNameW: in System32, or for a 32-bit process
- * SysWOW64), else let go.
+ * The file `name` in the system directory, by its full path
+ * (GetSystemDirectoryW: System32, which a 32-bit process on 64-bit
+ * Windows has redirected to SysWOW64 as for any of its loads), not by its
+ * name alone, which would also take a module of that name already loaded
+ * from anywhere (say one a program named by JB_VULKAN_LOADER first); and
+ * kept only if the module loaded is that file (GetModuleFileNameW: in
+ * System32, or for a 32-bit process SysWOW64), else let go. Not pinned
+ * yet: NULL if it is not there.
  */
-void *jbi_dynlib_open_system(const char *name)
+static HMODULE open_system(const char *name)
 {
     wchar_t dir[MAX_PATH + 1], wow[MAX_PATH + 1], path[2 * MAX_PATH + 2];
     UINT n = GetSystemDirectoryW(dir, MAX_PATH + 1), nw = 0;
@@ -135,7 +136,27 @@ void *jbi_dynlib_open_system(const char *name)
         FreeLibrary(lib);
         return NULL;
     }
-    return pinned(lib);
+    return lib;
+}
+
+void *jbi_dynlib_open_system(const char *const *names, size_t n, jbi_dynlib_accept accept,
+                             void *user)
+{
+    for (size_t i = 0; i < n; ++i) {
+        HMODULE lib = open_system(names[i]);
+        void *kept;
+
+        if (lib == NULL)
+            continue;
+        if (!accept(user, (void *)lib, names[i])) {
+            FreeLibrary(lib);
+            continue;
+        }
+        kept = pinned(lib);
+        if (kept != NULL)
+            return kept;
+    }
+    return NULL;
 }
 
 int jbi_dynlib_open_env(const char *var, void **lib)
@@ -175,46 +196,74 @@ void *jbi_dynlib_open(const char *name)
     return dlopen(name, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
 }
 
+/* The library at path if accept takes it, else NULL, closed again. */
+static void *take(const char *path, jbi_dynlib_accept accept, void *user)
+{
+    void *lib = jbi_dynlib_open(path);
+
+    if (lib != NULL && !accept(user, lib, path)) {
+        dlclose(lib);
+        lib = NULL;
+    }
+    return lib;
+}
+
 #ifdef __APPLE__
 /*
- * On macOS, by the places a loader is installed, never by the name alone:
+ * On macOS, by the places a library is installed, never by the name alone:
  * dyld (macOS 27) looks for a bare name in the current directory, the
  * program's LC_RPATHs and /usr/lib alone (and DYLD_LIBRARY_PATH and
  * DYLD_FALLBACK_LIBRARY_PATH where set), so it would take a library of
  * that name from whatever directory the program was started in and miss
- * every usual install. In order: @rpath/name, the LC_RPATHs of the program
- * and of jitterbug_vk where shared (an app bundle's Contents/Frameworks,
- * and DYLD_LIBRARY_PATH, which dyld tries first for any path, as the
- * Vulkan SDK's setup-env.sh sets it); /usr/local/lib (the LunarG Vulkan
- * SDK's system install, and Homebrew on Intel); /opt/homebrew/lib
- * (Homebrew on Apple silicon).
+ * every usual install. Directory by directory, every name in each before
+ * the next directory, so that where a library is wins over what it is
+ * called:
+ *   1. @rpath: the LC_RPATHs of the program and of jitterbug_vk where
+ *      shared, such as an app bundle's Contents/Frameworks (a library
+ *      bundled with the program wins over any installed), and
+ *      DYLD_LIBRARY_PATH, which dyld tries first for any path, as the
+ *      Vulkan SDK's setup-env.sh sets it;
+ *   2. /usr/local/lib: the LunarG Vulkan SDK's system install, and
+ *      Homebrew on Intel;
+ *   3. /opt/homebrew/lib: Homebrew on Apple silicon.
  */
-void *jbi_dynlib_open_system(const char *name)
+void *jbi_dynlib_open_system(const char *const *names, size_t n, jbi_dynlib_accept accept,
+                             void *user)
 {
     /* Not static: a table of pointers would be relocated data, which the
        library keeps none of (tests/exports.cmake). */
     const char *const dirs[] = {"@rpath/", "/usr/local/lib/", "/opt/homebrew/lib/"};
     char path[256];
-    size_t n = strlen(name);
 
     for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i) {
         size_t d = strlen(dirs[i]);
-        void *lib;
 
-        if (d + n >= sizeof path)
-            continue;
-        memcpy(path, dirs[i], d);
-        memcpy(path + d, name, n + 1);
-        lib = jbi_dynlib_open(path);
-        if (lib != NULL)
-            return lib;
+        for (size_t k = 0; k < n; ++k) {
+            size_t len = strlen(names[k]);
+            void *lib;
+
+            if (d + len >= sizeof path)
+                continue;
+            memcpy(path, dirs[i], d);
+            memcpy(path + d, names[k], len + 1);
+            lib = take(path, accept, user);
+            if (lib != NULL)
+                return lib;
+        }
     }
     return NULL;
 }
 #else
-void *jbi_dynlib_open_system(const char *name)
+void *jbi_dynlib_open_system(const char *const *names, size_t n, jbi_dynlib_accept accept,
+                             void *user)
 {
-    return jbi_dynlib_open(name);
+    for (size_t i = 0; i < n; ++i) {
+        void *lib = take(names[i], accept, user);
+
+        if (lib != NULL)
+            return lib;
+    }
+    return NULL;
 }
 #endif
 

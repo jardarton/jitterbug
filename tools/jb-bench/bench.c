@@ -76,6 +76,9 @@
 #include <unistd.h>
 #include <sys/utsname.h>
 #endif
+#ifdef __APPLE__
+#include <sys/sysctl.h> /* the CPU's name */
+#endif
 
 #include "workload.h"
 #ifdef JB_BENCH_VK
@@ -560,6 +563,19 @@ static void registry_string(const char *key, const char *value, char *out, DWORD
 }
 #endif
 
+#ifdef __APPLE__
+/* macOS has no /proc: the 1, 5 and 15 minute load averages (getloadavg). */
+static int load_average(char *line, size_t n)
+{
+    double avg[3];
+
+    if (getloadavg(avg, 3) != 3)
+        return 0;
+    snprintf(line, n, "%.2f %.2f %.2f", avg[0], avg[1], avg[2]);
+    return 1;
+}
+#endif
+
 static void print_machine(int markdown, int csv)
 {
     const char *lead = csv ? "# " : markdown ? "- " : "";
@@ -577,6 +593,15 @@ static void print_machine(int markdown, int csv)
                     cpu, sizeof cpu);
     if (cpu[0] == '\0')
         strcpy(cpu, "unknown");
+#endif
+#ifdef __APPLE__
+    {
+        size_t n = sizeof cpu - 1;
+
+        if (sysctlbyname("machdep.cpu.brand_string", cpu, &n, NULL, 0) != 0 || cpu[0] == '\0')
+            strcpy(cpu, "unknown");
+        cpu[sizeof cpu - 1] = '\0';
+    }
 #endif
     if ((fp = fopen("/proc/cpuinfo", "r")) != NULL) {
         while (fgets(line, sizeof line, fp) != NULL)
@@ -633,6 +658,10 @@ static void print_machine(int markdown, int csv)
         }
         fclose(fp);
     }
+#ifdef __APPLE__
+    if (load_average(line, sizeof line))
+        printf("%sload average before: %s\n", lead, line);
+#endif
 }
 
 static void print_load_after(int markdown, int csv)
@@ -640,6 +669,10 @@ static void print_load_after(int markdown, int csv)
     char line[256];
     FILE *fp = fopen("/proc/loadavg", "r");
 
+#ifdef __APPLE__
+    if (load_average(line, sizeof line))
+        printf("%sload average after: %s\n", csv ? "# " : markdown ? "- " : "", line);
+#endif
     if (fp == NULL)
         return;
     if (fgets(line, sizeof line, fp) != NULL) {

@@ -113,9 +113,12 @@
       programSources = lib.mapAttrsToList (_: i: "${i.rev}=${i}") (
         lib.filterAttrs (n: _: lib.hasPrefix "ps1-tests-" n) inputs
       );
+      # aarch64-darwin is macOS on Apple silicon: the software renderer,
+      # natively (withVulkan, below, for what it leaves out).
       supportedSystems = [
         "x86_64-linux"
         "aarch64-linux"
+        "aarch64-darwin"
       ];
       forAllSystems = f: lib.genAttrs supportedSystems (system: f nixpkgs.legacyPackages.${system});
 
@@ -144,6 +147,63 @@
         ];
       };
 
+      # Where the Vulkan backend is built and tested: Linux, against
+      # nixpkgs' loader, on Mesa's lavapipe with Khronos' validation layer.
+      # On macOS (aarch64-darwin) every build is without it (JB_VULKAN=OFF;
+      # no jitterbug_vk, no Vulkan test, no raylib-settings) until MoltenVK
+      # is wired in here: vulkanBuild below is what each build takes from
+      # it.
+      withVulkan = pkgs: pkgs.stdenv.hostPlatform.isLinux;
+      # The Vulkan loader the flake's builds open (JB_VULKAN_LOADER_DEFAULT:
+      # in the store, it is on no library path).
+      vulkanLoader = pkgs: "${pkgs.vulkan-loader}/lib/libvulkan.so.1";
+      # A build's Vulkan inputs and CMake flags: the backend, its tests on
+      # lavapipe (JB_VK_TEST_SUITE suite, unless null) and the loader;
+      # or, where there is no Vulkan (withVulkan), JB_VULKAN=OFF alone.
+      vulkanBuild =
+        pkgs:
+        {
+          suite ? null,
+        }:
+        if withVulkan pkgs then
+          {
+            nativeBuildInputs = [ pkgs.glslang ];
+            buildInputs = [
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+            ];
+            nativeCheckInputs = lib.optionals (suite != null) [ pkgs.vulkan-validation-layers ];
+            cmakeFlags = [
+              (lib.cmakeFeature "JB_VULKAN" "ON")
+            ]
+            ++ lib.optionals (suite != null) [
+              (lib.cmakeFeature "JB_VK_TEST_SUITE" suite)
+              (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
+              (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
+            ]
+            ++ [
+              (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" (vulkanLoader pkgs))
+            ];
+          }
+        else
+          {
+            nativeBuildInputs = [ ];
+            buildInputs = [ ];
+            nativeCheckInputs = [ ];
+            cmakeFlags = [ (lib.cmakeFeature "JB_VULKAN" "OFF") ];
+          };
+
+      # Where the conformance recorder runs (tools/conformance-record): Linux.
+      # It maps the console's I/O page at its own address, 1F801000h
+      # (src/mmio.c), which on macOS is inside the 4 GiB __PAGEZERO every
+      # arm64 program has. Elsewhere the builds test the ten programs
+      # whose lists are checked in, without the three fetched-only ones
+      # (fetchedLists is empty), and conformance-record and fuzz-diff,
+      # which read the recording, are left out.
+      hasRecorder = pkgs: pkgs.stdenv.hostPlatform.isLinux;
+      # JB_CONFORMANCE_FETCHED: the recording (conformanceLists), or none.
+      fetchedLists = pkgs: lib.optionalString (hasRecorder pkgs) "${conformanceLists pkgs}";
+
       # Mesa's software Vulkan driver, for tests without a GPU.
       lavapipeIcd =
         pkgs: "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
@@ -164,6 +224,14 @@
                    | if length == 0 then true else error("tests that re-bless: \(.)") end'
       '';
 
+      # The sanitized builds' compiler: clang, on macOS LLVM 22's. LLVM 21's
+      # AddressSanitizer runtime (nixpkgs' clang) hangs every program as it
+      # starts on macOS 27: its shadow memory set-up walks dyld's shared
+      # cache, which allocates (_Block_copy), and the allocation waits on
+      # the very initialisation that made it.
+      sanitizeStdenv =
+        pkgs: if pkgs.stdenv.hostPlatform.isDarwin then pkgs.llvmPackages_22.stdenv else pkgs.clangStdenv;
+
       # The library, built and tested. `nix flake check` builds it with each
       # compiler, with the sanitizers (docs/determinism.md, "Where it is
       # checked"), and as a shared library.
@@ -175,6 +243,11 @@
           shared ? false,
           vkSuite ? "FULL",
         }:
+        let
+          # The Vulkan backend's shaders are compiled to SPIR-V as it
+          # builds (glslang).
+          vulkan = vulkanBuild pkgs { suite = vkSuite; };
+        in
         stdenv.mkDerivation {
           pname = "jitterbug" + lib.optionalString sanitize "-sanitize" + lib.optionalString shared "-shared";
           inherit version src;
@@ -183,12 +256,9 @@
             pkgs.ninja
             # jitterbug.pc is checked as it is installed.
             pkgs.validatePkgConfig
-            # The Vulkan backend's shaders, compiled to SPIR-V as it builds.
-            pkgs.glslang
-          ];
-          buildInputs = [
-            pkgs.vulkan-headers
-            pkgs.vulkan-loader
+          ]
+          ++ vulkan.nativeBuildInputs;
+          buildInputs = vulkan.buildInputs ++ [
             # The examples' windows (built, not run, by the checks).
             pkgs.sdl3
           ];
@@ -203,15 +273,15 @@
             (lib.cmakeBool "JB_EXAMPLES" true)
             # jb-bench, for its --check (no timing in a check).
             (lib.cmakeBool "JB_TOOLS" true)
-            (lib.cmakeFeature "JB_VULKAN" "ON")
-            (lib.cmakeFeature "JB_VK_TEST_SUITE" vkSuite)
-            (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
-            (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
-            # The Vulkan loader, for programs that link jitterbug_vk: in
-            # the store, it is on no library path.
-            (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" "${pkgs.vulkan-loader}/lib/libvulkan.so.1")
-            # The conformance programs not in the repository (tests/conformance).
-            (lib.cmakeFeature "JB_CONFORMANCE_FETCHED" "${conformanceLists pkgs}")
+          ]
+          # The Vulkan backend and its tests on lavapipe; the loader, for
+          # programs that link jitterbug_vk (vulkanBuild).
+          ++ vulkan.cmakeFlags
+          # The conformance programs not in the repository (tests/conformance).
+          ++ lib.optionals (hasRecorder pkgs) [
+            (lib.cmakeFeature "JB_CONFORMANCE_FETCHED" (fetchedLists pkgs))
+          ]
+          ++ [
             # A probe_pty_* test without a pseudo-terminal fails here
             # rather than being skipped (the sandbox has one).
             (lib.cmakeBool "JB_REQUIRE_PTY" true)
@@ -242,11 +312,8 @@
             runHook postInstall
           '';
           doCheck = true;
-          nativeCheckInputs = [
-            pkgs.jq
-            # The Vulkan tests run with it (JB_VK_LAYER_PATH).
-            pkgs.vulkan-validation-layers
-          ];
+          # The Vulkan tests run with the validation layer (JB_VK_LAYER_PATH).
+          nativeCheckInputs = [ pkgs.jq ] ++ vulkan.nativeCheckInputs;
           # lavapipe wants somewhere to keep its shader cache.
           preCheck = ''
             export HOME=$TMPDIR
@@ -384,7 +451,7 @@
               -DJB_TOOLS=${if tests then "ON" else "OFF"} \
               -DJB_WASM_SIMD=${if simd then "ON" else "OFF"} \
               -DJB_WASM_THREADS=${if threads then "ON" else "OFF"} \
-              -DJB_CONFORMANCE_FETCHED=${conformanceLists pkgs}
+              -DJB_CONFORMANCE_FETCHED=${fetchedLists pkgs}
             runHook postConfigure
           '';
           buildPhase = ''
@@ -708,8 +775,13 @@
       # built against each through find_package, pkg-config (not wasm) and
       # add_subdirectory, and run, the Vulkan one with no loader (the stub
       # on wasm32) and on lavapipe.
+      # Where there is no Vulkan (withVulkan: macOS), all of it without the
+      # Vulkan backend.
       packageCheck =
         pkgs:
+        let
+          vulkan = withVulkan pkgs;
+        in
         pkgs.clangStdenv.mkDerivation {
           pname = "jitterbug-package";
           inherit version;
@@ -720,9 +792,9 @@
             pkgs.pkg-config
             pkgs.emscripten
             pkgs.nodejs
-            pkgs.glslang
-          ];
-          buildInputs = [ pkgs.vulkan-headers ];
+          ]
+          ++ lib.optionals vulkan [ pkgs.glslang ];
+          buildInputs = lib.optionals vulkan [ pkgs.vulkan-headers ];
           dontUseCmakeConfigure = true;
           buildPhase = ''
             runHook preBuild
@@ -731,7 +803,7 @@
             cmake --build build -j $NIX_BUILD_CORES
             ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES
             # The consumers on lavapipe, through the loader they open.
-            vulkan="-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"
+            vulkan="${lib.optionalString vulkan "-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"}"
             for shared in OFF ON; do
               cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-$shared -DSHARED=$shared $vulkan \
                 -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
@@ -772,8 +844,12 @@
       # (static, with the tools and the Vulkan backend) and the shared
       # library's build, through find_package and pkg-config, the Vulkan
       # consumer with no loader and on lavapipe.
+      # Without the Vulkan backend where there is none (withVulkan).
       packageNixCheck =
         pkgs:
+        let
+          vulkan = withVulkan pkgs;
+        in
         pkgs.clangStdenv.mkDerivation {
           pname = "jitterbug-package-nix";
           inherit version;
@@ -795,7 +871,7 @@
             export HOME=$TMPDIR
             # The packages open their own vulkan-loader (JB_VULKAN_LOADER_DEFAULT): the
             # consumers run on lavapipe with no library path.
-            vulkan="-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DLOADER_DEFAULT=ON"
+            vulkan="${lib.optionalString vulkan "-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DLOADER_DEFAULT=ON"}"
             cmake -DPREFIX=${jitterbug pkgs { }} -DTOOLS=ON $vulkan -DWORK=$TMPDIR/static \
               -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             cmake -DPREFIX=${
@@ -896,35 +972,53 @@
       # with the window (checks.jb-view): the library's builds have no
       # raylib, so their jb-view says it has none. Running the window needs
       # the system's OpenGL driver (on NixOS, /run/opengl-driver).
+      # On macOS (no withVulkan) without the Vulkan backend, and with no
+      # Xvfb: the build's user has no window server, so the window test
+      # is skipped there (77), as anywhere without a display.
       jbView =
         pkgs:
+        let
+          vulkan = withVulkan pkgs;
+        in
         pkgs.clangStdenv.mkDerivation {
           pname = "jb-view";
           inherit version src;
           nativeBuildInputs = [
             pkgs.cmake
             pkgs.ninja
-            pkgs.glslang
+          ]
+          ++ lib.optionals vulkan [ pkgs.glslang ]
+          ++ [
             # The JSON tests (jb_view_json*, and show's saved views').
             pkgs.python3
           ];
-          buildInputs = [
-            pkgs.vulkan-headers
-            pkgs.vulkan-loader
-            pkgs.raylib
-            pkgs.raygui
-          ];
+          buildInputs =
+            lib.optionals vulkan [
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+            ]
+            ++ [
+              pkgs.raylib
+              pkgs.raygui
+            ];
           cmakeFlags = [
             (lib.cmakeBool "JB_WERROR" true)
             (lib.cmakeBool "JB_TESTS" true)
             (lib.cmakeBool "JB_TOOLS" true)
             (lib.cmakeBool "JB_INSTALL" false)
             (lib.cmakeFeature "JB_VIEW_WINDOW" "ON")
-            (lib.cmakeFeature "JB_VULKAN" "ON")
-            (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
-            (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
-            (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" "${pkgs.vulkan-loader}/lib/libvulkan.so.1")
-          ];
+          ]
+          ++ (
+            if vulkan then
+              [
+                (lib.cmakeFeature "JB_VULKAN" "ON")
+                (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
+                (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
+                (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" (vulkanLoader pkgs))
+              ]
+            else
+              [ (lib.cmakeFeature "JB_VULKAN" "OFF") ]
+          );
           # jb-view and what its tests use (tools/jb-view/CMakeLists.txt).
           ninjaFlags = [
             "jb-view"
@@ -934,23 +1028,32 @@
             "test_jb_view_image"
           ];
           doCheck = true;
-          nativeCheckInputs = [
+          nativeCheckInputs = lib.optionals vulkan [
             pkgs.vulkan-validation-layers
             pkgs.xvfb-run
           ];
-          checkPhase = ''
-            runHook preCheck
-            export HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR
-            LD_LIBRARY_PATH=${pkgs.mesa}/lib __GLX_VENDOR_LIBRARY_NAME=mesa \
-              LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri \
-              xvfb-run -a -s "-screen 0 1600x1000x24" \
-              ctest -R '^jb_view_' --output-on-failure -j $NIX_BUILD_CORES 2>&1 | tee ctest.log
-            [ "''${PIPESTATUS[0]}" = 0 ]
-            # The window opened and showed the frames.
-            grep -Eq "jb_view_show_window +\.+ +Passed" ctest.log
-            grep -Eq "jb_view_show_vk +\.+ +Passed" ctest.log
-            runHook postCheck
-          '';
+          checkPhase =
+            if vulkan then
+              ''
+                runHook preCheck
+                export HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR
+                LD_LIBRARY_PATH=${pkgs.mesa}/lib __GLX_VENDOR_LIBRARY_NAME=mesa \
+                  LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri \
+                  xvfb-run -a -s "-screen 0 1600x1000x24" \
+                  ctest -R '^jb_view_' --output-on-failure -j $NIX_BUILD_CORES 2>&1 | tee ctest.log
+                [ "''${PIPESTATUS[0]}" = 0 ]
+                # The window opened and showed the frames.
+                grep -Eq "jb_view_show_window +\.+ +Passed" ctest.log
+                grep -Eq "jb_view_show_vk +\.+ +Passed" ctest.log
+                runHook postCheck
+              ''
+            else
+              ''
+                runHook preCheck
+                export HOME=$TMPDIR
+                ctest -R '^jb_view_' --output-on-failure -j $NIX_BUILD_CORES
+                runHook postCheck
+              '';
           installPhase = ''
             runHook preInstall
             install -Dm755 tools/jb-view/jb-view $out/bin/jb-view
@@ -1312,17 +1415,10 @@
           # examples/demo in a browser: the same with demo.js and
           # demo-threads.js.
           demo-web = webPage pkgs "demo";
-          # examples/raylib-settings (checks.raylib-settings).
-          raylib-settings = raylibSettings pkgs;
           # tools/jb-view with show's window (checks.jb-view).
           jb-view = jbView pkgs;
           # tools/jb-bench, Release (docs/performance.md).
           bench = bench pkgs;
-          # The conformance lists, recorded again, with the three that are not
-          # in the repository (tools/conformance-record; NOTICE.md in it).
-          conformance-lists = conformanceLists pkgs;
-          # The hardware probe for the console (tools/probe).
-          probe = probe pkgs;
           # The source release, jitterbug-VERSION.tar.gz (checks.package).
           source = sourceTarball pkgs;
           # The everyday check: a subset of checks, built in parallel by
@@ -1370,12 +1466,18 @@
                 # With threads (JB_WASM_THREADS): the multi-threaded tests
                 # under Node, on the pool of Workers the pages use.
                 "wasm-threads"
+              ]
+              # Where the recorder runs (hasRecorder; not on macOS):
+              ++ lib.optionals (hasRecorder pkgs) [
                 # jitterbug against psxstack's GPU on fixed seeds.
                 "fuzz-diff"
-                # The checked-in conformance lists and GTE cases are what
-                # the pinned sources make. Seconds: the recording itself
-                # is rebuilt only when tools/conformance-record changes.
+                # The checked-in conformance lists (and GTE cases, below)
+                # are what the pinned sources make. Seconds: the recording
+                # itself is rebuilt only when tools/conformance-record
+                # changes.
                 "conformance-record"
+              ]
+              ++ [
                 "gte-cases"
                 # jb-view with show's window (raylib and raygui): its tests,
                 # the show self-test on lavapipe and its window on Xvfb.
@@ -1386,6 +1488,21 @@
               ++ lib.optionals pkgs.stdenv.buildPlatform.isx86_64 [ "windows" ]
             ) self.checks.${pkgs.stdenv.hostPlatform.system}
           );
+        }
+        # examples/raylib-settings (checks.raylib-settings), which needs
+        # the Vulkan backend (withVulkan).
+        // lib.optionalAttrs (withVulkan pkgs) {
+          raylib-settings = raylibSettings pkgs;
+        }
+        # The hardware probe for the console (tools/probe): its MIPS cross
+        # toolchain, on Linux.
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          probe = probe pkgs;
+        }
+        # The conformance lists, recorded again, with the three that are not
+        # in the repository (tools/conformance-record; NOTICE.md in it).
+        // lib.optionalAttrs (hasRecorder pkgs) {
+          conformance-lists = conformanceLists pkgs;
         }
         # The Vulkan test programs for Windows x86-64, and run.ps1
         # (tools/windows): built on an x86-64 machine.
@@ -1404,7 +1521,10 @@
             stdenv = pkgs.gccStdenv;
             vkSuite = "HOST";
           };
-          sanitize = jitterbug pkgs { sanitize = true; };
+          sanitize = jitterbug pkgs {
+            stdenv = sanitizeStdenv pkgs;
+            sanitize = true;
+          };
           # A shared library: its exports are exactly the header's functions
           # (tests/exports.cmake).
           shared = jitterbug pkgs {
@@ -1428,11 +1548,6 @@
             tests = true;
             threads = true;
           };
-          # The conformance lists are what the recorder makes from the pinned
-          # sources (tools/conformance-record).
-          conformance-record = conformanceRecordCheck pkgs;
-          # jitterbug against psxstack's GPU (tools/fuzz-diff).
-          fuzz-diff = fuzzDiffCheck pkgs;
           # The GTE cases are what tools/gte-cases converts from the pin.
           gte-cases = gteCasesCheck pkgs;
           # The release tarball builds and tests offline, and installs a
@@ -1440,15 +1555,28 @@
           package = packageCheck pkgs;
           # The same through packages.default and the shared build.
           package-nix = packageNixCheck pkgs;
+          # jb-view with show's window, its tests run with the window on
+          # Xvfb (packages.jb-view; on macOS with no window server, the
+          # window test skipped).
+          jb-view = jbView pkgs;
+        }
+        # Linux: Chromium, and the Vulkan backend (withVulkan).
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           # The web pages in headless Chromium (not in hosted CI).
           browser-first-light = browserCheck pkgs "first-light";
           browser-demo = browserCheck pkgs "demo";
+        }
+        // lib.optionalAttrs (withVulkan pkgs) {
           # examples/raylib-settings built, and its settings layer tested
           # on lavapipe (packages.raylib-settings).
           raylib-settings = raylibSettings pkgs;
-          # jb-view with show's window, its tests run with the window on
-          # Xvfb (packages.jb-view).
-          jb-view = jbView pkgs;
+        }
+        // lib.optionalAttrs (hasRecorder pkgs) {
+          # The conformance lists are what the recorder makes from the pinned
+          # sources (tools/conformance-record).
+          conformance-record = conformanceRecordCheck pkgs;
+          # jitterbug against psxstack's GPU (tools/fuzz-diff).
+          fuzz-diff = fuzzDiffCheck pkgs;
         }
         # Determinism (docs/determinism.md): other optimisation levels;
         # x86-64-v3 and arm64 only on an x86-64 build machine, which builds
@@ -1470,42 +1598,47 @@
         }
       );
 
+      # On macOS: lldb for gdb, and no lavapipe nor probe toolchain (Linux's).
       devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          packages = [
-            pkgs.cmake
-            pkgs.ninja
-            pkgs.pkg-config
-            pkgs.clang
-            pkgs.clang-tools
-            pkgs.lld
-            pkgs.gdb
-            pkgs.python3
-            pkgs.sdl3
-            # examples/raylib-settings: raylib, and raygui (header-only).
-            pkgs.raylib
-            pkgs.raygui
-            # The web builds (examples/first-light/web, examples/demo/web)
-            # and their tests.
-            pkgs.emscripten
-            pkgs.nodejs
-            # The Vulkan backend (src/vk): headers, the loader its tests
-            # open, glslang for its shaders, the validation layer its tests
-            # run with, and tools to look at devices and SPIR-V.
-            pkgs.vulkan-headers
-            pkgs.vulkan-loader
-            pkgs.spirv-cross
-            pkgs.glslang
-            pkgs.vulkan-validation-layers
-            pkgs.vulkan-tools
-          ]
-          # The hardware probe's MIPS build (tools/probe/probe/psx/build.sh).
-          ++ probeToolchain pkgs;
-          # CMake reads these and runs the Vulkan tests on lavapipe, with
-          # the validation layer.
-          JB_LAVAPIPE_ICD = lavapipeIcd pkgs;
-          JB_VK_LAYER_PATH = validationLayers pkgs;
-        };
+        default = pkgs.mkShell (
+          {
+            packages = [
+              pkgs.cmake
+              pkgs.ninja
+              pkgs.pkg-config
+              pkgs.clang
+              pkgs.clang-tools
+              pkgs.lld
+              (if pkgs.stdenv.hostPlatform.isLinux then pkgs.gdb else pkgs.lldb)
+              pkgs.python3
+              pkgs.sdl3
+              # examples/raylib-settings: raylib, and raygui (header-only).
+              pkgs.raylib
+              pkgs.raygui
+              # The web builds (examples/first-light/web, examples/demo/web)
+              # and their tests.
+              pkgs.emscripten
+              pkgs.nodejs
+              # The Vulkan backend (src/vk): headers, the loader its tests
+              # open, glslang for its shaders, the validation layer its tests
+              # run with, and tools to look at devices and SPIR-V.
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+              pkgs.spirv-cross
+              pkgs.glslang
+              pkgs.vulkan-validation-layers
+              pkgs.vulkan-tools
+            ]
+            # The hardware probe's MIPS build (tools/probe/probe/psx/build.sh).
+            ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux (probeToolchain pkgs);
+            # CMake reads these and runs the Vulkan tests on lavapipe, with
+            # the validation layer.
+            JB_VK_LAYER_PATH = validationLayers pkgs;
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            JB_LAVAPIPE_ICD = lavapipeIcd pkgs;
+          }
+        );
       });
     };
 }

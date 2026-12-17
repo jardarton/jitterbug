@@ -12,7 +12,8 @@
 }
 * { box-sizing: border-box }
 body { margin: 0; padding: 0 16px 10px }
-main { width: min(100%, 960px, max(590px, (100svh - 269px) * 4/3)); margin: auto }
+main { width: min(100%, 960px, max(590px, (100vh - 269px) * 4/3));
+  width: min(100%, 960px, max(590px, (100svh - 269px) * 4/3)); margin: auto }
 header, nav, section, footer, #modes, #chapters, summary { display: flex; align-items: center }
 header { height: 52px; gap: 13px }
 h1 { font-size: 15px; margin: 0; letter-spacing: .18em; font-weight: 650; text-transform: uppercase }
@@ -265,7 +266,8 @@ function present(packet) {
   seek.value = frame;
   seek.style.setProperty('--pos',frame/(lengthFrames-1)*100+'%');
   el('time').textContent = pad(Math.floor(frame/1800))+':'+pad(Math.floor(frame/30)%60);
-  const chapter = starts.findLastIndex(t=>frame>=t);
+  let chapter = starts.length-1;
+  while (chapter>0 && frame<starts[chapter]) chapter--;
   if (chapter !== shot) {
     shot = chapter;
     chapters.forEach((b,i) => {

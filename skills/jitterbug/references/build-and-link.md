@@ -108,7 +108,7 @@ target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 | `JB_THREADS` | `ON` | Worker threads for software rasterisation, large mesh draws and eligible `jb_frame` widening runs on both backends (`OFF` drops pthread dependency; forced by `JB_WASM_THREADS` under Emscripten). |
 | `JB_TOOLS` | `OFF` | Build/install `jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`. |
 | `JB_VIEW_WINDOW` | `AUTO` | `AUTO`, `ON`, or `OFF`. Build `jb-view show`'s interactive window when raylib 6 and raygui 5.0+ are found (`ON` is a fatal configure error if missing or under Emscripten; `AUTO` and `OFF` build headless under Emscripten). |
-| `JB_EXAMPLES` | `OFF` | Build `first-light`, `demo`, `header-images`, `sort-debug`, and (if raylib/raygui found) `raylib-settings`. |
+| `JB_EXAMPLES` | `OFF` | Build `first-light`, `demo`, `afterglow`, `header-images`, `sort-debug`, and (if raylib/raygui found) `raylib-settings`. |
 | `JB_TESTS` | `ON` top-level / `OFF` subproject | Build CTest suite (also builds `jb-tex`, `jb-mesh`, `jb-view`). |
 | `JB_INSTALL` | `ON` top-level / `OFF` subproject | Install libs, headers, CMake config, `.pc` files, licences, and tools. |
 | `JB_SANITIZE` | `OFF` | ASan + UBSan + `float-cast-overflow` for tests; **refuses `cmake --install`**. |

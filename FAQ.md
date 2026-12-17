@@ -4,7 +4,7 @@ Short answers to common questions about jitterbug, with links to the full docume
 
 ## What is jitterbug?
 
-jitterbug is a standalone C library that renders 3D and 2D graphics using the original PlayStation GPU's integer rasterisation rules, 1024x512 16-bit VRAM and fixed-point GTE geometry, designed for new games, prototypes and homebrew. It provides both a friendly 3D/2D API and a console-level GP0/GP1/GTE API in one C99 header ([include/jitterbug.h](include/jitterbug.h)), and returns an RGBA8 frame buffer. You can try the live WebAssembly demo at [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/).
+jitterbug is a standalone C library that renders 3D and 2D graphics using the original PlayStation GPU's integer rasterisation rules, 1024x512 16-bit VRAM and fixed-point GTE geometry, designed for new games, prototypes and homebrew. It provides both a friendly 3D/2D API and a console-level GP0/GP1/GTE API in one C99 header ([include/jitterbug.h](include/jitterbug.h)), and returns an RGBA8 frame buffer. You can watch the live WebAssembly showcase reel (**Afterglow**) at [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/) (and the sunset archipelago demo at [https://jardarton.github.io/jitterbug/archipelago/](https://jardarton.github.io/jitterbug/archipelago/)).
 
 ## Is it a game engine?
 
@@ -44,7 +44,7 @@ To see which draw actually won a pixel and why — its ID, label, bucket, `OTZ`,
 
 ## Can I use it with SDL, raylib, Godot or a browser canvas?
 
-Yes. `jb_frame` hands back a pointer to tightly packed `R, G, B, A` bytes (`A = 255` by default, or `0`/`255` coverage from VRAM bit 15 via `jb_set_frame_alpha`) with no windowing or graphics-API dependency, so you can upload it straight into an SDL3 streaming texture, a raylib texture, a Godot `ImageTexture`, a browser canvas `ImageData`, or any other surface. Both [examples/demo](examples/demo/README.md) and [examples/first-light](examples/first-light/README.md) include SDL3 and WebAssembly canvas front-ends, and [examples/raylib-settings](examples/raylib-settings/README.md) embeds `first-light` in raylib 6 with a live raygui settings menu and depth-tested 3D compositing. See [docs/getting-started.md](docs/getting-started.md).
+Yes. `jb_frame` hands back a pointer to tightly packed `R, G, B, A` bytes (`A = 255` by default, or `0`/`255` coverage from VRAM bit 15 via `jb_set_frame_alpha`) with no windowing or graphics-API dependency, so you can upload it straight into an SDL3 streaming texture, a raylib texture, a Godot `ImageTexture`, a browser canvas `ImageData`, or any other surface. [examples/afterglow](examples/afterglow/README.md) includes a WebAssembly canvas player, [examples/demo](examples/demo/README.md) and [examples/first-light](examples/first-light/README.md) include SDL3 and WebAssembly canvas front-ends, and [examples/raylib-settings](examples/raylib-settings/README.md) embeds `first-light` in raylib 6 with a live raygui settings menu and depth-tested 3D compositing. See [docs/getting-started.md](docs/getting-started.md).
 
 ## Can I composite jitterbug with a host 3D renderer?
 
@@ -77,7 +77,7 @@ Supported platforms and verification history:
 
 - **Linux (`x86_64-linux` and `aarch64-linux`):** native x86-64, cross-compiled arm64 under QEMU, and native arm64 in an Apple silicon NixOS virtual machine.
 - **macOS arm64 (`aarch64-darwin`, Apple silicon):** software renderer and Vulkan compute backend via MoltenVK, verified natively on an Apple M4 (Apple Clang 21 / Xcode 27.3 and the Nix flake's `aarch64-darwin` checks and opt-in GPU packages). Intel Macs (`x86_64-darwin`) are not built or tested.
-- **WebAssembly (Emscripten):** single-threaded by default and threaded with `JB_WASM_THREADS=ON`, with the published web demo running multi-threaded where cross-origin isolated and falling back to single-threaded elsewhere.
+- **WebAssembly (Emscripten):** single-threaded by default and threaded with `JB_WASM_THREADS=ON`, with the published WebAssembly pages (Afterglow and `/archipelago/`) running multi-threaded where cross-origin isolated and falling back to single-threaded elsewhere.
 - **Windows x86-64:** MinGW-w64 UCRT with software tests under Wine and native Windows 10 Vulkan runs on NVIDIA GTX 1050 Ti and Intel UHD Graphics 630, plus native MSVC 19.44 on Windows 10 (at 0.3.1), both using native Win32 threads.
 
 See [docs/determinism.md](docs/determinism.md), [docs/testing.md](docs/testing.md) and [todo.md](todo.md).

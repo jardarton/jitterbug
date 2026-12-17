@@ -1,14 +1,12 @@
 /* Afterglow. A midnight repair shop in shared PS1 VRAM. */
-#ifndef __EMSCRIPTEN__
+/* AFTERGLOW_MAIN: the art tool's own command line at the end (build.sh). */
+#ifdef AFTERGLOW_MAIN
 #define _POSIX_C_SOURCE 200809L
 #include <time.h>
 #endif
 #include "afterglow.h"
 #include <inttypes.h>
 #include <jitterbug.h>
-#ifndef __EMSCRIPTEN__
-#include "stb_image_write.h"
-#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -896,9 +894,9 @@ static void patch(V a, V b, V c, V d, Color ca, Color cb, Color cc, Color cd, co
        the last scanline. Reject them at the actual bottom of the view. */
     int hh = active == &magnified ? LR / 2 + 3 : tex == &pattern[VINYL] ? H / 2 : 124;
     for (int i = 0; i < n && outside; i++) {
-        V d = sub(p[i], cam.eye);
-        float z = jb_vec3_dot(d, forward), x = jb_vec3_dot(d, right) * cam.projection,
-              y = jb_vec3_dot(d, up) * cam.projection;
+        V to = sub(p[i], cam.eye);
+        float z = jb_vec3_dot(to, forward), x = jb_vec3_dot(to, right) * cam.projection,
+              y = jb_vec3_dot(to, up) * cam.projection;
         /* Four more separating planes bound the circular mask.
            41 = ceil(sqrt(2) * 26) plus four pixels of GTE margin. */
         int corners = 0;
@@ -2495,11 +2493,11 @@ static void snapshot(void)
     check(jb_vram_load(gpu, t->page_x + t->u, t->page_y + t->v, 224, 112, &thumb[0][0]));
 }
 
-#ifndef __EMSCRIPTEN__
-static void png(const char *name, int w, int h, int n, const void *data)
+#ifdef AFTERGLOW_MAIN
+static void png(const char *name, int w, int h, const uint8_t *data)
 {
-    if (!stbi_write_png(name, w, h, n, data, 0)) {
-        perror(name);
+    if (jb_png_write(name, data, w, h, 0) != JB_OK) {
+        fprintf(stderr, "%s: not written\n", name);
         exit(1);
     }
 }
@@ -2560,6 +2558,10 @@ static const uint8_t *composite(const uint8_t *ordinary, const uint8_t *lens, in
     return (const uint8_t *)output;
 }
 
+/* Integration: every context's thread count, 0 for the player's own. */
+static int forced_threads;
+void afterglow_set_threads(int n) { forced_threads = n; }
+
 static void setup(CameraBuffer *view, int s, int flags)
 {
     if (active)
@@ -2575,7 +2577,7 @@ static void setup(CameraBuffer *view, int s, int flags)
                          .scale = s,
                          .max_primitives = 8192,
                          .ot_size = 4096,
-                         .threads = s == 1 ? 2 : 8};
+                         .threads = forced_threads ? forced_threads : s == 1 ? 2 : 8};
         jb_result r;
         gpu = active->context = jb_create(&cfg, &r);
         if (!gpu) {
@@ -2928,7 +2930,7 @@ uint64_t afterglow_hash(const uint8_t *pixels, int s)
     return hash;
 }
 
-#ifndef __EMSCRIPTEN__
+#ifdef AFTERGLOW_MAIN
 static int preset(int s) { return DITHER | FOG | (s > 1 ? PRECISE | PERSPECTIVE : 0); }
 
 static int sequence(int guided, int s, const char *directory, int first, int step)
@@ -2963,7 +2965,7 @@ static int sequence(int guided, int s, const char *directory, int first, int ste
             char name[1024];
             if (snprintf(name, sizeof name, "%s/%03d.png", directory, t) >= (int)sizeof name)
                 return 1;
-            png(name, W * s, H * s, 4, pixels);
+            png(name, W * s, H * s, pixels);
         }
     }
     fprintf(stderr,

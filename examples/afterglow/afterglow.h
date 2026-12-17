@@ -27,5 +27,9 @@ int afterglow_primitives(void);
 /* Last opaque writer in the final pass. Bench IDs follow the surround scale. */
 const uint32_t *afterglow_ids(void);
 void afterglow_shutdown(void);
+/* Worker threads of every context created from now on (jb_config.threads);
+   0, the default, keeps the player's own (2 at 1x, 8 above). Call before
+   the first render or after afterglow_shutdown. */
+void afterglow_set_threads(int threads);
 
 #endif

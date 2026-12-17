@@ -13,19 +13,16 @@
 # the library keeps no global state). In the sanitizer build,
 # AddressSanitizer's own globals are not the library's, nor are the
 # copies of local initialisers it makes the compiler keep in read-only
-# data (__const.<function>.<variable>, in .data.rel.ro when they hold
-# pointers), which other builds build on the stack; on macOS the
-# compilers keep them so in every build, in __DATA,__const (made read-only
-# once relocated) under labels of their own: clang's
-# l___const.<function>.<variable>, GCC's lC<n>. Nor, on macOS,
-# are the unnamed source locations of UndefinedBehaviorSanitizer's checks
-# (which it writes as it reports): l___unnamed_<n> (__DATA), labels ELF
-# keeps out of its symbol table, or _MergedGlobals, where LLVM 22 at -O3
-# merges them. Every other build has no writable data at all.
-# The section symbols are not data either: ELF's .bss and .data, and
-# Mach-O's ltmp<n>, the label clang puts at the start of each section.
+# data (__const.<function>.<variable>, a name C cannot spell, in
+# .data.rel.ro or __DATA,__const when they hold pointers), which other
+# builds build on the stack (or on macOS keep under a label of the
+# compiler's own: jb_nm); nor, on macOS, are the source locations of
+# UndefinedBehaviorSanitizer's checks (which it writes as it reports;
+# jb_nm). Every other build has no writable data at all. The section
+# symbols are not data either: ELF's .bss and .data.
 #
-# On macOS (Mach-O) nm's lines are made like ELF's (jb_nm, below).
+# On macOS (Mach-O) nm's lines are made like ELF's, and the compilers'
+# own labels left out (jb_nm, below).
 if(NOT MACRO)
   set(MACRO JB_API)
 endif()
@@ -56,9 +53,16 @@ endif()
 # __const, the last the counterpart of ELF's .data.rel.ro; and common
 # symbols), T for code (__TEXT,__text), A for absolute, R for anything
 # else; lower case when not external, and only external ones for
-# <dynamic>. A C name's leading underscore is dropped; a name without one
-# (an assembler's own spelling) is kept as it is, so it is never taken for
-# a C name.
+# <dynamic>. Names are kept as Mach-O spells them: a C name with its
+# leading underscore (_c below), so an assembler's name without it is
+# never taken for one. Left out are the labels the compilers make, which
+# ELF keeps out of its symbol table, each only as they make it (no
+# underscore, not external, in its section): ltmp<n> (clang's at the start
+# of each section), the copies of local initialisers kept in
+# __DATA,__const in every build (clang's l___const.<function>.<variable>,
+# GCC's lC<n>) and, in the sanitizer build, the unnamed source locations
+# of UndefinedBehaviorSanitizer's checks (l___unnamed_<n> in __DATA, or
+# __MergedGlobals, where LLVM 22 at -O3 merges them).
 function(jb_nm out dynamic)
   if(NOT CMAKE_HOST_APPLE)
     set(_flags --defined-only)
@@ -91,8 +95,12 @@ function(jb_nm out dynamic)
     endif()
     set(_how "${CMAKE_MATCH_1}")
     set(_name "${CMAKE_MATCH_2}")
-    if(_name MATCHES "^_(.+)$")
-      set(_name "${CMAKE_MATCH_1}")
+    if(_how STREQUAL "non-external "
+        AND (_name MATCHES "^ltmp[0-9]+$"
+             OR (_where STREQUAL "__DATA,__const" AND _name MATCHES "^(l___const\\..+|lC[0-9]+)$")
+             OR (SANITIZED AND _where MATCHES "^__DATA,"
+                 AND _name MATCHES "^(l___unnamed_[0-9]+|__MergedGlobals(\\.[0-9]+)?)$")))
+      continue()
     endif()
     if(_where MATCHES "^__DATA" OR _where STREQUAL "common")
       set(_type D)
@@ -114,6 +122,16 @@ function(jb_nm out dynamic)
   set(${out} "${_made}" PARENT_SCOPE)
 endfunction()
 
+# A C name as the symbol table spells it: with Mach-O's leading underscore.
+set(_c "")
+if(CMAKE_HOST_APPLE)
+  set(_c "_")
+endif()
+set(_want "")
+foreach(_name ${_api})
+  list(APPEND _want "${_c}${_name}")
+endforeach()
+
 if(TYPE STREQUAL "SHARED_LIBRARY")
   jb_nm(_out ON)
   string(REPLACE "\n" ";" _lines "${_out}")
@@ -124,8 +142,8 @@ if(TYPE STREQUAL "SHARED_LIBRARY")
     endif()
   endforeach()
   list(SORT _exported)
-  if(NOT _exported STREQUAL _api)
-    message(FATAL_ERROR "${LIB} exports\n  ${_exported}\nbut the header declares\n  ${_api}")
+  if(NOT _exported STREQUAL _want)
+    message(FATAL_ERROR "${LIB} exports\n  ${_exported}\nbut the header declares\n  ${_want}")
   endif()
   message(STATUS "exports: the shared library exports exactly the ${_count} jb_ functions "
                  "the header declares")
@@ -137,21 +155,19 @@ else()
   foreach(_l ${_lines})
     if(_l MATCHES "^[0-9a-fA-F]+ [BbDd] (.+)$")
       set(_sym "${CMAKE_MATCH_1}")
-      if(NOT (_sym MATCHES "^\\.(bss|data)$"
-              OR (CMAKE_HOST_APPLE AND _sym MATCHES "^(ltmp[0-9]+|l___const\\..+|lC[0-9]+)$")
-              OR _sym MATCHES "^_+(odr_)?asan"
-              OR (SANITIZED AND _sym MATCHES "^__const\\.")
-              OR (SANITIZED AND CMAKE_HOST_APPLE AND _sym MATCHES "^(_MergedGlobals(\\.[0-9]+)?|l___unnamed_[0-9]+)$")))
+      if(NOT ((NOT CMAKE_HOST_APPLE AND _sym MATCHES "^\\.(bss|data)$")
+              OR _sym MATCHES "^${_c}_+(odr_)?asan"
+              OR (SANITIZED AND _sym MATCHES "^${_c}__const\\.")))
         list(APPEND _data "${_sym}")
       endif()
-    elseif(_l MATCHES "^[0-9a-fA-F]+ T (jb_.+)$")
+    elseif(_l MATCHES "^[0-9a-fA-F]+ T (${_c}jb_.+)$")
       list(APPEND _text ${CMAKE_MATCH_1})
     endif()
   endforeach()
   if(_data)
     message(FATAL_ERROR "${LIB} holds writable data: ${_data}")
   endif()
-  foreach(_name ${_api})
+  foreach(_name ${_want})
     if(NOT _name IN_LIST _text)
       message(FATAL_ERROR "${LIB} does not define ${_name}")
     endif()
@@ -165,7 +181,7 @@ if(ABSENT)
   jb_nm(_out OFF)
 endif()
 foreach(_sym ${ABSENT})
-  if(_out MATCHES "[0-9a-fA-F]+ [A-Za-z] ${_sym}\n")
+  if(_out MATCHES "[0-9a-fA-F]+ [A-Za-z] ${_c}${_sym}\n")
     message(FATAL_ERROR "${LIB} defines ${_sym}, which it must not")
   endif()
 endforeach()

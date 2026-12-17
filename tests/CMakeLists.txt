@@ -1377,16 +1377,23 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   endif()
   # exports_bites*: on macOS, where exports.cmake reads Mach-O, the check
-  # fails a library that exports an absolute symbol and writable data
-  # named without C's leading underscore (exports_bites.c), dylib and
-  # archive; exports_fixture* the same library without them passes.
+  # fails each of exports_bites.c's bad libraries, dylib and archive (the
+  # tests expect its message): with an absolute symbol and data named
+  # without C's leading underscore (exports_bites*), with jb_bites under
+  # that name alone (*_unprefixed*), and with writable data named like
+  # GCC's own labels (*_lc*). exports_fixture* pass the library as it is.
+  # (CMake wraps an error's long lines: the expected words may be split.)
   if(APPLE)
-    foreach(_jb_bites fixture bites)
+    foreach(_jb_bites fixture bites bites_unprefixed bites_lc)
       foreach(_jb_kind SHARED STATIC)
         set(_jb_t jb_exports_${_jb_bites}_${_jb_kind})
         add_library(${_jb_t} ${_jb_kind} exports_bites.c)
         if(_jb_bites STREQUAL "bites")
-          target_compile_definitions(${_jb_t} PRIVATE JB_BITES)
+          target_compile_definitions(${_jb_t} PRIVATE JB_BITES_EXTRA)
+        elseif(_jb_bites STREQUAL "bites_unprefixed")
+          target_compile_definitions(${_jb_t} PRIVATE JB_BITES_UNPREFIXED)
+        elseif(_jb_bites STREQUAL "bites_lc")
+          target_compile_definitions(${_jb_t} PRIVATE JB_BITES_LC)
         endif()
         set(_jb_n exports_${_jb_bites})
         if(_jb_kind STREQUAL "STATIC")
@@ -1399,9 +1406,17 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
       endforeach()
     endforeach()
     set_tests_properties(exports_bites PROPERTIES
-      PASS_REGULAR_EXPRESSION "exports\n *absolute_extra;counter;jb_bites\n")
+      PASS_REGULAR_EXPRESSION "exports[ \n]+_absolute_extra;_jb_bites;counter\n")
     set_tests_properties(exports_bites_static PROPERTIES
-      PASS_REGULAR_EXPRESSION "holds writable data: counter\n")
+      PASS_REGULAR_EXPRESSION "holds[ \n]+writable[ \n]+data:[ \n]+counter\n")
+    set_tests_properties(exports_bites_unprefixed PROPERTIES
+      PASS_REGULAR_EXPRESSION "exports[ \n]+jb_bites[ \n]+but the header declares[ \n]+_jb_bites\n")
+    set_tests_properties(exports_bites_unprefixed_static PROPERTIES
+      PASS_REGULAR_EXPRESSION "does[ \n]+not[ \n]+define[ \n]+_jb_bites\n")
+    set_tests_properties(exports_bites_lc PROPERTIES
+      PASS_REGULAR_EXPRESSION "exports[ \n]+_jb_bites;_lC42\n")
+    set_tests_properties(exports_bites_lc_static PROPERTIES
+      PASS_REGULAR_EXPRESSION "holds[ \n]+writable[ \n]+data:[ \n]+_lC42;_lC43\n")
   endif()
   # libdeps: jitterbug refers to no Vulkan function and nothing of
   # jitterbug_vk, and (shared) needs neither libvulkan nor libjitterbug_vk;

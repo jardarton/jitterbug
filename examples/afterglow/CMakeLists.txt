@@ -7,14 +7,16 @@
 #   afterglow_record    rewrites expected.txt with the hashes the reel gives
 #                       now (cmake --build build --target afterglow_record)
 #   afterglow-web       the page's module: afterglow.js and .wasm, or with
-#                       JB_WASM_THREADS afterglow-threads.js and .wasm
-#                       (emscripten only)
+#                       JB_WASM_THREADS afterglow-threads.js and .wasm, also
+#                       copied into web/ (emscripten only)
 #   afterglow-page      the page itself (emscripten, without threads):
 #                       web/index.html, which loads its renderer worker
-#                       (web/renderer.js, then worker.js) and a module
-#                       beside it, and the
+#                       (web/renderer.js, then worker.js) and the module
+#                       beside it (web/afterglow.js; a threaded build's
+#                       web/afterglow-threads.js and .wasm may join them,
+#                       and without them the page takes one thread), and the
 #                       single file web/afterglow-offline.html, which carries
-#                       everything and also plays from file://
+#                       everything and also plays from file://. Serve web/.
 #   afterglow-tool      afterglow.c's own command line (AFTERGLOW_MAIN; the
 #                       art scripts build it with build.sh), under Node, for
 #                       the cues the page's sound follows (emscripten only)
@@ -104,6 +106,13 @@ if(EMSCRIPTEN)
   # Threaded, its pool is the size the renderer gives its factory
   # (Module.jbPoolSize, web/renderer.js).
   target_link_options(afterglow-web PRIVATE ${_afterglow_module_options} ${JB_WASM_PAGE_THREADS})
+  # Beside the page, which loads it from its own directory.
+  add_custom_command(TARGET afterglow-web POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/web
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:afterglow-web>
+      $<TARGET_FILE_DIR:afterglow-web>/$<TARGET_FILE_BASE_NAME:afterglow-web>.wasm
+      ${CMAKE_CURRENT_BINARY_DIR}/web/
+    VERBATIM)
 
   if(JB_TESTS)
     # The JavaScript's reader of expected.txt (web/reference.cjs, which
@@ -173,5 +182,12 @@ if(EMSCRIPTEN)
       ${_afterglow_web}/coi-serviceworker.js COPYONLY)
     configure_file(${PROJECT_SOURCE_DIR}/third_party/coi-serviceworker/LICENSE
       ${_afterglow_web}/coi-serviceworker.LICENSE COPYONLY)
+    if(JB_TESTS)
+      # The page as built: every file it loads is in web/, and web/'s own
+      # worker.js and afterglow.js draw frames that match expected.txt.
+      add_test(NAME afterglow_page
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} ${CMAKE_CURRENT_SOURCE_DIR}/web/test-page.cjs
+          ${_afterglow_web} ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
   endif()
 endif()

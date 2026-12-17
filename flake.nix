@@ -481,10 +481,16 @@
               ''
             else if page == "afterglow" then
               # Every 23rd frame of each run (as the ctest), from 0 and,
-              # threaded, from 11 on four threads a context.
+              # threaded, from 11 on four threads a context; the reader of
+              # expected.txt; and single-threaded the page as CMake leaves
+              # it in web/ (afterglow_page), which is what installs.
               ''
                 node examples/afterglow/web/test-module.cjs build/examples/afterglow/${module}.js \
                   examples/afterglow examples/afterglow/expected.txt 23 0
+                node examples/afterglow/web/test-reference.cjs examples/afterglow/expected.txt
+              ''
+              + lib.optionalString (!threads) ''
+                node examples/afterglow/web/test-page.cjs build/examples/afterglow/web examples/afterglow
               ''
               + lib.optionalString threads ''
                 node examples/afterglow/web/test-module.cjs build/examples/afterglow/${module}.js \
@@ -519,13 +525,13 @@
                 cp build/examples/${page}/${module}.{js,wasm} $out/
               ''
             else if page == "afterglow" then
-              # The served page and its renderer worker, and the single
-              # file (examples/afterglow/CMakeLists.txt, afterglow-page).
+              # The served page as CMake leaves it in web/ (afterglow-page:
+              # its renderer worker and module beside it, the service worker
+              # and the single file), without the cues it was made from.
               ''
-                cp build/examples/afterglow/web/{index.html,renderer.js,worker.js} $out/
+                cp build/examples/afterglow/web/{index.html,renderer.js,worker.js,afterglow.js,afterglow.wasm} $out/
                 cp build/examples/afterglow/web/{coi-serviceworker.js,coi-serviceworker.LICENSE} $out/
                 cp build/examples/afterglow/web/afterglow-offline.html $out/
-                cp build/examples/afterglow/afterglow.{js,wasm} $out/
               ''
             else
               ''

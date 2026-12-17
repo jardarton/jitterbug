@@ -41,6 +41,22 @@ node "$demo/check-player.cjs" --playthrough
 - `check-player.cjs` uses Chromium over a private DevTools pipe. Set `CHROMIUM` to override its executable. Omit `--playthrough` to skip both real-time loops. The player test also exercises every switch, the contextual hints, dragging, seeking, chapters, hash readouts the phone layout, trusted audio activation, mute, seek drift and samples from both synthesizers.
 - `build-afterglow/afterglow 1|3|guided DIRECTORY [FIRST [STEP]]` renders an inclusive first frame followed by the specified stride. Use an existing directory or `-` for hashes alone. Set `AFTERGLOW_TIMES=1` for timings on stderr. The `camera` subcommand writes the frame, eye XYZ, target XYZ and projection per tick. The `cues` subcommand emits the JSON controls for the synthesizer.
 
+## In the repository's build
+
+With `-DJB_EXAMPLES=ON`, CMake builds the reel with the library's own warning and determinism flags (`examples/afterglow/CMakeLists.txt`):
+
+- `afterglow-headless` renders frames without a window: `--guided` or `--scale S` (1 to 8), `--start N`, `--frames N`, `--step N`, `--threads N`, `--png DIRECTORY`, `--expect expected.txt` (with neither `--guided` nor `--scale`, all three runs) or `--record expected.txt`. The target `afterglow_record` writes `expected.txt` again.
+- The tests `afterglow` (one thread a context), `afterglow_4t` (four), `afterglow_vk` (every context forced onto Vulkan on lavapipe) and, under Emscripten, `afterglow_web_module` and `afterglow_web_module_4t` (the page's module under Node) check every 23rd frame of each run against `expected.txt` (`JB_AFTERGLOW_STEP`). The flake's `checks.afterglow-reel` checks every frame natively.
+- Under Emscripten, `afterglow-web` builds the page's module (`afterglow.js`, or `afterglow-threads.js` with `-DJB_WASM_THREADS=ON`) and `afterglow-page` the pages (`web/assemble.cjs`): `web/index.html` with its renderer worker beside it (`web/renderer.js`, which takes the threaded module where the page is cross-origin isolated, and `worker.js`), `coi-serviceworker.js`, and the single file `web/afterglow-offline.html`.
+
+```sh
+nix build .#afterglow-web -o afterglow-web    # the served page, both modules, and afterglow-offline.html
+python3 -m http.server -d afterglow-web 8000  # coi-serviceworker.js isolates it after one reload: threaded
+nix build -L .#checks.x86_64-linux.browser-afterglow   # web/check-browser.cjs in headless Chromium
+```
+
+`packages.pages` is the published site: this page at its root and [the archipelago demo](../demo/README.md) under `archipelago/`.
+
 ## Outputs
 
 All generated files are under `build-afterglow/`.
@@ -57,7 +73,7 @@ All generated files are under `build-afterglow/`.
 | `segments.png` | One labelled frame per segment |
 | `reel-sheet.png` | 148 Guided samples at 15-frame intervals in reading order |
 | `boundaries.png` | Six frames about each segment boundary and the end of static |
-| `native/`, `enhanced/`, `guided/` | Lossless RGBA source frames |
+| `native/`, `enhanced/`, `guided/` | Lossless RGB source frames |
 | `web/index.html` | Standalone player |
 | `player-desktop.png`, `player-phone.png` | Guided at 1440 × 960 and 390 × 844 |
 | `camera.txt`, `timing-*.log`, `chromium-*.json` | Motion samples, native timing logs and browser loop measurements |

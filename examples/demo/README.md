@@ -2,7 +2,7 @@
 
 An original scene showing jitterbug's PlayStation GPU look: a camera flying over a sunset archipelago of textured hills, beaches, seabed, conifer groves, a ring of standing stones, a wooden pier, a lighthouse sweeping its beam, fireflies, a low sun and drifting clouds. Every hardware artefact is bound to a key and a page button so you can toggle it live and see its effect.
 
-A live WebAssembly build is published at [https://jardarton.github.io/jitterbug/](https://jardarton.github.io/jitterbug/).
+A live WebAssembly build is published at [https://jardarton.github.io/jitterbug/archipelago/](https://jardarton.github.io/jitterbug/archipelago/).
 
 Everything is drawn with jitterbug's friendly API ([include/jitterbug.h](../../include/jitterbug.h)) plus the console-level API for the sky. Motion uses only integers and the library's own maths (`jb_sinf`, `jb_cosf`), so frames hash identically across every tested native and WebAssembly build ([expected.txt](expected.txt)).
 

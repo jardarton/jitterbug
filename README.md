@@ -8,11 +8,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/banner.png" alt="A frame from the jitterbug demo split diagonally between the 1x PlayStation look and the 4x enhanced look">
+  <img src="docs/images/banner.png" alt="A frame from Afterglow, the jitterbug showcase reel, split diagonally between the 1x PlayStation look and the 4x enhanced look">
 </p>
 
 <p align="center">
-  <strong><a href="https://jardarton.github.io/jitterbug/">Try the live WebAssembly demo</a></strong> — fly over a sunset archipelago in your browser (multi-threaded where cross-origin isolated, with automatic single-threaded fallback) and toggle every PlayStation GPU artefact live.
+  <strong><a href="https://jardarton.github.io/jitterbug/">Watch Afterglow live</a></strong> — the 74-second showcase reel rendered by jitterbug as WebAssembly in your browser (multi-threaded where cross-origin isolated, with automatic single-threaded fallback), with every PlayStation GPU artefact switchable live. The <a href="https://jardarton.github.io/jitterbug/archipelago/">archipelago demo</a> is still there too.
 </p>
 
 **jitterbug** is a standalone C99/C11 PlayStation 1 (PS1 / PSX) software renderer — with an optional Vulkan compute backend that draws the exact same pixels — for new PS1-style games, homebrew, and native ports or clean-room reimplementations. It is a renderer, not an engine: it renders headlessly to an RGBA8 frame buffer with no GPU or window required, so you bring your own game loop, window, input and audio — or drop it straight into SDL3, raylib, a browser canvas or automated visual tests.
@@ -67,7 +67,7 @@ int main(void)
 }
 ```
 
-For a 3D lit scene see [first-light](examples/first-light/README.md) (and [the archipelago demo](examples/demo/README.md), which runs [live on the web](https://jardarton.github.io/jitterbug/)); for raw GP0/GP1/GTE packets and the rest of the library see the [API tour](docs/api.md) and [include/jitterbug.h](include/jitterbug.h).
+For a 3D lit scene see [first-light](examples/first-light/README.md) (and [the archipelago demo](examples/demo/README.md), which runs [live on the web](https://jardarton.github.io/jitterbug/archipelago/), and [Afterglow](examples/afterglow/README.md), the [live](https://jardarton.github.io/jitterbug/) showcase reel); for raw GP0/GP1/GTE packets and the rest of the library see the [API tour](docs/api.md) and [include/jitterbug.h](include/jitterbug.h).
 
 ## Quick start
 

@@ -42,6 +42,7 @@
  * failed or something differs, 2 for a usage or file error.
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE /* macOS: B57600 and B115200, hidden by POSIX alone */
 
 #include "jbh_session.h"
 #include "jbp_result.h"

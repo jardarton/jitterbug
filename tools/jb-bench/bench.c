@@ -64,6 +64,7 @@
  *                       depths), which must give them too.
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE /* macOS: _SC_NPROCESSORS_ONLN, hidden by POSIX alone */
 
 #include <stdio.h>
 #include <stdlib.h>

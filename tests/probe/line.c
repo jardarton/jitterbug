@@ -28,6 +28,7 @@
  * loopback (skipped, unless the test requires them), else 1.
  */
 #define _XOPEN_SOURCE 600
+#define _DARWIN_C_SOURCE /* macOS: INADDR_LOOPBACK, hidden by X/Open alone */
 
 #include "jbp_proto.h"
 

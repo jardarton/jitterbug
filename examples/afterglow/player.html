@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afterglow · jitterbug</title>
+<style>
+:root {
+  color-scheme: dark;
+  --ink: #e4e9eb; --muted: #97a4ae; --line: #293238; --hot: #ff7186;
+  --mono: 12px/1.45 ui-monospace, "DejaVu Sans Mono", monospace;
+  background: #090e12; color: var(--ink); font: 14px system-ui, sans-serif;
+}
+* { box-sizing: border-box }
+body { margin: 0; padding: 0 16px 10px }
+main { width: min(100%, 960px, max(590px, (100svh - 269px) * 4/3)); margin: auto }
+header, nav, section, footer, #modes, #chapters, summary { display: flex; align-items: center }
+header { height: 52px; gap: 13px }
+h1 { font-size: 15px; margin: 0; letter-spacing: .18em; font-weight: 650; text-transform: uppercase }
+h1::before { content: ''; display: inline-block; background: var(--hot); width: 17px; height: 3px;
+  margin: 0 10px 4px 0; box-shadow: 0 0 10px #ff405f88 }
+small, output, #proof, #stats, #brand { font: var(--mono); color: var(--muted) }
+#speed, #modes, #stats { margin-left: auto }
+#picture { position: relative; aspect-ratio: 4/3; background: black; overflow: hidden; cursor: pointer }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated }
+.split { --cut: 50%; touch-action: pan-y }
+.split #high { clip-path: polygon(calc(var(--cut) + 5.36%) 0, 100% 0, 100% 100%, calc(var(--cut) - 5.36%) 100%) }
+#divider { position: absolute; display: none; top: -5%; height: 110%; width: 32px;
+  left: var(--cut); transform: translateX(-50%) skewX(-8.13deg); cursor: ew-resize; touch-action: none }
+.split #divider { display: block }
+#divider::before { content: ''; position: absolute; left: 15px; height: 100%; width: 2px;
+  background: #fffbf6; box-shadow: 0 0 3px #0009 }
+button, summary { cursor: pointer; color: inherit; font: inherit }
+button { background: none; border: 0; padding: 0; min-height: 34px; border-radius: 4px }
+button:hover, summary:hover { color: white; background: #ffffff0c }
+:focus-visible { outline: 2px solid var(--hot); outline-offset: 1px }
+nav { gap: 14px; height: 47px }
+#play { width: 27px; display: grid; place-items: center; margin-left: -5px }
+#play::before { content: ''; border: solid transparent; border-width: 7px 0 7px 12px; border-left-color: currentColor }
+#play[aria-label=Pause]::before { width: 5px; height: 14px; border-width: 0 4px; border-color: currentColor }
+#sound { display:grid; place-items:center; width:28px; color:var(--muted) }
+#sound svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linejoin:round }
+#sound[aria-pressed=true] { color:var(--hot) }
+#sound[aria-pressed=true] .mute, #sound[aria-pressed=false] .waves { display:none }
+#seek { min-width: 0; flex: 1; margin: 0; appearance: none; height: 30px; cursor: pointer;
+  background: linear-gradient(to right, var(--hot) var(--pos,0%), #3a444c var(--pos,0%)) center/100% 3px no-repeat }
+#seek::-webkit-slider-thumb { appearance: none; width: 11px; height: 11px; border-radius: 50%; background: var(--hot) }
+#seek::-moz-range-thumb { background: var(--hot); border: none }
+#time { color: var(--ink) }
+section { gap: 12px; flex-wrap: wrap }
+#chapters button { font: var(--mono); width: 29px; color: var(--muted) }
+#chapters [aria-current] { background: #ff718616; color: var(--hot) }
+#scene { font-size: 13px; font-weight: 500 }
+#modes { padding: 3px; border: 1px solid var(--line); border-radius: 6px }
+#modes button { padding: 0 13px; font-size: 13px; min-height: 30px; color: #b8c4cb }
+#modes [aria-pressed=true] { background: #28333a; color: white }
+footer { margin: 14px 0 12px; gap: 12px; flex-wrap: wrap }
+#proof { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px }
+#proof code { color: var(--ink); font: inherit }
+#verdict[data-state=ok] { color: #80d9b6 }
+#verdict[data-state=error] { color: var(--hot) }
+#hint { margin-left: auto }
+details { border-top: 1px solid var(--line) }
+summary { padding: 12px 0; color: #b6c2ca; font-size: 13px; gap: 8px }
+summary::-webkit-details-marker { display: none }
+summary::before { content: '+'; color: var(--hot); font: var(--mono) }
+details[open] summary::before { content: '−' }
+#options { display: grid; gap: 4px 16px; grid-template-columns: repeat(4, auto) }
+label { display: flex; align-items: center; gap: 8px; min-height: 34px; cursor: pointer; font-size: 13px }
+label:has(:disabled) { color: #7e8a92; cursor: default }
+input { accent-color: var(--hot); cursor: inherit }
+input[type=checkbox] { margin: 0; width: 15px; height: 15px }
+#reset { color: var(--muted); font-size: 13px; text-align: left }
+@media (max-width: 800px), (max-height: 730px) {
+  #chapters { flex: 1 }
+  #chapters button { flex: 1 }
+  #modes { width: 100% }
+  #modes button { flex: 1; padding: 0 4px }
+  #scene { width: 90px; text-align: right }
+  #hint { display: none }
+  #options { grid-template-columns: 1fr 1fr }
+  #proof { gap: 6px 10px }
+}
+@media (max-width: 520px) {
+  body { padding-inline: 12px }
+  header { height: 45px; gap: 8px }
+  h1 { font-size: 13px; letter-spacing: .11em }
+  h1::before { margin-right: 7px; width: 12px }
+  #stats, #brand, output, small, #proof { font-size: 11px }
+  section { gap: 8px }
+  #chapters button { width: auto; min-width: 21px }
+  #scene { width: 78px; font-size: 12px }
+  nav { gap: 9px }
+  #modes button { font-size: 12px; min-height: 34px }
+  #stats { text-align: right; font-size: 10px }
+  summary { font-size: 12px; gap: 5px }
+  #verdict { flex-basis: 100% }
+  #options { gap: 4px 10px; grid-template-columns: 46% 1fr }
+  label { min-height: 40px; font-size: 12px }
+}
+@media (max-width: 360px) { #brand { display: none } #scene { width: 68px } }
+#picture.wide { aspect-ratio: 16/9 }
+.wide canvas { top: -16.6667%; height: 133.3333% }
+#experiment { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:13px; white-space:nowrap }
+#try { font-weight:600; color:#dbe7e9; text-decoration:underline; text-underline-offset:4px; text-decoration-color:var(--hot) }
+#watch { color:#b4c4cb }
+#modes [data-mode="3"][aria-pressed=true] { background:#512832; color:#ffdfe3 }
+nav { height:39px }
+@media (max-width: 520px) {
+  #experiment { font-size:11px; gap:7px }
+  #modes button { font-size:11px }
+  #proof, footer { gap:6px 10px }
+  #hint { display:none }
+  #tip { display:block; line-height:1.35 }
+}
+@media (max-width: 380px) { #experiment { font-size:10px; gap:5px } }
+</style>
+<main>
+  <header><h1>Afterglow</h1><span id="brand">jitterbug</span><output id="speed"></output></header>
+  <div id="picture" role="group" aria-label="Afterglow. Click to play or pause">
+    <canvas id="low" width="320" height="240" aria-label="PS1 render"></canvas>
+    <canvas id="high" width="960" height="720" aria-label="Enhanced render" hidden></canvas>
+    <div id="divider" role="slider" aria-label="Compare divider" tabindex="0"
+      aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+  </div>
+  <div id="experiment"><span>Try this</span><button id="try"></button><span id="watch"></span></div>
+  <nav aria-label="Playback">
+    <button id="play" aria-label="Play" title="Play or pause (Space)"></button>
+    <button id="sound" aria-pressed="false" aria-label="Sound">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/>
+        <path class="mute" d="m16 9 6 6m0-6-6 6"/>
+        <path class="waves" d="M15 8q4 4 0 8m3-11q7 7 0 14"/></svg>
+    </button>
+    <input type="range" id="seek" min="0" max="2219" value="0" aria-label="Frame">
+    <output id="time">00:00</output><small>/ 01:14</small>
+  </nav>
+  <section aria-label="Chapters and mode">
+    <div id="chapters" role="group" aria-label="Chapters"></div><span id="scene"></span>
+    <div id="modes" role="group" aria-label="Render mode">
+      <button data-mode="3" aria-pressed="true">Guided</button>
+      <button data-mode="0">PS1 · 1×</button>
+      <button data-mode="1">Enhanced · 3×</button>
+      <button data-mode="2">Compare</button>
+    </div>
+  </section>
+  <footer>
+    <div id="proof" title="FNV-1a 64 over the renderer’s RGBA pixels">
+      <span id="frame"></span><code id="digest"></code><span id="verdict">Preparing the lens…</span>
+    </div>
+    <small id="hint">Space · play/pause　 0–9 · chapters</small>
+  </footer>
+  <details>
+    <summary>Under the hood <span id="stats"></span></summary>
+    <div id="options">
+      <label><input id="dither" type="checkbox" checked>Dither</label>
+      <label title="Perspective-correct textures"><input id="perspective" type="checkbox">Perspective textures</label>
+      <label title="Subpixel vertices at 3×"><input id="precise" type="checkbox">Precise vertices</label>
+      <label><input id="subdivide" type="checkbox">Subdivision</label>
+      <label><input id="fog" type="checkbox" checked>Fog</label>
+      <label title="Watch AIR on the shop sign in the street"><input id="cache" type="checkbox" checked>CLUT cache</label>
+      <label><input id="wide" type="checkbox">16:9 widescreen</label>
+      <label><input id="ids" type="checkbox">Draw IDs</label>
+      <button id="reset">Restore preset</button>
+    </div>
+    <small id="tip">The frame hash checks WebAssembly against the native software renderer. Draw IDs show the last opaque writer.</small>
+  </details>
+</main>
+<script id="synth" type="text/plain">
+<!-- sound -->
+</script>
+<script id="cues" type="application/json">
+<!-- cues -->
+</script>
+<script id="renderer" type="text/plain">
+<!-- module -->
+<!-- worker -->
+</script>
+<script>
+<!-- hash -->
+</script>
+<script type="text/plain" id="expected">
+<!-- expected -->
+</script>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const native = el('expected').textContent.match(/[0-9a-f]{16}/g);
+const lengthFrames = 2220;
+const starts = [0,120,450,750,1020,1260,1560,1740,1860,2070];
+const names = ['Neon','Window','TV wall','Bench','Live VRAM','Push in','Aurora','Sunset','Return','Last light'];
+// A cue inside each segment also makes the experiment reproducible if the
+// viewer clicks during black, static, or the credits.
+const tips = [
+  ['cache',91,'CLUT cache','Watch AIR turn amber'],
+  ['dither',190,'Dither','Look at the wet road'],
+  ['perspective',633,'Perspective','Watch the floor tiles'],
+  ['ids',882,'Draw IDs','See the valve geometry'],
+  ['ids',1160,'Draw IDs','See the curved screen mesh'],
+  ['subdivide',1440,'Subdivision','Watch the bezel edges'],
+  ['fog',1630,'Fog','Look at the distant peaks'],
+  ['fog',1810,'Fog','Watch the islands emerge'],
+  ['perspective',1940,'Perspective','Look along the shelves'],
+  ['cache',2092,'CLUT cache','Watch AIR change colour']
+];
+const chapters = names.map((name,i) => {
+  const button = document.createElement('button');
+  button.textContent = i;
+  button.title = i + ' · ' + name;
+  button.setAttribute('aria-label',button.title);
+  button.onclick = () => jump(starts[i]);
+  el('chapters').append(button);
+  return button;
+});
+const seek = el('seek'), picture = el('picture'), divider = el('divider');
+const options = [...document.querySelectorAll('#options input')];
+const modes = [...document.querySelectorAll('#modes button')];
+const contexts = [el('low'),el('high')].map(c=>c.getContext('2d',{alpha:false}));
+const pad = n => String(n).padStart(2,'0');
+const workerURL = URL.createObjectURL(new Blob([el('renderer').textContent],{type:'text/javascript'}));
+const worker = new Worker(workerURL);
+let frame = 0, mode = 3, playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+let origin, sample, shown = 0, fps = 0, shot = -1, serial = 0, ready = false, busy = false;
+let reserve = 0, renderCost = 0;
+let pending = true, next = 0, flags = 131, request;
+const ahead = [];
+<!-- transport -->
+const enlarged = new Uint32Array(960*720);
+function paint(ctx,p) {
+  if (!p) return;
+  let pixels = p.data, s = p.scale;
+  if (mode === 3 && s === 1) {
+    pixels = enlarged;
+    s = 3;
+    for (let i=0,y=0;y<720;y+=3) {
+      let j=y*960;
+      for (let x=0;x<320;x++) {
+        const c=p.data[i++];
+        if (c) {
+          pixels[j]=pixels[j+1]=pixels[j+2]=c;
+          pixels[j+960]=pixels[j+961]=pixels[j+962]=c;
+          pixels[j+1920]=pixels[j+1921]=pixels[j+1922]=c;
+        } else {
+          for (let k=j;k<=j+1920;k+=960) {
+            pixels[k]=p.data[i++];
+            pixels[k+1]=p.data[i++];
+            pixels[k+2]=p.data[i++];
+          }
+        }
+        j+=3;
+      }
+    }
+  }
+  if (ctx.canvas.width!==320*s) {
+    ctx.canvas.width=320*s;
+    ctx.canvas.height=240*s;
+  }
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer),320*s,240*s),0,0);
+}
+function present(packet) {
+  const {low,high} = packet;
+  frame = packet.frame;
+  seek.value = frame;
+  seek.style.setProperty('--pos',frame/(lengthFrames-1)*100+'%');
+  el('time').textContent = pad(Math.floor(frame/1800))+':'+pad(Math.floor(frame/30)%60);
+  const chapter = starts.findLastIndex(t=>frame>=t);
+  if (chapter !== shot) {
+    shot = chapter;
+    chapters.forEach((b,i) => {
+      if (i===shot) b.setAttribute('aria-current','step');
+      else b.removeAttribute('aria-current');
+    });
+    el('scene').textContent = names[shot];
+    el('try').textContent = tips[shot][2];
+    el('watch').textContent = tips[shot][3];
+  }
+  paint(contexts[0],low);
+  paint(contexts[1],high);
+  const {digest,size} = low || high;
+  const reference = native[(mode===3 ? 2 : mode===1 ? 1 : 0)*lengthFrames+frame];
+  const changed = flags !== (mode===3 ? 131 : mode ? 23 : 3);
+  el('frame').textContent = 'frame '+String(frame).padStart(4,'0')+' · '+(mode===3?'guided':size+'×');
+  el('digest').textContent = digest;
+  el('verdict').dataset.state = changed ? '' : digest===reference ? 'ok' : 'error';
+  el('verdict').textContent = changed ? 'switches changed' : digest===reference ? 'matches native ✓' : 'native mismatch';
+  const sum = key=>((low?.[key]||0)+(high?.[key]||0)).toLocaleString('en-US');
+  el('stats').textContent = sum('records')+' records'+(sum('records')===sum('prims')?'':' · '+sum('prims')+' primitives');
+  const now=performance.now();
+  if (playing) shown++;
+  if (playing && now-sample>=800) {
+    fps=Math.round(shown*1000/(now-sample));
+    sample=now;
+    shown=0;
+  }
+  el('speed').textContent=(playing?(fps||'–')+' fps':'paused')+' · '+((low?.ms||0)+(high?.ms||0)).toFixed(1)+' ms';
+  el('picture').dataset.frame=frame;
+}
+function fill() {
+  if (!ready || busy || (!pending && !playing)) return;
+  // Reserve extra lead on the light broadcasts for the return sweep.
+  const limit = mode===3 ? (frame>=1350 && frame<2000 ? 310 : 238) : mode===0 ? 96 : 1;
+  if (ahead.length>=limit) return;
+  busy=true;
+  worker.postMessage({serial,frame:next,mode,flags});
+  next=(next+1)%lengthFrames;
+}
+worker.onmessage = ({data}) => {
+  busy=false;
+  if (data.error) return failed(data.error);
+  if (data.ready) {
+    ready=true;
+    URL.revokeObjectURL(workerURL);
+  } else if (data.serial===serial) {
+    if (pending) {
+      pending=false;
+      present(data);
+      resetClock();
+    } else {
+      ahead.push(data);
+      // Size the initial reserve from actual street speed, including
+      // contention from other tabs. Never hold the clock on a still.
+      if (mode===3 && reserve && frame===0 && ahead.length<=32) {
+        renderCost+=data.low.ms;
+        if (ahead.length===32)
+          reserve=Math.round(Math.max(40,Math.min(210,40+(renderCost/32-17)*22)));
+      }
+    }
+  }
+  fill();
+};
+worker.onerror = e=>failed(e.message);
+function resetClock(){
+  sample=performance.now();
+  origin=sample-frame*1000/30;
+  shown=fps=0;
+}
+function animate(){
+  if (!pending && reserve) {
+    el('speed').textContent='Buffering '+ahead.length+' / '+reserve;
+    if (ahead.length>=reserve) {
+      reserve=0;
+      resetClock();
+    }
+  }
+  if (!pending && !reserve && ahead.length) {
+    const target=Math.floor((performance.now()-origin)*.03)%lengthFrames;
+    if (target!==frame) {
+      present(ahead.shift());
+      // On slower devices preserve every frame, including the retune.
+      if ((target-frame+lengthFrames)%lengthFrames>2) origin=performance.now()-frame*1000/30;
+    }
+  }
+  fill();
+  syncAudio();
+  if (playing) request=requestAnimationFrame(animate);
+}
+function jump(to){
+  silence();
+  serial++;
+  pending=true;
+  next=frame=to;
+  // Leave enough room for the resolution staircase even on a cold start.
+  // After a seek into a sweep, no preceding frames are available to help.
+  renderCost=0;
+  reserve=mode===0 && to===0 ? 18 : 0;
+  if (mode===3) {
+    if (to<206) reserve=40;
+    else if (to<265) reserve=265-to;
+    else if (to>=530 && to<699) reserve=Math.min(85,Math.ceil((983-to)*.38));
+    else if (to>=705 && to<983) reserve=Math.min(90,Math.ceil((983-to)*.43));
+    else if (to>=1800 && to<2000) reserve=Math.min(68,Math.ceil((2000-to)*.83));
+  }
+  ahead.length=0;
+  delete picture.dataset.frame;
+  flags=mode===3 ? 131 : +el('dither').checked | el('fog').checked<<1 | el('perspective').checked<<2 |
+    el('subdivide').checked<<3 | el('precise').checked<<4 | (!el('cache').checked)<<5 |
+    el('ids').checked<<6 | el('wide').checked<<8;
+  picture.classList.toggle('wide',!!(flags&256));
+  fill();
+}
+function play(on){
+  cancelAnimationFrame(request);
+  playing=on;
+  if (!on) silence();
+  el('play').setAttribute('aria-label',on?'Pause':'Play');
+  resetClock();
+  if (on) request=requestAnimationFrame(animate);
+  else el('speed').textContent=el('speed').textContent.replace(/^.*? · /,'paused · ');
+}
+function failed(error) {
+  play(false);
+  el('verdict').dataset.state='error';
+  el('verdict').textContent=String(error);
+  console.error(error);
+}
+function preset(n,reset=true) {
+  mode=n;
+  modes.forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.mode===n)));
+  el('low').hidden=n===1;
+  el('high').hidden=n!==1 && n!==2;
+  picture.classList.toggle('split',n===2);
+  el('hint').textContent=n===2?'Drag · 1× left / 3× right':'Space · play/pause　 0–9 · chapters';
+  el('precise').disabled=n===0;
+  el('dither').disabled=n===1;
+  if (reset) {
+    options.forEach(c=>c.checked=c.defaultChecked);
+    el('perspective').checked=el('precise').checked=n===1 || n===2;
+  }
+  jump(frame);
+}
+function split(percent) {
+  const pos = Math.min(100,Math.max(0,percent));
+  picture.style.setProperty('--cut',pos+'%');
+  divider.setAttribute('aria-valuenow',Math.round(pos));
+}
+divider.onpointerdown = e => { divider.setPointerCapture(e.pointerId); e.preventDefault(); };
+divider.onpointermove = e => {
+  if (!divider.hasPointerCapture(e.pointerId)) return;
+  const box = picture.getBoundingClientRect();
+  split(100*(e.clientX-box.left + (e.clientY-box.top-box.height/2)/7)/box.width);
+};
+divider.onkeydown = e => {
+  if (['ArrowLeft','ArrowRight'].includes(e.key)) {
+    e.preventDefault();
+    split(+divider.getAttribute('aria-valuenow') + (e.key === 'ArrowLeft' ? -2 : 2));
+  }
+};
+picture.onclick = e => { if (e.target !== divider) play(!playing); };
+el('play').onclick = () => play(!playing);
+seek.oninput = () => jump(+seek.value);
+modes.forEach(b=>b.onclick=()=>preset(+b.dataset.mode));
+options.forEach(c=>c.onchange=()=>{
+  if (mode===3) preset(el('precise').checked?1:0,false);
+  else jump(frame);
+});
+el('try').onclick=()=>{
+  if (shot<0) return;
+  const [id,cue]=tips[shot];
+  const was=el(id).checked;
+  const demoMode=mode===3 || el(id).disabled || el('ids').checked && id!=='ids';
+  if (demoMode) {
+    mode=0;
+    options.forEach(c=>c.checked=c.defaultChecked);
+  }
+  if (frame<79 || frame>=2134 || (shot===7 && frame<1754) ||
+      (shot===2 && (frame<590 || frame>681)) || (shot===5 && frame>1500) || (shot===1 && frame>240)) frame=cue;
+  el(id).checked=demoMode ? !el(id).defaultChecked : !was;
+  preset(mode,false);
+};
+el('reset').onclick = () => preset(mode===3?0:mode);
+document.addEventListener('keydown', e => {
+  if (e.altKey || e.metaKey || e.ctrlKey || e.repeat) return;
+  if (/^[0-9]$/.test(e.key)) chapters[+e.key].click();
+  if (e.code === 'Space' && !e.target.matches('input[type=checkbox],summary,#sound')) {
+    e.preventDefault(); play(!playing);
+  }
+});
+preset(3);
+play(playing);
+</script>
+</html>

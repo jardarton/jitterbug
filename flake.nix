@@ -113,8 +113,9 @@
       programSources = lib.mapAttrsToList (_: i: "${i.rev}=${i}") (
         lib.filterAttrs (n: _: lib.hasPrefix "ps1-tests-" n) inputs
       );
-      # aarch64-darwin is macOS on Apple silicon: the software renderer,
-      # natively (withVulkan, below, for what it leaves out).
+      # aarch64-darwin is macOS on Apple silicon: the library natively, its
+      # Vulkan backend on MoltenVK (hasLavapipe and darwinVk, below, for
+      # what differs there).
       supportedSystems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -147,51 +148,52 @@
         ];
       };
 
-      # Where the Vulkan backend is built and tested: Linux, against
-      # nixpkgs' loader, on Mesa's lavapipe with Khronos' validation layer.
-      # On macOS (aarch64-darwin) every build is without it (JB_VULKAN=OFF;
-      # no jitterbug_vk, no Vulkan test, no raylib-settings) until MoltenVK
-      # is wired in here: vulkanBuild below is what each build takes from
-      # it.
-      withVulkan = pkgs: pkgs.stdenv.hostPlatform.isLinux;
+      # The Vulkan backend is built everywhere, against nixpkgs' loader.
+      # Where the checks that need no GPU also run its tests: Linux, on
+      # Mesa's lavapipe with Khronos' validation layer. On macOS there is
+      # no software Vulkan driver: those checks build the backend and run
+      # only its tests that need no device (exports, libdeps, no loader),
+      # and the checks that need the Mac's GPU (darwinVk: Metal, through
+      # MoltenVK) run the rest.
+      hasLavapipe = pkgs: pkgs.stdenv.hostPlatform.isLinux;
       # The Vulkan loader the flake's builds open (JB_VULKAN_LOADER_DEFAULT:
       # in the store, it is on no library path).
-      vulkanLoader = pkgs: "${pkgs.vulkan-loader}/lib/libvulkan.so.1";
+      vulkanLoader =
+        pkgs:
+        if pkgs.stdenv.hostPlatform.isDarwin then
+          "${pkgs.vulkan-loader}/lib/libvulkan.1.dylib"
+        else
+          "${pkgs.vulkan-loader}/lib/libvulkan.so.1";
       # A build's Vulkan inputs and CMake flags: the backend, its tests on
-      # lavapipe (JB_VK_TEST_SUITE suite, unless null) and the loader;
-      # or, where there is no Vulkan (withVulkan), JB_VULKAN=OFF alone.
+      # lavapipe (JB_VK_TEST_SUITE suite, unless null; hasLavapipe) and
+      # the loader.
       vulkanBuild =
         pkgs:
         {
           suite ? null,
         }:
-        if withVulkan pkgs then
-          {
-            nativeBuildInputs = [ pkgs.glslang ];
-            buildInputs = [
-              pkgs.vulkan-headers
-              pkgs.vulkan-loader
-            ];
-            nativeCheckInputs = lib.optionals (suite != null) [ pkgs.vulkan-validation-layers ];
-            cmakeFlags = [
-              (lib.cmakeFeature "JB_VULKAN" "ON")
-            ]
-            ++ lib.optionals (suite != null) [
-              (lib.cmakeFeature "JB_VK_TEST_SUITE" suite)
-              (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
-              (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
-            ]
-            ++ [
-              (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" (vulkanLoader pkgs))
-            ];
-          }
-        else
-          {
-            nativeBuildInputs = [ ];
-            buildInputs = [ ];
-            nativeCheckInputs = [ ];
-            cmakeFlags = [ (lib.cmakeFeature "JB_VULKAN" "OFF") ];
-          };
+        let
+          tests = suite != null && hasLavapipe pkgs;
+        in
+        {
+          nativeBuildInputs = [ pkgs.glslang ];
+          buildInputs = [
+            pkgs.vulkan-headers
+            pkgs.vulkan-loader
+          ];
+          nativeCheckInputs = lib.optionals tests [ pkgs.vulkan-validation-layers ];
+          cmakeFlags = [
+            (lib.cmakeFeature "JB_VULKAN" "ON")
+          ]
+          ++ lib.optionals tests [
+            (lib.cmakeFeature "JB_VK_TEST_SUITE" suite)
+            (lib.cmakeFeature "JB_LAVAPIPE_ICD" (lavapipeIcd pkgs))
+            (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
+          ]
+          ++ [
+            (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" (vulkanLoader pkgs))
+          ];
+        };
 
       # Where the conformance recorder runs (tools/conformance-record): Linux.
       # It maps the console's I/O page at its own address, 1F801000h
@@ -775,13 +777,10 @@
       # built against each through find_package, pkg-config (not wasm) and
       # add_subdirectory, and run, the Vulkan one with no loader (the stub
       # on wasm32) and on lavapipe.
-      # Where there is no Vulkan (withVulkan: macOS), all of it without the
-      # Vulkan backend.
+      # Without lavapipe (hasLavapipe: macOS), the Vulkan consumers run with
+      # no loader alone.
       packageCheck =
         pkgs:
-        let
-          vulkan = withVulkan pkgs;
-        in
         pkgs.clangStdenv.mkDerivation {
           pname = "jitterbug-package";
           inherit version;
@@ -792,9 +791,9 @@
             pkgs.pkg-config
             pkgs.emscripten
             pkgs.nodejs
-          ]
-          ++ lib.optionals vulkan [ pkgs.glslang ];
-          buildInputs = lib.optionals vulkan [ pkgs.vulkan-headers ];
+            pkgs.glslang
+          ];
+          buildInputs = [ pkgs.vulkan-headers ];
           dontUseCmakeConfigure = true;
           buildPhase = ''
             runHook preBuild
@@ -803,7 +802,7 @@
             cmake --build build -j $NIX_BUILD_CORES
             ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES
             # The consumers on lavapipe, through the loader they open.
-            vulkan="${lib.optionalString vulkan "-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"}"
+            vulkan="-DVULKAN=ON${lib.optionalString (hasLavapipe pkgs) " -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"}"
             for shared in OFF ON; do
               cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-$shared -DSHARED=$shared $vulkan \
                 -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
@@ -844,12 +843,10 @@
       # (static, with the tools and the Vulkan backend) and the shared
       # library's build, through find_package and pkg-config, the Vulkan
       # consumer with no loader and on lavapipe.
-      # Without the Vulkan backend where there is none (withVulkan).
+      # Without lavapipe (hasLavapipe: macOS), the Vulkan consumer runs with
+      # no loader alone.
       packageNixCheck =
         pkgs:
-        let
-          vulkan = withVulkan pkgs;
-        in
         pkgs.clangStdenv.mkDerivation {
           pname = "jitterbug-package-nix";
           inherit version;
@@ -871,7 +868,7 @@
             export HOME=$TMPDIR
             # The packages open their own vulkan-loader (JB_VULKAN_LOADER_DEFAULT): the
             # consumers run on lavapipe with no library path.
-            vulkan="${lib.optionalString vulkan "-DVULKAN=ON -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DLOADER_DEFAULT=ON"}"
+            vulkan="-DVULKAN=ON${lib.optionalString (hasLavapipe pkgs) " -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DLOADER_DEFAULT=ON"}"
             cmake -DPREFIX=${jitterbug pkgs { }} -DTOOLS=ON $vulkan -DWORK=$TMPDIR/static \
               -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             cmake -DPREFIX=${
@@ -924,7 +921,7 @@
             (lib.cmakeBool "JB_INSTALL" false)
             (lib.cmakeBool "JB_EXAMPLES" true)
             (lib.cmakeFeature "JB_VULKAN" "ON")
-            (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" "${pkgs.vulkan-loader}/lib/libvulkan.so.1")
+            (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" (vulkanLoader pkgs))
           ];
           ninjaFlags = [ "raylib-settings" ];
           doCheck = true;
@@ -972,13 +969,14 @@
       # with the window (checks.jb-view): the library's builds have no
       # raylib, so their jb-view says it has none. Running the window needs
       # the system's OpenGL driver (on NixOS, /run/opengl-driver).
-      # On macOS (no withVulkan) without the Vulkan backend, and with no
-      # Xvfb: the build's user has no window server, so the window test
-      # is skipped there (77), as anywhere without a display.
+      # On macOS (no lavapipe) its Vulkan test runs in vk-moltenvk, on the
+      # GPU (darwinVk), and there is no Xvfb: the build's user has no
+      # window server, so the window test is skipped there (77), as
+      # anywhere without a display.
       jbView =
         pkgs:
         let
-          vulkan = withVulkan pkgs;
+          vulkan = hasLavapipe pkgs;
         in
         pkgs.clangStdenv.mkDerivation {
           pname = "jb-view";
@@ -986,21 +984,16 @@
           nativeBuildInputs = [
             pkgs.cmake
             pkgs.ninja
-          ]
-          ++ lib.optionals vulkan [ pkgs.glslang ]
-          ++ [
+            pkgs.glslang
             # The JSON tests (jb_view_json*, and show's saved views').
             pkgs.python3
           ];
-          buildInputs =
-            lib.optionals vulkan [
-              pkgs.vulkan-headers
-              pkgs.vulkan-loader
-            ]
-            ++ [
-              pkgs.raylib
-              pkgs.raygui
-            ];
+          buildInputs = [
+            pkgs.vulkan-headers
+            pkgs.vulkan-loader
+            pkgs.raylib
+            pkgs.raygui
+          ];
           cmakeFlags = [
             (lib.cmakeBool "JB_WERROR" true)
             (lib.cmakeBool "JB_TESTS" true)
@@ -1017,7 +1010,10 @@
                 (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" (vulkanLoader pkgs))
               ]
             else
-              [ (lib.cmakeFeature "JB_VULKAN" "OFF") ]
+              [
+                (lib.cmakeFeature "JB_VULKAN" "ON")
+                (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" (vulkanLoader pkgs))
+              ]
           );
           # jb-view and what its tests use (tools/jb-view/CMakeLists.txt).
           ninjaFlags = [
@@ -1128,7 +1124,7 @@
               (lib.cmakeFeature "JB_VK_TEST_ICD" (icd pkgs))
               (lib.cmakeFeature "JB_VK_TEST_VALIDATION" "ON")
               (lib.cmakeFeature "JB_VK_LAYER_PATH" (validationLayers pkgs))
-              (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" "${pkgs.vulkan-loader}/lib/libvulkan.1.dylib")
+              (lib.cmakeFeature "JB_VULKAN_LOADER_DEFAULT" (vulkanLoader pkgs))
             ];
             doCheck = true;
             nativeCheckInputs = [ pkgs.vulkan-validation-layers ];
@@ -1158,7 +1154,43 @@
               platforms = [ "aarch64-darwin" ];
             };
           };
+        # examples/raylib-settings (raylibSettings) on macOS: its --self-test
+        # on the Mac's GPU through MoltenVK, with Khronos' validation layer,
+        # comparing frames drawn on Vulkan (--require-vulkan); its
+        # --gl-test needs a window, which the build's user cannot open (no
+        # window server): skipped there (77), run where one opens.
+        raylibSettingsGpu =
+          pkgs:
+          (raylibSettings pkgs).overrideAttrs {
+            nativeCheckInputs = [ pkgs.vulkan-validation-layers ];
+            checkPhase = ''
+              runHook preCheck
+              export HOME=$TMPDIR
+              VK_DRIVER_FILES=${icd pkgs} VK_LOADER_LAYERS_DISABLE='~implicit~' \
+                VK_ADD_LAYER_PATH=${validationLayers pkgs} JB_VULKAN_VALIDATION=1 \
+                examples/raylib-settings/raylib-settings --self-test --require-vulkan 2>&1 \
+                | tee self-test.log
+              [ "''${PIPESTATUS[0]}" = 0 ]
+              if grep -q "Vulkan validation error" self-test.log; then exit 1; fi
+              rc=0
+              examples/raylib-settings/raylib-settings --gl-test || rc=$?
+              [ "$rc" = 0 ] || [ "$rc" = 77 ]
+              runHook postCheck
+            '';
+          };
       };
+      # The checks that need a GPU: on Apple silicon, through MoltenVK
+      # (darwinVk), every Vulkan test (vk-moltenvk) and raylib-settings'
+      # self-test on Vulkan. They are in `nix flake check`: a build reaches
+      # the GPU where Nix's sandbox is off, macOS's default (`nix config
+      # show sandbox`: false), and every such Mac has one. Where the
+      # sandbox is on, packages.software-checks builds the others.
+      gpuChecks =
+        pkgs:
+        lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-darwin") {
+          vk-moltenvk = darwinVk.check pkgs;
+          raylib-settings = darwinVk.raylibSettingsGpu pkgs;
+        };
 
       # An example's web page, ready to serve from any static directory
       # (packages.first-light-web, packages.demo-web): index.html, the
@@ -1576,16 +1608,18 @@
                 # the show self-test on lavapipe and its window on Xvfb.
                 "jb-view"
               ]
+              # On Apple silicon, every Vulkan test on the GPU (gpuChecks).
+              ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "aarch64-darwin") [ "vk-moltenvk" ]
               # MinGW-w64's warnings and the software tests under Wine
               # (an x86-64 build machine only, as in checks).
               ++ lib.optionals pkgs.stdenv.buildPlatform.isx86_64 [ "windows" ]
             ) self.checks.${pkgs.stdenv.hostPlatform.system}
           );
         }
-        # examples/raylib-settings (checks.raylib-settings), which needs
-        # the Vulkan backend (withVulkan).
-        // lib.optionalAttrs (withVulkan pkgs) {
-          raylib-settings = raylibSettings pkgs;
+        # examples/raylib-settings (checks.raylib-settings): on macOS tested
+        # on the GPU as it builds (darwinVk).
+        // {
+          raylib-settings = if hasLavapipe pkgs then raylibSettings pkgs else darwinVk.raylibSettingsGpu pkgs;
         }
         # The hardware probe for the console (tools/probe): its MIPS cross
         # toolchain, on Linux.
@@ -1607,6 +1641,12 @@
         # JB_VK_TEST_ICD.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           moltenvk = darwinVk.moltenvk pkgs;
+          # Every check but those that need the GPU (gpuChecks), for a
+          # build machine that cannot reach it (Nix's sandbox on):
+          #   nix build -L --no-link .#software-checks
+          software-checks = pkgs.linkFarm "jitterbug-software-checks" (
+            removeAttrs self.checks.${pkgs.stdenv.hostPlatform.system} (builtins.attrNames (gpuChecks pkgs))
+          );
         }
       );
 
@@ -1659,13 +1699,13 @@
           # window test skipped).
           jb-view = jbView pkgs;
         }
-        # Linux: Chromium, and the Vulkan backend (withVulkan).
+        # Linux: Chromium, and lavapipe.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           # The web pages in headless Chromium (not in hosted CI).
           browser-first-light = browserCheck pkgs "first-light";
           browser-demo = browserCheck pkgs "demo";
         }
-        // lib.optionalAttrs (withVulkan pkgs) {
+        // lib.optionalAttrs (hasLavapipe pkgs) {
           # examples/raylib-settings built, and its settings layer tested
           # on lavapipe (packages.raylib-settings).
           raylib-settings = raylibSettings pkgs;
@@ -1695,14 +1735,12 @@
           # Wine.
           windows = windows pkgs;
         }
-        # macOS on Apple silicon: every Vulkan test on the GPU through
-        # MoltenVK (darwinVk; Nix's sandbox off, as macOS has it).
-        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-darwin") {
-          vk-moltenvk = darwinVk.check pkgs;
-        }
+        # The checks on the Mac's GPU (gpuChecks).
+        // gpuChecks pkgs
       );
 
-      # On macOS: lldb for gdb, and no lavapipe nor probe toolchain (Linux's).
+      # On macOS: lldb for gdb, no lavapipe nor probe toolchain (Linux's),
+      # and the Vulkan tests on the Mac's GPU through MoltenVK (darwinVk).
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell (
           {
@@ -1741,6 +1779,10 @@
           }
           // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             JB_LAVAPIPE_ICD = lavapipeIcd pkgs;
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+            JB_VK_TEST_DEVICE = "Apple";
+            JB_VK_TEST_ICD = darwinVk.icd pkgs;
           }
         );
       });

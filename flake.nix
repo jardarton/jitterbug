@@ -903,6 +903,10 @@
       # with raylib and raygui (checks.raylib-settings); the library's
       # builds leave the example out. Running the window needs the
       # system's OpenGL driver (on NixOS, /run/opengl-driver).
+      # On macOS, with no lavapipe and no GPU to count on, its --self-test
+      # runs on the software backend (no Vulkan loader) and its --gl-test
+      # is skipped (77) with no window server; on the GPU it is
+      # packages.raylib-settings-gpu (darwinVk).
       raylibSettings =
         pkgs:
         pkgs.clangStdenv.mkDerivation {
@@ -929,28 +933,41 @@
           ];
           ninjaFlags = [ "raylib-settings" ];
           doCheck = true;
-          nativeCheckInputs = [
+          nativeCheckInputs = lib.optionals (hasLavapipe pkgs) [
             pkgs.vulkan-validation-layers
             pkgs.xvfb-run
           ];
-          checkPhase = ''
-            runHook preCheck
-            HOME=$TMPDIR VK_DRIVER_FILES=${lavapipeIcd pkgs} VK_LOADER_LAYERS_DISABLE='~implicit~' \
-              VK_ADD_LAYER_PATH=${validationLayers pkgs} JB_VULKAN_VALIDATION=1 \
-              examples/raylib-settings/raylib-settings --self-test --require-vulkan 2>&1 \
-              | tee self-test.log
-            [ "''${PIPESTATUS[0]}" = 0 ]
-            if grep -q "Vulkan validation error" self-test.log; then exit 1; fi
-            # The composite's pixels on OpenGL: Mesa's GLX (llvmpipe) for
-            # libglvnd, on Xvfb; it must run here, not skip (77).
-            HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR LD_LIBRARY_PATH=${pkgs.mesa}/lib \
-              __GLX_VENDOR_LIBRARY_NAME=mesa \
-              LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri \
-              xvfb-run -a -s "-screen 0 640x480x24" \
-              examples/raylib-settings/raylib-settings --gl-test 2>&1 | tee gl-test.log
-            [ "''${PIPESTATUS[0]}" = 0 ]
-            runHook postCheck
-          '';
+          checkPhase =
+            if !hasLavapipe pkgs then
+              ''
+                runHook preCheck
+                export HOME=$TMPDIR
+                JB_VULKAN_LOADER=$TMPDIR/no-vulkan/libvulkan.1.dylib \
+                  examples/raylib-settings/raylib-settings --self-test
+                rc=0
+                examples/raylib-settings/raylib-settings --gl-test || rc=$?
+                [ "$rc" = 0 ] || [ "$rc" = 77 ]
+                runHook postCheck
+              ''
+            else
+              ''
+                runHook preCheck
+                HOME=$TMPDIR VK_DRIVER_FILES=${lavapipeIcd pkgs} VK_LOADER_LAYERS_DISABLE='~implicit~' \
+                  VK_ADD_LAYER_PATH=${validationLayers pkgs} JB_VULKAN_VALIDATION=1 \
+                  examples/raylib-settings/raylib-settings --self-test --require-vulkan 2>&1 \
+                  | tee self-test.log
+                [ "''${PIPESTATUS[0]}" = 0 ]
+                if grep -q "Vulkan validation error" self-test.log; then exit 1; fi
+                # The composite's pixels on OpenGL: Mesa's GLX (llvmpipe) for
+                # libglvnd, on Xvfb; it must run here, not skip (77).
+                HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR LD_LIBRARY_PATH=${pkgs.mesa}/lib \
+                  __GLX_VENDOR_LIBRARY_NAME=mesa \
+                  LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri \
+                  xvfb-run -a -s "-screen 0 640x480x24" \
+                  examples/raylib-settings/raylib-settings --gl-test 2>&1 | tee gl-test.log
+                [ "''${PIPESTATUS[0]}" = 0 ]
+                runHook postCheck
+              '';
           installPhase = ''
             runHook preInstall
             install -Dm755 examples/raylib-settings/raylib-settings $out/bin/raylib-settings
@@ -1185,15 +1202,17 @@
       };
       # The checks that need a GPU: on Apple silicon, through MoltenVK
       # (darwinVk), every Vulkan test (vk-moltenvk) and raylib-settings'
-      # self-test on Vulkan. They are in `nix flake check`: a build reaches
-      # the GPU where Nix's sandbox is off, macOS's default (`nix config
-      # show sandbox`: false), and every such Mac has one. Where the
-      # sandbox is on, packages.software-checks builds the others.
+      # self-test on Vulkan (raylib-settings-gpu). Not in `nix flake check`
+      # nor quick-check, which must pass on any builder: a build reaches the
+      # GPU only where Nix's sandbox is off (macOS's default, `nix config
+      # show sandbox`) on a Mac that has one. They are packages, each and
+      # all together:
+      #   nix build -L --no-link .#gpu-checks
       gpuChecks =
         pkgs:
         lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-darwin") {
           vk-moltenvk = darwinVk.check pkgs;
-          raylib-settings = darwinVk.raylibSettingsGpu pkgs;
+          raylib-settings-gpu = darwinVk.raylibSettingsGpu pkgs;
         };
 
       # An example's web page, ready to serve from any static directory
@@ -1612,18 +1631,15 @@
                 # the show self-test on lavapipe and its window on Xvfb.
                 "jb-view"
               ]
-              # On Apple silicon, every Vulkan test on the GPU (gpuChecks).
-              ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "aarch64-darwin") [ "vk-moltenvk" ]
               # MinGW-w64's warnings and the software tests under Wine
               # (an x86-64 build machine only, as in checks).
               ++ lib.optionals pkgs.stdenv.buildPlatform.isx86_64 [ "windows" ]
             ) self.checks.${pkgs.stdenv.hostPlatform.system}
           );
         }
-        # examples/raylib-settings (checks.raylib-settings): on macOS tested
-        # on the GPU as it builds (darwinVk).
+        # examples/raylib-settings (checks.raylib-settings).
         // {
-          raylib-settings = if hasLavapipe pkgs then raylibSettings pkgs else darwinVk.raylibSettingsGpu pkgs;
+          raylib-settings = raylibSettings pkgs;
         }
         # The hardware probe for the console (tools/probe): its MIPS cross
         # toolchain, on Linux.
@@ -1645,12 +1661,11 @@
         # JB_VK_TEST_ICD.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           moltenvk = darwinVk.moltenvk pkgs;
-          # Every check but those that need the GPU (gpuChecks), for a
-          # build machine that cannot reach it (Nix's sandbox on):
-          #   nix build -L --no-link .#software-checks
-          software-checks = pkgs.linkFarm "jitterbug-software-checks" (
-            removeAttrs self.checks.${pkgs.stdenv.hostPlatform.system} (builtins.attrNames (gpuChecks pkgs))
-          );
+        }
+        # The checks on the Mac's GPU (gpuChecks), each, and all of them.
+        // gpuChecks pkgs
+        // lib.optionalAttrs (gpuChecks pkgs != { }) {
+          gpu-checks = pkgs.linkFarm "jitterbug-gpu-checks" (gpuChecks pkgs);
         }
       );
 
@@ -1709,9 +1724,10 @@
           browser-first-light = browserCheck pkgs "first-light";
           browser-demo = browserCheck pkgs "demo";
         }
-        // lib.optionalAttrs (hasLavapipe pkgs) {
+        // {
           # examples/raylib-settings built, and its settings layer tested
-          # on lavapipe (packages.raylib-settings).
+          # (packages.raylib-settings): on lavapipe; on macOS on the
+          # software backend (its Vulkan run is gpuChecks').
           raylib-settings = raylibSettings pkgs;
         }
         // lib.optionalAttrs (hasRecorder pkgs) {
@@ -1739,8 +1755,6 @@
           # Wine.
           windows = windows pkgs;
         }
-        # The checks on the Mac's GPU (gpuChecks).
-        // gpuChecks pkgs
       );
 
       # On macOS: lldb for gdb, no lavapipe nor probe toolchain (Linux's),

@@ -59,7 +59,8 @@ for s in 3 4 8; do
     for scene in $(awk '$1 == "golden" { print $2 }' "$src/scaled/${s}x.txt"); do
         png+=(--png "$scene")
     done
-    "$replay" --record-scale "$s" "$cand/scaled" "${png[@]}" --sequence "${ctraces[@]}" \
+    # (An empty png expanded so for macOS's bash 3.2, which calls it unbound.)
+    "$replay" --record-scale "$s" "$cand/scaled" ${png[@]+"${png[@]}"} --sequence "${ctraces[@]}" \
         >"$work/scale$s.log"
     grep "reference lines" "$work/scale$s.log"
 done

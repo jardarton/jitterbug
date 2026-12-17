@@ -99,7 +99,7 @@ afterglow-headless --help
 
 Without `--expect` or `--record`, `afterglow-headless` prints `FRAME HASH` lines under the run's header to `stdout`. Exit statuses are `0` on success, `1` on a mismatch or render/write failure, and `2` on an invalid command line or reference file.
 
-### Browser (WebAssembly — Nix and Emscripten)
+### Browser (WebAssembly)
 
 With Nix (builds the served page with both single-threaded and threaded SIMD modules, `coi-serviceworker.js` and `afterglow-offline.html`):
 

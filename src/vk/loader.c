@@ -131,6 +131,12 @@ static int open_loader(jbi_vk_device *d, const char *name)
 
 static const char validation_layer[] = "VK_LAYER_KHRONOS_validation";
 
+/* VK_KHR_portability_enumeration (create_instance) and its
+   VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR, which headers before
+   1.3.216 lack: the backend builds against older ones too. */
+static const char portability_enumeration[] = "VK_KHR_portability_enumeration";
+enum { ENUMERATE_PORTABILITY = 0x00000001 };
+
 /*
  * Whether the loader lists the layer `name` (ext 0), or the instance
  * extension `name` is provided (ext 1) by the layer `layer`, or with layer
@@ -260,16 +266,16 @@ static int create_instance(jbi_vk_device *d, const jbi_allocator *alloc, int val
        a device of theirs then says what it lacks of Vulkan through
        VK_KHR_portability_subset (create_device). Every loader since 1.3.216
        has the extension, on every platform; an older one has no such
-       drivers to hide. */
-#ifdef VK_KHR_portability_enumeration
-    q = query(d, alloc, 1, NULL, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, &portability);
+       drivers to hide. Asked for by name and flag value, whatever the
+       headers the backend is built with (portability_enumeration), since
+       what counts is what the loader it runs on lists. */
+    q = query(d, alloc, 1, NULL, portability_enumeration, &portability);
     if (q != JBI_VK_OK)
         return q;
     if (portability) {
-        extensions[nextensions++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
-        info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        extensions[nextensions++] = portability_enumeration;
+        info.flags |= (VkInstanceCreateFlags)ENUMERATE_PORTABILITY;
     }
-#endif
 
     memset(&messenger, 0, sizeof messenger);
     messenger.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;

@@ -4,7 +4,7 @@ This guide covers building and installing jitterbug, linking it into your projec
 
 ## Requirements
 
-- **To build the library:** a C11 compiler (gcc or clang on Linux x86-64/arm64, MinGW-w64 for the Windows x86-64 cross build, or Emscripten for WebAssembly) and CMake 3.24 or newer.
+- **To build the library:** a C11 compiler (gcc or clang on Linux x86-64/arm64, Apple Clang on macOS arm64, MinGW-w64 for the Windows x86-64 cross build, or Emscripten for WebAssembly) and CMake 3.24 or newer.
 - **To call the library:** a C99 or C++11 compiler. The public headers ([include/jitterbug.h](../include/jitterbug.h), and [include/jitterbug_vk.h](../include/jitterbug_vk.h) for the Vulkan backend) are strict C99 and compile cleanly as C++.
 - **Optional (Vulkan backend):** Vulkan headers (`vulkan/vulkan.h`) and `glslang` (`glslangValidator` or `glslang`) at build time to compile the embedded SPIR-V shaders. No Vulkan loader is needed to link `jitterbug_vk`; at run time it opens the system's Vulkan loader dynamically and requires a device with Vulkan 1.2, `shaderInt64`, `timelineSemaphore` and a compute queue.
 - **Optional (other):** Ninja (faster builds), `pkg-config`, SDL3 (only for the windowed examples), and Nix (provides a pinned development shell with every tool).
@@ -26,9 +26,9 @@ Useful CMake options (defined in [CMakeLists.txt](../CMakeLists.txt)):
 
 | Option | Default | Effect |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` (and `libjitterbug_vk.so` when Vulkan is enabled) instead of static archives. |
+| `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` / `libjitterbug.0.9.dylib` (and `libjitterbug_vk.so` / `libjitterbug_vk.0.9.dylib` when Vulkan is enabled) instead of static archives. |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`. Builds the optional Vulkan backend (`jitterbug_vk`) when Vulkan headers and `glslang` are found (`ON` requires them; `OFF` disables it). Under Emscripten, `AUTO` and `ON` build `jitterbug_vk` as a stub with the same header, target (`jitterbug::vulkan`) and `vulkan` package component whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (needing no Vulkan headers or `glslang`). |
-| `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` if the platform's default loader names are not found (overridden at run time by `JB_VULKAN_LOADER`). Used by the Nix flake packages. |
+| `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` if the platform's loader search finds none (on macOS, tried after `@rpath`, `/usr/local/lib` and `/opt/homebrew/lib`, and before falling back to `libMoltenVK.dylib`; overridden at run time by `JB_VULKAN_LOADER`). Used by the Nix flake packages. |
 | `JB_THREADS` | `ON` (follows `JB_WASM_THREADS` under Emscripten) | Build the worker thread pool (POSIX pthreads / Win32 threads, or Emscripten Web Workers when `JB_WASM_THREADS=ON`). `OFF` removes the thread-library dependency. |
 | `JB_WASM_THREADS` | `OFF` (Emscripten only) | Build WebAssembly targets with threads (`-pthread`, Web Workers from a pre-created pool; forces `JB_THREADS=ON` and adds `-pthread` to the installed target and `jitterbug.pc`). Requires a cross-origin isolated page (`SharedArrayBuffer`, COOP/COEP headers) in browsers; ignored elsewhere. |
 | `JB_WASM_SIMD` | `ON` (Emscripten only) | Enable fixed-width WebAssembly SIMD (`-msimd128`, requiring Chrome 91+, Firefox 89+ or Safari 16.4+); ignored on native builds. Pass `OFF` for a scalar module targeting older engines with identical pixels. |
@@ -143,12 +143,12 @@ When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTAL
 
 ### Nix
 
-jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux` and `aarch64-linux`:
+jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin` (Apple silicon macOS; no `x86_64-darwin`):
 
 - `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.9)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
-- **NixOS Vulkan loader note:** on NixOS, `libvulkan.so.1` is typically not on a default library path. The flake's packages are built with `JB_VULKAN_LOADER_DEFAULT` pointing at their pinned `vulkan-loader` in the Nix store, which `jitterbug_vk` tries automatically if the platform's default loader names fail to open — so Nix-built programs find Vulkan without `LD_LIBRARY_PATH` or a wrapper (while `JB_VULKAN_LOADER` still overrides it).
-- `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, raylib, raygui, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools`.
-- `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.raylib-settings` builds the raylib 6 + raygui settings example; `packages.jb-view` builds `jb-view` with `show`'s interactive window (`JB_VIEW_WINDOW=ON`); `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package.
+- **Nix Vulkan loader note:** on NixOS and in Nix builds on macOS, the store's `vulkan-loader` (`libvulkan.so.1` or `libvulkan.1.dylib`) is not on a default library path. The flake's packages are built with `JB_VULKAN_LOADER_DEFAULT` pointing at their pinned `vulkan-loader` in the Nix store, which `jitterbug_vk` tries automatically if the platform's loader search finds none — so Nix-built programs find Vulkan without `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` or a wrapper (while `JB_VULKAN_LOADER` still overrides it).
+- `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, raylib, raygui, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools` (plus `lldb` and the flake's MoltenVK on `aarch64-darwin`).
+- `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages; `packages.raylib-settings` builds the raylib 6 + raygui settings example; `packages.jb-view` builds `jb-view` with `show`'s interactive window (`JB_VIEW_WINDOW=ON`); `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package; on `aarch64-darwin`, `packages.moltenvk` builds MoltenVK 1.4.2 against its pinned SPIRV-Cross and `packages.gpu-checks` (`vk-moltenvk`, `raylib-settings-gpu`) runs the opt-in Metal GPU tests.
 
 ### WebAssembly (Emscripten)
 
@@ -241,7 +241,7 @@ Read when a Vulkan context is created (empty is treated as unset):
 |---|---|
 | `JB_VULKAN_DEVICE` | Override automatic device selection (see [Choosing a GPU](#choosing-a-gpu)) when `jb_config.backend_device` is unset or empty (`backend_device` wins when set). Checked in order: exactly 32 hex digits (any case) match `jb_vulkan_device.id` (ambiguous shared ids fail with `JB_ERROR_UNSUPPORTED`); else decimal digits alone pick that index in the loader's device list; else a case-sensitive substring picks the first device whose name contains it. Only that device is tried. |
 | `JB_VULKAN_VALIDATION` | Set to `1` to enable `VK_LAYER_KHRONOS_validation` (with synchronisation validation). Messages go to `jb_config.log` (or `stderr` if no log callback is set). Fails with `JB_ERROR_UNSUPPORTED` if the layer is absent. |
-| `JB_VULKAN_LOADER` | Loader filename or path to open instead of the platform default (`libvulkan.so.1`, `libvulkan.1.dylib`, or `vulkan-1.dll` from `System32` on Windows, followed by `JB_VULKAN_LOADER_DEFAULT`). Read as UTF-16 on Windows, with long-path support. |
+| `JB_VULKAN_LOADER` | Authoritative loader filename or path to open instead of automatic search (fails with no fallback if missing or lacking `vkGetInstanceProcAddr`; read as UTF-16 with long-path support on Windows). Without it, automatic search skips and closes any candidate lacking `vkGetInstanceProcAddr` (logging `"not a Vulkan loader; passed over"`): on Linux/Unix `libvulkan.so.1` then `libvulkan.so`; on Windows `vulkan-1.dll` from `System32` alone; on macOS directory by directory in `@rpath/` (app `Frameworks` and `DYLD_LIBRARY_PATH`), `/usr/local/lib/` (LunarG SDK) and `/opt/homebrew/lib/` (Homebrew), trying `libvulkan.1.dylib` then `libvulkan.dylib` in each and never the current directory; then `JB_VULKAN_LOADER_DEFAULT`; and on macOS, if no loader is found, `libMoltenVK.dylib` directly from the same three directories (no layers, so validation is unavailable). |
 
 ## Verifying an install
 

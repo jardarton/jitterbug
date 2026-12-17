@@ -22,6 +22,12 @@ cmake --install build
   consumer's CMake configure finds `jitterbug` automatically in either
   location (for `pkg-config`, point `PKG_CONFIG_PATH` at the directory that
   holds `jitterbug.pc`).
+- **macOS (Apple silicon, `aarch64-darwin`):** supported natively with Apple
+  Clang (Xcode) and CMake 3.24+ (omit `-G Ninja` if Ninja is not installed;
+  without Vulkan headers and `glslang`, configure builds the software renderer
+  alone), or inside `nix develop` (which includes Ninja, MoltenVK and the
+  Vulkan test environment). Intel Macs (`x86_64-darwin`) are not built or
+  tested.
 - **Hosts without a C toolchain (Nix dev shell):** run the configure, build,
   and install commands inside the repo's dev shell (`nix develop -c …`), and
   use the same shell to build a consumer app outside the repo (e.g.
@@ -97,7 +103,7 @@ target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 
 | Option | Default | Effect |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | Build shared libs (`libjitterbug.so.0.9`, `libjitterbug_vk.so.0.9`) instead of static archives. |
+| `BUILD_SHARED_LIBS` | `OFF` | Build shared libs (`libjitterbug.so.0.9` / `.dylib`, `libjitterbug_vk.so.0.9` / `.dylib`) instead of static archives. |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON`, or `OFF`. Needs Vulkan headers + `glslangValidator`/`glslang` at build time (stub under Emscripten). |
 | `JB_THREADS` | `ON` | Worker threads for software rasterisation, large mesh draws and eligible `jb_frame` widening runs on both backends (`OFF` drops pthread dependency; forced by `JB_WASM_THREADS` under Emscripten). |
 | `JB_TOOLS` | `OFF` | Build/install `jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`. |
@@ -197,7 +203,13 @@ static jb_context *create_with_vulkan_fallback(void)
   `cfg.backend = NULL` for software).
 - **Environment variables (read at `jb_create`):** `JB_VULKAN_DEVICE`,
   `JB_VULKAN_VALIDATION=1` (Khronos validation + sync validation; fails if
-  layer absent), `JB_VULKAN_LOADER` (override loader filename/path).
+  layer absent), `JB_VULKAN_LOADER` (authoritative override loader
+  filename/path, no fallback). Without `JB_VULKAN_LOADER`, automatic search
+  skips libraries lacking `vkGetInstanceProcAddr`; on macOS it checks `@rpath/`
+  (app `Frameworks` and `DYLD_LIBRARY_PATH`), `/usr/local/lib/` (LunarG SDK)
+  and `/opt/homebrew/lib/` (Homebrew) directory by directory (never the current
+  directory), then `JB_VULKAN_LOADER_DEFAULT`, then `libMoltenVK.dylib`
+  directly in those same three directories (no layers/validation).
 
 ## 4. Emscripten (WebAssembly)
 
@@ -229,8 +241,12 @@ cmake --build build-wasm
 
 - **Dev shell:** `nix develop` provides CMake, Ninja, clang, pkg-config, SDL3,
   raylib, raygui, Emscripten, Node, Vulkan headers/loader/glslang/validation
-  layers, and exports `JB_LAVAPIPE_ICD` and `JB_VK_LAYER_PATH` for CMake's
-  headless Vulkan test setup on Mesa lavapipe.
+  layers. On Linux it exports `JB_LAVAPIPE_ICD` and `JB_VK_LAYER_PATH` for
+  CMake's headless Vulkan test setup on Mesa lavapipe; on macOS
+  (`aarch64-darwin`) it exports `JB_VK_TEST_DEVICE=Apple`, `JB_VK_TEST_ICD`
+  (the flake's MoltenVK manifest) and `JB_VK_LAYER_PATH` (note: `-DJB_SANITIZE=ON`
+  under the darwin dev shell's Clang 21 hangs at startup on macOS 27 — use
+  Apple Clang outside `nix develop` or `.#checks.aarch64-darwin.sanitize`).
 - **Standalone Vulkan in the dev shell:** those two variables do not set up
   the loader for a program run by hand, and the dev shell's `libvulkan.so.1`
   is on no library path, so `jb-view --require-vulkan` fails (status `1`,
@@ -256,9 +272,11 @@ cmake --build build-wasm
 - **Flake packages:** `nix build` (`packages.default`) installs static
   `libjitterbug.a`, `libjitterbug_vk.a`, headers, CMake/`pkg-config` files, and
   tools (`jb-tex`, `jb-mesh`, `jb-view` without raylib, `jb-bench`), pinning
-  `JB_VULKAN_LOADER_DEFAULT` so NixOS binaries find Vulkan without
-  `LD_LIBRARY_PATH`. `nix build .#jb-view` builds `jb-view` with `show`'s
-  interactive window (`JB_VIEW_WINDOW=ON`).
+  `JB_VULKAN_LOADER_DEFAULT` so NixOS/Nix binaries find Vulkan without
+  `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH`. `nix build .#jb-view` builds
+  `jb-view` with `show`'s interactive window (`JB_VIEW_WINDOW=ON`). On
+  `aarch64-darwin`, `nix build -L --no-link .#gpu-checks` runs the opt-in Metal
+  Vulkan checks (`vk-moltenvk`, `raylib-settings-gpu`).
 
 ## 6. Converting Assets with `jb-tex` and `jb-mesh`
 

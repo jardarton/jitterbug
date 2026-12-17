@@ -2,8 +2,8 @@
 // afterglow_web_module_4t; the flake's afterglow-web builds):
 //   node test-module.cjs afterglow.js SRC_DIR expected.txt STEP START [THREADS]
 // SRC_DIR is examples/afterglow.
-// 1. Every module function worker.js calls (engine._*) exists, and so does
-//    the HEAPU8 view it reads the frames through.
+// 1. Every module function worker.js and renderer.js call (engine._*, m._*)
+//    exists, and so does the HEAPU8 view worker.js reads the frames through.
 // 2. Frames START, START + STEP, ... of each run of expected.txt (1x, 3x and
 //    Guided), drawn through those functions with the flags the page uses,
 //    hash as expected.txt says: by the module's afterglow_hash, and by
@@ -24,8 +24,9 @@ if (!Number.isInteger(step) || step < 1 || !Number.isInteger(start) || start < 0
   console.error("usage: node test-module.cjs afterglow.js SRC_DIR expected.txt STEP START [THREADS]");
   process.exit(2);
 }
-const hash = require(path.join(src, "hash.js"));
-const worker = fs.readFileSync(path.join(src, "worker.js"), "utf8");
+const hash = require(path.resolve(src, "hash.js"));
+// The renderer worker's code: worker.js, and renderer.js, which sets the threads.
+const worker = ["worker.js", "web/renderer.js"].map(f => fs.readFileSync(path.join(src, f), "utf8")).join("\n");
 let failures = 0;
 const fail = msg => { console.log("FAIL " + msg); failures++; };
 
@@ -48,7 +49,7 @@ for (const [name] of runs)
 
 const options = threads ? { jbPoolSize: 3 * (threads - 1) } : {};
 require(path.resolve(modulePath))(options).then(m => {
-  const called = [...new Set([...worker.matchAll(/\bengine\.(_\w+)/g)].map(x => x[1]))];
+  const called = [...new Set([...worker.matchAll(/\b(?:engine|m)\.(_\w+)/g)].map(x => x[1]))];
   if (called.length === 0) fail("worker.js calls no engine._* function");
   for (const name of called) {
     if (typeof m[name] !== "function") fail("the module has no function " + name);

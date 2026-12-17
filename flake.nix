@@ -342,12 +342,13 @@
       # the optimised libc, is compiled there, offline). JB_VULKAN=ON builds
       # jitterbug_vk as the WebAssembly stub (CMakeLists.txt), which the
       # tests' api_backend_stub runs.
-      #   tests = true:  the library, its tests and the examples (first-light
-      #                  and the demo, their pages' modules too), run under
-      #                  Node by ctest (checks.wasm)
+      #   tests = true:  the library, its tests and the examples (first-light,
+      #                  the demo and Afterglow, their pages' modules too),
+      #                  run under Node by ctest (checks.wasm)
       #   tests = false: an example's web page, ready to serve: page is its
       #                  directory under examples/, and the name of its
-      #                  module (packages.first-light-web, packages.demo-web)
+      #                  module (packages.first-light-web, packages.demo-web,
+      #                  packages.afterglow-web)
       #   simd:          WebAssembly SIMD (JB_WASM_SIMD, the default); false
       #                  builds the fallback without it (checks.wasm-nosimd)
       #   threads:       WebAssembly threads (JB_WASM_THREADS): the tests
@@ -478,6 +479,17 @@
                 (cd build && ${noRebless})
                 ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES
               ''
+            else if page == "afterglow" then
+              # Every 23rd frame of each run (as the ctest), from 0 and,
+              # threaded, from 11 on four threads a context.
+              ''
+                node examples/afterglow/web/test-module.cjs build/examples/afterglow/${module}.js \
+                  examples/afterglow examples/afterglow/expected.txt 23 0
+              ''
+              + lib.optionalString threads ''
+                node examples/afterglow/web/test-module.cjs build/examples/afterglow/${module}.js \
+                  examples/afterglow examples/afterglow/expected.txt 23 11 4
+              ''
             else
               ''
                 node examples/${page}/web/test-module.cjs build/examples/${page}/${module}.js \
@@ -505,6 +517,15 @@
             else if threads then
               ''
                 cp build/examples/${page}/${module}.{js,wasm} $out/
+              ''
+            else if page == "afterglow" then
+              # The served page and its renderer worker, and the single
+              # file (examples/afterglow/CMakeLists.txt, afterglow-page).
+              ''
+                cp build/examples/afterglow/web/{index.html,renderer.js,worker.js} $out/
+                cp build/examples/afterglow/web/{coi-serviceworker.js,coi-serviceworker.LICENSE} $out/
+                cp build/examples/afterglow/web/afterglow-offline.html $out/
+                cp build/examples/afterglow/afterglow.{js,wasm} $out/
               ''
             else
               ''
@@ -1216,12 +1237,15 @@
         };
 
       # An example's web page, ready to serve from any static directory
-      # (packages.first-light-web, packages.demo-web): index.html, the
-      # single-threaded module (PAGE.js and .wasm), the threaded one
-      # (PAGE-threads.js and .wasm), which the page takes where it is
-      # cross-origin isolated, both with SIMD, and coi-serviceworker.js,
-      # which isolates it where the server does not send the headers
-      # (GitHub Pages), with its licence (coi-serviceworker.LICENSE, MIT).
+      # (packages.first-light-web, packages.demo-web,
+      # packages.afterglow-web): index.html, the single-threaded module
+      # (PAGE.js and .wasm), the threaded one (PAGE-threads.js and .wasm),
+      # which the page takes where it is cross-origin isolated, both with
+      # SIMD, and coi-serviceworker.js, which isolates it where the server
+      # does not send the headers (GitHub Pages), with its licence
+      # (coi-serviceworker.LICENSE, MIT). Afterglow's has its renderer
+      # worker beside it too (renderer.js, worker.js) and the single file
+      # afterglow-offline.html, which also plays from file://.
       webPage =
         pkgs: page:
         let
@@ -1255,19 +1279,82 @@
       # loopback: every run of its expected.txt, its keys and its layout,
       # threaded (served cross-origin isolated, and isolated by the
       # service worker) and single-threaded (examples/PAGE/web/check-browser.mjs).
+      # Afterglow's (examples/afterglow/web/check-browser.cjs): which module
+      # its renderer takes, threaded and single-threaded, then the player's
+      # own test (check-player.cjs) on the page both ways and on the
+      # single file from file://.
       browserCheck =
         pkgs: page:
         let
           web = webPage pkgs page;
+          check =
+            if page == "afterglow" then
+              "node ${src}/examples/afterglow/web/check-browser.cjs ${web} ${src}/examples/afterglow"
+            else
+              "node ${src}/examples/${page}/web/check-browser.mjs ${web} ${src}/examples/${page}/expected.txt";
         in
         pkgs.runCommand "jitterbug-browser-${page}" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
           # Chromium wants a writable home and caches.
           export HOME=$TMPDIR/home XDG_CONFIG_HOME=$TMPDIR/config XDG_CACHE_HOME=$TMPDIR/cache
           # The script has its own deadlines; this is the backstop.
-          timeout -k 10 20m node ${src}/examples/${page}/web/check-browser.mjs ${web} \
-            ${src}/examples/${page}/expected.txt ${pkgs.chromium}/bin/chromium
+          timeout -k 10 ${if page == "afterglow" then "30m" else "20m"} ${check} ${pkgs.chromium}/bin/chromium
           touch $out
         '';
+
+      # The site GitHub Pages publishes (.github/workflows/ci.yml): Afterglow
+      # at its root (packages.afterglow-web) and the archipelago demo under
+      # archipelago/ (packages.demo-web), each page with its own service
+      # worker beside it.
+      pagesSite =
+        pkgs:
+        pkgs.runCommand "jitterbug-pages-${version}"
+          {
+            meta = {
+              description = "jitterbug's GitHub Pages site: Afterglow, and the demo under archipelago/";
+              license = [
+                lib.licenses.zlib
+                lib.licenses.mit
+              ];
+              platforms = supportedSystems;
+            };
+          }
+          ''
+            mkdir -p $out/archipelago
+            cp ${webPage pkgs "afterglow"}/* $out/
+            cp ${webPage pkgs "demo"}/* $out/archipelago/
+          '';
+
+      # The whole reel, natively: every frame of every run of
+      # examples/afterglow/expected.txt (the ctests sample it), at the
+      # player's own thread counts and at one thread.
+      afterglowReel =
+        pkgs:
+        pkgs.clangStdenv.mkDerivation {
+          pname = "jitterbug-afterglow-reel";
+          inherit version src;
+          nativeBuildInputs = [
+            pkgs.cmake
+            pkgs.ninja
+          ];
+          cmakeBuildType = "Release";
+          cmakeFlags = [
+            (lib.cmakeBool "JB_WERROR" true)
+            (lib.cmakeBool "JB_TESTS" false)
+            (lib.cmakeBool "JB_EXAMPLES" true)
+            (lib.cmakeFeature "JB_VULKAN" "OFF")
+          ];
+          ninjaFlags = [ "afterglow-headless" ];
+          doCheck = true;
+          checkPhase = ''
+            runHook preCheck
+            examples/afterglow/afterglow-headless --expect ../examples/afterglow/expected.txt
+            examples/afterglow/afterglow-headless --threads 1 --expect ../examples/afterglow/expected.txt
+            runHook postCheck
+          '';
+          installPhase = ''
+            touch $out
+          '';
+        };
 
       # The determinism checks (docs/determinism.md) beyond the builds above.
       #
@@ -1563,6 +1650,14 @@
           # examples/demo in a browser: the same with demo.js and
           # demo-threads.js.
           demo-web = webPage pkgs "demo";
+          # examples/afterglow in a browser: index.html with its renderer
+          # worker (renderer.js, worker.js), afterglow.js and
+          # afterglow-threads.js, the service worker, and the single file
+          # afterglow-offline.html.
+          afterglow-web = webPage pkgs "afterglow";
+          # The GitHub Pages site (.github/workflows/ci.yml): Afterglow at
+          # the root, the demo under archipelago/.
+          pages = pagesSite pkgs;
           # tools/jb-view with show's window (checks.jb-view).
           jb-view = jbView pkgs;
           # tools/jb-bench, Release (docs/performance.md).
@@ -1723,6 +1818,7 @@
           # The web pages in headless Chromium (not in hosted CI).
           browser-first-light = browserCheck pkgs "first-light";
           browser-demo = browserCheck pkgs "demo";
+          browser-afterglow = browserCheck pkgs "afterglow";
         }
         // {
           # examples/raylib-settings built, and its settings layer tested
@@ -1743,6 +1839,8 @@
         # aarch64 one runs the checks above natively).
         // {
           O0 = O0 pkgs;
+          # Every frame of the Afterglow reel natively (the ctests sample it).
+          afterglow-reel = afterglowReel pkgs;
         }
         // lib.optionalAttrs pkgs.stdenv.buildPlatform.isx86_64 {
           x86-64-v3 = x86-64-v3 pkgs;

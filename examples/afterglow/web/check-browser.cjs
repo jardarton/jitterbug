@@ -59,7 +59,7 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "afterglow-check-"));
 // Chromium as the checks run it: no sandbox of its own (the build's
 // sandbox has no user namespaces), no GPU, fallback.test on loopback.
 const wrapper = path.join(work, "chromium");
-fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(chromium)} --no-sandbox --disable-gpu ` +
+fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${JSON.stringify(chromium)} --no-sandbox --disable-gpu --log-level=3 ` +
   `--host-resolver-rules="MAP fallback.test 127.0.0.1" "$@"\n`, { mode: 0o755 });
 // check-player.cjs reads the cues the page embeds from its output directory.
 const page = fs.readFileSync(path.join(dir, "index.html"), "utf8");

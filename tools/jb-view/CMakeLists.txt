@@ -183,7 +183,11 @@ add_test(NAME jb_view_image COMMAND test_jb_view_image)
 #                       status 1, the mesh as it was
 #   jb_view_show_bytes  a mesh named with a byte that is not UTF-8 (0xFF):
 #                       the saved JSON gives the commands' bytes in
-#                       argv_hex, and they run (POSIX shell and python3)
+#                       argv_hex, and they run (POSIX shell and python3).
+#                       On macOS, whose file systems (APFS) take only UTF-8
+#                       names, a name with a character beyond ASCII (U+00E9)
+#                       instead: the JSON strings give its bytes as they
+#                       are, and the commands run
 #   jb_view_show_fallback  the same with no Vulkan loader to be had
 #                       (JB_VULKAN_LOADER naming none, or a build without
 #                       jitterbug_vk): Vulkan asked for, software drawing,
@@ -598,11 +602,18 @@ jb_expect_status(jb_view_show_keys 2 "--keys 2j: 'j' is no key of show's"
   ${_jv_ok} COMMAND jb-view show --self-test ${_jv_box} --keys 2j)
 list(APPEND _jv_tests jb_view_show jb_view_show_blended jb_view_show_texture jb_view_show_keys)
 # A file name that is not valid UTF-8 (byte 0xFF): the saved JSON gives
-# the commands' bytes in argv_hex, and they run (POSIX, with python3).
+# the commands' bytes in argv_hex, and they run (POSIX, with python3). On
+# macOS, which refuses such a name (EILSEQ), one in UTF-8 beyond ASCII
+# (U+00E9, bytes C3 A9).
 if(JB_VIEW_PYTHON AND JB_VIEW_SH AND NOT WIN32 AND NOT EMSCRIPTEN)
   set(_b ${_jv_dir}/show-bytes)
+  if(APPLE)
+    set(_jv_bytes "\\303\\251")
+  else()
+    set(_jv_bytes "\\377")
+  endif()
   add_test(NAME jb_view_show_bytes
-    COMMAND ${JB_VIEW_SH} -c "rm -rf \"$3\" && mkdir -p \"$3\" && n=\"$3/b$(printf '\\377')x.jbm\" && cp \"$2\" \"$n\" && \"$1\" show --self-test \"$n\" \"$4\" -o \"$3/v\" > \"$3/stdout.txt\" && \"$5\" -I \"$6\" \"$3/stdout.txt\" \"$1\""
+    COMMAND ${JB_VIEW_SH} -c "rm -rf \"$3\" && mkdir -p \"$3\" && n=\"$3/b$(printf '${_jv_bytes}')x.jbm\" && cp \"$2\" \"$n\" && \"$1\" show --self-test \"$n\" \"$4\" -o \"$3/v\" > \"$3/stdout.txt\" && \"$5\" -I \"$6\" \"$3/stdout.txt\" \"$1\""
       sh $<TARGET_FILE:jb-view> ${_jv_a}/box.jbm ${_b} ${_jv_a}/rocks8.jbt ${JB_VIEW_PYTHON}
       ${CMAKE_CURRENT_SOURCE_DIR}/show_json_check.py)
   set_tests_properties(jb_view_show_bytes PROPERTIES

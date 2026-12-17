@@ -48,16 +48,17 @@ static void *pinned(HMODULE lib)
 }
 
 /* The library at wide (in buf, from buf + 8, so that a prefix fits before
-   it), or NULL: as named, then, for an absolute path too long for the
-   plain functions (MAX_PATH), as a \\?\ path, which takes no / for \. */
-static void *open_wide(wchar_t *buf, DWORD flags)
+   it), not pinned yet, or NULL: as named, then, for an absolute path too
+   long for the plain functions (MAX_PATH), as a \\?\ path, which takes
+   no / for \. */
+static HMODULE load_wide(wchar_t *buf, DWORD flags)
 {
     wchar_t *w = buf + 8, *from;
     size_t n = wcslen(w);
     HMODULE lib = LoadLibraryExW(w, NULL, flags);
 
     if (lib != NULL || n < MAX_PATH - 12)
-        return pinned(lib);
+        return lib;
     for (size_t i = 0; i < n; ++i)
         if (w[i] == L'/')
             w[i] = L'\\';
@@ -71,21 +72,38 @@ static void *open_wide(wchar_t *buf, DWORD flags)
     } else {
         return NULL;
     }
-    return pinned(LoadLibraryExW(from, NULL, flags));
+    return LoadLibraryExW(from, NULL, flags);
 }
 
-static void *open_utf8(const char *name, DWORD flags)
+static HMODULE load_utf8(const char *name)
 {
     wchar_t buf[WIDE];
 
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, buf + 8, WIDE - 8) == 0)
         return NULL;
-    return open_wide(buf, flags);
+    return load_wide(buf, 0);
 }
 
 void *jbi_dynlib_open(const char *name)
 {
-    return open_utf8(name, 0);
+    return pinned(load_utf8(name));
+}
+
+/* lib pinned if accept takes it; else let go, never pinned. */
+static void *accepted(HMODULE lib, const char *name, jbi_dynlib_accept accept, void *user)
+{
+    if (lib == NULL)
+        return NULL;
+    if (!accept(user, (void *)lib, name)) {
+        FreeLibrary(lib);
+        return NULL;
+    }
+    return pinned(lib);
+}
+
+void *jbi_dynlib_open_if(const char *name, jbi_dynlib_accept accept, void *user)
+{
+    return accepted(load_utf8(name), name, accept, user);
 }
 
 /* Whether module lib's file is in directory dir (n units, no trailing
@@ -143,18 +161,10 @@ void *jbi_dynlib_open_system(const char *const *names, size_t n, jbi_dynlib_acce
                              void *user)
 {
     for (size_t i = 0; i < n; ++i) {
-        HMODULE lib = open_system(names[i]);
-        void *kept;
+        void *lib = accepted(open_system(names[i]), names[i], accept, user);
 
-        if (lib == NULL)
-            continue;
-        if (!accept(user, (void *)lib, names[i])) {
-            FreeLibrary(lib);
-            continue;
-        }
-        kept = pinned(lib);
-        if (kept != NULL)
-            return kept;
+        if (lib != NULL)
+            return lib;
     }
     return NULL;
 }
@@ -170,7 +180,7 @@ int jbi_dynlib_open_env(const char *var, void **lib)
     n = GetEnvironmentVariableW(wvar, buf + 8, WIDE - 8);
     if (n == 0 || n >= WIDE - 8)
         return n != 0; /* unset or empty; or too long for any path */
-    *lib = open_wide(buf, 0);
+    *lib = pinned(load_wide(buf, 0));
     return 1;
 }
 
@@ -196,16 +206,23 @@ void *jbi_dynlib_open(const char *name)
     return dlopen(name, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
 }
 
-/* The library at path if accept takes it, else NULL, closed again. */
-static void *take(const char *path, jbi_dynlib_accept accept, void *user)
+/* Opened without RTLD_NODELETE, so that one accept turns down is unloaded
+   again when closed; one it takes is then made RTLD_NODELETE as
+   jbi_dynlib_open's are, by opening it again with RTLD_NOLOAD (which only
+   finds it loaded), and the first reference dropped. */
+void *jbi_dynlib_open_if(const char *name, jbi_dynlib_accept accept, void *user)
 {
-    void *lib = jbi_dynlib_open(path);
+    void *lib = dlopen(name, RTLD_NOW | RTLD_LOCAL), *kept;
 
-    if (lib != NULL && !accept(user, lib, path)) {
+    if (lib == NULL)
+        return NULL;
+    if (!accept(user, lib, name)) {
         dlclose(lib);
-        lib = NULL;
+        return NULL;
     }
-    return lib;
+    kept = dlopen(name, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE | RTLD_NOLOAD);
+    dlclose(lib);
+    return kept;
 }
 
 #ifdef __APPLE__
@@ -246,7 +263,7 @@ void *jbi_dynlib_open_system(const char *const *names, size_t n, jbi_dynlib_acce
                 continue;
             memcpy(path, dirs[i], d);
             memcpy(path + d, names[k], len + 1);
-            lib = take(path, accept, user);
+            lib = jbi_dynlib_open_if(path, accept, user);
             if (lib != NULL)
                 return lib;
         }
@@ -258,7 +275,7 @@ void *jbi_dynlib_open_system(const char *const *names, size_t n, jbi_dynlib_acce
                              void *user)
 {
     for (size_t i = 0; i < n; ++i) {
-        void *lib = take(names[i], accept, user);
+        void *lib = jbi_dynlib_open_if(names[i], accept, user);
 
         if (lib != NULL)
             return lib;

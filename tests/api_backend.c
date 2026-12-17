@@ -44,7 +44,8 @@
  *
  *   test_api_backend vulkan DEVICE [TEXT]
  *     Vulkan works here, on a device whose name contains DEVICE (and with
- *     TEXT, each context's creation logs it). Forced
+ *     TEXT, the first context's creation logs it: the loader is opened
+ *     then, and stays loaded for the next). Forced
  *     and with backend_fallback, at 1x and 3x, the context is on Vulkan
  *     (jb_backend, and jb_backend_name with the device), and a scene drawn
  *     through the friendly and console levels gives the frame and the 1x
@@ -435,7 +436,7 @@ static void vulkan(const char *device, const char *said)
                   1);
             snprintf(what, sizeof what, "%dx %s: no fallback said", s, mode);
             check(what, has("instead"), 0);
-            if (said != NULL) {
+            if (said != NULL && s == 1 && forced) {
                 snprintf(what, sizeof what, "%dx %s: said \"%s\"", s, mode, said);
                 check(what, has(said), 1);
             }

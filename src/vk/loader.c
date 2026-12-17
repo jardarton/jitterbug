@@ -118,14 +118,8 @@ static int open_loader(jbi_vk_device *d, const char *name)
     } else {
         d->lib = jbi_dynlib_open_system(names, sizeof names / sizeof names[0], is_loader, d);
 #ifdef JBI_VK_LOADER_DEFAULT
-        if (d->lib == NULL) {
-            void *lib = jbi_dynlib_open(JBI_VK_LOADER_DEFAULT);
-
-            if (lib != NULL && is_loader(d, lib, JBI_VK_LOADER_DEFAULT))
-                d->lib = lib;
-            else if (lib != NULL)
-                close_lib(lib);
-        }
+        if (d->lib == NULL)
+            d->lib = jbi_dynlib_open_if(JBI_VK_LOADER_DEFAULT, is_loader, d);
 #endif
 #ifdef __APPLE__
         if (d->lib == NULL) {

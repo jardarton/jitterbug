@@ -4,6 +4,19 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
 ## Unreleased
 
+### Upgrading from 0.9.4
+
+No function, struct or constant changed, so most programs only need a new version number and a rebuild.
+
+What to change:
+
+- **The version you ask for:** `find_package(jitterbug 0.9)` becomes `find_package(jitterbug 0.10)`, and `GIT_TAG` becomes `v0.10.0`. Then rebuild: the shared libraries are now `libjitterbug.so.0.10` and `libjitterbug_vk.so.0.10` (`libjitterbug.0.10.dylib` and `libjitterbug_vk.0.10.dylib` on macOS), and a program built with 0.9 does not find them. Update both libraries together.
+- **A check of `jb_version() == JB_VERSION`:** earlier headers suggested it, but it refuses every later patch release. Use `jb_version() >> 8 == JB_VERSION >> 8` instead. From 1.0 the rule is the same major version, and not older.
+- **Callbacks in a Windows program built with `/Gv` or `/Gz`:** put `JB_CALL` on your `log`, `alloc` and `free` functions. With the default calling convention nothing changes.
+- **Callbacks that break the rules now written down:** a callback must not call jitterbug (except `jb_version`, `jb_version_string` and `jb_result_string`), and must not leave through `longjmp` or a C++ exception. Both could already crash or lose errors in 0.9.4.
+
+What needs no change: all other source code, `.jbt` and `.jbm` files, and stored frame hashes.
+
 ### Fixed
 
 - **Windows DLL builds left out 24 of `jitterbug`'s 125 functions (`CMakeLists.txt`):** with `BUILD_SHARED_LIBS=ON` on Windows, `libjitterbug.dll` did not export the GTE helpers and float maths (`jb_isin`, `jb_icos`, `jb_gte_mul_matrix`, `jb_gte_mul_vector`, `jb_gte_rotation_matrix`, `jb_gte_nclip`, `jb_gte_avsz3`, `jb_gte_avsz4`, `jb_sinf`, `jb_cosf`, `jb_tanf`, `jb_vec3_*` and `jb_mat4_*`), so programs that call them did not link. Static builds, Linux and macOS were not affected.
@@ -20,6 +33,27 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
   - `exports` and `exports_vk` compare each library with a checked-in list of its functions, and `jitterbug_vk`'s imports from the core with another; they read Windows DLLs too.
   - `checks.windows-dll` builds the two Windows DLLs and runs a program on them under Wine. It also fails when a function or callback has no `JB_CALL` (`tests/abi/convention.sh`).
 - **ABI checks against a baseline release (`flake.nix`, `tests/abi/`, [docs/testing.md](docs/testing.md#abi-checks)):** on x86-64 Linux, `checks.abi` compares both shared libraries with those of the baseline, `v0.9.4`, using libabigail's `abidiff`, and `checks.old-binary` runs a program built against the baseline with the current libraries, on the software backend and lavapipe. Both must also catch breaks planted in a copy of the source. Hosted CI runs both. The baseline is the flake input `abi-baseline`; its commit in `flake.nix` is the one place to change to move it.
+
+### Documentation
+
+- **The API contract ([include/jitterbug.h](include/jitterbug.h), [include/jitterbug_vk.h](include/jitterbug_vk.h), [docs/api.md](docs/api.md)):** the headers now state rules that were missing:
+  - how long callbacks must stay valid, which threads call them, and what they must not do;
+  - that a call keeps no pointer you pass it unless it says so, and that you never free what the library returns;
+  - that a context may move between threads if its calls do not overlap, but not into a forked child;
+  - that `jb_destroy` does not free ordering tables, and that neither library may be unloaded while a context exists;
+  - the encoding of returned strings, and that long messages are cut;
+  - how to check the library's version.
+- **Room for later releases:** struct layouts are fixed from 1.0, and later releases add calls, not fields. `jb_config` and `jb_mesh_draw` therefore no longer "grow at their end". Limits may rise, values refused today may be accepted later, and new kinds, flag bits and backend numbers may appear. An option may later exist on one backend only. `jb_result` keeps its five values.
+- **Corrected statements:**
+  - When `jb_begin_frame` fails, `jb_end_frame` returns its own `JB_ERROR_INVALID_ARGUMENT`, not that failure, which stays latched for `jb_check`.
+  - `jb_frame_save_png` ends the life of the pointer `jb_frame` returned.
+  - `jb_frame` can also allocate for worker threads, such as after `jb_set_threads` raised their number.
+  - A draw with a destroyed texture is not refused.
+  - IDs from `jb_frame_ids` must be looked up before the next `jb_end_frame`.
+  - A file that cannot be read returns `JB_ERROR_INVALID_ARGUMENT`, not out of memory.
+  - Out of memory can leave part of a draw recorded.
+  - Vulkan validation messages go to `stderr` when there is no log.
+  - A failure of `jb_vulkan_context_device` is not latched.
 
 ## 0.9.4 — 2026-12-17
 

@@ -26,7 +26,7 @@ Useful CMake options (defined in [CMakeLists.txt](../CMakeLists.txt)):
 
 | Option | Default | Effect |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` / `libjitterbug.0.9.dylib` (and `libjitterbug_vk.so` / `libjitterbug_vk.0.9.dylib` when Vulkan is enabled) instead of static archives. |
+| `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` / `libjitterbug.0.10.dylib` (and `libjitterbug_vk.so` / `libjitterbug_vk.0.10.dylib` when Vulkan is enabled) instead of static archives. |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`. Builds the optional Vulkan backend (`jitterbug_vk`) when Vulkan headers and `glslang` are found (`ON` requires them; `OFF` disables it). Under Emscripten, `AUTO` and `ON` build `jitterbug_vk` as a stub with the same header, target (`jitterbug::vulkan`) and `vulkan` package component whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (needing no Vulkan headers or `glslang`). |
 | `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` if the platform's loader search finds none (on macOS, tried after `@rpath`, `/usr/local/lib` and `/opt/homebrew/lib`, and before falling back to `libMoltenVK.dylib`; overridden at run time by `JB_VULKAN_LOADER`). Used by the Nix flake packages. |
 | `JB_THREADS` | `ON` (follows `JB_WASM_THREADS` under Emscripten) | Build the worker thread pool (POSIX pthreads / Win32 threads, or Emscripten Web Workers when `JB_WASM_THREADS=ON`). `OFF` removes the thread-library dependency. |
@@ -52,7 +52,7 @@ Every integration method below is tested against an installed build by [tests/pa
 cmake_minimum_required(VERSION 3.24)
 project(my_game LANGUAGES C)
 
-find_package(jitterbug 0.9 REQUIRED)
+find_package(jitterbug 0.10 REQUIRED)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
@@ -62,7 +62,7 @@ set_target_properties(my_game PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 To use the optional Vulkan backend as well, request the `vulkan` component and link `jitterbug::vulkan` (which brings `jitterbug::jitterbug` with it):
 
 ```cmake
-find_package(jitterbug 0.9 REQUIRED COMPONENTS vulkan)
+find_package(jitterbug 0.10 REQUIRED COMPONENTS vulkan)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::vulkan)
@@ -71,7 +71,7 @@ target_link_libraries(my_game PRIVATE jitterbug::vulkan)
 Or ask for it optionally so your project builds whether or not the install includes `jitterbug_vk`:
 
 ```cmake
-find_package(jitterbug 0.9 REQUIRED OPTIONAL_COMPONENTS vulkan)
+find_package(jitterbug 0.10 REQUIRED OPTIONAL_COMPONENTS vulkan)
 if(TARGET jitterbug::vulkan)
   target_link_libraries(my_game PRIVATE jitterbug::vulkan)
   target_compile_definitions(my_game PRIVATE MY_HAVE_VULKAN=1)
@@ -80,7 +80,7 @@ else()
 endif()
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.9.x` satisfies `find_package(jitterbug 0.9)` while `0.8`, `0.10` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.9`. The 0.9 API is additive (no existing function or struct changed), so when upgrading from 0.8, update `find_package(jitterbug 0.8)` to `find_package(jitterbug 0.9)` and rebuild consumers.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. There is no ABI stability promise before 1.0: CMake package version matching uses `SameMinorVersion` (so `0.10.x` satisfies `find_package(jitterbug 0.10)` while `0.9`, `0.11` and `1.0` do not), and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.10`. To upgrade from 0.9, update `find_package(jitterbug 0.9)` to `find_package(jitterbug 0.10)` and rebuild your program; [CHANGELOG.md](../CHANGELOG.md#upgrading-from-094) lists the few other things to check.
 
 ### pkg-config
 
@@ -122,7 +122,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.9.0   # release tag (available once v0.9.0 is published)
+  GIT_TAG v0.10.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -145,7 +145,7 @@ When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTAL
 
 jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin` (Apple silicon macOS; no `x86_64-darwin`):
 
-- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.9)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
+- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.10)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
 - **Nix Vulkan loader note:** on NixOS and in Nix builds on macOS, the store's `vulkan-loader` (`libvulkan.so.1` or `libvulkan.1.dylib`) is not on a default library path. The flake's native Vulkan-enabled packages (`packages.default`, `jb-view`, `raylib-settings`, etc.) are built with `JB_VULKAN_LOADER_DEFAULT` pointing at their pinned `vulkan-loader` in the Nix store, which `jitterbug_vk` tries automatically if the platform's loader search finds none — so Nix-built programs find the Vulkan loader without `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` or a wrapper (while `JB_VULKAN_LOADER` still overrides it). The loader default locates a loader only, not a driver: the loader still needs an installed Vulkan driver/ICD (system drivers on NixOS, or `VK_DRIVER_FILES` pointing to a driver manifest such as the flake's MoltenVK manifest on macOS).
 - `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, raylib, raygui, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools` (plus `lldb` and the flake's MoltenVK on `aarch64-darwin`).
 - `packages.afterglow-web`, `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages, and `packages.pages` the GitHub Pages site (Afterglow at its root, the archipelago demo under `archipelago/`); `packages.raylib-settings` builds the raylib 6 + raygui settings example; `packages.jb-view` builds `jb-view` with `show`'s interactive window (`JB_VIEW_WINDOW=ON`); `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package; on `aarch64-darwin`, `packages.moltenvk` builds MoltenVK 1.4.2 against its pinned SPIRV-Cross and `packages.gpu-checks` (`vk-moltenvk`, `raylib-settings-gpu`) runs the opt-in Metal GPU tests.
@@ -240,12 +240,12 @@ Read when a Vulkan context is created (empty is treated as unset):
 | Variable | Effect |
 |---|---|
 | `JB_VULKAN_DEVICE` | Override automatic device selection (see [Choosing a GPU](#choosing-a-gpu)) when `jb_config.backend_device` is unset or empty (`backend_device` wins when set). Checked in order: exactly 32 hex digits (any case) match `jb_vulkan_device.id` (ambiguous shared ids fail with `JB_ERROR_UNSUPPORTED`); else decimal digits alone pick that index in the loader's device list; else a case-sensitive substring picks the first device whose name contains it. Only that device is tried. |
-| `JB_VULKAN_VALIDATION` | Set to `1` to enable `VK_LAYER_KHRONOS_validation` (with synchronisation validation). Messages go to `jb_config.log` (or `stderr` if no log callback is set). Fails with `JB_ERROR_UNSUPPORTED` if the layer is absent. |
-| `JB_VULKAN_LOADER` | Authoritative loader filename or path to open instead of automatic search (fails with no further loader search if missing or lacking `vkGetInstanceProcAddr`, though `jb_config.backend_fallback = 1` still falls back to software on `JB_ERROR_UNSUPPORTED`; read as UTF-16 with long-path support on Windows). Without it, automatic search skips and closes any candidate lacking `vkGetInstanceProcAddr` (logging `"not a Vulkan loader; passed over"`) and stops at the first accepted library even if later Vulkan initialisation fails: on Linux/Unix `libvulkan.so.1` then `libvulkan.so`; on Windows `vulkan-1.dll` from `System32` alone (redirected to `SysWOW64` for a 32-bit process on 64-bit Windows); on macOS directory by directory in `@rpath/` (such as an app's `Contents/Frameworks`; dyld also checks its `DYLD_LIBRARY_PATH` override first for any path), `/usr/local/lib/` (LunarG SDK) and `/opt/homebrew/lib/` (Homebrew), trying `libvulkan.1.dylib` then `libvulkan.dylib` in each (never the current directory for these built-in candidates, unlike an explicit or compiled-in bare name); then `JB_VULKAN_LOADER_DEFAULT`; and on macOS, if no loader is found, `libMoltenVK.dylib` directly from the same three directories (no layers, so validation is unavailable; search order was traced with `DYLD_PRINT_SEARCHING`, while real LunarG SDK, Homebrew and `.app` bundle installs have not been verified directly — see [docs/testing.md](testing.md#on-macos)). |
+| `JB_VULKAN_VALIDATION` | Set to `1` to enable `VK_LAYER_KHRONOS_validation` (with synchronisation validation). Its warnings and errors go to `jb_config.log` (or `stderr` if no log callback is set, all but the loader's general warnings). Fails with `JB_ERROR_UNSUPPORTED` if the layer is absent. |
+| `JB_VULKAN_LOADER` | Authoritative loader filename or path to open instead of automatic search (fails with no further loader search if missing or lacking `vkGetInstanceProcAddr`, though `jb_config.backend_fallback = 1` still falls back to software on `JB_ERROR_UNSUPPORTED`; read as UTF-16 with long-path support on Windows). Without it, automatic search skips and closes any candidate lacking `vkGetInstanceProcAddr` (logging `"not a Vulkan loader; passed over"`) and stops at the first accepted library even if later Vulkan initialisation fails: on Linux/Unix `libvulkan.so.1` then `libvulkan.so`; on Windows `vulkan-1.dll` from `System32` alone (redirected to `SysWOW64` for a 32-bit process on 64-bit Windows); on macOS directory by directory in `@rpath/` (such as an app's `Contents/Frameworks`; dyld also checks its `DYLD_LIBRARY_PATH` override first for any path), `/usr/local/lib/` (LunarG SDK) and `/opt/homebrew/lib/` (Homebrew), trying `libvulkan.1.dylib` then `libvulkan.dylib` in each (never the current directory for these built-in candidates, unlike an explicit or compiled-in bare name); then `JB_VULKAN_LOADER_DEFAULT`; and on macOS, if no loader is found, `libMoltenVK.dylib` directly from the same three directories (no layers, so validation is unavailable; search order was traced with `DYLD_PRINT_SEARCHING`, while real LunarG SDK and Homebrew installs have not been verified directly — see [docs/testing.md](testing.md#on-macos)). |
 
 ## Verifying an install
 
-This minimal C99 program is [tests/package/consumer.c](../tests/package/consumer.c), which `tests/package/check.cmake` builds and runs against every install (static, shared, Nix and wasm32), alongside [tests/package/consumer_vk.c](../tests/package/consumer_vk.c) when the `vulkan` component is installed:
+This minimal C99 program is [tests/package/consumer.c](../tests/package/consumer.c), which `tests/package/check.cmake` builds and runs against every install (static, shared, Nix and wasm32), alongside [tests/package/consumer_vk.c](../tests/package/consumer_vk.c) when the `vulkan` component is installed. Its version check is the one the header gives ([include/jitterbug.h](../include/jitterbug.h), `jb_version`):
 
 ```c
 #include <jitterbug.h>
@@ -260,7 +260,12 @@ int main(void)
         printf("jb_create: %s\n", jb_result_string(r));
         return 1;
     }
-    if (jb_version() != JB_VERSION) {
+    /* What <jitterbug.h> says of a library that fits it. */
+#if JB_VERSION_MAJOR == 0
+    if (jb_version() >> 8 != JB_VERSION >> 8) {
+#else
+    if (jb_version() >> 16 != JB_VERSION_MAJOR || jb_version() < JB_VERSION) {
+#endif
         printf("library %s, header %u.%u.%u\n", jb_version_string(), JB_VERSION_MAJOR,
                JB_VERSION_MINOR, JB_VERSION_PATCH);
         jb_destroy(jb);
@@ -312,7 +317,11 @@ int main(void)
     }
 
     jb_set_dither(jb, 1);
-    jb_begin_frame(jb, JB_RGB(16, 24, 48));
+    if (jb_begin_frame(jb, JB_RGB(16, 24, 48)) != JB_OK) {
+        fprintf(stderr, "jb_begin_frame: %s\n", jb_error_string(jb));
+        jb_destroy(jb);
+        return 1;
+    }
 
     jb_poly tri = {0};
     tri.vertices = 3;
@@ -333,7 +342,7 @@ int main(void)
 
     jb_draw_text(jb, 20, 20, JB_RGB(255, 240, 200), "HELLO JITTERBUG");
 
-    /* The sticky error reports the first failure anywhere in the frame. */
+    /* The sticky error reports the first failure of the draws above. */
     if (jb_end_frame(jb) != JB_OK) {
         fprintf(stderr, "frame failed: %s\n", jb_error_string(jb));
         jb_destroy(jb);

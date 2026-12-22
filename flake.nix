@@ -1713,12 +1713,15 @@
       # the other (tests/exports.cmake, from the PE tables), that they need
       # nothing but Windows' own DLLs (libgcc linked in), and that programs
       # on them run under Wine: dll_consumer, and abi_layout, which links
-      # every function. Those alone are built, not the suite.
+      # every function. Those alone are built, not the suite. And that
+      # nothing has forgotten JB_CALL, which none of those builds can show
+      # (tests/abi/convention.sh; plant.sh's no-call-* must fail it).
       windowsDll =
         pkgs:
         let
+          cross = pkgs.pkgsCross.ucrt64;
           programs = "test_dll_consumer test_abi_layout test_abi_layout_cxx";
-          emulator = pkgs.pkgsCross.ucrt64.stdenv.hostPlatform.emulator pkgs;
+          emulator = cross.stdenv.hostPlatform.emulator pkgs;
         in
         (windows pkgs).overrideAttrs (old: {
           pname = "jitterbug-windows-dll";
@@ -1750,6 +1753,21 @@
                      abi_layout abi_layout_cxx dll_consumer; do
               ctest -R "^$t\$" --no-tests=error -V
             done
+            # JB_CALL: said everywhere, and missed where a copy leaves it out.
+            flags="-isystem ${lib.getDev cross.stdenv.cc.libc}/include
+              -isystem ${pkgs.vulkan-headers}/include -I$PWD/vk_generated -I$PWD/vk_shaders"
+            convention="bash ../tests/abi/convention.sh ${pkgs.clang.cc}/bin/clang"
+            $convention .. $flags
+            forgotten() { # forgotten BREAK TEXT
+              mkdir $1
+              cp -r ../include ../src ../tests $1/
+              bash ../tests/abi/plant.sh $1 $1
+              bash ../tests/abi/must_fail.sh 1 "$2" $convention $1 $flags
+            }
+            forgotten no-call-prototype 'static assertion failed.* the signature of jb_text_size'
+            forgotten no-call-callback 'static assertion failed.* the signature of jb_log_fn'
+            forgotten no-call-internal "incompatible function pointer types assigning to 'jbi_log_fn'"
+            forgotten no-call-definition 'defined without JB_CALL: src/api/version.c:.* jb_version\('
           '';
           installPhase = ''
             mkdir -p $out

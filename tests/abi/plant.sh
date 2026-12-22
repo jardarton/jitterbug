@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Breaks a copy of jitterbug's source in one way, for the ABI checks to be
-# run against (flake.nix, checks.abi and checks.old-binary): each must
-# catch the breaks that are its to catch.
+# run against (flake.nix, checks.abi, checks.old-binary and, for no-call-*,
+# checks.windows-dll): each must catch the breaks that are its to catch.
 #
 #   plant.sh BREAK [SOURCE]    SOURCE (.) is changed in place
 #
@@ -19,6 +19,11 @@
 #                    that must be refused
 #   vk-handshake     jitterbug_vk asks the core it runs with which release
 #                    it is, not itself, so it takes any core
+#   no-call-prototype, no-call-callback, no-call-internal,
+#   no-call-definition
+#                    JB_CALL forgotten: in jb_text_size's prototype, in
+#                    jb_log_fn, in the core's type for it, and where
+#                    jb_version is defined
 #
 # What it looks for that is not there exactly once is an error, so a break
 # cannot quietly turn into none when the source changes.
@@ -111,8 +116,8 @@ removed-symbol)
   declaration include/jitterbug.h jb_text_size hide
   ;;
 added-function)
-  declaration include/jitterbug.h jb_version_string after $'\nJB_API int jb_planted(void);'
-  printf '\nint jb_planted(void)\n{\n    return 1;\n}\n' >>"$root/src/api/version.c"
+  declaration include/jitterbug.h jb_version_string after $'\nJB_API int JB_CALL jb_planted(void);'
+  printf '\nint JB_CALL jb_planted(void)\n{\n    return 1;\n}\n' >>"$root/src/api/version.c"
   ;;
 blend-mapping)
   change src/api/prim.c 'return (uint32_t)(b - 1);' 'return (uint32_t)(b - 1) ^ 1u;'
@@ -126,6 +131,18 @@ core-version)
   ;;
 vk-handshake)
   change src/vk/entry.c 'if (req->version != JB_VERSION) {' 'if (req->version != jb_version()) {'
+  ;;
+no-call-prototype)
+  change include/jitterbug.h 'JB_CALL jb_text_size(' 'jb_text_size('
+  ;;
+no-call-callback)
+  change include/jitterbug.h '(JB_CALL *jb_log_fn)' '(*jb_log_fn)'
+  ;;
+no-call-internal)
+  change src/core/config.h '(JB_CALL *jbi_log_fn)' '(*jbi_log_fn)'
+  ;;
+no-call-definition)
+  change src/api/version.c 'JB_CALL jb_version(' 'jb_version('
   ;;
 *)
   echo "plant.sh: no break named $name" >&2

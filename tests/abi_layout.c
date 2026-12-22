@@ -82,9 +82,9 @@
     ABI_ASSERT(ABI_SAME(name, type), "the type of " #name)
 #endif
 #define ABI_CALLBACK(name, result, params)                                                        \
-    ABI_ASSERT(ABI_SAME((name)0, result(*) params), "the signature of " #name)
+    ABI_ASSERT(ABI_SAME((name)0, result(JB_CALL *) params), "the signature of " #name)
 #define ABI_FUNCTION(name, result, params)                                                        \
-    ABI_ASSERT(ABI_SAME(&name, result(*) params), "the signature of " #name)
+    ABI_ASSERT(ABI_SAME(&name, result(JB_CALL *) params), "the signature of " #name)
 #define ABI_VK_FUNCTION ABI_FUNCTION
 #include "abi/tables.h"
 

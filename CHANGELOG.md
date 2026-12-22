@@ -17,7 +17,7 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 - **ABI tests ([docs/testing.md](docs/testing.md#the-abis-tables-and-symbol-lists)):**
   - `abi_layout` pins every public struct's layout, the constants, the helper macros and every signature, in C11 and C++11, on 64-bit targets and wasm32.
   - `exports` and `exports_vk` compare each library with a checked-in list of its functions, and `jitterbug_vk`'s imports from the core with another; they read Windows DLLs too.
-  - `checks.windows-dll` builds the two Windows DLLs and runs a program on them under Wine.
+  - `checks.windows-dll` builds the two Windows DLLs and runs a program on them under Wine. It also fails when a function or callback has no `JB_CALL` (`tests/abi/convention.sh`).
 - **ABI checks against a baseline release (`flake.nix`, `tests/abi/`, [docs/testing.md](docs/testing.md#abi-checks)):** on x86-64 Linux, `checks.abi` compares both shared libraries with those of the baseline, `v0.9.4`, using libabigail's `abidiff`, and `checks.old-binary` runs a program built against the baseline with the current libraries, on the software backend and lavapipe. Both must also catch breaks planted in a copy of the source. Hosted CI runs both. The baseline is the flake input `abi-baseline`; its commit in `flake.nix` is the one place to change to move it.
 
 ## 0.9.4 — 2026-12-17

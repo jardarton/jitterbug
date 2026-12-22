@@ -100,7 +100,7 @@ static void latch_info(struct jbi_api *a, uint32_t index)
     }
 }
 
-jb_result jb_gp1(jb_context *jb, uint32_t word)
+jb_result JB_CALL jb_gp1(jb_context *jb, uint32_t word)
 {
     struct jbi_api *a;
 
@@ -136,7 +136,7 @@ jb_result jb_gp1(jb_context *jb, uint32_t word)
     return JB_OK;
 }
 
-uint32_t jb_gpustat(const jb_context *jb)
+uint32_t JB_CALL jb_gpustat(const jb_context *jb)
 {
     const jbi_draw_state *d;
     const struct jbi_api *a;
@@ -459,7 +459,7 @@ const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int 
     return jbi_frame_into(jb, fn, &a->frame, &a->frame_bytes, width, height);
 }
 
-const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
+const uint8_t *JB_CALL jb_frame(jb_context *jb, int *width, int *height)
 {
     if (jb == NULL) {
         if (width != NULL)
@@ -473,7 +473,7 @@ const uint8_t *jb_frame(jb_context *jb, int *width, int *height)
 
 /* Read by the next jb_frame alone: no pixel, buffer or backend state
    changes, so a switch between frames never allocates. */
-jb_result jb_set_frame_alpha(jb_context *jb, int mode)
+jb_result JB_CALL jb_set_frame_alpha(jb_context *jb, int mode)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -523,7 +523,7 @@ static jb_result plane_fail(jb_context *jb, const char *fn, int status, int on, 
                         "%s: no memory for the buffer without the depth plane; %s", fn, what);
 }
 
-jb_result jb_set_depth_export(jb_context *jb, int on)
+jb_result JB_CALL jb_set_depth_export(jb_context *jb, int on)
 {
     struct jbi_api *a;
     int status;
@@ -670,7 +670,7 @@ void jbi_depth_floats(void *buf, size_t n)
     }
 }
 
-const float *jb_frame_depth(jb_context *jb, int *width, int *height)
+const float *JB_CALL jb_frame_depth(jb_context *jb, int *width, int *height)
 {
     struct jbi_api *a;
     void *buf;
@@ -699,7 +699,7 @@ const float *jb_frame_depth(jb_context *jb, int *width, int *height)
     return a->zframe;
 }
 
-const uint32_t *jb_frame_ids(jb_context *jb, int *width, int *height)
+const uint32_t *JB_CALL jb_frame_ids(jb_context *jb, int *width, int *height)
 {
     struct jbi_api *a;
     void *buf;

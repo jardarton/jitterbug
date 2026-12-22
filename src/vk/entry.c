@@ -34,7 +34,7 @@ void jbi_vk_request(jb_backend_request *req, const jbi_vk_options *opt)
     req->status = status;
 }
 
-void jb_vulkan(jb_backend_request *request)
+void JB_CALL jb_vulkan(jb_backend_request *request)
 {
     jbi_vk_request(request, NULL);
 }

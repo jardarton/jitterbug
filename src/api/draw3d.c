@@ -649,7 +649,7 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
 
 /* Each mesh draw is counted for the frame's statistics (api.h), its faces
    the items. */
-jb_result jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw)
+jb_result JB_CALL jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -657,7 +657,7 @@ jb_result jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw)
     return jbi_stats_mesh_end(jb, draw_mesh(jb, "jb_draw_mesh_ex", draw));
 }
 
-jb_result jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model)
+jb_result JB_CALL jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model)
 {
     jb_mesh_draw draw;
 
@@ -967,7 +967,7 @@ static jb_result draw_billboard(jb_context *jb, const jb_billboard *b)
 
 /* Each billboard is counted for the frame's statistics (api.h): one
    item. */
-jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *b)
+jb_result JB_CALL jb_draw_billboard(jb_context *jb, const jb_billboard *b)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -1033,7 +1033,7 @@ static jb_result draw_line3d(jb_context *jb, const jb_line3d *line)
 }
 
 /* Each 3D line is counted for the frame's statistics (api.h): one item. */
-jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line)
+jb_result JB_CALL jb_draw_line3d(jb_context *jb, const jb_line3d *line)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -1105,7 +1105,7 @@ static int clip_matrix(const jb_projection *p, int zo, jb_mat4 *m)
            abs_d(window_depth(m, zo, f) - 1.0) <= JBI_PROJ_DEPTH;
 }
 
-jb_result jb_frame_projection(const jb_context *jb, jb_projection *out)
+jb_result JB_CALL jb_frame_projection(const jb_context *jb, jb_projection *out)
 {
     jbi_geom_view v;
     int w, h, gte;

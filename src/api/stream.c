@@ -239,7 +239,7 @@ static size_t load_words(jb_context *jb, const uint32_t *w, size_t n)
     return i;
 }
 
-jb_result jb_gp0(jb_context *jb, const uint32_t *words, size_t count)
+jb_result JB_CALL jb_gp0(jb_context *jb, const uint32_t *words, size_t count)
 {
     struct jbi_api *a;
     size_t i = 0;
@@ -294,7 +294,7 @@ jb_result jb_gp0(jb_context *jb, const uint32_t *words, size_t count)
     return JB_OK;
 }
 
-uint32_t jb_gpuread(jb_context *jb)
+uint32_t JB_CALL jb_gpuread(jb_context *jb)
 {
     struct jbi_api *a;
 

@@ -407,7 +407,7 @@ jb_result jbi_texture_create(jb_context *jb, const char *fn, const jb_texture_de
     return JB_OK;
 }
 
-jb_result jb_texture_create(jb_context *jb, const jb_texture_desc *desc, jb_texture *out)
+jb_result JB_CALL jb_texture_create(jb_context *jb, const jb_texture_desc *desc, jb_texture *out)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -431,7 +431,7 @@ static int find_or_fail(jb_context *jb, const char *fn, const jb_texture *t, jb_
     return i;
 }
 
-jb_result jb_texture_destroy(jb_context *jb, const jb_texture *texture)
+jb_result JB_CALL jb_texture_destroy(jb_context *jb, const jb_texture *texture)
 {
     struct jbi_textures *s;
     jb_result r = JB_OK;
@@ -455,8 +455,8 @@ jb_result jb_texture_destroy(jb_context *jb, const jb_texture *texture)
     return JB_OK;
 }
 
-jb_result jb_palette_write(jb_context *jb, const jb_texture *texture, int first, int count,
-                           const uint16_t *colors)
+jb_result JB_CALL jb_palette_write(jb_context *jb, const jb_texture *texture, int first,
+                                   int count, const uint16_t *colors)
 {
     static const uint32_t clear_cache = 0x01000000u;
     jb_result r = JB_OK;
@@ -495,8 +495,8 @@ jb_result jb_palette_write(jb_context *jb, const jb_texture *texture, int first,
     return JB_OK;
 }
 
-jb_result jb_texture_write(jb_context *jb, const jb_texture *texture, int x, int y, int w, int h,
-                           const void *texels)
+jb_result JB_CALL jb_texture_write(jb_context *jb, const jb_texture *texture, int x, int y, int w,
+                                   int h, const void *texels)
 {
     jb_result r = JB_OK;
     int i;
@@ -540,7 +540,7 @@ void jbi_texture_put(jb_context *jb, int slot, int x, int y, int w, int h, const
     jbi_mask_restore(jb, mask);
 }
 
-jb_result jb_vram_reserve(jb_context *jb, int x, int y, int w, int h)
+jb_result JB_CALL jb_vram_reserve(jb_context *jb, int x, int y, int w, int h)
 {
     struct jbi_textures *s;
     jbi_rect r;
@@ -574,7 +574,7 @@ jb_result jb_vram_reserve(jb_context *jb, int x, int y, int w, int h)
     return JB_OK;
 }
 
-jb_result jb_palette_from_rgba(const uint8_t *rgba, size_t count, uint16_t *out)
+jb_result JB_CALL jb_palette_from_rgba(const uint8_t *rgba, size_t count, uint16_t *out)
 {
     size_t i;
 

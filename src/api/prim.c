@@ -254,7 +254,7 @@ void jbi_emit_poly(jb_context *jb, const jb_poly *p, const jbi_subpixel *sp)
     send_sub(jb, w, n, sp);
 }
 
-jb_result jb_prim_poly(jb_context *jb, const jb_poly *p)
+jb_result JB_CALL jb_prim_poly(jb_context *jb, const jb_poly *p)
 {
     jb_result r;
 
@@ -315,7 +315,7 @@ void jbi_emit_line(jb_context *jb, const jb_line *l, const jbi_subpixel *sp)
     send_segment(jb, l->gouraud != 0, l->blend, &l->v[0], &l->v[1], sp);
 }
 
-jb_result jb_prim_line(jb_context *jb, const jb_line *l)
+jb_result JB_CALL jb_prim_line(jb_context *jb, const jb_line *l)
 {
     jb_result r;
 
@@ -358,7 +358,7 @@ jb_line jbi_polyline_segment(const jb_polyline *l, size_t i)
     return s;
 }
 
-jb_result jb_prim_polyline(jb_context *jb, const jb_polyline *l)
+jb_result JB_CALL jb_prim_polyline(jb_context *jb, const jb_polyline *l)
 {
     jb_result r;
     size_t i;
@@ -443,7 +443,7 @@ void jbi_emit_rect(jb_context *jb, const jb_rect *r)
     send(jb, w, n);
 }
 
-jb_result jb_prim_rect(jb_context *jb, const jb_rect *r)
+jb_result JB_CALL jb_prim_rect(jb_context *jb, const jb_rect *r)
 {
     jb_result res;
 
@@ -463,7 +463,7 @@ jb_result jb_prim_rect(jb_context *jb, const jb_rect *r)
 /* ------------------------------------------------------------------------ */
 /* Drawing state */
 
-jb_result jb_set_draw_area(jb_context *jb, int left, int top, int right, int bottom)
+jb_result JB_CALL jb_set_draw_area(jb_context *jb, int left, int top, int right, int bottom)
 {
     checker c = {jb, "jb_set_draw_area", JB_OK};
     uint32_t w[2];
@@ -483,7 +483,7 @@ jb_result jb_set_draw_area(jb_context *jb, int left, int top, int right, int bot
     return JB_OK;
 }
 
-jb_result jb_set_draw_offset(jb_context *jb, int x, int y)
+jb_result JB_CALL jb_set_draw_offset(jb_context *jb, int x, int y)
 {
     checker c = {jb, "jb_set_draw_offset", JB_OK};
     uint32_t w;
@@ -499,8 +499,8 @@ jb_result jb_set_draw_offset(jb_context *jb, int x, int y)
     return JB_OK;
 }
 
-jb_result jb_set_texture_window(jb_context *jb, int mask_x, int mask_y, int offset_x,
-                                int offset_y)
+jb_result JB_CALL jb_set_texture_window(jb_context *jb, int mask_x, int mask_y, int offset_x,
+                                        int offset_y)
 {
     checker c = {jb, "jb_set_texture_window", JB_OK};
     uint32_t w;
@@ -519,7 +519,7 @@ jb_result jb_set_texture_window(jb_context *jb, int mask_x, int mask_y, int offs
     return JB_OK;
 }
 
-jb_result jb_set_mask(jb_context *jb, int set, int check)
+jb_result JB_CALL jb_set_mask(jb_context *jb, int set, int check)
 {
     uint32_t w;
 
@@ -532,7 +532,7 @@ jb_result jb_set_mask(jb_context *jb, int set, int check)
 
 /* Only the field: a GP0(E1h) would also write the stored bit 11 (the
    top). */
-jb_result jb_set_dither(jb_context *jb, int on)
+jb_result JB_CALL jb_set_dither(jb_context *jb, int on)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;

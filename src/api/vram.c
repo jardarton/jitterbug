@@ -50,7 +50,8 @@ static uint32_t pack(int lo, int hi)
     return ((uint32_t)lo & 0xffffu) | ((uint32_t)hi & 0xffffu) << 16;
 }
 
-jb_result jb_vram_load(jb_context *jb, int x, int y, int w, int h, const uint16_t *pixels)
+jb_result JB_CALL jb_vram_load(jb_context *jb, int x, int y, int w, int h,
+                               const uint16_t *pixels)
 {
     jb_result r;
 
@@ -63,7 +64,7 @@ jb_result jb_vram_load(jb_context *jb, int x, int y, int w, int h, const uint16_
     return JB_OK;
 }
 
-jb_result jb_vram_read(jb_context *jb, int x, int y, int w, int h, uint16_t *pixels)
+jb_result JB_CALL jb_vram_read(jb_context *jb, int x, int y, int w, int h, uint16_t *pixels)
 {
     jb_result r;
 
@@ -76,7 +77,7 @@ jb_result jb_vram_read(jb_context *jb, int x, int y, int w, int h, uint16_t *pix
     return JB_OK;
 }
 
-jb_result jb_vram_fill(jb_context *jb, int x, int y, int w, int h, uint32_t color)
+jb_result JB_CALL jb_vram_fill(jb_context *jb, int x, int y, int w, int h, uint32_t color)
 {
     uint32_t words[3];
     jb_result r;
@@ -99,7 +100,8 @@ jb_result jb_vram_fill(jb_context *jb, int x, int y, int w, int h, uint32_t colo
     return JB_OK;
 }
 
-jb_result jb_vram_copy(jb_context *jb, int src_x, int src_y, int dst_x, int dst_y, int w, int h)
+jb_result JB_CALL jb_vram_copy(jb_context *jb, int src_x, int src_y, int dst_x, int dst_y, int w,
+                               int h)
 {
     uint32_t words[4];
     jb_result r;

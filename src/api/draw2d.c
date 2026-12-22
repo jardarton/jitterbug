@@ -193,7 +193,7 @@ static JBI_ALWAYS_INLINE jb_result draw_sprite(jb_context *jb, const jb_sprite *
 }
 
 /* Each 2D draw is counted for the frame's statistics (api.h): one item. */
-jb_result jb_draw_sprite(jb_context *jb, const jb_sprite *s)
+jb_result JB_CALL jb_draw_sprite(jb_context *jb, const jb_sprite *s)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -204,7 +204,7 @@ jb_result jb_draw_sprite(jb_context *jb, const jb_sprite *s)
 /* ------------------------------------------------------------------------ */
 /* Text */
 
-jb_result jb_text_size(const char *text, int *width, int *height)
+jb_result JB_CALL jb_text_size(const char *text, int *width, int *height)
 {
     return jbi_text_size_most(text, 0x7fffffff / JBI_FONT_CELL, width, height);
 }
@@ -359,7 +359,7 @@ static jb_result draw_text(jb_context *jb, const char *fn, int x, int y, uint32_
 }
 
 /* Each text is counted for the frame's statistics (api.h): one item. */
-jb_result jb_draw_text(jb_context *jb, int x, int y, uint32_t color, const char *text)
+jb_result JB_CALL jb_draw_text(jb_context *jb, int x, int y, uint32_t color, const char *text)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -368,8 +368,8 @@ jb_result jb_draw_text(jb_context *jb, int x, int y, uint32_t color, const char 
                               draw_text(jb, "jb_draw_text", x, y, color, JB_BLEND_NONE, text));
 }
 
-jb_result jb_draw_text_blended(jb_context *jb, int x, int y, uint32_t color, int blend,
-                               const char *text)
+jb_result JB_CALL jb_draw_text_blended(jb_context *jb, int x, int y, uint32_t color, int blend,
+                                       const char *text)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;

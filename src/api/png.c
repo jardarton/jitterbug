@@ -400,7 +400,8 @@ static int save(const jbi_allocator *al, const char *path, const uint8_t *rgba, 
     return !written ? NOT_WRITTEN : !closed ? NOT_CLOSED : SAVED;
 }
 
-jb_result jb_png_write(const char *path, const uint8_t *rgba, int width, int height, int alpha)
+jb_result JB_CALL jb_png_write(const char *path, const uint8_t *rgba, int width, int height,
+                               int alpha)
 {
     if (path == NULL || rgba == NULL || width < 1 || width > JBI_PNG_MAX || height < 1 ||
         height > JBI_PNG_MAX || !size_fits(width, height))
@@ -415,7 +416,7 @@ jb_result jb_png_write(const char *path, const uint8_t *rgba, int width, int hei
     }
 }
 
-jb_result jb_frame_save_png(jb_context *jb, const char *path)
+jb_result JB_CALL jb_frame_save_png(jb_context *jb, const char *path)
 {
     static const char fn[] = "jb_frame_save_png";
     const uint8_t *f;

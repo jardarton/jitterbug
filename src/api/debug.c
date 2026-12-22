@@ -279,7 +279,7 @@ void jbi_debug_ids(jb_context *jb, uint32_t *bits, int w, int h)
 /* ------------------------------------------------------------------------ */
 /* The public calls */
 
-jb_result jb_set_debug_ids(jb_context *jb, int on)
+jb_result JB_CALL jb_set_debug_ids(jb_context *jb, int on)
 {
     struct jbi_api *a;
     jb_result r;
@@ -318,7 +318,7 @@ jb_result jb_set_debug_ids(jb_context *jb, int on)
     return r;
 }
 
-jb_result jb_debug_label(jb_context *jb, const char *label)
+jb_result JB_CALL jb_debug_label(jb_context *jb, const char *label)
 {
     struct jbi_api *a;
     struct jbi_debug *g;
@@ -362,14 +362,14 @@ jb_result jb_debug_label(jb_context *jb, const char *label)
     return JB_OK;
 }
 
-uint32_t jb_debug_record_count(const jb_context *jb)
+uint32_t JB_CALL jb_debug_record_count(const jb_context *jb)
 {
     if (jb == NULL || !jb->api->debug_ids)
         return 0;
     return jb->api->debug->shown.count;
 }
 
-jb_result jb_debug_record(jb_context *jb, uint32_t id, jb_debug_draw *out)
+jb_result JB_CALL jb_debug_record(jb_context *jb, uint32_t id, jb_debug_draw *out)
 {
     const jbi_debug_entry *e;
     const jbi_debug_set *s;

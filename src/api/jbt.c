@@ -121,8 +121,8 @@ static jb_result parse(jb_context *jb, const char *fn, const void *data, size_t 
     return JB_OK;
 }
 
-jb_result jb_texture_parse(jb_context *jb, const void *data, size_t size, jb_texture_desc *desc,
-                           int *palettes)
+jb_result JB_CALL jb_texture_parse(jb_context *jb, const void *data, size_t size,
+                                   jb_texture_desc *desc, int *palettes)
 {
     static const char fn[] = "jb_texture_parse";
     jbt_info t;
@@ -194,14 +194,15 @@ static jb_result load(jb_context *jb, const char *fn, const void *data, size_t s
     return JB_OK;
 }
 
-jb_result jb_texture_load_mem(jb_context *jb, const void *data, size_t size, jb_texture *out)
+jb_result JB_CALL jb_texture_load_mem(jb_context *jb, const void *data, size_t size,
+                                      jb_texture *out)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
     return load(jb, "jb_texture_load_mem", data, size, out);
 }
 
-jb_result jb_texture_load(jb_context *jb, const char *path, jb_texture *out)
+jb_result JB_CALL jb_texture_load(jb_context *jb, const char *path, jb_texture *out)
 {
     static const char fn[] = "jb_texture_load";
     unsigned char *data;

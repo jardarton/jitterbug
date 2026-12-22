@@ -13,7 +13,7 @@
 
 #include "core/config.h"
 
-void jb_vulkan(jb_backend_request *request)
+void JB_CALL jb_vulkan(jb_backend_request *request)
 {
     const jbi_config *cfg;
 
@@ -33,7 +33,7 @@ void jb_vulkan(jb_backend_request *request)
     request->backend = NULL;
 }
 
-int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result)
+int JB_CALL jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result)
 {
     if (result != NULL)
         *result = capacity < 0 || (devices == NULL && capacity > 0) ? JB_ERROR_INVALID_ARGUMENT
@@ -41,7 +41,7 @@ int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result
     return 0;
 }
 
-jb_result jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *device)
+jb_result JB_CALL jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *device)
 {
     (void)jb;
     return device == NULL ? JB_ERROR_INVALID_ARGUMENT : JB_ERROR_UNSUPPORTED;

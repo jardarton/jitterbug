@@ -9,13 +9,16 @@
 #ifndef JBI_CORE_ALLOC_H
 #define JBI_CORE_ALLOC_H
 
+#include <jitterbug.h>
+
 #include <stddef.h>
 
 typedef struct jbi_allocator {
     /* Both set, or alloc NULL for calloc/free. alloc returns memory
-       aligned for any object, or NULL; free is never given NULL. */
-    void *(*alloc)(void *user, size_t size);
-    void (*free)(void *user, void *ptr);
+       aligned for any object, or NULL; free is never given NULL. They are
+       jb_config's own (jb_alloc_fn, jb_free_fn), so JB_CALL. */
+    void *(JB_CALL *alloc)(void *user, size_t size);
+    void (JB_CALL *free)(void *user, void *ptr);
     void *user;
 } jbi_allocator;
 

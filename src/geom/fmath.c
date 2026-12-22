@@ -185,7 +185,7 @@ static int not_finite(float x)
     return ((bits >> 23) & 0xff) == 0xff;
 }
 
-float jb_sinf(float x)
+float JB_CALL jb_sinf(float x)
 {
     double r;
     int q;
@@ -208,7 +208,7 @@ float jb_sinf(float x)
     }
 }
 
-float jb_cosf(float x)
+float JB_CALL jb_cosf(float x)
 {
     double r;
     int q;
@@ -229,7 +229,7 @@ float jb_cosf(float x)
     }
 }
 
-float jb_tanf(float x)
+float JB_CALL jb_tanf(float x)
 {
     double r, s, c;
     int q;
@@ -250,7 +250,7 @@ float jb_tanf(float x)
 /* ------------------------------------------------------------------------ */
 /* Vectors */
 
-float jb_vec3_dot(jb_vec3 a, jb_vec3 b)
+float JB_CALL jb_vec3_dot(jb_vec3 a, jb_vec3 b)
 {
     float s = a.x * b.x;
 
@@ -258,7 +258,7 @@ float jb_vec3_dot(jb_vec3 a, jb_vec3 b)
     return s + a.z * b.z;
 }
 
-jb_vec3 jb_vec3_cross(jb_vec3 a, jb_vec3 b)
+jb_vec3 JB_CALL jb_vec3_cross(jb_vec3 a, jb_vec3 b)
 {
     jb_vec3 c;
 
@@ -273,7 +273,7 @@ static float absf(float x)
     return x < 0.0f ? -x : x;
 }
 
-jb_vec3 jb_vec3_normalize(jb_vec3 v)
+jb_vec3 JB_CALL jb_vec3_normalize(jb_vec3 v)
 {
     float d = jb_vec3_dot(v, v), l;
 
@@ -308,7 +308,7 @@ jb_vec3 jb_vec3_normalize(jb_vec3 v)
 
 #define M(a, r, c) ((a).m[(c) * 4 + (r)])
 
-jb_mat4 jb_mat4_identity(void)
+jb_mat4 JB_CALL jb_mat4_identity(void)
 {
     jb_mat4 a;
 
@@ -317,7 +317,7 @@ jb_mat4 jb_mat4_identity(void)
     return a;
 }
 
-jb_mat4 jb_mat4_translate(float x, float y, float z)
+jb_mat4 JB_CALL jb_mat4_translate(float x, float y, float z)
 {
     jb_mat4 a = jb_mat4_identity();
 
@@ -327,7 +327,7 @@ jb_mat4 jb_mat4_translate(float x, float y, float z)
     return a;
 }
 
-jb_mat4 jb_mat4_scale(float x, float y, float z)
+jb_mat4 JB_CALL jb_mat4_scale(float x, float y, float z)
 {
     jb_mat4 a = jb_mat4_identity();
 
@@ -350,22 +350,22 @@ static jb_mat4 rotation(int i, int j, float radians)
     return a;
 }
 
-jb_mat4 jb_mat4_rotate_x(float radians)
+jb_mat4 JB_CALL jb_mat4_rotate_x(float radians)
 {
     return rotation(1, 2, radians);
 }
 
-jb_mat4 jb_mat4_rotate_y(float radians)
+jb_mat4 JB_CALL jb_mat4_rotate_y(float radians)
 {
     return rotation(2, 0, radians);
 }
 
-jb_mat4 jb_mat4_rotate_z(float radians)
+jb_mat4 JB_CALL jb_mat4_rotate_z(float radians)
 {
     return rotation(0, 1, radians);
 }
 
-jb_mat4 jb_mat4_mul(const jb_mat4 *a, const jb_mat4 *b)
+jb_mat4 JB_CALL jb_mat4_mul(const jb_mat4 *a, const jb_mat4 *b)
 {
     jb_mat4 out;
     int r, c, k;
@@ -388,7 +388,7 @@ jb_mat4 jb_mat4_mul(const jb_mat4 *a, const jb_mat4 *b)
     return out;
 }
 
-jb_mat4 jb_mat4_trs(jb_vec3 t, jb_vec3 r, jb_vec3 s)
+jb_mat4 JB_CALL jb_mat4_trs(jb_vec3 t, jb_vec3 r, jb_vec3 s)
 {
     jb_mat4 a = jb_mat4_translate(t.x, t.y, t.z), b;
 
@@ -417,7 +417,7 @@ int jbi_vec3_parallel(jb_vec3 eye, jb_vec3 target, jb_vec3 up)
     return !(c2 > 1e-12 * d2 * u2);
 }
 
-jb_mat4 jb_mat4_look_at(jb_vec3 eye, jb_vec3 target, jb_vec3 up)
+jb_mat4 JB_CALL jb_mat4_look_at(jb_vec3 eye, jb_vec3 target, jb_vec3 up)
 {
     jb_vec3 f, s, u, d;
     jb_mat4 a;
@@ -453,7 +453,7 @@ jb_mat4 jb_mat4_look_at(jb_vec3 eye, jb_vec3 target, jb_vec3 up)
     return a;
 }
 
-jb_vec3 jb_mat4_transform_point(const jb_mat4 *m, jb_vec3 p)
+jb_vec3 JB_CALL jb_mat4_transform_point(const jb_mat4 *m, jb_vec3 p)
 {
     jb_vec3 o;
 

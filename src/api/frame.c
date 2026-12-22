@@ -734,7 +734,7 @@ static void publish_width(jb_context *jb)
         a->disp_w = a->frame_w;
 }
 
-jb_result jb_begin_frame(jb_context *jb, uint32_t clear_color)
+jb_result JB_CALL jb_begin_frame(jb_context *jb, uint32_t clear_color)
 {
     struct jbi_api *a;
 
@@ -770,7 +770,7 @@ jb_result jb_begin_frame(jb_context *jb, uint32_t clear_color)
     return JB_OK;
 }
 
-jb_result jb_end_frame(jb_context *jb)
+jb_result JB_CALL jb_end_frame(jb_context *jb)
 {
     struct jbi_api *a;
     const jbi_rect *b;
@@ -814,7 +814,7 @@ jb_result jb_end_frame(jb_context *jb)
 /* ------------------------------------------------------------------------ */
 /* Options */
 
-jb_result jb_frame_size(const jb_context *jb, int *width, int *height)
+jb_result JB_CALL jb_frame_size(const jb_context *jb, int *width, int *height)
 {
     const struct jbi_api *a;
     int w;
@@ -836,7 +836,7 @@ jb_result jb_frame_size(const jb_context *jb, int *width, int *height)
     return JB_OK;
 }
 
-jb_result jb_set_layer(jb_context *jb, int layer)
+jb_result JB_CALL jb_set_layer(jb_context *jb, int layer)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -849,7 +849,7 @@ jb_result jb_set_layer(jb_context *jb, int layer)
     return JB_OK;
 }
 
-jb_result jb_set_widescreen(jb_context *jb, int on)
+jb_result JB_CALL jb_set_widescreen(jb_context *jb, int on)
 {
     struct jbi_api *a;
 
@@ -875,7 +875,7 @@ jb_result jb_set_widescreen(jb_context *jb, int on)
     return JB_OK;
 }
 
-jb_result jb_set_clut_cache(jb_context *jb, int on)
+jb_result JB_CALL jb_set_clut_cache(jb_context *jb, int on)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -966,7 +966,7 @@ static JBI_ALWAYS_INLINE jb_result draw_poly(jb_context *jb, const jb_poly *poly
 }
 
 /* Each 2D draw is counted for the frame's statistics (api.h): one item. */
-jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly)
+jb_result JB_CALL jb_draw_poly(jb_context *jb, const jb_poly *poly)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -1004,7 +1004,7 @@ static JBI_ALWAYS_INLINE jb_result draw_one_line(jb_context *jb, const jb_line *
     return draw_line(jb, fn, line);
 }
 
-jb_result jb_draw_line(jb_context *jb, const jb_line *line)
+jb_result JB_CALL jb_draw_line(jb_context *jb, const jb_line *line)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -1036,7 +1036,7 @@ static JBI_ALWAYS_INLINE jb_result draw_polyline(jb_context *jb, const jb_polyli
     return JB_OK;
 }
 
-jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line)
+jb_result JB_CALL jb_draw_polyline(jb_context *jb, const jb_polyline *line)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -1068,7 +1068,7 @@ static JBI_ALWAYS_INLINE jb_result draw_rect(jb_context *jb, const jb_rect *rect
     return jbi_frame_add_rect(jb, fn, JBI_FRAME_LAYER, &t);
 }
 
-jb_result jb_draw_rect(jb_context *jb, const jb_rect *rect)
+jb_result JB_CALL jb_draw_rect(jb_context *jb, const jb_rect *rect)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;

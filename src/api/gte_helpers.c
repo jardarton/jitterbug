@@ -50,7 +50,7 @@ static void run(jbi_gte *g, uint32_t cmd, uint32_t *flags)
     *flags |= get(g, JB_GTE_FLAG);
 }
 
-jb_result jb_gte_set_matrix(jb_context *jb, int which, const jb_gte_matrix *m)
+jb_result JB_CALL jb_gte_set_matrix(jb_context *jb, int which, const jb_gte_matrix *m)
 {
     jbi_gte *g;
 
@@ -73,7 +73,7 @@ jb_result jb_gte_set_matrix(jb_context *jb, int which, const jb_gte_matrix *m)
     return JB_OK;
 }
 
-jb_result jb_gte_set_vector(jb_context *jb, int which, int32_t x, int32_t y, int32_t z)
+jb_result JB_CALL jb_gte_set_vector(jb_context *jb, int which, int32_t x, int32_t y, int32_t z)
 {
     static const int first[3] = {JB_GTE_TRX, JB_GTE_RBK, JB_GTE_RFC};
     jbi_gte *g;
@@ -97,8 +97,8 @@ jb_result jb_gte_set_vector(jb_context *jb, int which, int32_t x, int32_t y, int
     return JB_OK;
 }
 
-jb_result jb_gte_project(jb_context *jb, const jb_gte_vec *v, size_t n, uint32_t *sxy,
-                         uint16_t *sz, uint32_t *flag)
+jb_result JB_CALL jb_gte_project(jb_context *jb, const jb_gte_vec *v, size_t n, uint32_t *sxy,
+                                 uint16_t *sz, uint32_t *flag)
 {
     uint32_t flags = 0;
     jbi_gte *g;
@@ -135,8 +135,8 @@ jb_result jb_gte_project(jb_context *jb, const jb_gte_vec *v, size_t n, uint32_t
     return JB_OK;
 }
 
-jb_result jb_gte_light(jb_context *jb, int kind, const jb_gte_vec *normals, size_t n,
-                       uint32_t color, uint32_t *rgb, uint32_t *flag)
+jb_result JB_CALL jb_gte_light(jb_context *jb, int kind, const jb_gte_vec *normals, size_t n,
+                               uint32_t color, uint32_t *rgb, uint32_t *flag)
 {
     static const uint32_t triple[4] = {0, JB_GTE_NCT, JB_GTE_NCCT, JB_GTE_NCDT};
     static const uint32_t single[4] = {0, JB_GTE_NCS, JB_GTE_NCCS, JB_GTE_NCDS};
@@ -221,7 +221,8 @@ static void directions(const jb_gte_lamp *lamps, int n, jb_gte_matrix *d)
     }
 }
 
-jb_result jb_gte_set_lights(jb_context *jb, const jb_gte_lamp *lamps, int n, uint32_t ambient)
+jb_result JB_CALL jb_gte_set_lights(jb_context *jb, const jb_gte_lamp *lamps, int n,
+                                    uint32_t ambient)
 {
     jb_gte_matrix d, c;
     jbi_gte *g;
@@ -250,8 +251,8 @@ jb_result jb_gte_set_lights(jb_context *jb, const jb_gte_lamp *lamps, int n, uin
     return JB_OK;
 }
 
-jb_result jb_gte_set_light_directions(jb_context *jb, const jb_gte_lamp *lamps, int n,
-                                      const jb_gte_matrix *rotation)
+jb_result JB_CALL jb_gte_set_light_directions(jb_context *jb, const jb_gte_lamp *lamps, int n,
+                                              const jb_gte_matrix *rotation)
 {
     jb_gte_matrix d;
     jb_result r;

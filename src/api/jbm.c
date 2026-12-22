@@ -332,16 +332,16 @@ fail:
     return r;
 }
 
-jb_result jb_mesh_load_mem(jb_context *jb, const void *data, size_t size,
-                           const jb_texture *textures, int texture_count, jb_mesh *out)
+jb_result JB_CALL jb_mesh_load_mem(jb_context *jb, const void *data, size_t size,
+                                   const jb_texture *textures, int texture_count, jb_mesh *out)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
     return load(jb, "jb_mesh_load_mem", data, size, textures, texture_count, out);
 }
 
-jb_result jb_mesh_load(jb_context *jb, const char *path, const jb_texture *textures,
-                       int texture_count, jb_mesh *out)
+jb_result JB_CALL jb_mesh_load(jb_context *jb, const char *path, const jb_texture *textures,
+                               int texture_count, jb_mesh *out)
 {
     static const char fn[] = "jb_mesh_load";
     unsigned char *data;
@@ -362,7 +362,7 @@ jb_result jb_mesh_load(jb_context *jb, const char *path, const jb_texture *textu
     return r;
 }
 
-jb_result jb_mesh_destroy(jb_context *jb, const jb_mesh *mesh)
+jb_result JB_CALL jb_mesh_destroy(jb_context *jb, const jb_mesh *mesh)
 {
     struct jbi_mesh_block *b;
 

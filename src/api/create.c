@@ -18,14 +18,14 @@ static const char result_text[] = "ok\0invalid argument\0out of memory\0unsuppor
                                   "device lost\0unknown result";
 static const unsigned char result_at[] = {0, 3, 20, 34, 46, 58};
 
-const char *jb_result_string(jb_result result)
+const char *JB_CALL jb_result_string(jb_result result)
 {
     unsigned k = (unsigned)result;
 
     return result_text + result_at[k < 5 ? k : 5];
 }
 
-const char *jb_error_string(const jb_context *jb)
+const char *JB_CALL jb_error_string(const jb_context *jb)
 {
     if (jb == NULL)
         return "no context";
@@ -97,7 +97,7 @@ jb_result jbi_api_take_error(jb_context *jb, const char **detail)
     return r;
 }
 
-jb_result jb_check(jb_context *jb, const char **detail)
+jb_result JB_CALL jb_check(jb_context *jb, const char **detail)
 {
     if (jb == NULL) {
         if (detail != NULL)
@@ -146,7 +146,7 @@ static void create_log(const jb_config *c, const char *fmt, ...)
     c->log(c->log_user, msg);
 }
 
-jb_context *jb_create(const jb_config *config, jb_result *result)
+jb_context *JB_CALL jb_create(const jb_config *config, jb_result *result)
 {
     return jbi_api_create(config, NULL, NULL, result);
 }
@@ -188,12 +188,12 @@ static jbi_backend *entry_factory(const jbi_config *cfg, void *user, int *scale,
     return req->backend;
 }
 
-int jb_backend(const jb_context *jb)
+int JB_CALL jb_backend(const jb_context *jb)
 {
     return jb != NULL ? jb->api->backend_kind : -1;
 }
 
-const char *jb_backend_name(const jb_context *jb)
+const char *JB_CALL jb_backend_name(const jb_context *jb)
 {
     return jb != NULL ? jb->api->backend_name : "no context";
 }
@@ -368,7 +368,7 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     return jb;
 }
 
-void jb_destroy(jb_context *jb)
+void JB_CALL jb_destroy(jb_context *jb)
 {
     if (jb == NULL)
         return;
@@ -396,7 +396,7 @@ void jb_destroy(jb_context *jb)
 
 enum { DITHER_DEFAULT = -1 };
 
-jb_result jb_set_scale(jb_context *jb, int scale)
+jb_result JB_CALL jb_set_scale(jb_context *jb, int scale)
 {
     int old, want;
 
@@ -438,7 +438,7 @@ jb_result jb_set_scale(jb_context *jb, int scale)
                         want, jbi_depth_width(jb) > 0 ? " and depth plane" : "", old);
 }
 
-jb_result jb_set_threads(jb_context *jb, int threads)
+jb_result JB_CALL jb_set_threads(jb_context *jb, int threads)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;

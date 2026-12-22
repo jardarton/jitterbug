@@ -5,12 +5,15 @@
 #ifndef JBI_CORE_CONFIG_H
 #define JBI_CORE_CONFIG_H
 
+#include <jitterbug.h>
+
 #include "core/alloc.h"
 #include "core/precise_source.h"
 
 /* A message from the library (it never prints by itself). Called on the
-   thread that made the call into the context. */
-typedef void (*jbi_log_fn)(void *user, const char *message);
+   thread that made the call into the context. jb_config.log, a jb_log_fn,
+   is passed on as one, so JB_CALL. */
+typedef void (JB_CALL *jbi_log_fn)(void *user, const char *message);
 
 /* Why a backend, and so a context, could not be made. The numbers are
    part of jb_backend_request's prefix (below), the same in every

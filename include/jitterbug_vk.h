@@ -161,7 +161,7 @@ extern "C" {
  * the driver's) or device memory runs out. It never falls back by itself:
  * jb_config.backend_fallback does that, for JB_ERROR_UNSUPPORTED only.
  */
-JB_VK_API void jb_vulkan(jb_backend_request *request);
+JB_VK_API void JB_CALL jb_vulkan(jb_backend_request *request);
 
 /* The kinds of device (jb_vulkan_device.type), numbered as Vulkan's
    VkPhysicalDeviceType. */
@@ -250,7 +250,8 @@ typedef struct jb_vulkan_device {
  * their own; nothing is logged. Like everything here it keeps no state,
  * and it may be called from any thread.
  */
-JB_VK_API int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result);
+JB_VK_API int JB_CALL jb_vulkan_devices(jb_vulkan_device *devices, int capacity,
+                                        jb_result *result);
 
 /*
  * The device a context draws on, in *device, as jb_vulkan_devices gives it
@@ -268,7 +269,8 @@ JB_VK_API int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_resu
  * behaviour. It makes no Vulkan call, so it answers after the device has
  * failed too (jb_check).
  */
-JB_VK_API jb_result jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *device);
+JB_VK_API jb_result JB_CALL jb_vulkan_context_device(const jb_context *jb,
+                                                     jb_vulkan_device *device);
 
 #ifdef __cplusplus
 }

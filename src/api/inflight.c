@@ -107,7 +107,7 @@ static void failed_frame(inflight_set *f)
     f->device_lost = 1;
 }
 
-int jb_frame_pending(const jb_context *jb)
+int JB_CALL jb_frame_pending(const jb_context *jb)
 {
     const struct jbi_inflight *q;
 
@@ -116,7 +116,7 @@ int jb_frame_pending(const jb_context *jb)
     return (int)(q->submitted - q->taken);
 }
 
-jb_result jb_frame_submit(jb_context *jb, unsigned flags)
+jb_result JB_CALL jb_frame_submit(jb_context *jb, unsigned flags)
 {
     struct jbi_api *a;
     struct jbi_inflight *q;
@@ -217,7 +217,7 @@ jb_result jb_frame_submit(jb_context *jb, unsigned flags)
     return JB_OK;
 }
 
-jb_result jb_frame_get(jb_context *jb, jb_frame_result *out)
+jb_result JB_CALL jb_frame_get(jb_context *jb, jb_frame_result *out)
 {
     struct jbi_inflight *q;
     inflight_set *f;
@@ -276,7 +276,7 @@ jb_result jb_frame_get(jb_context *jb, jb_frame_result *out)
     return JB_OK;
 }
 
-int jb_frame_ready(jb_context *jb)
+int JB_CALL jb_frame_ready(jb_context *jb)
 {
     struct jbi_inflight *q;
     const inflight_set *f;

@@ -84,7 +84,7 @@ int jbi_vk_list(const jbi_vk_options *opt, jb_vulkan_device *devices, int capaci
     return n > (uint32_t)INT_MAX ? INT_MAX : (int)n;
 }
 
-int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result)
+int JB_CALL jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result)
 {
     return jbi_vk_list(NULL, devices, capacity, result);
 }
@@ -98,7 +98,7 @@ int jb_vulkan_devices(jb_vulkan_device *devices, int capacity, jb_result *result
  * release; then jb_backend; then the backend's destroy, which is this
  * library's own only in a backend this library made (jbi_vk_from).
  */
-jb_result jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *device)
+jb_result JB_CALL jb_vulkan_context_device(const jb_context *jb, jb_vulkan_device *device)
 {
     jbi_vk_desc desc;
     jbi_vk *v;

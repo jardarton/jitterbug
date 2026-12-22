@@ -84,12 +84,23 @@ extern "C" {
 #define JB_API
 #endif
 
+/* JB_CALL is the calling convention of every function here and of the
+ * callbacks a program passes in. It matters only to a Windows program built
+ * with a default other than __cdecl (MSVC's /Gv or /Gz), which must put
+ * JB_CALL on its own callbacks:
+ *     static void JB_CALL on_log(void *user, const char *message) */
+#ifdef _WIN32
+#define JB_CALL __cdecl
+#else
+#define JB_CALL
+#endif
+
 /* The version of the library in use, as JB_VERSION_NUMBER packs it. Compare
  * it with JB_VERSION to find a header that doesn't match the library. */
-JB_API unsigned jb_version(void);
+JB_API unsigned JB_CALL jb_version(void);
 
 /* The same as text, "major.minor.patch". */
-JB_API const char *jb_version_string(void);
+JB_API const char *JB_CALL jb_version_string(void);
 
 /* ------------------------------------------------------------------------ */
 /* Results */
@@ -104,7 +115,7 @@ typedef enum jb_result {
 
 /* A short constant description of a result code ("out of memory"), or
  * "unknown result" for a value that isn't one. Never NULL. */
-JB_API const char *jb_result_string(jb_result result);
+JB_API const char *JB_CALL jb_result_string(jb_result result);
 
 /* jb_context, below. */
 typedef struct jb_context jb_context;
@@ -138,18 +149,18 @@ typedef struct jb_context jb_context;
  * new context (on the same backend, or with jb_config.backend NULL on the
  * software one). The software backend never fails this way.
  */
-JB_API jb_result jb_check(jb_context *jb, const char **detail);
+JB_API jb_result JB_CALL jb_check(jb_context *jb, const char **detail);
 
 /* ------------------------------------------------------------------------ */
 /* Contexts */
 
 /* A message from the library, without a trailing newline. */
-typedef void (*jb_log_fn)(void *user, const char *message);
+typedef void (JB_CALL *jb_log_fn)(void *user, const char *message);
 
 /* Memory for the library: size bytes (never 0) aligned for any object, as
  * malloc gives, or NULL. free is never called with NULL. */
-typedef void *(*jb_alloc_fn)(void *user, size_t size);
-typedef void (*jb_free_fn)(void *user, void *ptr);
+typedef void *(JB_CALL *jb_alloc_fn)(void *user, size_t size);
+typedef void (JB_CALL *jb_free_fn)(void *user, void *ptr);
 
 /*
  * A backend library's entry point, which jb_create calls to make the
@@ -164,7 +175,7 @@ typedef void (*jb_free_fn)(void *user, void *ptr);
  * program cannot be, so link both from one release.
  */
 typedef struct jb_backend_request jb_backend_request;
-typedef void (*jb_backend_fn)(jb_backend_request *request);
+typedef void (JB_CALL *jb_backend_fn)(jb_backend_request *request);
 
 /*
  * How a context is made. All zero means every default, so
@@ -404,7 +415,7 @@ enum { JB_SUBDIVISION_OFF = -1 };
  * device leaves the buffer alone) and 12 MiB of buffers that commands are
  * staged in.
  */
-JB_API jb_context *jb_create(const jb_config *config, jb_result *result);
+JB_API jb_context *JB_CALL jb_create(const jb_config *config, jb_result *result);
 
 /* The backends (jb_config.backend), as jb_backend gives them. */
 enum { JB_BACKEND_SOFTWARE = 0, JB_BACKEND_VULKAN = 1 };
@@ -415,7 +426,7 @@ enum { JB_BACKEND_SOFTWARE = 0, JB_BACKEND_VULKAN = 1 };
  * jb_config.backend_fallback tells which one it got. -1 for jb NULL. It
  * never changes during the context's life.
  */
-JB_API int jb_backend(const jb_context *jb);
+JB_API int JB_CALL jb_backend(const jb_context *jb);
 
 /*
  * The backend as text, for a log or a bug report: "software", or
@@ -424,12 +435,12 @@ JB_API int jb_backend(const jb_context *jb);
  * The text belongs to the context and stays valid until jb_destroy. For
  * NULL, "no context".
  */
-JB_API const char *jb_backend_name(const jb_context *jb);
+JB_API const char *JB_CALL jb_backend_name(const jb_context *jb);
 
 /* Frees the context and everything it holds, after joining its worker
  * threads. Pointers it returned (jb_frame) become invalid. NULL is
  * ignored. */
-JB_API void jb_destroy(jb_context *jb);
+JB_API void JB_CALL jb_destroy(jb_context *jb);
 
 /*
  * The detail of the most recent call on this context that failed, such as
@@ -437,7 +448,7 @@ JB_API void jb_destroy(jb_context *jb);
  * succeed leave it as it was. The text belongs to the context and stays
  * valid until its next failing call or jb_destroy. For NULL, "no context".
  */
-JB_API const char *jb_error_string(const jb_context *jb);
+JB_API const char *JB_CALL jb_error_string(const jb_context *jb);
 
 /*
  * jb_config's options, changed at run time (say, on a key press). Each
@@ -553,15 +564,15 @@ JB_API const char *jb_error_string(const jb_context *jb);
  *                        large faces drawn as pieces)
  * Rectangles keep their integer positions with every option.
  */
-JB_API jb_result jb_set_scale(jb_context *jb, int scale);
-JB_API jb_result jb_set_threads(jb_context *jb, int threads);
-JB_API jb_result jb_set_precise_vertices(jb_context *jb, int on);
-JB_API jb_result jb_set_perspective_correct(jb_context *jb, int on);
-JB_API jb_result jb_set_clut_cache(jb_context *jb, int on);
-JB_API jb_result jb_set_widescreen(jb_context *jb, int on);
-JB_API jb_result jb_set_geometry(jb_context *jb, int geometry);
-JB_API jb_result jb_set_frame_alpha(jb_context *jb, int mode);
-JB_API jb_result jb_set_subdivision(jb_context *jb, int threshold);
+JB_API jb_result JB_CALL jb_set_scale(jb_context *jb, int scale);
+JB_API jb_result JB_CALL jb_set_threads(jb_context *jb, int threads);
+JB_API jb_result JB_CALL jb_set_precise_vertices(jb_context *jb, int on);
+JB_API jb_result JB_CALL jb_set_perspective_correct(jb_context *jb, int on);
+JB_API jb_result JB_CALL jb_set_clut_cache(jb_context *jb, int on);
+JB_API jb_result JB_CALL jb_set_widescreen(jb_context *jb, int on);
+JB_API jb_result JB_CALL jb_set_geometry(jb_context *jb, int geometry);
+JB_API jb_result JB_CALL jb_set_frame_alpha(jb_context *jb, int mode);
+JB_API jb_result JB_CALL jb_set_subdivision(jb_context *jb, int threshold);
 
 /* ------------------------------------------------------------------------ */
 /* The GPU's ports */
@@ -592,7 +603,7 @@ JB_API jb_result jb_set_subdivision(jb_context *jb, int threshold);
  * above 0 (count 0 does nothing). Nothing else fails: no allocation
  * happens here.
  */
-JB_API jb_result jb_gp0(jb_context *jb, const uint32_t *words, size_t count);
+JB_API jb_result JB_CALL jb_gp0(jb_context *jb, const uint32_t *words, size_t count);
 
 /*
  * GP1: one display-control word (the command in bits 24-31, as on the
@@ -647,7 +658,7 @@ JB_API jb_result jb_gp0(jb_context *jb, const uint32_t *words, size_t count);
  * jb_frame's pixels stay valid across every command except 00h.
  * Errors: JB_ERROR_INVALID_ARGUMENT for jb NULL.
  */
-JB_API jb_result jb_gp1(jb_context *jb, uint32_t word);
+JB_API jb_result JB_CALL jb_gp1(jb_context *jb, uint32_t word);
 
 /*
  * GPUREAD. After a GP0(C0h) command, each call returns the next word of
@@ -660,7 +671,7 @@ JB_API jb_result jb_gp1(jb_context *jb, uint32_t word);
  * or GP1(10h)'s answer, and 0 at first. GP0 commands sent while data
  * remains are carried out, and change only later reads. 0 for jb NULL.
  */
-JB_API uint32_t jb_gpuread(jb_context *jb);
+JB_API uint32_t JB_CALL jb_gpuread(jb_context *jb);
 
 /*
  * GPUSTAT, from the drawing and display state as psx-spx lays it out:
@@ -674,7 +685,7 @@ JB_API uint32_t jb_gpuread(jb_context *jb);
  * as stored under GP1(09h) (see jb_gp1). After a reset it reads 0x14802000
  * (bit 15 clear, since the reset writes GP0(E1h) with 0). 0 for jb NULL.
  */
-JB_API uint32_t jb_gpustat(const jb_context *jb);
+JB_API uint32_t JB_CALL jb_gpustat(const jb_context *jb);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -729,7 +740,8 @@ JB_API uint32_t jb_gpustat(const jb_context *jb);
  * in force when they were sent, at any scale and thread count.
  * Errors: jb or pixels NULL, an argument out of range.
  */
-JB_API jb_result jb_vram_load(jb_context *jb, int x, int y, int w, int h, const uint16_t *pixels);
+JB_API jb_result JB_CALL jb_vram_load(jb_context *jb, int x, int y, int w, int h,
+                                      const uint16_t *pixels);
 
 /*
  * GP0(C0h) and its GPUREAD words in one call: the w x h pixels (w 1..1024,
@@ -739,7 +751,8 @@ JB_API jb_result jb_vram_load(jb_context *jb, int x, int y, int w, int h, const 
  * GPUSTAT, are not affected.
  * Errors: jb or pixels NULL, an argument out of range.
  */
-JB_API jb_result jb_vram_read(jb_context *jb, int x, int y, int w, int h, uint16_t *pixels);
+JB_API jb_result JB_CALL jb_vram_read(jb_context *jb, int x, int y, int w, int h,
+                                      uint16_t *pixels);
 
 /*
  * GP0(02h), fill: the rectangle at (x, y) in color (JB_RGB, 0..0xFFFFFF;
@@ -750,7 +763,7 @@ JB_API jb_result jb_vram_read(jb_context *jb, int x, int y, int w, int h, uint16
  * covers at most 1024 x 511.
  * Errors: jb NULL, an argument out of range.
  */
-JB_API jb_result jb_vram_fill(jb_context *jb, int x, int y, int w, int h, uint32_t color);
+JB_API jb_result JB_CALL jb_vram_fill(jb_context *jb, int x, int y, int w, int h, uint32_t color);
 
 /*
  * GP0(80h), VRAM to VRAM: the w x h rectangle (w 1..1024, h 1..512) at
@@ -759,8 +772,8 @@ JB_API jb_result jb_vram_fill(jb_context *jb, int x, int y, int w, int h, uint32
  * is written. Above 1x the scaled picture is copied too, with its detail.
  * Errors: jb NULL, an argument out of range.
  */
-JB_API jb_result jb_vram_copy(jb_context *jb, int src_x, int src_y, int dst_x, int dst_y, int w,
-                              int h);
+JB_API jb_result JB_CALL jb_vram_copy(jb_context *jb, int src_x, int src_y, int dst_x, int dst_y,
+                                      int w, int h);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -877,7 +890,7 @@ typedef struct jb_poly {
     jb_vertex v[4];
 } jb_poly;
 
-JB_API jb_result jb_prim_poly(jb_context *jb, const jb_poly *poly);
+JB_API jb_result JB_CALL jb_prim_poly(jb_context *jb, const jb_poly *poly);
 
 /*
  * A line from v[0] to v[1], GP0(40h-5Fh, without 08h): flat in v[0]'s
@@ -893,7 +906,7 @@ typedef struct jb_line {
     jb_vertex v[2];
 } jb_line;
 
-JB_API jb_result jb_prim_line(jb_context *jb, const jb_line *line);
+JB_API jb_result JB_CALL jb_prim_line(jb_context *jb, const jb_line *line);
 
 /*
  * A polyline through count vertices (2 or more), GP0(48h-5Fh, with 08h):
@@ -909,7 +922,7 @@ typedef struct jb_polyline {
     const jb_vertex *v;
 } jb_polyline;
 
-JB_API jb_result jb_prim_polyline(jb_context *jb, const jb_polyline *line);
+JB_API jb_result JB_CALL jb_prim_polyline(jb_context *jb, const jb_polyline *line);
 
 /*
  * A rectangle or sprite, GP0(60h-7Fh): w x h pixels from (x, y) at its top
@@ -945,7 +958,7 @@ typedef struct jb_rect {
     int flip_x, flip_y;        /* textured: mirrored, any value but 0 */
 } jb_rect;
 
-JB_API jb_result jb_prim_rect(jb_context *jb, const jb_rect *rect);
+JB_API jb_result JB_CALL jb_prim_rect(jb_context *jb, const jb_rect *rect);
 
 /*
  * The drawing state the console keeps, GP0(E1h-E6h). After jb_create and
@@ -973,12 +986,13 @@ JB_API jb_result jb_prim_rect(jb_context *jb, const jb_rect *rect);
  *
  * Errors: jb NULL, an argument out of range.
  */
-JB_API jb_result jb_set_draw_area(jb_context *jb, int left, int top, int right, int bottom);
-JB_API jb_result jb_set_draw_offset(jb_context *jb, int x, int y);
-JB_API jb_result jb_set_texture_window(jb_context *jb, int mask_x, int mask_y, int offset_x,
-                                       int offset_y);
-JB_API jb_result jb_set_mask(jb_context *jb, int set, int check);
-JB_API jb_result jb_set_dither(jb_context *jb, int on);
+JB_API jb_result JB_CALL jb_set_draw_area(jb_context *jb, int left, int top, int right,
+                                          int bottom);
+JB_API jb_result JB_CALL jb_set_draw_offset(jb_context *jb, int x, int y);
+JB_API jb_result JB_CALL jb_set_texture_window(jb_context *jb, int mask_x, int mask_y,
+                                               int offset_x, int offset_y);
+JB_API jb_result JB_CALL jb_set_mask(jb_context *jb, int set, int check);
+JB_API jb_result JB_CALL jb_set_dither(jb_context *jb, int on);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -1023,14 +1037,15 @@ JB_API jb_result jb_set_dither(jb_context *jb, int on);
  */
 typedef struct jb_ot jb_ot;
 
-JB_API jb_ot *jb_ot_create(jb_context *jb, int buckets, int max_records, jb_result *result);
-JB_API void jb_ot_destroy(jb_ot *ot);
-JB_API jb_result jb_ot_clear(jb_ot *ot);
-JB_API jb_result jb_ot_add_poly(jb_ot *ot, int bucket, const jb_poly *poly);
-JB_API jb_result jb_ot_add_line(jb_ot *ot, int bucket, const jb_line *line);
-JB_API jb_result jb_ot_add_polyline(jb_ot *ot, int bucket, const jb_polyline *line);
-JB_API jb_result jb_ot_add_rect(jb_ot *ot, int bucket, const jb_rect *rect);
-JB_API jb_result jb_ot_draw(jb_context *jb, const jb_ot *ot);
+JB_API jb_ot *JB_CALL jb_ot_create(jb_context *jb, int buckets, int max_records,
+                                   jb_result *result);
+JB_API void JB_CALL jb_ot_destroy(jb_ot *ot);
+JB_API jb_result JB_CALL jb_ot_clear(jb_ot *ot);
+JB_API jb_result JB_CALL jb_ot_add_poly(jb_ot *ot, int bucket, const jb_poly *poly);
+JB_API jb_result JB_CALL jb_ot_add_line(jb_ot *ot, int bucket, const jb_line *line);
+JB_API jb_result JB_CALL jb_ot_add_polyline(jb_ot *ot, int bucket, const jb_polyline *line);
+JB_API jb_result JB_CALL jb_ot_add_rect(jb_ot *ot, int bucket, const jb_rect *rect);
+JB_API jb_result JB_CALL jb_ot_draw(jb_context *jb, const jb_ot *ot);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -1176,8 +1191,8 @@ enum {
  * jb_gte_read: register reg (0..63) as mfc2 or cfc2 reads it. 0 for jb
  * NULL or reg out of range (which is also recorded for jb_error_string).
  */
-JB_API jb_result jb_gte_write(jb_context *jb, int reg, uint32_t value);
-JB_API uint32_t jb_gte_read(jb_context *jb, int reg);
+JB_API jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value);
+JB_API uint32_t JB_CALL jb_gte_read(jb_context *jb, int reg);
 
 /*
  * Runs the command (JB_GTE_*, 0..0x1FFFFFF) as the console's GTE does:
@@ -1191,7 +1206,7 @@ JB_API uint32_t jb_gte_read(jb_context *jb, int reg);
  * JB_ERROR_UNSUPPORTED, with nothing changed, for a command number (bits
  * 0-5) the console has no documented command for.
  */
-JB_API jb_result jb_gte_command(jb_context *jb, uint32_t command);
+JB_API jb_result JB_CALL jb_gte_command(jb_context *jb, uint32_t command);
 
 /*
  * Forgets the projections the GTE has remembered for precise_vertices,
@@ -1209,7 +1224,7 @@ JB_API jb_result jb_gte_command(jb_context *jb, uint32_t command);
  * as the display commands do not mark a frame.
  * Errors: jb NULL.
  */
-JB_API jb_result jb_gte_begin_frame(jb_context *jb);
+JB_API jb_result JB_CALL jb_gte_begin_frame(jb_context *jb);
 
 /*
  * GTE helpers
@@ -1268,8 +1283,9 @@ enum {
  * Errors: jb or m NULL; which 0 or with a bit that is not one of the
  * call's three.
  */
-JB_API jb_result jb_gte_set_matrix(jb_context *jb, int which, const jb_gte_matrix *m);
-JB_API jb_result jb_gte_set_vector(jb_context *jb, int which, int32_t x, int32_t y, int32_t z);
+JB_API jb_result JB_CALL jb_gte_set_matrix(jb_context *jb, int which, const jb_gte_matrix *m);
+JB_API jb_result JB_CALL jb_gte_set_vector(jb_context *jb, int which, int32_t x, int32_t y,
+                                           int32_t z);
 
 /*
  * Projects n model-space vertices with the GTE's registers as they are
@@ -1287,8 +1303,8 @@ JB_API jb_result jb_gte_set_vector(jb_context *jb, int which, int32_t x, int32_t
  * the last vertex.
  * Errors: jb NULL; v NULL with n above 0 (n 0 does nothing).
  */
-JB_API jb_result jb_gte_project(jb_context *jb, const jb_gte_vec *v, size_t n, uint32_t *sxy,
-                                uint16_t *sz, uint32_t *flag);
+JB_API jb_result JB_CALL jb_gte_project(jb_context *jb, const jb_gte_vec *v, size_t n,
+                                        uint32_t *sxy, uint16_t *sz, uint32_t *flag);
 
 /* What jb_gte_light computes for a normal N, as psx-spx gives it (each
    step truncated and saturated as the GTE does; light levels 4.12):
@@ -1316,8 +1332,8 @@ enum {
  * Errors: jb NULL; kind not one of the three; color above 0xFFFFFF;
  * normals NULL with n above 0.
  */
-JB_API jb_result jb_gte_light(jb_context *jb, int kind, const jb_gte_vec *normals, size_t n,
-                              uint32_t color, uint32_t *rgb, uint32_t *flag);
+JB_API jb_result JB_CALL jb_gte_light(jb_context *jb, int kind, const jb_gte_vec *normals,
+                                      size_t n, uint32_t color, uint32_t *rgb, uint32_t *flag);
 
 /* A directional light, for jb_gte_set_lights: its direction, the way its
    light travels (as jb_light's: a lamp shining down is (0, -4096, 0) in
@@ -1358,10 +1374,10 @@ typedef struct jb_gte_lamp {
  * Errors: jb NULL; n outside 0..3; lamps NULL with n above 0; a colour
  * above 0xFFFFFF (jb_gte_set_lights).
  */
-JB_API jb_result jb_gte_set_lights(jb_context *jb, const jb_gte_lamp *lamps, int n,
-                                   uint32_t ambient);
-JB_API jb_result jb_gte_set_light_directions(jb_context *jb, const jb_gte_lamp *lamps, int n,
-                                             const jb_gte_matrix *rotation);
+JB_API jb_result JB_CALL jb_gte_set_lights(jb_context *jb, const jb_gte_lamp *lamps, int n,
+                                           uint32_t ambient);
+JB_API jb_result JB_CALL jb_gte_set_light_directions(jb_context *jb, const jb_gte_lamp *lamps,
+                                                     int n, const jb_gte_matrix *rotation);
 
 /*
  * The arithmetic of three commands as pure functions, with no context: the
@@ -1387,11 +1403,11 @@ JB_API jb_result jb_gte_set_light_directions(jb_context *jb, const jb_gte_lamp *
  * fit 32 bits, JB_GTE_FLAG_SZ_OTZ when OTZ saturated, and
  * JB_GTE_FLAG_ERROR with any of those; else 0. None of them fails.
  */
-JB_API int32_t jb_gte_nclip(uint32_t sxy0, uint32_t sxy1, uint32_t sxy2, uint32_t *flag);
-JB_API uint32_t jb_gte_avsz3(int16_t zsf3, uint16_t sz1, uint16_t sz2, uint16_t sz3,
-                             uint32_t *flag);
-JB_API uint32_t jb_gte_avsz4(int16_t zsf4, uint16_t sz0, uint16_t sz1, uint16_t sz2, uint16_t sz3,
-                             uint32_t *flag);
+JB_API int32_t JB_CALL jb_gte_nclip(uint32_t sxy0, uint32_t sxy1, uint32_t sxy2, uint32_t *flag);
+JB_API uint32_t JB_CALL jb_gte_avsz3(int16_t zsf3, uint16_t sz1, uint16_t sz2, uint16_t sz3,
+                                     uint32_t *flag);
+JB_API uint32_t JB_CALL jb_gte_avsz4(int16_t zsf4, uint16_t sz0, uint16_t sz1, uint16_t sz2,
+                                     uint16_t sz3, uint32_t *flag);
 
 /*
  * Fixed-point maths in the GTE's conventions, in integer arithmetic only,
@@ -1422,12 +1438,13 @@ JB_API uint32_t jb_gte_avsz4(int16_t zsf4, uint16_t sz0, uint16_t sz1, uint16_t 
  * jb_gte_mul_vector: out = m x v the same way: MVMVA's IR1-3 for v. out
  * may be v.
  */
-JB_API int jb_isin(int angle);
-JB_API int jb_icos(int angle);
-JB_API void jb_gte_rotation_matrix(int x, int y, int z, jb_gte_matrix *out);
-JB_API void jb_gte_mul_matrix(const jb_gte_matrix *a, const jb_gte_matrix *b,
-                              jb_gte_matrix *out);
-JB_API void jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v, jb_gte_vec *out);
+JB_API int JB_CALL jb_isin(int angle);
+JB_API int JB_CALL jb_icos(int angle);
+JB_API void JB_CALL jb_gte_rotation_matrix(int x, int y, int z, jb_gte_matrix *out);
+JB_API void JB_CALL jb_gte_mul_matrix(const jb_gte_matrix *a, const jb_gte_matrix *b,
+                                      jb_gte_matrix *out);
+JB_API void JB_CALL jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v,
+                                      jb_gte_vec *out);
 
 /* ------------------------------------------------------------------------ */
 /* Output */
@@ -1493,7 +1510,7 @@ JB_API void jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v, jb_gt
  * two halves instead: Frames in flight (jb_frame_submit, jb_frame_get),
  * which give these same bytes later.
  */
-JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
+JB_API const uint8_t *JB_CALL jb_frame(jb_context *jb, int *width, int *height);
 
 /*
  * Depth export: a depth for every pixel jb_frame shows, so that a host
@@ -1595,8 +1612,8 @@ JB_API const uint8_t *jb_frame(jb_context *jb, int *width, int *height);
  * NULL, with *width and *height 0, and that is no error; without memory
  * NULL with JB_ERROR_OUT_OF_MEMORY. width and height may be NULL.
  */
-JB_API jb_result jb_set_depth_export(jb_context *jb, int on);
-JB_API const float *jb_frame_depth(jb_context *jb, int *width, int *height);
+JB_API jb_result JB_CALL jb_set_depth_export(jb_context *jb, int on);
+JB_API const float *JB_CALL jb_frame_depth(jb_context *jb, int *width, int *height);
 
 /*
  * PNG files, for looking at a frame without a window (a person, a test or
@@ -1652,9 +1669,9 @@ JB_API const float *jb_frame_depth(jb_context *jb, int *width, int *height);
  * areas and repeated rows compress to a few bytes each; noise to about
  * its raw size (fixed codes cost 8 or 9 bits a byte).
  */
-JB_API jb_result jb_frame_save_png(jb_context *jb, const char *path);
-JB_API jb_result jb_png_write(const char *path, const uint8_t *rgba, int width, int height,
-                              int alpha);
+JB_API jb_result JB_CALL jb_frame_save_png(jb_context *jb, const char *path);
+JB_API jb_result JB_CALL jb_png_write(const char *path, const uint8_t *rgba, int width,
+                                      int height, int alpha);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -1871,9 +1888,9 @@ JB_API jb_result jb_png_write(const char *path, const uint8_t *rgba, int width, 
  */
 enum { JB_LAYER_OVERLAY = 0, JB_LAYER_BACKGROUND = 1 };
 
-JB_API jb_result jb_begin_frame(jb_context *jb, uint32_t clear_color);
-JB_API jb_result jb_end_frame(jb_context *jb);
-JB_API jb_result jb_set_layer(jb_context *jb, int layer);
+JB_API jb_result JB_CALL jb_begin_frame(jb_context *jb, uint32_t clear_color);
+JB_API jb_result JB_CALL jb_end_frame(jb_context *jb);
+JB_API jb_result JB_CALL jb_set_layer(jb_context *jb, int layer);
 
 /*
  * The size frames are drawn at, in 1x pixels: the frame's width and
@@ -1888,7 +1905,7 @@ JB_API jb_result jb_set_layer(jb_context *jb, int layer);
  * mode the program sets (GP1(08h)). width and height may be NULL. Errors:
  * jb NULL (JB_ERROR_INVALID_ARGUMENT, *width and *height 0).
  */
-JB_API jb_result jb_frame_size(const jb_context *jb, int *width, int *height);
+JB_API jb_result JB_CALL jb_frame_size(const jb_context *jb, int *width, int *height);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -2004,7 +2021,8 @@ typedef struct jb_texture_desc {
  * texture"), when the context already holds 1024 textures, or when it has
  * made 4294967295 (every id there is).
  */
-JB_API jb_result jb_texture_create(jb_context *jb, const jb_texture_desc *desc, jb_texture *out);
+JB_API jb_result JB_CALL jb_texture_create(jb_context *jb, const jb_texture_desc *desc,
+                                           jb_texture *out);
 
 /*
  * Frees what jb_texture_create placed for texture, for later textures; the
@@ -2023,7 +2041,7 @@ JB_API jb_result jb_texture_create(jb_context *jb, const jb_texture_desc *desc, 
  * that is not such a one (made by hand, destroyed already, from another
  * context, or the library's font).
  */
-JB_API jb_result jb_texture_destroy(jb_context *jb, const jb_texture *texture);
+JB_API jb_result JB_CALL jb_texture_destroy(jb_context *jb, const jb_texture *texture);
 
 /*
  * Writes count palette entries of texture (4- or 8-bit, one
@@ -2039,8 +2057,8 @@ JB_API jb_result jb_texture_destroy(jb_context *jb, const jb_texture *texture);
  * with count above 0, a texture that is not one of the context's (or the
  * library's font), a 15-bit one, or first or count out of range.
  */
-JB_API jb_result jb_palette_write(jb_context *jb, const jb_texture *texture, int first, int count,
-                                  const uint16_t *colors);
+JB_API jb_result JB_CALL jb_palette_write(jb_context *jb, const jb_texture *texture, int first,
+                                          int count, const uint16_t *colors);
 
 /*
  * Writes the w x h texels at (x, y) within texture (one jb_texture_create
@@ -2054,8 +2072,8 @@ JB_API jb_result jb_palette_write(jb_context *jb, const jb_texture *texture, int
  * texture that is not one of the context's (or the library's font), the
  * rectangle out of range, or a 4-bit texel above 15.
  */
-JB_API jb_result jb_texture_write(jb_context *jb, const jb_texture *texture, int x, int y, int w,
-                                  int h, const void *texels);
+JB_API jb_result JB_CALL jb_texture_write(jb_context *jb, const jb_texture *texture, int x, int y,
+                                          int w, int h, const void *texels);
 
 /*
  * Keeps the placer out of the rectangle at (x, y), w x h VRAM pixels, for
@@ -2068,7 +2086,7 @@ JB_API jb_result jb_texture_write(jb_context *jb, const jb_texture *texture, int
  * or a rectangle that overlaps a texture's texels or palette already
  * placed (the detail names it); nothing is reserved then.
  */
-JB_API jb_result jb_vram_reserve(jb_context *jb, int x, int y, int w, int h);
+JB_API jb_result JB_CALL jb_vram_reserve(jb_context *jb, int x, int y, int w, int h);
 
 /*
  * 15-bit colours from count RGBA colours (4 bytes each, R, G, B, A, 0..255),
@@ -2082,7 +2100,7 @@ JB_API jb_result jb_vram_reserve(jb_context *jb, int x, int y, int w, int h);
  * Needs no context. Errors: JB_ERROR_INVALID_ARGUMENT for rgba or out NULL
  * with count above 0.
  */
-JB_API jb_result jb_palette_from_rgba(const uint8_t *rgba, size_t count, uint16_t *out);
+JB_API jb_result JB_CALL jb_palette_from_rgba(const uint8_t *rgba, size_t count, uint16_t *out);
 
 /*
  * Texture files: .jbt, as tools/jb-tex writes them from a PNG, one texture
@@ -2120,11 +2138,11 @@ JB_API jb_result jb_palette_from_rgba(const uint8_t *rgba, size_t count, uint16_
  *   64 MB, is JB_ERROR_INVALID_ARGUMENT, and no memory to read it into
  *   JB_ERROR_OUT_OF_MEMORY.
  */
-JB_API jb_result jb_texture_parse(jb_context *jb, const void *data, size_t size,
-                                  jb_texture_desc *desc, int *palettes);
-JB_API jb_result jb_texture_load_mem(jb_context *jb, const void *data, size_t size,
-                                     jb_texture *out);
-JB_API jb_result jb_texture_load(jb_context *jb, const char *path, jb_texture *out);
+JB_API jb_result JB_CALL jb_texture_parse(jb_context *jb, const void *data, size_t size,
+                                          jb_texture_desc *desc, int *palettes);
+JB_API jb_result JB_CALL jb_texture_load_mem(jb_context *jb, const void *data, size_t size,
+                                             jb_texture *out);
+JB_API jb_result JB_CALL jb_texture_load(jb_context *jb, const char *path, jb_texture *out);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -2208,10 +2226,10 @@ JB_API jb_result jb_texture_load(jb_context *jb, const char *path, jb_texture *o
  * coordinates anywhere in 0..255 repeat the texture, the tile from the
  * page's (0, 0). A rectangle's flips apply only when it is textured.
  */
-JB_API jb_result jb_draw_poly(jb_context *jb, const jb_poly *poly);
-JB_API jb_result jb_draw_line(jb_context *jb, const jb_line *line);
-JB_API jb_result jb_draw_polyline(jb_context *jb, const jb_polyline *line);
-JB_API jb_result jb_draw_rect(jb_context *jb, const jb_rect *rect);
+JB_API jb_result JB_CALL jb_draw_poly(jb_context *jb, const jb_poly *poly);
+JB_API jb_result JB_CALL jb_draw_line(jb_context *jb, const jb_line *line);
+JB_API jb_result JB_CALL jb_draw_polyline(jb_context *jb, const jb_polyline *line);
+JB_API jb_result JB_CALL jb_draw_rect(jb_context *jb, const jb_rect *rect);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -2279,7 +2297,7 @@ typedef struct jb_sprite {
     int src_w, src_h;          /* texels shown; 0 the rest of the texture */
 } jb_sprite;
 
-JB_API jb_result jb_draw_sprite(jb_context *jb, const jb_sprite *sprite);
+JB_API jb_result JB_CALL jb_draw_sprite(jb_context *jb, const jb_sprite *sprite);
 
 /*
  * Text in the library's font (Textures: an original 8 x 8 bitmap font),
@@ -2315,9 +2333,10 @@ JB_API jb_result jb_draw_sprite(jb_context *jb, const jb_sprite *sprite);
  * shows; and JB_ERROR_OUT_OF_MEMORY when the frame fills later (the
  * characters that did not fit are dropped).
  */
-JB_API jb_result jb_draw_text(jb_context *jb, int x, int y, uint32_t color, const char *text);
-JB_API jb_result jb_draw_text_blended(jb_context *jb, int x, int y, uint32_t color, int blend,
+JB_API jb_result JB_CALL jb_draw_text(jb_context *jb, int x, int y, uint32_t color,
                                       const char *text);
+JB_API jb_result JB_CALL jb_draw_text_blended(jb_context *jb, int x, int y, uint32_t color,
+                                              int blend, const char *text);
 
 /*
  * The size text takes when drawn (above), in pixels: width 8 x the longest
@@ -2327,7 +2346,7 @@ JB_API jb_result jb_draw_text_blended(jb_context *jb, int x, int y, uint32_t col
  * 0, for text NULL, or a text whose width or height (asked for or not)
  * would pass the largest int.
  */
-JB_API jb_result jb_text_size(const char *text, int *width, int *height);
+JB_API jb_result JB_CALL jb_text_size(const char *text, int *width, int *height);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -2381,9 +2400,9 @@ typedef struct jb_mat4 {
  * (bits 0x7FC00000: quiet, positive, payload 0), whatever the hardware
  * would make.
  */
-JB_API float jb_sinf(float x);
-JB_API float jb_cosf(float x);
-JB_API float jb_tanf(float x);
+JB_API float JB_CALL jb_sinf(float x);
+JB_API float JB_CALL jb_cosf(float x);
+JB_API float JB_CALL jb_tanf(float x);
 
 /*
  * jb_vec3_dot, jb_vec3_cross: the dot and cross products (right-handed:
@@ -2393,9 +2412,9 @@ JB_API float jb_tanf(float x);
  * vectors work too); a zero vector, or one with an infinite or NaN
  * component, comes back as it was.
  */
-JB_API float jb_vec3_dot(jb_vec3 a, jb_vec3 b);
-JB_API jb_vec3 jb_vec3_cross(jb_vec3 a, jb_vec3 b);
-JB_API jb_vec3 jb_vec3_normalize(jb_vec3 v);
+JB_API float JB_CALL jb_vec3_dot(jb_vec3 a, jb_vec3 b);
+JB_API jb_vec3 JB_CALL jb_vec3_cross(jb_vec3 a, jb_vec3 b);
+JB_API jb_vec3 JB_CALL jb_vec3_normalize(jb_vec3 v);
 
 /*
  * Matrices. Angles are in radians; a positive one turns anticlockwise
@@ -2416,16 +2435,16 @@ JB_API jb_vec3 jb_vec3_normalize(jb_vec3 v);
  * jb_mat4_transform_point: m x (p, 1), the w row ignored. m NULL is the
  *   identity.
  */
-JB_API jb_mat4 jb_mat4_identity(void);
-JB_API jb_mat4 jb_mat4_translate(float x, float y, float z);
-JB_API jb_mat4 jb_mat4_scale(float x, float y, float z);
-JB_API jb_mat4 jb_mat4_rotate_x(float radians);
-JB_API jb_mat4 jb_mat4_rotate_y(float radians);
-JB_API jb_mat4 jb_mat4_rotate_z(float radians);
-JB_API jb_mat4 jb_mat4_mul(const jb_mat4 *a, const jb_mat4 *b);
-JB_API jb_mat4 jb_mat4_trs(jb_vec3 t, jb_vec3 r, jb_vec3 s);
-JB_API jb_mat4 jb_mat4_look_at(jb_vec3 eye, jb_vec3 target, jb_vec3 up);
-JB_API jb_vec3 jb_mat4_transform_point(const jb_mat4 *m, jb_vec3 p);
+JB_API jb_mat4 JB_CALL jb_mat4_identity(void);
+JB_API jb_mat4 JB_CALL jb_mat4_translate(float x, float y, float z);
+JB_API jb_mat4 JB_CALL jb_mat4_scale(float x, float y, float z);
+JB_API jb_mat4 JB_CALL jb_mat4_rotate_x(float radians);
+JB_API jb_mat4 JB_CALL jb_mat4_rotate_y(float radians);
+JB_API jb_mat4 JB_CALL jb_mat4_rotate_z(float radians);
+JB_API jb_mat4 JB_CALL jb_mat4_mul(const jb_mat4 *a, const jb_mat4 *b);
+JB_API jb_mat4 JB_CALL jb_mat4_trs(jb_vec3 t, jb_vec3 r, jb_vec3 s);
+JB_API jb_mat4 JB_CALL jb_mat4_look_at(jb_vec3 eye, jb_vec3 target, jb_vec3 up);
+JB_API jb_vec3 JB_CALL jb_mat4_transform_point(const jb_mat4 *m, jb_vec3 p);
 
 /*
  * The camera: where it is (eye), what it looks at (target; with eye, both
@@ -2485,7 +2504,7 @@ typedef struct jb_camera {
  * over the same depths (from the GTE path's near plane to the far one,
  * however close), so switching paths within a frame keeps the order.
  */
-JB_API jb_result jb_set_camera(jb_context *jb, const jb_camera *camera);
+JB_API jb_result JB_CALL jb_set_camera(jb_context *jb, const jb_camera *camera);
 
 /*
  * Lights for 3D drawing: an ambient light and up to three directional
@@ -2528,8 +2547,8 @@ typedef struct jb_light {
     float intensity;
 } jb_light;
 
-JB_API jb_result jb_set_ambient(jb_context *jb, uint32_t color);
-JB_API jb_result jb_set_light(jb_context *jb, int index, const jb_light *light);
+JB_API jb_result JB_CALL jb_set_ambient(jb_context *jb, uint32_t color);
+JB_API jb_result JB_CALL jb_set_light(jb_context *jb, int index, const jb_light *light);
 
 /*
  * Fog, the console's depth cue: from distance start in front of the camera
@@ -2549,7 +2568,7 @@ JB_API jb_result jb_set_light(jb_context *jb, int index, const jb_light *light);
  * For the default camera (scale 4, H 208), fog ending at the far plane,
  * 4096, can start up to about 2500.
  */
-JB_API jb_result jb_set_fog(jb_context *jb, uint32_t color, float start, float end);
+JB_API jb_result JB_CALL jb_set_fog(jb_context *jb, uint32_t color, float start, float end);
 
 /*
  * The 3D geometry path, for every 3D draw from the next on:
@@ -2773,7 +2792,7 @@ typedef struct jb_projection {
     double gte_scale;              /* GTE units a world unit */
 } jb_projection;
 
-JB_API jb_result jb_frame_projection(const jb_context *jb, jb_projection *out);
+JB_API jb_result JB_CALL jb_frame_projection(const jb_context *jb, jb_projection *out);
 
 /*
  * A material, for a mesh's faces.
@@ -3093,7 +3112,7 @@ typedef struct jb_mesh {
 
 /* A mesh, placed in the world by model (NULL: the identity, the mesh's
    coordinates are world ones): jb_draw_mesh_ex with those and the rest 0. */
-JB_API jb_result jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model);
+JB_API jb_result JB_CALL jb_draw_mesh(jb_context *jb, const jb_mesh *mesh, const jb_mat4 *model);
 
 /*
  * A mesh with per-draw settings. Zero the whole struct before setting
@@ -3126,7 +3145,7 @@ typedef struct jb_mesh_draw {
     int subdivision;
 } jb_mesh_draw;
 
-JB_API jb_result jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw);
+JB_API jb_result JB_CALL jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw);
 
 /*
  * Mesh files: .jbm, as tools/jb-mesh writes them from OBJ or glTF, one
@@ -3174,11 +3193,13 @@ JB_API jb_result jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw);
  *   NULL, or a mesh that is not such a one (made by hand, from another
  *   context, destroyed already). jb_destroy frees those not destroyed.
  */
-JB_API jb_result jb_mesh_load_mem(jb_context *jb, const void *data, size_t size,
-                                  const jb_texture *textures, int texture_count, jb_mesh *out);
-JB_API jb_result jb_mesh_load(jb_context *jb, const char *path, const jb_texture *textures,
-                              int texture_count, jb_mesh *out);
-JB_API jb_result jb_mesh_destroy(jb_context *jb, const jb_mesh *mesh);
+JB_API jb_result JB_CALL jb_mesh_load_mem(jb_context *jb, const void *data, size_t size,
+                                          const jb_texture *textures, int texture_count,
+                                          jb_mesh *out);
+JB_API jb_result JB_CALL jb_mesh_load(jb_context *jb, const char *path,
+                                      const jb_texture *textures, int texture_count,
+                                      jb_mesh *out);
+JB_API jb_result JB_CALL jb_mesh_destroy(jb_context *jb, const jb_mesh *mesh);
 
 /*
  * A billboard: a rectangle facing the camera (parallel to the screen)
@@ -3265,7 +3286,7 @@ typedef struct jb_billboard {
                                   sorting depth is taken from */
 } jb_billboard;
 
-JB_API jb_result jb_draw_billboard(jb_context *jb, const jb_billboard *billboard);
+JB_API jb_result JB_CALL jb_draw_billboard(jb_context *jb, const jb_billboard *billboard);
 
 /*
  * A line in the world from a to b, Gouraud from color_a to color_b
@@ -3289,7 +3310,7 @@ typedef struct jb_line3d {
     float depth_bias; /* world units added to its sorting depth */
 } jb_line3d;
 
-JB_API jb_result jb_draw_line3d(jb_context *jb, const jb_line3d *line);
+JB_API jb_result JB_CALL jb_draw_line3d(jb_context *jb, const jb_line3d *line);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -3443,11 +3464,11 @@ typedef struct jb_debug_draw {
     int records;
 } jb_debug_draw;
 
-JB_API jb_result jb_set_debug_ids(jb_context *jb, int on);
-JB_API const uint32_t *jb_frame_ids(jb_context *jb, int *width, int *height);
-JB_API jb_result jb_debug_label(jb_context *jb, const char *label);
-JB_API jb_result jb_debug_record(jb_context *jb, uint32_t id, jb_debug_draw *out);
-JB_API uint32_t jb_debug_record_count(const jb_context *jb);
+JB_API jb_result JB_CALL jb_set_debug_ids(jb_context *jb, int on);
+JB_API const uint32_t *JB_CALL jb_frame_ids(jb_context *jb, int *width, int *height);
+JB_API jb_result JB_CALL jb_debug_label(jb_context *jb, const char *label);
+JB_API jb_result JB_CALL jb_debug_record(jb_context *jb, uint32_t id, jb_debug_draw *out);
+JB_API uint32_t JB_CALL jb_debug_record_count(const jb_context *jb);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -3609,7 +3630,7 @@ typedef struct jb_stats {
     int buckets, bucket_nearest, bucket_farthest;
 } jb_stats;
 
-JB_API jb_result jb_frame_stats(jb_context *jb, jb_stats *out);
+JB_API jb_result JB_CALL jb_frame_stats(jb_context *jb, jb_stats *out);
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -3737,10 +3758,10 @@ typedef struct jb_frame_result {
     int device_lost;
 } jb_frame_result;
 
-JB_API jb_result jb_frame_submit(jb_context *jb, unsigned flags);
-JB_API jb_result jb_frame_get(jb_context *jb, jb_frame_result *out);
-JB_API int jb_frame_pending(const jb_context *jb);
-JB_API int jb_frame_ready(jb_context *jb);
+JB_API jb_result JB_CALL jb_frame_submit(jb_context *jb, unsigned flags);
+JB_API jb_result JB_CALL jb_frame_get(jb_context *jb, jb_frame_result *out);
+JB_API int JB_CALL jb_frame_pending(const jb_context *jb);
+JB_API int JB_CALL jb_frame_ready(jb_context *jb);
 
 #ifdef __cplusplus
 }

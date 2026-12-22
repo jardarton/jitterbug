@@ -194,7 +194,7 @@ void jbi_ot_draw_area(jb_context *jb, const jb_ot *ot, uint32_t e3, uint32_t e4)
 
 enum { MAX_BUCKETS = 1 << 20, MAX_RECORDS = 1 << 24 };
 
-jb_ot *jb_ot_create(jb_context *jb, int buckets, int max_records, jb_result *result)
+jb_ot *JB_CALL jb_ot_create(jb_context *jb, int buckets, int max_records, jb_result *result)
 {
     jb_ot *ot;
     jb_result r = JB_ERROR_INVALID_ARGUMENT;
@@ -227,12 +227,12 @@ done:
     return NULL;
 }
 
-void jb_ot_destroy(jb_ot *ot)
+void JB_CALL jb_ot_destroy(jb_ot *ot)
 {
     jbi_ot_destroy(ot);
 }
 
-jb_result jb_ot_clear(jb_ot *ot)
+jb_result JB_CALL jb_ot_clear(jb_ot *ot)
 {
     if (ot == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -267,7 +267,7 @@ static void copy_texture(jbi_record *rec, const jb_texture *t)
     }
 }
 
-jb_result jb_ot_add_poly(jb_ot *ot, int bucket, const jb_poly *poly)
+jb_result JB_CALL jb_ot_add_poly(jb_ot *ot, int bucket, const jb_poly *poly)
 {
     jbi_record *rec;
     jb_result r;
@@ -289,7 +289,7 @@ jb_result jb_ot_add_poly(jb_ot *ot, int bucket, const jb_poly *poly)
     return JB_OK;
 }
 
-jb_result jb_ot_add_line(jb_ot *ot, int bucket, const jb_line *line)
+jb_result JB_CALL jb_ot_add_line(jb_ot *ot, int bucket, const jb_line *line)
 {
     jbi_record *rec;
     jb_result r;
@@ -309,7 +309,7 @@ jb_result jb_ot_add_line(jb_ot *ot, int bucket, const jb_line *line)
     return JB_OK;
 }
 
-jb_result jb_ot_add_polyline(jb_ot *ot, int bucket, const jb_polyline *line)
+jb_result JB_CALL jb_ot_add_polyline(jb_ot *ot, int bucket, const jb_polyline *line)
 {
     jb_result r;
     size_t i;
@@ -340,7 +340,7 @@ jb_result jb_ot_add_polyline(jb_ot *ot, int bucket, const jb_polyline *line)
     return JB_OK;
 }
 
-jb_result jb_ot_add_rect(jb_ot *ot, int bucket, const jb_rect *rect)
+jb_result JB_CALL jb_ot_add_rect(jb_ot *ot, int bucket, const jb_rect *rect)
 {
     jbi_record *rec;
     jb_result r;
@@ -362,7 +362,7 @@ jb_result jb_ot_add_rect(jb_ot *ot, int bucket, const jb_rect *rect)
     return JB_OK;
 }
 
-jb_result jb_ot_draw(jb_context *jb, const jb_ot *ot)
+jb_result JB_CALL jb_ot_draw(jb_context *jb, const jb_ot *ot)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;

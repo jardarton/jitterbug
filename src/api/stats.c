@@ -205,7 +205,7 @@ void jbi_stats_faces_dropped(jb_context *jb, jb_result r, int left)
     }
 }
 
-jb_result jb_frame_stats(jb_context *jb, jb_stats *out)
+jb_result JB_CALL jb_frame_stats(jb_context *jb, jb_stats *out)
 {
     if (out != NULL)
         memset(out, 0, sizeof *out);

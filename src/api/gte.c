@@ -58,7 +58,7 @@ void jbi_api_apply_options(jb_context *jb)
         jbi_set_texture_mapping(jb, a->perspective_correct);
 }
 
-jb_result jb_set_precise_vertices(jb_context *jb, int on)
+jb_result JB_CALL jb_set_precise_vertices(jb_context *jb, int on)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -67,7 +67,7 @@ jb_result jb_set_precise_vertices(jb_context *jb, int on)
     return JB_OK;
 }
 
-jb_result jb_set_perspective_correct(jb_context *jb, int on)
+jb_result JB_CALL jb_set_perspective_correct(jb_context *jb, int on)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -86,7 +86,7 @@ static int bad_register(jb_context *jb, const char *fn, int reg)
     return 1;
 }
 
-jb_result jb_gte_write(jb_context *jb, int reg, uint32_t value)
+jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -99,7 +99,7 @@ jb_result jb_gte_write(jb_context *jb, int reg, uint32_t value)
     return JB_OK;
 }
 
-uint32_t jb_gte_read(jb_context *jb, int reg)
+uint32_t JB_CALL jb_gte_read(jb_context *jb, int reg)
 {
     if (jb == NULL || bad_register(jb, "jb_gte_read", reg))
         return 0;
@@ -121,7 +121,7 @@ static int is_command(uint32_t op)
     }
 }
 
-jb_result jb_gte_command(jb_context *jb, uint32_t command)
+jb_result JB_CALL jb_gte_command(jb_context *jb, uint32_t command)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;
@@ -137,7 +137,7 @@ jb_result jb_gte_command(jb_context *jb, uint32_t command)
     return JB_OK;
 }
 
-jb_result jb_gte_begin_frame(jb_context *jb)
+jb_result JB_CALL jb_gte_begin_frame(jb_context *jb)
 {
     if (jb == NULL)
         return JB_ERROR_INVALID_ARGUMENT;

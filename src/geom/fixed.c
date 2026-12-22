@@ -83,7 +83,7 @@ static const int16_t quarter_sine[1025] = {
     4096,
 };
 
-int jb_isin(int angle)
+int JB_CALL jb_isin(int angle)
 {
     unsigned a = (unsigned)angle & 4095u;
 
@@ -96,7 +96,7 @@ int jb_isin(int angle)
     return -quarter_sine[4096 - a];
 }
 
-int jb_icos(int angle)
+int JB_CALL jb_icos(int angle)
 {
     return jb_isin((int)(((unsigned)angle + 1024u) & 4095u));
 }
@@ -106,7 +106,8 @@ static int16_t saturate16(int64_t v)
     return (int16_t)(v < -0x8000 ? -0x8000 : v > 0x7fff ? 0x7fff : v);
 }
 
-void jb_gte_mul_matrix(const jb_gte_matrix *a, const jb_gte_matrix *b, jb_gte_matrix *out)
+void JB_CALL jb_gte_mul_matrix(const jb_gte_matrix *a, const jb_gte_matrix *b,
+                               jb_gte_matrix *out)
 {
     jb_gte_matrix r;
     int i, j;
@@ -123,7 +124,7 @@ void jb_gte_mul_matrix(const jb_gte_matrix *a, const jb_gte_matrix *b, jb_gte_ma
     *out = r;
 }
 
-void jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v, jb_gte_vec *out)
+void JB_CALL jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *v, jb_gte_vec *out)
 {
     int64_t s[3];
     int i;
@@ -152,7 +153,7 @@ static void plane_rotation(int i, int j, int angle, jb_gte_matrix *out)
     out->m[j][j] = (int16_t)jb_icos(angle);
 }
 
-void jb_gte_rotation_matrix(int x, int y, int z, jb_gte_matrix *out)
+void JB_CALL jb_gte_rotation_matrix(int x, int y, int z, jb_gte_matrix *out)
 {
     jb_gte_matrix rx, ry, rz, r;
 
@@ -175,7 +176,7 @@ static uint32_t mac0_flag(int64_t v)
     return 0;
 }
 
-int32_t jb_gte_nclip(uint32_t sxy0, uint32_t sxy1, uint32_t sxy2, uint32_t *flag)
+int32_t JB_CALL jb_gte_nclip(uint32_t sxy0, uint32_t sxy1, uint32_t sxy2, uint32_t *flag)
 {
     int64_t x0 = JB_GTE_SX(sxy0), y0 = JB_GTE_SY(sxy0);
     int64_t x1 = JB_GTE_SX(sxy1), y1 = JB_GTE_SY(sxy1);
@@ -204,13 +205,14 @@ static uint32_t avsz(int16_t zsf, int64_t sum, uint32_t *flag)
     return otz;
 }
 
-uint32_t jb_gte_avsz3(int16_t zsf3, uint16_t sz1, uint16_t sz2, uint16_t sz3, uint32_t *flag)
+uint32_t JB_CALL jb_gte_avsz3(int16_t zsf3, uint16_t sz1, uint16_t sz2, uint16_t sz3,
+                              uint32_t *flag)
 {
     return avsz(zsf3, (int64_t)sz1 + sz2 + sz3, flag);
 }
 
-uint32_t jb_gte_avsz4(int16_t zsf4, uint16_t sz0, uint16_t sz1, uint16_t sz2, uint16_t sz3,
-                      uint32_t *flag)
+uint32_t JB_CALL jb_gte_avsz4(int16_t zsf4, uint16_t sz0, uint16_t sz1, uint16_t sz2,
+                              uint16_t sz3, uint32_t *flag)
 {
     return avsz(zsf4, (int64_t)sz0 + sz1 + sz2 + sz3, flag);
 }

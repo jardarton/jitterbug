@@ -8,6 +8,10 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
 - **Windows DLL builds left out 24 of `jitterbug`'s 125 functions (`CMakeLists.txt`):** with `BUILD_SHARED_LIBS=ON` on Windows, `libjitterbug.dll` did not export the GTE helpers and float maths (`jb_isin`, `jb_icos`, `jb_gte_mul_matrix`, `jb_gte_mul_vector`, `jb_gte_rotation_matrix`, `jb_gte_nclip`, `jb_gte_avsz3`, `jb_gte_avsz4`, `jb_sinf`, `jb_cosf`, `jb_tanf`, `jb_vec3_*` and `jb_mat4_*`), so programs that call them did not link. Static builds, Linux and macOS were not affected.
 
+### Changed
+
+- **`JB_CALL`, the API's calling convention (`include/jitterbug.h`, `include/jitterbug_vk.h`):** every function and callback type now says `JB_CALL`, which is `__cdecl` on Windows and nothing elsewhere. Programs built with the default convention need no change. A Windows program built with another default (MSVC's `/Gv` or `/Gz`) must put `JB_CALL` on its own callbacks. No signature changes otherwise, and the Linux libraries' code is byte-identical.
+
 ### Added
 
 - **ABI tests ([docs/testing.md](docs/testing.md#the-abis-tables-and-symbol-lists)):**

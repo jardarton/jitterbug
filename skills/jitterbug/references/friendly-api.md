@@ -15,8 +15,8 @@ The snippets fit together: `assets_load` makes the textures and mesh that
   `JB_DEFAULT_MAX_PRIMITIVES` (8192) records, `JB_DEFAULT_OT_SIZE` (1024)
   buckets, all enhancements off). Always zero-initialise `jb_config` whole.
 - Free with `jb_destroy(jb)` (joins worker threads, frees loaded meshes and
-  all context memory; invalidates `jb_frame`/`jb_frame_depth`/`jb_frame_ids`/
-  `jb_frame_get` pointers).
+  all context memory, but not ordering tables: `jb_ot_destroy` them first;
+  invalidates every pointer the context returned).
 - Frame cycle:
   1. `jb_begin_frame(jb, clear_color)` — **check its result**. Its first call
      allocates the frame's records and can fail with `JB_ERROR_OUT_OF_MEMORY`;
@@ -145,7 +145,8 @@ static int render_cutout_overlay(void)
   - `jb_mesh_load`/`jb_mesh_load_mem` copy the file's arrays and the
     `jb_texture` handles for its slots, not texture contents; the bound
     textures must stay live for every frame that draws the mesh.
-- `jb_texture_destroy(jb, &tex)` returns VRAM space to the placer.
+- `jb_texture_destroy(jb, &tex)` returns VRAM space to the placer. A draw with a
+  destroyed texture is not refused: it shows what that VRAM holds by then.
 - `jb_vram_reserve(jb, x, y, w, h)` permanently keeps the placer out of a VRAM
   rectangle (call before placing textures).
 - `.jbt` files: `jb_texture_load(jb, path, &tex)`, `jb_texture_load_mem(jb,

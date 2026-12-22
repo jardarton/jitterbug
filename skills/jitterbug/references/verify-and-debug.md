@@ -128,6 +128,10 @@ Use debug draw IDs to find out exactly which draw wrote a pixel and what bucket
     `layer` (`JB_LAYER_*`, `-1` for 3D), `records`.
   - With `JB_DEBUG_BUCKETS` (a clipped quad's triangles in different buckets),
     `bucket` and `otz` are the **first** polygon's only, not every piece's.
+  - Records are those of the frame ended **last**, while a `jb_frame_ids` array
+    lives on: look IDs up before the next `jb_end_frame`, or an old ID names
+    another draw (with `JB_OK`).
+  - Later releases may add kinds and flags: ignore those you do not know.
   - `otz` is clamped to `[-2^30, 2^30]` on both paths; on the float path each
     biased vertex depth is also floored and clamped to that range before the
     average. Use this when predicting exact values.

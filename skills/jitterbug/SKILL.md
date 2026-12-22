@@ -7,7 +7,7 @@ description: >
   the frame/debug APIs.
 ---
 
-# Jitterbug (0.9)
+# Jitterbug (0.10)
 
 `jitterbug` is a C99 PlayStation-GPU-style software (and optional Vulkan)
 renderer with deterministic output and no global state.
@@ -32,7 +32,8 @@ renderer with deterministic output and no global state.
   returns its own `JB_ERROR_INVALID_ARGUMENT` ("no frame begun"), leaving the
   cause latched for `jb_check`. Once a frame has begun, draws can go unchecked:
   `jb_end_frame` returns their first failure, `jb_error_string(jb)` its
-  detail. Nothing aborts or prints.
+  detail. Nothing aborts, and nothing prints (but Vulkan validation messages,
+  when `JB_VULKAN_VALIDATION=1` and there is no log).
 - **Console look by default:** All enhancements start off (`scale = 1`,
   `precise_vertices = 0`, `perspective_correct = 0`, `geometry = JB_GEOMETRY_GTE`,
   `subdivision = 0`, `widescreen = 0`, `clut_cache_off = 0`,
@@ -97,10 +98,9 @@ int main(void)
 
 ## Top Pitfalls
 
-1. **Zero-initialise growing structs whole:** Always zero `jb_config`,
+1. **Zero-initialise input structs whole:** Always zero `jb_config`,
    `jb_mesh_draw`, and `jb_billboard` (`= {0}` or `memset`) before setting
-   fields — they grow at the end across releases (indeterminate `backend` or
-   `sort_point` is UB).
+   fields (an indeterminate `backend` or `sort_point` is UB).
 2. **Frame pairing & deferred state:** Friendly draws fail outside
    `jb_begin_frame`/`jb_end_frame`. `dither`, `mask`, `clut_cache`,
    `precise_vertices`, `perspective_correct`, and `depth_export` apply as set at
@@ -113,7 +113,9 @@ int main(void)
    `jb_set_depth_export(jb, 0)` and `jb_set_debug_ids(jb, 0)` respectively.
    `jb_frame_get` pointers (`jb_frame_result`) stay valid until the next
    `jb_frame_get` or `jb_destroy` (neither `jb_frame_submit` nor `GP1(00h)`
-   invalidates them).
+   invalidates them). `jb_destroy` ends every pointer the context returned but
+   does not free ordering tables: `jb_ot_destroy` them first. Never free what
+   the library returns.
 4. **`max_primitives` full frames:** Default `JB_DEFAULT_MAX_PRIMITIVES` (8192)
    records; clipped/subdivided faces take several. The draw that finds the
    frame full fails with `JB_ERROR_OUT_OF_MEMORY` (detail: "the frame is
@@ -134,8 +136,20 @@ int main(void)
    separate textures for mid-frame palette variants. Console-level in-place
    palette writes need `JB_GP0_CLEAR_CACHE` while the CLUT cache is on.
 7. **Threading:** Use one `jb_context` from one thread at a time. Distinct
-   contexts are independent and thread-safe concurrently; `log`/`alloc`/`free`
-   callbacks run on the calling thread.
+   contexts are independent and thread-safe concurrently. A context may move to
+   another thread if no two calls on it overlap (its `jb_ot` calls count), but
+   not into a forked child.
+8. **Callbacks (`log`/`alloc`/`free`):** They run on the calling thread, at the
+   same time for contexts on different threads. Keep them and their user data
+   valid until `jb_destroy` returns. Never call jitterbug from one (except
+   `jb_version`, `jb_version_string`, `jb_result_string`), `longjmp` or throw
+   out of one, and copy a log message to keep it. Windows programs built with
+   `/Gv` or `/Gz` define them with `JB_CALL`.
+9. **Version check:** compare `jb_version() >> 8 == JB_VERSION >> 8`, not the
+   exact version (from 1.0: same major version, and not older).
+10. **Strings in bindings:** paths, labels and Vulkan device names come back
+    byte for byte, and long messages are cut, perhaps inside a character: do
+    not assume valid UTF-8.
 
 ## Verification Loop (Headless)
 

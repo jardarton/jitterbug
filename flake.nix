@@ -96,6 +96,13 @@
     url = "github:gascarcella/psxstack/40071978ec43f76757a5e7fc5c89ee680bccd3bb";
     flake = false;
   };
+  # The ABI baseline (checks.abi and checks.old-binary; docs/testing.md,
+  # "ABI checks"): the public release later ones are compared with, v0.9.4.
+  # The commit here is the one place that names it.
+  inputs.abi-baseline = {
+    url = "github:jardarton/jitterbug/1dece7b65f94fe2fa6fd73a5aa2e3e856af56512";
+    flake = false;
+  };
 
   outputs =
     inputs@{
@@ -104,6 +111,7 @@
       ps1-tests,
       psn00bsdk,
       psxstack,
+      abi-baseline,
       ...
     }:
     let
@@ -919,6 +927,102 @@
             platforms = supportedSystems;
           };
         };
+
+      # The ABI checks (docs/testing.md, "ABI checks"): the libraries as a
+      # release's shared build has them, with debug information. The
+      # baseline's (inputs.abi-baseline) and this tree's are made alike, by
+      # the same compiler; plant is a break of tests/abi/plant.sh to put
+      # into the source first, vulkan whether to build jitterbug_vk too.
+      abiLibs =
+        pkgs:
+        {
+          name,
+          source ? lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./CMakeLists.txt
+              ./LICENSE
+              ./cmake
+              ./include
+              ./src
+            ];
+          },
+          plant ? null,
+          vulkan ? true,
+        }:
+        pkgs.clangStdenv.mkDerivation {
+          name = "jitterbug-abi-${name}";
+          src = source;
+          postPatch = lib.optionalString (plant != null) ''
+            bash ${./tests/abi/plant.sh} ${plant}
+          '';
+          nativeBuildInputs = [
+            pkgs.cmake
+            pkgs.ninja
+          ]
+          ++ lib.optionals vulkan [ pkgs.glslang ];
+          buildInputs = lib.optionals vulkan [ pkgs.vulkan-headers ];
+          cmakeBuildType = "RelWithDebInfo";
+          cmakeFlags = [
+            (lib.cmakeBool "BUILD_SHARED_LIBS" true)
+            (lib.cmakeBool "JB_TESTS" false)
+            (lib.cmakeFeature "JB_VULKAN" (if vulkan then "ON" else "OFF"))
+          ];
+          dontStrip = true;
+        };
+      abiBaseline =
+        pkgs:
+        abiLibs pkgs {
+          name = "baseline";
+          source = abi-baseline;
+        };
+      abiCurrent = pkgs: abiLibs pkgs { name = "current"; };
+      # This tree's with a break in the core (tests/abi/plant.sh); its
+      # jitterbug_vk is then abiCurrent's.
+      abiPlanted =
+        pkgs: plant:
+        abiLibs pkgs {
+          name = plant;
+          inherit plant;
+          vulkan = plant == "vk-field";
+        };
+
+      # checks.abi: abidiff on both libraries (tests/abi/abidiff.sh), which
+      # must pass this tree's and an added function, and fail each break
+      # with abidiff's own status.
+      abiCheck =
+        pkgs:
+        let
+          planted = abiPlanted pkgs;
+        in
+        pkgs.runCommand "jitterbug-abi"
+          {
+            nativeBuildInputs = [
+              pkgs.libabigail
+              pkgs.binutils
+            ];
+          }
+          ''
+            abidiff="bash ${./tests/abi/abidiff.sh}"
+            must_fail="bash ${./tests/abi/must_fail.sh}"
+            base=${abiBaseline pkgs}
+            echo "the baseline: ${abi-baseline.rev or "a local override"}"
+            $abidiff jitterbug $base ${abiCurrent pkgs}
+            $abidiff jitterbug_vk $base ${abiCurrent pkgs}
+            $abidiff jitterbug $base ${planted "added-function"}
+            $must_fail 4 "'int planted'" $abidiff jitterbug $base ${planted "tail-field"}
+            $must_fail 12 '1 Removed function' $abidiff jitterbug $base ${planted "removed-symbol"}
+            $must_fail 4 "'int planted'" $abidiff jitterbug_vk $base ${planted "vk-field"}
+            for name in jitterbug jitterbug_vk; do
+              mkdir -p stripped/lib
+              cp -r ${abiCurrent pkgs}/include stripped/
+              strip --strip-debug -o stripped/lib/lib$name.so ${abiCurrent pkgs}/lib/lib$name.so
+              $must_fail 100 'no debug information in .*/stripped/' $abidiff $name $base stripped
+              chmod -R u+w stripped
+            done
+            $must_fail 100 'compared with itself' $abidiff jitterbug $base $base
+            touch $out
+          '';
 
       # examples/raylib-settings, the program alone (bin/raylib-settings):
       # first-light in a raylib window with a settings menu. Its
@@ -1871,6 +1975,11 @@
           # Xvfb (packages.jb-view; on macOS with no window server, the
           # window test skipped).
           jb-view = jbView pkgs;
+        }
+        # The ABI against the baseline release's (inputs.abi-baseline), on
+        # x86-64 Linux.
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          abi = abiCheck pkgs;
         }
         # Linux: Chromium, and lavapipe.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

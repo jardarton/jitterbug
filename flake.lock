@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "abi-baseline": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797546314,
+        "narHash": "sha256-P+zvyiHK0MUEV1UYQRLQsh5p3FuSVBK3F2EltpRfmuo=",
+        "owner": "jardarton",
+        "repo": "jitterbug",
+        "rev": "1dece7b65f94fe2fa6fd73a5aa2e3e856af56512",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jardarton",
+        "repo": "jitterbug",
+        "rev": "1dece7b65f94fe2fa6fd73a5aa2e3e856af56512",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1794386569,
@@ -307,6 +324,7 @@
     },
     "root": {
       "inputs": {
+        "abi-baseline": "abi-baseline",
         "nixpkgs": "nixpkgs",
         "ps1-tests": "ps1-tests",
         "ps1-tests-42352ae": "ps1-tests-42352ae",

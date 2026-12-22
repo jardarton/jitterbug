@@ -34,7 +34,7 @@ nix build -L --no-link .#quick-check -j 9 --cores 8
 Measured on an x86-64 machine with 8 cores and 16 threads (Ryzen 7 7700X) after a source change (with the pre-warmed Emscripten cache already in `/nix/store`), before `jb-view` joined, `quick-check` took about 9–10 minutes, against ~24 minutes for the previous 21 checks (now 24 on `x86_64-linux`, 19 on `aarch64-linux`, 14 GPU-less checks on `aarch64-darwin`) of `nix flake check -L`. Once built, `quick-check` is a no-op.
 
 - **Covered by `quick-check`:** `clang` (with `-Werror` and the full CTest suite, including `JB_VK_TEST_SUITE=FULL` on lavapipe on Linux), `gcc` (with `-Werror`, the full CPU suite and `JB_VK_TEST_SUITE=HOST` on Linux), `wasm`, `wasm-nosimd` and `wasm-threads` (wasm32 under Node: single-threaded with and without SIMD, and threaded with SIMD), `fuzz-diff` and `conformance-record` (Linux only), `gte-cases`, `jb-view` (`packages.jb-view` with `JB_VIEW_WINDOW=ON`, running `ctest -R '^jb_view_'` on lavapipe and `jb_view_show_window` on Mesa's `llvmpipe` under `xvfb-run` on Linux, or without GPU/window server on macOS), plus `windows` (MinGW-w64 and software tests under Wine) on x86-64 Linux build machines only (10 members on `x86_64-linux`, 9 on `aarch64-linux`, 7 on `aarch64-darwin`).
-- **Left out:** `sanitize` (ASan/UBSan), `shared` (exports check), `O0`, `x86-64-v3`, `arm64` and `arm64-clang` under QEMU, `windows-dll`, `package` and `package-nix`, `browser-first-light`, `browser-demo` and `browser-afterglow`, `afterglow-reel`, `raylib-settings`, `probe`, and on macOS the opt-in GPU packages (`packages.aarch64-darwin.gpu-checks`).
+- **Left out:** `sanitize` (ASan/UBSan), `shared` (exports check), `O0`, `x86-64-v3`, `arm64` and `arm64-clang` under QEMU, `windows-dll`, `abi` and `old-binary`, `package` and `package-nix`, `browser-first-light`, `browser-demo` and `browser-afterglow`, `afterglow-reel`, `raylib-settings`, `probe`, and on macOS the opt-in GPU packages (`packages.aarch64-darwin.gpu-checks`).
 - **Adding `sanitize`:** when a change touches memory handling or integer arithmetic, `sanitize` is the first check to add alongside `quick-check` (replace `x86_64-linux` with `aarch64-linux` or `aarch64-darwin` on arm64):
 
 ```sh
@@ -67,6 +67,8 @@ nix build -L --no-link .#gpu-checks   # Apple silicon macOS: Vulkan tests and ra
 | `conformance-record` | Re-records all 13 `ps1-tests` programs from pinned inputs, compares the 10 checked-in recordings (lists, dumps, logs and licence) byte for byte, checks fixture identities in `tests/conformance/fixtures.txt` for all 13, and verifies none of the 3 fetched-only programs is checked in (Linux only) |
 | `fuzz-diff` | Differential fuzzing against `psxstack`'s software GPU (strict, bounded, invariants, transcripts, fixed cases, mutation self-test and sanitized run; Linux only) |
 | `gte-cases` | Re-converts `third_party/ps1-tests/gte/test-all.txt` from pinned `ps1-tests` and verifies byte-for-byte identity |
+| `abi` | Compares the ABI of the shared `libjitterbug` and `libjitterbug_vk` with the baseline release's using `abidiff`, and checks that planted breaks fail it (`x86_64-linux` only; [ABI checks](#abi-checks)) |
+| `old-binary` | Runs a program built against the baseline release with this tree's shared libraries, on the software backend and lavapipe, and checks that planted breaks fail it (`x86_64-linux` only; [ABI checks](#abi-checks)) |
 | `probe` | Builds the MIPS I hardware probe (`probe.exe`) and checks its PS-X EXE header, memory map and MIPS I-only disassembly (`x86_64-linux` hosts) |
 | `package` | Unpacks the source release tarball, builds and runs CTest offline with CMake alone (driven by `flake.nix`; 10 checked-in conformance programs, no fetched fixtures or `noRebless`), then runs `tests/package/check.cmake` on moved installs: native static and shared (each with relative and absolute-inside-prefix layouts, the latter via `cmake --install --prefix`), shared only with `LIBDIR` equal to the prefix (using an explicit `jitterbug_DIR`), static only with a trailing-slash `LIBDIR`, and wasm32 with `-DVULKAN=ON` (the WebAssembly stub: `find_package` plus a separate source-tree `add_subdirectory` test, no `pkg-config`); native runs test `find_package`, `pkg-config` (C only) and source-tree `add_subdirectory` (on macOS, Vulkan consumers test the no-loader path only) |
 | `package-nix` | Consumes the flake's existing static and shared installs in place (without moving them) via `find_package` and `pkg-config` (on macOS, Vulkan consumers test the no-loader path only) |
@@ -77,7 +79,7 @@ nix build -L --no-link .#gpu-checks   # Apple silicon macOS: Vulkan tests and ra
 | `raylib-settings` | Builds `examples/raylib-settings` (`packages.raylib-settings`) with `-DJB_WERROR=ON -DJB_VULKAN=ON` (raylib 6 and raygui 5.0; the library's builds omit the example). On Linux, runs `raylib-settings --self-test --require-vulkan` on lavapipe with Khronos' validation layer and `raylib-settings --gl-test` on Mesa's `llvmpipe` under `xvfb-run` (requiring exit status `0`, not skipped). On `aarch64-darwin`, runs `--self-test` on the software backend (no Vulkan loader) and allows `--gl-test` to skip (`77`) with no window server; GPU verification is in `packages.aarch64-darwin.raylib-settings-gpu` |
 | `jb-view` | Builds `tools/jb-view` (`packages.jb-view`) with `-DJB_WERROR=ON -DJB_VIEW_WINDOW=ON -DJB_VULKAN=ON` (raylib 6, raygui 5.0 and `python3`; Linux library builds have no raylib so their `jb-view` has no window). On Linux, runs `ctest -R '^jb_view_'` under `xvfb-run` with Mesa's `llvmpipe` GLX and lavapipe with Khronos' validation layer, asserting that both `jb_view_show_window` (not skipped) and `jb_view_show_vk` pass. On `aarch64-darwin`, runs `ctest -R '^jb_view_'` without a GPU or window server (`jb_view_show_window` skips with `77`; `jb_view_vk` and `jb_view_show_vk` run in `packages.aarch64-darwin.vk-moltenvk`) |
 
-By default `first-light` and `demo`'s `check-browser.mjs` scripts check that frames advance; when running either script by hand, any non-empty `JB_CHECK_FPS` value (for example `JB_CHECK_FPS=1`) enables a check expecting 30–70 frames of advance between two samples about a second apart (see the header comment in each `check-browser.mjs` for the by-hand command). For Afterglow, `examples/afterglow/web/check-browser.cjs` accepts `--measure` to time the renderer worker across `1x`, `Guided` and `Enhanced 3x`, and `examples/afterglow/check-player.cjs` accepts `--playthrough` to run both full 74-second real-time loops. Hosted CI runs the Linux `clang`, `wasm` and `wasm-threads` flake checks on `ubuntu-24.04`, plus the GPU-less macOS `clang` and `shared` checks on `macos-15` (and publishes `packages.pages` to GitHub Pages on pushes to `main`), not the browser checks or macOS GPU packages.
+By default `first-light` and `demo`'s `check-browser.mjs` scripts check that frames advance; when running either script by hand, any non-empty `JB_CHECK_FPS` value (for example `JB_CHECK_FPS=1`) enables a check expecting 30–70 frames of advance between two samples about a second apart (see the header comment in each `check-browser.mjs` for the by-hand command). For Afterglow, `examples/afterglow/web/check-browser.cjs` accepts `--measure` to time the renderer worker across `1x`, `Guided` and `Enhanced 3x`, and `examples/afterglow/check-player.cjs` accepts `--playthrough` to run both full 74-second real-time loops. Hosted CI runs the Linux `clang`, `wasm`, `wasm-threads`, `abi` and `old-binary` flake checks on `ubuntu-24.04`, plus the GPU-less macOS `clang` and `shared` checks on `macos-15` (and publishes `packages.pages` to GitHub Pages on pushes to `main`), not the browser checks or macOS GPU packages.
 
 Every library test build (`clang`, `gcc`, `sanitize`, `shared`, `O0`, `wasm`, `wasm-nosimd`, `wasm-threads`, `x86-64-v3`, `arm64`, `arm64-clang`, `windows`; not `package`) also verifies (`noRebless`) that no CTest entry invokes `rebless.sh`, `--bless` (except `seed_bless_source`, which verifies refusal) or `--record-scale`.
 
@@ -549,3 +551,32 @@ If rendered pixels from the test files change, `build/tests/test_api_files tests
 - **Existing Nix installs (`checks.package-nix`):** invokes `tests/package/check.cmake` with `-DPREFIX=... -DVULKAN=ON` (and `-DLOADER_DEFAULT=ON` with lavapipe on Linux) on the flake's existing static (`packages.default`) and shared installs in place without moving them, verifying the installed files and running `find_package` and `pkg-config` consumers (on Linux, including Vulkan consumers on lavapipe with `LD_LIBRARY_PATH` unset to prove `JB_VULKAN_LOADER_DEFAULT` finds the store's `vulkan-loader`; on macOS, testing the no-loader path).
 
 Separately, `checks.sanitize` verifies that `cmake --install` on a `-DJB_SANITIZE=ON` build — both for the full build and for each tool directory (`tools/jb-tex`, `tools/jb-mesh`, `tools/jb-bench`, `tools/jb-view`) on its own — fails with an error before copying any files.
+
+## ABI checks
+
+`checks.abi` and `checks.old-binary` (x86-64 Linux, `tests/abi/`) compare the shared libraries with those of an earlier release, the **baseline** (`v0.9.4`). Both sides are built from source by the same compiler, with debug information, and unstripped.
+
+- **`abi`** runs libabigail's `abidiff` on each library pair (`tests/abi/abidiff.sh`), library against library, and any status but `0` fails. Added functions pass. It first checks that both sides have debug information, since `abidiff` passes a stripped library. It cannot see macros or unnamed enums.
+- **`old-binary`** builds `tests/abi/consumer.c` against the baseline's headers and libraries, as C99 and C++11, and runs the programs unchanged with this tree's libraries (`tests/abi/old_binary.sh`): on the software backend, on lavapipe, and with no Vulkan. The program fills the padding of the structs it passes, and the bytes after them, with `0xA5`, checks that nothing is written past the structs the library fills, and compares pixels, depths, IDs, statistics and maths results with the baseline's (`tests/abi/consumer_hashes.h`). It checks in `/proc/self/maps` that it loaded the libraries under test. The same sources are also built against this tree's headers. Before 1.0 the test links the old soname (`libjitterbug.so.0.9`) to the library under test; from 1.0 the loader must find it by itself.
+
+Both also run on breaks that `tests/abi/plant.sh` puts into a copy of this tree, each of which must fail with the expected status and message:
+
+| Break | Caught by |
+|---|---|
+| A field in `jb_mesh_draw`'s tail padding | `abi` (`4`) |
+| The same, read by the library, which refuses a value other than 0 | `old-binary` |
+| `jb_text_size` no longer exported | `abi` (`12`) |
+| A field inside `jb_vulkan_device` | `abi` (`4`), `old-binary` |
+| Blend modes swapped inside the library | `old-binary` |
+| A stripped library | `abi` (`100`, the debug-information check) |
+
+An added function must pass `abi`.
+
+**When one fails:** a change that breaks old programs has to be made another way (a new struct and a new call). If pixels were changed on purpose, add the new hash as a second line of the same name in `consumer_hashes.h`; the baseline's line stays.
+
+**Moving the baseline:** the baseline is a pushed release. Put its commit in `inputs.abi-baseline.url` in `flake.nix` and run `nix flake lock`, which records its hash in `flake.lock`. Then run both checks; `old-binary` first runs the program with the baseline's own libraries, so a hash that belongs to the old baseline alone shows there. To compare with another tree without changing the pin:
+
+```sh
+nix build -L --no-link .#checks.x86_64-linux.abi .#checks.x86_64-linux.old-binary \
+  --override-input abi-baseline "git+file://$PWD?rev=$(git rev-parse v0.9.3^{commit})"
+```

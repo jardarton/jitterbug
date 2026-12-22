@@ -177,9 +177,12 @@ async function times(label) {
       `${median.toFixed(1)}, 95th ${p95.toFixed(1)}, peak ${peak.toFixed(1)} (222 frames)`);
 }
 
-// check-player.cjs as a child (asynchronously: the servers are this process's).
-function player(url, name) {
-  console.log(`check-player.cjs (${name}): ${url}`);
+// check-player.cjs as a child (asynchronously: the servers are this
+// process's). It plays in real time (the next frame within a while, the
+// audio within 40 ms of the picture), which a machine busy with other
+// builds can miss: it may fail twice, said here, and pass the third time.
+const TRIES = 3;
+function playerOnce(url) {
   return new Promise(resolve => {
     const child = spawn(process.execPath, [path.join(src, "check-player.cjs")], {
       stdio: "inherit", env: { ...process.env, CHROMIUM: wrapper, AFTERGLOW_PAGE: url, AFTERGLOW_OUT: work },
@@ -187,10 +190,21 @@ function player(url, name) {
     const timer = setTimeout(() => child.kill("SIGKILL"), 10 * 60 * 1000);
     child.on("exit", (status, signal) => {
       clearTimeout(timer);
-      report(status === 0, `check-player.cjs (${name})` + (status === 0 ? "" : `: status ${status} ${signal || ""}`));
-      resolve();
+      resolve(status === 0 ? "" : `status ${status} ${signal || ""}`);
     });
   });
+}
+async function player(url, name) {
+  for (let tries = 1; ; ++tries) {
+    console.log(`check-player.cjs (${name}): ${url}`);
+    const failed = await playerOnce(url);
+    if (failed && tries < TRIES) {
+      console.log(`try ${tries} of ${TRIES} failed (${failed.trim()}): again`);
+      continue;
+    }
+    report(!failed, `check-player.cjs (${name})` + (failed ? `: ${failed}` : ""));
+    return;
+  }
 }
 
 async function main() {

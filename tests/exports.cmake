@@ -3,8 +3,20 @@
 #   -DHEADER=<include/jitterbug.h> [-DMACRO=JB_API] [-DMIN=10]
 #   [-DABSENT=<symbol>;...]   symbols it must not define
 #   [-DSANITIZED=ON]          the sanitizer build (below)
+#   [-DSYMBOLS=<file>]        the functions the ABI has, a name a line
+#   [-DIMPORTS=<file>]        what it takes from libjitterbug, the same
+#   [-DOBJDUMP=<objdump>]     required for a Windows DLL
 # and for the Vulkan backend's library, jitterbug_vk:
 #   -DHEADER=<include/jitterbug_vk.h> -DMACRO=JB_VK_API -DMIN=3
+#
+# SYMBOLS (tests/abi/*.symbols) is checked in, so that the API cannot
+# change unnoticed: the header must declare exactly its functions. A name
+# leaves it only with an ABI break; a new function is added to it.
+# IMPORTS (tests/abi/jitterbug_vk.imports) is every jb_ or jbi_ symbol a
+# shared library may leave undefined, exactly: the backend's handshake with
+# another release's core only refuses it politely while the backend needs
+# nothing that core might lack. A static library's are not checked: it
+# takes the core's internals from libjitterbug.a.
 #
 # The functions the header declares with MACRO (JB_API) are the API, at
 # least MIN of them. A shared library must export exactly those (its
@@ -22,7 +34,9 @@
 # symbols are not data either: ELF's .bss and .data.
 #
 # On macOS (Mach-O) nm's lines are made like ELF's, and the compilers'
-# own labels left out (jb_nm, below).
+# own labels left out (jb_nm, below). A Windows DLL's exports and imports
+# are read from its PE tables with objdump -p, not from its symbol table,
+# which the loader does not use.
 if(NOT MACRO)
   set(MACRO JB_API)
 endif()
@@ -43,6 +57,109 @@ list(LENGTH _api _count)
 if(_count LESS MIN)
   message(FATAL_ERROR "found only ${_count} ${MACRO} declarations in ${HEADER}: ${_api}")
 endif()
+
+# The checked-in list against the header, in every build.
+if(SYMBOLS)
+  file(STRINGS "${SYMBOLS}" _listed)
+  list(SORT _listed)
+  set(_gone ${_listed})
+  list(REMOVE_ITEM _gone ${_api})
+  if(_gone)
+    message(FATAL_ERROR "${HEADER} no longer declares ${_gone}, listed in ${SYMBOLS}")
+  endif()
+  set(_new ${_api})
+  list(REMOVE_ITEM _new ${_listed})
+  if(_new)
+    message(FATAL_ERROR "${HEADER} declares ${_new}, not listed in ${SYMBOLS}")
+  endif()
+endif()
+
+set(_dll OFF)
+if(LIB MATCHES "\\.dll$")
+  set(_dll ON)
+  if(NOT OBJDUMP)
+    message(FATAL_ERROR "set OBJDUMP to read ${LIB}")
+  endif()
+  execute_process(COMMAND "${OBJDUMP}" -p "${LIB}" OUTPUT_VARIABLE _pe RESULT_VARIABLE _rc)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "${OBJDUMP} -p failed on ${LIB}")
+  endif()
+  # Brackets would keep CMake from splitting the lines into a list.
+  string(REGEX REPLACE "[][;]" " " _pe "${_pe}")
+endif()
+
+# jb_exports(<out>): the names a shared library exports. A DLL's are the
+# rows of its export name table, "\t[ 0] +base[ 1]  0000 jb_vulkan"; the
+# address table's, "[ 0] +base[ 1] 00012a20 Export RVA", have no hint, and
+# an export by ordinal alone has no row but is counted, so the two tables
+# must be as long as each other.
+function(jb_exports out)
+  set(_names "")
+  if(_dll)
+    set(_a 0)
+    string(REPLACE "\n" ";" _lines "${_pe}")
+    foreach(_l ${_lines})
+      if(_l MATCHES "^\t *[0-9]+ +\\+base *[0-9]+ +[0-9a-f]+ (.*[^ \r])")
+        if(CMAKE_MATCH_1 STREQUAL "Export RVA")
+          math(EXPR _a "${_a} + 1")
+        else()
+          list(APPEND _names "${CMAKE_MATCH_1}")
+        endif()
+      endif()
+    endforeach()
+    list(LENGTH _names _n)
+    if(NOT _a EQUAL _n)
+      message(FATAL_ERROR "${LIB} exports ${_a} addresses under ${_n} names: ${_names}")
+    endif()
+  else()
+    jb_nm(_out ON)
+    string(REPLACE "\n" ";" _lines "${_out}")
+    foreach(_l ${_lines})
+      if(_l MATCHES "^[0-9a-fA-F]* *[A-Za-z] ([^ ]+)$")
+        list(APPEND _names ${CMAKE_MATCH_1})
+      endif()
+    endforeach()
+  endif()
+  list(SORT _names)
+  set(${out} "${_names}" PARENT_SCOPE)
+endfunction()
+
+# jb_imports(<out>): the jb_ and jbi_ names a shared library leaves for
+# another to define; a DLL's, everything it imports from libjitterbug.dll
+# (or jitterbug.dll), "\t00094490  <none>  0000  jb_backend" under its
+# "DLL Name:".
+function(jb_imports out)
+  set(_names "")
+  if(_dll)
+    string(REPLACE "\n" ";" _lines "${_pe}")
+    set(_from "")
+    foreach(_l ${_lines})
+      if(_l MATCHES "DLL Name: *([^ \r]+)")
+        set(_from "${CMAKE_MATCH_1}")
+      elseif(_from MATCHES "^(lib)?jitterbug[^_]*\\.dll$"
+             AND _l MATCHES "^\t[0-9a-f]+ +[^ ]+ +[0-9a-f]+ +([^ \r]+)")
+        list(APPEND _names "${CMAKE_MATCH_1}")
+      endif()
+    endforeach()
+  else()
+    set(_flags -D --undefined-only)
+    if(CMAKE_HOST_APPLE)
+      set(_flags -u)
+    endif()
+    execute_process(COMMAND "${NM}" ${_flags} "${LIB}" OUTPUT_VARIABLE _out RESULT_VARIABLE _rc)
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR "${NM} ${_flags} failed on ${LIB}")
+    endif()
+    string(REPLACE "\n" ";" _lines "${_out}")
+    foreach(_l ${_lines})
+      if(_l MATCHES "^(.* )?${_c}(jbi?_[^ @]+)")
+        list(APPEND _names "${CMAKE_MATCH_2}")
+      endif()
+    endforeach()
+  endif()
+  list(SORT _names)
+  set(${out} "${_names}" PARENT_SCOPE)
+endfunction()
 
 # jb_nm(<out> <dynamic>): LIB's defined symbols as nm gives them on ELF,
 # "<address> <type> <name>" lines; with <dynamic> ON those of the dynamic
@@ -133,20 +250,21 @@ foreach(_name ${_api})
 endforeach()
 
 if(TYPE STREQUAL "SHARED_LIBRARY")
-  jb_nm(_out ON)
-  string(REPLACE "\n" ";" _lines "${_out}")
-  set(_exported "")
-  foreach(_l ${_lines})
-    if(_l MATCHES "^[0-9a-fA-F]* *[A-Za-z] ([^ ]+)$")
-      list(APPEND _exported ${CMAKE_MATCH_1})
-    endif()
-  endforeach()
-  list(SORT _exported)
+  jb_exports(_exported)
   if(NOT _exported STREQUAL _want)
     message(FATAL_ERROR "${LIB} exports\n  ${_exported}\nbut the header declares\n  ${_want}")
   endif()
   message(STATUS "exports: the shared library exports exactly the ${_count} jb_ functions "
                  "the header declares")
+  if(IMPORTS)
+    file(STRINGS "${IMPORTS}" _allowed)
+    list(SORT _allowed)
+    jb_imports(_imported)
+    if(NOT _imported STREQUAL _allowed)
+      message(FATAL_ERROR "${LIB} imports\n  ${_imported}\nfrom the core, but ${IMPORTS} lists\n  ${_allowed}")
+    endif()
+    message(STATUS "exports: it imports ${_imported} from the core and nothing else")
+  endif()
 else()
   jb_nm(_out OFF)
   string(REPLACE "\n" ";" _lines "${_out}")

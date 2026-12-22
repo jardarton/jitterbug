@@ -1407,7 +1407,8 @@ add_test(NAME api_golden_scale3 COMMAND test_api_golden --scale 3 ${_jb_seed_tra
 
 # exports: a shared build exports exactly the JB_API functions of the
 # header; a static one defines them all and holds no writable data
-# (tests/exports.cmake). Not under emscripten: WebAssembly memory has no
+# (tests/exports.cmake). The header's functions are those of the checked-in
+# list, abi/jitterbug.symbols. Not under emscripten: WebAssembly memory has no
 # read-only segments, so nm reports every constant (string literals,
 # tables) as data, and "no writable data" cannot be read from the symbols.
 # The native builds check it.
@@ -1415,19 +1416,62 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
   get_target_property(_jb_type jitterbug TYPE)
   add_test(NAME exports COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug> -DTYPE=${_jb_type}
     -DNM=${CMAKE_NM} -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug.h -DSANITIZED=${JB_SANITIZE}
+    -DOBJDUMP=${CMAKE_OBJDUMP} -DSYMBOLS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug.symbols
     -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   # jitterbug_vk exports the functions of include/jitterbug_vk.h alone
   # (jb_vulkan, jb_vulkan_devices, jb_vulkan_context_device) and holds no
   # writable data either: its function tables are each backend's own.
   # And it has no fault hook (jbi_vk_faulted), which only
-  # jitterbug_vk_faults, the tests' build, has.
+  # jitterbug_vk_faults, the tests' build, has. Shared, it imports from
+  # jitterbug what abi/jitterbug_vk.imports lists and nothing else.
   if(TARGET jitterbug_vk)
     get_target_property(_jb_vk_type jitterbug_vk TYPE)
     add_test(NAME exports_vk COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
       -DTYPE=${_jb_vk_type} -DNM=${CMAKE_NM}
       -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug_vk.h -DMACRO=JB_VK_API -DMIN=3
-      -DABSENT=jbi_vk_faulted -DSANITIZED=${JB_SANITIZE}
+      -DABSENT=jbi_vk_faulted -DSANITIZED=${JB_SANITIZE} -DOBJDUMP=${CMAKE_OBJDUMP}
+      -DSYMBOLS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug_vk.symbols
+      -DIMPORTS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug_vk.imports
       -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+  endif()
+  # exports_bites_removed, _added: the check fails a header (a copy in the
+  # build tree) without a listed function, or with one that is not listed.
+  # exports_bites_import: it fails a library that needs one more function
+  # of a shared jitterbug than jitterbug_vk may (exports_bites.c).
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${PROJECT_SOURCE_DIR}/include/jitterbug.h)
+  file(READ ${PROJECT_SOURCE_DIR}/include/jitterbug.h _jb_header)
+  set(_jb_decl "JB_API const char *jb_version_string(void);")
+  string(FIND "${_jb_header}" "${_jb_decl}" _jb_at)
+  if(_jb_at EQUAL -1)
+    message(FATAL_ERROR "exports_bites_removed: jitterbug.h has no \"${_jb_decl}\"")
+  endif()
+  string(REPLACE "${_jb_decl}" "" _jb_removed "${_jb_header}")
+  string(REPLACE "${_jb_decl}" "${_jb_decl}\nJB_API int jb_added(void);" _jb_added "${_jb_header}")
+  foreach(_jb_bites removed added)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exports_${_jb_bites}.h "${_jb_${_jb_bites}}")
+    add_test(NAME exports_bites_${_jb_bites} COMMAND ${CMAKE_COMMAND}
+      -DLIB=$<TARGET_FILE:jitterbug> -DTYPE=${_jb_type} -DNM=${CMAKE_NM} -DOBJDUMP=${CMAKE_OBJDUMP}
+      -DHEADER=${CMAKE_CURRENT_BINARY_DIR}/exports_${_jb_bites}.h -DSANITIZED=${JB_SANITIZE}
+      -DSYMBOLS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug.symbols
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+  endforeach()
+  set_tests_properties(exports_bites_removed PROPERTIES
+    PASS_REGULAR_EXPRESSION "no[ \n]+longer[ \n]+declares[ \n]+jb_version_string,")
+  set_tests_properties(exports_bites_added PROPERTIES
+    PASS_REGULAR_EXPRESSION "declares[ \n]+jb_added,[ \n]+not[ \n]+listed")
+  if(_jb_type STREQUAL "SHARED_LIBRARY")
+    add_library(jb_exports_import SHARED exports_bites.c)
+    target_compile_definitions(jb_exports_import PRIVATE JB_BITES_IMPORT)
+    target_link_libraries(jb_exports_import PRIVATE jitterbug)
+    add_test(NAME exports_bites_import COMMAND ${CMAKE_COMMAND}
+      -DLIB=$<TARGET_FILE:jb_exports_import> -DTYPE=SHARED_LIBRARY -DNM=${CMAKE_NM}
+      -DOBJDUMP=${CMAKE_OBJDUMP} -DHEADER=${CMAKE_CURRENT_SOURCE_DIR}/exports_bites.c
+      -DMACRO=JB_BITES_API -DMIN=1 -DSANITIZED=${JB_SANITIZE}
+      -DIMPORTS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug_vk.imports
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
+    set_tests_properties(exports_bites_import PROPERTIES
+      PASS_REGULAR_EXPRESSION "imports[ \n]+jb_backend;jb_result_string;jb_version[ \n]+from")
   endif()
   # exports_bites*: on macOS, where exports.cmake reads Mach-O, the check
   # fails each of exports_bites.c's bad libraries, dylib and archive (the

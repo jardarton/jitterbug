@@ -117,8 +117,13 @@ def row(macro, *args):
 def tables():
     text = "".join(open(os.path.join(INCLUDE, h)).read() for h in HEADERS)
     structs, callbacks, functions, enums, enumerators = {}, {}, {}, set(), []
+    records, typedefs = set(), set()
     for d in ast(INCLUDES):
         name = d.get("name", "")
+        if d["kind"] == "RecordDecl":
+            records.add(name)
+        elif d["kind"] == "TypedefDecl" and name.startswith("jb_"):
+            typedefs.add(name)
         if d["kind"] == "RecordDecl" and name.startswith("jb_") and "inner" in d:
             structs[name] = [(f["name"], re.sub(r"\b(struct|enum) ", "", f["type"]["qualType"]))
                              for f in d["inner"] if f["kind"] == "FieldDecl"]
@@ -132,6 +137,16 @@ def tables():
             enumerators += [e["name"] for e in d["inner"] if e["kind"] == "EnumConstantDecl"]
     if len(structs) != len(re.findall(r"^typedef struct \w+ \{", text, re.M)):
         sys.exit("a struct of the headers was not read")
+    # What would be left out of the tables is an error, not a gap.
+    for name in sorted(typedefs - records - set(callbacks) - enums):
+        sys.exit("%s: not a kind of type this script pins (write `typedef struct jb_x {`, "
+                 "and name a callback jb_x_fn)" % name)
+    with open(os.path.join(HERE, "..", "abi_layout.c")) as f:
+        pinned = set(re.findall(r"ABI_MACRO\((JB_\w+)\(", f.read()))
+    for name in re.findall(r"^#define (JB_\w+)\(", text, re.M):
+        if name not in pinned:
+            sys.exit("%s: a macro with parameters, pinned by hand: add ABI_MACRO rows for it "
+                     "to tests/abi_layout.c" % name)
 
     # The constants: the enumerators, and the macros without parameters. The
     # version is left out: the test pins its encoding, not its value.

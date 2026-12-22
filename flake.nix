@@ -1019,6 +1019,7 @@
               mkdir -p tables/tests/abi
               cp ${./tests/abi/tables.py} tables/tests/abi/tables.py
               cp ${./tests/abi/tables.h} tables/tests/abi/tables.h
+              cp ${./tests/abi_layout.c} tables/tests/abi_layout.c
               cp -r $1 tables/include
               chmod -R u+w tables
               python3 tables/tests/abi/tables.py ${pkgs.clang.cc}/bin/clang --check
@@ -1032,10 +1033,17 @@
             $abidiff jitterbug_vk $base ${abiCurrent pkgs}
             $abidiff jitterbug $base ${planted "added-function"}
             export -f tables
-            cp -r ${./include} planted
-            chmod -R u+w planted
-            sed -i 's/^enum { JB_LAYER_OVERLAY/enum { JB_PLANTED = 1 };\n&/' planted/jitterbug.h
-            $must_fail 1 'tables.h is not what' bash -c 'tables planted'
+            unpinned() { # unpinned DECLARATION TEXT
+              rm -rf planted
+              cp -r ${./include} planted
+              chmod -R u+w planted
+              sed -i "s/^enum { JB_LAYER_OVERLAY/$1\n&/" planted/jitterbug.h
+              $must_fail 1 "$2" bash -c 'tables planted'
+            }
+            unpinned 'enum { JB_PLANTED = 1 };' 'tables.h is not what'
+            unpinned 'typedef struct { int value; } jb_planted;' 'jb_planted: not a kind of type'
+            unpinned 'typedef void (*jb_planted)(int);' 'jb_planted: not a kind of type'
+            unpinned '#define JB_PLANTED(x) (x)' 'JB_PLANTED: a macro with parameters'
             $must_fail 4 "'int planted'" $abidiff jitterbug $base ${planted "tail-field"}
             $must_fail 12 '1 Removed function' $abidiff jitterbug $base ${planted "removed-symbol"}
             $must_fail 4 "'int planted'" $abidiff jitterbug_vk $base ${planted "vk-field"}

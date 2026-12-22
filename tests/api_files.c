@@ -5,6 +5,7 @@
  * to write (tests/files/expected): every 1.x must read them
  * (docs/stability.md):
  *
+ *   0. What each of the files says, field by field, against stored hashes.
  *   1. Textures: jb_texture_load_mem (from an odd address too) and
  *      jb_texture_load place the same texels and palette, with the same
  *      jb_texture, as jb_texture_create with the desc jb_texture_parse
@@ -616,6 +617,154 @@ static void test_round_trip(int print)
 }
 
 /* ------------------------------------------------------------------------ */
+/* 0. What every file in v1 says, field by field, against stored hashes: a
+   file, or what the loaders make of it, that changed breaks the promise
+   (docs/stability.md, Files). water4-moved and box-moved are water4 and box
+   as another writer may lay them out: the sections in another order, with
+   gaps and bytes after the last; and box-moved has a second slot. */
+
+static const struct {
+    const char *name;
+    uint64_t hash;
+} version1[] = {
+#define V1(name, hash) {"v1/" name, hash}
+    V1("box-flat.jbm", 0x113b03f088c7581dull),
+    V1("box-moved.jbm", 0x6aceae5123cce33full),
+    V1("box.jbm", 0xe2faf80751a61cd6ull),
+    V1("bricks8r.jbt", 0x5f2e8fabd3770522ull),
+    V1("hexagon.jbm", 0x3e6854b846d89c58ull),
+    V1("names.jbm", 0xfc2eed06da9eee2full),
+    V1("polygons.jbm", 0x6c7978aca26c1d0cull),
+    V1("pyramid.jbm", 0xecf7a338ccc9124full),
+    V1("rocks4.jbt", 0x895930f730f8fd6bull),
+    V1("rocks4d.jbt", 0xc53b9be36b1edf9full),
+    V1("rocks8.jbt", 0x7f278dfd1174075aull),
+    V1("rocks8d.jbt", 0x8166258d86aa31acull),
+    V1("sky15.jbt", 0xd4a307f05a4cf7c2ull),
+    V1("sky15d.jbt", 0x9bb1c553c63ee589ull),
+    V1("tiles4.jbt", 0x3b50e35d3c1e984eull),
+    V1("water4-moved.jbt", 0xaf43284fbe303565ull),
+    V1("water4.jbt", 0xaf43284fbe303565ull),
+#undef V1
+};
+
+static uint64_t fnv_on(uint64_t h, const void *data, size_t n)
+{
+    const unsigned char *p = data;
+    size_t i;
+
+    for (i = 0; i < n; i++)
+        h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+static uint64_t fnv_int(uint64_t h, long long v)
+{
+    return fnv_on(h, &v, sizeof v);
+}
+
+static uint64_t texture_says(jb_context *jb, const char *name, const unsigned char *data,
+                             size_t size)
+{
+    uint64_t h = 14695981039346656037ull;
+    jb_texture_desc d;
+    jb_texture t;
+    size_t texels;
+    int palettes = -1;
+
+    check(name, jb_texture_parse(jb, data, size, &d, &palettes), JB_OK);
+    check(name, jb_texture_load_mem(jb, data, size, &t), JB_OK);
+    texels = (size_t)d.width * (size_t)d.height;
+    h = fnv_int(h, d.width);
+    h = fnv_int(h, d.height);
+    h = fnv_int(h, d.depth);
+    h = fnv_int(h, d.repeat != 0);
+    h = fnv_int(h, palettes);
+    h = fnv_on(h, d.texels, d.depth == JB_TEX_15BIT ? texels * 2 : texels);
+    if (d.depth != JB_TEX_15BIT)
+        h = fnv_on(h, d.palette, (size_t)palettes * (d.depth == JB_TEX_4BIT ? 16 : 256) * 2);
+    return h;
+}
+
+static uint64_t mesh_says(jb_context *jb, const char *name, const unsigned char *data, size_t size)
+{
+    enum { SLOTS = 4 };
+    const unsigned char *slot = data + (data[56] | data[57] << 8);
+    int slots = data[28], i;
+    uint64_t h = 14695981039346656037ull;
+    jb_texture t[SLOTS];
+    jb_mesh m;
+
+    check(name, slots <= SLOTS, 1);
+    for (i = 0; i < slots && i < SLOTS; i++) {
+        jb_texture_desc d;
+
+        memset(&d, 0, sizeof d);
+        d.width = slot[4 * i] | slot[4 * i + 1] << 8;
+        d.height = slot[4 * i + 2] | slot[4 * i + 3] << 8;
+        d.depth = JB_TEX_15BIT;
+        d.repeat = 1;
+        check(name, jb_texture_create(jb, &d, &t[i]), JB_OK);
+    }
+    memset(&m, 0, sizeof m);
+    check(name, jb_mesh_load_mem(jb, data, size, slots ? t : NULL, slots, &m), JB_OK);
+    h = fnv_int(h, m.vertex_count);
+    for (i = 0; i < m.vertex_count; i++) {
+        h = fnv_int(h, m.positions[i].x);
+        h = fnv_int(h, m.positions[i].y);
+        h = fnv_int(h, m.positions[i].z);
+        h = fnv_int(h, m.normals ? m.normals[i].x : -9999);
+        h = fnv_int(h, m.normals ? m.normals[i].y : -9999);
+        h = fnv_int(h, m.normals ? m.normals[i].z : -9999);
+        h = fnv_int(h, m.colors ? (long long)m.colors[i] : -1);
+        h = fnv_int(h, m.uv ? m.uv[2 * i] : -1);
+        h = fnv_int(h, m.uv ? m.uv[2 * i + 1] : -1);
+    }
+    h = fnv_int(h, m.face_count);
+    for (i = 0; i < m.face_count; i++) {
+        h = fnv_on(h, m.faces[i].v, sizeof m.faces[i].v);
+        h = fnv_int(h, m.faces[i].vertices);
+        h = fnv_int(h, m.faces[i].material);
+    }
+    h = fnv_int(h, m.material_count);
+    for (i = 0; i < m.material_count; i++) {
+        const jb_material *a = &m.materials[i];
+        int k = -1;
+
+        if (a->texture != NULL)
+            for (k = 0; k < slots && t[k].id != a->texture->id; k++)
+                ;
+        h = fnv_int(h, k);
+        h = fnv_int(h, a->color);
+        h = fnv_int(h, a->blend);
+        h = fnv_int(h, a->unlit != 0);
+        h = fnv_int(h, a->raw != 0);
+        h = fnv_int(h, a->double_sided != 0);
+    }
+    return h;
+}
+
+static void test_version1(int print)
+{
+    size_t i, size;
+
+    for (i = 0; i < sizeof version1 / sizeof *version1; i++) {
+        const char *name = version1[i].name;
+        unsigned char *data = read_file(name, &size);
+        jb_context *jb = must_create(NULL);
+        uint64_t h = strstr(name, ".jbt") != NULL ? texture_says(jb, name, data, size)
+                                                  : mesh_says(jb, name, data, size);
+
+        if (print)
+            printf("    V1(\"%s\", 0x%016llxull),\n", name + 3, (unsigned long long)h);
+        else
+            check(name, (long long)h, (long long)version1[i].hash);
+        jb_destroy(jb);
+        free(data);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
 /* 4. Refusals */
 
 static void put16(unsigned char *p, unsigned v)
@@ -797,7 +946,7 @@ static void test_texture_refusals(void)
         path_of(path, sizeof path, "v1/no-such-file.jbt");
         check("load a missing file", jb_texture_load(jb, path, &t), JB_ERROR_INVALID_ARGUMENT);
         check("its detail", contains(jb_error_string(jb), "jb_texture_load: cannot open"), 1);
-        path_of(path, sizeof path, "expected");
+        path_of(path, sizeof path, "v1");
         check("load a directory", jb_texture_load(jb, path, &t), JB_ERROR_INVALID_ARGUMENT);
         check("its detail", contains(jb_error_string(jb), "jb_texture_load: cannot"), 1);
         path_of(path, sizeof path, "v1/box.jbm");
@@ -842,7 +991,7 @@ static void test_texture_refusals(void)
         long calls;
         cnt.max = 1 << 20;
         calls = cnt.calls;
-        path_of(path, sizeof path, "expected");
+        path_of(path, sizeof path, "v1");
         check("a directory, 1 MB allocator", jb_texture_load(jb, path, &t),
               JB_ERROR_INVALID_ARGUMENT);
 #ifdef _WIN32
@@ -1135,9 +1284,11 @@ int main(int argc, char **argv)
         print = 1;
     }
     if (print) {
+        test_version1(1);
         test_round_trip(1);
         return 0;
     }
+    test_version1(0);
     test_textures();
     test_meshes();
     test_polygons();

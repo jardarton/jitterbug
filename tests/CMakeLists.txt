@@ -1447,41 +1447,42 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
   # exports_bites_removed, _added: the check fails a header (a copy in the
   # build tree) without a listed function, or with one that is not listed.
   # exports_bites_import: it fails a library that needs one more function
-  # of a shared jitterbug than jitterbug_vk may (exports_bites.c).
+  # of a shared jitterbug than jitterbug_vk may (exports_bites.c). Each must
+  # exit with cmake -P's status for an error, 1, and its own message.
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ${PROJECT_SOURCE_DIR}/include/jitterbug.h)
-  file(READ ${PROJECT_SOURCE_DIR}/include/jitterbug.h _jb_header)
-  set(_jb_decl "JB_API const char *jb_version_string(void);")
-  string(FIND "${_jb_header}" "${_jb_decl}" _jb_at)
-  if(_jb_at EQUAL -1)
-    message(FATAL_ERROR "exports_bites_removed: jitterbug.h has no \"${_jb_decl}\"")
-  endif()
-  string(REPLACE "${_jb_decl}" "" _jb_removed "${_jb_header}")
-  string(REPLACE "${_jb_decl}" "${_jb_decl}\nJB_API int jb_added(void);" _jb_added "${_jb_header}")
+  include(${CMAKE_CURRENT_SOURCE_DIR}/abi/edit_once.cmake)
+  file(READ ${PROJECT_SOURCE_DIR}/include/jitterbug.h _jb_removed)
+  set(_jb_added "${_jb_removed}")
+  set(_jb_decl "JB_API[^;()]*[ *]jb_version_string\\(void\\);")
+  edit_once(_jb_removed "${_jb_decl}" "" "exports_bites_removed, jitterbug.h")
+  edit_once(_jb_added "${_jb_decl}"
+    "JB_API const char *jb_version_string(void);\nJB_API int jb_added(void);"
+    "exports_bites_added, jitterbug.h")
+  set(_jb_removed_expect "no[ \n]+longer[ \n]+declares[ \n]+jb_version_string,[ \n]+listed")
+  set(_jb_added_expect "declares[ \n]+jb_added,[ \n]+not[ \n]+listed")
   foreach(_jb_bites removed added)
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exports_${_jb_bites}.h "${_jb_${_jb_bites}}")
     add_test(NAME exports_bites_${_jb_bites} COMMAND ${CMAKE_COMMAND}
+      -DSTATUS=1 "-DOUTPUT=${_jb_${_jb_bites}_expect}"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/conformance/expect-status.cmake -- ${CMAKE_COMMAND}
       -DLIB=$<TARGET_FILE:jitterbug> -DTYPE=${_jb_type} -DNM=${CMAKE_NM} -DOBJDUMP=${CMAKE_OBJDUMP}
       -DHEADER=${CMAKE_CURRENT_BINARY_DIR}/exports_${_jb_bites}.h -DSANITIZED=${JB_SANITIZE}
       -DSYMBOLS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug.symbols
       -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   endforeach()
-  set_tests_properties(exports_bites_removed PROPERTIES
-    PASS_REGULAR_EXPRESSION "no[ \n]+longer[ \n]+declares[ \n]+jb_version_string,")
-  set_tests_properties(exports_bites_added PROPERTIES
-    PASS_REGULAR_EXPRESSION "declares[ \n]+jb_added,[ \n]+not[ \n]+listed")
   if(_jb_type STREQUAL "SHARED_LIBRARY")
     add_library(jb_exports_import SHARED exports_bites.c)
     target_compile_definitions(jb_exports_import PRIVATE JB_BITES_IMPORT)
     target_link_libraries(jb_exports_import PRIVATE jitterbug)
-    add_test(NAME exports_bites_import COMMAND ${CMAKE_COMMAND}
+    add_test(NAME exports_bites_import COMMAND ${CMAKE_COMMAND} -DSTATUS=1
+      "-DOUTPUT=imports[ \n]+jb_result_string[ \n]+from[ \n]+the[ \n]+core,[ \n]+not[ \n]+listed"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/conformance/expect-status.cmake -- ${CMAKE_COMMAND}
       -DLIB=$<TARGET_FILE:jb_exports_import> -DTYPE=SHARED_LIBRARY -DNM=${CMAKE_NM}
       -DOBJDUMP=${CMAKE_OBJDUMP} -DHEADER=${CMAKE_CURRENT_SOURCE_DIR}/exports_bites.c
       -DMACRO=JB_BITES_API -DMIN=1 -DSANITIZED=${JB_SANITIZE}
       -DIMPORTS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug_vk.imports
       -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
-    set_tests_properties(exports_bites_import PROPERTIES
-      PASS_REGULAR_EXPRESSION "imports[ \n]+jb_backend;jb_result_string;jb_version[ \n]+from")
   endif()
   # exports_bites*: on macOS, where exports.cmake reads Mach-O, the check
   # fails each of exports_bites.c's bad libraries, dylib and archive (the

@@ -21,14 +21,11 @@ function(compile rc out)
   set(${rc} "${_rc}" PARENT_SCOPE)
   set(${out} "${_out}" PARENT_SCOPE)
 endfunction()
-# edit(<header> <from> <to>): from, which must be there, becomes to.
-function(edit header from to)
+include("${CMAKE_CURRENT_LIST_DIR}/edit_once.cmake")
+# edit(<header> <regex> <to>): the one match in WORK's copy becomes to.
+function(edit header regex to)
   file(READ "${WORK}/${header}" _text)
-  string(FIND "${_text}" "${from}" _at)
-  if(_at EQUAL -1)
-    message(FATAL_ERROR "${BITE}: ${header} has no \"${from}\" to change")
-  endif()
-  string(REPLACE "${from}" "${to}" _text "${_text}")
+  edit_once(_text "${regex}" "${to}" "${BITE}, ${header}")
   file(WRITE "${WORK}/${header}" "${_text}")
 endfunction()
 
@@ -53,7 +50,7 @@ elseif(BITE STREQUAL "blend_values")
   edit(include/jitterbug.h "JB_BLEND_ADD = 2," "JB_BLEND_ADD = 1,")
   set(_expect "the value of JB_BLEND_HALF")
 elseif(BITE STREQUAL "signature")
-  edit(include/jitterbug.h "jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *draw)"
+  edit(include/jitterbug.h "jb_draw_mesh_ex\\(jb_context \\*jb,[ \n]+const jb_mesh_draw \\*draw\\)"
     "jb_draw_mesh_ex(jb_context *jb, jb_mesh_draw *draw)")
   set(_expect "the signature of jb_draw_mesh_ex")
 elseif(BITE STREQUAL "handshake")

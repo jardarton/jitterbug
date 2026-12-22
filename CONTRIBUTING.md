@@ -1,6 +1,6 @@
 # Contributing to jitterbug
 
-This page covers the project's philosophy, how to report bugs, how to build and check jitterbug, the rules every change must follow, how the repository is organised and how golden files are updated.
+This page covers the project's philosophy, how to report bugs, how to build and check jitterbug, the rules every change must follow, how to change the public API, how the repository is organised and how golden files are updated.
 
 ## Philosophy
 
@@ -102,7 +102,7 @@ nix build -L --no-link .#quick-check -j 9 --cores 8
 nix build -L --no-link .#quick-check .#checks.x86_64-linux.sanitize -j 10 --cores 6
 ```
 
-Before a release or tag, and whenever a change touches anything `quick-check` leaves out — packaging or install rules, exported symbols, the browser pages, the whole Afterglow reel (`afterglow-reel`), arm64- or x86-64-v3-specific code, `examples/raylib-settings`, or `tools/probe` — run the full local check (and on Apple silicon, the opt-in GPU checks too):
+Before a release or tag, and whenever a change touches anything `quick-check` leaves out — the public headers, packaging or install rules, exported symbols, the browser pages, the whole Afterglow reel (`afterglow-reel`), arm64- or x86-64-v3-specific code, `examples/raylib-settings`, or `tools/probe` — run the full local check (and on Apple silicon, the opt-in GPU checks too):
 
 ```sh
 nix flake check -L
@@ -126,6 +126,63 @@ Every change must keep these rules:
 7. **Pinned shell and flake checks.** Build inside `nix develop -c ...`, run `nix build -L --no-link .#quick-check -j 9 --cores 8` for everyday work (adding `sanitize` with `-j 10 --cores 6` when touching memory handling or integer arithmetic), and run the full `nix flake check -L` before a release or tag and when changing anything `quick-check` leaves out.
 
 Documentation uses British English (colour, rasterise, licence as a noun). The library is licensed under the Zlib licence ([LICENSE](LICENSE)); code under `third_party/` keeps its own notices.
+
+## Changing the API
+
+[docs/stability.md](docs/stability.md) states the compatibility promise that takes effect with 1.0.0. Before 1.0, any minor release may still break the API or ABI, and every break is recorded in [CHANGELOG.md](CHANGELOG.md); from 1.0 onwards, changes in 1.x must keep both compatible.
+
+### What may never change in 1.x
+
+- Existing function names, signatures, callback typedefs and the `JB_CALL` calling convention.
+- Existing public struct layouts: size, alignment, field order, types, offsets and tail padding. Never add a field to an existing struct, not even in tail padding; new features come as new functions and new structs (or setters).
+- Existing constant values and helper-macro words. Limits (`JB_LIMIT_*`) may rise, never fall.
+- `jb_result` and its five values (`JB_STATS_RESULTS == 5`). Map new failure causes to an existing code and put the detail in `jb_error_string`.
+- Existing CMake package and target names, `pkg-config` names, and `JB_VULKAN_DEVICE` / `JB_VULKAN_LOADER`.
+- `tests/abi/jitterbug_vk.imports` (`jb_backend` and `jb_version`): `jitterbug_vk` must not import any other core symbol, so it can always refuse a mismatched core at its handshake.
+- Nothing is removed before 2.0. Never edit an existing row of `tests/abi/tables.h` or delete a name from `tests/abi/*.symbols` to silence a failing test — undo the breaking change instead.
+
+### Adding a function, struct or constant
+
+1. Declare it in [include/jitterbug.h](include/jitterbug.h) or [include/jitterbug_vk.h](include/jitterbug_vk.h) using the `jb_` / `JB_` prefix, valid as strict C99 and C++11, with no global writable state.
+2. Put `JB_CALL` on every new function declaration (with `JB_API` or `JB_VK_API`), every definition (including `src/vk/stub.c` for a `jitterbug_vk` function), and every new callback typedef and matching internal typedef.
+3. Add each new function's name, in sorted order, to `tests/abi/jitterbug.symbols` or `tests/abi/jitterbug_vk.symbols`.
+4. Regenerate `tests/abi/tables.h` with an unwrapped Clang and inspect the diff to confirm that only new rows were added (no test notices a new struct or constant missing from the tables):
+
+   ```sh
+   clang=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#clang.cc | head -n 1)
+   tests/abi/tables.py "$clang/bin/clang"
+   ```
+
+   Pass `--check` to verify `tests/abi/tables.h` without writing to it.
+5. Document the addition in the header, [docs/api.md](docs/api.md) and [CHANGELOG.md](CHANGELOG.md) under `## Unreleased`.
+
+### Deprecating
+
+Mark a superseded function or constant deprecated in its header comment and in [CHANGELOG.md](CHANGELOG.md), naming the replacement. Keep it working and exported for the rest of 1.x; only 2.0 may remove it.
+
+### Pixel changes
+
+Within a release, all backends, thread counts and supported platforms must draw the same pixels. Any deliberate change to pixels, VRAM texture placement, deterministic maths results or decoded PNG pixels requires a **minor** release (`1.N.0`), evidence (see [Re-blessing golden files](#re-blessing-golden-files)) and a [CHANGELOG.md](CHANGELOG.md) entry. A **patch** release (`1.N.P`) may change pixels only to fix a platform or driver that disagreed with the reference. If a deliberate pixel change alters hashes in `tests/abi/consumer.c`, add the new hash as a second line of the same name in `tests/abi/consumer_hashes.h` and keep the baseline's line.
+
+### Checks to run
+
+After any change to the public headers, symbols or packaging, verify the tables and run the ABI and packaging checks (on `x86_64-linux`; on `aarch64-darwin`, run `.#checks.aarch64-darwin.shared`, `.#checks.aarch64-darwin.package` and `.#checks.aarch64-darwin.package-nix`):
+
+```sh
+clang=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#clang.cc | head -n 1)
+tests/abi/tables.py "$clang/bin/clang" --check
+nix build -L --no-link .#checks.x86_64-linux.abi .#checks.x86_64-linux.old-binary \
+  .#checks.x86_64-linux.shared .#checks.x86_64-linux.windows-dll \
+  .#checks.x86_64-linux.package .#checks.x86_64-linux.package-nix
+```
+
+In a local CMake build (`build/`), you can also run the fast in-tree ABI tests directly:
+
+```sh
+nix develop -c ctest --test-dir build -R '^(version|header_cxx|abi_layout|exports)' --output-on-failure
+```
+
+Before a release or tag, run the full `nix flake check -L` (and `.#gpu-checks` on Apple silicon). See [docs/testing.md](docs/testing.md#the-abis-tables-and-symbol-lists) and [docs/testing.md](docs/testing.md#abi-checks).
 
 ## Repository layout
 

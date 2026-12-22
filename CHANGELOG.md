@@ -2,7 +2,9 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
-## Unreleased
+## 0.10.0 — 2026-12-22
+
+Prepares the stable 1.0 API: the headers now state what a program may rely on, every function and callback names its calling convention, and new checks compare each build with the last release. Nothing about the drawing changes, and every stored hash is the same. The shared-library soversion is now `0.10`, so programs must be rebuilt.
 
 ### Upgrading from 0.9.4
 

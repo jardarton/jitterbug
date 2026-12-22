@@ -1,6 +1,7 @@
-# A small subset of `nix flake check`: the clang build with its tests, and
-# the WebAssembly builds, single-threaded and with threads, with their
-# tests under Node; and on macOS (Apple silicon) the clang build with its
+# A small subset of `nix flake check`: the clang build with its tests, the
+# WebAssembly builds, single-threaded and with threads, with their tests
+# under Node, and the ABI against the baseline release's (abi and
+# old-binary); and on macOS (Apple silicon) the clang build with its
 # tests. The full check stays the local one (CONTRIBUTING.md).
 # On main, the site is published too (packages.pages): Afterglow at its
 # root (packages.afterglow-web: both of its modules, afterglow.js and
@@ -38,7 +39,8 @@ jobs:
       - run: |
           ulimit -s unlimited
           nix build -L --no-link .#checks.x86_64-linux.clang .#checks.x86_64-linux.wasm \
-            .#checks.x86_64-linux.wasm-threads
+            .#checks.x86_64-linux.wasm-threads .#checks.x86_64-linux.abi \
+            .#checks.x86_64-linux.old-binary
 
   # macOS on Apple silicon (aarch64-darwin): the clang build and the shared
   # one (the dylibs' exports and dependencies), natively, with their tests

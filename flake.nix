@@ -1935,7 +1935,7 @@
             lib.getAttrs (
               [
                 # Clang with -Werror, and the whole CTest suite (the Vulkan
-                # tests on lavapipe among them): one of hosted CI's three
+                # tests on lavapipe among them): one of hosted CI's
                 # checks (~2.5 min standalone).
                 "clang"
                 # GCC's warnings, which differ from Clang's

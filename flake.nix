@@ -1505,6 +1505,59 @@
             platforms = [ "x86_64-windows" ];
           };
         };
+      # The Windows build as two DLLs (jitterbug, jitterbug_vk), which the
+      # static one above cannot show to work: that each exports exactly its
+      # header's functions and jitterbug_vk imports only the pinned two from
+      # the other (tests/exports.cmake, from the PE tables), that they need
+      # nothing but Windows' own DLLs (libgcc linked in), and that programs
+      # on them run under Wine: dll_consumer, and abi_layout, which links
+      # every function. Those alone are built, not the suite.
+      windowsDll =
+        pkgs:
+        let
+          programs = "test_dll_consumer test_abi_layout test_abi_layout_cxx";
+          emulator = pkgs.pkgsCross.ucrt64.stdenv.hostPlatform.emulator pkgs;
+        in
+        (windows pkgs).overrideAttrs (old: {
+          pname = "jitterbug-windows-dll";
+          cmakeFlags =
+            builtins.filter (
+              f: !(lib.hasInfix "CMAKE_EXE_LINKER_FLAGS" f || lib.hasInfix "JB_VK_TEST_PROGRAMS" f)
+            ) old.cmakeFlags
+            ++ [
+              (lib.cmakeBool "BUILD_SHARED_LIBS" true)
+              (lib.cmakeFeature "CMAKE_SHARED_LINKER_FLAGS" "-static-libgcc")
+              (lib.cmakeFeature "CMAKE_EXE_LINKER_FLAGS" "-static-libgcc")
+            ];
+          ninjaFlags = "jitterbug jitterbug_vk jb_exports_import ${programs}";
+          postBuild = ''
+            # needs FILE DLLS: the DLLs it needs that are not Windows' own.
+            needs() {
+              other=$($OBJDUMP -p $1 | sed -n 's/^\s*DLL Name: //p' | sort |
+                sed -E '/^(kernel32|ntdll|advapi32|api-ms-win-crt-[a-z0-9-]+)\.dll$/Id' | xargs)
+              [ "$other" = "$2" ] || { echo "$1 needs '$other', expected '$2'"; exit 1; }
+            }
+            needs libjitterbug.dll ""
+            needs libjitterbug_vk.dll "libjitterbug.dll"
+            needs tests/test_dll_consumer.exe "libjitterbug.dll libjitterbug_vk.dll"
+            export HOME=$TMPDIR WINEPREFIX=$TMPDIR/wine WINEDEBUG=-all
+            # Where the programs find the DLLs.
+            export WINEPATH="Z:''${PWD//\//\\}"
+            ${emulator} wineboot --init
+            for t in exports exports_vk exports_bites_{removed,added,import} \
+                     abi_layout abi_layout_cxx dll_consumer; do
+              ctest -R "^$t\$" --no-tests=error -V
+            done
+          '';
+          installPhase = ''
+            mkdir -p $out
+            cp *.dll *.dll.a $out/
+          '';
+          meta = old.meta // {
+            description = "jitterbug's Windows DLLs, their exports and a program on them";
+          };
+        });
+
       # The package as a zip, with the commit it was built from in
       # build-info.txt: nix build .#windows-vk-tests gives
       # result/jitterbug-win/ and result/jitterbug-win.zip, to copy to the
@@ -1690,7 +1743,7 @@
           #   nix build -L --no-link .#quick-check \
           #     .#checks.x86_64-linux.sanitize -j 10 --cores 6
           # when a change touches memory handling or integer arithmetic.
-          # It also leaves out shared (exports), O0, x86-64-v3, arm64 and
+          # It also leaves out shared and windows-dll (exports), O0, x86-64-v3, arm64 and
           # arm64-clang, package and package-nix, the browser pages,
           # afterglow-reel, raylib-settings and the probe: run the full check before a
           # release or tag, and when changing those. Each member, with what
@@ -1858,6 +1911,8 @@
           # The Windows build (tools/windows), its software tests under
           # Wine.
           windows = windows pkgs;
+          # The Windows DLLs: their exports, and a program on them.
+          windows-dll = windowsDll pkgs;
         }
       );
 

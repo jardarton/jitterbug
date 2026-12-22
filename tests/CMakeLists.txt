@@ -1472,6 +1472,15 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
     set_tests_properties(exports_bites_import PROPERTIES
       PASS_REGULAR_EXPRESSION "imports[ \n]+jb_backend;jb_result_string;jb_version[ \n]+from")
+    # dll_consumer: a program on the two Windows DLLs (dll_consumer.c),
+    # which it must find: beside it, or through PATH (Wine: WINEPATH).
+    if(WIN32 AND TARGET jitterbug_vk)
+      add_executable(test_dll_consumer dll_consumer.c)
+      set_target_properties(test_dll_consumer PROPERTIES
+        C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+      target_link_libraries(test_dll_consumer PRIVATE jitterbug_vk jb_build_flags)
+      add_test(NAME dll_consumer COMMAND test_dll_consumer)
+    endif()
   endif()
   # exports_bites*: on macOS, where exports.cmake reads Mach-O, the check
   # fails each of exports_bites.c's bad libraries, dylib and archive (the

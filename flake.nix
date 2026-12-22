@@ -1024,6 +1024,85 @@
             touch $out
           '';
 
+      # checks.old-binary: tests/abi/consumer.c built against the baseline's
+      # headers and libraries, as C99 and as C++11, then run with this
+      # tree's libraries (tests/abi/old_binary.sh), on the software backend
+      # and on lavapipe; the same sources built against this tree's headers;
+      # and the breaks an old program must notice.
+      oldBinaryCheck =
+        pkgs:
+        let
+          planted = abiPlanted pkgs;
+        in
+        pkgs.clangStdenv.mkDerivation {
+          name = "jitterbug-old-binary";
+          src = lib.fileset.toSource {
+            root = ./tests/abi;
+            fileset = ./tests/abi;
+          };
+          # The programs name no library directory: what they load is what
+          # old_binary.sh gives them.
+          NIX_DONT_SET_RPATH = true;
+          LAVAPIPE_ICD = lavapipeIcd pkgs;
+          VULKAN_LOADER = vulkanLoader pkgs;
+          FILES = "${abi-baseline}/tests/files/expected";
+          buildPhase = ''
+            runHook preBuild
+            for libs in old=${abiBaseline pkgs} new=${abiCurrent pkgs}; do
+              flags="-pedantic-errors -Wall -Wextra -O2 -I''${libs#*=}/include"
+              link="-L''${libs#*=}/lib -ljitterbug_vk -ljitterbug"
+              $CC -std=c99 $flags consumer.c -o ''${libs%%=*}-c99 $link
+              $CXX -std=c++11 $flags consumer.cpp -o ''${libs%%=*}-cxx11 $link \
+                -static-libstdc++ -static-libgcc
+            done
+            runHook postBuild
+          '';
+          doCheck = true;
+          checkPhase = ''
+            runHook preCheck
+            run="bash old_binary.sh"
+            must_fail="bash must_fail.sh"
+            base=${abiBaseline pkgs} new=${abiCurrent pkgs}
+            echo "the baseline: ${abi-baseline.rev or "a local override"}"
+            # Side by side (most of a run is lavapipe compiling shaders).
+            jobs=()
+            job() {
+              "$@" > job-''${#jobs[@]}.log 2>&1 &
+              jobs+=($!)
+            }
+            # The known hashes are the baseline's own.
+            job $run --own ./old-c99 $base $base $base software vulkan
+            # The check itself: old programs, this tree's libraries.
+            job $run ./old-c99 $base $new $new software vulkan fallback
+            job $run ./old-cxx11 $base $new $new software vulkan fallback
+            # Their sources with this tree's headers.
+            job $run --own ./new-c99 $new $new $new software vulkan fallback
+            job $run --own ./new-cxx11 $new $new $new software vulkan fallback
+            # The breaks.
+            job $must_fail 1 'jb_draw_mesh_ex: planted 0xa5a5a5a5 is not 0' \
+              $run ./old-c99 $base ${planted "tail-field-read"} $new software
+            job $must_fail 1 'hash "1x console blend 1"' \
+              $run ./old-c99 $base ${planted "blend-mapping"} $new software
+            job $must_fail 1 'written past the last device' \
+              $run ./old-c99 $base $new ${planted "vk-field"} vulkan
+            # The wrong libraries: refused before the run, and by the program.
+            job $must_fail 100 'is what ./old-c99 was built against' \
+              $run ./old-c99 $base $base $base software
+            job $must_fail 3 'the wrong libraries are loaded' \
+              env LD_LIBRARY_PATH=$base/lib ./old-c99 software --files $FILES \
+              --core $(realpath $new/lib/libjitterbug.so) --vk $(realpath $new/lib/libjitterbug_vk.so)
+            failed=0
+            for i in "''${!jobs[@]}"; do
+              wait "''${jobs[$i]}" || failed=$((failed + 1))
+              cat job-$i.log
+            done
+            echo "''${#jobs[@]} jobs, $failed failed"
+            [ $failed = 0 ]
+            runHook postCheck
+          '';
+          installPhase = "touch $out";
+        };
+
       # examples/raylib-settings, the program alone (bin/raylib-settings):
       # first-light in a raylib window with a settings menu. Its
       # --self-test (the settings layer, without a window) runs as it
@@ -1976,10 +2055,12 @@
           # window test skipped).
           jb-view = jbView pkgs;
         }
-        # The ABI against the baseline release's (inputs.abi-baseline), on
-        # x86-64 Linux.
+        # A program built against the baseline release (inputs.abi-baseline)
+        # keeps running with this tree's shared libraries: their ABI
+        # compared, and an old program run with them. x86-64 Linux.
         // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
           abi = abiCheck pkgs;
+          old-binary = oldBinaryCheck pkgs;
         }
         # Linux: Chromium, and lavapipe.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

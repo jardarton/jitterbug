@@ -6,7 +6,8 @@
  * draws exactly the pixels the software backend draws: the same VRAM,
  * frames and read-backs at every scale (1x to 8x) and with every option,
  * so a program can move between the two at any time without a visible
- * difference. Everything in jitterbug.h works the same on it.
+ * difference. Everything in jitterbug.h works the same on it. (A later
+ * release may add options only one of them has: Backends, jitterbug.h.)
  *
  *     jb_config cfg = {0};
  *     jb_result r;
@@ -18,9 +19,10 @@
  *     if (jb != NULL)
  *         printf("drawing with %s\n", jb_backend_name(jb));
  *
- * Linking: CMake's find_package(jitterbug 0.9 REQUIRED COMPONENTS vulkan)
- * and the target jitterbug::vulkan, or pkg-config's jitterbug_vk; either
- * brings jitterbug too, which must be the same release (jb_config.backend).
+ * Linking: CMake's find_package(jitterbug 0.10 REQUIRED COMPONENTS
+ * vulkan) and the target jitterbug::vulkan, or pkg-config's jitterbug_vk;
+ * either brings jitterbug too, which must be the same release
+ * (jb_config.backend).
  * jitterbug never loads or links this library itself, and this library
  * does not link Vulkan: it opens the Vulkan loader (libvulkan.so.1, or
  * libvulkan.1.dylib, vulkan-1.dll) when a context is made, so a program
@@ -86,9 +88,10 @@
  *                         jb_config.backend_device names none.
  *   JB_VULKAN_VALIDATION  1: run with Khronos' validation layer, its
  *                         synchronisation validation included, and give
- *                         every message it reports to the log (to stderr
- *                         when there is no log), errors beginning
- *                         "jitterbug: Vulkan validation error: ". For
+ *                         every warning and error it reports to the log,
+ *                         errors beginning "jitterbug: Vulkan validation
+ *                         error: ". With no log they go to stderr, all
+ *                         but the Vulkan loader's general warnings. For
  *                         developing jitterbug: without the layer it is
  *                         JB_ERROR_UNSUPPORTED.
  *   JB_VULKAN_LOADER      the Vulkan loader to open instead of automatic
@@ -201,8 +204,10 @@ enum {
  *              memory taken to find out, so jb_create may still fail on
  *              it (out of memory, a driver that will not start).
  *   unusable   "" when usable; else a short constant text saying what it
- *              lacks ("shaderInt64", "Vulkan 1.2"), as the log says it.
- *   max_scale  the largest jb_config.scale, 1 to 8, whose scaled VRAM its
+ *              lacks ("shaderInt64", "Vulkan 1.2"), as the log says it,
+ *              valid while this library is loaded.
+ *   max_scale  the largest jb_config.scale, 1 to 8 (more, if a later
+ *              release draws at higher scales), whose scaled VRAM its
  *              storage buffers hold (maxStorageBufferRange): every Vulkan
  *              device holds 8. 0 when not usable. Memory may still run
  *              short at a scale it allows.
@@ -264,7 +269,8 @@ JB_VK_API int JB_CALL jb_vulkan_devices(jb_vulkan_device *devices, int capacity,
  * JB_OK; JB_ERROR_UNSUPPORTED for a context that is not on Vulkan (made on
  * the software backend, or given it by backend_fallback), one whose
  * jitterbug is of another release, and jb NULL; JB_ERROR_INVALID_ARGUMENT
- * for device NULL. jb must come from the jitterbug this library is linked
+ * for device NULL. The context being const, a failure is not latched
+ * (jb_check). jb must come from the jitterbug this library is linked
  * with: a context from another copy of the library is undefined
  * behaviour. It makes no Vulkan call, so it answers after the device has
  * failed too (jb_check).

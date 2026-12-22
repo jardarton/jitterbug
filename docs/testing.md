@@ -67,7 +67,7 @@ nix build -L --no-link .#gpu-checks   # Apple silicon macOS: Vulkan tests and ra
 | `conformance-record` | Re-records all 13 `ps1-tests` programs from pinned inputs, compares the 10 checked-in recordings (lists, dumps, logs and licence) byte for byte, checks fixture identities in `tests/conformance/fixtures.txt` for all 13, and verifies none of the 3 fetched-only programs is checked in (Linux only) |
 | `fuzz-diff` | Differential fuzzing against `psxstack`'s software GPU (strict, bounded, invariants, transcripts, fixed cases, mutation self-test and sanitized run; Linux only) |
 | `gte-cases` | Re-converts `third_party/ps1-tests/gte/test-all.txt` from pinned `ps1-tests` and verifies byte-for-byte identity |
-| `abi` | Compares the ABI of the shared `libjitterbug` and `libjitterbug_vk` with the baseline release's using `abidiff`, and checks that planted breaks fail it (`x86_64-linux` only; [ABI checks](#abi-checks)) |
+| `abi` | Compares the ABI of the shared `libjitterbug` and `libjitterbug_vk` with the baseline release's using `abidiff`, compares `tests/abi/tables.h` with the headers, and checks that planted breaks fail it (`x86_64-linux` only; [ABI checks](#abi-checks)) |
 | `old-binary` | Runs a program built against the baseline release with this tree's shared libraries, on the software backend and lavapipe, and checks that planted breaks fail it (`x86_64-linux` only; [ABI checks](#abi-checks)) |
 | `probe` | Builds the MIPS I hardware probe (`probe.exe`) and checks its PS-X EXE header, memory map and MIPS I-only disassembly (`x86_64-linux` hosts) |
 | `package` | Unpacks the source release tarball, builds and runs CTest offline with CMake alone (driven by `flake.nix`; 10 checked-in conformance programs, no fetched fixtures or `noRebless`), then runs `tests/package/check.cmake` on moved installs: native static and shared (each with relative and absolute-inside-prefix layouts, the latter via `cmake --install --prefix`), shared only with `LIBDIR` equal to the prefix (using an explicit `jitterbug_DIR`), static only with a trailing-slash `LIBDIR`, and wasm32 with `-DVULKAN=ON` (the WebAssembly stub: `find_package` plus a separate source-tree `add_subdirectory` test, no `pkg-config`); native runs test `find_package`, `pkg-config` (C only) and source-tree `add_subdirectory` (on macOS, Vulkan consumers test the no-loader path only) |
@@ -171,7 +171,7 @@ These files state what a program compiled against the headers relies on. A test 
   tests/abi/tables.py $clang/bin/clang
   ```
 
-  No test notices that a **new** struct or constant is missing from the tables, so run it after adding one.
+  Run it after adding to the API. `checks.abi` runs it with `--check`, so a new struct or constant missing from the tables fails.
 - **`JB_CALL`** (`tests/abi/convention.sh`, run by `checks.windows-dll`): a function or callback without it breaks only Windows programs built with a default convention other than `__cdecl`, so no normal build notices. The script parses every library source and `abi_layout.c` for Windows with vectorcall as the default (like MSVC's `/Gv`), where a forgotten one is a type error, and looks for definitions without it by their text, which Clang and GCC accept but MSVC does not.
 - **`tests/abi/jitterbug.symbols`, `tests/abi/jitterbug_vk.symbols`** (`tests/exports.cmake`): the functions each header declares and each library exports, one a line, sorted. Add a new function's name; a name never leaves.
 - **`tests/abi/jitterbug_vk.imports`** (the same script, shared builds): what `jitterbug_vk` takes from the core. The backend can refuse another release's core only while it needs no function that core might lack, so this list does not grow.
@@ -523,7 +523,8 @@ nix develop -c sh -c '
 
 - `tests/files/inputs/`: original PNG, OBJ/MTL and glTF/GLB inputs generated deterministically by `tests/files/make-inputs.py` (including deliberately malformed files).
 - `tests/files/conversions.txt`: list of `jb-tex` and `jb-mesh` invocations run as `convert_<output>` tests via `tests/files/convert.cmake`.
-- `tests/files/expected/`: pinned `.jbt` and `.jbm` files compared byte for byte, also used by `api_files` (loader round trips and frame hashes), `fuzz_files` (seeded mutation fuzzing under CTest), and `fuzz_files_libfuzzer` (when `-DJB_LIBFUZZER=ON` with Clang).
+- `tests/files/v1/`: version 1 `.jbt` files of every texture depth and `.jbm` files with and without normals, vertex colours and texel coordinates, which `api_files` loads and draws (frame hashes). They never change, even when a converter's output does: every 1.x must read them ([stability.md](stability.md#files)).
+- `tests/files/expected/`: pinned `.jbt` and `.jbm` files compared byte for byte, also used by `fuzz_files` (seeded mutation fuzzing under CTest), and `fuzz_files_libfuzzer` (when `-DJB_LIBFUZZER=ON` with Clang).
 - `jb_tex_*` and `jb_mesh_*`: CLI refusal tests verifying exact exit status `1`, diagnostic text and zero sanitizer/leak reports.
 
 After a deliberate change to a converter (or after running `python3 tests/files/make-inputs.py tests/files/inputs`), regenerate the expected files and inspect the diff:

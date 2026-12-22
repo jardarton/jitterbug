@@ -1,7 +1,9 @@
 /*
  * api_files: the texture and mesh files (include/jitterbug.h, Textures and
- * 3D drawing; docs/formats.md), through the public API, on the converters'
- * pinned outputs in tests/files/expected:
+ * 3D drawing; docs/formats.md), through the public API, on the version 1
+ * files in tests/files/v1. Those never change, whatever the converters come
+ * to write (tests/files/expected): every 1.x must read them
+ * (docs/stability.md):
  *
  *   1. Textures: jb_texture_load_mem (from an odd address too) and
  *      jb_texture_load place the same texels and palette, with the same
@@ -126,9 +128,9 @@ static int same_texture(const jb_texture *a, const jb_texture *b)
 }
 
 static const char *const textures[] = {
-    "expected/rocks8.jbt", "expected/rocks8d.jbt", "expected/rocks4.jbt",
-    "expected/rocks4d.jbt", "expected/tiles4.jbt", "expected/sky15.jbt",
-    "expected/sky15d.jbt", "expected/water4.jbt", "expected/bricks8r.jbt"};
+    "v1/rocks8.jbt", "v1/rocks8d.jbt", "v1/rocks4.jbt",
+    "v1/rocks4d.jbt", "v1/tiles4.jbt", "v1/sky15.jbt",
+    "v1/sky15d.jbt", "v1/water4.jbt", "v1/bricks8r.jbt"};
 
 /* ------------------------------------------------------------------------ */
 /* 1. Textures */
@@ -187,7 +189,7 @@ static void test_textures(void)
        rotated (the water's four colours, each its own entry). */
     {
         size_t size;
-        unsigned char *data = read_file("expected/water4.jbt", &size);
+        unsigned char *data = read_file("v1/water4.jbt", &size);
         jb_context *jb = must_create(NULL);
         jb_texture_desc d;
         int palettes = 0, i, distinct = 0;
@@ -236,13 +238,13 @@ static void test_meshes(void)
 {
     counter cnt = {0};
     jb_context *jb = create_counted(&cnt, 1), *other = must_create(NULL);
-    jb_texture rocks = load_texture(jb, "expected/rocks8.jbt");
-    jb_texture bricks = load_texture(jb, "expected/bricks8r.jbt");
+    jb_texture rocks = load_texture(jb, "v1/rocks8.jbt");
+    jb_texture bricks = load_texture(jb, "v1/bricks8r.jbt");
     jb_mesh box, box2, hex, pyr, copy;
     char path[1024];
     long live;
     size_t size;
-    unsigned char *data = read_file("expected/box.jbm", &size);
+    unsigned char *data = read_file("v1/box.jbm", &size);
     int i, textured = 0;
 
     live = cnt.live;
@@ -270,7 +272,7 @@ static void test_meshes(void)
     free(data);
     check("box drawn after its file is gone", box.positions[0].x != (int16_t)-21589, 1);
 
-    path_of(path, sizeof path, "expected/box.jbm");
+    path_of(path, sizeof path, "v1/box.jbm");
     check("box from the file", jb_mesh_load(jb, path, &rocks, 1, &box2), JB_OK);
     check("the same", box2.vertex_count == box.vertex_count &&
                           memcmp(box2.positions, box.positions,
@@ -278,11 +280,11 @@ static void test_meshes(void)
                           memcmp(box2.faces, box.faces,
                                  (size_t)box.face_count * sizeof *box.faces) == 0,
           1);
-    path_of(path, sizeof path, "expected/hexagon.jbm");
+    path_of(path, sizeof path, "v1/hexagon.jbm");
     check("hexagon: no textures", jb_mesh_load(jb, path, NULL, 0, &hex), JB_OK);
     check("hexagon colours", hex.colors != NULL && hex.uv == NULL && hex.normals == NULL, 1);
     check("hexagon colour 0 red", hex.colors[0], JB_RGB(255, 0, 0));
-    path_of(path, sizeof path, "expected/pyramid.jbm");
+    path_of(path, sizeof path, "v1/pyramid.jbm");
     check("pyramid", jb_mesh_load(jb, path, &bricks, 1, &pyr), JB_OK);
     check("pyramid faces", pyr.face_count, 12);
 
@@ -429,7 +431,7 @@ static void test_polygons(void)
     jb_mesh m;
     char path[1024];
 
-    path_of(path, sizeof path, "expected/polygons.jbm");
+    path_of(path, sizeof path, "v1/polygons.jbm");
     check("polygons", jb_mesh_load(jb, path, NULL, 0, &m), JB_OK);
     check("polygons: materials", m.material_count, 7);
     check_polygon("lshape", &m, 0, lshape, 6);
@@ -443,7 +445,7 @@ static void test_polygons(void)
     /* Names with # in them kept whole, comments after them not
        (names.obj, a#1.mtl): "Material #1" red, "Material #2" green,
        "mat#1" white (not in the file), "blue # ..." blue. */
-    path_of(path, sizeof path, "expected/names.jbm");
+    path_of(path, sizeof path, "v1/names.jbm");
     check("names", jb_mesh_load(jb, path, NULL, 0, &m), JB_OK);
     check("names: materials", m.material_count, 4);
     check("Material #1 red", m.materials[0].color, JB_RGB(255, 0, 0));
@@ -509,18 +511,18 @@ static void test_round_trip(int print)
         cfg.perspective_correct = runs[r].perspective;
         jb = must_create(&cfg);
         check("geometry", jb_set_geometry(jb, runs[r].geometry), JB_OK);
-        rocks = load_texture(jb, "expected/rocks8.jbt");
-        rocks4 = load_texture(jb, "expected/rocks4.jbt");
-        bricks = load_texture(jb, "expected/bricks8r.jbt");
-        sky = load_texture(jb, "expected/sky15d.jbt");
-        water = load_texture(jb, "expected/water4.jbt");
-        path_of(path, sizeof path, "expected/box.jbm");
+        rocks = load_texture(jb, "v1/rocks8.jbt");
+        rocks4 = load_texture(jb, "v1/rocks4.jbt");
+        bricks = load_texture(jb, "v1/bricks8r.jbt");
+        sky = load_texture(jb, "v1/sky15d.jbt");
+        water = load_texture(jb, "v1/water4.jbt");
+        path_of(path, sizeof path, "v1/box.jbm");
         check("load box", jb_mesh_load(jb, path, &rocks, 1, &box), JB_OK);
-        path_of(path, sizeof path, "expected/box-flat.jbm");
+        path_of(path, sizeof path, "v1/box-flat.jbm");
         check("load box-flat", jb_mesh_load(jb, path, &rocks4, 1, &flat), JB_OK);
-        path_of(path, sizeof path, "expected/hexagon.jbm");
+        path_of(path, sizeof path, "v1/hexagon.jbm");
         check("load hexagon", jb_mesh_load(jb, path, NULL, 0, &hex), JB_OK);
-        path_of(path, sizeof path, "expected/pyramid.jbm");
+        path_of(path, sizeof path, "v1/pyramid.jbm");
         check("load pyramid", jb_mesh_load(jb, path, &bricks, 1, &pyr), JB_OK);
         {
             jb_camera cam;
@@ -548,7 +550,7 @@ static void test_round_trip(int print)
             /* Palette animation: the water's entries turned by f. */
             jb_texture_desc d;
             size_t size;
-            unsigned char *wdata = read_file("expected/water4.jbt", &size);
+            unsigned char *wdata = read_file("v1/water4.jbt", &size);
             check("water parse", jb_texture_parse(jb, wdata, size, &d, NULL), JB_OK);
             for (i = 0; i < 16; i++)
                 pal[i] = d.palette[(f % 3) * 16 + i];
@@ -704,9 +706,9 @@ static unsigned char *copy_of(const unsigned char *data, size_t size, size_t ext
 static void test_texture_refusals(void)
 {
     size_t size4, size15, size8;
-    unsigned char *t4 = read_file("expected/tiles4.jbt", &size4);
-    unsigned char *t15 = read_file("expected/sky15.jbt", &size15);
-    unsigned char *t8 = read_file("expected/rocks8.jbt", &size8);
+    unsigned char *t4 = read_file("v1/tiles4.jbt", &size4);
+    unsigned char *t15 = read_file("v1/sky15.jbt", &size15);
+    unsigned char *t8 = read_file("v1/rocks8.jbt", &size8);
     unsigned char *c;
     uint32_t pal4 = get32(t4 + JBI_JBT_O_PALETTE);
 
@@ -792,13 +794,13 @@ static void test_texture_refusals(void)
         check("load path NULL", jb_texture_load(jb, NULL, &t), JB_ERROR_INVALID_ARGUMENT);
         check("its detail", contains(jb_error_string(jb), "path is NULL"), 1);
         check("load out NULL", jb_texture_load(jb, "x", NULL), JB_ERROR_INVALID_ARGUMENT);
-        path_of(path, sizeof path, "expected/no-such-file.jbt");
+        path_of(path, sizeof path, "v1/no-such-file.jbt");
         check("load a missing file", jb_texture_load(jb, path, &t), JB_ERROR_INVALID_ARGUMENT);
         check("its detail", contains(jb_error_string(jb), "jb_texture_load: cannot open"), 1);
         path_of(path, sizeof path, "expected");
         check("load a directory", jb_texture_load(jb, path, &t), JB_ERROR_INVALID_ARGUMENT);
         check("its detail", contains(jb_error_string(jb), "jb_texture_load: cannot"), 1);
-        path_of(path, sizeof path, "expected/box.jbm");
+        path_of(path, sizeof path, "v1/box.jbm");
         check("load a mesh as a texture", jb_texture_load(jb, path, &t),
               JB_ERROR_INVALID_ARGUMENT);
         check("its detail", contains(jb_error_string(jb), "jb_texture_load: not a .jbt"), 1);
@@ -815,7 +817,7 @@ static void test_texture_refusals(void)
         jb_context *jb = create_counted(&cnt, 1);
         jb_texture t;
         char path[1024];
-        path_of(path, sizeof path, "expected/tiles4.jbt");
+        path_of(path, sizeof path, "v1/tiles4.jbt");
         cnt.fail_at = cnt.calls + 1;
         check("load without memory", jb_texture_load(jb, path, &t), JB_ERROR_OUT_OF_MEMORY);
         check("its detail", contains(jb_error_string(jb), "jb_texture_load: no memory"), 1);
@@ -917,9 +919,9 @@ static void refuse_mesh(const char *what, const unsigned char *data, size_t size
 static void test_mesh_refusals(void)
 {
     size_t sbox, shex, spyr;
-    unsigned char *box = read_file("expected/box.jbm", &sbox);
-    unsigned char *hex = read_file("expected/hexagon.jbm", &shex);
-    unsigned char *pyr = read_file("expected/pyramid.jbm", &spyr);
+    unsigned char *box = read_file("v1/box.jbm", &sbox);
+    unsigned char *hex = read_file("v1/hexagon.jbm", &shex);
+    unsigned char *pyr = read_file("v1/pyramid.jbm", &spyr);
     unsigned char *c;
     jb_texture t32, t16, b64, two[2];
     uint32_t off[JBI_JBM_SECTIONS];
@@ -1073,11 +1075,11 @@ static void test_mesh_refusals(void)
         check("load jb NULL", jb_mesh_load(NULL, "x", NULL, 0, &m), JB_ERROR_INVALID_ARGUMENT);
         check("load path NULL", jb_mesh_load(jb, NULL, NULL, 0, &m), JB_ERROR_INVALID_ARGUMENT);
         check("load out NULL", jb_mesh_load(jb, "x", NULL, 0, NULL), JB_ERROR_INVALID_ARGUMENT);
-        path_of(path, sizeof path, "expected/no-such-file.jbm");
+        path_of(path, sizeof path, "v1/no-such-file.jbm");
         check("load a missing file", jb_mesh_load(jb, path, NULL, 0, &m),
               JB_ERROR_INVALID_ARGUMENT);
         check("its detail", contains(jb_error_string(jb), "jb_mesh_load: cannot open"), 1);
-        path_of(path, sizeof path, "expected/tiles4.jbt");
+        path_of(path, sizeof path, "v1/tiles4.jbt");
         check("load a texture as a mesh", jb_mesh_load(jb, path, NULL, 0, &m),
               JB_ERROR_INVALID_ARGUMENT);
         check("its detail", contains(jb_error_string(jb), "jb_mesh_load: not a .jbm"), 1);
@@ -1100,7 +1102,7 @@ static void test_mesh_refusals(void)
             d.depth = JB_TEX_15BIT;
             check("texture", jb_texture_create(jb, &d, &tex), JB_OK);
             live = cnt.live;
-            path_of(path, sizeof path, "expected/box.jbm");
+            path_of(path, sizeof path, "v1/box.jbm");
             cnt.fail_at = cnt.calls + k;
             r = jb_mesh_load(jb, path, &tex, 1, &m);
             if (k <= 2) {

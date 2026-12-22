@@ -1714,10 +1714,11 @@ add_test(NAME line_clip COMMAND test_line_clip)
 #                   wasm32 under Node) converts alike
 #   jb_tex_*, jb_mesh_*  what each converter refuses, with its message, and no
 #                   sanitizer report (a leak on the way out included)
-#   api_files       the loaders through the public API: the same VRAM as
-#                   jb_texture_create, meshes, the round trip (the pinned
-#                   files drawn, frames against stored hashes) and every
-#                   refusal (api_files.c)
+#   api_files       the loaders through the public API, on the version 1
+#                   files kept in files/v1, which never change: the same VRAM
+#                   as jb_texture_create, meshes, the round trip (the files
+#                   drawn, frames against stored hashes) and every refusal
+#                   (api_files.c)
 #   fuzz_files      the loaders on seeded mutations of the pinned files: no
 #                   crash, no read outside them, no leak (fuzz_files.c); with
 #                   -DJB_LIBFUZZER=ON and clang, also a libFuzzer target,

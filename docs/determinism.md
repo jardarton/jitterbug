@@ -46,7 +46,7 @@ Fourteen sets of stored values live in the repository, and each renderer test bu
 | Hashes in `tests/geom_float.c` and `tests/geom_pipeline.c` | `jb_sinf`/`jb_cosf`/`jb_tanf` over 20,000 inputs, `jb_mat4` helpers, and 400 seeded 40-face 3D scenes on both GTE and float paths | `geom_float`, `geom_pipeline` |
 | `tests/draw3d_scene.txt` | Friendly 3D scene (`jb_draw_mesh`, `jb_draw_billboard`, `jb_draw_line3d`, near-plane clipping, fog) across GTE/float, 1x–3x (including five subdivided runs up to 3x), options off/on, 1 and 4 threads | `draw3d_scene` |
 | `tests/friendly_scene.txt` | Friendly 2D clipped scene across 1x–3x, options, mid-run widescreen switch and single-buffered 640x480 | `friendly_scene` |
-| `tests/files/expected/` and hashes in `tests/api_files.c` | Byte-for-byte `jb-tex` and `jb-mesh` outputs for `tests/files/conversions.txt`, plus rendered frames through `.jbt`/`.jbm` loaders | `convert_*`, `api_files` |
+| `tests/files/expected/`, `tests/files/v1/` and hashes in `tests/api_files.c` | Byte-for-byte `jb-tex` and `jb-mesh` outputs for `tests/files/conversions.txt`, plus rendered frames through `.jbt`/`.jbm` loaders | `convert_*`, `api_files` |
 | `tests/sprite_scene.txt` | Sprites (1:1, scaled, flipped, tiled, clipped), palette animation and text across 1x–3x, widescreen and 640x480 | `sprite_scene` |
 
 ### Systematic thread-count testing (`determinism_threads`)

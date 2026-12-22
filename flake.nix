@@ -997,7 +997,8 @@
 
       # checks.abi: abidiff on both libraries (tests/abi/abidiff.sh), which
       # must pass this tree's and an added function, and fail each break
-      # with abidiff's own status.
+      # with abidiff's own status; and tests/abi/tables.h must be what
+      # tables.py writes from the headers.
       abiCheck =
         pkgs:
         let
@@ -1008,9 +1009,21 @@
             nativeBuildInputs = [
               pkgs.libabigail
               pkgs.binutils
+              pkgs.python3
             ];
           }
           ''
+            # The pinned tables are the headers', nothing left out.
+            tables() { # tables INCLUDE
+              rm -rf tables
+              mkdir -p tables/tests/abi
+              cp ${./tests/abi/tables.py} tables/tests/abi/tables.py
+              cp ${./tests/abi/tables.h} tables/tests/abi/tables.h
+              cp -r $1 tables/include
+              chmod -R u+w tables
+              python3 tables/tests/abi/tables.py ${pkgs.clang.cc}/bin/clang --check
+            }
+            tables ${./include}
             abidiff="bash ${./tests/abi/abidiff.sh}"
             must_fail="bash ${./tests/abi/must_fail.sh}"
             base=${abiBaseline pkgs}
@@ -1018,6 +1031,11 @@
             $abidiff jitterbug $base ${abiCurrent pkgs}
             $abidiff jitterbug_vk $base ${abiCurrent pkgs}
             $abidiff jitterbug $base ${planted "added-function"}
+            export -f tables
+            cp -r ${./include} planted
+            chmod -R u+w planted
+            sed -i 's/^enum { JB_LAYER_OVERLAY/enum { JB_PLANTED = 1 };\n&/' planted/jitterbug.h
+            $must_fail 1 'tables.h is not what' bash -c 'tables planted'
             $must_fail 4 "'int planted'" $abidiff jitterbug $base ${planted "tail-field"}
             $must_fail 12 '1 Removed function' $abidiff jitterbug $base ${planted "removed-symbol"}
             $must_fail 4 "'int planted'" $abidiff jitterbug_vk $base ${planted "vk-field"}

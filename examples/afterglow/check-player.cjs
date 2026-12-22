@@ -39,7 +39,8 @@ browser.stdio[4].on('data', chunk => {
 function send(method, params = {}) {
     return new Promise((resolve,reject) => {
         const id = ++serial;
-        const timer = setTimeout(() => reject(Error('Timeout at ' + method)), 15000);
+        // Only against a hang: a loaded machine has taken over 15 s to answer.
+        const timer = setTimeout(() => reject(Error('Timeout at ' + method)), 60000);
         pending.set(id,{resolve,reject,timer});
         browser.stdio[3].write(JSON.stringify({id,sessionId,method,params}) + '\0');
     });

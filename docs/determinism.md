@@ -85,7 +85,7 @@ The Vulkan compute backend (`jitterbug_vk`, [include/jitterbug_vk.h](../include/
 | `arm64-clang` | clang, `aarch64-linux` cross, Release | `qemu-aarch64` | `x86_64-linux` | 1–16 |
 | `windows` | MinGW-w64 gcc (`ucrt64`), Windows x86-64 cross, Release, static, native Win32 threads | Wine (356 tests at 0.3.1; native Windows 10 runs also verified) | `x86_64-linux` | 1–16 |
 
-`nix flake check` also runs up to twelve other checks (14 checks total on `aarch64-darwin`, 19 on `aarch64-linux`, 24 on `x86_64-linux`; on `aarch64-darwin`, GPU tests on MoltenVK are opt-in packages `packages.aarch64-darwin.vk-moltenvk`, `raylib-settings-gpu` and `gpu-checks`, because sandboxed darwin Nix builds cannot reach Metal):
+`nix flake check` also runs up to fifteen other checks (14 checks total on `aarch64-darwin`, 19 on `aarch64-linux`, 27 on `x86_64-linux`; on `aarch64-darwin`, GPU tests on MoltenVK are opt-in packages `packages.aarch64-darwin.vk-moltenvk`, `raylib-settings-gpu` and `gpu-checks`, because sandboxed darwin Nix builds cannot reach Metal):
 
 | Check | Purpose | Hosts |
 |---|---|---|
@@ -101,6 +101,9 @@ The Vulkan compute backend (`jitterbug_vk`, [include/jitterbug_vk.h](../include/
 | `browser-demo` | Runs `examples/demo/web/check-browser.mjs` in headless Chromium in the Nix sandbox against `expected.txt`, keys, buttons (including `Threads`), phone layout, pause and step in threaded and single-threaded modes, plus the same service-worker isolation, refusal, fallback and no-loop checks | `x86_64-linux`, `aarch64-linux` |
 | `browser-afterglow` | Runs `examples/afterglow/web/check-browser.cjs` in headless Chromium in the Nix sandbox: which module the renderer worker takes, threaded and single-threaded, and the player's own `check-player.cjs` against `expected.txt` | `x86_64-linux`, `aarch64-linux` |
 | `afterglow-reel` | Every frame of every run of `examples/afterglow/expected.txt` natively, at the player's own thread counts and at one thread | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` |
+| `windows-dll` | Builds the two Windows DLLs, checks their exports and imports, and runs a program on them under Wine | `x86_64-linux` |
+| `abi` | Compares both shared libraries' ABI with the baseline release's (`abidiff`) | `x86_64-linux` |
+| `old-binary` | Runs a program built against the baseline release with this tree's shared libraries, comparing its pixels, depths and maths with the baseline's | `x86_64-linux` |
 
 ### Native `aarch64-linux` and `aarch64-darwin` (macOS) runs
 

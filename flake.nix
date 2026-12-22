@@ -1919,7 +1919,7 @@
           # with 8 cores and 16 threads after a change in src/ (with the
           # pre-warmed Emscripten cache already in /nix/store), before
           # jb-view joined: ~9.5 minutes, against ~24 minutes for all 21
-          # checks (now 24) of `nix flake check -L`. A
+          # checks (now 27) of `nix flake check -L`. A
           # machine with fewer cores or less memory for builds lowers -j and
           # --cores.
           # It leaves out sanitize (ASan/UBSan): the first check to add, by

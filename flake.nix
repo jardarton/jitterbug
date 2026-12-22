@@ -139,10 +139,12 @@
         in
         "${part "MAJOR"}.${part "MINOR"}.${part "PATCH"}";
 
-      # The sources the builds see (only git-tracked files reach the flake).
+      # The sources the builds see (only git-tracked files reach the flake),
+      # without the pages' browser tests: only browserCheck runs those, so an
+      # edit to one rebuilds nothing else.
       src = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [
+        fileset = lib.fileset.difference (lib.fileset.unions [
           ./CMakeLists.txt
           ./LICENSE
           ./cmake
@@ -153,8 +155,14 @@
           ./tests
           ./third_party
           ./tools
-        ];
+        ]) browserTests;
       };
+      browserTests = lib.fileset.unions [
+        ./examples/afterglow/check-player.cjs
+        ./examples/afterglow/web/check-browser.cjs
+        ./examples/demo/web/check-browser.mjs
+        ./examples/first-light/web/check-browser.mjs
+      ];
 
       # The Vulkan backend is built everywhere, against nixpkgs' loader.
       # Where the checks that need no GPU also run its tests: Linux, on
@@ -1483,11 +1491,15 @@
         pkgs: page:
         let
           web = webPage pkgs page;
+          example = lib.fileset.toSource {
+            root = ./examples + "/${page}";
+            fileset = ./examples + "/${page}";
+          };
           check =
             if page == "afterglow" then
-              "node ${src}/examples/afterglow/web/check-browser.cjs ${web} ${src}/examples/afterglow"
+              "node ${example}/web/check-browser.cjs ${web} ${example}"
             else
-              "node ${src}/examples/${page}/web/check-browser.mjs ${web} ${src}/examples/${page}/expected.txt";
+              "node ${example}/web/check-browser.mjs ${web} ${example}/expected.txt";
         in
         pkgs.runCommand "jitterbug-browser-${page}" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
           # Chromium wants a writable home and caches.

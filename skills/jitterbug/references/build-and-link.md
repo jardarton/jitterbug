@@ -194,7 +194,7 @@ static jb_context *create_with_vulkan_fallback(void)
   `jb_vulkan_devices(gpus, cap, &r)` (call in settings UI, not per frame). Set
   `jb_config.backend_device` (wins over `JB_VULKAN_DEVICE`) to a 32-hex-digit
   `id`, decimal loader `index`, or case-sensitive `name` substring.
-- **Device loss:** once the device fails, `jb_check` and `jb_end_frame`
+- **Device loss:** once the device fails, `jb_check` and a valid `jb_end_frame`
   return `JB_ERROR_DEVICE_LOST` whenever nothing else is latched (an earlier
   sticky error comes out first, so call `jb_check` until it returns `JB_OK` or
   `JB_ERROR_DEVICE_LOST`). `jb_stats.device_lost` only says whether the last

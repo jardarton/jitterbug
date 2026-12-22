@@ -25,15 +25,15 @@ renderer with deterministic output and no global state.
   order), 3D scene (far-to-near buckets, call order per bucket), then overlay
   (call order) and shows the buffer -> `jb_frame` or `jb_frame_save_png` (or
   `jb_frame_submit` / `jb_frame_get` for frames in flight on Vulkan).
-- **Sticky errors:** A failing call returns its `jb_result` (`jb_frame` and
-  the other calls that return pointers: `NULL`), and the context, unless the
-  call takes it `const`, latches the *first* failure until `jb_check(jb, &detail)` or `jb_end_frame`
-  takes it. Check `jb_begin_frame` itself: its first call allocates the
+- **Sticky errors:** Most calls that can fail return a `jb_result`; the others
+  document their failure value (`jb_frame`: `NULL`). The context, unless the
+  call takes it `const`, latches the *first* failure until
+  `jb_check(jb, &detail)` or a valid `jb_end_frame` takes it. Check `jb_begin_frame` itself: its first call allocates the
   frame's records and can fail, and `jb_end_frame` without a begun frame
   returns its own `JB_ERROR_INVALID_ARGUMENT` ("no frame begun"), leaving the
   sticky error to `jb_check`. Once a frame has begun, draws can go unchecked:
-  `jb_end_frame` returns their first failure, `jb_error_string(jb)` its
-  detail. Nothing aborts, and nothing prints (but Vulkan validation messages,
+  `jb_end_frame` returns the first failure since the last check, and
+  `jb_error_string(jb)` its detail. Nothing aborts, and nothing prints (but Vulkan validation messages,
   when `JB_VULKAN_VALIDATION=1` and there is no log).
 - **Console look by default:** All enhancements start off (`scale = 1`,
   `precise_vertices = 0`, `perspective_correct = 0`, `geometry = JB_GEOMETRY_GTE`,
@@ -144,8 +144,10 @@ int main(void)
    same time for contexts on different threads. Keep them and their user data
    valid until `jb_destroy` returns. Never call jitterbug from one (except
    `jb_version`, `jb_version_string`, `jb_result_string`), `longjmp` or throw
-   out of one, and copy a log message to keep it. Windows programs built with
-   `/Gv` or `/Gz` define them with `JB_CALL`.
+   out of one, and never change, move or free in one what the library call was
+   given (a mesh, say): workers may still read it. Copy a log message to keep
+   it. Windows programs built with `/Gv` or `/Gz` define them with `JB_CALL`,
+   and use it in their own types of pointers to jitterbug's functions.
 9. **Version check:** compare `jb_version() >> 8 == JB_VERSION >> 8`, not the
    exact version (from 1.0: same major version, and not older).
 10. **Strings in bindings:** paths, labels and Vulkan device names come back

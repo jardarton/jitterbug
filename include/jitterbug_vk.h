@@ -126,11 +126,12 @@
  * Empty is the same as unset.
  *
  * After creation: a device that fails (lost, or out of memory in a
- * submission) is reported to the log once, and jb_check and jb_end_frame
- * report JB_ERROR_DEVICE_LOST from then on (jitterbug.h, jb_check); the
- * context draws nothing more, and reads back and shows zeros. A device
- * reset by its driver (a submission running too long, a driver update) is
- * the usual cause; a new context starts on it afresh.
+ * submission) is reported to the log once, and from then on jb_check and a
+ * valid jb_end_frame return JB_ERROR_DEVICE_LOST whenever no earlier
+ * failure is latched (jitterbug.h, jb_check); the context draws nothing
+ * more, and reads back and shows zeros. A device reset by its driver (a
+ * submission running too long, a driver update) is the usual cause; a new
+ * context starts on it afresh.
  */
 #ifndef JITTERBUG_VK_H
 #define JITTERBUG_VK_H

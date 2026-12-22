@@ -189,14 +189,15 @@ typedef struct jb_context jb_context;
  * A backend's device that fails after the context is made (on Vulkan: the
  * device lost, as when a driver resets a GPU that ran too long, or out of
  * memory in a submission) is latched too: from then on, whenever nothing
- * else is latched, jb_check and jb_end_frame return JB_ERROR_DEVICE_LOST,
- * which stays as the failure does. The context draws nothing more; every
- * other call still returns as before and is harmless (reads give zeros,
- * jb_frame a black frame), jb_set_scale, jb_set_depth_export and a change
- * of jb_set_debug_ids fail with JB_ERROR_DEVICE_LOST, and jb_destroy frees
- * it. A program that wants to go on drawing makes a
- * new context (on the same backend, or with jb_config.backend NULL on the
- * software one). The software backend never fails this way.
+ * else is latched, jb_check and a valid jb_end_frame return
+ * JB_ERROR_DEVICE_LOST, which stays as the failure does. The context draws
+ * nothing more; every other call still returns as before and is harmless
+ * (reads give zeros, jb_frame a black frame), jb_set_scale,
+ * jb_set_depth_export and a change of jb_set_debug_ids fail with
+ * JB_ERROR_DEVICE_LOST, and jb_destroy frees it. A program that wants to
+ * go on drawing makes a new context (on the same backend, or with
+ * jb_config.backend NULL on the software one). The software backend never
+ * fails this way.
  */
 JB_API jb_result JB_CALL jb_check(jb_context *jb, const char **detail);
 
@@ -1578,7 +1579,7 @@ JB_API void JB_CALL jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *
  * only when it is too small for this frame, or for the frame's reserved
  * size at the current scale (jb_config.width and height, and the 16:9
  * width with jb_config.widescreen), whichever is larger. So once jb_frame
- * has been called at a scale, switching widescreen needs no new buffer;
+ * has succeeded at a scale, switching widescreen needs no new buffer;
  * nor does switching the frame alpha mode, which keeps the frame's size. A
  * large frame may also allocate a little for the worker threads that share
  * it, such as the first one after jb_set_threads raised their number;
@@ -1612,8 +1613,8 @@ JB_API const uint8_t *JB_CALL jb_frame(jb_context *jb, int *width, int *height);
  * are on (Debug draw IDs) the plane is theirs, and the setting alone
  * changes, to hold once they are off. It is no part of the console's
  * state: GP1(00h) and jb_set_scale leave it on or off, and GP1(00h) keeps
- * the depths as it keeps VRAM. Errors, with it left as it was: jb NULL
- * (JB_ERROR_INVALID_ARGUMENT); no memory for the plane
+ * the depths as it keeps VRAM. Errors, with it left as it was but for the
+ * last: jb NULL (JB_ERROR_INVALID_ARGUMENT); no memory for the plane
  * (JB_ERROR_OUT_OF_MEMORY); a backend's device that cannot hold it (on
  * Vulkan, past maxStorageBufferRange: the log says which;
  * JB_ERROR_UNSUPPORTED); a failed device (JB_ERROR_DEVICE_LOST), also
@@ -1875,10 +1876,10 @@ JB_API jb_result JB_CALL jb_png_write(const char *path, const uint8_t *rgba, int
  *     ... jb_draw_* and the rest of the friendly level ...
  *     if (jb_end_frame(jb) != JB_OK) report(jb_error_string(jb));
  *     if ((rgba = jb_frame(jb, &w, &h)) != NULL) present(rgba, w, h);
- * Check jb_begin_frame itself: when it fails no frame is begun, and
- * jb_end_frame then returns JB_ERROR_INVALID_ARGUMENT for that and leaves
- * the sticky error to jb_check. (Called during a frame it fails too, and
- * that frame goes on.) Once a frame has begun its draws need no checks:
+ * Check jb_begin_frame itself. When it fails with no frame open, none is
+ * begun: jb_end_frame then returns JB_ERROR_INVALID_ARGUMENT for that, and
+ * leaves the sticky error to jb_check. Called while a frame is open it
+ * fails, and that frame stays open. In a frame the draws need no checks:
  * jb_end_frame returns the first failure since the sticky error was last
  * taken (jb_check).
  *

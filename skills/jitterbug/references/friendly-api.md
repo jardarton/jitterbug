@@ -21,8 +21,8 @@ The snippets fit together: `assets_load` makes the textures and mesh that
   1. `jb_begin_frame(jb, clear_color)` — **check its result**. Its first call
      allocates the frame's records and can fail with `JB_ERROR_OUT_OF_MEMORY`;
      with no frame begun, `jb_end_frame` returns a new
-     `JB_ERROR_INVALID_ARGUMENT` ("no frame begun") and the real cause stays
-     latched for `jb_check`. On success it picks the back buffer, clears it
+     `JB_ERROR_INVALID_ARGUMENT` ("no frame begun"), and `jb_check` still has
+     the first failure since the last check. On success it picks the back buffer, clears it
      with mask bit 0, empties the records, makes the 2D layer
      `JB_LAYER_OVERLAY`, and calls `jb_gte_begin_frame`. Buffers are fixed at
      creation from the **reserved** width `w` (the larger of `jb_config.width`

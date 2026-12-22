@@ -221,7 +221,7 @@ Treat `jb_vulkan_device.id` (32 lowercase hex digits from Vulkan's `deviceUUID`)
 
 ### Checking for device loss
 
-A GPU device can fail after context creation (for example after a driver reset or out-of-memory error in a submission). When that happens, `jitterbug_vk` logs the failure once and latches `JB_ERROR_DEVICE_LOST`: subsequent calls stay harmless (reads return zeros, `jb_frame` returns a black frame, `jb_frame_depth` returns `+INFINITY`, `jb_frame_ids` returns `JB_DEBUG_ID_NONE`), `jb_set_scale`, `jb_set_depth_export` and `jb_set_debug_ids` fail with `JB_ERROR_DEVICE_LOST`, and both `jb_check` and `jb_end_frame` report `JB_ERROR_DEVICE_LOST` whenever no other error is latched.
+A GPU device can fail after context creation (for example after a driver reset or out-of-memory error in a submission). When that happens, `jitterbug_vk` logs the failure once and latches `JB_ERROR_DEVICE_LOST`: subsequent calls stay harmless (reads return zeros, `jb_frame` returns a black frame, `jb_frame_depth` returns `+INFINITY`, `jb_frame_ids` returns `JB_DEBUG_ID_NONE`), `jb_set_scale`, `jb_set_depth_export` and a change of `jb_set_debug_ids` fail, and both `jb_check` and a valid `jb_end_frame` report `JB_ERROR_DEVICE_LOST` whenever no other error is latched.
 
 ```c
 const char *detail = NULL;

@@ -6,7 +6,7 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
 ### Upgrading from 0.9.4
 
-No function, struct or constant changed, so most programs only need a new version number and a rebuild.
+Apart from the version numbers and Windows' explicit calling convention the API is unchanged, so most programs only need a new version number and a rebuild.
 
 What to change:
 

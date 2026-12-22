@@ -44,13 +44,14 @@ for source in "${sources[@]}" tests/abi_layout.c; do
     missing=1
 done
 
-# Every definition, over line ends: what stands before its name must be
-# JB_CALL. A Vulkan function has two, src/vk/stub.c's too; any other number
+# Every definition, over line ends and without comments: what stands before
+# its name must be JB_CALL. A Vulkan function has two, src/vk/stub.c's too; any other number
 # is one not recognised.
 functions=0
 for source in "${sources[@]}"; do
   mkdir -p "$work/text/${source%/*}"
-  tr '\n' ' ' <"$source" >"$work/text/$source"
+  sed 's,//.*,,' "$source" | tr '\n' ' ' |
+    sed -E 's,/\*([^*]|\*+[^*/])*\*+/, ,g' >"$work/text/$source"
 done
 for list in jitterbug:1 jitterbug_vk:2; do
   while read -r name; do

@@ -10,7 +10,7 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
 ### Added
 
-- **Tests:** `api_files` reads a fixed set of version 1 `.jbt` and `.jbm` files that never changes (`tests/files/v1/`). `checks.abi` fails when a new struct or constant is missing from `tests/abi/tables.h`.
+- **Tests:** `api_files` reads a fixed set of version 1 `.jbt` and `.jbm` files that never changes (`tests/files/v1/`). `checks.abi` fails when a type, constant or macro of the headers is not pinned by the ABI tests.
 
 ## 0.10.0 — 2026-12-22
 

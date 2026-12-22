@@ -135,18 +135,19 @@ Documentation uses British English (colour, rasterise, licence as a noun). The l
 
 - Existing function names, signatures, callback typedefs and the `JB_CALL` calling convention.
 - Existing public struct layouts: size, alignment, field order, types, offsets and tail padding. Never add a field to an existing struct, not even in tail padding; new features come as new functions and new structs (or setters).
-- Existing constant values and helper-macro words. Limits (`JB_LIMIT_*`) may rise, never fall.
+- Existing constant values and helper-macro results, but for the version numbers. Limits (`JB_LIMIT_*`) may rise, never fall.
 - `jb_result` and its five values (`JB_STATS_RESULTS == 5`). Map new failure causes to an existing code and put the detail in `jb_error_string`.
 - Existing CMake package and target names, `pkg-config` names, and `JB_VULKAN_DEVICE` / `JB_VULKAN_LOADER`.
 - `tests/abi/jitterbug_vk.imports` (`jb_backend` and `jb_version`): `jitterbug_vk` must not import any other core symbol, so it can always refuse a mismatched core at its handshake.
-- Nothing is removed before 2.0. Never edit an existing row of `tests/abi/tables.h` or delete a name from `tests/abi/*.symbols` to silence a failing test — undo the breaking change instead.
+- Nothing is removed before 2.0. Never edit an existing row of `tests/abi/tables.h` or delete a name from `tests/abi/*.symbols` to silence a failing test — undo the breaking change instead. The one exception is the row of a `JB_LIMIT_*` that is raised on purpose.
+- The files in `tests/files/v1/`: every 1.x must read them.
 
 ### Adding a function, struct or constant
 
-1. Declare it in [include/jitterbug.h](include/jitterbug.h) or [include/jitterbug_vk.h](include/jitterbug_vk.h) using the `jb_` / `JB_` prefix, valid as strict C99 and C++11, with no global writable state.
+1. Declare it in [include/jitterbug.h](include/jitterbug.h) or [include/jitterbug_vk.h](include/jitterbug_vk.h) using the `jb_` / `JB_` prefix, valid as strict C99 and C++11, with no global writable state. Write a struct as `typedef struct jb_name {`, and end a callback type's name in `_fn`: `tests/abi/tables.py` refuses anything else.
 2. Put `JB_CALL` on every new function declaration (with `JB_API` or `JB_VK_API`), every definition (including `src/vk/stub.c` for a `jitterbug_vk` function), and every new callback typedef and matching internal typedef.
 3. Add each new function's name, in sorted order, to `tests/abi/jitterbug.symbols` or `tests/abi/jitterbug_vk.symbols`.
-4. Regenerate `tests/abi/tables.h` with an unwrapped Clang and inspect the diff to confirm that only new rows were added (`checks.abi` fails while any is missing):
+4. Regenerate `tests/abi/tables.h` with an unwrapped Clang and inspect the diff to confirm that only new rows were added (`checks.abi` fails while any is missing). A macro with parameters is not in the tables: add `ABI_MACRO` rows for it to `tests/abi_layout.c`.
 
    ```sh
    clang=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#clang.cc | head -n 1)

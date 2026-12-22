@@ -8,7 +8,7 @@ What a program or package that uses jitterbug 1.0 can rely on in every later 1.x
 
 - **Source:** code that uses the 1.0 headers as documented compiles against every 1.x.
 - **Binaries:** a program linked to the 1.0 shared libraries runs unchanged with those of any later 1.x.
-- **The two libraries are one product:** always install `libjitterbug` and `libjitterbug_vk` from the same release.
+- **The two libraries are one product:** `libjitterbug_vk` is optional, but where it is installed it must come from the same release as `libjitterbug`.
 - **Pixels:** the same on every backend and platform within a release. A later minor release may change them, and says so.
 - **Files:** every 1.x reads valid version 1 `.jbt` and `.jbm` files.
 - **Removal:** nothing is removed before 2.0.
@@ -30,7 +30,7 @@ The CMake package and target names (`jitterbug`, `jitterbug::jitterbug`, `jitter
 
 ## Binary compatibility
 
-A program built against the 1.0 shared libraries runs, without rebuilding, with the shared libraries of any later 1.x release on the same target (operating system, processor and C ABI).
+A program built against the 1.0 shared libraries runs, without rebuilding, with the shared libraries of any later 1.x release. That holds for the same target (operating system, processor and C ABI), normal struct packing and the library's own calling convention.
 
 Every exported function and callback type uses `JB_CALL` (`__cdecl` on Windows, empty elsewhere). A Windows program built with another default calling convention (MSVC's `/Gv` or `/Gz`) is covered too, provided it puts `JB_CALL` on its own callbacks and in its own types of pointers to jitterbug's functions (as for `GetProcAddress`):
 
@@ -41,7 +41,7 @@ jb_vec3 (JB_CALL *cross)(jb_vec3 a, jb_vec3 b) = jb_vec3_cross;
 
 Binary compatibility does not work backwards: a program built against 1.3 may need functions that 1.2 does not have.
 
-Static libraries and WebAssembly builds have the source promise only: rebuild and relink to update.
+Static libraries and WebAssembly builds have the source promise only: to update, relink your program with the new library, and rebuild it if you also use the new headers.
 
 ### Checking the version
 
@@ -58,17 +58,21 @@ Before 1.0, it fits when the major and minor versions are the same: `jb_version(
 ## How the API grows
 
 - **Structs never change.** Every public struct keeps its 1.0 size, alignment, field layout and tail padding. New features come as new functions and new structs.
-- **Constants keep their values**, except limits, which may rise but never fall.
+- **Constants keep their values**, except the version numbers, and limits, which may rise but never fall.
 - **Refused values may be accepted later.** A mode, flag or size that returns an error in one release can work in the next.
 - **An option may exist on one backend only.** A backend without it returns `JB_ERROR_UNSUPPORTED`. Every option in 1.0 works on both.
 - **New values may come back.** Ignore flag bits you do not know, and have a default case for kinds and backend numbers.
 - **`jb_result` keeps its five values.** `JB_STATS_RESULTS` stays `5`. A new kind of failure uses one of those five codes, with the detail in `jb_error_string`.
 
-Always zero a whole struct before setting its fields.
+Zero the whole of `jb_config` and `jb_mesh_draw` before setting fields. For other structs, set every field, or zero them too.
 
 ## The two libraries
 
-`libjitterbug` and `libjitterbug_vk` share private data, so they must come from the same release, patch version included. Shared libraries from different releases refuse each other: `jb_create` returns `JB_ERROR_UNSUPPORTED` and logs both versions (with `jb_config.backend_fallback` set, the program then draws in software), and `jb_vulkan_context_device` returns `JB_ERROR_UNSUPPORTED`.
+`libjitterbug` and `libjitterbug_vk` share private data, so they must come from the same release, patch version included. Shared libraries from different releases refuse each other. When `jb_create` is asked for a Vulkan backend of another release:
+
+- it names both versions in the log, if there is a log callback;
+- without `jb_config.backend_fallback` it returns `NULL`, with the result `JB_ERROR_UNSUPPORTED`;
+- with it, it makes a software context instead.
 
 Static libraries of two releases linked into one program cannot be told apart. Take both from one release.
 
@@ -126,7 +130,7 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 
 ## For packagers
 
-- **Upgrade both libraries together.** Ship `libjitterbug` and `libjitterbug_vk` from one source release. If they are separate packages, make the Vulkan one depend on the exact version of the other, as `jitterbug_vk.pc` does.
+- **Upgrade both libraries together.** `libjitterbug` alone is a complete install. If you ship `libjitterbug_vk` too, build both from one source release. If they are separate packages, make the Vulkan one depend on the exact version of the other, as `jitterbug_vk.pc` does.
 - **Sonames** are `libjitterbug.so.1` and `libjitterbug_vk.so.1` for all of 1.x (0.10 uses `0.10`). On macOS the names are `libjitterbug.1.dylib` and `libjitterbug_vk.1.dylib` (`0.10` at 0.10).
 - **No ELF symbol versions** are used, for all of 1.x.
 - **CMake:** `find_package(jitterbug 1.N)` accepts any 1.x from 1.N on, and no other major version (0.10 uses `SameMinorVersion`).
@@ -135,28 +139,30 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 
 ## What enforces this policy
 
-[docs/testing.md](testing.md#the-abis-tables-and-symbol-lists) describes how the checks work. "CI" is the hosted workflow, run on every push to `main` and every pull request. "Full check" is `nix flake check`, run by hand before a release; it includes everything CI runs on Linux.
+[docs/testing.md](testing.md#the-abis-tables-and-symbol-lists) describes how the checks work. "CI" is the hosted workflow, run on every push to `main` and every pull request. "Full check" is `nix flake check` on x86-64 Linux, run by hand before a release; it includes everything CI runs on Linux.
 
 `abi` and `old-binary` compare with an earlier release, today 0.9.4. From 1.0 on, that release is 1.0.0.
 
 | Promise | Checks | Where |
 |---|---|---|
-| Struct layouts, constants, signatures, helper macros, the five `jb_result` values | `abi_layout`, `abi_layout_cxx`; `abi` compares the pinned tables with the headers, so nothing new is left out | CI |
+| Struct layouts, constants, signatures, helper macros, the five `jb_result` values | `abi_layout`, `abi_layout_cxx`; `abi` also fails when a type, constant or macro in the headers is not pinned | CI |
 | The headers compile as C99 and C++11 | the library's own tests, `header_cxx` | CI |
 | No function disappears | `exports`, `exports_vk` against `tests/abi/*.symbols` | CI for the headers, static libraries and macOS dylibs; full check for Linux and Windows shared libraries |
 | Old programs run with new shared libraries | `abi` (`abidiff`), `old-binary` (a program built with the earlier release, on software and lavapipe) | CI, Linux x86-64 only |
-| Libraries of two releases refuse each other | `old-binary`, `vk_entry` | CI |
+| Libraries of two releases refuse each other when a context is made | `old-binary`, `vk_entry`; `abi_layout` pins what the two exchange first, and `exports_vk` the two core functions the backend may use | CI; `exports_vk` on shared libraries as above |
 | `JB_CALL` on every function and callback | `windows-dll` | Full check |
-| CMake and pkg-config names, version rules | `package`, `package-nix` | Full check |
+| CMake and pkg-config names, CMake's version rules | `package`, `package-nix` | Full check |
 | `JB_VULKAN_DEVICE`, `JB_VULKAN_LOADER` | `api_backend_*` | CI |
-| Same pixels, texture placement and maths within a release | stored frame hashes and comparisons between the backends ([determinism.md](determinism.md)) | CI for part of the platforms; full check for the rest |
-| Version 1 files stay readable | `api_files` loads and draws a fixed set of files that never changes (`tests/files/v1/`) | CI |
+| Same pixels, texture placement and maths within a release | stored frame hashes, comparisons between the backends, `api_texture`, `geom_float`, `geom_pipeline` ([determinism.md](determinism.md)) | CI for part of the platforms; full check for the rest |
+| Version 1 files stay readable | `api_files` loads a set of files that never changes (`tests/files/v1/`) and compares all they say with stored hashes | CI |
 
 ### What no check covers
 
-- **Pixel changes across releases:** the stored hashes catch an unintended change. Nothing checks that a deliberate one is in a minor release and in the changelog.
+- **Pixel changes across releases:** the stored hashes catch an unintended change to what the tests draw. Nothing checks that a deliberate one is in a minor release and in the changelog.
 - **Meaning:** the checks see names, layouts, values and results. They do not notice a function that keeps its signature but changes what an untested argument does.
+- **Every possible file:** the fixed files are samples of the formats: each texture depth, repeating textures, several palettes, triangles and quads, one and two texture slots, and sections in another order with gaps.
+- **A second version check:** `jb_vulkan_context_device` also refuses a context of another release. No test reaches that, since such a context cannot be made.
 - **Old programs outside Linux x86-64:** `abi` and `old-binary` do not run on arm64, macOS or Windows.
-- **Real MSVC and GPUs:** automated Windows checks use MinGW and Wine, and automated Vulkan checks use a software driver. MSVC and real GPUs are tested by hand ([testing.md](testing.md)).
+- **Real MSVC and GPUs:** the full check uses MinGW and Wine for Windows, and a software driver for Vulkan. Tests on MSVC and real GPUs are started by hand ([testing.md](testing.md)).
 - **Your side of the contract:** nothing at run time stops a callback from calling jitterbug, or a program from using a context after `fork`.
 - **The Windows DLL names of 1.0,** which do not exist yet.

@@ -162,7 +162,7 @@ If a deliberate renderer fix changes pixels in other stored-hash tests, inspect 
 
 ### The ABI's tables and symbol lists
 
-These files state what a program compiled against the headers relies on. A test that fails against them means the change breaks such programs: undo the change rather than update the file. Only an addition may update them.
+These files state what a program compiled against the headers relies on. A test that fails against them means the change breaks such programs: undo the change rather than update the file. Only an addition may update them, or a `JB_LIMIT_*` raised on purpose.
 
 - **`tests/abi/tables.h`** (`tests/abi_layout.c`, built as C11 and as C++11): each public struct's size, alignment, tail padding, field offsets and types, for 64-bit targets (Linux, macOS and Windows share one table) and for wasm32; a full initialiser of each struct, built with `-Werror=missing-field-initializers`, which catches a field added in tail padding, where no size or offset changes; the constants; and every function and callback signature. `abi_layout.c` itself pins the helper macros' words, `JB_VERSION`'s encoding, `jb_result`'s size and that it has no sixth value (a `switch` built with `-Werror=switch`), and the `jb_backend_request` handshake. `tests/abi/tables.py` writes the tables (`--check` compares only), with an unwrapped Clang, which can lay out structs for every target:
 
@@ -171,7 +171,7 @@ These files state what a program compiled against the headers relies on. A test 
   tests/abi/tables.py $clang/bin/clang
   ```
 
-  Run it after adding to the API. `checks.abi` runs it with `--check`, so a new struct or constant missing from the tables fails.
+  Run it after adding to the API. `checks.abi` runs it with `--check`, so a new struct, callback, constant or function missing from the tables fails. The script also refuses a type it cannot pin (a struct without a tag, a callback whose name does not end in `_fn`), and a macro with parameters that has no `ABI_MACRO` row in `abi_layout.c`.
 - **`JB_CALL`** (`tests/abi/convention.sh`, run by `checks.windows-dll`): a function or callback without it breaks only Windows programs built with a default convention other than `__cdecl`, so no normal build notices. The script parses every library source and `abi_layout.c` for Windows with vectorcall as the default (like MSVC's `/Gv`), where a forgotten one is a type error, and looks for definitions without it by their text, which Clang and GCC accept but MSVC does not.
 - **`tests/abi/jitterbug.symbols`, `tests/abi/jitterbug_vk.symbols`** (`tests/exports.cmake`): the functions each header declares and each library exports, one a line, sorted. Add a new function's name; a name never leaves.
 - **`tests/abi/jitterbug_vk.imports`** (the same script, shared builds): what `jitterbug_vk` takes from the core. The backend can refuse another release's core only while it needs no function that core might lack, so this list does not grow.
@@ -523,7 +523,7 @@ nix develop -c sh -c '
 
 - `tests/files/inputs/`: original PNG, OBJ/MTL and glTF/GLB inputs generated deterministically by `tests/files/make-inputs.py` (including deliberately malformed files).
 - `tests/files/conversions.txt`: list of `jb-tex` and `jb-mesh` invocations run as `convert_<output>` tests via `tests/files/convert.cmake`.
-- `tests/files/v1/`: version 1 `.jbt` files of every texture depth and `.jbm` files with and without normals, vertex colours and texel coordinates, which `api_files` loads and draws (frame hashes). They never change, even when a converter's output does: every 1.x must read them ([stability.md](stability.md#files)).
+- `tests/files/v1/`: version 1 `.jbt` files of every texture depth and `.jbm` files with and without normals, vertex colours and texel coordinates, whose every field and texel `api_files` compares with stored hashes, and some of which it draws. Two are laid out as another writer might: sections in another order, gaps, bytes after the last, and a second texture slot. They never change, even when a converter's output does: every 1.x must read them ([stability.md](stability.md#files)).
 - `tests/files/expected/`: pinned `.jbt` and `.jbm` files compared byte for byte, also used by `fuzz_files` (seeded mutation fuzzing under CTest), and `fuzz_files_libfuzzer` (when `-DJB_LIBFUZZER=ON` with Clang).
 - `jb_tex_*` and `jb_mesh_*`: CLI refusal tests verifying exact exit status `1`, diagnostic text and zero sanitizer/leak reports.
 

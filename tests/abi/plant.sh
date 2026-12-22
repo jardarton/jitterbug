@@ -14,34 +14,80 @@
 #   blend-mapping    the console's blend modes swapped behind JB_BLEND_*,
 #                    the headers as they were
 #   vk-field         a field before the end of jb_vulkan_device
+#   core-version     the next patch release, nothing else changed: no break,
+#                    but its core and this tree's jitterbug_vk are a pair
+#                    that must be refused
+#   vk-handshake     jitterbug_vk asks the core it runs with which release
+#                    it is, not itself, so it takes any core
 #
-# Text it looks for that is not there exactly once is an error, so a break
+# What it looks for that is not there exactly once is an error, so a break
 # cannot quietly turn into none when the source changes.
 set -euo pipefail
 
 name=${1:?usage: plant.sh BREAK [SOURCE]}
 root=${2:-.}
 
-# change FILE OLD NEW: OLD, which FILE has once, becomes NEW. (awk: bash's
-# own matching takes minutes on a file the size of jitterbug.h.)
-change() {
-  local file=$root/$1
-  if ! OLD=$2 NEW=$3 LC_ALL=C awk '
-    BEGIN { RS = "\001"; old = ENVIRON["OLD"] }
+# rewrite FILE WHAT PROGRAM [VARIABLE=VALUE...]: FILE as the awk PROGRAM
+# prints it from the whole text; it exits 1 when WHAT is not there once.
+# (awk: bash's own matching takes minutes on a file the size of
+# jitterbug.h.)
+rewrite() {
+  local file=$root/$1 what=$2 program=$3
+  shift 3
+  if ! env LC_ALL=C "$@" awk '
+    BEGIN { RS = "\001" }
     { text = text $0 }
-    END {
-      at = index(text, old)
-      rest = substr(text, at + length(old))
-      if (at == 0 || index(rest, old) > 0)
-        exit 1
-      printf "%s%s%s", substr(text, 1, at - 1), ENVIRON["NEW"], rest
-    }' "$file" >"$file.planted"; then
+    END { '"$program"' }' "$file" >"$file.planted"; then
     rm -f "$file.planted"
-    echo "plant.sh $name: not exactly once in $1: $2" >&2
+    echo "plant.sh $name: not exactly once in ${file#"$root"/}: $what" >&2
     exit 1
   fi
   cat "$file.planted" >"$file"
   rm "$file.planted"
+}
+
+# change FILE OLD NEW: the text OLD becomes NEW.
+change() {
+  rewrite "$1" "$2" '
+      old = ENVIRON["OLD"]
+      at = index(text, old)
+      rest = substr(text, at + length(old))
+      if (at == 0 || index(rest, old) > 0)
+        exit 1
+      printf "%s%s%s", substr(text, 1, at - 1), ENVIRON["NEW"], rest' "OLD=$2" "NEW=$3"
+}
+
+# declaration FILE SYMBOL hide|after [TEXT]: SYMBOL's JB_API declaration,
+# whatever stands between JB_API and the name, without its JB_API, or with
+# TEXT after it.
+declaration() {
+  rewrite "$1" "a JB_API declaration of $2" '
+      form = "JB_API[^;(]*[ *\n]" ENVIRON["SYMBOL"] "[ \n]*\\([^;]*;"
+      if (!match(text, form))
+        exit 1
+      before = substr(text, 1, RSTART - 1)
+      found = substr(text, RSTART, RLENGTH)
+      rest = substr(text, RSTART + RLENGTH)
+      if (match(rest, form))
+        exit 1
+      if (ENVIRON["HOW"] == "hide")
+        found = substr(found, length("JB_API") + 1)
+      printf "%s%s%s%s", before, found, ENVIRON["TEXT"], rest' "SYMBOL=$2" "HOW=$3" "TEXT=${4:-}"
+}
+
+# next_patch FILE: JB_VERSION_PATCH, one higher.
+next_patch() {
+  rewrite "$1" 'JB_VERSION_PATCH and its number' '
+      form = "\n#define JB_VERSION_PATCH [0-9]+\n"
+      if (!match(text, form))
+        exit 1
+      before = substr(text, 1, RSTART - 1)
+      found = substr(text, RSTART, RLENGTH)
+      rest = substr(text, RSTART + RLENGTH)
+      if (match(rest, form))
+        exit 1
+      split(found, word, /[ \n]+/)
+      printf "%s\n#define JB_VERSION_PATCH %d\n%s", before, word[4] + 1, rest'
 }
 
 tail_field() {
@@ -62,11 +108,10 @@ tail-field-read)
     mesh = draw->mesh;\n'
   ;;
 removed-symbol)
-  change include/jitterbug.h 'JB_API jb_result jb_text_size(' 'jb_result jb_text_size('
+  declaration include/jitterbug.h jb_text_size hide
   ;;
 added-function)
-  change include/jitterbug.h 'JB_API const char *jb_version_string(void);' \
-    $'JB_API const char *jb_version_string(void);\nJB_API int jb_planted(void);'
+  declaration include/jitterbug.h jb_version_string after $'\nJB_API int jb_planted(void);'
   printf '\nint jb_planted(void)\n{\n    return 1;\n}\n' >>"$root/src/api/version.c"
   ;;
 blend-mapping)
@@ -75,6 +120,12 @@ blend-mapping)
 vk-field)
   change include/jitterbug_vk.h $'    int max_scale;\n    int preferred;' \
     $'    int max_scale;\n    int planted;\n    int preferred;'
+  ;;
+core-version)
+  next_patch include/jitterbug.h
+  ;;
+vk-handshake)
+  change src/vk/entry.c 'if (req->version != JB_VERSION) {' 'if (req->version != jb_version()) {'
   ;;
 *)
   echo "plant.sh: no break named $name" >&2

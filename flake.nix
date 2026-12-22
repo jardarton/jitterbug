@@ -984,7 +984,7 @@
         abiLibs pkgs {
           name = plant;
           inherit plant;
-          vulkan = plant == "vk-field";
+          vulkan = lib.hasPrefix "vk-" plant;
         };
 
       # checks.abi: abidiff on both libraries (tests/abi/abidiff.sh), which
@@ -1064,9 +1064,11 @@
             must_fail="bash must_fail.sh"
             base=${abiBaseline pkgs} new=${abiCurrent pkgs}
             echo "the baseline: ${abi-baseline.rev or "a local override"}"
-            # Side by side (most of a run is lavapipe compiling shaders).
+            # Side by side (most of a run is lavapipe compiling shaders), at
+            # most NIX_BUILD_CORES at once.
             jobs=()
             job() {
+              while [ "$(jobs -rp | wc -l)" -ge "$NIX_BUILD_CORES" ]; do sleep 0.1; done
               "$@" > job-''${#jobs[@]}.log 2>&1 &
               jobs+=($!)
             }
@@ -1075,6 +1077,9 @@
             # The check itself: old programs, this tree's libraries.
             job $run ./old-c99 $base $new $new software vulkan fallback
             job $run ./old-cxx11 $base $new $new software vulkan fallback
+            # A core of another release: refused by this tree's jitterbug_vk,
+            # with Vulkan there to be had.
+            job $run ./old-c99 $base ${planted "core-version"} $new skew
             # Their sources with this tree's headers.
             job $run --own ./new-c99 $new $new $new software vulkan fallback
             job $run --own ./new-cxx11 $new $new $new software vulkan fallback
@@ -1085,6 +1090,8 @@
               $run ./old-c99 $base ${planted "blend-mapping"} $new software
             job $must_fail 1 'written past the last device' \
               $run ./old-c99 $base $new ${planted "vk-field"} vulkan
+            job $must_fail 1 'a context on a backend of another release: got 1, want 0' \
+              $run ./old-c99 $base ${planted "core-version"} ${planted "vk-handshake"} skew
             # The wrong libraries: refused before the run, and by the program.
             job $must_fail 100 'is what ./old-c99 was built against' \
               $run ./old-c99 $base $base $base software

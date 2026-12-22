@@ -6,9 +6,9 @@
 #   old_binary.sh [--own] PROGRAM BUILT CORE VK MODE...
 #     BUILT     the install prefix PROGRAM was built against
 #     CORE, VK  the prefixes to take libjitterbug and libjitterbug_vk from
-#     MODE      software, vulkan, fallback (consumer.c)
+#     MODE      software, vulkan, fallback, skew (consumer.c)
 #   LAVAPIPE_ICD, VULKAN_LOADER   lavapipe's manifest and libvulkan, for
-#                 vulkan
+#                 vulkan and skew
 #   FILES         the baseline's tests/files/expected
 #
 # CORE and VK must not be BUILT, unless --own says that this run is of the
@@ -31,7 +31,7 @@ if [ "${1:-}" = --own ]; then own=1; shift; fi
 program=$1 built=$2
 core=$(realpath -e "$3/lib/libjitterbug.so")
 vk=$(realpath -e "$4/lib/libjitterbug_vk.so")
-running=$3
+running=$3 backend=$4
 shift 4
 
 for name in jitterbug jitterbug_vk; do
@@ -65,12 +65,13 @@ done
 for mode; do
   run=(env LD_BIND_NOW=1 "LD_LIBRARY_PATH=$work/names:${core%/*}:${vk%/*}" "HOME=$work/home")
   case $mode in
-  vulkan)
+  vulkan | skew)
     run+=("JB_VULKAN_LOADER=$VULKAN_LOADER" "VK_DRIVER_FILES=$LAVAPIPE_ICD"
       "VK_ICD_FILENAMES=$LAVAPIPE_ICD" 'VK_LOADER_LAYERS_DISABLE=~implicit~')
     ;;
   fallback) run+=("JB_VULKAN_LOADER=$work/no-vulkan/libvulkan.so.1") ;;
   esac
   "${run[@]}" "$program" "$mode" --core "$core" --vk "$vk" --built "$(version "$built")" \
-    --running "$(version "$running")" --files "$FILES" ${PRINT:+--print}
+    --running "$(version "$running")" --backend "$(version "$backend")" \
+    --files "$FILES" ${PRINT:+--print}
 done

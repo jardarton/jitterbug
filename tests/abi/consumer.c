@@ -4,18 +4,24 @@
  * later build's shared libraries (tests/abi/old_binary.sh). Strict C99,
  * and C++11 through consumer.cpp.
  *
- *   consumer software|vulkan|fallback --core FILE --vk FILE
- *            --built VERSION --running VERSION --files DIR [--print]
+ *   consumer software|vulkan|fallback|skew --core FILE --vk FILE
+ *            --built VERSION --running VERSION --backend VERSION
+ *            --files DIR [--print]
  *
  *   software  every scene on the software backend
  *   vulkan    the same on Vulkan, on the device jb_vulkan_devices prefers,
  *             chosen by its id
  *   fallback  no Vulkan to be had (the caller sees to it): how that is
- *             reported, and the software backend instead
+ *             reported, and that backend_fallback gives a context on the
+ *             software backend instead (made and destroyed: it draws
+ *             nothing)
+ *   skew      Vulkan is there, but libjitterbug_vk is of another release
+ *             than libjitterbug: the pair must be refused for that reason
  *   --core, --vk   the libjitterbug and libjitterbug_vk this process must
  *             have loaded, as /proc/self/maps names them, and no other
- *   --built, --running   the versions of the header it was built with and
- *             of the library it runs with
+ *   --built, --running, --backend   the versions of the header it was
+ *             built with, and of the libjitterbug and the libjitterbug_vk
+ *             it runs with
  *   --files   tests/files/expected
  *   --print   print the hashes, as consumer_hashes.h has them
  *
@@ -32,7 +38,11 @@
  *   - Every struct the library fills has 0xA5 after it, which must stay.
  *   - What the library draws and returns is compared with known hashes.
  *
- * It keeps to the documented contract: its callbacks call nothing of the
+ * The poison relies on a contract newer than the baseline's: that no
+ * struct ever gains a field, in its padding or at its end (frozen from
+ * 1.0). The 0.9 headers let jb_config and jb_mesh_draw grow, and tell a
+ * program to zero them whole; this one does not, on purpose. Otherwise it
+ * keeps to the documented contract: its callbacks call nothing of the
  * library, and it uses no pointer after its lifetime.
  */
 #include <jitterbug.h>
@@ -122,6 +132,21 @@ static void untouched(const char *what, const unsigned char *after)
     for (i = 0; i < AFTER; ++i)
         n += after[i] != POISON;
     check(what, n, 0);
+}
+
+/* A pointer the library filled in: neither NULL nor still poison. */
+static int points(const char *what, const void *p)
+{
+    void *poison;
+
+    memset(&poison, POISON, sizeof poison);
+    return check(what, p != NULL && p != poison, 1);
+}
+
+/* A string the library wrote into an array of n characters: it ends there. */
+static int ends(const char *what, const char *s, size_t n)
+{
+    return check(what, memchr(s, '\0', n) != NULL, 1);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -220,6 +245,8 @@ typedef struct calls {
     unsigned magic;
     long allocs, frees, live, logs;
     char last[256]; /* the last message, copied: it is the callback's alone */
+    const char *versions[2]; /* messages that have both are counted */
+    long named;
 } calls;
 
 enum { MAGIC = 0x4a42 };
@@ -271,6 +298,9 @@ static void on_log(void *user, const char *message)
         return;
     }
     ++c->logs;
+    if (c->versions[0] != NULL)
+        c->named += strstr(message, c->versions[0]) != NULL &&
+                    strstr(message, c->versions[1]) != NULL;
     snprintf(c->last, sizeof c->last, "%s", message);
 }
 
@@ -346,7 +376,8 @@ typedef struct assets {
     jb_mesh_face face[6];
 } assets;
 
-static void make_assets(jb_context *jb, assets *a)
+/* 0 when a texture could not be made: there is then nothing to draw with. */
+static int make_assets(jb_context *jb, assets *a)
 {
     static const int corner[6][4] = {{0, 1, 3, 2}, {5, 4, 6, 7}, {1, 5, 7, 3},
                                      {4, 0, 2, 6}, {2, 3, 7, 6}, {4, 5, 1, 0}};
@@ -374,7 +405,8 @@ static void make_assets(jb_context *jb, assets *a)
         d.s.repeat = 0;
         PAD(jb_texture_desc, d.s, depth, texels);
         TAIL(jb_texture_desc, d.s, repeat);
-        ok(jb, "jb_texture_create at 15 bits", jb_texture_create(jb, &d.s, &out.s));
+        if (!ok(jb, "jb_texture_create at 15 bits", jb_texture_create(jb, &d.s, &out.s)))
+            return 0;
         untouched("after jb_texture", out.after);
         a->soft = out.s;
         check("jb_texture.owner", a->soft.owner == jb, 1);
@@ -390,7 +422,8 @@ static void make_assets(jb_context *jb, assets *a)
         d.s.repeat = 1;
         PAD(jb_texture_desc, d.s, depth, texels);
         TAIL(jb_texture_desc, d.s, repeat);
-        ok(jb, "jb_texture_create at 4 bits", jb_texture_create(jb, &d.s, &a->tile));
+        if (!ok(jb, "jb_texture_create at 4 bits", jb_texture_create(jb, &d.s, &a->tile)))
+            return 0;
         check("jb_texture.repeat", a->tile.repeat != 0, 1);
     }
     /* A cube: an array of each struct a mesh points to. */
@@ -408,6 +441,7 @@ static void make_assets(jb_context *jb, assets *a)
         a->face[i].vertices = 4;
         a->face[i].material = (uint16_t)(i % 2);
     }
+    return 1;
 }
 
 static void set_vertex(jb_vertex *v, int x, int y, uint32_t color, int u, int w)
@@ -544,7 +578,8 @@ static void console_scene(jb_context *jb, const run *r, const assets *a, int ble
         }
         jb_ot_destroy(ot);
     }
-    ok(jb, "jb_vram_read", jb_vram_read(jb, x, 0, SCENE_W, SCENE_H, pixels));
+    if (!ok(jb, "jb_vram_read", jb_vram_read(jb, x, 0, SCENE_W, SCENE_H, pixels)))
+        return;
     snprintf(name, sizeof name, "console blend %d", blend);
     hash_is(r->name, name, fnv(FNV_START, pixels, sizeof pixels));
 }
@@ -725,20 +760,64 @@ static uint64_t hash_int(uint64_t h, long long v)
     return fnv(h, &v, sizeof v);
 }
 
-static uint64_t hash_stats(const jb_stats *s)
+/* The counts of the frame of frame_scene in JB_BLEND_ADD, with refusal in
+   it. Exactly, where what a field means and the calls made settle it;
+   within its meaning, where it depends on how the library cuts and sorts
+   (how many records a shape takes, say), which a release may change. */
+static void stats(const jb_stats *s, const run *r)
 {
-    const int v[] = {s->frame, s->device_lost, s->draws, s->draws_recorded, s->draws_refused,
-                     s->console_draws, s->refused, s->refused_results[0], s->refused_results[1],
-                     s->refused_results[2], s->refused_results[3], s->refused_results[4],
-                     s->first_refused_result, s->culled_back, s->culled_near, s->culled_far,
-                     s->culled_outside, s->empty, s->dropped_full, s->faces, s->faces_recorded,
-                     s->faces_clipped, s->faces_subdivided, s->billboards_clipped,
-                     s->lines3d_clipped, s->records, s->records_limit, s->records_background,
-                     s->records_scene, s->records_overlay, s->buckets, s->bucket_nearest,
-                     s->bucket_farthest};
+    const int records = r->max_primitives ? r->max_primitives : JB_DEFAULT_MAX_PRIMITIVES;
+    const int buckets = r->ot_size ? r->ot_size : JB_DEFAULT_OT_SIZE;
+    int i;
 
-    return fnv(fnv(FNV_START, v, sizeof v), s->first_refused_function,
-               strlen(s->first_refused_function));
+    check("jb_stats.frame", s->frame, JB_BLEND_ADD + 1);
+    check("jb_stats.device_lost", s->device_lost, 0);
+    /* Ten draws, each with something in view, and the refused one. */
+    check("jb_stats.draws", s->draws, 11);
+    check("jb_stats.draws_recorded", s->draws_recorded, 10);
+    check("jb_stats.draws_refused", s->draws_refused, 1);
+    check("jb_stats.console_draws", s->console_draws, 0);
+    check("jb_stats.refused", s->refused, 1);
+    for (i = 0; i < JB_STATS_RESULTS; ++i)
+        check("jb_stats.refused_results", s->refused_results[i], i == JB_ERROR_INVALID_ARGUMENT);
+    check("jb_stats.first_refused_result", s->first_refused_result, JB_ERROR_INVALID_ARGUMENT);
+    if (ends("jb_stats.first_refused_function", s->first_refused_function,
+             sizeof s->first_refused_function))
+        check_str("jb_stats.first_refused_function", s->first_refused_function,
+                  "jb_draw_sprite");
+    if (ends("jb_stats.first_refused_detail", s->first_refused_detail,
+             sizeof s->first_refused_detail))
+        check("jb_stats.first_refused_detail", s->first_refused_detail[0] != '\0', 1);
+    /* Two cubes, double-sided and wholly in view. */
+    check("jb_stats.faces", s->faces, 12);
+    check("jb_stats.culled_back", s->culled_back, 0);
+    check("jb_stats.culled_near", s->culled_near, 0);
+    check("jb_stats.culled_far", s->culled_far, 0);
+    check("jb_stats.culled_outside", s->culled_outside, 0);
+    check("jb_stats.dropped_full", s->dropped_full, 0);
+    check("jb_stats.empty", s->empty >= 0, 1);
+    check("jb_stats.faces_recorded and empty", s->faces_recorded + s->empty, s->faces);
+    check("jb_stats.faces_clipped", s->faces_clipped >= 0 && s->faces_clipped <= s->faces_recorded,
+          1);
+    /* Edges far longer than the thresholds. */
+    check("jb_stats.faces_subdivided",
+          s->faces_subdivided > 0 && s->faces_subdivided <= s->faces_recorded, 1);
+    check("jb_stats.billboards_clipped", s->billboards_clipped == 0 || s->billboards_clipped == 1,
+          1);
+    check("jb_stats.lines3d_clipped", s->lines3d_clipped == 0 || s->lines3d_clipped == 1, 1);
+    check("jb_stats.records_limit", s->records_limit, records);
+    check("jb_stats.records", s->records <= s->records_limit, 1);
+    check("jb_stats.records, by layer",
+          (long long)s->records_background + s->records_scene + s->records_overlay, s->records);
+    /* At least one for each draw or face recorded. */
+    check("jb_stats.records_background", s->records_background >= 1, 1);
+    check("jb_stats.records_scene", s->records_scene >= s->faces_recorded + 2, 1);
+    check("jb_stats.records_overlay", s->records_overlay >= 5, 1);
+    check("jb_stats.buckets", s->buckets, buckets);
+    check("jb_stats.bucket_nearest and bucket_farthest",
+          0 <= s->bucket_nearest && s->bucket_nearest <= s->bucket_farthest &&
+              s->bucket_farthest < s->buckets,
+          1);
 }
 
 static uint64_t hash_projection(const jb_projection *p)
@@ -788,6 +867,8 @@ static void described(jb_context *jb, const run *r)
             return;
         untouched("after jb_debug_draw", d.after);
         check("jb_debug_draw.id", d.s.id, id);
+        if (d.s.label != NULL && !points("jb_debug_draw.label", d.s.label))
+            return;
         if (d.s.label != NULL) {
             labelled += strcmp(d.s.label, "cube") == 0;
             h = fnv(h, d.s.label, strlen(d.s.label));
@@ -799,23 +880,86 @@ static void described(jb_context *jb, const run *r)
         h = hash_int(h, d.s.face);
         h = hash_int(h, d.s.flags);
         h = hash_int(h, d.s.layer);
-        h = hash_int(h, d.s.records);
+        check("jb_debug_draw.records", d.s.records >= 1, 1); /* as jb_stats' */
     }
     check("faces labelled \"cube\"", labelled, 12);
     hash_is(r->name, "debug records", h);
 }
 
+/* frame_scene in each blend mode, taken through frames in flight, two at a
+   time, with depths and then with IDs: the bytes jb_frame gave (frames). */
+static void in_flight(jb_context *jb, const run *r, const assets *a, const uint64_t *frames)
+{
+    const int width = r->frame_width * r->scale, height = r->height * r->scale;
+    const size_t n = (size_t)width * (size_t)height;
+    int blend = JB_BLEND_NONE, taken = 0, pending = 0;
+
+    check("jb_frame_pending at first", jb_frame_pending(jb), 0);
+    check("jb_frame_ready with none pending", jb_frame_ready(jb), 0);
+    while (taken <= JB_BLEND_QUARTER) {
+        POISONED(jb_frame_result, f);
+        int ready;
+
+        if (blend <= JB_BLEND_QUARTER && pending < JB_FRAMES_IN_FLIGHT) {
+            if (blend == JB_BLEND_SUB)
+                ok(jb, "jb_set_debug_ids", jb_set_debug_ids(jb, 1));
+            frame_scene(jb, a, blend);
+            ok(jb, "jb_end_frame", jb_end_frame(jb));
+            if (blend == JB_BLEND_SUB)
+                described(jb, r);
+            if (!ok(jb, "jb_frame_submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH | JB_SUBMIT_IDS)))
+                return;
+            ++blend;
+            ++pending;
+            check("jb_frame_pending after jb_frame_submit", jb_frame_pending(jb), pending);
+            continue;
+        }
+        ready = jb_frame_ready(jb);
+        check("jb_frame_ready", ready == 0 || ready == 1, 1);
+        if (!ok(jb, "jb_frame_get", jb_frame_get(jb, &f.s)))
+            return;
+        --pending;
+        check("jb_frame_pending after jb_frame_get", jb_frame_pending(jb), pending);
+        untouched("after jb_frame_result", f.after);
+        check("jb_frame_result.number", f.s.number, taken + 1);
+        check("jb_frame_result.device_lost", f.s.device_lost, 0);
+        if (!check("jb_frame_result.width", f.s.width, width) ||
+            !check("jb_frame_result.height", f.s.height, height) ||
+            !points("jb_frame_result.rgba", f.s.rgba) ||
+            !points("jb_frame_result.stats", f.s.stats) ||
+            !points("jb_frame_result.projection", f.s.projection))
+            return;
+        check("the frame in flight is jb_frame's",
+              fnv(FNV_START, f.s.rgba, n * 4) == frames[taken], 1);
+        check("jb_frame_result.stats", f.s.stats->frame, JB_BLEND_QUARTER + 2 + taken);
+        check("jb_frame_result.projection", f.s.projection->frame_width, width);
+        if (taken < JB_BLEND_SUB) {
+            points("jb_frame_result.depth", f.s.depth);
+            check("jb_frame_result.ids", f.s.ids == NULL, 1);
+        } else {
+            check("jb_frame_result.depth", f.s.depth == NULL, 1);
+            if (points("jb_frame_result.ids", f.s.ids) && taken == JB_BLEND_SUB)
+                hash_is(r->name, "ids", fnv(FNV_START, f.s.ids, n * sizeof *f.s.ids));
+        }
+        ++taken;
+    }
+}
+
 /* Every scene on jb: drawn, taken with jb_frame, and again through frames
-   in flight, which must give the same bytes. */
+   in flight. It ends at a call that fails to give what the rest needs. */
 static void scenes(jb_context *jb, const run *r, const calls *c)
 {
     static assets a;
+    const int width = r->frame_width * r->scale, height = r->height * r->scale;
+    const size_t n = (size_t)width * (size_t)height;
     uint64_t frames[JB_BLEND_QUARTER + 1];
-    int blend, w = 0, h = 0, taken = 0;
+    int blend, w = 0, h = 0;
 
-    make_assets(jb, &a);
+    if (!make_assets(jb, &a))
+        return;
     set_scene(jb);
-    ok(jb, "jb_frame_size", jb_frame_size(jb, &w, &h));
+    if (!ok(jb, "jb_frame_size", jb_frame_size(jb, &w, &h)))
+        return;
     check("the frame's width", w, r->frame_width);
     check("the frame's height", h, r->height);
     for (blend = JB_BLEND_NONE; blend <= JB_BLEND_QUARTER; ++blend)
@@ -826,81 +970,39 @@ static void scenes(jb_context *jb, const run *r, const calls *c)
         const uint8_t *rgba;
         const float *depth;
         char name[32];
-        size_t n;
 
         frame_scene(jb, &a, blend);
         if (blend == JB_BLEND_ADD)
             refusal(jb, c);
         ok(jb, "jb_end_frame", jb_end_frame(jb));
         rgba = jb_frame(jb, &w, &h);
-        n = (size_t)w * (size_t)h;
-        if (!check("jb_frame", rgba != NULL && w == r->frame_width * r->scale &&
-                                   h == r->height * r->scale, 1))
+        if (!check("jb_frame", rgba != NULL && w == width && h == height, 1))
             return;
         frames[blend] = fnv(FNV_START, rgba, n * 4);
         snprintf(name, sizeof name, "frame blend %d", blend);
         hash_is(r->name, name, frames[blend]);
         depth = jb_frame_depth(jb, &w, &h);
-        if (check("jb_frame_depth", depth != NULL && (size_t)w * (size_t)h == n, 1) &&
-            blend == JB_BLEND_NONE)
+        if (!check("jb_frame_depth", depth != NULL && w == width && h == height, 1))
+            return;
+        if (blend == JB_BLEND_NONE)
             hash_is(r->name, "depth", fnv(FNV_START, depth, n * sizeof *depth));
         if (blend == JB_BLEND_ADD) {
             POISONED(jb_stats, s);
             POISONED(jb_projection, p);
 
-            ok(jb, "jb_frame_stats", jb_frame_stats(jb, &s.s));
+            if (!ok(jb, "jb_frame_stats", jb_frame_stats(jb, &s.s)))
+                return;
             untouched("after jb_stats", s.after);
-            check("jb_stats.refused_results", s.s.refused_results[JB_ERROR_INVALID_ARGUMENT], 1);
-            check_str("jb_stats.first_refused_function", s.s.first_refused_function,
-                      "jb_draw_sprite");
-            check("jb_stats.records_limit", s.s.records_limit,
-                  r->max_primitives ? r->max_primitives : JB_DEFAULT_MAX_PRIMITIVES);
-            check("jb_stats.buckets", s.s.buckets, r->ot_size ? r->ot_size : JB_DEFAULT_OT_SIZE);
-            hash_is(r->name, "stats", hash_stats(&s.s));
-            ok(jb, "jb_frame_projection", jb_frame_projection(jb, &p.s));
+            stats(&s.s, r);
+            if (!ok(jb, "jb_frame_projection", jb_frame_projection(jb, &p.s)))
+                return;
             untouched("after jb_projection", p.after);
             check("jb_projection.scale", p.s.scale, r->scale);
             check("jb_projection.geometry", p.s.geometry, r->geometry);
             hash_is(r->name, "projection", hash_projection(&p.s));
         }
     }
-
-    /* Two frames in flight, with depths, then with IDs. */
-    for (blend = JB_BLEND_NONE; blend <= JB_BLEND_QUARTER || taken <= JB_BLEND_QUARTER;) {
-        if (blend <= JB_BLEND_QUARTER) {
-            if (blend == JB_BLEND_SUB)
-                ok(jb, "jb_set_debug_ids", jb_set_debug_ids(jb, 1));
-            frame_scene(jb, &a, blend);
-            ok(jb, "jb_end_frame", jb_end_frame(jb));
-            if (blend == JB_BLEND_SUB)
-                described(jb, r);
-            if (!ok(jb, "jb_frame_submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH | JB_SUBMIT_IDS)))
-                return;
-            ++blend;
-        }
-        if (jb_frame_pending(jb) == JB_FRAMES_IN_FLIGHT || blend > JB_BLEND_QUARTER) {
-            POISONED(jb_frame_result, f);
-            size_t n;
-
-            check("jb_frame_ready", jb_frame_ready(jb) >= 0, 1);
-            if (!ok(jb, "jb_frame_get", jb_frame_get(jb, &f.s)))
-                return;
-            untouched("after jb_frame_result", f.after);
-            n = (size_t)f.s.width * (size_t)f.s.height;
-            check("jb_frame_result.number", f.s.number, taken + 1);
-            check("jb_frame_result.device_lost", f.s.device_lost, 0);
-            check("the frame in flight is jb_frame's",
-                  fnv(FNV_START, f.s.rgba, n * 4) == frames[taken], 1);
-            check("jb_frame_result.depth", f.s.depth != NULL, taken < JB_BLEND_SUB);
-            check("jb_frame_result.ids", f.s.ids != NULL, taken >= JB_BLEND_SUB);
-            check("jb_frame_result.stats", f.s.stats->frame, JB_BLEND_QUARTER + 2 + taken);
-            check("jb_frame_result.projection", f.s.projection->frame_width, f.s.width);
-            if (f.s.ids != NULL && taken == JB_BLEND_SUB)
-                hash_is(r->name, "ids", fnv(FNV_START, f.s.ids, n * sizeof *f.s.ids));
-            ++taken;
-        }
-    }
-    check("jb_frame_pending", jb_frame_pending(jb), 0);
+    in_flight(jb, r, &a, frames);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -958,12 +1060,14 @@ static void maths(jb_context *jb, const run *r)
     ok(jb, "jb_gte_write", jb_gte_write(jb, JB_GTE_H, 300));
     ok(jb, "jb_gte_write", jb_gte_write(jb, JB_GTE_OFX, 160u << 16));
     ok(jb, "jb_gte_write", jb_gte_write(jb, JB_GTE_OFY, 120u << 16));
-    ok(jb, "jb_gte_project", jb_gte_project(jb, v, 5, sxy, sz, &flag[0]));
+    if (!ok(jb, "jb_gte_project", jb_gte_project(jb, v, 5, sxy, sz, &flag[0])))
+        return;
     h = fnv(FNV_START, sxy, sizeof sxy);
     h = fnv(h, sz, sizeof sz);
     ok(jb, "jb_gte_set_lights", jb_gte_set_lights(jb, lamps, 2, JB_RGB(20, 20, 30)));
-    ok(jb, "jb_gte_light",
-       jb_gte_light(jb, JB_GTE_LIGHT_NC, v, 5, JB_RGB(128, 128, 128), rgb, &flag[1]));
+    if (!ok(jb, "jb_gte_light",
+            jb_gte_light(jb, JB_GTE_LIGHT_NC, v, 5, JB_RGB(128, 128, 128), rgb, &flag[1])))
+        return;
     h = fnv(h, rgb, sizeof rgb);
     h = fnv(h, flag, sizeof flag);
     hash_is(r->name, "gte", h);
@@ -989,40 +1093,60 @@ static unsigned char *read_file(const char *dir, const char *name, size_t *size)
     return data;
 }
 
+/* The texture file parsed and loaded; 0 when either failed. */
+static int texture_file(jb_context *jb, const unsigned char *data, size_t size, jb_texture *rocks)
+{
+    int palettes = -1;
+    POISONED(jb_texture_desc, d);
+    POISONED(jb_texture, out);
+
+    if (!ok(jb, "jb_texture_parse", jb_texture_parse(jb, data, size, &d.s, &palettes)))
+        return 0;
+    untouched("after jb_texture_desc", d.after);
+    check("jb_texture_desc.depth", d.s.depth, JB_TEX_8BIT);
+    check("palettes", palettes, 1);
+    if (!ok(jb, "jb_texture_load_mem", jb_texture_load_mem(jb, data, size, &out.s)))
+        return 0;
+    untouched("after jb_texture", out.after);
+    check("the texture's size is its file's",
+          out.s.width == d.s.width && out.s.height == d.s.height, 1);
+    *rocks = out.s;
+    return 1;
+}
+
+static void mesh_file(jb_context *jb, const run *r, const unsigned char *data, size_t size,
+                      const jb_texture *rocks)
+{
+    const int width = r->frame_width * r->scale, height = r->height * r->scale;
+    jb_mat4 model = jb_mat4_rotate_y(0.6f);
+    const uint8_t *rgba;
+    int w = 0, h = 0;
+    POISONED(jb_mesh, box);
+
+    if (!ok(jb, "jb_mesh_load_mem", jb_mesh_load_mem(jb, data, size, rocks, 1, &box.s)))
+        return;
+    untouched("after jb_mesh", box.after);
+    check("jb_mesh.vertex_count", box.s.vertex_count, 29);
+    check("jb_mesh.face_count", box.s.face_count, 9);
+    check("jb_mesh.material_count", box.s.material_count, 2);
+    ok(jb, "jb_begin_frame", jb_begin_frame(jb, JB_RGB(10, 20, 30)));
+    ok(jb, "jb_draw_mesh of a file", jb_draw_mesh(jb, &box.s, &model));
+    ok(jb, "jb_end_frame", jb_end_frame(jb));
+    rgba = jb_frame(jb, &w, &h);
+    if (check("jb_frame", rgba != NULL && w == width && h == height, 1))
+        hash_is(r->name, "files", fnv(FNV_START, rgba, (size_t)w * (size_t)h * 4));
+    ok(jb, "jb_mesh_destroy", jb_mesh_destroy(jb, &box.s));
+}
+
 static void files(jb_context *jb, const run *r, const char *dir)
 {
     size_t texture_size, mesh_size;
     unsigned char *texture_data = read_file(dir, "rocks8.jbt", &texture_size);
     unsigned char *mesh_data = read_file(dir, "box.jbm", &mesh_size);
-    jb_mat4 model = jb_mat4_rotate_y(0.6f);
-    const uint8_t *rgba;
-    int palettes = -1, w = 0, h = 0;
-    POISONED(jb_texture_desc, d);
-    POISONED(jb_texture, rocks);
-    POISONED(jb_mesh, box);
+    jb_texture rocks;
 
-    ok(jb, "jb_texture_parse", jb_texture_parse(jb, texture_data, texture_size, &d.s, &palettes));
-    untouched("after jb_texture_desc", d.after);
-    check("jb_texture_desc.depth", d.s.depth, JB_TEX_8BIT);
-    check("palettes", palettes, 1);
-    ok(jb, "jb_texture_load_mem", jb_texture_load_mem(jb, texture_data, texture_size, &rocks.s));
-    untouched("after jb_texture", rocks.after);
-    check("the texture's size is its file's",
-          rocks.s.width == d.s.width && rocks.s.height == d.s.height, 1);
-    if (ok(jb, "jb_mesh_load_mem",
-           jb_mesh_load_mem(jb, mesh_data, mesh_size, &rocks.s, 1, &box.s))) {
-        untouched("after jb_mesh", box.after);
-        check("jb_mesh.vertex_count", box.s.vertex_count, 29);
-        check("jb_mesh.face_count", box.s.face_count, 9);
-        check("jb_mesh.material_count", box.s.material_count, 2);
-        ok(jb, "jb_begin_frame", jb_begin_frame(jb, JB_RGB(10, 20, 30)));
-        ok(jb, "jb_draw_mesh of a file", jb_draw_mesh(jb, &box.s, &model));
-        ok(jb, "jb_end_frame", jb_end_frame(jb));
-        rgba = jb_frame(jb, &w, &h);
-        if (check("jb_frame", rgba != NULL, 1))
-            hash_is(r->name, "files", fnv(FNV_START, rgba, (size_t)w * (size_t)h * 4));
-        ok(jb, "jb_mesh_destroy", jb_mesh_destroy(jb, &box.s));
-    }
+    if (texture_file(jb, texture_data, texture_size, &rocks))
+        mesh_file(jb, r, mesh_data, mesh_size, &rocks);
     free(texture_data);
     free(mesh_data);
 }
@@ -1037,36 +1161,34 @@ typedef struct device_list {
     unsigned char after[AFTER];
 } device_list;
 
-static int text_ends(const char *s, size_t n)
-{
-    return memchr(s, '\0', n) != NULL;
-}
-
 /* The devices there are, each field; the preferred one, or -1. */
 static int devices(device_list *list)
 {
-    const unsigned char *rest;
+    const unsigned char *bytes = (const unsigned char *)list;
     jb_result r = JB_ERROR_UNSUPPORTED;
     int i, n, preferred = -1;
     size_t k, dirty = 0;
 
     n = jb_vulkan_devices(NULL, 0, &r);
-    check("jb_vulkan_devices, counting", r, JB_OK);
-    check("devices", n >= 1 && n < DEVICES, 1);
-    memset(list, POISON, sizeof *list);
-    check("jb_vulkan_devices", jb_vulkan_devices(list->d, DEVICES, &r), n);
-    check("jb_vulkan_devices' result", r, JB_OK);
-    if (n < 1 || n >= DEVICES)
+    if (!check("jb_vulkan_devices, counting", r, JB_OK) ||
+        !check("devices", n >= 1 && n < DEVICES, 1))
         return -1;
-    rest = (const unsigned char *)&list->d[n];
-    for (k = 0; k < sizeof *list - (size_t)n * sizeof list->d[0]; ++k)
-        dirty += rest[k] != POISON;
+    memset(list, POISON, sizeof *list);
+    if (!check("jb_vulkan_devices", jb_vulkan_devices(list->d, DEVICES, &r), n) ||
+        !check("jb_vulkan_devices' result", r, JB_OK))
+        return -1;
+    for (k = offsetof(device_list, d) + (size_t)n * sizeof(jb_vulkan_device); k < sizeof *list; ++k)
+        dirty += bytes[k] != POISON;
     check("written past the last device", (long long)dirty, 0);
     for (i = 0; i < n; ++i) {
         const jb_vulkan_device *d = &list->d[i];
 
-        check("jb_vulkan_device.name", text_ends(d->name, sizeof d->name) && d->name[0], 1);
-        check("jb_vulkan_device.id", text_ends(d->id, sizeof d->id) && strlen(d->id) == 32, 1);
+        if (!ends("jb_vulkan_device.name", d->name, sizeof d->name) ||
+            !ends("jb_vulkan_device.id", d->id, sizeof d->id) ||
+            !points("jb_vulkan_device.unusable", d->unusable))
+            return -1;
+        check("jb_vulkan_device.name", d->name[0] != '\0', 1);
+        check("jb_vulkan_device.id", (long long)strlen(d->id), 32);
         check("jb_vulkan_device.index", d->index, i);
         check("jb_vulkan_device.type", d->type, JB_VULKAN_TYPE_CPU);
         check("jb_vulkan_device.vendor_id", d->vendor_id != 0 && d->vendor_id != 0xa5a5a5a5u, 1);
@@ -1085,8 +1207,11 @@ static void on_device(const jb_context *jb, const jb_vulkan_device *want)
 {
     POISONED(jb_vulkan_device, d);
 
-    ok(jb, "jb_vulkan_context_device", jb_vulkan_context_device(jb, &d.s));
+    if (!ok(jb, "jb_vulkan_context_device", jb_vulkan_context_device(jb, &d.s)))
+        return;
     untouched("after jb_vulkan_device", d.after);
+    if (!ends("its name", d.s.name, sizeof d.s.name) || !ends("its id", d.s.id, sizeof d.s.id))
+        return;
     check_str("its name", d.s.name, want->name);
     check_str("its id", d.s.id, want->id);
     check("its index", d.s.index, want->index);
@@ -1099,10 +1224,12 @@ static void on_device(const jb_context *jb, const jb_vulkan_device *want)
     check("jb_backend_name", strstr(jb_backend_name(jb), want->name) != NULL, 1);
 }
 
-/* A backend that cannot be had (device: one there is none of, or NULL
-   where there is no Vulkan at all): refused, with the reason logged, or
-   with backend_fallback the software backend, which then draws. */
-static void without_vulkan(const char *device)
+/* A Vulkan backend that cannot be had: refused, with the reason logged, or
+   with backend_fallback a context on the software backend, which is not
+   drawn with. device: the one to ask for, or NULL. backend and running:
+   where the reason must be that the two libraries are of these two
+   releases, which a message must name; else NULL. */
+static void without_vulkan(const char *device, const char *backend, const char *running)
 {
     const run *r = &runs[0];
     jb_result result = JB_OK;
@@ -1112,21 +1239,26 @@ static void without_vulkan(const char *device)
     POISONED(jb_vulkan_device, d);
 
     configure(&cfg.s, r, &c, jb_vulkan, 0, device);
+    c.versions[0] = backend;
+    c.versions[1] = running;
     jb = jb_create(&cfg.s, &result);
-    check("jb_create without the device", jb == NULL, 1);
-    check("its result", result, JB_ERROR_UNSUPPORTED);
-    check("the reason is logged", c.logs > 0, 1);
-    check("allocations left", c.live, 0);
+    check(backend ? "a context on a backend of another release" : "a context on Vulkan",
+          jb != NULL, 0);
+    check("jb_create's result", result, JB_ERROR_UNSUPPORTED);
+    check("the reason is logged", backend ? c.named > 0 : c.logs > 0, 1);
     jb_destroy(jb);
+    check("allocations left", c.live, 0);
 
     configure(&cfg.s, r, &c, jb_vulkan, 1, device);
+    c.versions[0] = backend;
+    c.versions[1] = running;
     jb = jb_create(&cfg.s, &result);
     check("jb_create with backend_fallback", result, JB_OK);
     if (jb == NULL)
         return;
     check("jb_backend", jb_backend(jb), JB_BACKEND_SOFTWARE);
     check_str("jb_backend_name", jb_backend_name(jb), "software");
-    check("the reason is logged", c.logs > 0, 1);
+    check("the reason is logged", backend ? c.named > 0 : c.logs > 0, 1);
     check("jb_vulkan_context_device", jb_vulkan_context_device(jb, &d.s), JB_ERROR_UNSUPPORTED);
     destroy(jb, &c);
 }
@@ -1211,7 +1343,7 @@ int main(int argc, char **argv)
         static device_list list;
         int preferred = devices(&list);
 
-        without_vulkan("no device has this name");
+        without_vulkan("no device has this name", NULL, NULL);
         if (preferred >= 0)
             draw_all(&list.d[preferred], dir);
     } else if (strcmp(mode, "fallback") == 0) {
@@ -1220,9 +1352,19 @@ int main(int argc, char **argv)
 
         check("jb_vulkan_devices", jb_vulkan_devices(&d.s, 1, &r), 0);
         check("jb_vulkan_devices' result", r, JB_ERROR_UNSUPPORTED);
-        without_vulkan(NULL);
+        without_vulkan(NULL, NULL, NULL);
+    } else if (strcmp(mode, "skew") == 0) {
+        /* A usable device, so the refusal is not for want of Vulkan. */
+        static device_list list;
+        const char *backend = option(argc, argv, "--backend");
+        const char *running = option(argc, argv, "--running");
+        int preferred = devices(&list);
+
+        check("the libraries are of two releases", strcmp(backend, running) != 0, 1);
+        if (preferred >= 0)
+            without_vulkan(list.d[preferred].id, backend, running);
     } else {
-        printf("consumer: software, vulkan or fallback, not \"%s\"\n", mode);
+        printf("consumer: software, vulkan, fallback or skew, not \"%s\"\n", mode);
         return 2;
     }
     printf("%s %s: built with %s, running with %s: %d checks, %d failures\n", argv[0], mode,

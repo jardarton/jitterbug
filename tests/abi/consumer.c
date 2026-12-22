@@ -34,7 +34,8 @@
  *     and 0xA5 follows it in memory. So a field a later library reads,
  *     from padding or past the end, holds garbage, as it may in a real
  *     program that knows nothing of it. (Vertices, matrices and a mesh's
- *     arrays, which have no padding, are only set.)
+ *     arrays, which have no padding, are only set; the GTE's lamps, an
+ *     array, have it between them and not after.)
  *   - Every struct the library fills has 0xA5 after it, which must stay.
  *   - What the library draws and returns is compared with known hashes.
  *
@@ -410,10 +411,12 @@ static int make_assets(jb_context *jb, assets *a)
         untouched("after jb_texture", out.after);
         a->soft = out.s;
         check("jb_texture.owner", a->soft.owner == jb, 1);
-        check("jb_texture's size", a->soft.width * 1000 + a->soft.height, 32032);
+        check("jb_texture.width", a->soft.width, 32);
+        check("jb_texture.height", a->soft.height, 32);
     }
     {
         POISONED(jb_texture_desc, d);
+        POISONED(jb_texture, out);
 
         d.s.width = d.s.height = 16;
         d.s.depth = JB_TEX_4BIT;
@@ -422,8 +425,10 @@ static int make_assets(jb_context *jb, assets *a)
         d.s.repeat = 1;
         PAD(jb_texture_desc, d.s, depth, texels);
         TAIL(jb_texture_desc, d.s, repeat);
-        if (!ok(jb, "jb_texture_create at 4 bits", jb_texture_create(jb, &d.s, &a->tile)))
+        if (!ok(jb, "jb_texture_create at 4 bits", jb_texture_create(jb, &d.s, &out.s)))
             return 0;
+        untouched("after jb_texture", out.after);
+        a->tile = out.s;
         check("jb_texture.repeat", a->tile.repeat != 0, 1);
     }
     /* A cube: an array of each struct a mesh points to. */
@@ -796,26 +801,26 @@ static void stats(const jb_stats *s, const run *r)
     check("jb_stats.culled_outside", s->culled_outside, 0);
     check("jb_stats.dropped_full", s->dropped_full, 0);
     check("jb_stats.empty", s->empty >= 0, 1);
-    check("jb_stats.faces_recorded and empty", s->faces_recorded + s->empty, s->faces);
-    check("jb_stats.faces_clipped", s->faces_clipped >= 0 && s->faces_clipped <= s->faces_recorded,
-          1);
+    check("jb_stats.faces_recorded and empty", (long long)s->faces_recorded + s->empty, s->faces);
+    check("jb_stats.faces_clipped", s->faces_clipped, 0);
     /* Edges far longer than the thresholds. */
     check("jb_stats.faces_subdivided",
           s->faces_subdivided > 0 && s->faces_subdivided <= s->faces_recorded, 1);
-    check("jb_stats.billboards_clipped", s->billboards_clipped == 0 || s->billboards_clipped == 1,
-          1);
-    check("jb_stats.lines3d_clipped", s->lines3d_clipped == 0 || s->lines3d_clipped == 1, 1);
+    /* Wholly in view too. */
+    check("jb_stats.billboards_clipped", s->billboards_clipped, 0);
+    check("jb_stats.lines3d_clipped", s->lines3d_clipped, 0);
     check("jb_stats.records_limit", s->records_limit, records);
     check("jb_stats.records", s->records <= s->records_limit, 1);
     check("jb_stats.records, by layer",
           (long long)s->records_background + s->records_scene + s->records_overlay, s->records);
     /* At least one for each draw or face recorded. */
     check("jb_stats.records_background", s->records_background >= 1, 1);
-    check("jb_stats.records_scene", s->records_scene >= s->faces_recorded + 2, 1);
+    check("jb_stats.records_scene", s->records_scene >= (long long)s->faces_recorded + 2, 1);
     check("jb_stats.records_overlay", s->records_overlay >= 5, 1);
     check("jb_stats.buckets", s->buckets, buckets);
+    /* The cubes are far apart in depth. */
     check("jb_stats.bucket_nearest and bucket_farthest",
-          0 <= s->bucket_nearest && s->bucket_nearest <= s->bucket_farthest &&
+          0 <= s->bucket_nearest && s->bucket_nearest < s->bucket_farthest &&
               s->bucket_farthest < s->buckets,
           1);
 }
@@ -854,12 +859,20 @@ static void refusal(jb_context *jb, const calls *c)
     check("jb_check again", jb_check(jb, NULL), JB_OK);
 }
 
-static void described(jb_context *jb, const run *r)
+/* What the debug records of a frame say of it, for its jb_stats. */
+typedef struct tally {
+    long long faces, clipped, subdivided, lines_clipped, records, scene_records;
+    int nearest, farthest, split; /* split: a face in more than one bucket */
+} tally;
+
+static void described(jb_context *jb, const run *r, tally *sum)
 {
     uint64_t h = FNV_START;
     uint32_t id, count = jb_debug_record_count(jb);
     int labelled = 0;
 
+    memset(sum, 0, sizeof *sum);
+    sum->nearest = sum->farthest = -1;
     for (id = 1; id <= count; ++id) {
         POISONED(jb_debug_draw, d);
 
@@ -881,9 +894,45 @@ static void described(jb_context *jb, const run *r)
         h = hash_int(h, d.s.flags);
         h = hash_int(h, d.s.layer);
         check("jb_debug_draw.records", d.s.records >= 1, 1); /* as jb_stats' */
+        sum->records += d.s.records;
+        if (d.s.kind == JB_DEBUG_MESH_FACE) {
+            ++sum->faces;
+            sum->clipped += (d.s.flags & JB_DEBUG_CLIPPED) != 0;
+            sum->subdivided += (d.s.flags & JB_DEBUG_SUBDIVIDED) != 0;
+            sum->split |= (d.s.flags & JB_DEBUG_BUCKETS) != 0;
+        }
+        if (d.s.kind == JB_DEBUG_LINE3D)
+            sum->lines_clipped += (d.s.flags & JB_DEBUG_CLIPPED) != 0;
+        if (d.s.layer == -1) {
+            sum->scene_records += d.s.records;
+            if (sum->nearest < 0 || d.s.bucket < sum->nearest)
+                sum->nearest = d.s.bucket;
+            if (d.s.bucket > sum->farthest)
+                sum->farthest = d.s.bucket;
+        }
     }
     check("faces labelled \"cube\"", labelled, 12);
     hash_is(r->name, "debug records", h);
+}
+
+/* The counts of the frame described: what its debug records add up to,
+   however many records a shape takes. */
+static void stats_described(const jb_stats *s, const tally *sum)
+{
+    check("jb_stats.faces_recorded, described", s->faces_recorded, sum->faces);
+    check("jb_stats.faces_clipped, described", s->faces_clipped, sum->clipped);
+    check("jb_stats.faces_subdivided, described", s->faces_subdivided, sum->subdivided);
+    check("jb_stats.lines3d_clipped, described", s->lines3d_clipped, sum->lines_clipped);
+    check("jb_stats.records, described", s->records, sum->records);
+    check("jb_stats.records_scene, described", s->records_scene, sum->scene_records);
+    /* A face in more than one bucket is described by its first. */
+    if (sum->split) {
+        check("jb_stats.bucket_nearest, described", s->bucket_nearest <= sum->nearest, 1);
+        check("jb_stats.bucket_farthest, described", s->bucket_farthest >= sum->farthest, 1);
+    } else {
+        check("jb_stats.bucket_nearest, described", s->bucket_nearest, sum->nearest);
+        check("jb_stats.bucket_farthest, described", s->bucket_farthest, sum->farthest);
+    }
 }
 
 /* frame_scene in each blend mode, taken through frames in flight, two at a
@@ -893,6 +942,7 @@ static void in_flight(jb_context *jb, const run *r, const assets *a, const uint6
     const int width = r->frame_width * r->scale, height = r->height * r->scale;
     const size_t n = (size_t)width * (size_t)height;
     int blend = JB_BLEND_NONE, taken = 0, pending = 0;
+    tally sum;
 
     check("jb_frame_pending at first", jb_frame_pending(jb), 0);
     check("jb_frame_ready with none pending", jb_frame_ready(jb), 0);
@@ -906,7 +956,7 @@ static void in_flight(jb_context *jb, const run *r, const assets *a, const uint6
             frame_scene(jb, a, blend);
             ok(jb, "jb_end_frame", jb_end_frame(jb));
             if (blend == JB_BLEND_SUB)
-                described(jb, r);
+                described(jb, r, &sum);
             if (!ok(jb, "jb_frame_submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH | JB_SUBMIT_IDS)))
                 return;
             ++blend;
@@ -932,6 +982,8 @@ static void in_flight(jb_context *jb, const run *r, const assets *a, const uint6
         check("the frame in flight is jb_frame's",
               fnv(FNV_START, f.s.rgba, n * 4) == frames[taken], 1);
         check("jb_frame_result.stats", f.s.stats->frame, JB_BLEND_QUARTER + 2 + taken);
+        if (taken == JB_BLEND_SUB)
+            stats_described(f.s.stats, &sum);
         check("jb_frame_result.projection", f.s.projection->frame_width, width);
         if (taken < JB_BLEND_SUB) {
             points("jb_frame_result.depth", f.s.depth);
@@ -1253,8 +1305,8 @@ static void without_vulkan(const char *device, const char *backend, const char *
     c.versions[0] = backend;
     c.versions[1] = running;
     jb = jb_create(&cfg.s, &result);
-    check("jb_create with backend_fallback", result, JB_OK);
-    if (jb == NULL)
+    if (!check("jb_create's result with backend_fallback", result, JB_OK) ||
+        !check("a context with backend_fallback", jb != NULL, 1))
         return;
     check("jb_backend", jb_backend(jb), JB_BACKEND_SOFTWARE);
     check_str("jb_backend_name", jb_backend_name(jb), "software");
@@ -1279,8 +1331,8 @@ static void draw_all(const jb_vulkan_device *device, const char *dir)
 
         configure(&cfg.s, r, &c, device ? jb_vulkan : NULL, 0, device ? device->id : NULL);
         jb = jb_create(&cfg.s, &result);
-        if (jb == NULL || result != JB_OK) {
-            check("jb_create", result, JB_OK);
+        if (!check("jb_create's result", result, JB_OK) ||
+            !check("a context", jb != NULL, 1)) {
             printf("%s: no context at %s: %s\n", t.where, r->name, c.last);
             continue;
         }

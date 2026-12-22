@@ -19,7 +19,10 @@
 # Before 1.0 the soname has the minor version, so the loader would refuse
 # a later minor's library: names of 0.x a program needs are made here,
 # links to the libraries under test. From 1.0 on the loader finds
-# libjitterbug.so.1 by itself, or the check fails.
+# libjitterbug.so.1 by itself, or the check fails. It searches one
+# directory, with CORE's names for libjitterbug and VK's for
+# libjitterbug_vk: an install has both, and CORE's libjitterbug_vk must
+# not be found.
 #
 # Exit status: the program's (consumer.c), or 100 when it was not run.
 set -euo pipefail
@@ -31,6 +34,8 @@ if [ "${1:-}" = --own ]; then own=1; shift; fi
 program=$1 built=$2
 core=$(realpath -e "$3/lib/libjitterbug.so")
 vk=$(realpath -e "$4/lib/libjitterbug_vk.so")
+core_names=("$(realpath "$3/lib")"/libjitterbug.so*)
+vk_names=("$(realpath "$4/lib")"/libjitterbug_vk.so*)
 running=$3 backend=$4
 shift 4
 
@@ -52,18 +57,19 @@ version() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/names" "$work/home"
+ln -s "${core_names[@]}" "${vk_names[@]}" "$work/names/"
 dynamic=$(readelf -dW "$program")
 for name in jitterbug jitterbug_vk; do
   [ $name = jitterbug ] && new=$core || new=$vk
   needed=$(sed -nE "s/.*\(NEEDED\).*\[(lib$name\.so[^]]*)\].*/\1/p" <<<"$dynamic")
   [ -n "$needed" ] || refuse "$program does not need lib$name"
   case $needed in
-  lib$name.so.0.*) ln -s "$new" "$work/names/$needed" ;;
+  lib$name.so.0.*) ln -sf "$new" "$work/names/$needed" ;;
   esac
 done
 
 for mode; do
-  run=(env LD_BIND_NOW=1 "LD_LIBRARY_PATH=$work/names:${core%/*}:${vk%/*}" "HOME=$work/home")
+  run=(env LD_BIND_NOW=1 "LD_LIBRARY_PATH=$work/names" "HOME=$work/home")
   case $mode in
   vulkan | skew)
     run+=("JB_VULKAN_LOADER=$VULKAN_LOADER" "VK_DRIVER_FILES=$LAVAPIPE_ICD"

@@ -127,7 +127,8 @@ endfunction()
 # jb_imports(<out>): the jb_ and jbi_ names a shared library leaves for
 # another to define; a DLL's, everything it imports from libjitterbug.dll
 # (or jitterbug.dll), "\t00094490  <none>  0000  jb_backend" under its
-# "DLL Name:".
+# "DLL Name:". One by number, "\t00006050     85  <none> <none>", is
+# "ordinal-85", which no list has: only names are kept between releases.
 function(jb_imports out)
   set(_names "")
   if(_dll)
@@ -139,6 +140,9 @@ function(jb_imports out)
       elseif(_from MATCHES "^(lib)?jitterbug[^_]*\\.dll$"
              AND _l MATCHES "^\t[0-9a-f]+ +[^ ]+ +[0-9a-f]+ +([^ \r]+)")
         list(APPEND _names "${CMAKE_MATCH_1}")
+      elseif(_from MATCHES "^(lib)?jitterbug[^_]*\\.dll$"
+             AND _l MATCHES "^\t[0-9a-f]+ +([0-9]+) +<none>")
+        list(APPEND _names "ordinal-${CMAKE_MATCH_1}")
       endif()
     endforeach()
   else()

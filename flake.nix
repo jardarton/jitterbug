@@ -1086,7 +1086,7 @@
             # The breaks.
             job $must_fail 1 'jb_draw_mesh_ex: planted 0xa5a5a5a5 is not 0' \
               $run ./old-c99 $base ${planted "tail-field-read"} $new software
-            job $must_fail 1 'hash "1x console blend 1"' \
+            job $must_fail 1 'hash "1x console blend 1": 0x[0-9a-f]+ is not the known one' \
               $run ./old-c99 $base ${planted "blend-mapping"} $new software
             job $must_fail 1 'written past the last device' \
               $run ./old-c99 $base $new ${planted "vk-field"} vulkan

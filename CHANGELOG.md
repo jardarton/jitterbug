@@ -11,6 +11,7 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 ### Changed
 
 - **`JB_CALL`, the API's calling convention (`include/jitterbug.h`, `include/jitterbug_vk.h`):** every function and callback type now says `JB_CALL`, which is `__cdecl` on Windows and nothing elsewhere. Programs built with the default convention need no change. A Windows program built with another default (MSVC's `/Gv` or `/Gz`) must put `JB_CALL` on its own callbacks. No signature changes otherwise, and the Linux libraries' code is byte-identical.
+- **Version (`include/jitterbug.h`):** bumped to `0.10.0` (shared-library soversion `0.10`, so a program linked with the 0.9 shared libraries must be rebuilt or relinked; CMake's `find_package(jitterbug 0.9)` does not accept it).
 
 ### Added
 

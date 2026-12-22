@@ -40,8 +40,54 @@ if(CMAKE_CXX_COMPILER)
     endif()
   endif()
   add_test(NAME header_cxx COMMAND test_header_cxx)
+  # abi_layout_cxx: abi_layout (below) as C++11.
+  add_executable(test_abi_layout_cxx abi_layout_cxx.cpp)
+  set_target_properties(test_abi_layout_cxx PROPERTIES
+    CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  target_include_directories(test_abi_layout_cxx PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(test_abi_layout_cxx PRIVATE jitterbug)
+  if(NOT MSVC)
+    target_compile_options(test_abi_layout_cxx PRIVATE -Wall -Wextra -pedantic-errors
+      -Werror=missing-field-initializers $<$<BOOL:${JB_WERROR}>:-Werror>)
+    if(JB_SANITIZE)
+      target_compile_options(test_abi_layout_cxx PRIVATE -fsanitize=address,undefined)
+      target_link_options(test_abi_layout_cxx PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME abi_layout_cxx COMMAND test_abi_layout_cxx)
 else()
   message(STATUS "No C++ compiler: skipping the header_cxx test")
+endif()
+
+# abi_layout: the layouts, constants and signatures compiled into programs
+# (abi_layout.c; its tables, abi/tables.h, are made by abi/tables.py).
+# jitterbug_vk's functions are only declared, so it needs no JB_VULKAN.
+#   abi_layout_bites_*  the compiler refuses the test, with the message
+#                       meant to say so, once the headers are changed in a
+#                       way that breaks compiled programs
+#                       (abi/layout_bites.cmake)
+add_executable(test_abi_layout abi_layout.c)
+set_target_properties(test_abi_layout PROPERTIES
+  C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_include_directories(test_abi_layout PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_abi_layout PRIVATE jitterbug jb_build_flags)
+if(NOT MSVC)
+  target_compile_options(test_abi_layout PRIVATE -Werror=missing-field-initializers)
+endif()
+add_test(NAME abi_layout COMMAND test_abi_layout)
+if(NOT MSVC AND NOT EMSCRIPTEN)
+  foreach(_jb_bite tail_field field_type blend_values signature handshake)
+    set(_jb_n abi_layout_bites_${_jb_bite})
+    set(_jb_args -DBITE=${_jb_bite} -DSOURCE=${PROJECT_SOURCE_DIR})
+    add_test(NAME ${_jb_n} COMMAND ${CMAKE_COMMAND} ${_jb_args} -DCC=${CMAKE_C_COMPILER}
+      -DUNIT=abi_layout.c -DWORK=${CMAKE_CURRENT_BINARY_DIR}/${_jb_n}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/layout_bites.cmake)
+    if(CMAKE_CXX_COMPILER)
+      add_test(NAME ${_jb_n}_cxx COMMAND ${CMAKE_COMMAND} ${_jb_args} -DCC=${CMAKE_CXX_COMPILER}
+        -DUNIT=abi_layout_cxx.cpp -DWORK=${CMAKE_CURRENT_BINARY_DIR}/${_jb_n}_cxx
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/layout_bites.cmake)
+    endif()
+  endforeach()
 endif()
 
 # assumptions: what src/core/assumptions.c asserts when it is compiled,

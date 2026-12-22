@@ -156,8 +156,23 @@ ABI_MACRO(JB_GP0_MASK(0, 1), uint32_t, 0xe6000002u)
 ABI_MACRO(JB_GP0_MASK(2, 2), uint32_t, 0xe6000003u)
 ABI_MACRO(JB_GP0_MASK(0, 0), uint32_t, 0xe6000000u)
 
-/* jb_result crosses the ABI by value and through pointers, as an int. */
+/* jb_result crosses the ABI by value and through pointers, as an int. Its
+   values and JB_STATS_RESULTS are in the table; and it never gains one
+   (the size of jb_stats.refused_results is compiled into programs), which
+   -Werror=switch checks here. */
 ABI_ASSERT(sizeof(jb_result) == 4 && ABI_ALIGNOF(jb_result) == 4, "the size of jb_result")
+static int abi_is_result(jb_result result)
+{
+    switch (result) {
+    case JB_OK:
+    case JB_ERROR_INVALID_ARGUMENT:
+    case JB_ERROR_OUT_OF_MEMORY:
+    case JB_ERROR_UNSUPPORTED:
+    case JB_ERROR_DEVICE_LOST:
+        return 1;
+    }
+    return 0;
+}
 
 /* The handshake between a core and a backend library of two releases. */
 #define ABI_REQUEST(field, type, at)                                                              \
@@ -194,5 +209,5 @@ int main(void)
         printf("abi_layout: %d functions without an address\n", missing);
     printf("abi_layout: %d structs (%s layouts), %d functions\n",
            (int)(sizeof zeroed / sizeof zeroed[0]), ABI_TARGET, n);
-    return missing != 0;
+    return missing != 0 || !abi_is_result(JB_OK);
 }

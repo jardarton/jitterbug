@@ -15,7 +15,7 @@ if(UNIT MATCHES "\\.cpp$")
 endif()
 function(compile rc out)
   execute_process(COMMAND ${CMAKE_COMMAND} -E env LC_ALL=C "${CC}" ${_std} -fsyntax-only
-      -Werror=missing-field-initializers "-I${WORK}/include" "-I${WORK}/src"
+      -Werror=missing-field-initializers -Werror=switch "-I${WORK}/include" "-I${WORK}/src"
       "${SOURCE}/tests/${UNIT}"
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _out)
   set(${rc} "${_rc}" PARENT_SCOPE)
@@ -49,6 +49,9 @@ elseif(BITE STREQUAL "blend_values")
   edit(include/jitterbug.h "JB_BLEND_HALF = 1," "JB_BLEND_HALF = 2,")
   edit(include/jitterbug.h "JB_BLEND_ADD = 2," "JB_BLEND_ADD = 1,")
   set(_expect "the value of JB_BLEND_HALF")
+elseif(BITE STREQUAL "sixth_result")
+  edit(include/jitterbug.h "JB_ERROR_DEVICE_LOST = 4 " "JB_ERROR_DEVICE_LOST = 4, JB_ERROR_LATER = 5 ")
+  set(_expect "enumeration value '?JB_ERROR_LATER'? not handled in switch")
 elseif(BITE STREQUAL "signature")
   edit(include/jitterbug.h "jb_draw_mesh_ex\\(jb_context \\*jb,[ \n]+const jb_mesh_draw \\*draw\\)"
     "jb_draw_mesh_ex(jb_context *jb, jb_mesh_draw *draw)")

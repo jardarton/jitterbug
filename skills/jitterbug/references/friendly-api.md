@@ -144,7 +144,8 @@ static int render_cutout_overlay(void)
     textures (separate CLUTs) for variants within a frame.
   - `jb_mesh_load`/`jb_mesh_load_mem` copy the file's arrays and the
     `jb_texture` handles for its slots, not texture contents; the bound
-    textures must stay live for every frame that draws the mesh.
+    textures must stay live for every frame that draws the mesh, or it
+    shows whatever their place in VRAM holds.
 - `jb_texture_destroy(jb, &tex)` returns VRAM space to the placer. A draw with a
   destroyed texture is not refused: it shows what that VRAM holds by then.
 - `jb_vram_reserve(jb, x, y, w, h)` permanently keeps the placer out of a VRAM

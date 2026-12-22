@@ -18,7 +18,8 @@
 # A definition without JB_CALL takes its prototype's in clang and GCC, and
 # is an error in MSVC with /Gv (C2373): those are looked for by their text.
 #
-# Exit status: 1 for a JB_CALL that is missing, 2 when it cannot tell.
+# Exit status: 1 for a JB_CALL that is missing, or a source that does not
+# compile for any other reason; 2 when it cannot tell.
 set -euo pipefail
 
 [ $# -ge 2 ] || { echo "usage: convention.sh CLANG SOURCE FLAG..." >&2; exit 2; }
@@ -43,17 +44,30 @@ for source in "${sources[@]}" tests/abi_layout.c; do
     missing=1
 done
 
+# Every definition, over line ends: what stands before its name must be
+# JB_CALL. A Vulkan function has two, src/vk/stub.c's too; any other number
+# is one not recognised.
 functions=0
-while read -r name; do
-  # From the start of a line, and not a call or a prototype.
-  definitions=$(grep -nE "^[a-z].*[ *]$name\(" src/*/*.c | grep -v ';$' || true)
-  [ -n "$definitions" ] || { echo "convention.sh: no definition of $name" >&2; exit 2; }
-  if without=$(grep -vE "[ *]JB_CALL $name\(" <<<"$definitions"); then
-    echo "defined without JB_CALL: $without"
-    missing=1
-  fi
-  functions=$((functions + 1))
-done < <(cat tests/abi/jitterbug.symbols tests/abi/jitterbug_vk.symbols)
+for source in "${sources[@]}"; do
+  mkdir -p "$work/text/${source%/*}"
+  tr '\n' ' ' <"$source" >"$work/text/$source"
+done
+for list in jitterbug:1 jitterbug_vk:2; do
+  while read -r name; do
+    definitions=$(cd "$work/text" &&
+      grep -roE "[A-Za-z0-9_]+[ *]+$name *\([^(){};]*\) *\{" src || true)
+    count=$(grep -c . <<<"$definitions" || true)
+    if [ "$count" != "${list#*:}" ]; then
+      echo "convention.sh: $count definitions of $name, not ${list#*:}" >&2
+      exit 2
+    fi
+    if without=$(grep -vE ":JB_CALL +$name" <<<"$definitions"); then
+      echo "defined without JB_CALL: $without"
+      missing=1
+    fi
+    functions=$((functions + 1))
+  done <"tests/abi/${list%:*}.symbols"
+done
 [ $functions -gt 0 ] || { echo "convention.sh: no functions listed" >&2; exit 2; }
 
 [ $missing = 0 ] || exit 1

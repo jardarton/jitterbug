@@ -25,12 +25,13 @@ renderer with deterministic output and no global state.
   order), 3D scene (far-to-near buckets, call order per bucket), then overlay
   (call order) and shows the buffer -> `jb_frame` or `jb_frame_save_png` (or
   `jb_frame_submit` / `jb_frame_get` for frames in flight on Vulkan).
-- **Sticky errors:** A failing call returns its `jb_result`, and the context
-  latches the *first* failure until `jb_check(jb, &detail)` or `jb_end_frame`
+- **Sticky errors:** A failing call returns its `jb_result` (`jb_frame` and
+  the other calls that return pointers: `NULL`), and the context, unless the
+  call takes it `const`, latches the *first* failure until `jb_check(jb, &detail)` or `jb_end_frame`
   takes it. Check `jb_begin_frame` itself: its first call allocates the
   frame's records and can fail, and `jb_end_frame` without a begun frame
   returns its own `JB_ERROR_INVALID_ARGUMENT` ("no frame begun"), leaving the
-  cause latched for `jb_check`. Once a frame has begun, draws can go unchecked:
+  sticky error to `jb_check`. Once a frame has begun, draws can go unchecked:
   `jb_end_frame` returns their first failure, `jb_error_string(jb)` its
   detail. Nothing aborts, and nothing prints (but Vulkan validation messages,
   when `JB_VULKAN_VALIDATION=1` and there is no log).

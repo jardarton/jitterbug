@@ -141,7 +141,7 @@
 
       # The sources the builds see (only git-tracked files reach the flake),
       # without the pages' browser tests: only browserCheck runs those, so an
-      # edit to one rebuilds nothing else.
+      # edit to one rebuilds none of these builds.
       src = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.difference (lib.fileset.unions [

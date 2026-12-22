@@ -12,10 +12,10 @@ What to change:
 
 - **The version you ask for:** `find_package(jitterbug 0.9)` becomes `find_package(jitterbug 0.10)`, and `GIT_TAG` becomes `v0.10.0`. Then rebuild: the shared libraries are now `libjitterbug.so.0.10` and `libjitterbug_vk.so.0.10` (`libjitterbug.0.10.dylib` and `libjitterbug_vk.0.10.dylib` on macOS), and a program built with 0.9 does not find them. Update both libraries together.
 - **A check of `jb_version() == JB_VERSION`:** earlier headers suggested it, but it refuses every later patch release. Use `jb_version() >> 8 == JB_VERSION >> 8` instead. From 1.0 the rule is the same major version, and not older.
-- **Callbacks in a Windows program built with `/Gv` or `/Gz`:** put `JB_CALL` on your `log`, `alloc` and `free` functions. With the default calling convention nothing changes.
+- **Windows programs built with `/Gv` or `/Gz`:** put `JB_CALL` on your `log`, `alloc` and `free` functions, and in your own types of pointers to jitterbug's functions (`jb_vec3 (JB_CALL *cross)(jb_vec3, jb_vec3)`). With the default calling convention nothing changes.
 - **Callbacks that break the rules now written down:** a callback must not call jitterbug (except `jb_version`, `jb_version_string` and `jb_result_string`), and must not leave through `longjmp` or a C++ exception. Both could already crash or lose errors in 0.9.4.
 
-What needs no change: all other source code, `.jbt` and `.jbm` files, and stored frame hashes.
+What needs no change: other calls into jitterbug, `.jbt` and `.jbm` files, and stored frame hashes.
 
 ### Fixed
 
@@ -23,7 +23,7 @@ What needs no change: all other source code, `.jbt` and `.jbm` files, and stored
 
 ### Changed
 
-- **`JB_CALL`, the API's calling convention (`include/jitterbug.h`, `include/jitterbug_vk.h`):** every function and callback type now says `JB_CALL`, which is `__cdecl` on Windows and nothing elsewhere. Programs built with the default convention need no change. A Windows program built with another default (MSVC's `/Gv` or `/Gz`) must put `JB_CALL` on its own callbacks. No signature changes otherwise, and the Linux libraries' code is byte-identical.
+- **`JB_CALL`, the API's calling convention (`include/jitterbug.h`, `include/jitterbug_vk.h`):** every function and callback type now says `JB_CALL`, which is `__cdecl` on Windows and nothing elsewhere. Programs built with the default convention need no change. A Windows program built with another default (MSVC's `/Gv` or `/Gz`) must put `JB_CALL` on its own callbacks and in its types of pointers to these functions. No signature changes otherwise, and on Linux and macOS `JB_CALL` is nothing.
 - **Version (`include/jitterbug.h`):** bumped to `0.10.0` (shared-library soversion `0.10`, so a program linked with the 0.9 shared libraries must be rebuilt or relinked; CMake's `find_package(jitterbug 0.9)` does not accept it).
 
 ### Added
@@ -45,13 +45,14 @@ What needs no change: all other source code, `.jbt` and `.jbm` files, and stored
   - how to check the library's version.
 - **Room for later releases:** struct layouts are fixed from 1.0, and later releases add calls, not fields. `jb_config` and `jb_mesh_draw` therefore no longer "grow at their end". Limits may rise, values refused today may be accepted later, and new kinds, flag bits and backend numbers may appear. An option may later exist on one backend only. `jb_result` keeps its five values.
 - **Corrected statements:**
-  - When `jb_begin_frame` fails, `jb_end_frame` returns its own `JB_ERROR_INVALID_ARGUMENT`, not that failure, which stays latched for `jb_check`.
+  - When `jb_begin_frame` fails and no frame is begun, `jb_end_frame` returns its own `JB_ERROR_INVALID_ARGUMENT`, not that failure, and leaves the sticky error to `jb_check`.
   - `jb_frame_save_png` ends the life of the pointer `jb_frame` returned.
   - `jb_frame` can also allocate for worker threads, such as after `jb_set_threads` raised their number.
   - A draw with a destroyed texture is not refused.
   - IDs from `jb_frame_ids` must be looked up before the next `jb_end_frame`.
   - A file that cannot be read returns `JB_ERROR_INVALID_ARGUMENT`, not out of memory.
-  - Out of memory can leave part of a draw recorded.
+  - A draw that fills the frame keeps the records it got, a polyline's first segments for example.
+  - `jb_frame`'s buffer can also grow for the reserved size at a new scale, not only for a larger frame.
   - Vulkan validation messages go to `stderr` when there is no log.
   - A failure of `jb_vulkan_context_device` is not latched.
 

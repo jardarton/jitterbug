@@ -54,14 +54,15 @@
  * process made by fork cannot use its parent's contexts, nor destroy them:
  * the worker threads are not in it.
  *
- * Errors: calls that can fail return a jb_result. Nothing aborts, and
- * nothing is printed, except Vulkan validation messages that were asked
- * for with no log to take them (JB_VULKAN_VALIDATION, jitterbug_vk.h); the
- * log callback, when set, receives every error message and a few warnings.
+ * Errors: most calls that can fail return a jb_result; the others say how
+ * they show a failure (jb_frame returns NULL). Nothing aborts, and nothing
+ * is printed, except Vulkan validation messages that were asked for with
+ * no log to take them (JB_VULKAN_VALIDATION, jitterbug_vk.h); the log
+ * callback, when set, receives every error message and a few warnings.
  * jb_error_string gives the detail of the last failed call on a context,
  * and the context also keeps the first failure until it is taken
  * (jb_check, jb_end_frame), so a program can check once a frame instead of
- * after every call.
+ * after every call. A call that takes the context const does neither.
  *
  * Pointers: a call reads what its arguments point to before it returns,
  * and keeps no pointer to it, unless its description says otherwise
@@ -81,10 +82,11 @@
  * perhaps inside a UTF-8 character, so not every string is valid UTF-8.
  *
  * Later releases: before 1.0 any minor release may change the API and the
- * ABI. From 1.0 until 2.0 every call, struct layout and constant stays as
- * it is, but for limits, which may rise, never fall. What is new comes as
- * new calls and structs, not as new fields, and a value, flag or size one
- * release refuses may be accepted by a later one. A later release may also
+ * ABI. From 1.0 until 2.0 every function's signature, struct's layout and
+ * constant's value stays as it is, but for the version numbers and for
+ * limits, which may rise, never fall. What is new comes as new calls and
+ * structs, not as new fields, and a value, flag or size one release
+ * refuses may be accepted by a later one. A later release may also
  * return a kind, a backend number or a flag bit this header does not have:
  * ignore flag bits you do not know, and take an unknown kind for
  * "something else". jb_result is the exception: it gains no value.
@@ -122,8 +124,10 @@ extern "C" {
 /* JB_CALL is the calling convention of every function here and of the
  * callbacks a program passes in. It matters only to a Windows program built
  * with a default other than __cdecl (MSVC's /Gv or /Gz), which must put
- * JB_CALL on its own callbacks:
- *     static void JB_CALL on_log(void *user, const char *message) */
+ * JB_CALL on its own callbacks, and in its own types of pointers to these
+ * functions (as for GetProcAddress):
+ *     static void JB_CALL on_log(void *user, const char *message)
+ *     jb_vec3 (JB_CALL *cross)(jb_vec3 a, jb_vec3 b) = jb_vec3_cross; */
 #ifdef _WIN32
 #define JB_CALL __cdecl
 #else
@@ -148,8 +152,8 @@ JB_API const char *JB_CALL jb_version_string(void);
 typedef enum jb_result {
     JB_OK = 0,
     JB_ERROR_INVALID_ARGUMENT = 1, /* a bad argument or file, or a call at a wrong time */
-    JB_ERROR_OUT_OF_MEMORY = 2,    /* no memory, or no room (VRAM, a full frame); nothing
-                                      changed, except as the call says */
+    JB_ERROR_OUT_OF_MEMORY = 2,    /* no memory, or no room (VRAM, or a full frame, which
+                                      keeps what a draw had recorded: Capacity) */
     JB_ERROR_UNSUPPORTED = 3,      /* a valid request this build can't do */
     JB_ERROR_DEVICE_LOST = 4       /* the backend's device failed (jb_check) */
 } jb_result;
@@ -166,7 +170,8 @@ typedef struct jb_context jb_context;
  * and sets jb_error_string as always; the context also latches the first
  * such failure, its result and its detail, and keeps it (later failures do
  * not replace it) until it is taken. (Not so a call that takes the context
- * const, such as jb_frame_projection: it only returns its result.)
+ * const, such as jb_frame_projection: it only returns its result, and
+ * leaves jb_error_string as it was.)
  * jb_check takes it: it returns that result, or JB_OK if no call has
  * failed since it was last taken, and clears it. *detail (when detail is
  * not NULL) gets its detail, "" with JB_OK; the text belongs to the
@@ -187,8 +192,8 @@ typedef struct jb_context jb_context;
  * else is latched, jb_check and jb_end_frame return JB_ERROR_DEVICE_LOST,
  * which stays as the failure does. The context draws nothing more; every
  * other call still returns as before and is harmless (reads give zeros,
- * jb_frame a black frame), jb_set_scale, jb_set_depth_export and
- * jb_set_debug_ids fail with JB_ERROR_DEVICE_LOST, and jb_destroy frees
+ * jb_frame a black frame), jb_set_scale, jb_set_depth_export and a change
+ * of jb_set_debug_ids fail with JB_ERROR_DEVICE_LOST, and jb_destroy frees
  * it. A program that wants to go on drawing makes a
  * new context (on the same backend, or with jb_config.backend NULL on the
  * software one). The software backend never fails this way.
@@ -212,14 +217,15 @@ JB_API jb_result JB_CALL jb_check(jb_context *jb, const char **detail);
  *     context, except jb_version, jb_version_string and jb_result_string.
  *   - A callback must return normally: no longjmp and no C++ exception may
  *     leave it.
- *   - While log runs, worker threads may still be reading what the call
- *     was given (a mesh, say), so log must not change it.
+ *   - While any of them runs, worker threads may still be reading what the
+ *     call was given (a mesh, say), so a callback must not change, move or
+ *     free that.
  *   - They are JB_CALL functions (above), which matters in a Windows
  *     program built with /Gv or /Gz.
  */
 
-/* A message from the library, without a trailing newline: text for people,
- * whose wording may change in any release. It is valid only until the
+/* A message from the library, which adds no newline at its end: text for
+ * people, whose wording may change in any release. It is valid only until the
  * callback returns: copy it to keep it. */
 typedef void (JB_CALL *jb_log_fn)(void *user, const char *message);
 
@@ -512,7 +518,8 @@ JB_API const char *JB_CALL jb_backend_name(const jb_context *jb);
 JB_API void JB_CALL jb_destroy(jb_context *jb);
 
 /*
- * The detail of the most recent call on this context that failed, such as
+ * The detail of the most recent call that failed on this context (but for
+ * calls that take it const, which leave this alone: jb_check), such as
  * "jb_gp0: words is NULL but count is 3"; "" if none has. Calls that
  * succeed leave it as it was. The text belongs to the context and stays
  * valid until its next failing call or jb_destroy. A long detail is cut to
@@ -530,9 +537,10 @@ JB_API const char *JB_CALL jb_error_string(const jb_context *jb);
  * kept; the scaled picture is made again from it, so what was drawn at
  * the old scale shows with 1x detail until it is drawn again, and
  * jb_frame's size becomes the display size times the new scale. The same
- * scale as now does nothing. Without memory for the new scale it is
- * JB_ERROR_OUT_OF_MEMORY and nothing changes: the context goes on at its
- * old scale with its picture as it was. The same, but
+ * scale as now does nothing (but fails on a failed device, as below).
+ * Without memory for the new scale it is JB_ERROR_OUT_OF_MEMORY and
+ * nothing changes: the context goes on at its old scale with its picture
+ * as it was. The same, but
  * JB_ERROR_UNSUPPORTED, when the backend's device cannot hold the new
  * scale's VRAM for another reason (on Vulkan, a limit of the device or the
  * driver refusing it; the log says which), and JB_ERROR_DEVICE_LOST once
@@ -1566,16 +1574,15 @@ JB_API void JB_CALL jb_gte_mul_vector(const jb_gte_matrix *m, const jb_gte_vec *
  * A 255.
  *
  * The pixels belong to the context and stay valid until the next jb_frame
- * or jb_frame_save_png, GP1(00h) or jb_destroy on it. Only a frame larger
- * than any before it needs a new buffer, and every call makes sure the
- * buffer also holds the frame's reserved size at the current scale
- * (jb_config.width and height, and the 16:9 width with
- * jb_config.widescreen), so that once jb_frame has been called at a scale,
- * switching widescreen needs none; nor does switching the frame alpha
- * mode, which keeps the frame's size. A large frame may also allocate a
- * little for the worker threads that share it, such as the first one after
- * jb_set_threads raised their number; without that memory it is made on
- * the calling thread, which is no error.
+ * or jb_frame_save_png, GP1(00h) or jb_destroy on it. The buffer grows
+ * only when it is too small for this frame, or for the frame's reserved
+ * size at the current scale (jb_config.width and height, and the 16:9
+ * width with jb_config.widescreen), whichever is larger. So once jb_frame
+ * has been called at a scale, switching widescreen needs no new buffer;
+ * nor does switching the frame alpha mode, which keeps the frame's size. A
+ * large frame may also allocate a little for the worker threads that share
+ * it, such as the first one after jb_set_threads raised their number;
+ * without that memory it is made on the calling thread, which is no error.
  *
  * Returns NULL, with *width and *height 0, for jb NULL or without memory
  * (JB_ERROR_OUT_OF_MEMORY, see jb_error_string). width and height may be
@@ -1681,12 +1688,12 @@ JB_API const uint8_t *JB_CALL jb_frame(jb_context *jb, int *width, int *height);
  * display (GP1(08h) bit 4) 0.0f everywhere, its picture covering, as its
  * A is 255; a failed device +INFINITY. The floats belong to the context
  * and stay valid until the next jb_frame_depth, GP1(00h),
- * jb_set_depth_export(jb, 0) or jb_destroy; as for jb_frame, only a
- * larger frame than any before (or than the reserved size at the scale)
- * allocates. With depth export off, or debug draw IDs on, it returns
- * NULL, with *width and *height 0, and that is no error: nothing is
- * latched. Without memory it returns the same, and JB_ERROR_OUT_OF_MEMORY
- * is latched (jb_check). width and height may be NULL.
+ * jb_set_depth_export(jb, 0) or jb_destroy; they are allocated only when
+ * their buffer must grow, as jb_frame's. With depth export off, or debug
+ * draw IDs on, it returns NULL, with *width and *height 0, and that is no
+ * error: nothing is latched. Without memory it returns the same, and
+ * JB_ERROR_OUT_OF_MEMORY is latched (jb_check). width and height may be
+ * NULL.
  */
 JB_API jb_result JB_CALL jb_set_depth_export(jb_context *jb, int on);
 JB_API const float *JB_CALL jb_frame_depth(jb_context *jb, int *width, int *height);
@@ -1868,10 +1875,12 @@ JB_API jb_result JB_CALL jb_png_write(const char *path, const uint8_t *rgba, int
  *     ... jb_draw_* and the rest of the friendly level ...
  *     if (jb_end_frame(jb) != JB_OK) report(jb_error_string(jb));
  *     if ((rgba = jb_frame(jb, &w, &h)) != NULL) present(rgba, w, h);
- * Check jb_begin_frame itself: when it fails there is no frame,
- * jb_end_frame returns JB_ERROR_INVALID_ARGUMENT for that, and the cause
- * stays latched for jb_check. Once a frame has begun its draws need no
- * checks: jb_end_frame returns the first failure (jb_check).
+ * Check jb_begin_frame itself: when it fails no frame is begun, and
+ * jb_end_frame then returns JB_ERROR_INVALID_ARGUMENT for that and leaves
+ * the sticky error to jb_check. (Called during a frame it fails too, and
+ * that frame goes on.) Once a frame has begun its draws need no checks:
+ * jb_end_frame returns the first failure since the sticky error was last
+ * taken (jb_check).
  *
  * What the friendly level also uses from before it: the structs of
  * Drawing (jb_poly, jb_line, jb_polyline, jb_rect, jb_texture) and its
@@ -1955,8 +1964,9 @@ JB_API jb_result JB_CALL jb_png_write(const char *path, const uint8_t *rgba, int
  *   (JB_ERROR_INVALID_ARGUMENT, and latched).
  *
  * Capacity: a frame holds jb_config.max_primitives records; a draw that
- * finds it full is dropped (all of it, or what did not fit of a clipped
- * one) and fails with JB_ERROR_OUT_OF_MEMORY, whose detail names
+ * needs more than are left keeps those it got (some segments of a
+ * polyline, faces of a mesh, characters of a text, or none), drops the
+ * rest and fails with JB_ERROR_OUT_OF_MEMORY, whose detail names
  * jb_config.max_primitives.
  *
  * Layers: jb_set_layer chooses where the 2D draws after it go,
@@ -2299,7 +2309,8 @@ JB_API jb_result JB_CALL jb_texture_load(jb_context *jb, const char *path, jb_te
  * value no primitive can have (vertices not 3 or 4, a blend mode, a
  * texture field, a colour above 0xFFFFFF, a texel coordinate outside
  * 0..255, a rectangle's w or h below 0, a polyline's v NULL or count below
- * 2), with nothing recorded; JB_ERROR_OUT_OF_MEMORY with the frame full.
+ * 2), with nothing recorded; JB_ERROR_OUT_OF_MEMORY with the frame full
+ * (Capacity).
  * Each call copies the struct and its texture. The texture window: a
  * textured primitive is drawn with no texture window, whatever the
  * console level set, except with a repeat texture (jb_texture_create):
@@ -3176,8 +3187,8 @@ typedef struct jb_mesh {
  * console's rasteriser interpolates) and the perspective-correct ones (in
  * view space), so each option draws them its own way.
  *
- * Errors, each with nothing recorded and the failure latched (jb_check):
- * JB_ERROR_INVALID_ARGUMENT for jb or the struct NULL, no frame begun, a
+ * Errors, each latched (jb_check): JB_ERROR_INVALID_ARGUMENT, with nothing
+ * recorded, for jb or the struct NULL, no frame begun, a
  * value out of range (below, and the mesh's, Scene geometry), a texture
  * with a field no primitive can have or a friendly field (u, v, width,
  * height, repeat) out of range for its page, or (GTE path) a model matrix,
@@ -3186,7 +3197,7 @@ typedef struct jb_mesh {
  * so a camera far from the origin or a tiny depth range does not refuse
  * them);
  * JB_ERROR_OUT_OF_MEMORY when the frame is full, with what was recorded
- * before kept (jb_config.max_primitives). Drawing nothing (all of it
+ * before kept (Capacity). Drawing nothing (all of it
  * culled) is JB_OK.
  */
 
@@ -3244,7 +3255,8 @@ JB_API jb_result JB_CALL jb_draw_mesh_ex(jb_context *jb, const jb_mesh_draw *dra
  *   one for each slot in order (texture_count must be the mesh's count of
  *   slots; textures may be NULL when it is 0), each copied: a material
  *   with slot k draws with the copy of textures[k] (the texture itself
- *   must stay live, as for any material). The mesh is checked as
+ *   must stay live to look as it should, as for any material:
+ *   jb_texture_destroy). The mesh is checked as
  *   jb_draw_mesh checks one, so a loaded mesh is never refused for its
  *   indices, colours or u, v (a draw can still refuse it for the GTE's
  *   limits). The file is not needed after the call.
@@ -3462,8 +3474,8 @@ JB_API jb_result JB_CALL jb_draw_line3d(jb_context *jb, const jb_line3d *line);
  *   JB_DEBUG_ID_NONE everywhere, a 24-bit display (GP1(08h) bit 4)
  *   JB_DEBUG_ID_CONSOLE. The values belong to the context and stay valid
  *   until the next jb_frame_ids, GP1(00h), jb_set_debug_ids(jb, 0) or
- *   jb_destroy; as for jb_frame, only a larger frame than any before (or
- *   than the reserved size at the scale) allocates. The values outlive
+ *   jb_destroy; they are allocated only when their buffer must grow, as
+ *   jb_frame's. The values outlive
  *   the descriptions: jb_debug_record describes the frame jb_end_frame
  *   ended last, so look IDs up before the next jb_end_frame; after it an
  *   old ID may name another draw, with JB_OK. NULL, with *width and
@@ -3756,8 +3768,7 @@ JB_API jb_result JB_CALL jb_frame_stats(jb_context *jb, jb_stats *out);
  *   and jb_frame_get then does not wait on a device. At most
  *   JB_FRAMES_IN_FLIGHT frames are pending. Memory for them (pixels, and
  *   the depths or IDs asked for) belongs to the context and is made by
- *   this call, as jb_frame's is: only for a frame larger than any before
- *   (or than the reserved size at the scale), in each of
+ *   this call, as jb_frame's is: only when a buffer must grow, in each of
  *   JB_FRAMES_IN_FLIGHT + 1 sets that frames take in turn, and now and
  *   then a little for the worker threads (jb_frame). Errors, with
  *   nothing submitted: jb NULL, flags other than JB_SUBMIT_DEPTH and

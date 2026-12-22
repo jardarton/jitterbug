@@ -82,16 +82,18 @@ def pointer_to(type_):
     return type_ + ("*" if type_.endswith("*") else " *")
 
 
-def zero(type_, structs, callbacks):
+def zero(type_, structs, callbacks, enums):
     """A full initialiser of type_: every member of every struct in it."""
     m = re.fullmatch(r"(.*?)\[(\d+)\]((?:\[\d+\])*)", type_)
     if m:
         element = m.group(1).strip() + m.group(3)
         of_struct = element in structs
-        return "{%s}" % ", ".join([zero(element, structs, callbacks)] *
+        return "{%s}" % ", ".join([zero(element, structs, callbacks, enums)] *
                                   (int(m.group(2)) if of_struct else 1))
     if type_ in structs:
-        return "{%s}" % ", ".join(zero(t, structs, callbacks) for _, t in structs[type_])
+        return "{%s}" % ", ".join(zero(t, structs, callbacks, enums) for _, t in structs[type_])
+    if type_ in enums:  # C++ converts no integer to an enum by itself
+        return "(%s)0" % type_
     return "NULL" if type_.endswith("*") or type_ in callbacks else "0"
 
 
@@ -114,18 +116,20 @@ def row(macro, *args):
 
 def tables():
     text = "".join(open(os.path.join(INCLUDE, h)).read() for h in HEADERS)
-    structs, callbacks, functions, enums = {}, {}, {}, []
+    structs, callbacks, functions, enums, enumerators = {}, {}, {}, set(), []
     for d in ast(INCLUDES):
         name = d.get("name", "")
         if d["kind"] == "RecordDecl" and name.startswith("jb_") and "inner" in d:
-            structs[name] = [(f["name"], f["type"]["qualType"].replace("struct ", ""))
+            structs[name] = [(f["name"], re.sub(r"\b(struct|enum) ", "", f["type"]["qualType"]))
                              for f in d["inner"] if f["kind"] == "FieldDecl"]
         elif d["kind"] == "TypedefDecl" and re.match(r"jb_\w+_fn$", name):
             callbacks[name] = d["type"]["qualType"]
+        elif d["kind"] == "TypedefDecl" and d["type"]["qualType"].startswith("enum "):
+            enums.add(name)
         elif d["kind"] == "FunctionDecl" and name.startswith("jb_"):
             functions[name] = d["type"]["qualType"]
         elif d["kind"] == "EnumDecl":
-            enums += [e["name"] for e in d["inner"] if e["kind"] == "EnumConstantDecl"]
+            enumerators += [e["name"] for e in d["inner"] if e["kind"] == "EnumConstantDecl"]
     if len(structs) != len(re.findall(r"^typedef struct \w+ \{", text, re.M)):
         sys.exit("a struct of the headers was not read")
 
@@ -133,9 +137,9 @@ def tables():
     # version is left out: the test pins its encoding, not its value.
     macros = [m for m in re.findall(
         r"^#define (JB_\w+) \S", clang(TARGETS64[0], INCLUDES, "-dM", "-E"), re.M)
-        if not re.match(r"JB_(VK_)?API$|JB_VERSION", m)]
+        if not re.match(r"JB_(VK_)?(API|CALL)$|JB_VERSION", m)]
     code = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    names = sorted((c for c in enums + macros if c.startswith("JB_")),
+    names = sorted((c for c in enumerators + macros if c.startswith("JB_")),
                    key=lambda c: re.search(r"\b%s\b" % c, code).start())
     probe = "".join("enum { value_%s = %s };\n__typeof__(%s) type_%s;\n" % (c, c, c, c)
                     for c in names)
@@ -184,7 +188,7 @@ def tables():
         out += [row("ABI_FIELD", s, f, pointer_to(t), of64[s][3][f], of32[s][3][f])
                 for f, t in fields]
         out.append(row("ABI_TAIL", s, fields[-1][0], of64[s][2], of32[s][2]))
-        out.append(row("ABI_INIT", s, zero(s, structs, callbacks)))
+        out.append(row("ABI_INIT", s, zero(s, structs, callbacks, enums)))
     out.append("\n")
     for c in names:
         v = str(value[c]) if type_[c] == "int" else "0x%xu" % value[c]

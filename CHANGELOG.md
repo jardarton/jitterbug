@@ -8,6 +8,13 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
 - **Windows DLL builds left out 24 of `jitterbug`'s 125 functions (`CMakeLists.txt`):** with `BUILD_SHARED_LIBS=ON` on Windows, `libjitterbug.dll` did not export the GTE helpers and float maths (`jb_isin`, `jb_icos`, `jb_gte_mul_matrix`, `jb_gte_mul_vector`, `jb_gte_rotation_matrix`, `jb_gte_nclip`, `jb_gte_avsz3`, `jb_gte_avsz4`, `jb_sinf`, `jb_cosf`, `jb_tanf`, `jb_vec3_*` and `jb_mat4_*`), so programs that call them did not link. Static builds, Linux and macOS were not affected.
 
+### Added
+
+- **ABI tests ([docs/testing.md](docs/testing.md#the-abis-tables-and-symbol-lists)):**
+  - `abi_layout` pins every public struct's layout, the constants, the helper macros and every signature, in C11 and C++11, on 64-bit targets and wasm32.
+  - `exports` and `exports_vk` compare each library with a checked-in list of its functions, and `jitterbug_vk`'s imports from the core with another; they read Windows DLLs too.
+  - `checks.windows-dll` builds the two Windows DLLs and runs a program on them under Wine.
+
 ## 0.9.4 — 2026-12-17
 
 Fixes the Vulkan backend's work estimate for perspective-correct and depth-export triangles drawn tiled at 1x, which made heavy perspective-correct scenes slower at 1x than at 2x on an Apple M4. No API or ABI change (shared-library soversion stays `0.9`), and every stored hash is unchanged.

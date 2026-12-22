@@ -2,6 +2,12 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+### Documentation
+
+- **Stability policy ([docs/stability.md](docs/stability.md), [CONTRIBUTING.md](CONTRIBUTING.md), [FAQ.md](FAQ.md), [README.md](README.md), [docs/api.md](docs/api.md), [docs/getting-started.md](docs/getting-started.md)):** finished the 1.x API, ABI, pixel and file-format stability policy, added the table of automated checks and what remains unchecked, added contributor rules for changing the API, and linked the policy from the rest of the documentation.
+
 ## 0.10.0 — 2026-12-22
 
 Prepares the stable 1.0 API: the headers now state what a program may rely on, every function and callback names its calling convention, and new checks compare each build with the last release. Nothing about the drawing changes, and every stored hash is the same. The shared-library soversion is now `0.10`, so programs must be rebuilt.

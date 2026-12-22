@@ -100,13 +100,14 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 ## Status
 
-**0.10.0** — prepares the stable 1.0 API. The headers now say what a program may rely on: the rules for callbacks, how long pointers stay valid, how contexts move between threads, how to check the library's version, and that struct layouts are fixed from 1.0 (later releases add calls, not fields). Every function and callback type names its calling convention (`JB_CALL`), which matters only to Windows programs built with another default (`/Gv`, `/Gz`). Apart from that and the version numbers the API is unchanged from 0.9.4, and it draws the same pixels, but the shared libraries' soversion is now `0.10`: change `find_package(jitterbug 0.9)` to `find_package(jitterbug 0.10)`, rebuild, and read [Upgrading from 0.9.4](CHANGELOG.md#upgrading-from-094). There is no API or ABI promise before 1.0. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.10.0** — prepares the stable 1.0 API. The headers now say what a program may rely on: the rules for callbacks, how long pointers stay valid, how contexts move between threads, how to check the library's version, and that struct layouts are fixed from 1.0 (later releases add calls, not fields). Every function and callback type names its calling convention (`JB_CALL`), which matters only to Windows programs built with another default (`/Gv`, `/Gz`). Apart from that and the version numbers the API is unchanged from 0.9.4, and it draws the same pixels, but the shared libraries' soversion is now `0.10`: change `find_package(jitterbug 0.9)` to `find_package(jitterbug 0.10)`, rebuild, and read [Upgrading from 0.9.4](CHANGELOG.md#upgrading-from-094). There is no API or ABI promise before 1.0; [docs/stability.md](docs/stability.md) sets out the compatibility policy that takes effect at 1.0.0. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 
 - [FAQ](FAQ.md) — short answers to common questions
 - [Getting started](docs/getting-started.md) — installing, linking and drawing a first frame
 - [API tour](docs/api.md) — guided tour by task; [include/jitterbug.h](include/jitterbug.h) is the full reference
+- [Stability](docs/stability.md) — API, ABI, pixel and file-format policy from 1.0.0
 - [Design](docs/design.md) — architecture, VRAM, threading and scope
 - [Formats](docs/formats.md) & [Tools](docs/tools.md) — `.jbt`/`.jbm` formats, `jb-tex`, `jb-mesh`, `jb-view` and `jb-bench`
 - [Agent skill](skills/jitterbug/SKILL.md) — concise guide for coding agents using jitterbug and `jb-view`

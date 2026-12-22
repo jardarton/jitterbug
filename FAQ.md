@@ -100,7 +100,9 @@ You can supply `jb_texture_desc` and `jb_mesh` structs directly from code, or co
 
 ## Is the API or ABI stable?
 
-Not yet. There is no API or ABI promise before 1.0: CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.10)` matches `0.10.x`, refusing `0.9`, `0.11` and `1.0`) and the shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.10`. From 1.0, struct layouts are fixed and later 1.x releases add calls, not fields. See [docs/getting-started.md](docs/getting-started.md) and [CHANGELOG.md](CHANGELOG.md).
+Not yet. There is no API or ABI promise before 1.0: at 0.10, CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.10)` matches `0.10.x` only) and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.10`.
+
+From 1.0.0 onwards, every 1.x release promises source compatibility for documented C99 and C++11 uses of both headers, binary compatibility for a matched pair of shared libraries from the same release (soversion `1`), fixed struct layouts (new features arrive as new functions and structs, never new fields), nothing removed before 2.0, identical pixels within a release (with deliberate pixel changes limited to minor releases and listed in the changelog), and backward compatibility for valid version 1 `.jbt` and `.jbm` files. See [docs/stability.md](docs/stability.md) for the full policy and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Can I use jitterbug commercially?
 

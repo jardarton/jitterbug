@@ -13,7 +13,12 @@ int main(void)
         printf("jb_create: %s\n", jb_result_string(r));
         return 1;
     }
-    if (jb_version() != JB_VERSION) {
+    /* What <jitterbug.h> says of a library that fits it. */
+#if JB_VERSION_MAJOR == 0
+    if (jb_version() >> 8 != JB_VERSION >> 8) {
+#else
+    if (jb_version() >> 16 != JB_VERSION_MAJOR || jb_version() < JB_VERSION) {
+#endif
         printf("library %s, header %u.%u.%u\n", jb_version_string(), JB_VERSION_MAJOR,
                JB_VERSION_MINOR, JB_VERSION_PATCH);
         jb_destroy(jb);

@@ -115,7 +115,7 @@ endfunction()
 # built, and both its programs run.
 function(consume what dir)
   run(${CMAKE_COMMAND} -S ${_here} -B ${dir} ${_gen} ${_cross} -DCMAKE_BUILD_TYPE=Release
-    -DJB_CONSUMER_VULKAN=${VULKAN} ${ARGN})
+    -DJB_CONSUMER_VERSION=${_v} -DJB_CONSUMER_VULKAN=${VULKAN} ${ARGN})
   run(${CMAKE_COMMAND} --build ${dir})
   foreach(_p consumer consumer_cxx consumer_vk consumer_vk_cxx)
     file(GLOB _exe ${dir}/${_p} ${dir}/${_p}.js ${dir}/${_p}.exe)
@@ -181,6 +181,11 @@ foreach(_f include/jitterbug.h share/licenses/jitterbug/LICENSE)
     message(FATAL_ERROR "${PREFIX}: no ${_f}")
   endif()
 endforeach()
+# Its version, by which the consumers ask for it, comes from its header
+# alone, so nothing here changes with a release.
+file(STRINGS ${PREFIX}/include/jitterbug.h _v REGEX "^#define JB_VERSION_(MAJOR|MINOR|PATCH) ")
+string(REGEX REPLACE "[^;]*JB_VERSION_[A-Z]+ ([0-9]+)" "\\1" _v "${_v}")
+list(JOIN _v "." _v)
 # The Vulkan backend: all of it, or none of it. The libraries are found
 # by name in the library directory (the .pc's).
 file(GLOB _vk_files ${PREFIX}/include/jitterbug_vk.h ${_pcdir}/jitterbug_vk.pc
@@ -324,9 +329,6 @@ if(NOT TOOLCHAIN)
     endif()
     set(${out} "${_o}" PARENT_SCOPE)
   endfunction()
-  file(STRINGS ${PREFIX}/include/jitterbug.h _v REGEX "^#define JB_VERSION_(MAJOR|MINOR|PATCH) ")
-  string(REGEX REPLACE "[^;]*JB_VERSION_[A-Z]+ ([0-9]+)" "\\1" _v "${_v}")
-  list(JOIN _v "." _v)
   set(_modules jitterbug)
   if(VULKAN)
     list(APPEND _modules jitterbug_vk)
@@ -402,7 +404,7 @@ if(VULKAN AND NOT TOOLCHAIN)
   consume_core("core only, the companion broken" ${WORK}/core-only ${_bfind}
     -DJB_CONSUMER_CORE_ONLY=ON)
   execute_process(COMMAND ${CMAKE_COMMAND} -S ${_here} -B ${WORK}/broken-vulkan ${_gen}
-      -DJB_CONSUMER_VULKAN=ON ${_bfind} RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
+      -DJB_CONSUMER_VERSION=${_v} -DJB_CONSUMER_VULKAN=ON ${_bfind} RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_QUIET)
   if(_rc EQUAL 0)
     message(FATAL_ERROR "find_package(jitterbug COMPONENTS vulkan) took a broken install")
   endif()

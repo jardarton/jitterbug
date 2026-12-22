@@ -158,6 +158,8 @@ async function test() {
     for(let i=0;i<350 && await js('!!reserve');i++) await delay(30);
     const first = await js('+seek.value');
     await delay(800);
+    // On a loaded machine the next frame may take longer than that.
+    for(let i=0;i<100 && await js('+seek.value') <= first;i++) await delay(100);
     assert.ok(await js('+seek.value') > first,'playback');
     assert.equal(await js("typeof audioContext==='undefined' && !audible && !synth"),true);
     await audioCheck();

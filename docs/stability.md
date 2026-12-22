@@ -135,26 +135,28 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 
 ## What enforces this policy
 
-[docs/testing.md](testing.md#the-abis-tables-and-symbol-lists) and [ABI checks](testing.md#abi-checks) describe how each check works. `checks.abi` and `checks.old-binary` currently compare against `v0.9.4` (pinned in `flake.nix`) and will move to `1.0.0` at release.
+[docs/testing.md](testing.md#the-abis-tables-and-symbol-lists) describes how the checks work. "CI" is the hosted workflow, run on every push to `main` and every pull request. "Full check" is `nix flake check`, run by hand before a release; it includes everything CI runs on Linux.
 
-| Promise | Check | Where it runs |
+`abi` and `old-binary` compare with an earlier release, today 0.9.4. From 1.0 on, that release is 1.0.0.
+
+| Promise | Checks | Where |
 |---|---|---|
-| C99 and C++11 headers, signatures, struct layouts (64-bit LP64/LLP64 and wasm32), constants, helper macros and `jb_result`'s five values | `header_cxx`, `version`, `abi_layout`, `abi_layout_cxx` (`tests/abi/tables.h`, `-Werror=missing-field-initializers`, `-Werror=switch`) and `abi_layout_bites_*` | Hosted CI (`clang`, `wasm`, `wasm-threads` on Linux; `clang`, `shared` on macOS) and local `nix flake check` (all builds; `abi_layout_bites_*` except Emscripten and MSVC) |
-| Shared-library ABI compatibility against the baseline release | `checks.abi` (`tests/abi/abidiff.sh` on unstripped `libjitterbug.so` and `libjitterbug_vk.so` with debug info, plus planted breaks) | Hosted CI and local `nix flake check` (`x86_64-linux`) |
-| Old C99 and C++11 binaries running unchanged on new shared libraries (padding poisoned with `0xA5`, callbacks, maths, GTE, Vulkan, fallback) | `checks.old-binary` (`tests/abi/consumer.c`, `tests/abi/old_binary.sh` on software and lavapipe, plus recompilation against current headers and planted breaks) | Hosted CI and local `nix flake check` (`x86_64-linux`) |
-| Exported symbol lists and no writable global state | `exports`, `exports_vk`, `exports_bites_{removed,added}` (`tests/exports.cmake` against `tests/abi/*.symbols`) | Hosted CI (header vs list and static check on Linux and macOS `clang`; dylib exports on macOS `shared`); local `nix flake check` adds ELF `shared` and PE `windows-dll` |
-| Matched-pair release handshake and core-import boundary (`jb_backend`, `jb_version` only) | `abi_layout` (handshake prefix), `vk_entry` (`test_requests`), `checks.old-binary` (`skew` mode and `vk-handshake` break), `exports_vk` and `exports_bites_import` (`tests/abi/jitterbug_vk.imports` on shared builds) | Hosted CI (`abi_layout`, `vk_entry`, `old-binary` on Linux; `exports_vk` imports on macOS `shared`); local `nix flake check` adds ELF `shared` and PE `windows-dll` imports |
-| Windows DLL exports, imports, runtime smoke test and `JB_CALL` on every declaration, callback and definition | `checks.windows-dll` (`exports`, `exports_vk`, `abi_layout`, `abi_layout_cxx`, `dll_consumer` under Wine; `tests/abi/convention.sh` under vectorcall default and `no-call-*` breaks) | Local `nix flake check` only (`x86_64-linux`) |
-| CMake package and target names, `pkg-config` names, version rules and library dependencies | `checks.package` and `checks.package-nix` (`tests/package/check.cmake`, `tests/package/CMakeLists.txt`, `tests/package/libdeps.cmake`) | Local `nix flake check` only (Linux and macOS) |
-| `JB_VULKAN_DEVICE` and `JB_VULKAN_LOADER` | `api_backend_devices`, `api_backend_devices_env`, `api_backend_no_loader`, `api_backend_fake_*` and `vk_entry` | Hosted CI (Linux `clang`; `old-binary` and macOS `api_backend_no_loader` test `JB_VULKAN_LOADER`) and local `nix flake check` (`package` also tests `JB_VULKAN_LOADER`) |
-| Same pixels, VRAM placement and maths within a release | Stored-hash suites (`seed_*`, `determinism_threads`, `geom_float`, `geom_pipeline`, `placer`, examples, `jb-bench --check`), `conformance_*`, `gte_test_all`, `parity_*_vk` and `vk_backend_*` | Hosted CI (Linux `clang`, `wasm`, `wasm-threads`; macOS `clang`, `shared` without GPU) and local `nix flake check` (adds `gcc`, `sanitize`, `O0`, `x86-64-v3`, `arm64*`, `windows`, `afterglow-reel`, `fuzz-diff`, `conformance-record`) |
-| Reading version-1 `.jbt` and `.jbm` files | `checks.old-binary` loads `rocks8.jbt` and `box.jbm` from the baseline release; `api_files` and `convert_*` test the current tree's `tests/files/expected/` | Hosted CI (`old-binary` on Linux; `api_files` and `convert_*` on Linux, macOS and WebAssembly) and local `nix flake check` |
+| Struct layouts, constants, signatures, helper macros, the five `jb_result` values | `abi_layout`, `abi_layout_cxx`; `abi` compares the pinned tables with the headers, so nothing new is left out | CI |
+| The headers compile as C99 and C++11 | the library's own tests, `header_cxx` | CI |
+| No function disappears | `exports`, `exports_vk` against `tests/abi/*.symbols` | CI for the headers, static libraries and macOS dylibs; full check for Linux and Windows shared libraries |
+| Old programs run with new shared libraries | `abi` (`abidiff`), `old-binary` (a program built with the earlier release, on software and lavapipe) | CI, Linux x86-64 only |
+| Libraries of two releases refuse each other | `old-binary`, `vk_entry` | CI |
+| `JB_CALL` on every function and callback | `windows-dll` | Full check |
+| CMake and pkg-config names, version rules | `package`, `package-nix` | Full check |
+| `JB_VULKAN_DEVICE`, `JB_VULKAN_LOADER` | `api_backend_*` | CI |
+| Same pixels, texture placement and maths within a release | stored frame hashes and comparisons between the backends ([determinism.md](determinism.md)) | CI for part of the platforms; full check for the rest |
+| Version 1 files stay readable | `api_files` loads and draws a fixed set of files that never changes (`tests/files/v1/`) | CI |
 
-### What no automated check covers
+### What no check covers
 
-- **A new struct or constant omitted from `tests/abi/tables.h`:** `tests/abi/tables.py --check` is not run by CTest or `flake.nix`. While `exports` catches any new function missing from `tests/abi/*.symbols`, a new struct or constant stays unpinned until someone runs `tests/abi/tables.py`.
-- **Pixel-change policy across releases:** stored-hash tests and `old-binary` catch unintended pixel changes, but nothing enforces that a deliberate pixel change lands only in a minor release (never a patch) or has a changelog entry.
-- **Real MSVC and real Windows or GPU hardware in CI:** `checks.windows` and `checks.windows-dll` cross-compile with MinGW-w64 under Wine, and `convention.sh` simulates `/Gv` with Clang rather than running `cl.exe`. Native MSVC builds and real Windows or macOS GPUs are checked by hand ([docs/testing.md](testing.md)).
-- **Broad historical `.jbt` and `.jbm` fixtures:** `checks.old-binary` reads only two baseline files (`rocks8.jbt` and `box.jbm`). The rest of `tests/files/expected/` pins current converter output and moves if a converter changes (`convert.cmake -DREGEN=ON`), rather than holding separate frozen version-1 files for every depth, flag and layout.
-- **Cross-architecture binary upgrades and caller-side runtime rules:** `checks.abi` and `checks.old-binary` run on `x86_64-linux` only (not arm64, macOS or Windows). Caller-side undefined behaviour — calling jitterbug from a callback, mutating inputs while workers read them, unloading a library while a context exists, or using a context after `fork` — is not checked at run time.
-- **The 1.0 Windows DLL names:** `jitterbug-1.dll` and `jitterbug_vk-1.dll` are not built or checked yet.
+- **Pixel changes across releases:** the stored hashes catch an unintended change. Nothing checks that a deliberate one is in a minor release and in the changelog.
+- **Meaning:** the checks see names, layouts, values and results. They do not notice a function that keeps its signature but changes what an untested argument does.
+- **Old programs outside Linux x86-64:** `abi` and `old-binary` do not run on arm64, macOS or Windows.
+- **Real MSVC and GPUs:** automated Windows checks use MinGW and Wine, and automated Vulkan checks use a software driver. MSVC and real GPUs are tested by hand ([testing.md](testing.md)).
+- **Your side of the contract:** nothing at run time stops a callback from calling jitterbug, or a program from using a context after `fork`.
+- **The Windows DLL names of 1.0,** which do not exist yet.

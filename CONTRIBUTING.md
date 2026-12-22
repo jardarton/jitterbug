@@ -146,7 +146,7 @@ Documentation uses British English (colour, rasterise, licence as a noun). The l
 1. Declare it in [include/jitterbug.h](include/jitterbug.h) or [include/jitterbug_vk.h](include/jitterbug_vk.h) using the `jb_` / `JB_` prefix, valid as strict C99 and C++11, with no global writable state.
 2. Put `JB_CALL` on every new function declaration (with `JB_API` or `JB_VK_API`), every definition (including `src/vk/stub.c` for a `jitterbug_vk` function), and every new callback typedef and matching internal typedef.
 3. Add each new function's name, in sorted order, to `tests/abi/jitterbug.symbols` or `tests/abi/jitterbug_vk.symbols`.
-4. Regenerate `tests/abi/tables.h` with an unwrapped Clang and inspect the diff to confirm that only new rows were added (no test notices a new struct or constant missing from the tables):
+4. Regenerate `tests/abi/tables.h` with an unwrapped Clang and inspect the diff to confirm that only new rows were added (`checks.abi` fails while any is missing):
 
    ```sh
    clang=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#clang.cc | head -n 1)

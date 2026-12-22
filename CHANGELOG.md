@@ -6,7 +6,11 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
 ### Documentation
 
-- **Stability policy ([docs/stability.md](docs/stability.md), [CONTRIBUTING.md](CONTRIBUTING.md), [FAQ.md](FAQ.md), [README.md](README.md), [docs/api.md](docs/api.md), [docs/getting-started.md](docs/getting-started.md)):** finished the 1.x API, ABI, pixel and file-format stability policy, added the table of automated checks and what remains unchecked, added contributor rules for changing the API, and linked the policy from the rest of the documentation.
+- **Stability policy ([docs/stability.md](docs/stability.md)):** what 1.x will promise about the API, the ABI, pixels and files, what may still change, and which check enforces each part. It takes effect with 1.0.0. [CONTRIBUTING.md](CONTRIBUTING.md#changing-the-api) has the rules for changing the API.
+
+### Added
+
+- **Tests:** `api_files` reads a fixed set of version 1 `.jbt` and `.jbm` files that never changes (`tests/files/v1/`). `checks.abi` fails when a new struct or constant is missing from `tests/abi/tables.h`.
 
 ## 0.10.0 — 2026-12-22
 

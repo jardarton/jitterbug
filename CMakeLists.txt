@@ -330,9 +330,13 @@ endif()
 if(UNIX AND NOT APPLE)
   target_link_libraries(jitterbug PRIVATE m)
 endif()
-# A Windows DLL's users declare its functions dllimport (JB_API).
+# A Windows DLL's users declare its functions dllimport (JB_API), and all
+# of its sources dllexport: jitterbug's by DEFINE_SYMBOL (below), and
+# jb_internal's, which define the GTE helpers and the float maths of the
+# API (src/geom/fixed.c, fmath.c).
 if(WIN32 AND BUILD_SHARED_LIBS)
   target_compile_definitions(jitterbug INTERFACE JB_SHARED)
+  target_compile_definitions(jb_internal PRIVATE JB_BUILD_SHARED)
 endif()
 target_include_directories(jitterbug PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

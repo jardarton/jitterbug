@@ -1078,7 +1078,14 @@ function(jb_api_test name)
   if(ARG_INTERNAL)
     set_target_properties(test_${name} PROPERTIES
       C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-    target_link_libraries(test_${name} PRIVATE jitterbug jb_internal jb_build_flags)
+    if(WIN32 AND BUILD_SHARED_LIBS)
+      # The API's sources rather than the DLL: its import library defines
+      # the API functions that are in jb_internal (src/geom) a second time.
+      target_sources(test_${name} PRIVATE $<TARGET_OBJECTS:jb_api_objects>)
+    else()
+      target_link_libraries(test_${name} PRIVATE jitterbug)
+    endif()
+    target_link_libraries(test_${name} PRIVATE jb_internal jb_build_flags)
   else()
     set_target_properties(test_${name} PROPERTIES
       C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)

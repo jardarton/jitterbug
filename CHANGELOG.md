@@ -2,6 +2,12 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+### Fixed
+
+- **Windows DLL builds left out 24 of `jitterbug`'s 125 functions (`CMakeLists.txt`):** with `BUILD_SHARED_LIBS=ON` on Windows, `libjitterbug.dll` did not export the GTE helpers and float maths (`jb_isin`, `jb_icos`, `jb_gte_mul_matrix`, `jb_gte_mul_vector`, `jb_gte_rotation_matrix`, `jb_gte_nclip`, `jb_gte_avsz3`, `jb_gte_avsz4`, `jb_sinf`, `jb_cosf`, `jb_tanf`, `jb_vec3_*` and `jb_mat4_*`), so programs that call them did not link. Static builds, Linux and macOS were not affected.
+
 ## 0.9.4 — 2026-12-17
 
 Fixes the Vulkan backend's work estimate for perspective-correct and depth-export triangles drawn tiled at 1x, which made heavy perspective-correct scenes slower at 1x than at 2x on an Apple M4. No API or ABI change (shared-library soversion stays `0.9`), and every stored hash is unchanged.

@@ -24,3 +24,7 @@ measure(fail ${FALSE} ${FALSE})
 measure(fail ${REPLAY} ${FALSE})
 measure(fail ${FALSE} ${REPLAY})
 measure(pass ${REPLAY} ${REPLAY})
+
+# measure.sh keeps its dumps for inspection, about 1.7 GB over these runs.
+# A failure above stops the script before this and leaves them.
+file(REMOVE_RECURSE ${WORK})

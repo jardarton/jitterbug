@@ -1135,18 +1135,46 @@ static JBI_ALWAYS_INLINE void depths4(uint32_t *z, jbi_v32 v, int l, int frac)
    the last endpoint if the previous segment wrote depth. */
 typedef struct {
     jbi_i128 origin, w;
+    uint64_t n;
+    int shift;
     int32_t b;
     int have;
 } ZSteps;
 
-static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_persp *zp, int y, int xl)
+static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_depth_rec *zr, const jbi_persp *zp,
+                                     int y, int xl)
 {
-    jbi_i128 row[JBI_PERSP_ATTRS + 1];
+    jbi_i128 row[JBI_PERSP_ATTRS + 1], n = jbi_w_value(zr->n);
+    int sh = jbi_w_bitlen(n) - 40;
 
+    s->n = !jbi_w_pos(n) ? 0 : sh >= 0 ? jbi_w_shr_lo(n, sh) : jbi_w_lo(n) << -sh;
+    s->shift = zr->c - sh - 31;
     jbi_persp_row(zp, y, row);
     s->origin = row[0];
     s->w = jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], xl - zp->xa));
     s->b = s->have = 0;
+}
+
+/* jbi_depth_quot with the leading 40 bits of Zc taken once per row.
+   For positive Zc the remaining right shift is bitlen(M) - 31 + c
+   less the shift already made. Below zero N' would have more than
+   40 bits, at 40 or more it is zero. Otherwise the bits dropped at
+   zstart would all have gone in this shift anyway. */
+static JBI_ALWAYS_INLINE int32_t zeval(const ZSteps *s, const jbi_depth_rec *zr, jbi_i128 w)
+{
+    int bits = jbi_w_bitlen(w);
+    int sh = bits + s->shift;
+    uint64_t m, q;
+
+    if (!jbi_w_pos(w))
+        return zr->hi;
+    if (s->n == 0 || sh >= 40)
+        return zr->lo;
+    if (sh < 0)
+        return zr->hi;
+    m = bits >= 31 ? jbi_w_shr_lo(w, bits - 31) : jbi_w_lo(w) << (31 - bits);
+    q = jbi_w_udiv64((s->n >> sh) << 22, m);
+    return q < (uint64_t)zr->lo ? zr->lo : q > (uint64_t)zr->hi ? zr->hi : (int32_t)q;
 }
 
 /* The next segment's start, except at the right edge where the
@@ -1157,7 +1185,7 @@ static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const
                                       int32_t *step, int short_span)
 {
     if (marks && !s->have)
-        s->b = (int32_t)jbi_depth_eval(zr, s->w);
+        s->b = zeval(s, zr, s->w);
     s->have = marks;
     *a = s->b;
     if (x1 < xr) {
@@ -1166,7 +1194,7 @@ static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const
         s->w = jbi_w_add(s->w, zp->gs[0]);
         if (!marks)
             return;
-        s->b = (int32_t)jbi_depth_eval(zr, s->w);
+        s->b = zeval(s, zr, s->w);
         if (short_span)
             *step = len == 8 ? (s->b - *a) / 8 : (s->b - *a) / 4;
         else
@@ -1175,7 +1203,7 @@ static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const
         int len = xr - 1 - x0;
         jbi_i128 w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xr - 1 - zp->xa));
 
-        *step = len ? ((int32_t)jbi_depth_eval(zr, w) - *a) / len : 0;
+        *step = len ? (zeval(s, zr, w) - *a) / len : 0;
     }
 }
 
@@ -1193,7 +1221,7 @@ wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int y, i
     const int len = zp->span;
     ZSteps s;
 
-    zstart(&s, zp, y, xl);
+    zstart(&s, zr, zp, y, xl);
     for (int x = xl; x < end; x += len) {
         int m = end - x < len ? end - x : len;
         __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);
@@ -1237,12 +1265,13 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
     if (xl >= end)
         return;
 #ifdef WIDE
-    if ((len == 8 || len == 4) && have_wide() && __builtin_cpu_supports("avx512cd")) {
+    if ((len == 8 || len == 4) && __builtin_cpu_supports("avx512f") &&
+        __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512cd")) {
         wide_zrow(zr, zp, zrow, y, xl, xr, end);
         return;
     }
 #endif
-    zstart(&zs, zp, y, xl);
+    zstart(&zs, zr, zp, y, xl);
     for (x0 = xl; x0 < end; x0 = x1) {
         int stop, marks = 0;
         int32_t a, step, last;
@@ -1252,7 +1281,9 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
         /* A mark has its high bit set. Check whole vectors even on
            short spans where there is room. Any extra hits merely cost
            a quotient: depths4 still checks the whole word. */
-        if (stop - x0 <= 8 && x0 + 8 <= zw) {
+        if (stop - x0 <= 4 && x0 + 4 <= zw) {
+            marks = jbi_v32_negative(jbi_v32_load(zrow + x0));
+        } else if (stop - x0 <= 8 && x0 + 8 <= zw) {
             marks = jbi_v32_negative(jbi_v32_load(zrow + x0)) |
                     jbi_v32_negative(jbi_v32_load(zrow + x0 + 4));
         } else {

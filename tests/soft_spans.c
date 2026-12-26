@@ -367,6 +367,39 @@ static int check_values(const uint16_t *vram, jbi_vpersp_fn draw)
     return 0;
 }
 
+/* The numerator and W across both word boundaries, including cases
+   in which the quotient needs fewer than 40 bits of the numerator,
+   all of them, or more than fit. A single marked pixel uses the same
+   endpoint as the scalar definition. */
+static int check_depth_values(void)
+{
+    jbi_depth_rec zr = {0};
+    jbi_persp zp = {0};
+    jbi_i128 one = jbi_w_from64(1);
+
+    zr.lo = 1;
+    zr.hi = INT32_MAX;
+    zr.frac = 22;
+    for (int n = 0; n <= 126; ++n) {
+        zr.n = jbi_w_words(jbi_w_sub(jbi_w_shl(one, n), one));
+        for (int w = 0; w <= 126; ++w) {
+            uint32_t z = JBI_ZMARK;
+            int64_t v;
+
+            zp.a[0] = jbi_w_sub(jbi_w_shl(one, w), one);
+            zp.span = (n ^ w) & 1 ? 8 : 12; /* 12 always uses the baseline */
+            zr.c = w & 15;
+            v = jbi_depth_eval(&zr, zp.a[0]);
+            jbi_vspan_zrow(&zr, &zp, &z, 1, 0, 0, 1);
+            if (z != jbi_depth_bits((uint64_t)v, zr.frac)) {
+                printf("FAIL depth quotient, Zc %d bits, W %d bits\n", n, w);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 /* A constant endpoint isolates the integer-to-binary32 conversion.
    Cover every remainder at every bit length, both tie directions and
    carries across powers of two. Clip inside a segment. */
@@ -439,6 +472,7 @@ int main(void)
             last = draw;
         }
     }
+    failures += check_depth_values();
     failures += check_rounding();
 #endif
     free(vram);

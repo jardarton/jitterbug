@@ -194,6 +194,9 @@ int jbi_vk_faulted(jbi_vk_device *d, const char *name);
    again (and the reason logged). Host arrays come from alloc. */
 int jbi_vk_device_open(jbi_vk_device *d, const jbi_vk_options *opt, const jbi_allocator *alloc,
                        jbi_log_fn log, void *log_user);
+/* opt's faults (vk.h, jbi_vk_fault) made d's: JBI_VK_OK, or
+   JBI_VK_UNSUPPORTED (logged) in a build without the fault hook. */
+int jbi_vk_device_faults(jbi_vk_device *d, const jbi_vk_options *opt);
 /*
  * jb_vulkan_devices' work (entry.c): the loader opened as
  * jbi_vk_device_open opens it (opt->loader, else JB_VULKAN_LOADER, else

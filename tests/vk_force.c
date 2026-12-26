@@ -74,7 +74,7 @@ static jbi_vk_shared *get_shared_vk(void)
         /* Intentionally kept alive in shared_vk until process exit: Khronos'
            validation layer destroys its static state before atexit handlers
            run and forbids Vulkan calls inside atexit(). */
-        shared_vk = jbi_vk_shared_create(NULL, NULL);
+        shared_vk = jbi_vk_shared_create(NULL, NULL, NULL, NULL);
     }
     return shared_vk;
 }

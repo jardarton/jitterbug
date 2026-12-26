@@ -13,11 +13,11 @@
 // Tiled (pc.serial 0). The CPU bins the records into the bins they may
 // write (draw.c, "Bins"): squares of their pass's plane, 1 << pc.shift
 // of its pixels a side (32 to 128, so a bin's row is 4 to 16 parts of
-// eight pixels), whatever the scale. 1 << (2 pc.shift - 10) workgroups
-// of 128 invocations per bin with records (x the bin's header, y which
-// 1024 of its pixels); with p parts a row (a power of two), invocation i
+// eight pixels), whatever the scale. 1 << (2 pc.shift - 8) workgroups
+// of 32 invocations per bin with records (x the bin's header, y which
+// 256 of its pixels); with p parts a row (a power of two), invocation i
 // of workgroup (x, y) owns the eight pixels (four words, a part) from
-// column 8 (i & (p - 1)) of row y (128 / p) + i / p of the bin, found by
+// column 8 (i & (p - 1)) of row y (32 / p) + i / p of the bin, found by
 // shifts and masks: it keeps the part's four words while it applies the
 // bin's records to them in order, and writes back those that changed:
 // one owner a word, so the records' order is the order of every pixel's
@@ -66,9 +66,11 @@ uint persp_word(uint p, uint w)
 #include "depth.glsl"
 #endif
 
-// A workgroup's invocations (main, and draw.c's dispatches: 1024 pixels of
-// a bin a workgroup, eight an invocation).
-#define GROUP 128u
+// A workgroup's invocations (main, and draw.c's dispatches: 256 pixels of
+// a bin a workgroup, eight an invocation). 32 measured fastest on radv, a
+// tenth faster than a whole bin's 128 on perspective-correct frames.
+#define GROUP 32u
+#define GROUP_SHIFT 5u
 layout(local_size_x = GROUP) in;
 
 layout(push_constant) uniform Push {
@@ -117,15 +119,27 @@ layout(constant_id = 0) const bool FORCE_WIDE = false;
 // a JBI_RM_PERSP record would be drawn as an affine one, wrongly, so
 // draw.c binds such a pipeline only to a dispatch none of whose records
 // is perspective-correct; each pass's code is compiled out of the other
-// pass's pipelines. A specialisation, not a branch on the record, because
+// pass's pipelines. A pipeline's own, not a branch on the record, because
 // a driver gives the whole shader the registers its largest path needs,
 // so dispatches without a perspective record would otherwise run at a
-// quarter of the waves or less. shaders.c sets both for every pipeline.
-layout(constant_id = 1) const bool PERSP = true;
-layout(constant_id = 2) const bool SCALED = false;
+// quarter of the waves or less. Not specialisation constants either but a
+// module for each (JB_PERSP, JB_SCALED, JB_DEPTH_EXPORT: CMakeLists.txt,
+// shaders.c), and calls only a variant makes behind #ifdef, so that
+// glslang leaves out the functions the others alone call: a driver
+// compiles a whole module before it drops what constants rule out.
+#ifdef JB_PERSP
+const bool PERSP = true;
+#else
+const bool PERSP = false;
+#endif
+#ifdef JB_SCALED
+const bool SCALED = true;
+#else
+const bool SCALED = false;
+#endif
 // Where the pixels being drawn are kept (px_get, below): workgroup memory,
 // or the invocation's own arrays (shaders.c chooses).
-layout(constant_id = 3) const bool PX_SHARED = true;
+layout(constant_id = 1) const bool PX_SHARED = true;
 // Whether a DEPTH pipeline may take a perspective-correct triangle's
 // depths from its W plane's normalisation (persp_segment, ZD_SHARE), or
 // always evaluates them on their own (depth_tri_at): the same values
@@ -136,18 +150,13 @@ layout(constant_id = 3) const bool PX_SHARED = true;
 // ymm0-15 (AVX2_SETALLONES, a VEX vpcmpeqd) in ymm18, so the instruction
 // wrote ymm2 instead, a live value, and every perspective-correct pixel
 // drew wrong (tests/CMakeLists.txt, the lavapipe CPU tests).
-layout(constant_id = 4) const bool DEPTH_SHARE = true;
+layout(constant_id = 2) const bool DEPTH_SHARE = true;
 // DEPTH: the pipeline writes depth export's depth (depth.glsl, below):
 // the pass displayed's records' (JBI_RM_ZCONST, JBI_RM_ZINTERP) and every
 // fill's +INFINITY. draw.c binds a DEPTH pipeline to every dispatch of the
 // pass displayed while depth export is on (and not paused), and to no
-// other (draw_pipe). Not a specialisation
-// but a module of its own (draw_depth, this file compiled with
-// JB_DEPTH_EXPORT: CMakeLists.txt, shaders.c), so that the module the
-// other pipelines are made from is no larger for it, nor slower to make
-// (a driver compiles a whole module before it drops what constants rule
-// out: shaders.c); without it the depth functions below are stubs that
-// nothing reaches.
+// other (draw_pipe). A module's own, as PERSP and SCALED are; without it
+// the depth functions below are stubs that nothing reaches.
 #ifdef JB_DEPTH_EXPORT
 const bool DEPTH = true;
 #else
@@ -173,7 +182,7 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 // conditional moves for every read and write), where workgroup memory is
 // one load or store. Pixel i of invocation l is word i GROUP + l, so that
 // a wave's invocations, which index the same i, read consecutive words.
-// 4 KiB (8 KiB with depth), within the 16 KiB every Vulkan device gives a
+// 1 KiB (2 KiB with depth), within the 16 KiB every Vulkan device gives a
 // workgroup (maxComputeSharedMemorySize). Each invocation reads only its
 // own words (a serial dispatch's invocation 0 alone), so no barrier is
 // needed. Without PX_SHARED (a CPU device: shaders.c), the arrays px and
@@ -259,6 +268,25 @@ uint blend(uint back, int r, int g, int b, int mode)
     return uint(r) | uint(g) << 5 | uint(b) << 10;
 }
 
+// Word k of the pixels being drawn, from their plane and to it.
+uint plane_word(uint k)
+{
+#ifdef JB_SCALED
+    return hvram[px_at + k];
+#else
+    return vram[px_at + k];
+#endif
+}
+
+void plane_put(uint k, uint w)
+{
+#ifdef JB_SCALED
+    hvram[px_at + k] = w;
+#else
+    vram[px_at + k] = w;
+#endif
+}
+
 // Pixel i of px becomes p; serial, its word goes to its plane at once.
 void put(uint i, uint p)
 {
@@ -266,17 +294,8 @@ void put(uint i, uint p)
     if (px_serial) {
         uint w = px_get(i & ~1u) | px_get(i | 1u) << 16;
 
-        if (SCALED)
-            hvram[px_at + (i >> 1u)] = w;
-        else
-            vram[px_at + (i >> 1u)] = w;
+        plane_put(i >> 1u, w);
     }
-}
-
-// Word k of the pixels being drawn, from their plane.
-uint plane_word(uint k)
-{
-    return SCALED ? hvram[px_at + k] : vram[px_at + k];
 }
 
 // ---------------------------------------------------------------------------
@@ -700,10 +719,13 @@ void apply_tri(uint base, int y, int x0)
     // columns), rather than each at its own column. Each lane's values are
     // the same either way.
     for (int x = lo; x < hi;) {
+#ifdef JB_PERSP
         if (persp)
             persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next, held, ends,
                           base + TRI_Z, zon, z);
-        else if (zon)
+        else
+#endif
+        if (zon)
             depth_segment(base + TRI_Z, y, xl, xr, x, next, held, z);
         for (int stop = persp || zon ? min(next, hi) : hi; x < stop; ++x) {
             uint i = uint(x - x0), dst = px_get(i);
@@ -778,10 +800,9 @@ void apply(uint base, int y, int x0)
 {
     uint kind = staging[base];
 
-    if (SCALED) {
-        apply_scaled(base, kind, y, x0);
-        return;
-    }
+#ifdef JB_SCALED
+    apply_scaled(base, kind, y, x0);
+#else
     if (kind == KIND_FILL)
         apply_fill(base, y, x0);
     else if (kind == KIND_RECT)
@@ -790,13 +811,18 @@ void apply(uint base, int y, int x0)
         draw_line(base, y, x0);
     else
         apply_tri(base, y, x0);
+#endif
 }
 
 // The columns a serially drawn record may cover on row y, [xl, xr).
 bool row_extent(uint base, int y, out int xl, out int xr)
 {
     if (staging[base] == KIND_TRI)
-        return SCALED ? htri_span(base, y, xl, xr) : tri_span(base, y, xl, xr);
+#ifdef JB_SCALED
+        return htri_span(base, y, xl, xr);
+#else
+        return tri_span(base, y, xl, xr);
+#endif
     xl = rec_int(base, 2u);
     xr = rec_int(base, 4u) + 1;
     return y >= rec_int(base, 3u) && y <= rec_int(base, 5u);
@@ -842,16 +868,18 @@ void main()
     // code draws every record rightly: the others hold no copy of
     // draw_serial, which a driver inlines with apply again (over half of
     // their code, and spilled scalar registers).
-    if (PERSP && pc.serial != 0u) {
+#ifdef JB_PERSP
+    if (pc.serial != 0u) {
         if (lid == 0u && gl_WorkGroupID.x == 0u)
             draw_serial();
         return;
     }
+#endif
 
     uint head = pc.bins + gl_WorkGroupID.x * 3u;
     uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
     uint ps = pc.shift - 3u; // a bin's row is 1 << ps parts
-    int y = int(((b >> 8u) << pc.shift) + (gl_WorkGroupID.y << (7u - ps)) + (lid >> ps));
+    int y = int(((b >> 8u) << pc.shift) + (gl_WorkGroupID.y << (GROUP_SHIFT - ps)) + (lid >> ps));
     int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << 3u));
     uint words[4];
 
@@ -871,10 +899,7 @@ void main()
 
         if (w == words[i])
             continue;
-        if (SCALED)
-            hvram[px_at + i] = w;
-        else
-            vram[px_at + i] = w;
+        plane_put(i, w);
     }
 #ifdef JB_DEPTH_EXPORT
     for (uint i = 0u; i < 8u; ++i)

@@ -138,12 +138,19 @@ _Static_assert(JBI_VK_DEPTH_AT / 4 == 295168 && JBI_VK_DEPTH_AT % 4 == 0,
                "depth.glsl: DEPTH_WORD");
 _Static_assert(JBI_VK_SNAPS_MAX <= 4096, "a run's dispatch: loader.c checks maxComputeWorkGroupCount[0]");
 
-/* The pipelines (shaders.c). draw.comp's eight, each a pass (the 1x one,
-   or the scaled one) with or without the perspective-correct code
-   (draw.comp, PERSP and SCALED), and without or with depth export's
-   (DEPTH: made only while it is on), in the order draw.c's draw_pipe
-   counts them. */
+/* The pipelines (shaders.c), in the order jb_create makes them: the small
+   ones, then draw.comp's eight, each a pass (the 1x one, or the scaled
+   one) with or without the perspective-correct code (draw.comp, PERSP and
+   SCALED), and without or with depth export's (DEPTH: made only while it
+   is on), in the order draw.c's draw_pipe counts them. */
 enum {
+    JBI_VK_PIPE_LOAD,
+    JBI_VK_PIPE_COPY,
+    JBI_VK_PIPE_COPY_ROWS,
+    JBI_VK_PIPE_REPLICATE,
+    JBI_VK_PIPE_AVERAGE,
+    JBI_VK_PIPE_SNAPSHOT,
+    JBI_VK_PIPE_SCANOUT,
     JBI_VK_PIPE_DRAW_1X,
     JBI_VK_PIPE_DRAW_1X_PERSP,
     JBI_VK_PIPE_DRAW_SCALED,
@@ -152,13 +159,6 @@ enum {
     JBI_VK_PIPE_DRAW_1X_PERSP_Z,
     JBI_VK_PIPE_DRAW_SCALED_Z,
     JBI_VK_PIPE_DRAW_SCALED_PERSP_Z,
-    JBI_VK_PIPE_LOAD,
-    JBI_VK_PIPE_COPY,
-    JBI_VK_PIPE_COPY_ROWS,
-    JBI_VK_PIPE_REPLICATE,
-    JBI_VK_PIPE_AVERAGE,
-    JBI_VK_PIPE_SNAPSHOT,
-    JBI_VK_PIPE_SCANOUT,
     JBI_VK_PIPES,
 };
 

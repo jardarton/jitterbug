@@ -7,10 +7,17 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 ### Changed
 
 - **Faster software renderer on x86-64 and arm64:** triangles, rectangles and depth export are drawn eight pixels at a time with SSE2 or NEON (`src/soft/vspan.c`). `jb-bench` frames take 1.1 to 3.3 times less time on one thread and `examples/demo` at 3x about 1.35 times less ([docs/performance.md](docs/performance.md#vector-rows-after-0990)). Every pixel, depth and stored hash is the same. WebAssembly and other CPUs keep the scalar loops and their speed.
+- **Vulkan start-up (`CMakeLists.txt`, `src/vk/shaders.c`, `src/vk/shaders/draw.comp`):** each drawing pipeline has a SPIR-V module of its own instead of one module cut down by specialisation constants. With an empty shader cache, `jb_create` takes 29–40% less time on `radv` and 36–51% less on lavapipe. The static `jitterbug_vk` grows from 614 to 1003 KB.
+- **Vulkan drawing (`src/vk/shaders/persp.glsl`, `src/vk/shaders/draw.comp`, `src/vk/draw.c`):** perspective-correct values are summed in 64 bits wherever that is exact, and bins are drawn by workgroups of 32 invocations instead of 128. On the Radeon 610M (`radv`), frames with precise vertices and perspective-correct texturing are 25–35% faster (18–34% with depth export), and others level to 13% faster. Every pixel, depth and stored hash is the same. See [docs/performance.md](docs/performance.md#vulkan-start-up-and-drawing-after-0990).
 
-### Added
+### Tests and tools
 
-- **Tests:** `soft_spans` compares the vector rows with the scalar loops on random triangles and rectangles.
+- **`soft_spans`** compares the vector rows with the scalar loops on random triangles and rectangles.
+- **`vk_entry` and `vk_backend`** share a Vulkan device where a case tests neither creation nor teardown: `vk_entry` takes a sixth of the CPU time, with every check kept. A context on a shared device may have faults of its own, and validation messages about it reach the test.
+- **`vk_wide`** checks triangles whose perspective-correct values need the exact 128-bit sum.
+- **Checks:** `nix flake check` runs each long test in full once instead of in nearly every build, builds the web pages once, and runs `x86-64-v3` on the build machine's own CPU where it can ([docs/testing.md](docs/testing.md#flake-checks-flakenix)). A one-minute check for each edit is described there too. Hosted CI runs its checks as separate jobs, and GCC's on arm64 hardware.
+- **`tools/jb-bench/compare.sh`** compares the speed of two builds in about a minute.
+- **`tools/windows/run.ps1 -Jobs N`** runs steps side by side (3 by default).
 
 ## 0.99.0 — 2026-12-26
 

@@ -341,7 +341,7 @@ static BOOL CALLBACK init_vk_shared_cb(PINIT_ONCE once, PVOID param, PVOID *ctx)
     (void)once;
     (void)param;
     (void)ctx;
-    vk_shared_inst = jbi_vk_shared_create(NULL, NULL);
+    vk_shared_inst = jbi_vk_shared_create(NULL, NULL, NULL, NULL);
     return TRUE;
 }
 
@@ -363,7 +363,7 @@ static jbi_vk_shared *get_vk_shared(void)
         /* Intentionally kept alive in vk_shared_inst until process exit:
            Khronos' validation layer destroys its static state before atexit
            handlers run and explicitly forbids Vulkan calls inside atexit(). */
-        vk_shared_inst = jbi_vk_shared_create(NULL, NULL);
+        vk_shared_inst = jbi_vk_shared_create(NULL, NULL, NULL, NULL);
         atomic_store_explicit(&vk_shared_state, 2, memory_order_release);
     } else {
         while (atomic_load_explicit(&vk_shared_state, memory_order_acquire) != 2)

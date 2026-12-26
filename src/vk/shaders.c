@@ -8,12 +8,31 @@
 
 #include "vk/vk_state.h"
 
-static const uint32_t spv_draw[] = {
-#include "draw.spv.inc"
+/* draw.comp, a module for each of its pipelines, with that pipeline's code
+   alone (JB_SCALED, JB_PERSP, JB_DEPTH_EXPORT: draw.comp). */
+static const uint32_t spv_draw_1x[] = {
+#include "draw_1x.spv.inc"
 };
-/* draw.comp with JB_DEPTH_EXPORT: the DEPTH pipelines' module. */
-static const uint32_t spv_draw_depth[] = {
-#include "draw_depth.spv.inc"
+static const uint32_t spv_draw_1x_persp[] = {
+#include "draw_1x_persp.spv.inc"
+};
+static const uint32_t spv_draw_scaled[] = {
+#include "draw_scaled.spv.inc"
+};
+static const uint32_t spv_draw_scaled_persp[] = {
+#include "draw_scaled_persp.spv.inc"
+};
+static const uint32_t spv_draw_1x_z[] = {
+#include "draw_1x_z.spv.inc"
+};
+static const uint32_t spv_draw_1x_persp_z[] = {
+#include "draw_1x_persp_z.spv.inc"
+};
+static const uint32_t spv_draw_scaled_z[] = {
+#include "draw_scaled_z.spv.inc"
+};
+static const uint32_t spv_draw_scaled_persp_z[] = {
+#include "draw_scaled_persp_z.spv.inc"
 };
 static const uint32_t spv_load[] = {
 #include "load.spv.inc"
@@ -37,31 +56,31 @@ static const uint32_t spv_scanout[] = {
 #include "scanout.spv.inc"
 };
 
-/* draw.comp's specialisation constants (its constant_ids 0 to 4). */
+/* draw.comp's specialisation constants (its constant_ids 0 to 2). */
 typedef struct {
-    VkBool32 force_wide, persp, scaled, px_shared, depth_share;
+    VkBool32 force_wide, px_shared, depth_share;
 } draw_spec;
 
 /*
  * The pipeline of one shader. draw.comp's specialisation constants are
  * *spec when spec is not NULL (every other shader has none): FORCE_WIDE,
- * set for jbi_vk_options.force_wide alone, PERSP and SCALED, its variant
- * (draw.comp), and PX_SHARED, where its pixels are kept: in workgroup
- * memory, but on a CPU device (lavapipe), where that measured slower than
- * the invocation's own arrays (up to a sixth of a frame at 3x), unless
- * jbi_vk_options.px_shared asks for it, and DEPTH_SHARE, whether a DEPTH
- * pipeline may take a triangle's depths from its W plane: always, but in
- * the 1x pass on a CPU device, where lavapipe's LLVM miscompiled that
- * pipeline with it for some x86 CPUs (draw.comp). The pipelines without
- * depth export ignore DEPTH_SHARE (Vulkan ignores a map entry whose ID a
- * module leaves unused). *call: the Vulkan call that failed, if one did.
+ * set for jbi_vk_options.force_wide alone; PX_SHARED, where its pixels
+ * are kept: in workgroup memory, but on a CPU device (lavapipe), where
+ * that measured slower than the invocation's own arrays (up to a sixth of
+ * a frame at 3x), unless jbi_vk_options.px_shared asks for it; and
+ * DEPTH_SHARE, whether a DEPTH pipeline may take a triangle's depths from
+ * its W plane: always, but in the 1x pass on a CPU device, where
+ * lavapipe's LLVM miscompiled that pipeline with it for some x86 CPUs
+ * (draw.comp). A module that leaves a constant unused ignores it (Vulkan
+ * ignores a map entry whose ID a module has not). *call: the Vulkan call
+ * that failed, if one did.
  */
 static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint32_t *code,
                          size_t bytes, const draw_spec *spec, VkPipeline *out, const char **call)
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
-    VkSpecializationMapEntry entries[5];
+    VkSpecializationMapEntry entries[3];
     VkSpecializationInfo special;
     VkShaderModule m;
     VkResult r;
@@ -82,12 +101,12 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
     info.stage.module = m;
     info.stage.pName = "main";
     if (spec != NULL) {
-        for (uint32_t i = 0; i < 5; ++i) {
+        for (uint32_t i = 0; i < 3; ++i) {
             entries[i].constantID = i;
             entries[i].offset = i * (uint32_t)sizeof(VkBool32);
             entries[i].size = sizeof(VkBool32);
         }
-        special.mapEntryCount = 5;
+        special.mapEntryCount = 3;
         special.pMapEntries = entries;
         special.dataSize = sizeof *spec;
         special.pData = spec;
@@ -112,14 +131,15 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         const uint32_t *code;
         size_t bytes;
     } shaders[JBI_VK_PIPES] = {
-        [JBI_VK_PIPE_DRAW_1X] = {spv_draw, sizeof spv_draw},
-        [JBI_VK_PIPE_DRAW_1X_PERSP] = {spv_draw, sizeof spv_draw},
-        [JBI_VK_PIPE_DRAW_SCALED] = {spv_draw, sizeof spv_draw},
-        [JBI_VK_PIPE_DRAW_SCALED_PERSP] = {spv_draw, sizeof spv_draw},
-        [JBI_VK_PIPE_DRAW_1X_Z] = {spv_draw_depth, sizeof spv_draw_depth},
-        [JBI_VK_PIPE_DRAW_1X_PERSP_Z] = {spv_draw_depth, sizeof spv_draw_depth},
-        [JBI_VK_PIPE_DRAW_SCALED_Z] = {spv_draw_depth, sizeof spv_draw_depth},
-        [JBI_VK_PIPE_DRAW_SCALED_PERSP_Z] = {spv_draw_depth, sizeof spv_draw_depth},
+        [JBI_VK_PIPE_DRAW_1X] = {spv_draw_1x, sizeof spv_draw_1x},
+        [JBI_VK_PIPE_DRAW_1X_PERSP] = {spv_draw_1x_persp, sizeof spv_draw_1x_persp},
+        [JBI_VK_PIPE_DRAW_SCALED] = {spv_draw_scaled, sizeof spv_draw_scaled},
+        [JBI_VK_PIPE_DRAW_SCALED_PERSP] = {spv_draw_scaled_persp, sizeof spv_draw_scaled_persp},
+        [JBI_VK_PIPE_DRAW_1X_Z] = {spv_draw_1x_z, sizeof spv_draw_1x_z},
+        [JBI_VK_PIPE_DRAW_1X_PERSP_Z] = {spv_draw_1x_persp_z, sizeof spv_draw_1x_persp_z},
+        [JBI_VK_PIPE_DRAW_SCALED_Z] = {spv_draw_scaled_z, sizeof spv_draw_scaled_z},
+        [JBI_VK_PIPE_DRAW_SCALED_PERSP_Z] = {spv_draw_scaled_persp_z,
+                                             sizeof spv_draw_scaled_persp_z},
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
         [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
         [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},
@@ -128,7 +148,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         [JBI_VK_PIPE_SNAPSHOT] = {spv_snapshot, sizeof spv_snapshot},
         [JBI_VK_PIPE_SCANOUT] = {spv_scanout, sizeof spv_scanout},
     };
-    int draw = i - JBI_VK_PIPE_DRAW_1X;
+    int draw = i - JBI_VK_PIPE_DRAW_1X, scaled = (draw & 2) != 0;
     const char *call = "";
     draw_spec spec;
     VkResult r;
@@ -136,12 +156,10 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
     if (*out != VK_NULL_HANDLE)
         return JBI_VK_OK;
     spec.force_wide = force_wide ? VK_TRUE : VK_FALSE;
-    spec.persp = (draw & 1) ? VK_TRUE : VK_FALSE;
-    spec.scaled = (draw & 2) ? VK_TRUE : VK_FALSE;
     spec.px_shared =
         px_shared || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     spec.depth_share =
-        spec.scaled || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
+        scaled || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     r = pipeline(dev, layout, shaders[i].code, shaders[i].bytes,
                  draw >= 0 && draw < 8 ? &spec : NULL, out, &call);
     if (r == VK_SUCCESS)
@@ -156,22 +174,23 @@ static int make(jbi_vk *s, int i)
 }
 
 /*
- * When each pipeline is made. draw.comp is one large module (some 400 KB
- * of SPIR-V), and a driver turns all of it into its own code for each
- * variant before it drops what the variant's constants rule out: about
- * 0.2 s a variant on the integrated Radeon (radv, its shader cache cold;
- * a few milliseconds from the cache) and 0.1 s on lavapipe. All the
- * pipelines a scale can draw with are made before anything draws at it,
- * so that no draw waits for one (a stall a game would see mid-frame) and
- * none can fail once a context is made at its scale: creation makes the
- * small shaders and the 1x pass's two, and above 1x the scaled pass's two
- * as well (jbi_vk_pipelines_create: a failure is jb_create's, out of
- * memory or unsupported, as for any of creation's calls), and a change
- * of scale makes the scaled pass's two if they are not made yet, before
- * it changes anything (jbi_vk_pipelines_scaled, from scaled.c: a failure
- * is a scale refused, the old scale and picture kept, as for its plane).
- * Each is kept until the backend goes (at 1x again too), with its
- * FORCE_WIDE where the options ask (tests).
+ * When each pipeline is made. draw.comp's are large (50 to 135 KB of
+ * SPIR-V each), and take a driver 0.02 to 0.3 s apiece on the integrated
+ * Radeon (radv, its shader cache cold; a few milliseconds from the cache)
+ * and on lavapipe. Each has a module of its own, not one module with
+ * specialisation constants for its variant: a driver turns a whole module
+ * into its own code before it drops what constants rule out, which took
+ * twice as long. All the pipelines a scale can draw with are made before
+ * anything draws at it, so that no draw waits for one (a stall a game
+ * would see mid-frame) and none can fail once a context is made at its
+ * scale: creation makes the small shaders and the 1x pass's two, and above
+ * 1x the scaled pass's two as well (jbi_vk_pipelines_create: a failure is
+ * jb_create's, out of memory or unsupported, as for any of creation's
+ * calls), and a change of scale makes the scaled pass's two if they are
+ * not made yet, before it changes anything (jbi_vk_pipelines_scaled, from
+ * scaled.c: a failure is a scale refused, the old scale and picture kept,
+ * as for its plane). Each is kept until the backend goes (at 1x again
+ * too), with its FORCE_WIDE where the options ask (tests).
  */
 int jbi_vk_pipelines_create(jbi_vk *s, int scaled)
 {

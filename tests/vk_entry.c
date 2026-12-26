@@ -89,6 +89,12 @@
  *     with JB_ERROR_UNSUPPORTED; and a lost device still says which it
  *     was (jb_vulkan_context_device).
  *
+ * What makes a device or its pipelines fail, or loses a device and tears
+ * it down, has a device of its own, as has the first of each kind of
+ * failure and one of each two contexts made alike (forced, and with the
+ * fallback); the other contexts share one device and its pipelines
+ * (share_device), which take most of the test's time to make.
+ *
  *   test_vk_entry [--validation]
  */
 #define _POSIX_C_SOURCE 200809L /* setenv */
@@ -141,6 +147,8 @@ static void log_fn(void *user, const char *message)
 static jbi_vk_options opt;
 static jbi_vk_fault fault[2];
 static int validation;
+/* The device the contexts of share_device's options share. */
+static jbi_vk_shared *shared;
 
 /* Host allocations still live, and allocations made; refuse_size: one
    allocation of that size is refused (0: none), refused counting it. */
@@ -184,6 +192,13 @@ static void set_fault(const char *call, int skip, int result)
     fault[0].result = result;
     opt.faults = call != NULL ? fault : NULL;
     opt.nfaults = call != NULL;
+}
+
+/* The options set so far on the shared device, for a context whose test
+   makes no device or pipeline fail. */
+static void share_device(void)
+{
+    opt.shared = shared;
 }
 
 /* A second call made to fail, after set_fault's. */
@@ -235,8 +250,10 @@ static void test_requests(void)
 
 /* Creation with a call failing after each number of good ones in turn,
    forced and with the fallback: `want` until a context is made, which is
-   on Vulkan. Returns how many calls were good when it was. */
-static int in_turn(const char *call, int result, jb_result want)
+   on Vulkan. Returns how many calls were good when it was. share: the
+   contexts with the fallback on the shared device (not for a call that
+   makes a device or a pipeline, which they do not make). */
+static int in_turn(const char *call, int result, jb_result want, int share)
 {
     char what[200];
     int skip;
@@ -249,6 +266,8 @@ static int in_turn(const char *call, int result, jb_result want)
             jb_context *jb;
 
             set_fault(call, skip, result);
+            if (share && fallback)
+                share_device();
             jb = create(fallback, &r);
             if (jb != NULL) {
                 snprintf(what, sizeof what, "%s after %d (fallback %d): on Vulkan", call, skip,
@@ -277,15 +296,15 @@ static int in_turn(const char *call, int result, jb_result want)
 
 static void test_memory(void)
 {
-    int n = in_turn("vkAllocateMemory", VK_OOM_DEVICE, JB_ERROR_OUT_OF_MEMORY), n2;
+    int n = in_turn("vkAllocateMemory", VK_OOM_DEVICE, JB_ERROR_OUT_OF_MEMORY, 1), n2;
 
     printf("device memory: %d allocations at creation\n", n);
     check("device memory: allocations at creation", n > 0, 1);
-    n = in_turn("vkCreateDevice", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY);
+    n = in_turn("vkCreateDevice", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY, 0);
     check("host memory in vkCreateDevice: one call", n, 1);
     /* At 2x, the scaled plane one allocation more. */
     create_scale = 2;
-    n2 = in_turn("vkAllocateMemory", VK_OOM_DEVICE, JB_ERROR_OUT_OF_MEMORY);
+    n2 = in_turn("vkAllocateMemory", VK_OOM_DEVICE, JB_ERROR_OUT_OF_MEMORY, 1);
     create_scale = 1;
     printf("device memory: %d allocations at creation at 2x\n", n2);
     check("device memory at 2x: the scaled plane's allocation too", n2 > n, 1);
@@ -316,6 +335,7 @@ static void test_buffers_refused(void)
         }
         snprintf(what, sizeof what, "vkCreateBuffer failing after %d: unsupported", skip);
         check(what, r, JB_ERROR_UNSUPPORTED);
+        share_device();
         jb = create(1, &r);
         snprintf(what, sizeof what, "vkCreateBuffer failing after %d, fallback: software at 2x",
                  skip);
@@ -478,6 +498,7 @@ static void test_scale_lost(void)
         jb_context *jb;
 
         set_fault("vkQueueSubmit", skip, VK_LOST);
+        share_device();
         jb = create(0, &r);
         snprintf(what, sizeof what, "lost in jb_set_scale (submit %d): created", skip + 1);
         check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
@@ -511,6 +532,7 @@ static void test_depth_lost(void)
     jb_context *jb;
 
     set_fault("vkQueueSubmit", 1, VK_LOST);
+    share_device();
     jb = create(0, &r);
     check("lost in jb_set_depth_export: created", jb != NULL, 1);
     if (jb != NULL) {
@@ -523,6 +545,7 @@ static void test_depth_lost(void)
     }
     /* creation's submission, then depth export's */
     set_fault("vkQueueSubmit", 2, VK_LOST);
+    share_device();
     jb = create(0, &r);
     check("lost before jb_frame_depth: created", jb != NULL, 1);
     if (jb != NULL) {
@@ -568,11 +591,11 @@ static void test_pipelines(void)
         {"vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY},
         {"vkCreateShaderModule", VK_UNKNOWN, JB_ERROR_UNSUPPORTED},
     };
-    int n1 = in_turn("vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY), n2;
+    int n1 = in_turn("vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY, 0), n2;
     char what[200];
 
     create_scale = 2;
-    n2 = in_turn("vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY);
+    n2 = in_turn("vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY, 0);
     printf("pipelines: %d made by jb_create at 1x, %d at 2x\n", n1, n2);
     /* at 1x: the 1x pass's two draw pipelines, load, copy, copy_rows,
        replicate, average, snapshot (CLUT snapshots' runs) and scanout */
@@ -825,9 +848,10 @@ enum { FAIL_NONE, FAIL_LOST, FAIL_OOM };
  * memory may hold anything); and a frame submitted then is taken at the
  * submit, black, no slot of the device's used again. The calls are
  * counted on a run of the same scene first (faults that never fire, the
- * waits' fault counting them), then failed from that count on.
+ * waits' fault counting them), then failed from that count on. own_device:
+ * not on the shared device.
  */
-static void inflight_after(int waited, int fail, const char *name)
+static void inflight_after(int waited, int fail, int own_device, const char *name)
 {
     char what[200];
     size_t bytes = 0;
@@ -848,6 +872,8 @@ static void inflight_after(int waited, int fail, const char *name)
             set_fault("vkQueueSubmit", nsubmit, fail == FAIL_LOST ? VK_LOST : VK_OOM_HOST);
             add_fault("vkWaitSemaphores", fail == FAIL_LOST ? nwait : 1 << 30, VK_LOST);
         }
+        if (!own_device)
+            share_device();
         jb = create(0, &r);
         snprintf(what, sizeof what, "%s: created", name);
         check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
@@ -923,6 +949,7 @@ static void inflight_ready_counter(int result, const char *name)
     jb_context *jb;
 
     set_fault("vkGetSemaphoreCounterValue", 0, result);
+    share_device();
     jb = create(0, &r);
     if (ref != NULL && jb != NULL) {
         inflight_scene(jb, 0);
@@ -965,6 +992,7 @@ static void inflight_fallback(void)
         else
             set_fault("vkQueueSubmit", 1 << 30, VK_LOST);
         opt.readback_fixed = 1;
+        share_device();
         jb = create(0, &r);
         check("fallback: created", jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
         if (jb == NULL)
@@ -1023,6 +1051,7 @@ static void inflight_no_alloc(void)
         jb_frame_result f;
 
         set_fault(NULL, 0, 0);
+        share_device();
         create_scale = 4;
         create_threads = 4;
         jb = create(0, &r);
@@ -1069,6 +1098,12 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    set_fault(NULL, 0, 0);
+    shared = jbi_vk_shared_create(&opt, log_fn, NULL, NULL);
+    if (shared == NULL) {
+        printf("FAIL: no Vulkan device to share\n");
+        return 1;
+    }
     test_requests();
     test_memory();
     test_buffers_refused();
@@ -1078,11 +1113,11 @@ int main(int argc, char **argv)
     test_readback_lost(1);
     test_scale_lost();
     test_depth_lost();
-    inflight_after(1, FAIL_NONE, "in flight, waited for, healthy");
-    inflight_after(0, FAIL_NONE, "in flight, not waited for, healthy");
-    inflight_after(1, FAIL_LOST, "in flight, waited for, then lost");
-    inflight_after(0, FAIL_LOST, "in flight, not waited for, then lost");
-    inflight_after(0, FAIL_OOM, "in flight, not waited for, then out of memory");
+    inflight_after(1, FAIL_NONE, 0, "in flight, waited for, healthy");
+    inflight_after(0, FAIL_NONE, 0, "in flight, not waited for, healthy");
+    inflight_after(1, FAIL_LOST, 1, "in flight, waited for, then lost");
+    inflight_after(0, FAIL_LOST, 0, "in flight, not waited for, then lost");
+    inflight_after(0, FAIL_OOM, 0, "in flight, not waited for, then out of memory");
     inflight_ready_counter(0, "ready, the counter behind");
     inflight_ready_counter(VK_OOM_HOST, "ready, the counter unread");
     inflight_fallback();
@@ -1090,6 +1125,8 @@ int main(int argc, char **argv)
     test_pipelines();
     test_loader();
     test_devices();
+    /* what the contexts left behind on it, the layer says here */
+    jbi_vk_shared_destroy(shared);
     printf("vk_entry: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

@@ -104,6 +104,12 @@
 
 static jbi_backend *soft, *vk;
 static jbi_vk_options opt;
+/* opt with the device that most of the tests' own backends share, whose
+   pipelines are then made once (jbi_vk_shared_create). Not the main
+   backends, creation's tests, those of failures in making a device or its
+   pipelines or of a device's teardown, nor the first of each kind of
+   dropped work: these have devices of their own. */
+static jbi_vk_options shared_opt;
 static long failures, checks, validation_errors, abandoned, not_begun, not_rolled_back;
 static long lost_batches, lost_readbacks; /* which mark found a submission not run */
 static int quiet_log;
@@ -2618,7 +2624,7 @@ static void test_persp_extremes(void)
         cfg.log = on_log;
         cfg.persp_span_1x = spans[s];
         soft = jbi_soft_create(&cfg, &scale);
-        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        vk = jbi_vk_create(&cfg, &shared_opt, &scale, &result);
         if (soft == NULL || vk == NULL) {
             fail("perspective: no backends");
             if (soft != NULL)
@@ -4107,7 +4113,7 @@ static void test_scaled_stale(void)
         cfg.log = on_log;
         cfg.exact_1x = 0;
         soft = jbi_soft_create(&cfg, &scale);
-        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        vk = jbi_vk_create(&cfg, &shared_opt, &scale, &result);
         if (soft == NULL || vk == NULL) {
             fail("scaled stale: no backends");
             if (soft != NULL)
@@ -4167,7 +4173,7 @@ static void test_scaled_spans(void)
         cfg.persp_span = spans[s];
         cfg.exact_1x = 1;
         soft = jbi_soft_create(&cfg, &scale);
-        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        vk = jbi_vk_create(&cfg, &shared_opt, &scale, &result);
         if (soft == NULL || vk == NULL) {
             fail("scaled spans: no backends");
             if (soft != NULL)
@@ -4455,7 +4461,7 @@ static void pass_local_pipelines(void)
     cfg.scale = 2;
     cfg.exact_1x = 1;
     soft = jbi_soft_create(&cfg, &scale);
-    vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+    vk = jbi_vk_create(&cfg, &shared_opt, &scale, &result);
     if (soft == NULL || vk == NULL || !both_scale(2, 1)) {
         fail("pass-local pipelines: no backends at 2x");
     } else {
@@ -4520,7 +4526,7 @@ static void test_persp_pipelines(void)
 
     for (int kind = 0; kind < 3; ++kind) {
         static const char *const hows[] = {"default batches", "small batches", "forced wide"};
-        jbi_vk_options o = opt;
+        jbi_vk_options o = shared_opt;
         jbi_config cfg;
         int scale, result;
 
@@ -4706,7 +4712,7 @@ static void test_persp_segments(void)
         cfg.persp_span = cfg.persp_span_1x = span;
         cfg.exact_1x = 1;
         soft = jbi_soft_create(&cfg, &scale);
-        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        vk = jbi_vk_create(&cfg, &shared_opt, &scale, &result);
         if (soft == NULL || vk == NULL) {
             fail("perspective segments: no backends");
             if (soft != NULL)
@@ -4849,7 +4855,7 @@ static void test_persp_divisions(void)
         cfg.persp_span = cfg.persp_span_1x = spans[s];
         cfg.exact_1x = 1;
         soft = jbi_soft_create(&cfg, &scale);
-        vk = jbi_vk_create(&cfg, &opt, &scale, &result);
+        vk = jbi_vk_create(&cfg, &shared_opt, &scale, &result);
         if (soft == NULL || vk == NULL) {
             fail("perspective divisions: no backends");
             if (soft != NULL)
@@ -5636,7 +5642,7 @@ static void test_bins_worst(void)
     jbi_backend *main_soft = soft, *main_vk = vk;
 
     for (int k = 0; k < 2; ++k) {
-        jbi_vk_options o = opt;
+        jbi_vk_options o = shared_opt;
         jbi_vk_stats a, b;
         jbi_config cfg;
         jbi_prim p;
@@ -5773,7 +5779,7 @@ static void test_bins_worst(void)
 static void test_work_split(void)
 {
     jbi_backend *main_soft = soft, *main_vk = vk;
-    jbi_vk_options o = opt;
+    jbi_vk_options o = shared_opt;
 
     o.batch_work = 1;
     for (int k = 0; k < 4; ++k) {
@@ -5980,6 +5986,7 @@ static void test_readback_mark(void)
     /* A scanout packed on the device at 2x: its dispatch dropped with its
        mark, a lost device and a black frame. */
     cfg.scale = 2;
+    o.shared = shared_opt.shared;
     b = jbi_vk_create(&cfg, &o, &scale, &result);
     if (b == NULL || scale != 2) {
         fail("readback mark: no 2x backend");
@@ -6017,7 +6024,7 @@ static void test_readback_mark(void)
 static void test_sync_ranges(void)
 {
     jbi_backend *main_soft = soft, *main_vk = vk; /* NULL after main's */
-    jbi_vk_options o = opt;
+    jbi_vk_options o = shared_opt;
 
     o.check_sync = 1;
     o.batch_work = 1;
@@ -6106,7 +6113,7 @@ static void test_dropped_submission(void)
     };
 
     for (size_t c = 0; c < sizeof cases / sizeof cases[0]; ++c) {
-        jbi_vk_options o = opt;
+        jbi_vk_options o = c == 0 ? opt : shared_opt;
         jbi_config cfg;
         jbi_backend *b;
         jbi_vk *v;
@@ -6442,7 +6449,7 @@ static void test_frames_in_flight_faults(void)
     cfg.log = on_log;
     quiet_log = 1;
 
-    o = opt;
+    o = shared_opt;
     o.readback_fixed = 1;
     vk = jbi_vk_create(&cfg, &o, &scale, &result);
     ++checks;
@@ -6453,7 +6460,7 @@ static void test_frames_in_flight_faults(void)
     if (vk != NULL)
         vk->destroy(vk);
 
-    o = opt;
+    o = shared_opt;
     o.drop_readbacks = 1;
     vk = jbi_vk_create(&cfg, &o, &scale, &result);
     ++checks;
@@ -6476,7 +6483,7 @@ static void test_frames_in_flight_faults(void)
     }
 
     /* creation is submission 1, the first frame's 2, the dropped load's 3 */
-    o = opt;
+    o = shared_opt;
     o.drop_submission = 3;
     soft = jbi_soft_create(&cfg, &scale);
     vk = jbi_vk_create(&cfg, &o, &scale, &result);
@@ -6542,7 +6549,7 @@ static void test_frames_in_flight_faults(void)
 static void test_scanout_bands(void)
 {
     jbi_backend *main_soft = soft, *main_vk = vk; /* NULL after main's */
-    jbi_vk_options o = opt;
+    jbi_vk_options o = shared_opt;
 
     o.readback_fixed = 1;
     o.batch_work = 1 << 16;
@@ -6706,10 +6713,13 @@ static void test_scaled(void)
         fail("a fill or a 1x-only primitive at scale counted as not drawn");
 }
 
-static jbi_backend *create_faults(const jbi_vk_fault *f, int n, int *result)
+/* base: opt, or shared_opt for faults in calls a backend on the shared
+   device makes itself. */
+static jbi_backend *create_faults(const jbi_vk_options *base, const jbi_vk_fault *f, int n,
+                                  int *result)
 {
     jbi_config cfg;
-    jbi_vk_options o = opt;
+    jbi_vk_options o = *base;
     int scale;
 
     jbi_config_default(&cfg);
@@ -6719,14 +6729,15 @@ static jbi_backend *create_faults(const jbi_vk_fault *f, int n, int *result)
     return jbi_vk_create(&cfg, &o, &scale, result);
 }
 
-static jbi_backend *create_faulty(const char *call, int skip, int vk_result, int *result)
+static jbi_backend *create_faulty(const jbi_vk_options *base, const char *call, int skip,
+                                  int vk_result, int *result)
 {
     jbi_vk_fault f;
 
     f.call = call;
     f.skip = skip;
     f.result = vk_result;
-    return create_faults(&f, 1, result);
+    return create_faults(base, &f, 1, result);
 }
 
 /* VK_ERROR_OUT_OF_HOST_MEMORY, _INITIALIZATION_FAILED, _DEVICE_LOST */
@@ -6738,7 +6749,9 @@ enum { VK_OOM = -1, VK_INIT_FAILED = -3, VK_LOST = -4 };
  * JBI_VK_NO_MEMORY for out of memory and JBI_VK_UNSUPPORTED for the
  * rest, whether the call is the loader's, the device's or the first
  * batch's (begin, end, submit, wait, reset). Leaks show in the sanitizer
- * build.
+ * build. The first instance of each fails on a device of the backend's
+ * own; the later ones, of the calls a backend on the shared device makes
+ * itself, on that.
  */
 static void test_creation_faults(void)
 {
@@ -6754,6 +6767,13 @@ static void test_creation_faults(void)
         "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkQueueSubmit", "vkWaitSemaphores",
         "vkResetCommandPool",
     };
+    /* of them, those a backend on the shared device makes itself */
+    const char *const own[] = {
+        "vkCreateBuffer", "vkAllocateMemory", "vkBindBufferMemory", "vkMapMemory",
+        "vkCreateSemaphore", "vkCreateDescriptorPool", "vkCreateCommandPool",
+        "vkAllocateCommandBuffers", "vkAllocateDescriptorSets", "vkBeginCommandBuffer",
+        "vkEndCommandBuffer", "vkQueueSubmit", "vkWaitSemaphores", "vkResetCommandPool",
+    };
     char msg[200];
     int tried = 0;
 
@@ -6764,9 +6784,12 @@ static void test_creation_faults(void)
            enumeration, loader.c), and the device's (portability subset). */
         int validation_only = strstr(calls[c], "Layer") != NULL ||
                               strstr(calls[c], "Debug") != NULL;
+        int shares = 0;
 
         if (validation_only && !opt.validation)
             continue;
+        for (size_t i = 0; i < sizeof own / sizeof own[0]; ++i)
+            shares |= strcmp(calls[c], own[i]) == 0;
         for (int k = 0; k < 2; ++k) {
             int code = k == 0 ? VK_OOM : VK_INIT_FAILED, want = k == 0 ? JBI_VK_NO_MEMORY
                                                                        : JBI_VK_UNSUPPORTED;
@@ -6781,7 +6804,8 @@ static void test_creation_faults(void)
 
             for (int skip = 0; skip < max_skip; ++skip) {
                 int result = -1;
-                jbi_backend *b = create_faulty(calls[c], skip, code, &result);
+                jbi_backend *b = create_faulty(shares && skip > 0 ? &shared_opt : &opt, calls[c],
+                                               skip, code, &result);
 
                 ++tried;
                 if (b != NULL) {
@@ -6825,7 +6849,7 @@ static void test_wait_fault(void)
 
     /* Creation's wait (the first) succeeds; batches 1 to 5 open without a
        wait (never submitted); batch 0's reuse waits, and fails. */
-    b = create_faulty("vkWaitSemaphores", 1, VK_OOM, &result);
+    b = create_faulty(&shared_opt, "vkWaitSemaphores", 1, VK_OOM, &result);
     if (b == NULL) {
         fail("wait fault: not created");
         return;
@@ -6888,7 +6912,7 @@ static void test_teardown_faults(void)
     f[1].skip = 0;
     f[1].result = VK_OOM;
     quiet_log = 1;
-    b = create_faults(f, 2, &result);
+    b = create_faults(&opt, f, 2, &result);
     if (b == NULL) {
         fail("teardown fault: not created");
     } else {
@@ -6902,7 +6926,7 @@ static void test_teardown_faults(void)
             fail("teardown fault: destroy did not abandon a device it could not show idle");
     }
     f[0].skip = 0; /* creation's own wait fails */
-    b = create_faults(f, 2, &result);
+    b = create_faults(&opt, f, 2, &result);
     if (b != NULL) {
         fail("teardown fault at creation: created anyway");
         b->destroy(b);
@@ -6929,7 +6953,7 @@ static void test_checkpoint_fault(void)
 
     quiet_log = 1;
     for (skip = 0; skip < 32 && b == NULL; ++skip)
-        b = create_faulty("vkAllocateMemory", skip, VK_OOM, &result);
+        b = create_faulty(&shared_opt, "vkAllocateMemory", skip, VK_OOM, &result);
     ++checks;
     if (b == NULL) {
         quiet_log = 0;
@@ -6954,7 +6978,7 @@ static void test_checkpoint_fault(void)
 static jbi_backend *create_alloc_fault(int n, int skip, int *scale, int *result)
 {
     jbi_config cfg;
-    jbi_vk_options o = opt;
+    jbi_vk_options o = shared_opt;
     jbi_vk_fault f;
 
     jbi_config_default(&cfg);
@@ -7043,7 +7067,7 @@ static int failed_rgba_black(jbi_backend *b)
 static void test_readback_faults(void)
 {
     jbi_backend *main_soft = soft, *main_vk = vk, *b; /* NULL after main's */
-    jbi_vk_options o = opt;
+    jbi_vk_options o = shared_opt;
     jbi_vk_stats st0, st1;
     jbi_vk_fault f;
     jbi_config cfg;
@@ -7108,7 +7132,7 @@ static void test_readback_faults(void)
     vk = main_vk;
 
     /* a failed backend */
-    o = opt;
+    o = shared_opt;
     f.skip = 1 << 30;
     o.faults = &f;
     o.nfaults = 1;
@@ -7138,7 +7162,7 @@ static void test_readback_faults(void)
 
     /* a submission dropped inside a frame: the frame's submissions counted
        on a twin, then the last but one dropped */
-    o = opt;
+    o = shared_opt;
     o.batch_work = 1 << 13;
     for (int k = 0; k < 2; ++k) {
         static int frame_submits;
@@ -7287,13 +7311,15 @@ static void test_scaled_faults(void)
     quiet_log = 0;
 }
 
-/* A context's factory for a Vulkan backend with the faults below. */
+/* A context's factory for a Vulkan backend with the faults below, on the
+   shared device but for a fault in making pipelines. */
 static jbi_vk_fault context_fault;
 
 static jbi_backend *faulty_factory(const jbi_config *cfg, void *user, int *scale,
                                    jbi_create_status *status)
 {
-    jbi_vk_options o = opt;
+    jbi_vk_options o =
+        strcmp(context_fault.call, "vkCreateComputePipelines") == 0 ? opt : shared_opt;
     int result;
     jbi_backend *b;
 
@@ -7519,7 +7545,7 @@ static void test_depth_scale_faults(void)
  */
 static void test_depth_readback_work(void)
 {
-    jbi_vk_options o = opt;
+    jbi_vk_options o = shared_opt;
     jbi_config cfg;
     jbi_backend *s = NULL, *b;
     jbi_vk_stats st;
@@ -7762,6 +7788,12 @@ int main(int argc, char **argv)
         rgba_a == NULL || rgba_b == NULL)
         return 1;
 
+    shared_opt = opt;
+    shared_opt.shared = jbi_vk_shared_create(&opt, on_log, NULL, &result);
+    if (shared_opt.shared == NULL) {
+        printf("FAIL: no Vulkan device to share\n");
+        return 1;
+    }
     if (part == 0 || part == 1 || part == 2) {
         jbi_config_default(&cfg);
         cfg.log = on_log;
@@ -7850,6 +7882,8 @@ int main(int argc, char **argv)
         PART(test_depth_scale_faults());
         PART(test_depth_readback_work());
     }
+    /* what the backends left behind on it, the layer says here */
+    jbi_vk_shared_destroy(shared_opt.shared);
 
     free(buf_a);
     free(buf_b);

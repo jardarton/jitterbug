@@ -504,7 +504,7 @@ static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
        copy and replicate shaders dispatch a row of workgroups per row of
        a plane (up to 512 x 8), as does scanout.comp a row of the frame,
        average.comp a workgroup per 1x tile (512) in x, draw.comp one per
-       bin with records (up to JBI_VK_BINS, 32768) in x and up to 16 for
+       bin with records (up to JBI_VK_BINS, 32768) in x and up to 64 for
        each in y, and snapshot.comp a workgroup per snapshot of a run (up
        to JBI_VK_SNAPS_MAX, 4096) in x. Vulkan
        guarantees all of it (65535 each way); a broken driver is told apart
@@ -925,14 +925,8 @@ static int create_device(jbi_vk_device *d, const jbi_allocator *alloc)
     return JBI_VK_OK;
 }
 
-/* The device zeroed with its log, the faults asked for and the loader:
-   JBI_VK_OK, or JBI_VK_UNSUPPORTED (logged). */
-static int device_start(jbi_vk_device *d, const jbi_vk_options *opt, jbi_log_fn log,
-                        void *log_user)
+int jbi_vk_device_faults(jbi_vk_device *d, const jbi_vk_options *opt)
 {
-    memset(d, 0, sizeof *d);
-    d->log = log;
-    d->log_user = log_user;
     if (opt != NULL && opt->faults != NULL && opt->nfaults > 0) {
 #ifdef JBI_VK_FAULT_HOOK
         for (int i = 0; i < opt->nfaults && i < JBI_VK_FAULTS; ++i)
@@ -945,6 +939,19 @@ static int device_start(jbi_vk_device *d, const jbi_vk_options *opt, jbi_log_fn 
         return JBI_VK_UNSUPPORTED;
 #endif
     }
+    return JBI_VK_OK;
+}
+
+/* The device zeroed with its log, the faults asked for and the loader:
+   JBI_VK_OK, or JBI_VK_UNSUPPORTED (logged). */
+static int device_start(jbi_vk_device *d, const jbi_vk_options *opt, jbi_log_fn log,
+                        void *log_user)
+{
+    memset(d, 0, sizeof *d);
+    d->log = log;
+    d->log_user = log_user;
+    if (jbi_vk_device_faults(d, opt) != JBI_VK_OK)
+        return JBI_VK_UNSUPPORTED;
     return open_loader(d, opt != NULL ? opt->loader : NULL) ? JBI_VK_OK : JBI_VK_UNSUPPORTED;
 }
 

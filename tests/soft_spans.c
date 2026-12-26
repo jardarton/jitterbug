@@ -291,7 +291,8 @@ static void keep_values(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *t
 {
     (void)zrow;
     (void)y1x;
-    memcpy(dst + x, b->uv, (size_t)n * 2);
+    if (c->depth != 15 || c->scale == 1)
+        memcpy(dst + x, b->uv, (size_t)n * 2);
     memcpy(dst + 4 * LONG_ROW + x, texels, (size_t)n * 2);
     if (c->gouraud)
         for (int k = 0; k < 3; ++k)
@@ -302,17 +303,18 @@ static void keep_values(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *t
    every length, including at a chunk boundary. Vary W across the word
    boundary and the limits of the fast quotient, including W < 2^30.
    The reference evaluates both endpoints afresh for each pixel. */
-static int check_values(const uint16_t *vram, jbi_vpersp_fn draw)
+static int check_values(const uint16_t *vram, uint16_t *out, jbi_vpersp_fn draw)
 {
     static const int shifts[] = {0, 1, 22, 33, 34, 40, 62, 63, 64, 72};
-    uint16_t out[5 * LONG_ROW];
     jbi_vspan c = {0};
 
     c.dst = out;
-    c.page = vram + 256 * JBI_VRAM_W;
+    c.tpy = 256;
+    c.page = vram + c.tpy * JBI_VRAM_W;
+    c.inv = jbi_v16_set1((65536 + 2) / 3);
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
-    for (int t = 0; t < 2000; ++t) {
+    for (int t = 0; t < 2640; ++t) {
         jbi_persp pp = {0};
         int sh = shifts[t / 4 % 10], frac = t & 1 ? JBI_REC_FRAC : JBI_REC_HF;
         int64_t bias = (int64_t)1 << (frac - 16);
@@ -323,8 +325,9 @@ static int check_values(const uint16_t *vram, jbi_vpersp_fn draw)
         /* The last pair of words, wrapping pages and odd origins. */
         c.tpx = JBI_VRAM_W - 2 + (t % 3 == 0);
         c.tpx_lanes = jbi_v16_set1(c.tpx);
-        c.depth = t % 5 < 2 ? 4 : 8;
-        c.clut = palettes + 512 - (1 << c.depth);
+        c.width = c.scale * JBI_VRAM_W;
+        c.depth = t >= 2000 ? 15 : t % 5 < 2 ? 4 : 8;
+        c.clut = c.depth == 15 ? NULL : palettes + 512 - (1 << c.depth);
         pp.span = t & 1 ? 4 : 8;
         pp.count = c.gouraud ? 5 : 2;
         pp.a[0] = jbi_w_shl(jbi_w_from64((1 << 30) + range(-100, 100)), sh);
@@ -342,25 +345,44 @@ static int check_values(const uint16_t *vram, jbi_vpersp_fn draw)
         draw(&c, &pp, 0, 0, len, NULL);
         for (int x = 0; x < len; ++x) {
             int i = x - x % pp.span, j = i + pp.span < len ? i + pp.span : len - 1;
-            int bit = (out[x] & 255) * c.depth;
-            int col = (c.tpx + bit / 16) & (JBI_VRAM_W - 1);
-            int w = c.page[(out[x] >> 8) * JBI_VRAM_W + col];
             long long a[5], b[5];
+            int uv[2] = {0}, texel;
 
-            if (out[4 * LONG_ROW + x] != c.clut[(w >> (bit % 16)) & ((1 << c.depth) - 1)]) {
-                printf("FAIL %d-bit texel, row %d, pixel %d\n", c.depth, t, x);
-                return 1;
-            }
             jbi_persp_at(&pp, pp.a, i, frac, bias, a);
             jbi_persp_at(&pp, pp.a, j, frac, bias, b);
             for (int k = 0; k < pp.count; ++k) {
                 long long step = i == j ? 0 : (b[k] - a[k]) / (j - i);
-                int got = k < 2 ? (out[x] >> (8 * k)) & 255 : out[(k - 1) * LONG_ROW + x];
+                long long v = a[k] + step * (x - i);
+                int got;
 
-                if (got != (a[k] + step * (x - i)) >> frac) {
+                if (k < 2) {
+                    uv[k] = (int)((v * c.scale) >> frac);
+                    if (c.depth == 15 && c.scale > 1)
+                        continue;
+                    got = (out[x] >> (8 * k)) & 255;
+                } else {
+                    got = out[(k - 1) * LONG_ROW + x];
+                }
+                if (got != v >> frac) {
                     printf("FAIL perspective row %d, length %d, pixel %d, attribute %d\n", t, len, x, k);
                     return 1;
                 }
+            }
+            if (c.depth == 15) {
+                int col = (c.tpx * c.scale + uv[0]) % c.width;
+
+                texel = c.scale == 1 ? c.page[uv[1] * c.width + col]
+                                     : out[(c.tpy * c.scale + uv[1]) * c.width + col];
+            } else {
+                int bit = (out[x] & 255) * c.depth;
+                int col = (c.tpx + bit / 16) & (JBI_VRAM_W - 1);
+                int w = c.page[(out[x] >> 8) * JBI_VRAM_W + col];
+
+                texel = c.clut[(w >> (bit % 16)) & ((1 << c.depth) - 1)];
+            }
+            if (out[4 * LONG_ROW + x] != texel) {
+                printf("FAIL %d-bit texel, row %d, pixel %d\n", c.depth, t, x);
+                return 1;
             }
         }
     }
@@ -459,6 +481,18 @@ int main(void)
     jbi_vpersp_fn last = NULL;
     uint64_t seed = rng;
 
+    /* Row zero holds the output, the lower half of the 3x plane
+       the 15-bit texture. */
+    size_t pixels = 9u * JBI_VRAM_W * JBI_VRAM_H;
+    uint16_t *out = malloc(pixels * sizeof *out);
+
+    if (out == NULL) {
+        free(vram);
+        return 2;
+    }
+    for (size_t j = pixels / 2; j < pixels; ++j)
+        out[j] = word();
+
     c.scale = 1;
     pp.span = 4;
     for (int bits = 128; bits <= 512; bits *= 2) {
@@ -468,10 +502,11 @@ int main(void)
             printf("perspective rows: %s\n",
                    bits == 512 ? "AVX-512" : bits == 256 ? "AVX2" : "baseline");
             rng = seed;
-            failures += check_values(vram, draw);
+            failures += check_values(vram, out, draw);
             last = draw;
         }
     }
+    free(out);
     failures += check_depth_values();
     failures += check_rounding();
 #endif

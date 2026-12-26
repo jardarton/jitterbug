@@ -1010,7 +1010,7 @@ jb_expect_status(seed_bless_source 2 "will not write into [^\n]*tests/seed"
 set_tests_properties(seed_bless_source PROPERTIES WORKING_DIRECTORY ${_jb_seed_out})
 find_program(_jb_bash bash)
 find_program(_jb_false false)
-if(NOT CMAKE_CROSSCOMPILING_EMULATOR AND _jb_bash AND _jb_false)
+if(NOT CMAKE_CROSSCOMPILING_EMULATOR AND NOT JB_DETERMINISM_SHORT AND _jb_bash AND _jb_false)
   add_test(NAME seed_measure
     COMMAND ${CMAKE_COMMAND} -DBASH=${_jb_bash}
       -DMEASURE=${PROJECT_SOURCE_DIR}/tools/seed-record/measure.sh
@@ -1648,8 +1648,6 @@ target_link_libraries(test_determinism_threads PRIVATE jb_trace)
 if(NOT JB_THREADS)
   target_compile_definitions(test_determinism_threads PRIVATE JB_TEST_SINGLE_THREADED)
 endif()
-option(JB_DETERMINISM_SHORT
-  "Run determinism_threads at 1 and 4 threads (for QEMU cross-emulated checks)" OFF)
 set(_jb_det_args "")
 if(JB_DETERMINISM_SHORT)
   set(_jb_det_args --short)

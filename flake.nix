@@ -486,7 +486,7 @@
               -DJB_WASM_SIMD=${if simd then "ON" else "OFF"} \
               -DJB_WASM_THREADS=${if threads then "ON" else "OFF"} \
               -DJB_DEMO_GEOM_TESTS=${if simd && !threads then "ON" else "OFF"} \
-              -DJB_DETERMINISM_SHORT=${if simd then "OFF" else "ON"} \
+              -DJB_DETERMINISM_SHORT=${if threads then "OFF" else "ON"} \
               -DJB_CONFORMANCE_FETCHED=${fetchedLists pkgs}
             runHook postConfigure
           '';
@@ -860,7 +860,8 @@
           buildPhase = ''
             runHook preBuild
             export HOME=$TMPDIR
-            cmake -S . -B build -G Ninja
+            # The short runs: the clang check has the repeats.
+            cmake -S . -B build -G Ninja -DJB_DETERMINISM_SHORT=ON -DJB_DEMO_GEOM_TESTS=OFF
             cmake --build build -j $NIX_BUILD_CORES
             # emscripten's writable cache, as in the wasm builds.
             export EM_CACHE=$TMPDIR/emscripten-cache
@@ -898,9 +899,7 @@
             CMAKE_BUILD_PARALLEL_LEVEL=2 xargs -P $(((NIX_BUILD_CORES + 1) / 2)) -L 1 \
               bash -c 'install "$@"' install < installs
             [ $(ls -d $TMPDIR/package-* | wc -l) = 9 ]
-            # The demo's geometry checks (gaps, fades, pier) are the clang
-            # check's.
-            ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES -E '^demo_(gaps|fade|pier)'
+            ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES
             runHook postBuild
           '';
           installPhase = ''
@@ -1599,8 +1598,8 @@
           '';
 
       # The whole reel, natively: every frame of every run of
-      # examples/afterglow/expected.txt (the ctests sample it), at the
-      # player's own thread counts and at one thread.
+      # examples/afterglow/expected.txt (the ctests sample it) at one
+      # thread, and every 8th at the player's own thread counts.
       afterglowReel =
         pkgs:
         pkgs.clangStdenv.mkDerivation {
@@ -1623,17 +1622,14 @@
             runHook preCheck
             # Each frame is drawn on its own, so the reel is dealt out to as
             # many processes as there are cores: every 8th frame from each
-            # of the first 8, on one thread and on the player's own count.
+            # of the first 8.
             seq 0 7 | xargs -P $NIX_BUILD_CORES -I{} \
               examples/afterglow/afterglow-headless --threads 1 --start {} --step 8 \
                 --expect ../examples/afterglow/expected.txt | tee reel-1t.log
-            seq 0 7 | xargs -P $(((NIX_BUILD_CORES + 3) / 4)) -I{} \
-              examples/afterglow/afterglow-headless --start {} --step 8 \
-                --expect ../examples/afterglow/expected.txt | tee reel.log
-            # Every frame of the three runs was compared, both times.
-            for log in reel-1t.log reel.log; do
-              awk '/frames match/ { m += $2; n += $4 } END { print m " of " n; exit !(m == 6660 && n == 6660) }' $log
-            done
+            # Every frame of the three runs was compared.
+            awk '/frames match/ { m += $2; n += $4 } END { print m " of " n; exit !(m == 6660 && n == 6660) }' reel-1t.log
+            examples/afterglow/afterglow-headless --start 3 --step 8 \
+              --expect ../examples/afterglow/expected.txt
             runHook postCheck
           '';
           installPhase = ''

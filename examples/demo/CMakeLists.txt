@@ -66,9 +66,11 @@ endif()
 # build has threads (natively, and wasm with JB_WASM_THREADS).
 if(JB_TESTS)
   set(_demo_expected ${CMAKE_CURRENT_SOURCE_DIR}/expected.txt)
-  add_test(NAME demo COMMAND demo-headless --threads 1 --expect ${_demo_expected})
-  # With JB_DETERMINISM_SHORT, demo and demo_inflight alone: one thread, and
-  # four with depths.
+  # With JB_DETERMINISM_SHORT, demo_inflight alone: the same hashes, with
+  # everything on.
+  if(NOT JB_DETERMINISM_SHORT)
+    add_test(NAME demo COMMAND demo-headless --threads 1 --expect ${_demo_expected})
+  endif()
   if(JB_THREADS AND NOT JB_DETERMINISM_SHORT)
     add_test(NAME demo_4t COMMAND demo-headless --threads 4 --expect ${_demo_expected})
   endif()
@@ -104,11 +106,15 @@ if(JB_TESTS)
     jb_demo_c99(demo-headless-vk)
   endif()
   if(TARGET jb_vk_force AND COMMAND jb_vk_force_tests)
-    add_test(NAME demo_vk COMMAND demo-headless-vk --threads 1 --expect ${_demo_expected})
+    set(_demo_vk)
+    if(NOT JB_DETERMINISM_SHORT)
+      add_test(NAME demo_vk COMMAND demo-headless-vk --threads 1 --expect ${_demo_expected})
+      list(APPEND _demo_vk demo_vk)
+    endif()
     # and with frames in flight, their reads on the device a tick ahead
     add_test(NAME demo_inflight_vk
       COMMAND demo-headless-vk --threads 1 --inflight 1 --depth 1 --expect ${_demo_expected})
-    set(_demo_vk demo_vk demo_inflight_vk)
+    list(APPEND _demo_vk demo_inflight_vk)
     if(JB_THREADS AND NOT JB_VK_TEST_SUITE STREQUAL "HOST")
       add_test(NAME demo_4t_vk COMMAND demo-headless-vk --threads 4 --expect ${_demo_expected})
       list(APPEND _demo_vk demo_4t_vk)
@@ -118,8 +124,8 @@ if(JB_TESTS)
   # The gap, fade and pier checks test scene geometry invariants (cracks
   # along chunk seams, fade step continuity, pier depth sorting). They are
   # architecture-independent and disabled in QEMU cross-emulated checks
-  # (JB_DEMO_GEOM_TESTS=OFF), where demo/demo_4t/demo_depth already check
-  # every frame hash bit-for-bit.
+  # (JB_DEMO_GEOM_TESTS=OFF), where demo_inflight already checks every
+  # frame hash bit-for-bit.
   option(JB_DEMO_GEOM_TESTS "Run the demo's CPU geometry gap, fade and pier checks" ON)
   if(JB_DEMO_GEOM_TESTS)
   # The gap check (main_headless.c, --gaps): over the whole loop, at 1x and

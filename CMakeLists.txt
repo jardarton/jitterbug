@@ -16,6 +16,8 @@ set_property(CACHE JB_VULKAN PROPERTY STRINGS AUTO ON OFF)
 option(JB_TOOLS "Build the tools (jb-bench, jb-tex, jb-mesh, jb-view; the last three also with JB_TESTS)" OFF)
 option(JB_EXAMPLES "Build the examples" OFF)
 option(JB_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
+option(JB_DETERMINISM_SHORT
+  "Run determinism_threads at 1 and 4 threads and fewer repeats (docs/testing.md)" OFF)
 option(JB_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(JB_WERROR "Treat warnings as errors" OFF)
 option(JB_THREADS "Rasterise on worker threads; OFF builds without a thread library" ON)

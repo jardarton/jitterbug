@@ -1968,6 +1968,11 @@
             (lib.cmakeFeature "CMAKE_C_FLAGS" "-march=x86-64-v3")
             (lib.cmakeFeature "JB_ISA_EXPECT" "x86-64-v3")
           ];
+          # Without the AVX-512 rows, which the other checks draw with where
+          # the build machine has them: here the rows of every other CPU.
+          env = (old.env or { }) // {
+            NIX_CFLAGS_COMPILE = "-DJBI_NO_AVX512";
+          };
           # Natively where the build machine's CPU has all of x86-64-v3,
           # else every test through QEMU.
           preConfigure = ''

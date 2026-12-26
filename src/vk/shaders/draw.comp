@@ -359,20 +359,21 @@ int segment_start(int xl, int x)
 #ifdef JB_DEPTH_EXPORT
 
 // The words of a record's depth part (draw.c checks them): after a
-// triangle's record (TRI_Z, HTRI_Z) a jbi_depth_rec with its W plane
-// expanded at word 0, its numerator and shift prepared by store_depth.
+// triangle's record (TRI_Z, HTRI_Z) the numerator, limits, scale,
+// shift and sharing flag from store_depth, then W only if needed.
 // After a line's record (LINE_Z), a jbi_depth_line.
 #define TRI_Z 96u
 #define HTRI_Z 132u
 #define LINE_Z 42u
-#define ZD_N 34u
-#define ZD_LO 38u
-#define ZD_HI 39u
-#define ZD_FRAC 40u
-#define ZD_C 41u
-// draw.c's (depth_share): 1 + k where the W plane is 2^k times a
+#define ZD_N 0u
+#define ZD_LO 2u
+#define ZD_HI 3u
+#define ZD_FRAC 4u
+#define ZD_C 5u
+#define ZD_W 7u
+// draw.c's store_depth sets 1 + k where the W plane is 2^k times a
 // perspective-correct triangle's, else 0 (depth_quot_w)
-#define ZD_SHARE 33u
+#define ZD_SHARE 6u
 #define ZL_N 0u
 #define ZL_ZA 2u
 #define ZL_ZB 3u
@@ -435,7 +436,7 @@ uint depth_quot(jbi_w128 m, jbi_w128 n, int c, uint lo, uint hi)
 // The same for the triangle whose depth part is at word p, from the
 // normalisation of the W plane (s, mn, r) of a perspective-correct
 // triangle's record whose W times 2^k is this one's M at every point:
-// with ZD_SHARE 1 + k (draw.c, depth_share: the same D_i planes, and
+// with ZD_SHARE 1 + k (draw.c, store_depth: the same D_i planes, and
 // each zeta_i of the depth's 2^k times the triangle's), called with s + k.
 // Exactly depth_tri_at's value: M = 2^k W as integers (|M| < 2^104 at a
 // point, depth.h, so neither wraps modulo 2^128), so both have the same
@@ -458,7 +459,7 @@ uint depth_quot_w(int s, uint mn, uint r, uint p)
 // The depth record's own W, at a covered pixel.
 uint depth_tri_at(uint p, int x, int y)
 {
-    jbi_w128 m = read_plane(p, uint(x), uint(y));
+    jbi_w128 m = read_plane(p + ZD_W, uint(x), uint(y));
     int s = jbi_w2_bitlen(m) - 31;
     uint mn = uint(persp_norm(m, s));
 
@@ -564,9 +565,9 @@ bool depth_line_bits(uint base, uint tail, int f, out uint z)
 #define LINE_Z 42u
 #define TRI_Z 96u
 #define HTRI_Z 132u
-#define ZD_FRAC 40u
+#define ZD_FRAC 4u
 #define DEPTH_FAR 0x7f800000u
-#define ZD_SHARE 33u
+#define ZD_SHARE 6u
 void zput(uint i, uint z) {}
 uint depth_bits(uint v, int frac) { return 0u; }
 uint depth_quot_w(int s, uint mn, uint r, uint p) { return 0u; }

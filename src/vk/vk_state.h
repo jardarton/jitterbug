@@ -420,6 +420,13 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r);
 void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset,
                        VkDeviceSize size);
 
+/* Keep the packed depth payload in step with draw.comp's DEPTH_SHARE.
+   Its 1x path on CPU devices needs an independent W plane (shaders.c). */
+static inline int jbi_vk_can_share_depth(const jbi_vk_device *dev, int scaled)
+{
+    return scaled || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
+
 /* draw.comp's PX_SHARED also determines how many pixels a tiled
    dispatch assigns to each invocation. */
 static inline int jbi_vk_px_shared(const jbi_vk_device *dev, int force)

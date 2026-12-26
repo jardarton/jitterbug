@@ -32,7 +32,14 @@ enum {
     HLINE_WORDS = sizeof(jbi_hline_rec) / 4,
     /* Depth export's parts after a record with JBI_RM_ZINTERP (setup.h):
        a triangle's, a line's. */
-    ZTRI_WORDS = sizeof(jbi_depth_rec) / 4,
+    ZD_N = 0,
+    ZD_LO = 2,
+    ZD_HI = 3,
+    ZD_FRAC = 4,
+    ZD_C = 5,
+    ZD_SHARE = 6,
+    ZD_W = 7,
+    ZTRI_WORDS = ZD_W + 12, /* at most one wide plane */
     ZLINE_WORDS = sizeof(jbi_depth_line) / 4,
     /* A dispatch's bin headers: the bin, the first of its entries in
        the record lists, and how many. */
@@ -52,17 +59,12 @@ enum {
 _Static_assert(TRI_WORDS == 96 && HTRI_WORDS == 132 && LINE_WORDS == 42 && HLINE_WORDS == 42,
                "draw.comp: TRI_Z, HTRI_Z, LINE_Z");
 _Static_assert(offsetof(jbi_rec_draw, zbits) == 21 * 4, "draw.comp: REC_ZBITS");
-_Static_assert(offsetof(jbi_depth_rec, n) == 34 * 4 && offsetof(jbi_depth_rec, lo) == 38 * 4 &&
-                   offsetof(jbi_depth_rec, hi) == 39 * 4 &&
-                   offsetof(jbi_depth_rec, frac) == 40 * 4 && offsetof(jbi_depth_rec, c) == 41 * 4,
-               "draw.comp: ZD_*");
 _Static_assert(offsetof(jbi_depth_line, n) == 0 && offsetof(jbi_depth_line, za) == 2 * 4 &&
                    offsetof(jbi_depth_line, zb) == 3 * 4 && offsetof(jbi_depth_line, den) == 4 * 4 &&
                    offsetof(jbi_depth_line, lo) == 5 * 4 && offsetof(jbi_depth_line, hi) == 6 * 4 &&
                    offsetof(jbi_depth_line, frac) == 7 * 4 && offsetof(jbi_depth_line, c) == 8 * 4,
                "draw.comp: ZL_*");
 _Static_assert(JBI_RM_ZCONST == 128 && JBI_RM_ZINTERP == 256, "draw.comp: RM_ZCONST, RM_ZINTERP");
-_Static_assert(offsetof(jbi_depth_rec, w.pad) == 33 * 4, "draw.comp: ZD_SHARE");
 #define WORD(T, m, w) _Static_assert(offsetof(T, m) == (w) * 4, "draw.comp: " #T "." #m)
 WORD(jbi_fill_rec, kind, 0);
 WORD(jbi_fill_rec, x, 1);
@@ -123,7 +125,7 @@ WORD(jbi_rect_rec, v, 25);
 WORD(jbi_rect_rec, du, 26);
 WORD(jbi_rect_rec, dv, 27);
 /* The perspective fields packed by store_planes and read by
-   draw.comp. The depth record still uses the full jbi_persp_rec. */
+   draw.comp. The original field offsets also serve tests/vk_persp.comp. */
 _Static_assert(TRI_HEAD + PERSP_HEAD + 6 * 9 <= TRI_WORDS &&
                    TRI_HEAD + PERSP_HEAD + 6 * 12 <= HTRI_WORDS,
                "the perspective planes fit the original records");
@@ -191,6 +193,7 @@ _Static_assert(sizeof(jbi_hline_rec) <= sizeof(jbi_htri_rec) &&
                    sizeof(jbi_rect_rec) <= sizeof(jbi_htri_rec) &&
                    sizeof(jbi_fill_rec) <= sizeof(jbi_htri_rec),
                "a triangle's record is the largest scaled");
+_Static_assert(ZLINE_WORDS <= ZTRI_WORDS, "a line's depth part fits the same bound");
 _Static_assert(JBI_VK_RECS == 2 * JBI_VK_QUEUE_MAX, "a record a pass");
 
 /* ------------------------------------------------------------------------ */
@@ -761,24 +764,6 @@ static void pass_scaled(const jbi_vk *s, jbi_pass *ps)
     ps->palettes = NULL;
 }
 
-/*
- * Depth export's W plane (depth.h: jbi_depth_rec.w) as draw.comp may take
- * it from a perspective-correct triangle's (persp.h: its record p), into
- * z->w.pad, a word the shader alone reads (ZD_SHARE; setup.h leaves it 0):
- * 1 + k where both have the same D_i planes (d0, ddx, ddy, the anchor xa,
- * ya) and span, and each zeta_i of the depth's is the triangle's times
- * 2^k exactly; else 0. Then M, the depth's W at any point, is 2^k times
- * the triangle's (draw.comp, depth_quot_w, has why its quotient then needs
- * only the triangle's normalised W). At the console's level of the API
- * the depths are 256 times the texture's (gp0.c, zq_of_sz), so k is 16
- * there; checked here, whatever made them, rather than assumed. Never
- * with jbi_vk_options.no_depth_share (tests).
- */
-static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *p)
-{
-    z->w.pad = s->no_depth_share ? 0 : 1 + jbi_depth_share_shift(z, p);
-}
-
 /* Anchor at (0, 0) so both multipliers on the device are unsigned
    coordinates. All terms fit (persp.h). At 1x the coordinates are
    whole pixels. Every D_i and its steps contain a factor 256^2.
@@ -830,21 +815,34 @@ static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
     return words;
 }
 
-/* Depth at any covered pixel needs only the top 40 bits of its
-   constant numerator (depth.h). Put those bits and the adjusted
-   shift in the record, and the expanded W plane in its first words.
-   The span and depth_share's flag still have their original slots. */
-static void store_depth(uint32_t *dst, jbi_depth_rec *z, int scaled)
+/* At a covered pixel depth needs the leading 40 bits of its
+   constant numerator (depth.h), with its shift adjusted. When a
+   perspective record has the same edges and its W times 2^k is
+   depth's W, the shader can take both from one normalisation.
+   Store k + 1 then. Otherwise store zero and append depth's own
+   plane, including where the pipeline disables sharing. */
+static uint32_t store_depth(const jbi_vk *s, uint32_t *dst, const jbi_depth_rec *z,
+                            const jbi_persp_rec *persp, int scaled)
 {
     jbi_i128 n = jbi_w_value(z->n);
     int shift = jbi_w_bitlen(n) - 40;
+    uint64_t top = shift >= 0 ? jbi_w_shr_lo(n, shift) : jbi_w_lo(n) << -shift;
+    int share = 0;
     jbi_persp pp;
 
-    z->n = jbi_w2_make(shift >= 0 ? jbi_w_shr_lo(n, shift) : jbi_w_lo(n) << -shift, 0);
-    z->c -= shift;
-    memcpy(dst, z, sizeof *z);
+    if (persp != NULL && !s->no_depth_share && jbi_vk_can_share_depth(&s->dev, scaled))
+        share = 1 + jbi_depth_share_shift(z, persp);
+    memcpy(dst + ZD_N, &top, sizeof top);
+    dst[ZD_LO] = (uint32_t)z->lo;
+    dst[ZD_HI] = (uint32_t)z->hi;
+    dst[ZD_FRAC] = (uint32_t)z->frac;
+    dst[ZD_C] = (uint32_t)(z->c - shift);
+    dst[ZD_SHARE] = (uint32_t)share;
+    if (share)
+        return ZD_W;
     jbi_persp_planes(&pp, &z->w);
-    store_plane(dst, &pp, 0, scaled, 0);
+    store_plane(dst + ZD_W, &pp, 0, scaled, 0);
+    return ZD_W + (scaled ? 12 : 9);
 }
 
 /* The short records end after the packed planes. Preserve the full
@@ -924,10 +922,8 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
             return store_tri(rec, &r);
         }
         store_tri(rec, &r);
-        if (r.d.mode & JBI_RM_PERSP)
-            depth_share(s, &z, &r.persp);
-        store_depth(rec + TRI_WORDS, &z, 0);
-        return TRI_WORDS + ZTRI_WORDS;
+        return TRI_WORDS + store_depth(s, rec + TRI_WORDS, &z,
+                                       r.d.mode & JBI_RM_PERSP ? &r.persp : NULL, 0);
     }
     return 0;
 }
@@ -1048,10 +1044,8 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
             return store_htri(rec, &r, s->force_wide);
         }
         store_htri(rec, &r, s->force_wide);
-        if (r.d.mode & JBI_RM_PERSP)
-            depth_share(s, &z, &r.persp);
-        store_depth(rec + HTRI_WORDS, &z, 1);
-        return HTRI_WORDS + ZTRI_WORDS;
+        return HTRI_WORDS + store_depth(s, rec + HTRI_WORDS, &z,
+                                        r.d.mode & JBI_RM_PERSP ? &r.persp : NULL, 1);
     }
     return 0;
 }
@@ -1125,7 +1119,7 @@ static int rec_scale(const jbi_vk *s, int k)
  * 1x dispatch into several, each a strip of the screen, and on the Apple
  * M4's ten cores made heavy perspective-correct scenes slower at 1x than
  * at 2x (docs/performance.md). A depth sharing the triangle's W plane
- * (depth_share) adds a quarter; one evaluated on its own, its span's
+ * (store_depth) adds a quarter; one evaluated on its own, its span's
  * weight again.
  * Transfers count too, a unit a pixel moved (JBI_VK_WORK_MOVE: a copy of
  * all of an 8x plane, 33.5 million pixels, took 6 ms there, a quarter of
@@ -1193,14 +1187,12 @@ static uint64_t tiled_weight(const jbi_vk *s, const uint32_t *rec, int scaled)
     if (persp)
         w = tiled_span_weight((int)rec[TRI_HEAD + 1]);
     if (zinterp) {
-        jbi_depth_rec zr;
+        const uint32_t *z = rec + (scaled ? HTRI_WORDS : TRI_WORDS);
 
-        memcpy(&zr, rec + (scaled ? HTRI_WORDS : TRI_WORDS), sizeof zr);
-        if (persp && zr.w.pad > 0 &&
-            (scaled || s->dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU))
+        if (persp && z[ZD_SHARE])
             w += (w + 3) / 4;
         else
-            w += tiled_span_weight(zr.w.span);
+            w += tiled_span_weight(scaled ? s->persp_span : s->persp_span_1x);
     }
     return w;
 }

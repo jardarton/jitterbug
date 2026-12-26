@@ -20,13 +20,19 @@ static WIDE JBI_ALWAYS_INLINE Q16 q16_start(uint64_t first, uint64_t dx, int pas
     return q;
 }
 
-static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int k, int pass)
+static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int k, int pass,
+                                                int half)
 {
     static const uint16_t high[32] = {1,  3,  5,  7,  9,  11, 13, 15, 17, 19, 21,
                                       23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43,
                                       45, 47, 49, 51, 53, 55, 57, 59, 61, 63};
     __m512i next = _mm512_add_epi32(q->p, q->step);
-    __m512i x = _mm512_permutex2var_epi16(q->p, _mm512_loadu_si512(high), next);
+    __m512i x;
+
+    if (half)
+        x = _mm512_zextsi256_si512(_mm512_cvtepi32_epi16(_mm512_srli_epi32(q->p, 16)));
+    else
+        x = _mm512_permutex2var_epi16(q->p, _mm512_loadu_si512(high), next);
 
     q->p = _mm512_add_epi32(next, q->step);
     if (!pass)
@@ -97,13 +103,21 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i 
 }
 
 static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, __m512i v,
-                                                 __mmask32 active, int depth)
+                                                 __mmask32 active, int depth, int half)
 {
     __m512i uv =
         _mm512_or_si512(_mm512_and_si512(u, _mm512_set1_epi16(255)), _mm512_slli_epi16(v, 8));
     __m512i a = gather_index(c, _mm512_castsi512_si256(uv), (__mmask16)active, depth);
-    __m512i b = gather_index(c, _mm512_extracti64x4_epi64(uv, 1), (__mmask16)(active >> 16), depth);
-    __m512i id = low_words(a, b);
+    __m512i id;
+
+    if (half) {
+        id = _mm512_zextsi256_si512(_mm512_cvtepi32_epi16(a));
+    } else {
+        __m512i b =
+            gather_index(c, _mm512_extracti64x4_epi64(uv, 1), (__mmask16)(active >> 16), depth);
+
+        id = low_words(a, b);
+    }
 
     if (depth == 15)
         return id;
@@ -113,6 +127,29 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, 
         return _mm512_permutexvar_epi16(id, _mm512_broadcast_i64x4(palette));
     }
     return reg_palette(c, id);
+}
+
+/* At most sixteen pixels in a short row. Only one set of
+   attributes and one gather are needed, and the lower sixteen lanes
+   alone take part in the masked shading and stores. */
+static WIDE JBI_ALWAYS_INLINE void q16_put(const jbi_vspan *c, uint16_t *row, int x, Q16 q[5],
+                                           uint32_t *zrow, __m512i d, __mmask32 mask, int half,
+                                           int depth, int raw, int semi, int dithered, int pass)
+{
+    int sub = depth == 15 && pass;
+    __m512i t = _mm512_setzero_si512(), di = d;
+
+    if (depth) {
+        __m512i u = q16_block(q + 3, c, 3, pass, half);
+        __m512i v = q16_block(q + 4, c, 4, pass, half);
+
+        t = sub ? q16_subtexels(c, u, v, mask, pass) : q16_texels(c, u, v, mask, depth, half);
+    }
+    if (dithered && pass)
+        di = wide_offsets(d, c->dither_col + x, mask);
+    wide_put(c, row + x, mask, zrow, x, t, q16_block(q, c, 0, pass, half),
+             q16_block(q + 1, c, 1, pass, half), q16_block(q + 2, c, 2, pass, half), di, depth != 0,
+             raw, semi, dithered);
 }
 
 /* For a scale n that does not divide 2^28, step every attribute
@@ -154,21 +191,14 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
     }
     if (dithered)
         d = wide_dither(pass ? y / c->scale : y, x, pass);
+    if (depth && !sub && x1 - x <= 16) {
+        q16_put(c, row, x, q, zrow, d, (1u << (x1 - x)) - 1u, 1, depth, raw, semi, dithered, pass);
+        return 1;
+    }
     for (; x < x1; x += 32) {
         __mmask32 mask = x1 - x >= 32 ? UINT32_MAX : (1u << (x1 - x)) - 1u;
-        __m512i t = _mm512_setzero_si512(), di = d;
 
-        if (depth) {
-            __m512i u = q16_block(q + 3, c, 3, pass);
-            __m512i v = q16_block(q + 4, c, 4, pass);
-
-            t = sub ? q16_subtexels(c, u, v, mask, pass) : q16_texels(c, u, v, mask, depth);
-        }
-        if (dithered && pass)
-            di = wide_offsets(d, c->dither_col + x, mask);
-        wide_put(c, row + x, mask, zrow, x, t, q16_block(q, c, 0, pass),
-                 q16_block(q + 1, c, 1, pass), q16_block(q + 2, c, 2, pass), di, depth != 0, raw,
-                 semi, dithered);
+        q16_put(c, row, x, q, zrow, d, mask, 0, depth, raw, semi, dithered, pass);
     }
     return 1;
 }

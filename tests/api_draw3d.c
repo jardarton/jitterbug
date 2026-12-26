@@ -2319,6 +2319,113 @@ static jb_context *wide_context(int scale)
     return must_create(&cfg);
 }
 
+/*
+ * A mesh draws the same wherever its vertices are in its arrays: the draw
+ * keeps the vertices it has placed (JBI_GEOM_CACHE of them, by index), and
+ * here a face's are all in one place, or in places far apart. 600 random
+ * triangles and quads on 40 vertices, among them faces cut by the near plane
+ * and the frame, with normals and colours, lit and not: the frame, the
+ * debug IDs and the statistics compared, whole and with the frame's records
+ * running out.
+ */
+static void vertex_places(int mode, int scale, int threads, int records)
+{
+    enum { V = 40, F = 600, SPREAD = JBI_GEOM_CACHE };
+    static jb_gte_vec pos[2][V * SPREAD], nrm[2][V * SPREAD];
+    static uint32_t col[2][V * SPREAD];
+    static jb_mesh_face face[2][F];
+    uint8_t *px[2];
+    const uint32_t *ids;
+    uint32_t *kept = NULL;
+    jb_stats st[2];
+    char what[96];
+    uint32_t seed = 12345;
+    int i, k, way, w = 0, h = 0, iw = 0, ih = 0;
+
+#define NEXT(n) (int)((seed = seed * 1103515245u + 12345u) >> 16) % (n)
+    for (i = 0; i < V; i++) {
+        jb_gte_vec p, n;
+
+        memset(&p, 0, sizeof p);
+        memset(&n, 0, sizeof n);
+        p.x = (int16_t)(NEXT(700) - 350);
+        p.y = (int16_t)(NEXT(500) - 250);
+        p.z = (int16_t)(NEXT(700) - 600);
+        n.x = (int16_t)(NEXT(4096) - 2048);
+        n.y = (int16_t)(NEXT(4096) - 2048);
+        n.z = (int16_t)(NEXT(4096) - 2048);
+        for (way = 0; way < 2; way++) {
+            int at = way ? i * SPREAD : i;
+
+            pos[way][at] = p;
+            nrm[way][at] = n;
+            col[way][at] = JB_RGB(40 + 5 * i, 255 - 5 * i, 128);
+        }
+    }
+    for (i = 0; i < F; i++) {
+        memset(&face[0][i], 0, sizeof face[0][i]);
+        face[0][i].vertices = 3 + (i & 1);
+        face[0][i].material = i % 3 == 0;
+        for (k = 0; k < face[0][i].vertices; k++)
+            face[0][i].v[k] = NEXT(V);
+        face[1][i] = face[0][i];
+        for (k = 0; k < face[0][i].vertices; k++)
+            face[1][i].v[k] *= SPREAD;
+    }
+#undef NEXT
+    memset(st, 0, sizeof st);
+    for (way = 0; way < 2; way++) {
+        jb_material mat[2];
+        jb_config cfg;
+        jb_context *jb;
+        jb_mesh m;
+
+        memset(mat, 0, sizeof mat);
+        mat[0].color = JB_RGB(255, 255, 255);
+        mat[0].double_sided = 1;
+        mat[1].color = JB_RGB(200, 100, 50);
+        mat[1].double_sided = mat[1].unlit = 1;
+        memset(&m, 0, sizeof m);
+        m.positions = pos[way];
+        m.normals = nrm[way];
+        m.colors = col[way];
+        m.vertex_count = V * SPREAD;
+        m.faces = face[way];
+        m.face_count = F;
+        m.materials = mat;
+        m.material_count = 2;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.geometry = mode;
+        cfg.scale = scale;
+        cfg.precise_vertices = scale > 1;
+        cfg.threads = threads;
+        cfg.max_primitives = records;
+        jb = must_create(&cfg);
+        jb_set_debug_ids(jb, 1);
+        jb_begin_frame(jb, 0);
+        jb_draw_mesh(jb, &m, NULL);
+        jb_end_frame(jb);
+        px[way] = copy_frame(jb, &w, &h);
+        ids = jb_frame_ids(jb, &iw, &ih);
+        jb_frame_stats(jb, &st[way]);
+        if (way == 0) {
+            kept = must_alloc((size_t)iw * (size_t)ih * sizeof *kept);
+            memcpy(kept, ids, (size_t)iw * (size_t)ih * sizeof *kept);
+        } else {
+            snprintf(what, sizeof what, "vertex places: %s, %dx, %d threads, %d records",
+                     mode == JB_GEOMETRY_GTE ? "gte" : "float", scale, threads, records);
+            check(what, memcmp(px[0], px[1], (size_t)w * (size_t)h * 4), 0);
+            check("vertex places: IDs", memcmp(kept, ids, (size_t)iw * (size_t)ih * sizeof *kept), 0);
+            check("vertex places: statistics", memcmp(&st[0], &st[1], sizeof st[0]), 0);
+            check("vertex places: faces drawn", records > 0 || st[0].faces_recorded > 50, 1);
+        }
+        jb_destroy(jb);
+    }
+    free(px[0]);
+    free(px[1]);
+    free(kept);
+}
+
 /* An exact face whose first two vertices
    project just inside the right plane, the GTE's record past 1023: at 4x
    with precise vertices it draws (4092, 480) and (4093, 480) as console
@@ -4421,6 +4528,11 @@ int main(void)
     billboards(JB_GEOMETRY_FLOAT);
     lines(JB_GEOMETRY_GTE);
     lines(JB_GEOMETRY_FLOAT);
+    for (int mode = JB_GEOMETRY_GTE; mode <= JB_GEOMETRY_FLOAT; mode++) {
+        vertex_places(mode, 1, 1, 0);
+        vertex_places(mode, 2, 4, 0);
+        vertex_places(mode, 1, 4, 80);
+    }
     errors();
     api_edge_cases();
     clip_and_cover_cases();

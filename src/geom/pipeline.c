@@ -1031,7 +1031,7 @@ static int gather(const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *
         if (m->normals != NULL) {
             o->normal = m->normals[i];
         } else {
-            if (!normal_done) {
+            if (!normal_done && !mat->unlit) {
                 flat = flat_normal(m, f);
                 normal_done = 1;
             }
@@ -1559,20 +1559,27 @@ void jbi_geom_cache_clear(jbi_geom_cache *c)
         c->index[i] = -1;
 }
 
-/* The mesh's vertex i placed, from the draw's cache or into it (into own
-   without one). */
+/* The mesh's vertex i placed, from the draw's cache or into it; into own
+   without one, or where its place holds one of the face's vertices before
+   it, t's first k. */
 static const jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh *m, int i,
+                                           const jbi_geom_placed *const *t, int k,
                                            jbi_geom_placed *own)
 {
     const jb_gte_vec *p = &m->positions[i];
 
     if (d->cache != NULL) {
-        int at = i % JBI_GEOM_CACHE;
+        int at = i % JBI_GEOM_CACHE, j;
+        jbi_geom_placed *place = &d->cache->v[at];
 
-        own = &d->cache->v[at];
         if (d->cache->index[at] == i)
-            return own;
-        d->cache->index[at] = i;
+            return place;
+        for (j = 0; j < k && t[j] != place; j++)
+            ;
+        if (j == k) {
+            d->cache->index[at] = i;
+            own = place;
+        }
     }
     if (d->mode == JB_GEOMETRY_GTE)
         place_gte(d, p->x * (1 << d->shift), p->y * (1 << d->shift), p->z * (1 << d->shift), own);
@@ -1681,7 +1688,7 @@ static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_m
     for (k = 0; k < n; k++) {
         t[k] = &own[k];
         if (fv == NULL)
-            t[k] = place_vertex(d, m, f->v[zpos(n, k)], &own[k]);
+            t[k] = place_vertex(d, m, f->v[zpos(n, k)], t, k, &own[k]);
         else if (gte)
             place_gte(d, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2], &own[k]);
         else

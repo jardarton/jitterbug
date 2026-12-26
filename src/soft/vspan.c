@@ -1102,6 +1102,92 @@ static JBI_ALWAYS_INLINE void depths4(uint32_t *z, jbi_v32 v, int l, int frac)
     jbi_v32_store(z, jbi_v32_select(marked, jbi_v32_add(v, jbi_v32_set1(base)), old));
 }
 
+/* W at this row's origin and the start of the segment. b holds
+   the last endpoint if the previous segment wrote depth. */
+typedef struct {
+    jbi_i128 origin, w;
+    int32_t b;
+    int have;
+} ZSteps;
+
+static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_persp *zp, int y, int xl)
+{
+    jbi_i128 row[JBI_PERSP_ATTRS + 1];
+
+    jbi_persp_row(zp, y, row);
+    s->origin = row[0];
+    s->w = jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], xl - zp->xa));
+    s->b = s->have = 0;
+}
+
+/* The next segment's start, except at the right edge where the
+   endpoint is the last pixel itself. Both values are positive and
+   below 2^31 (depth.h), so their difference fits a signed int. */
+static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const jbi_persp *zp,
+                                      int x0, int x1, int xr, int marks, int32_t *a,
+                                      int32_t *step, int short_span)
+{
+    if (marks && !s->have)
+        s->b = (int32_t)jbi_depth_eval(zr, s->w);
+    s->have = marks;
+    *a = s->b;
+    if (x1 < xr) {
+        int len = x1 - x0;
+
+        s->w = jbi_w_add(s->w, zp->gs[0]);
+        if (!marks)
+            return;
+        s->b = (int32_t)jbi_depth_eval(zr, s->w);
+        if (short_span)
+            *step = len == 8 ? (s->b - *a) / 8 : (s->b - *a) / 4;
+        else
+            *step = (s->b - *a) / len;
+    } else if (marks) {
+        int len = xr - 1 - x0;
+        jbi_i128 w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xr - 1 - zp->xa));
+
+        *step = len ? ((int32_t)jbi_depth_eval(zr, w) - *a) / len : 0;
+    }
+}
+
+#ifdef WIDE
+/* One segment of four or eight pixels per vector. AVX-512CD counts
+   leading zeros per lane. Shift each positive v until its leading bit
+   is bit 30, then drop seven bits, rounding ties to even. The sum fits
+   uint32_t even when rounding carries into the next exponent. */
+static __attribute__((target("avx512f,avx512vl,avx512cd"))) void
+wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int y, int xl, int xr,
+          int end)
+{
+    const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - zr->frac);
+    const __m256i one = _mm256_set1_epi32(1);
+    const int len = zp->span;
+    ZSteps s;
+
+    zstart(&s, zp, y, xl);
+    for (int x = xl; x < end; x += len) {
+        int m = end - x < len ? end - x : len;
+        __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);
+        __mmask8 marks = _mm256_cmpeq_epi32_mask(old, _mm256_set1_epi32(JBI_ZMARK));
+        int32_t a, step;
+        __m256i v, n, odd;
+
+        zsegment(&s, zr, zp, x, x + len, xr, marks, &a, &step, 1);
+        if (!marks)
+            continue;
+        v = _mm256_mullo_epi32(_mm256_set1_epi32(step), _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0));
+        v = _mm256_add_epi32(v, _mm256_set1_epi32(a));
+        n = _mm256_lzcnt_epi32(v);
+        v = _mm256_sllv_epi32(v, _mm256_sub_epi32(n, one));
+        odd = _mm256_and_si256(_mm256_srli_epi32(v, 7), one);
+        v = _mm256_add_epi32(_mm256_add_epi32(v, _mm256_set1_epi32(63)), odd);
+        v = _mm256_add_epi32(_mm256_srli_epi32(v, 7),
+                             _mm256_slli_epi32(_mm256_sub_epi32(base, n), 23));
+        _mm256_mask_storeu_epi32(zrow + x, marks, v);
+    }
+}
+#endif
+
 /*
  * jbi_zrow_resolve, four pixels at a time where a segment's values all have
  * one bit length, as their ends tell; a segment without a marked pixel (all
@@ -1112,9 +1198,8 @@ static JBI_ALWAYS_INLINE void depths4(uint32_t *z, jbi_v32 v, int l, int frac)
 void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int zw, int y,
                     int xl, int xr)
 {
-    jbi_i128 row[JBI_PERSP_ATTRS + 1], w;
-    int64_t a = 0, b = 0;
-    int x0, x1, x, have = 0, len = zp->span, end = xr < zw ? xr : zw;
+    ZSteps zs;
+    int x0, x1, x, len = zp->span, end = xr < zw ? xr : zw;
 
     if (len % 4 != 0 || zr->frac < JBI_DEPTH_FAST_LO || zr->frac > JBI_DEPTH_FAST_HI) {
         jbi_zrow_resolve(zr, zp, zrow, zw, y, xl, xr);
@@ -1122,14 +1207,18 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
     }
     if (xl >= end)
         return;
-    jbi_persp_row(zp, y, row);
-    w = jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], xl - zp->xa));
+#ifdef WIDE
+    if ((len == 8 || len == 4) && have_wide() && __builtin_cpu_supports("avx512cd")) {
+        wide_zrow(zr, zp, zrow, y, xl, xr, end);
+        return;
+    }
+#endif
+    zstart(&zs, zp, y, xl);
     for (x0 = xl; x0 < end; x0 = x1) {
-        int e, stop, marks = 0;
-        int64_t step = 0, last;
+        int stop, marks = 0;
+        int32_t a, step, last;
 
         x1 = xr - x0 > len ? x0 + len : xr;
-        e = x1 < xr ? x1 : xr - 1;
         stop = x1 < end ? x1 : end;
         /* A mark has its high bit set. Check whole vectors even on
            short spans where there is room. Any extra hits merely cost
@@ -1141,20 +1230,9 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
             for (x = x0; x < stop; ++x)
                 marks |= zrow[x] == JBI_ZMARK;
         }
-        if (marks && !have)
-            a = jbi_depth_eval(zr, w);
-        if (x1 < xr)
-            w = jbi_w_add(w, zp->gs[0]);
-        have = marks;
+        zsegment(&zs, zr, zp, x0, x1, xr, marks, &a, &step, 0);
         if (!marks)
             continue;
-        b = a;
-        if (e > x0) {
-            b = jbi_depth_eval(zr, x1 < xr ? w
-                                           : jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], e - zp->xa)));
-            /* The endpoints are both positive and below 2^31 (depth.h). */
-            step = ((int32_t)b - (int32_t)a) / (e - x0);
-        }
         last = a + (x1 - 1 - x0) * step;
         x = x0;
         if (jbi_clz32((uint32_t)a) == jbi_clz32((uint32_t)last)) {
@@ -1169,7 +1247,6 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
         for (; x < stop; ++x)
             if (zrow[x] == JBI_ZMARK)
                 zrow[x] = jbi_depth_bits_fast((uint32_t)(a + (x - x0) * step), zr->frac);
-        a = b;
     }
 }
 

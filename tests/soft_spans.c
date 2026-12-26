@@ -366,6 +366,40 @@ static int check_values(const uint16_t *vram)
     }
     return 0;
 }
+
+/* A constant endpoint isolates the integer-to-binary32 conversion.
+   Cover every remainder at every bit length, both tie directions and
+   carries across powers of two. Clip inside a segment. */
+static int check_rounding(void)
+{
+    jbi_depth_rec zr = {0};
+    jbi_persp zp = {0};
+
+    for (int bits = 1; bits <= 31; ++bits) {
+        uint32_t top = 1u << bits;
+
+        for (uint32_t i = 1; i < top && i <= 256; ++i) {
+            uint32_t z[10], v = top - i;
+            int end = 1 + (int)(i % 10);
+
+            zp.span = i & 1 ? 4 : 8;
+            zr.frac = i & 2 ? JBI_DEPTH_FAST_LO : JBI_DEPTH_FAST_HI;
+            zr.lo = zr.hi = (int32_t)v;
+            for (int x = 0; x < 10; ++x)
+                z[x] = x == 3 ? JBI_DEPTH_FAR : JBI_ZMARK;
+            jbi_vspan_zrow(&zr, &zp, z, end, 0, 0, 10);
+            for (int x = 0; x < 10; ++x) {
+                uint32_t want = x < end ? jbi_depth_bits(v, zr.frac) : JBI_ZMARK;
+
+                if (z[x] != (x == 3 ? JBI_DEPTH_FAR : want)) {
+                    printf("FAIL depth %u, frac %d, pixel %d\n", v, zr.frac, x);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
 #endif
 
 int main(void)
@@ -386,6 +420,7 @@ int main(void)
     failures += run(8, 4000, vram);
 #if JBI_SIMD
     failures += check_values(vram);
+    failures += check_rounding();
 #endif
     free(vram);
     return failures != 0;

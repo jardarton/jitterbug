@@ -266,6 +266,9 @@
           sanitize ? false,
           shared ? false,
           vkSuite ? "FULL",
+          # The checks of the demo's geometry and the long determinism runs,
+          # which one native build and one web build do for all.
+          full ? true,
         }:
         let
           # The Vulkan backend's shaders are compiled to SPIR-V as it
@@ -296,6 +299,8 @@
             # The file loaders' libFuzzer target and its short run, with the
             # sanitizers (clang; tests/CMakeLists.txt, "Files and converters").
             (lib.cmakeBool "JB_LIBFUZZER" sanitize)
+            (lib.cmakeBool "JB_DEMO_GEOM_TESTS" full)
+            (lib.cmakeBool "JB_DETERMINISM_SHORT" (!full))
             (lib.cmakeBool "BUILD_SHARED_LIBS" shared)
             (lib.cmakeBool "JB_TESTS" true)
             (lib.cmakeBool "JB_EXAMPLES" true)
@@ -479,6 +484,8 @@
               -DJB_TOOLS=${if tests then "ON" else "OFF"} \
               -DJB_WASM_SIMD=${if simd then "ON" else "OFF"} \
               -DJB_WASM_THREADS=${if threads then "ON" else "OFF"} \
+              -DJB_DEMO_GEOM_TESTS=${if simd && !threads then "ON" else "OFF"} \
+              -DJB_DETERMINISM_SHORT=${if simd then "OFF" else "ON"} \
               -DJB_CONFORMANCE_FETCHED=${fetchedLists pkgs}
             runHook postConfigure
           '';
@@ -854,33 +861,45 @@
             export HOME=$TMPDIR
             cmake -S . -B build -G Ninja
             cmake --build build -j $NIX_BUILD_CORES
-            ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES
-            # The consumers on lavapipe, through the loader they open.
-            vulkan="-DVULKAN=ON${lib.optionalString (hasLavapipe pkgs) " -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"}"
-            for shared in OFF ON; do
-              cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-$shared -DSHARED=$shared $vulkan \
-                -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
-              # Without the Vulkan backend: none of it installed.
-              cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-novk-$shared -DSHARED=$shared \
-                -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
-              # With absolute install directories in the prefix, installed
-              # with --prefix elsewhere.
-              cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-absolute-$shared -DSHARED=$shared \
-                $vulkan -DABSOLUTE=ON -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
-            done
-            # The same with the library directory as the prefix itself
-            # (shared: the tools' RPATH), and written with a trailing /.
-            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-absolute-root -DSHARED=ON $vulkan \
-              -DABSOLUTE=ROOT -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
-            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-absolute-slash -DSHARED=OFF $vulkan \
-              -DABSOLUTE=SLASH -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
             # emscripten's writable cache, as in the wasm builds.
             export EM_CACHE=$TMPDIR/emscripten-cache
             cp -r ${emscriptenCache pkgs} $EM_CACHE
             chmod -R u+w $EM_CACHE
-            cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-wasm -DGENERATOR=Ninja -DVULKAN=ON \
-              -DTOOLCHAIN=${pkgs.emscripten}/share/emscripten/cmake/Modules/Platform/Emscripten.cmake \
-              -DEMULATOR=${pkgs.nodejs}/bin/node -P tests/package/check.cmake
+            # The consumers on lavapipe, through the loader they open.
+            vulkan="-DVULKAN=ON${lib.optionalString (hasLavapipe pkgs) " -DLAVAPIPE_ICD=${lavapipeIcd pkgs} -DVULKAN_LOADER_DIR=${pkgs.vulkan-loader}/lib"}"
+            # The installs, side by side, each building in a directory of
+            # its own: name and options.
+            {
+              for shared in OFF ON; do
+                echo "$shared -DSHARED=$shared $vulkan"
+                # Without the Vulkan backend: none of it installed.
+                echo "novk-$shared -DSHARED=$shared"
+                # With absolute install directories in the prefix, installed
+                # with --prefix elsewhere.
+                echo "absolute-$shared -DSHARED=$shared $vulkan -DABSOLUTE=ON"
+              done
+              # The same with the library directory as the prefix itself
+              # (shared: the tools' RPATH), and written with a trailing /.
+              echo "absolute-root -DSHARED=ON $vulkan -DABSOLUTE=ROOT"
+              echo "absolute-slash -DSHARED=OFF $vulkan -DABSOLUTE=SLASH"
+              echo "wasm -DVULKAN=ON -DTOOLCHAIN=${pkgs.emscripten}/share/emscripten/cmake/Modules/Platform/Emscripten.cmake -DEMULATOR=${pkgs.nodejs}/bin/node"
+            } > installs
+            install() {
+              local name=$1
+              shift
+              [ $name = wasm ] || set -- "$@" -DCC=$CC
+              cmake -DSOURCE=$PWD -DWORK=$TMPDIR/package-$name -DGENERATOR=Ninja "$@" \
+                -P tests/package/check.cmake > $TMPDIR/$name.log 2>&1 ||
+                { cat $TMPDIR/$name.log; echo "package $name: failed"; return 1; }
+              echo "package $name: passed"
+            }
+            export -f install
+            CMAKE_BUILD_PARALLEL_LEVEL=2 xargs -P $(((NIX_BUILD_CORES + 1) / 2)) -L 1 \
+              bash -c 'install "$@"' install < installs
+            [ $(ls -d $TMPDIR/package-* | wc -l) = 9 ]
+            # The demo's geometry checks (gaps, fades, pier) are the clang
+            # check's.
+            ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES -E '^demo_(gaps|fade|pier)'
             runHook postBuild
           '';
           installPhase = ''
@@ -929,6 +948,7 @@
               jitterbug pkgs {
                 shared = true;
                 vkSuite = "SHARED";
+                full = false;
               }
             } -DSHARED=ON -DTOOLS=ON $vulkan \
               -DWORK=$TMPDIR/shared -DGENERATOR=Ninja -DCC=$CC -P tests/package/check.cmake
@@ -1672,7 +1692,12 @@
               tests.json
             file tools/jb-bench/jb-bench | grep -q 'ARM aarch64'
             ${noRebless}
-            ctest --output-on-failure -j $NIX_BUILD_CORES
+            # Under QEMU, some fifteen times slower than natively, what an
+            # architecture or its compiler could change: the stored hashes,
+            # the maths and the layouts. The whole suites run natively in
+            # hosted CI, gcc's on arm64 Linux and clang's on an arm64 Mac.
+            ctest --output-on-failure -j $NIX_BUILD_CORES --no-tests=error -R \
+              '^(determinism_threads|isa|demo|demo_inflight|afterglow|first_light.*|console_scene.*|(friendly|sprite|draw3d)_scene|api_golden.*|seed_.*|parity_(jbc|seed|fuzz_all).*|jb_bench_check.*|persp_exact|depth_exact|gte.*|geom_(float|pipeline|subdiv).*|raster_.*|hires_.*|abi_layout.*|exports.*)$'
           '';
           installPhase = ''
             mkdir -p $out
@@ -1718,6 +1743,8 @@
             (lib.cmakeBool "JB_TOOLS" true)
             (lib.cmakeFeature "JB_VULKAN" "ON")
             (lib.cmakeBool "JB_VK_TEST_PROGRAMS" true)
+            (lib.cmakeBool "JB_DEMO_GEOM_TESTS" false)
+            (lib.cmakeBool "JB_DETERMINISM_SHORT" true)
             # Header-only, and a program run on the build machine.
             (lib.cmakeFeature "Vulkan_INCLUDE_DIR" "${pkgs.vulkan-headers}/include")
             (lib.cmakeFeature "Vulkan_GLSLANG_VALIDATOR_EXECUTABLE" "${pkgs.glslang}/bin/glslang")
@@ -1902,10 +1929,14 @@
       O0 =
         pkgs:
         # Its shaders are the clang check's; the backend is built, not run.
-        (jitterbug pkgs { vkSuite = null; }).overrideAttrs {
-          pname = "jitterbug-O0";
-          cmakeBuildType = "Debug";
-        };
+        (jitterbug pkgs {
+          vkSuite = null;
+          full = false;
+        }).overrideAttrs
+          {
+            pname = "jitterbug-O0";
+            cmakeBuildType = "Debug";
+          };
 
       # -O3 for x86-64-v3: the compiler may use CMPXCHG16B, LAHF-SAHF,
       # POPCNT, SSE3 to SSE4.2, SSSE3, AVX, AVX2, BMI1, BMI2, F16C, FMA,
@@ -1931,15 +1962,13 @@
           qemu = "${pkgs.qemu-user}/bin/qemu-x86_64";
           emulator = "${qemu};-cpu;Haswell-v4";
         in
-        (jitterbug pkgs { }).overrideAttrs (old: {
+        (jitterbug pkgs { full = false; }).overrideAttrs (old: {
           pname = "jitterbug-x86_64-v3";
           cmakeBuildType = "Release";
           nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.jq ];
           cmakeFlags = builtins.filter (f: !(lib.hasPrefix "-DJB_LAVAPIPE_ICD" f)) old.cmakeFlags ++ [
             (lib.cmakeFeature "CMAKE_C_FLAGS" "-march=x86-64-v3")
             (lib.cmakeFeature "JB_ISA_EXPECT" "x86-64-v3")
-            (lib.cmakeBool "JB_DEMO_GEOM_TESTS" false)
-            (lib.cmakeBool "JB_DETERMINISM_SHORT" true)
           ];
           # Natively where the build machine's CPU has all of x86-64-v3,
           # else every test through QEMU.
@@ -2125,6 +2154,7 @@
           gcc = jitterbug pkgs {
             stdenv = pkgs.gccStdenv;
             vkSuite = "HOST";
+            full = false;
           };
           sanitize = jitterbug pkgs {
             stdenv = sanitizeStdenv pkgs;
@@ -2132,12 +2162,14 @@
             # The sanitizers see the backend's C code, not the shaders nor
             # lavapipe: HOST runs all of it, and clang has the parity runs.
             vkSuite = "HOST";
+            full = false;
           };
           # A shared library: its exports are exactly the header's functions
           # (tests/exports.cmake).
           shared = jitterbug pkgs {
             shared = true;
             vkSuite = "SHARED";
+            full = false;
           };
           # wasm32 under Node: the library's tests and the examples' hashes
           # (tests/CMakeLists.txt says what a single-threaded build leaves out).

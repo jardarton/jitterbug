@@ -3266,3 +3266,16 @@ endif()
 # ---- Tests that run on any backend -------------------------------------------
 # Labelled "backend" (backend_select.h says how a run picks the backend).
 set_tests_properties(${_jb_backend_tests} PROPERTIES LABELS backend)
+
+# The longest tests start first (CTest's COST, in seconds alone on a
+# desktop), so that a parallel run does not end waiting for one of them.
+foreach(_t_cost vk_entry:90 vk_backend_1:80 vk_backend_2:70 vk_backend_4:60 vk_backend_3:50
+    determinism_threads:60 seed_measure:22 geom_parallel:16 parity_fuzz_vram_3x:14 seed_scale8:14
+    api_projection:10)
+  string(REPLACE ":" ";" _t_cost "${_t_cost}")
+  list(GET _t_cost 0 _t)
+  list(GET _t_cost 1 _cost)
+  if(TEST ${_t})
+    set_tests_properties(${_t} PROPERTIES COST ${_cost})
+  endif()
+endforeach()

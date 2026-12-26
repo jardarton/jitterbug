@@ -67,7 +67,9 @@ endif()
 if(JB_TESTS)
   set(_demo_expected ${CMAKE_CURRENT_SOURCE_DIR}/expected.txt)
   add_test(NAME demo COMMAND demo-headless --threads 1 --expect ${_demo_expected})
-  if(JB_THREADS)
+  # With JB_DETERMINISM_SHORT, demo and demo_inflight alone: one thread, and
+  # four with depths.
+  if(JB_THREADS AND NOT JB_DETERMINISM_SHORT)
     add_test(NAME demo_4t COMMAND demo-headless --threads 4 --expect ${_demo_expected})
   endif()
   # Every run again with depth export on (its depths read each tick, not
@@ -78,8 +80,10 @@ if(JB_TESTS)
   else()
     set(_demo_depth_threads 1)
   endif()
-  add_test(NAME demo_depth
-    COMMAND demo-headless --threads ${_demo_depth_threads} --depth 1 --expect ${_demo_expected})
+  if(NOT JB_DETERMINISM_SHORT)
+    add_test(NAME demo_depth
+      COMMAND demo-headless --threads ${_demo_depth_threads} --depth 1 --expect ${_demo_expected})
+  endif()
   # Every run again with frames in flight (--inflight 1: each frame and its
   # depths taken a tick later with jb_frame_submit and jb_frame_get): the
   # same frames.

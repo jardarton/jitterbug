@@ -1,8 +1,10 @@
-# A small subset of `nix flake check`: the clang build with its tests, the
-# WebAssembly builds, single-threaded and with threads, with their tests
-# under Node, and the ABI against the baseline release's (abi and
-# old-binary); and on macOS (Apple silicon) the clang build with its
-# tests. The full check stays the local one (CONTRIBUTING.md).
+# A subset of `nix flake check`, one job for each check, side by side: the
+# clang build with its tests, the WebAssembly builds, single-threaded and
+# with threads, with their tests under Node, and the ABI against the
+# earlier releases' (abi and old-binary); on an arm64 Linux machine the gcc
+# build with its tests, which the full check runs only in part, under QEMU;
+# and on macOS (Apple silicon) the clang build with its tests. The full
+# check stays the local one (CONTRIBUTING.md).
 # On main, the site is published too (packages.pages): Afterglow at its
 # root (packages.afterglow-web: both of its modules, afterglow.js and
 # afterglow-threads.js for an isolated page, its renderer worker, and the
@@ -26,7 +28,17 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: clang, checks: clang }
+          - { name: wasm, checks: wasm }
+          - { name: wasm-threads, checks: wasm-threads }
+          - { name: abi, checks: abi old-binary }
+          - { name: arm64, checks: gcc, runner: ubuntu-24.04-arm, system: aarch64-linux }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
@@ -34,13 +46,14 @@ jobs:
           install_url: https://releases.nixos.org/nix/nix-2.34.9/install
       # The runner's CPU model: lavapipe's LLVM compiles shaders for it, so
       # Vulkan results on lavapipe can depend on it (CHANGELOG 0.9.1).
-      - run: grep -m1 'model name' /proc/cpuinfo
+      - run: lscpu | grep -m1 'Model name'
       # Evaluating the flake overflows the runner's default stack.
       - run: |
           ulimit -s unlimited
-          nix build -L --no-link .#checks.x86_64-linux.clang .#checks.x86_64-linux.wasm \
-            .#checks.x86_64-linux.wasm-threads .#checks.x86_64-linux.abi \
-            .#checks.x86_64-linux.old-binary
+          nix build -L --no-link $(printf ".#checks.$SYSTEM.%s " $CHECKS)
+        env:
+          CHECKS: ${{ matrix.checks }}
+          SYSTEM: ${{ matrix.system || 'x86_64-linux' }}
 
   # macOS on Apple silicon (aarch64-darwin): the clang build and the shared
   # one (the dylibs' exports and dependencies), natively, with their tests

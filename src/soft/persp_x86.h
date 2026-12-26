@@ -324,6 +324,23 @@ static WIDE JBI_ALWAYS_INLINE V four_pixels(V a, V d)
     return _mm512_permutex2var_epi32(ab, _mm512_loadu_si512(groups), ce);
 }
 
+/* Scaled 15-bit rows keep u and v separately. Read both for each
+   block before replacing v by the fetched texels. At odd origins
+   an aligned pair could straddle the page edge, so read single
+   words as in the baseline rows. */
+static WIDE JBI_NOINLINE void fetch_subtexels(const jbi_vspan *c, jbi_vbuf *b, int n)
+{
+    for (int i = 0; i < n; i += 32) {
+        __mmask32 mask = n - i >= 32 ? UINT32_MAX : (1u << (n - i)) - 1u;
+        V u = _mm512_maskz_loadu_epi16(mask, b->uv + i);
+        V v = _mm512_maskz_loadu_epi16(mask, b->texel + i);
+        V tex = (c->scale & (c->scale - 1)) ? q16_subtexels(c, u, v, mask, Q16_RESCALED)
+                                            : q16_subtexels(c, u, v, mask, Q16_DIRECT);
+
+        _mm512_storeu_si512(b->texel + i, tex);
+    }
+}
+
 /* A long 8-bit row can reuse its entire palette. Leave the
    last partial block to the eight-pixel gather. */
 static WIDE JBI_NOINLINE void fetch_palette(const jbi_vspan *c, const uint16_t *uv,
@@ -479,6 +496,9 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
     for (; x0 < x1; x0 += n) {
         n = x1 - x0 < JBI_VCHUNK ? x1 - x0 : JBI_VCHUNK;
 #ifndef FOUR_LANES
+        /* Keep very short pieces on the eight-pixel path. */
+        int gather = sub && !(c->tpx & 1) && n >= 16;
+
         if (compact == 2)
             points[0] = depth_endpoint(q.v[0]);
 #endif
@@ -568,23 +588,32 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
                 }
             }
 #endif
-            if (sub)
-                jbi_v16_store(b.texel + i, subtexels8(c, u, v, n - i));
-            else
+            if (!sub) {
                 jbi_v16_store(b.uv + i, join_uv(u, v));
+#ifndef FOUR_LANES
+            } else if (gather) {
+                jbi_v16_store(b.uv + i, u);
+                jbi_v16_store(b.texel + i, v);
+#endif
+            } else {
+                jbi_v16_store(b.texel + i, subtexels8(c, u, v, n - i));
+            }
         }
-        if (!sub) {
 #ifdef FOUR_LANES
+        if (!sub)
             avx2_fetch(c, b.uv, b.texel, n);
 #else
+        if (gather) {
+            fetch_subtexels(c, &b, n);
+        } else if (!sub) {
             if ((c->tpx & 1) || c->depth == 15)
                 fetch(c, b.uv, b.texel, n);
             else if (c->depth == 4)
                 wide_fetch(c, b.uv, b.texel, n, 4);
             else
                 wide_fetch(c, b.uv, b.texel, n, 8);
-#endif
         }
+#endif
         c->shade(c, &b, b.texel, c->dst + (size_t)y * c->width, zrow, y / c->scale, x0, n);
 #ifndef FOUR_LANES
         if (compact == 2)

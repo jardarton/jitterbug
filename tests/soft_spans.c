@@ -332,9 +332,10 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
     c.tpy = 256;
     c.page = vram + c.tpy * JBI_VRAM_W;
     c.inv = jbi_v16_set1((65536 + 2) / 3);
+    c.and_u = c.and_v = 255;
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
-    for (int t = 0; t < 2640 + 640; ++t) {
+    for (int t = 0; t < 2640 + 640 + 320; ++t) {
         jbi_persp pp = {0};
         jbi_persp_rec rec;
         jbi_i128 row[JBI_PERSP_ATTRS + 1];
@@ -350,6 +351,12 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
         c.tpx_lanes = jbi_v16_set1(c.tpx);
         c.width = c.scale * JBI_VRAM_W;
         c.depth = (t >= 2000 && (t < 2640 || (t & 16))) ? 15 : t % 5 < 2 ? 4 : 8;
+        /* Straddle the 15-bit gather threshold and every tail of a
+           32-pixel group, at even and odd page origins. */
+        if (t >= 2640 + 640) {
+            c.depth = 15;
+            len = 12 + (t / 2) % 40;
+        }
         c.clut = c.depth == 15 ? NULL : palettes + 512 - (1 << c.depth);
         pp.span = t & 1 ? 4 : 8;
         pp.count = c.gouraud ? 5 : 2;
@@ -485,6 +492,7 @@ static int check_ties(uint16_t *out, int bits)
 
     c.dst = out;
     c.depth = 15;
+    c.and_u = c.and_v = 255;
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
     pp.span = 8;

@@ -554,17 +554,17 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
             } else {
                 V next = OP(add_epi64)(a.v[0], OP(slli_epi64)(step.v[0], 2));
                 V high = four_pixels(next, step.v[0]);
-                V lanes = _mm512_set_epi64(11, 3, 10, 2, 9, 1, 8, 0);
-                V uvrg = _mm512_permutex2var_epi64(low, lanes, high);
+                /* Four pixels per attribute in each half. Join the
+                   halves within 128-bit lanes, u/r/b and v/g. */
+                V ur = _mm512_unpacklo_epi64(low, high);
+                V vg = _mm512_unpackhi_epi64(low, high);
 
-                u = _mm512_castsi512_si128(uvrg);
-                v = _mm512_extracti32x4_epi32(uvrg, 1);
+                u = _mm512_castsi512_si128(ur);
+                v = _mm512_castsi512_si128(vg);
                 if (count > 2) {
-                    V blue = _mm512_unpacklo_epi64(low, high);
-
-                    jbi_v16_store(b.c[0] + i, _mm512_extracti32x4_epi32(uvrg, 2));
-                    jbi_v16_store(b.c[1] + i, _mm512_extracti32x4_epi32(uvrg, 3));
-                    jbi_v16_store(b.c[2] + i, _mm512_extracti32x4_epi32(blue, 2));
+                    jbi_v16_store(b.c[0] + i, _mm512_extracti32x4_epi32(ur, 1));
+                    jbi_v16_store(b.c[1] + i, _mm512_extracti32x4_epi32(vg, 1));
+                    jbi_v16_store(b.c[2] + i, _mm512_extracti32x4_epi32(ur, 2));
                 }
             }
 #endif

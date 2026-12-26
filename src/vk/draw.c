@@ -452,14 +452,18 @@ static JBI_ALWAYS_INLINE int extreme_x(int ax, int ay, int bx, int by, int first
  * top-mid serves rows strictly before ym (ceil(my / 256) in the scaled
  * pass), mid-bot the rest. Only the block row straddling ym can need
  * both short edges. vk_backend checks this against every row, both for
- * tiles and for bins of every side.
+ * tiles and for bins of every side. With out, list the scaled dispatch's
+ * bins instead of marking blocks. As each is listed at most once,
+ * JBI_VK_BINS entries suffice (draw_run).
  */
-static JBI_ALWAYS_INLINE void tri_blocks(const jbi_rec_draw *d, int tx, int ty, int mx, int my,
-                                         int bx, int by, int cross, int scaled, const blocks *o)
+static JBI_ALWAYS_INLINE uint32_t tri_blocks(const jbi_rec_draw *d, int tx, int ty, int mx,
+                                              int my, int bx, int by, int cross, int scaled,
+                                              const blocks *o, uint16_t *out)
 {
     int side = o->side, right = cross < 0;
     int ym = scaled ? (int)jbi_w_ceildiv64(my, 256) : my;
     int end = d->y1 / side;
+    uint32_t count = 0;
 
     for (int row = d->y0 / side; row <= end; ++row) {
         int ya = row * side, yb = ya + side - 1;
@@ -483,9 +487,29 @@ static JBI_ALWAYS_INLINE void tri_blocks(const jbi_rec_draw *d, int tx, int ty, 
         hi = right ? a : b;
         lo = lo < d->x0 ? d->x0 : lo;
         hi = hi > d->x1 + 1 ? d->x1 + 1 : hi;
-        if (lo < hi)
+        if (lo >= hi)
+            continue;
+        if (out != NULL) {
+            /* One uninterrupted range of bins per row. Emit their ids
+               directly, in the same order as scanning the bitmap. */
+            int last = (hi - 1) >> BIN_SHIFT_SCALED;
+
+            for (int x = lo >> BIN_SHIFT_SCALED; x <= last; ++x)
+                out[count++] = (uint16_t)(row << 8 | x);
+        } else {
             mark_span(o, row, lo, hi - 1, scaled);
+        }
     }
+    return count;
+}
+
+static JBI_ALWAYS_INLINE uint32_t htri_blocks(const uint32_t *rec, const blocks *o,
+                                              uint16_t *out)
+{
+    jbi_htri_rec t;
+
+    memcpy(&t, rec, sizeof t);
+    return tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 1, o, out);
 }
 
 /* The minor offset at step i (num = i d), as setup.h and the software
@@ -631,12 +655,9 @@ static void rec_blocks(const uint32_t *rec, int n, const blocks *o)
         jbi_tri_rec t;
 
         memcpy(&t, rec, sizeof t);
-        tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 0, o);
+        tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 0, o, NULL);
     } else {
-        jbi_htri_rec t;
-
-        memcpy(&t, rec, sizeof t);
-        tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 1, o);
+        htri_blocks(rec, o, NULL);
     }
 }
 
@@ -1417,6 +1438,11 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
             for (uint32_t m32 = s->rec_tiles[k].row[r]; m32 != 0; m32 &= m32 - 1)
                 out[m++] = (uint16_t)(r << 8 | jbi_ctz32(m32));
         return m;
+    }
+    if (b->n > 1 && s->recs[s->rec_at[k]] == JBI_PRIM_TRI) {
+        blocks o = {1 << BIN_SHIFT_SCALED, NULL, b};
+
+        return htri_blocks(s->recs + s->rec_at[k], &o, out);
     }
     jbi_vk_rec_bins(s->recs + s->rec_at[k], b);
     for (int r = b->y0; r <= b->y1; ++r)

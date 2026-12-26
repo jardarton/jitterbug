@@ -155,6 +155,42 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 gather8(const jbi_vspan *c, jbi_v16 uv, in
     id = _mm256_srlv_epi32(t, _mm256_slli_epi32(_mm256_and_si256(id, _mm256_set1_epi32(1)), 4));
     return _mm256_cvtepi32_epi16(id);
 }
+
+/* As in gather8, but sixteen pairs of VRAM words at a time. The low
+   eight bits of each result are the index. */
+static WIDE JBI_ALWAYS_INLINE __m512i gather_index(const jbi_vspan *c, __m256i uv)
+{
+    __m256i xy = _mm256_or_si256(_mm256_and_si256(uv, _mm256_broadcastsi128_si256(c->and_uv)),
+                                 _mm256_broadcastsi128_si256(c->or_uv));
+    __m512i pos = _mm512_cvtepu16_epi32(xy);
+    __m512i u = _mm512_and_si512(pos, _mm512_set1_epi32(255));
+    __m512i row = _mm512_slli_epi32(_mm512_and_si512(pos, _mm512_set1_epi32(0xff00)), 1);
+    __m512i bit = _mm512_slli_epi32(u, 3);
+    __m512i index, tex;
+
+    bit = _mm512_add_epi32(bit, _mm512_set1_epi32((int)(c->tpx << 4)));
+    index =
+        _mm512_or_si512(row, _mm512_and_si512(_mm512_srli_epi32(bit, 5), _mm512_set1_epi32(511)));
+    tex = _mm512_i32gather_epi32(index, c->page, 4);
+    return _mm512_srlv_epi32(tex, _mm512_and_si512(bit, _mm512_set1_epi32(31)));
+}
+
+/* Each pair of palette registers holds 64 colours, indexed by
+   the low six bits. Bits 6 and 7 select between the four colours. */
+static WIDE JBI_ALWAYS_INLINE __m512i reg_palette(const jbi_vspan *c, __m512i id)
+{
+    const uint16_t *p = c->clut;
+    __m512i t[4];
+
+    for (int k = 0; k < 4; ++k)
+        t[k] = _mm512_permutex2var_epi16(_mm512_loadu_si512(p + k * 64), id,
+                                         _mm512_loadu_si512(p + k * 64 + 32));
+    __mmask32 lo = _mm512_test_epi16_mask(id, _mm512_set1_epi16(64));
+    __mmask32 hi = _mm512_test_epi16_mask(id, _mm512_set1_epi16(128));
+
+    return _mm512_mask_blend_epi16(hi, _mm512_mask_blend_epi16(lo, t[0], t[1]),
+                                   _mm512_mask_blend_epi16(lo, t[2], t[3]));
+}
 #endif
 
 /* The first n of a block's texels at coordinates uv (v in the high byte),

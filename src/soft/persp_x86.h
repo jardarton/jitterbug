@@ -313,9 +313,36 @@ static WIDE JBI_ALWAYS_INLINE V four_pixels(V a, V d)
     return _mm512_permutex2var_epi32(ab, _mm512_loadu_si512(groups), ce);
 }
 
+/* A long 8-bit row can reuse its entire palette. Leave the
+   last partial block to the eight-pixel gather. */
+static WIDE JBI_NOINLINE void fetch_palette(const jbi_vspan *c, const uint16_t *uv,
+                                            uint16_t *restrict out, int n)
+{
+    static const uint16_t even[32] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18, 20,
+                                      22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42,
+                                      44, 46, 48, 50, 52, 54, 56, 58, 60, 62};
+
+    for (int i = 0; i < n; i += 32) {
+        __m512i a = gather_index(c, _mm256_loadu_si256((const __m256i *)(const void *)(uv + i)));
+        __m512i b =
+            gather_index(c, _mm256_loadu_si256((const __m256i *)(const void *)(uv + i + 16)));
+        __m512i id = _mm512_permutex2var_epi16(a, _mm512_loadu_si512(even), b);
+
+        _mm512_storeu_si512(out + i, reg_palette(c, id));
+    }
+}
+
 static WIDE JBI_ALWAYS_INLINE void wide_fetch(const jbi_vspan *c, const uint16_t *uv,
                                               uint16_t *out, int n, int depth)
 {
+    if (depth == 8 && n >= 64) {
+        int m = n & ~31;
+
+        fetch_palette(c, uv, out, m);
+        uv += m;
+        out += m;
+        n -= m;
+    }
     for (; n > 0; n -= 8, uv += 8, out += 8)
         jbi_v16_store(out, gather8(c, jbi_v16_load(uv), n, depth));
 }

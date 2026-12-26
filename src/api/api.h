@@ -127,6 +127,9 @@ struct jbi_api {
     /* The friendly scene: camera, lights, fog, the geometry path and its
        own GTE (src/geom/scene.h; set in scene.c, used by the 3D draws). */
     jbi_scene scene;
+    /* World-space set-up for meshes, then for lines and billboards.
+       Unset (width 0) on creation and after any scene change. */
+    jbi_geom_draw world[2];
 
     int threads; /* jb_config.threads as last set: 0 for one per CPU */
 

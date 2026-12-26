@@ -9,8 +9,10 @@
 
 static jb_result done(jb_context *jb, jb_result r, const char *detail)
 {
-    if (r == JB_OK)
+    if (r == JB_OK) {
+        jb->api->world[0].width = jb->api->world[1].width = 0;
         return JB_OK;
+    }
     return jbi_api_fail(jb, r, "%s", detail);
 }
 

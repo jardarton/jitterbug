@@ -113,15 +113,27 @@ static jb_result check_texture(jb_context *jb, const char *fn, const jb_texture 
 static jb_result begin(jb_context *jb, const char *fn, jbi_geom_draw *d, const jb_mat4 *model,
                        int extent, float bias, uint32_t tint)
 {
-    char detail[200];
-    int w, h;
-    jb_result r;
+    jbi_geom_draw *world = &jb->api->world[extent == JBI_GEOM_NO_MESH];
+    int w, h, ot = jbi_frame_ot_size(jb);
 
+    /* With no model, the transform, lights and planes last until a scene
+       setter (scene.c) or a change of frame size. The GTE still needs
+       each mesh to fit after shifting. On a miss, including an extent
+       that will fail, let jbi_geom_begin do the full checks in order. */
     jbi_frame_size(jb, &w, &h);
-    r = jbi_geom_begin(d, &jb->api->scene, model, w, h, jbi_frame_ot_size(jb), extent, fn,
-                       detail, sizeof detail);
-    if (r != JB_OK)
-        return jbi_api_fail(jb, r, "%s", detail);
+    if (model == NULL && world->width == w && world->height == h && world->ot_size == ot &&
+        (world->mode != JB_GEOMETRY_GTE || extent <= (32767 >> world->shift))) {
+        *d = *world;
+    } else {
+        char detail[200];
+        jb_result r = jbi_geom_begin(d, &jb->api->scene, model, w, h, ot, extent, fn, detail,
+                                     sizeof detail);
+
+        if (r != JB_OK)
+            return jbi_api_fail(jb, r, "%s", detail);
+        if (model == NULL)
+            *world = *d;
+    }
     d->bias = (double)bias * (double)d->scale;
     d->tint = tint;
     jbi_geom_load(&jb->api->scene.gte, d);

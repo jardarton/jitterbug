@@ -504,7 +504,7 @@ static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
        copy and replicate shaders dispatch a row of workgroups per row of
        a plane (up to 512 x 8), as does scanout.comp a row of the frame,
        average.comp a workgroup per 1x tile (512) in x, draw.comp one per
-       bin with records (up to JBI_VK_BINS, 32768) in x and up to 16 for
+       bin with records (up to JBI_VK_BINS, 32768) in x and up to 64 for
        each in y, and snapshot.comp a workgroup per snapshot of a run (up
        to JBI_VK_SNAPS_MAX, 4096) in x. Vulkan
        guarantees all of it (65535 each way); a broken driver is told apart

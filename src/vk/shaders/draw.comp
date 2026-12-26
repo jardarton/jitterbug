@@ -13,11 +13,11 @@
 // Tiled (pc.serial 0). The CPU bins the records into the bins they may
 // write (draw.c, "Bins"): squares of their pass's plane, 1 << pc.shift
 // of its pixels a side (32 to 128, so a bin's row is 4 to 16 parts of
-// eight pixels), whatever the scale. 1 << (2 pc.shift - 10) workgroups
-// of 128 invocations per bin with records (x the bin's header, y which
-// 1024 of its pixels); with p parts a row (a power of two), invocation i
+// eight pixels), whatever the scale. 1 << (2 pc.shift - 8) workgroups
+// of 32 invocations per bin with records (x the bin's header, y which
+// 256 of its pixels); with p parts a row (a power of two), invocation i
 // of workgroup (x, y) owns the eight pixels (four words, a part) from
-// column 8 (i & (p - 1)) of row y (128 / p) + i / p of the bin, found by
+// column 8 (i & (p - 1)) of row y (32 / p) + i / p of the bin, found by
 // shifts and masks: it keeps the part's four words while it applies the
 // bin's records to them in order, and writes back those that changed:
 // one owner a word, so the records' order is the order of every pixel's
@@ -66,9 +66,11 @@ uint persp_word(uint p, uint w)
 #include "depth.glsl"
 #endif
 
-// A workgroup's invocations (main, and draw.c's dispatches: 1024 pixels of
-// a bin a workgroup, eight an invocation).
-#define GROUP 128u
+// A workgroup's invocations (main, and draw.c's dispatches: 256 pixels of
+// a bin a workgroup, eight an invocation). 32 measured fastest on radv, a
+// tenth faster than a whole bin's 128 on perspective-correct frames.
+#define GROUP 32u
+#define GROUP_SHIFT 5u
 layout(local_size_x = GROUP) in;
 
 layout(push_constant) uniform Push {
@@ -180,7 +182,7 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 // conditional moves for every read and write), where workgroup memory is
 // one load or store. Pixel i of invocation l is word i GROUP + l, so that
 // a wave's invocations, which index the same i, read consecutive words.
-// 4 KiB (8 KiB with depth), within the 16 KiB every Vulkan device gives a
+// 1 KiB (2 KiB with depth), within the 16 KiB every Vulkan device gives a
 // workgroup (maxComputeSharedMemorySize). Each invocation reads only its
 // own words (a serial dispatch's invocation 0 alone), so no barrier is
 // needed. Without PX_SHARED (a CPU device: shaders.c), the arrays px and
@@ -877,7 +879,7 @@ void main()
     uint head = pc.bins + gl_WorkGroupID.x * 3u;
     uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
     uint ps = pc.shift - 3u; // a bin's row is 1 << ps parts
-    int y = int(((b >> 8u) << pc.shift) + (gl_WorkGroupID.y << (7u - ps)) + (lid >> ps));
+    int y = int(((b >> 8u) << pc.shift) + (gl_WorkGroupID.y << (GROUP_SHIFT - ps)) + (lid >> ps));
     int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << 3u));
     uint words[4];
 

@@ -248,8 +248,8 @@
  * reasoning as their tiles. A dispatch's staging holds the records as
  * built, a header per bin with records (the bin, row << 8 | column, and
  * its entries' first and count) and the entries, each a record's word
- * offset, bin by bin in queue order. One workgroup of 128 invocations
- * per bin listed (the device minimum); each invocation owns 4 words (8
+ * offset, bin by bin in queue order. Four workgroups of 32 invocations
+ * per bin listed; each invocation owns 4 words (8
  * pixels) of one row of the bin, reads them once, applies every record
  * of the bin to them in order (setup.h's
  * closed forms for coverage and colour, dithering, the mask check against
@@ -363,8 +363,8 @@
  * rectangle's bounds, a fill's rectangle, wrapping), and are drawn in
  * bins of 32 x 32 scaled pixels (draw.c, "Bins"). A run of records is
  * drawn a chunk at a time, the chunk's records staged once, its 1x
- * records in one dispatch and its scaled ones in another, a workgroup of
- * 128 a bin, each invocation owning 4 words (eight pixels) of one row
+ * records in one dispatch and its scaled ones in another, 128 invocations
+ * a bin, each invocation owning 4 words (eight pixels) of one row
  * (draw.comp): one owner a word in either plane, and no division or
  * remainder by the scale where an invocation finds its pixels (draw.comp
  * says why). The two dispatches' order is free: no record reads what

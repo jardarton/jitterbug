@@ -101,12 +101,23 @@ static TARGET JBI_ALWAYS_INLINE void NAME(advance)(NAME(Planes) *p, NAME(Planes)
     }
 }
 
-/* The estimate is at most one low. On AVX2 use unsigned 32-bit
+/* For the compact attribute planes (short_n), n < 2^39 since at a
+   covered endpoint N <= 255 W and the common shift takes W below
+   2^31. Keeping the top 32 bits of n suffices for the estimate.
+   As in vspan.c, r = 2^62 / m - t, 0 < t <= 1. The short product
+       floor(n / 128) r / 2^33
+   falls short of n 2^22 / m by n t / 2^40 + (n % 128) r / 2^40.
+   Each term is below 1/2 since r < 2^32. The original n is still
+   used for the correction. Depth and the full planes can have a
+   40th bit, so use the two products there.
+
+   Either estimate is at most one low. On AVX2 use unsigned 32-bit
    min/max: cap the estimate (below 2^32) at hi before adding the
    nonnegative correction and bias so even that sum fits 32 bits. */
-static TARGET JBI_ALWAYS_INLINE V NAME(quotient)(V n, V m, V r, V lo, V hi)
+static TARGET JBI_ALWAYS_INLINE V NAME(quotient)(V n, V m, V r, V lo, V hi, int short_n)
 {
-    V q = QUOTIENT_ESTIMATE(n, r, OP(add_epi64), OP(mul_epu32), OP(srli_epi64));
+    V q = short_n ? OP(srli_epi64)(OP(mul_epu32)(OP(srli_epi64)(n, 7), r), 33)
+                  : QUOTIENT_ESTIMATE(n, r, OP(add_epi64), OP(mul_epu32), OP(srli_epi64));
     V rem = OP(sub_epi64)(OP(slli_epi64)(n, QBITS), OP(mul_epu32)(q, m));
 
 #ifdef FOUR_LANES
@@ -148,7 +159,7 @@ NAME(exact)(const jbi_persp *pp, NAME(Values) lo, NAME(Values) hi, NAME(Planes) 
     m = SPLAT((int64_t)mn);
     r = SPLAT(reciprocal(mn));
     for (int k = 0; k < GROUPS(count); ++k)
-        q.v[k] = NAME(quotient)(n[k], m, r, lo.v[k], hi.v[k]);
+        q.v[k] = NAME(quotient)(n[k], m, r, lo.v[k], hi.v[k], 0);
     return q;
 
 slow:
@@ -395,7 +406,8 @@ static TARGET JBI_ALWAYS_INLINE void NAME(start64)(NAME(Planes64) *p, const jbi_
 /* d is zero for the first endpoint, a constant 4 or 8 in the loop
    (an add of a fixed step), and the remaining distance at the tail. */
 static TARGET JBI_ALWAYS_INLINE NAME(Values)
-NAME(exact64)(NAME(Planes64) *p, int d, NAME(Values) lo, NAME(Values) hi, int count)
+NAME(exact64)(NAME(Planes64) *p, int d, NAME(Values) lo, NAME(Values) hi, int count,
+              int short_n)
 {
     NAME(Values) q = {0};
     uint64_t mn;
@@ -412,7 +424,8 @@ NAME(exact64)(NAME(Planes64) *p, int d, NAME(Values) lo, NAME(Values) hi, int co
         V n = OP(add_epi64)(p->n.v[k], NAME(times)(p->gx.v[k], d));
 
         p->n.v[k] = n;
-        q.v[k] = NAME(quotient)(OP(srl_epi64)(n, _mm_cvtsi32_si128(sh)), m, r, lo.v[k], hi.v[k]);
+        n = OP(srl_epi64)(n, _mm_cvtsi32_si128(sh));
+        q.v[k] = NAME(quotient)(n, m, r, lo.v[k], hi.v[k], short_n);
     }
     return q;
 }
@@ -454,7 +467,7 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
             hi.v[0] = _mm512_mask_set1_epi64(hi.v[0], 32, (int64_t)c->plane.zhi + 64);
         }
 #endif
-        q = NAME(exact64)(&small, 0, lo, hi, count);
+        q = NAME(exact64)(&small, 0, lo, hi, count, compact == 1);
     } else {
         jbi_persp_row(pp, y, row);
         jbi_persp_point(pp, row, x0, pt);
@@ -480,7 +493,7 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
                 int shift = 32 - QBITS - (span == 8 ? 3 : 2);
 
                 if (compact) {
-                    t = NAME(exact64)(&small, span, lo, hi, count);
+                    t = NAME(exact64)(&small, span, lo, hi, count, compact == 1);
                 } else {
                     w = jbi_w_add(w, pp->gs[0]);
                     NAME(advance)(&p, d, count);
@@ -493,7 +506,7 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
                 uint64_t r = (((uint64_t)1 << 51) - 1) / (unsigned)last + 1;
 
                 if (compact) {
-                    t = NAME(exact64)(&small, last, lo, hi, count);
+                    t = NAME(exact64)(&small, last, lo, hi, count, compact == 1);
                 } else {
                     jbi_persp_point(pp, row, x1 - 1, pt);
                     t = NAME(exact)(pp, lo, hi, NAME(planes)(pt, count), pt[0], x1 - 1, y, count);

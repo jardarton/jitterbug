@@ -805,31 +805,6 @@ static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *
     }
 }
 
-/* Within a triangle the three weights |D_i| sum to |D|. Therefore W
-   is in [lo, hi] |D| where lo and hi bound |zeta_i|. Use 64 bits if
-   2^38 <= W < 2^64. Every gradient contains a factor 256. Dropping
-   the low eight bits of the constant and dividing the gradients by
-   256 then gives floor(P / 256) exactly, even for negative coefficients.
-   For each covered endpoint, 0 <= N <= 255 W, so all these values
-   fit, and the normalising right shift (bitlen(W) - 31) would have
-   discarded at least these bits anyway. */
-static int narrow_planes(const jbi_persp_rec *pr)
-{
-    int64_t area = pr->d0[0] + pr->d0[1] + pr->d0[2];
-    int64_t lo = INT64_MAX, hi = 0;
-
-    if (area < 0)
-        area = -area;
-    for (int i = 0; i < 3; ++i) {
-        int64_t z = pr->zeta[i] < 0 ? -pr->zeta[i] : pr->zeta[i];
-
-        lo = z < lo ? z : lo;
-        hi = z > hi ? z : hi;
-    }
-    return jbi_w_bitlen(jbi_w_mul64(lo, area)) >= 39 &&
-           jbi_w_bitlen(jbi_w_mul64(hi, area)) <= 64;
-}
-
 /* Anchor at (0, 0) so both multipliers on the device are unsigned
    coordinates. All terms fit (persp.h). At 1x the coordinates are
    whole pixels. Every D_i and its steps contain a factor 256^2.
@@ -864,7 +839,7 @@ static void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled, i
 static void store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
 {
     jbi_persp pp;
-    int narrow = narrow_planes(pr);
+    int narrow = jbi_persp_fits64(pr);
 
     /* PERSP_NARROW in the perspective record's pad. */
     rec[(scaled ? 98 : 62) + 33] = (uint32_t)narrow;

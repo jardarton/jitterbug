@@ -1028,19 +1028,38 @@ static void narrow_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, i
     }
 }
 
-jbi_vpersp_fn jbi_vspan_persp_select(const jbi_vspan *c, const jbi_persp *pp, int bits)
+#if defined(WIDE) || defined(AVX2_ROWS)
+/* The two vector widths use the same representation in the space
+   affine rows use for their steps. Synthetic rows in soft_spans can
+   include points outside any triangle and pass no record. */
+static int prepare64(jbi_vspan *c, const jbi_persp *pp, const jbi_persp_rec *rec)
+{
+    if (rec == NULL || !jbi_persp_fits64(rec))
+        return 0;
+    for (int k = 0; k <= pp->count; ++k) {
+        c->plane.a[k] = jbi_w_lo(jbi_w_shr(pp->a[k], 8));
+        c->plane.gx[k] = jbi_w_lo(jbi_w_shr(pp->gx[k], 8));
+        c->plane.gy[k] = jbi_w_lo(jbi_w_shr(pp->gy[k], 8));
+    }
+    return 1;
+}
+#endif
+
+jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, const jbi_persp *pp,
+                                      const jbi_persp_rec *rec, int bits)
 {
     if (pp->span == (c->scale > 1 ? 8 : 4)) {
 #ifdef WIDE
         if (bits >= 512 && have_wide())
-            return wide_run;
+            return prepare64(c, pp, rec) ? wide_run64 : wide_run;
 #endif
 #ifdef AVX2_ROWS
         if (bits >= 256 && __builtin_cpu_supports("avx2"))
-            return avx2_run;
+            return prepare64(c, pp, rec) ? avx2_run64 : avx2_run;
 #endif
     }
     (void)bits;
+    (void)rec;
     return narrow_run;
 }
 

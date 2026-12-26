@@ -554,7 +554,7 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
         for (k = t.gouraud ? 0 : 3; k < (t.textured ? 5 : 3) && !t.persp; ++k)
             jbi_vspan_step(&vec, k, r->dx[k]);
         if (t.persp)
-            vec.persp = jbi_vspan_persp_select(&vec, &t.pp, 512);
+            vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
         t.vec = &vec;
     }
     tri_rows(&t, &s, rows, span_fn(r->d.depth));

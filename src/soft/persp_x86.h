@@ -307,24 +307,102 @@ static WIDE JBI_ALWAYS_INLINE void wide_fetch(const jbi_vspan *c, const uint16_t
 
 #endif
 
+/* On a jbi_persp_fits64 triangle all planes fit a word at covered
+   endpoints after removing eight low bits. W is in [2^30, 2^56),
+   so normalisation just shifts to the right and N' is below 2^39.
+   The start and steps, like the full planes, wrap until evaluated. */
+typedef struct {
+    NAME(Values) n, gx;
+    uint64_t w, wx;
+} NAME(Planes64);
+
+static TARGET JBI_ALWAYS_INLINE NAME(Values) NAME(load64)(const uint64_t *p, int count)
+{
+    NAME(Values) v;
+#ifdef FOUR_LANES
+    v.v[0] = _mm256_set_epi64x(0, jbi_w_from_u64(p[2]), 0, jbi_w_from_u64(p[1]));
+    v.v[1] = count > 2 ? _mm256_set_epi64x(0, jbi_w_from_u64(p[4]), jbi_w_from_u64(p[5]),
+                                           jbi_w_from_u64(p[3])) : ZERO;
+#else
+    v.v[0] = _mm512_maskz_loadu_epi64(count == 2 ? 3 : 31, p + 1);
+#endif
+    return v;
+}
+
+static TARGET JBI_ALWAYS_INLINE V NAME(times)(V v, int d)
+{
+#ifdef FOUR_LANES
+    return d < 0 ? OP(sub_epi64)(ZERO, avx2_scale(v, -d)) : avx2_scale(v, d);
+#else
+    return OP(mullo_epi64)(v, SPLAT(d));
+#endif
+}
+
+static TARGET JBI_ALWAYS_INLINE void NAME(start64)(NAME(Planes64) *p, const jbi_vspan *c,
+                                                  int dx, int dy, int count)
+{
+    NAME(Values) gy = NAME(load64)(c->plane.gy, count);
+
+    p->gx = NAME(load64)(c->plane.gx, count);
+    p->n = NAME(load64)(c->plane.a, count);
+    p->wx = c->plane.gx[0];
+    p->w = c->plane.a[0] + p->wx * (uint64_t)dx + c->plane.gy[0] * (uint64_t)dy;
+    for (int k = 0; k < GROUPS(count); ++k) {
+        V move = OP(add_epi64)(NAME(times)(p->gx.v[k], dx), NAME(times)(gy.v[k], dy));
+
+        p->n.v[k] = OP(add_epi64)(p->n.v[k], move);
+    }
+}
+
+/* d is zero for the first endpoint, a constant 4 or 8 in the loop
+   (an add of a fixed step), and the remaining distance at the tail. */
+static TARGET JBI_ALWAYS_INLINE NAME(Values)
+NAME(exact64)(NAME(Planes64) *p, int d, NAME(Values) lo, NAME(Values) hi, int count)
+{
+    NAME(Values) q = {0};
+    uint64_t mn;
+    int sh;
+    V m, r;
+
+    (void)count;
+    p->w += p->wx * (unsigned)d;
+    sh = 64 - __builtin_clzll(p->w) - 31;
+    mn = p->w >> sh;
+    m = SPLAT((int64_t)mn);
+    r = SPLAT(reciprocal(mn));
+    for (int k = 0; k < GROUPS(count); ++k) {
+        V n = OP(add_epi64)(p->n.v[k], NAME(times)(p->gx.v[k], d));
+
+        p->n.v[k] = n;
+        q.v[k] = NAME(quotient)(OP(srl_epi64)(n, _mm_cvtsi32_si128(sh)), m, r, lo.v[k], hi.v[k]);
+    }
+    return q;
+}
+
 /* For four pixels the next store replaces the spare four lanes, or
    the last block ignores them. Either span divides JBI_VCHUNK. */
 static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_persp *pp, int y,
                                               int x0, int x1, uint32_t *zrow, int frac,
-                                              int span, int count)
+                                              int span, int count, int compact)
 {
     jbi_i128 row[JBI_PERSP_ATTRS + 1], pt[JBI_PERSP_ATTRS + 1], w;
     jbi_vbuf b;
     int n, sub = frac == JBI_REC_HF && c->depth == 15;
     NAME(Values) lo = NAME(limits)(pp->lo, count), hi = NAME(limits)(pp->hi, count), q;
     NAME(Planes) p, d;
+    NAME(Planes64) small;
 
-    jbi_persp_row(pp, y, row);
-    jbi_persp_point(pp, row, x0, pt);
-    p = NAME(planes)(pt, count);
-    d = NAME(planes)(pp->gs, count);
-    w = pt[0];
-    q = NAME(exact)(pp, lo, hi, p, w, x0, y, count);
+    if (compact) {
+        NAME(start64)(&small, c, x0 - pp->xa, y - pp->ya, count);
+        q = NAME(exact64)(&small, 0, lo, hi, count);
+    } else {
+        jbi_persp_row(pp, y, row);
+        jbi_persp_point(pp, row, x0, pt);
+        p = NAME(planes)(pt, count);
+        d = NAME(planes)(pp->gs, count);
+        w = pt[0];
+        q = NAME(exact)(pp, lo, hi, p, w, x0, y, count);
+    }
     for (; x0 < x1; x0 += n) {
         n = x1 - x0 < JBI_VCHUNK ? x1 - x0 : JBI_VCHUNK;
         for (int i = 0; i < n; i += span) {
@@ -337,17 +415,25 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
             if (last >= span) {
                 int shift = frac - QBITS - (span == 8 ? 3 : 2);
 
-                w = jbi_w_add(w, pp->gs[0]);
-                NAME(advance)(&p, d, count);
-                t = NAME(exact)(pp, lo, hi, p, w, x + span, y, count);
+                if (compact) {
+                    t = NAME(exact64)(&small, span, lo, hi, count);
+                } else {
+                    w = jbi_w_add(w, pp->gs[0]);
+                    NAME(advance)(&p, d, count);
+                    t = NAME(exact)(pp, lo, hi, p, w, x + span, y, count);
+                }
                 for (int k = 0; k < GROUPS(count); ++k)
                     step.v[k] = OP(slli_epi64)(OP(sub_epi64)(t.v[k], q.v[k]), shift);
                 q = t;
             } else if (last > 0) {
                 uint64_t r = (((uint64_t)1 << 51) - 1) / (unsigned)last + 1;
 
-                jbi_persp_point(pp, row, x1 - 1, pt);
-                t = NAME(exact)(pp, lo, hi, NAME(planes)(pt, count), pt[0], x1 - 1, y, count);
+                if (compact) {
+                    t = NAME(exact64)(&small, last, lo, hi, count);
+                } else {
+                    jbi_persp_point(pp, row, x1 - 1, pt);
+                    t = NAME(exact)(pp, lo, hi, NAME(planes)(pt, count), pt[0], x1 - 1, y, count);
+                }
                 for (int k = 0; k < GROUPS(count); ++k)
                     step.v[k] = NAME(last)(OP(sub_epi64)(t.v[k], q.v[k]), r, frac);
             }
@@ -405,15 +491,15 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
     }
 }
 
-static TARGET void NAME(run)(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
-                             uint32_t *zrow)
+static TARGET JBI_ALWAYS_INLINE void NAME(draw)(const jbi_vspan *c, const jbi_persp *pp, int y,
+                                               int x0, int x1, uint32_t *zrow, int compact)
 {
 #ifdef FOUR_LANES
     if (pp->count == 2) {
         if (pp->span == 8)
-            avx2_row(c, pp, y, x0, x1, zrow, JBI_REC_HF, 8, 2);
+            avx2_row(c, pp, y, x0, x1, zrow, JBI_REC_HF, 8, 2, compact);
         else
-            avx2_row(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 4, 2);
+            avx2_row(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 4, 2, compact);
         return;
     }
     const int count = 5;
@@ -421,9 +507,21 @@ static TARGET void NAME(run)(const jbi_vspan *c, const jbi_persp *pp, int y, int
     const int count = pp->count;
 #endif
     if (pp->span == 8)
-        NAME(row)(c, pp, y, x0, x1, zrow, JBI_REC_HF, 8, count);
+        NAME(row)(c, pp, y, x0, x1, zrow, JBI_REC_HF, 8, count, compact);
     else
-        NAME(row)(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 4, count);
+        NAME(row)(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 4, count, compact);
+}
+
+static TARGET void NAME(run)(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
+                             uint32_t *zrow)
+{
+    NAME(draw)(c, pp, y, x0, x1, zrow, 0);
+}
+
+static TARGET void NAME(run64)(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
+                               uint32_t *zrow)
+{
+    NAME(draw)(c, pp, y, x0, x1, zrow, 1);
 }
 
 #undef MAX_GROUPS

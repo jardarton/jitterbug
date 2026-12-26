@@ -60,7 +60,12 @@ typedef struct jbi_vstep {
 
 /* What a primitive's rows share. */
 struct jbi_vspan {
-    jbi_vstep step[5];     /* affine: r, g, b, u, v */
+    union {
+        jbi_vstep step[5]; /* affine: r, g, b, u, v */
+        struct {
+            uint64_t a[JBI_PERSP_ATTRS + 1], gx[JBI_PERSP_ATTRS + 1], gy[JBI_PERSP_ATTRS + 1];
+        } plane;           /* perspective: W, u, v, r, g, b */
+    };
     jbi_v16 lo[5], hi[5];  /* affine, scaled: the ranges their integer parts are held to */
     jbi_v16 flat[3];       /* the colour when it is not interpolated */
     jbi_v16 and_uv, or_uv; /* the texture window, v in the high byte */
@@ -98,9 +103,11 @@ void jbi_vspan_step(jbi_vspan *c, int k, int64_t step);
 /* The integer parts attribute k is held to, scaled. */
 void jbi_vspan_range(jbi_vspan *c, int k, int lo, int hi);
 
-/* The best available perspective row up to bits, so soft_spans can
-   exercise each implementation on a machine with wider instructions. */
-jbi_vpersp_fn jbi_vspan_persp_select(const jbi_vspan *c, const jbi_persp *pp, int bits);
+/* Select the best available row up to bits and prepare any compact
+   planes in c. rec is the record expanded to pp, or NULL for synthetic
+   planes without the bounds of a covered span (soft_spans). */
+jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, const jbi_persp *pp,
+                                      const jbi_persp_rec *rec, int bits);
 
 static inline int jbi_vspan_persp_ok(const jbi_persp *pp)
 {

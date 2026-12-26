@@ -202,6 +202,31 @@ static inline int jbi_persp_rec_setup(jbi_persp_rec *r, const jbi_prim *p, const
     return 1;
 }
 
+/* Within a triangle the three weights |D_i| sum to |D|. Therefore W
+   is in [lo, hi] |D| where lo and hi bound |zeta_i|. Use 64 bits if
+   2^38 <= W < 2^64. Every gradient contains a factor 256. Dropping
+   the low eight bits of the constant and dividing the gradients by
+   256 then gives floor(P / 256) exactly, even for negative coefficients.
+   For each covered endpoint, 0 <= N <= 255 W, so all these values
+   fit, and the normalising right shift (bitlen(W) - 31) would have
+   discarded at least these bits anyway. */
+static inline int jbi_persp_fits64(const jbi_persp_rec *pr)
+{
+    int64_t area = pr->d0[0] + pr->d0[1] + pr->d0[2];
+    int64_t lo = INT64_MAX, hi = 0;
+
+    if (area < 0)
+        area = -area;
+    for (int i = 0; i < 3; ++i) {
+        int64_t z = pr->zeta[i] < 0 ? -pr->zeta[i] : pr->zeta[i];
+
+        lo = z < lo ? z : lo;
+        hi = z > hi ? z : hi;
+    }
+    return jbi_w_bitlen(jbi_w_mul64(lo, area)) >= 39 &&
+           jbi_w_bitlen(jbi_w_mul64(hi, area)) <= 64;
+}
+
 /* The record expanded into planes: w_i's at the anchor and per pixel,
    z_j z_l times D_i and its steps, then each attribute's sum over the
    vertices. */

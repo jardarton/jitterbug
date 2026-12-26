@@ -907,7 +907,7 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
             }
         }
         if (t.persp)
-            vec.persp = jbi_vspan_persp_select(&vec, &t.pp, 512);
+            vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
         s.vec = &vec;
     }
     hi_rows(&t, &s, rows, h, s.vec != NULL ? hspan_vec : hspan_fn(r->d.depth));

@@ -303,7 +303,7 @@ static void keep_values(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *t
    every length, including at a chunk boundary. Vary W across the word
    boundary and the limits of the fast quotient, including W < 2^30.
    The reference evaluates both endpoints afresh for each pixel. */
-static int check_values(const uint16_t *vram, uint16_t *out, jbi_vpersp_fn draw)
+static int check_values(const uint16_t *vram, uint16_t *out, int bits)
 {
     static const int shifts[] = {0, 1, 22, 33, 34, 40, 62, 63, 64, 72};
     jbi_vspan c = {0};
@@ -314,8 +314,11 @@ static int check_values(const uint16_t *vram, uint16_t *out, jbi_vpersp_fn draw)
     c.inv = jbi_v16_set1((65536 + 2) / 3);
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
-    for (int t = 0; t < 2640; ++t) {
+    for (int t = 0; t < 2640 + 640; ++t) {
         jbi_persp pp = {0};
+        jbi_persp_rec rec;
+        jbi_i128 row[JBI_PERSP_ATTRS + 1];
+        jbi_vpersp_fn draw;
         int sh = shifts[t / 4 % 10], frac = t & 1 ? JBI_REC_FRAC : JBI_REC_HF;
         int64_t bias = (int64_t)1 << (frac - 16);
         int len = 1 + (t / 40 % 8) + (t / 320 % 2 ? JBI_VCHUNK : 0);
@@ -326,30 +329,55 @@ static int check_values(const uint16_t *vram, uint16_t *out, jbi_vpersp_fn draw)
         c.tpx = JBI_VRAM_W - 2 + (t % 3 == 0);
         c.tpx_lanes = jbi_v16_set1(c.tpx);
         c.width = c.scale * JBI_VRAM_W;
-        c.depth = t >= 2000 ? 15 : t % 5 < 2 ? 4 : 8;
+        c.depth = (t >= 2000 && (t < 2640 || (t & 16))) ? 15 : t % 5 < 2 ? 4 : 8;
         c.clut = c.depth == 15 ? NULL : palettes + 512 - (1 << c.depth);
         pp.span = t & 1 ? 4 : 8;
         pp.count = c.gouraud ? 5 : 2;
-        pp.a[0] = jbi_w_shl(jbi_w_from64((1 << 30) + range(-100, 100)), sh);
-        pp.gx[0] = jbi_w_shl(jbi_w_from64(range(-1000, 1000)), sh);
-        for (int k = 1; k <= pp.count; ++k) {
-            int64_t start = (int64_t)attr() << 30;
-            int64_t step = (int64_t)range(-255, 255) * (1 << 30) / len;
+        if (t < 2640) {
+            pp.a[0] = jbi_w_shl(jbi_w_from64((1 << 30) + range(-100, 100)), sh);
+            pp.gx[0] = jbi_w_shl(jbi_w_from64(range(-1000, 1000)), sh);
+            for (int k = 1; k <= pp.count; ++k) {
+                int64_t start = (int64_t)attr() << 30;
+                int64_t step = (int64_t)range(-255, 255) * (1 << 30) / len;
 
-            pp.a[k] = jbi_w_shl(jbi_w_from64(start + range(-50000, 50000)), sh);
-            pp.gx[k] = jbi_w_add(jbi_w_shl(jbi_w_from64(step), sh), jbi_w_from64(next()));
-            pp.hi[k - 1] = 255;
+                pp.a[k] = jbi_w_shl(jbi_w_from64(start + range(-50000, 50000)), sh);
+                pp.gx[k] = jbi_w_add(jbi_w_shl(jbi_w_from64(step), sh), jbi_w_from64(next()));
+                pp.hi[k - 1] = 255;
+            }
+            for (int k = 0; k <= pp.count; ++k)
+                pp.gs[k] = jbi_w_mul32(pp.gx[k], pp.span);
+        } else {
+            /* Row zero through x = 263 is inside. The anchor is to
+               the right and above or below it. Keep the fractional
+               coordinates so A need not be divisible by 256. */
+            int64_t X[] = {400 * 256 + 13, -100 * 256 + 27, 400 * 256 + 13};
+            int64_t Y[] = {-20 * 256 + 7, -20 * 256 + 7, 100 * 256 + 39};
+            jbi_prim p = {0};
+
+            for (int k = 0; k < 3; ++k) {
+                if (t & 4)
+                    Y[k] = -Y[k];
+                p.u.tri.z[k] = t & 8 ? 65000 - 3 * k : range(32, 65000);
+                for (int v = 0; v < 5; ++v)
+                    p.u.tri.pattr[k][v] = (uint8_t)attr();
+            }
+            if (!jbi_persp_rec_setup(&rec, &p, X, Y, c.gouraud, pp.span) ||
+                !jbi_persp_fits64(&rec)) {
+                printf("FAIL setting up bounded perspective row %d\n", t);
+                return 1;
+            }
+            jbi_persp_planes(&pp, &rec);
         }
-        for (int k = 0; k <= pp.count; ++k)
-            pp.gs[k] = jbi_w_mul32(pp.gx[k], pp.span);
+        draw = jbi_vspan_persp_select(&c, &pp, t < 2640 ? NULL : &rec, bits);
         draw(&c, &pp, 0, 0, len, NULL);
+        jbi_persp_row(&pp, 0, row);
         for (int x = 0; x < len; ++x) {
             int i = x - x % pp.span, j = i + pp.span < len ? i + pp.span : len - 1;
             long long a[5], b[5];
             int uv[2] = {0}, texel;
 
-            jbi_persp_at(&pp, pp.a, i, frac, bias, a);
-            jbi_persp_at(&pp, pp.a, j, frac, bias, b);
+            jbi_persp_at(&pp, row, i, frac, bias, a);
+            jbi_persp_at(&pp, row, j, frac, bias, b);
             for (int k = 0; k < pp.count; ++k) {
                 long long step = i == j ? 0 : (b[k] - a[k]) / (j - i);
                 long long v = a[k] + step * (x - i);
@@ -496,13 +524,13 @@ int main(void)
     c.scale = 1;
     pp.span = 4;
     for (int bits = 128; bits <= 512; bits *= 2) {
-        jbi_vpersp_fn draw = jbi_vspan_persp_select(&c, &pp, bits);
+        jbi_vpersp_fn draw = jbi_vspan_persp_select(&c, &pp, NULL, bits);
 
         if (draw != last) {
             printf("perspective rows: %s\n",
                    bits == 512 ? "AVX-512" : bits == 256 ? "AVX2" : "baseline");
             rng = seed;
-            failures += check_values(vram, out, draw);
+            failures += check_values(vram, out, bits);
             last = draw;
         }
     }

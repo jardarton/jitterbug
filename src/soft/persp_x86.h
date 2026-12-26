@@ -471,7 +471,11 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
     NAME(Values) lo = NAME(limits)(pp->lo, count), hi = NAME(limits)(pp->hi, count), q;
     NAME(Planes) p, d;
     NAME(Planes64) small;
-#ifndef FOUR_LANES
+    NAME(Values) ahead = {0};
+#ifdef FOUR_LANES
+    const int pipeline = 0;
+#else
+    const int pipeline = compact;
     int32_t points[JBI_VCHUNK / 4 + 1];
 #endif
 
@@ -493,6 +497,14 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
         w = pt[0];
         q = NAME(exact)(pp, lo, hi, p, w, x0, y, count);
     }
+    /* On AVX-512 keep two exact endpoints in registers, across
+       chunk boundaries too. The next quotient can then run alongside
+       interpolation of this segment. Stop at the last covered pixel,
+       including for the first segment of a short row. */
+    if (pipeline && x1 - 1 - x0 >= span)
+        ahead = NAME(exact64)(&small, span, lo, hi, count, compact == 1);
+    else if (pipeline && x1 - 1 > x0)
+        ahead = NAME(exact64)(&small, x1 - 1 - x0, lo, hi, count, compact == 1);
     for (; x0 < x1; x0 += n) {
         n = x1 - x0 < JBI_VCHUNK ? x1 - x0 : JBI_VCHUNK;
 #ifndef FOUR_LANES
@@ -512,7 +524,13 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
             if (last >= span) {
                 int shift = 32 - QBITS - (span == 8 ? 3 : 2);
 
-                if (compact) {
+                if (pipeline) {
+                    t = ahead;
+                    if (last - span >= span)
+                        ahead = NAME(exact64)(&small, span, lo, hi, count, compact == 1);
+                    else if (last > span)
+                        ahead = NAME(exact64)(&small, last - span, lo, hi, count, compact == 1);
+                } else if (compact) {
                     t = NAME(exact64)(&small, span, lo, hi, count, compact == 1);
                 } else {
                     w = jbi_w_add(w, pp->gs[0]);
@@ -525,7 +543,9 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
             } else if (last > 0) {
                 uint64_t r = (((uint64_t)1 << 51) - 1) / (unsigned)last + 1;
 
-                if (compact) {
+                if (pipeline) {
+                    t = ahead;
+                } else if (compact) {
                     t = NAME(exact64)(&small, last, lo, hi, count, compact == 1);
                 } else {
                     jbi_persp_point(pp, row, x1 - 1, pt);

@@ -73,17 +73,17 @@ The Vulkan compute backend (`jitterbug_vk`, [include/jitterbug_vk.h](../include/
 | Check | Compiler and target | Execution environment | Hosts | Threads |
 |---|---|---|---|---|
 | `clang` | clang, Release (`-O3`), static | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 |
-| `gcc` | gcc, Release (`-O3`), static | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 |
-| `shared` | clang, Release (`-O3`), shared library | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 |
-| `sanitize` | clang (LLVM 22 on macOS), Release, ASan + UBSan + libFuzzer | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 |
-| `O0` | clang, Debug (`-O0`) | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 |
+| `gcc` | gcc, Release (`-O3`), static | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4; all on arm64) |
+| `shared` | clang, Release (`-O3`), shared library | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4) |
+| `sanitize` | clang (LLVM 22 on macOS), Release, ASan + UBSan + libFuzzer | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4) |
+| `O0` | clang, Debug (`-O0`) | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4) |
 | `wasm` | Emscripten, `wasm32`, Release, `JB_WASM_THREADS=OFF`, `JB_WASM_SIMD=ON` | Node | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1 |
 | `wasm-nosimd` | Emscripten, `wasm32`, Release, `JB_WASM_THREADS=OFF`, `JB_WASM_SIMD=OFF` | Node | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1 |
 | `wasm-threads` | Emscripten, `wasm32`, Release, `JB_WASM_THREADS=ON`, `JB_WASM_SIMD=ON` | Node (pool of 16 Workers) | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 |
-| `x86-64-v3` | clang, Release, `-march=x86-64-v3` | the host's CPU where it has x86-64-v3, else `qemu-x86_64 -cpu Haswell-v4` (`test_isa` and `jb-bench --check` always there too) | `x86_64-linux` | 1–16 |
-| `arm64` | gcc, `aarch64-linux` cross, Release | `qemu-aarch64` | `x86_64-linux` | 1–16 |
-| `arm64-clang` | clang, `aarch64-linux` cross, Release | `qemu-aarch64` | `x86_64-linux` | 1–16 |
-| `windows` | MinGW-w64 gcc (`ucrt64`), Windows x86-64 cross, Release, static, native Win32 threads | Wine (356 tests at 0.3.1; native Windows 10 runs also verified) | `x86_64-linux` | 1–16 |
+| `x86-64-v3` | clang, Release, `-march=x86-64-v3` | the host's CPU where it has x86-64-v3, else `qemu-x86_64 -cpu Haswell-v4` (`test_isa` and `jb-bench --check` always there too) | `x86_64-linux` | 1–16 (`determinism_threads`: 1 and 4) |
+| `arm64` | gcc, `aarch64-linux` cross, Release | `qemu-aarch64` | `x86_64-linux` | 1–16 (`determinism_threads`: 1 and 4) |
+| `arm64-clang` | clang, `aarch64-linux` cross, Release | `qemu-aarch64` | `x86_64-linux` | 1–16 (`determinism_threads`: 1 and 4) |
+| `windows` | MinGW-w64 gcc (`ucrt64`), Windows x86-64 cross, Release, static, native Win32 threads | Wine (356 tests at 0.3.1; native Windows 10 runs also verified) | `x86_64-linux` | 1–16 (`determinism_threads`: 1 and 4) |
 
 `nix flake check` also runs up to fifteen other checks (14 checks total on `aarch64-darwin`, 19 on `aarch64-linux`, 27 on `x86_64-linux`; on `aarch64-darwin`, GPU tests on MoltenVK are opt-in packages `packages.aarch64-darwin.vk-moltenvk`, `raylib-settings-gpu` and `gpu-checks`, because sandboxed darwin Nix builds cannot reach Metal):
 
@@ -153,7 +153,7 @@ Compiled with `-O3 -march=x86-64-v3` (enabling SSE3–4.2, AVX, AVX2, BMI1/2, F1
 
 ### `arm64` and `arm64-clang`
 
-Cross-compiled for `aarch64-linux` with both gcc and clang and run under `qemu-aarch64` on an x86-64 host. These two run the stored hashes, the maths and the layouts; the whole suite runs on arm64 hardware, in hosted CI's `checks.aarch64-linux.gcc` job:
+Cross-compiled for `aarch64-linux` with both gcc and clang and run under `qemu-aarch64` on an x86-64 host. These two leave out the long tests that compare the build with itself (parity, fuzzing, threads, tools); the whole suite runs on arm64 hardware, in hosted CI's `checks.aarch64-linux.gcc` job:
 
 - **Integer path:** QEMU implements A64 integer semantics as specified, providing strong evidence that both compilers' aarch64 integer code produces identical pixels.
 - **Floating-point paths and friendly maths:** under `qemu-aarch64`, floating-point rounding comes from QEMU's IEEE 754 emulation rather than native arm64 execution. The native run in an Apple silicon NixOS virtual machine (`aarch64-linux`) noted above produced the same hashes in default Linux FP mode; other arm64 machines have not been tested directly.

@@ -2149,16 +2149,19 @@
         pkgs:
         {
           clang = jitterbug pkgs { };
+          # On arm64 in full: hosted CI runs it there, on hardware, where
+          # QEMU's checks cannot show a memory-ordering fault.
           gcc = jitterbug pkgs {
             stdenv = pkgs.gccStdenv;
             vkSuite = "HOST";
-            full = false;
+            full = pkgs.stdenv.hostPlatform.isAarch64;
           };
           sanitize = jitterbug pkgs {
             stdenv = sanitizeStdenv pkgs;
             sanitize = true;
             # The sanitizers see the backend's C code, not the shaders nor
-            # lavapipe: HOST runs all of it, and clang has the parity runs.
+            # lavapipe: HOST reaches the lines FULL does, and clang has the
+            # parity runs.
             vkSuite = "HOST";
             full = false;
           };

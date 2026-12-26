@@ -1024,6 +1024,7 @@ On x86-64 and arm64 the software renderer draws triangles and rectangles eight p
 | `examples/demo` | — | 3x | 17.22 → 12.74 | 20.77 → 14.96 | 9.26 → 7.66 | 10.33 → 8.68 |
 
 - **Instructions a frame** (`perf stat`, user mode, one thread, less start-up), steadier than times on a busy machine: `fill` 2x off 138 → 57 million, `fill` 2x on 221 → 114, `heavy` 2x off 87 → 49, `heavy` 2x on 114 → 78, `heavy` 1x off 24 → 17, demo 3x 288 → 200 and with depth 383 → 253.
+- **Slower in one case:** a primitive whose bounds touch its own texture page (or a CLUT in VRAM) keeps the scalar loops, now one a texture depth rather than one a mode: a 200 x 200 Gouraud, dithered triangle there takes 1.1 to 1.4 times as long as before.
 - **Where it gains least:** `heavy` with options on, whose perspective-correct rows are short, and the demo at 1x, where geometry takes most of the frame (its 1x depth cell at one thread is noise: instructions fall 8%).
 - **Size:** the rasterisers' code falls from 431 to 346 KB, as the scalar loops no longer need a copy for every mode.
 - **WebAssembly** keeps the scalar loops, with the same speed as before (`heavy` 2x off 4.66 → 4.66 ms, on 7.95 → 7.89, `fill` 2x on 11.56 → 11.50; Node 24, the least of four interleaved rounds).

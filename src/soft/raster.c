@@ -513,6 +513,7 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     s.dbdx = r->dx[2];
     s.dudx = r->dx[3];
     s.dvdx = r->dx[4];
+    s.r = s.g = s.b = s.u = s.v = 0;
     if (t.textured)
         s.tex = jbi_rec_tex(&r->d, target->palettes);
     s.semi_mode = r->d.semi_mode;

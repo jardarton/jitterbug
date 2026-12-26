@@ -1694,7 +1694,7 @@
             # the maths and the layouts. The whole suites run natively in
             # hosted CI, gcc's on arm64 Linux and clang's on an arm64 Mac.
             ctest --output-on-failure -j $NIX_BUILD_CORES --no-tests=error -R \
-              '^(determinism_threads|conformance_.*|isa|demo|demo_inflight|afterglow|first_light.*|console_scene.*|(friendly|sprite|draw3d)_scene|api_golden.*|seed_.*|parity_(jbc|seed|fuzz_all).*|jb_bench_check.*|persp_exact|depth_exact|gte.*|geom_(float|pipeline|subdiv).*|raster_.*|soft_spans|hires_.*|abi_layout.*|exports.*)$'
+              '^(determinism_threads|conformance_.*|isa|demo|demo_inflight|afterglow|first_light.*|console_scene.*|(friendly|sprite|draw3d)_scene|api_(golden.*|draw3d|files|png)|seed_.*|parity_(jbc|seed|fuzz_all).*|jb_bench_check.*|persp_exact|depth_exact|gte.*|geom_(float|pipeline|subdiv).*|raster_.*|soft_spans|hires_.*|abi_layout.*|exports.*)$'
           '';
           installPhase = ''
             mkdir -p $out

@@ -61,8 +61,9 @@ one() { # NAME: build the mutated copy and run everything on it
     mkdir -p "$dir"
     (cd "$root" && cp -r CMakeLists.txt LICENSE examples include src tests third_party tools "$dir"/)
     sh "$root/tools/fuzz-diff/mutate.sh" "$dir" "$m"
+    # The bugs are in the scalar loops, so without the vector rows.
     # shellcheck disable=SC2086
-    cmake -S "$dir/tools/fuzz-diff" -B "$dir/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    CFLAGS="${CFLAGS:-} -DJBI_NO_SIMD" cmake -S "$dir/tools/fuzz-diff" -B "$dir/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DPSXSTACK_DIR="$psx" ${FD_CMAKE_ARGS:-} > "$dir/configure.log"
     cmake --build "$dir/build" > "$dir/build.log"
     fd=$dir/build/fuzz-diff

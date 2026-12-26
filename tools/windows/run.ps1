@@ -157,6 +157,7 @@ $FailPattern = "Vulkan validation error|jb_vk_force: no context on Vulkan|" +
 
 $Steps = New-Object System.Collections.ArrayList
 $Running = New-Object System.Collections.ArrayList
+$Made = New-Object System.Collections.ArrayList # the steps' logs and directories
 $StepNo = 0
 
 # A step: bin\<exe> with its arguments, on Vulkan when vk
@@ -176,6 +177,7 @@ function Step([string]$name, [string]$what, [bool]$vk, [string]$exe, [string[]]$
         $env:JB_VULKAN_DEVICE = $Device
         if ($Validation) { $env:JB_VULKAN_VALIDATION = "1" }
     }
+    [void]$script:Made.Add([pscustomobject]@{ Log = $log; Dir = $dir })
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $process = Start-Program $exe $arguments $log $dir
     foreach ($v in "JB_TEST_BACKEND", "JB_VULKAN_DEVICE", "JB_VULKAN_VALIDATION") {
@@ -617,14 +619,15 @@ if (-not $NoBench -and -not $Quick) {
 Wait-Steps 0
 # Windows may hold the last program's files open for a moment after it ends.
 foreach ($try in 1..50) {
-    Remove-Item (Join-Path $ResultsDir "*.log.std*") -ErrorAction SilentlyContinue
-    if (-not (Test-Path (Join-Path $ResultsDir "*.log.std*"))) { break }
-    Start-Sleep -Milliseconds 100
+    $left = @($Made | ForEach-Object { "$($_.Log).stdout"; "$($_.Log).stderr" } |
+              Where-Object { Test-Path -LiteralPath $_ })
+    if ($left.Count -eq 0) { break }
+    if ($try -gt 1) { Start-Sleep -Milliseconds 100 }
+    $left | ForEach-Object { Remove-Item -LiteralPath $_ -ErrorAction SilentlyContinue }
 }
 # Images a mismatch wrote are kept in out\; an empty directory is not.
-if (Test-Path (Join-Path $ResultsDir "out")) {
-    Get-ChildItem (Join-Path $ResultsDir "out") -Directory |
-        Where-Object { -not (Get-ChildItem $_.FullName) } | Remove-Item -ErrorAction SilentlyContinue
+foreach ($m in $Made) {
+    if (-not (Get-ChildItem $m.Dir)) { Remove-Item $m.Dir -ErrorAction SilentlyContinue }
 }
 $Elapsed = ((Get-Date) - $RunStart).TotalSeconds
 

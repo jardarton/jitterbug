@@ -242,7 +242,7 @@ static JBI_ALWAYS_INLINE jbi_v16 channel(jbi_v16 t, jbi_v16 c, jbi_v16 dither,
 /*
  * Shades and writes the block's first m pixels at dst (room of them left in
  * the row): texels t, colours cr, cg, cb, and depth zval at zrow (NULL:
- * none), of which zroom are in the plane's row.
+ * none, as past the plane's right edge), of which zroom are in its row.
  */
 static JBI_ALWAYS_INLINE void
 shade_block(const jbi_vspan *c, uint16_t *dst, int m, int room, uint32_t *zrow, int zroom,
@@ -285,7 +285,7 @@ shade_block(const jbi_vspan *c, uint16_t *dst, int m, int room, uint32_t *zrow, 
     else
         store_pixels(dst, out, m);
 
-    if (zrow != NULL && (!semi || textured) && zroom > 0) {
+    if (zrow != NULL && (!semi || textured)) {
         jbi_v16 none = jbi_v16_or(keep, blended);
 
         if (m >= 8 && zroom >= 8) {
@@ -369,7 +369,7 @@ static JBI_ALWAYS_INLINE void shade(const jbi_vspan *c, const jbi_vbuf *b, const
 
         if (dithered)
             d = dither_at(&dv, scaled ? c->dither_col + x : NULL, room, scaled);
-        shade_block(c, row + x, m, room, zrow != NULL ? zrow + x : NULL, c->zw - x,
+        shade_block(c, row + x, m, room, zrow != NULL && x < c->zw ? zrow + x : NULL, c->zw - x,
                     textured ? jbi_v16_load(t + i) : none,
                     gouraud ? jbi_v16_load(b->c[0] + i) : c->flat[0],
                     gouraud ? jbi_v16_load(b->c[1] + i) : c->flat[1],
@@ -491,8 +491,9 @@ static JBI_ALWAYS_INLINE void affine(const jbi_vspan *c, int y, int x, int x1, c
         }
         if (dithered)
             d = dither_at(&dv, scaled ? c->dither_col + x : NULL, room, scaled);
-        shade_block(c, row + x, n < 8 ? n : 8, room, zrow != NULL ? zrow + x : NULL, c->zw - x,
-                    texel, cr, cg, cb, d, depth != 0, raw, semi, dithered);
+        shade_block(c, row + x, n < 8 ? n : 8, room,
+                    zrow != NULL && x < c->zw ? zrow + x : NULL, c->zw - x, texel, cr, cg,
+                    cb, d, depth != 0, raw, semi, dithered);
         if (n <= 8)
             return;
         x += 8;

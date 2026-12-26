@@ -502,7 +502,8 @@ static void verify(int op, int rows)
  *     two failures of 0.1's double evaluator (tests/persp_exact.c's
  *     counterexamples: the exact value 121 at 1x, and the scaled sliver
  *     whose W came out 0, at 2x to 8x), the strip witness outside a
- *     triangle where M = 2^20 (s < 0) and N has 121 bits, and random
+ *     triangle where M = 2^20 (s < 0) and N has 121 bits, triangles whose
+ *     N' persp_at_w's 64-bit sums alone would get wrong, and random
  *     triangles (general, slivers, small, maximal) at 1x to 8x with depths
  *     at their extremes, at their vertices (exact integers, which need
  *     persp_quot's correction), inside and around them and far outside.
@@ -768,7 +769,7 @@ static int pick_depth(void)
     }
 }
 
-static long at_specials;
+static long at_specials, at_carries;
 
 static void build_persp_at(void)
 {
@@ -802,6 +803,40 @@ static void build_persp_at(void)
         at_case(X, Y, z, pa, 0, 1024, 16777215, 40);
     }
     at_specials = npcases;
+    /* u's N_k at most a few hundred units of 2^(s - 32) above a multiple of 2^s, with
+       bits below that unit in the products it sums: persp_at_w's 32
+       fractional bits fall short of the multiple, and N', and here u too,
+       are one too small unless it takes them from N_k (found by solving
+       for the third depth) */
+    {
+        static const struct {
+            int n;
+            i64 X[3], Y[3];
+            int z[3], u[3], x, y;
+        } t[] = {
+            {5, {37670, 48620, 44280}, {31730, 42500, 3150}, {568, 53533, 252018931},
+             {59, 190, 118}, 155, 115},
+            {3, {29511, 1326, 3312}, {13518, 27795, 20433}, {1651, 273, 741911997},
+             {174, 114, 106}, 24, 81},
+            {7, {10626, 51163, 50435}, {4977, 52122, 54019}, {49, 91614, 500002448},
+             {123, 86, 97}, 126, 119},
+            {2, {18934, 12804, 3216}, {1276, 16950, 7114}, {29562, 278, 701134365},
+             {223, 99, 174}, 66, 18},
+            {3, {29529, 4521, 27762}, {19929, 9768, 12747}, {226562, 90616, 49789431},
+             {171, 244, 208}, 87, 54},
+            {7, {39781, 35574, 59710}, {21021, 71428, 46403}, {121, 15729, 52465505},
+             {252, 10, 211}, 168, 217},
+        };
+
+        for (size_t i = 0; i < COUNT(t); ++i) {
+            uint8_t pa[3][5] = {{0}};
+
+            for (int v = 0; v < 3; ++v)
+                pa[v][0] = (uint8_t)t[i].u[v];
+            at_case(t[i].X, t[i].Y, t[i].z, pa, 1, t[i].x, t[i].y, 40);
+        }
+    }
+    at_carries = npcases;
     while (npcases < PERSP_MAX - 16) {
         int n = 1 + (int)(next() % 8), kind = (int)(next() % 4), vx[3], vy[3], z[3];
         int frac = n == 1 ? 32 : 40, gouraud = (int)(next() & 1);
@@ -887,7 +922,10 @@ static void verify_persp_at(void)
             ok &= out[0] == 255ll << 40;
         else if (i == at_specials - 1) /* u saturates, v is 0 */
             ok &= out[0] == 255ll << 40 && out[1] == 0;
-        pcheck(ok, PERSP_AT, i, i < at_specials ? "special" : "random");
+        pcheck(ok, PERSP_AT, i,
+               i < at_specials  ? "special"
+               : i < at_carries ? "carry"
+                                : "random");
     }
 }
 

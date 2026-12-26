@@ -113,9 +113,9 @@ uint persp_quot(uint64_t n, uint m, uint r)
     uint nh = uint(n >> 32), nl = uint(n);
     uint64_t t = uint64_t(nh) * uint64_t(r) + ((uint64_t(nl) * uint64_t(r)) >> 32);
     uint q0 = uint(t >> 8);
-    uint64_t rem = (n << 22) - uint64_t(q0) * uint64_t(m);
+    uint rem = (nl << 22) - q0 * m; // under 2^32, so in 32 bits
 
-    return rem >= uint64_t(m) ? q0 + 1u : q0;
+    return rem >= m ? q0 + 1u : q0;
 }
 
 // c = floor((2^32 - 1) / d), 1 <= d <= 64, for persp_step: a 32-bit
@@ -165,13 +165,42 @@ int64_t persp_step(int64_t n, int d, uint c)
     return n < jbi_w_from32(0) ? -q : q;
 }
 
+// floor(a / 2^(s - 32)) for s in -30..94: whether it fits an int64 (v).
+bool persp_fix(jbi_w128 a, int s, out int64_t v)
+{
+    if (s >= 32) {
+        jbi_w128 t = jbi_w2_sar(a, s - 32);
+
+        v = jbi_w_from_u64(t.lo);
+        return t.hi == (v < 0 ? ~0ul : 0ul);
+    }
+    v = jbi_w_from_u64(a.lo << (32 - s));
+    return jbi_w_sar64(v, 32 - s) == jbi_w_from_u64(a.lo) &&
+           a.hi == (jbi_w_from_u64(a.lo) < 0 ? ~0ul : 0ul);
+}
+
+// N' = floor(N_k / 2^s) for N_k = sum a_i w_i > 0, else 0; 2^40 for any N'
+// at least that, tested on N_k before the shift (persp.h's step 3). a_i in
+// 0..255: unsigned products (modulo 2^128, as mul32's are, without its
+// negative factor's fix-up).
+int64_t persp_norm_exact(jbi_w128 w[3], int a0, int a1, int a2, int s)
+{
+    jbi_w128 n = jbi_w2_add(jbi_w2_add(jbi_w2_mulu32(w[0], uint(a0)), jbi_w2_mulu32(w[1], uint(a1))),
+                            jbi_w2_mulu32(w[2], uint(a2)));
+
+    if (!jbi_w2_pos(n))
+        return jbi_w_from32(0);
+    return jbi_w2_bitlen(n) > 40 + s ? jbi_w_join64(0u, 256u) : jbi_w_from_u64(persp_norm(n, s));
+}
+
 // The attributes at pixel (x, y) of the pass of the perspective record at
 // word p, in fixed point with frac fractional bits (32 at 1x, 40 scaled)
 // and the pass's bias 2^(frac - 16), each clamped to the vertices' range
 // (jbi_persp_rec_at): out[0] u, out[1] v, out[2..4] r, g, b when its
 // count is 5. D_i(p) in int64, w_i = zeta_i D_i(p) by three 64x64-bit
-// products, M and N_k their sums, then the normalised quotient, from M''s
-// reciprocal (persp_recip, persp_quot). Also M's normalisation there, for
+// products, M their sum, the normalised N_k by 32-bit multiplies of the
+// normalised w_i where those suffice (nearly always: below), then the
+// quotient, from M''s reciprocal (persp_recip, persp_quot). Also M's normalisation there, for
 // draw.comp's depth (depth_quot_w): mpos whether M > 0, and then its
 // shift s, M' (mn) and M''s reciprocal (r).
 void persp_at_w(uint p, int frac, int x, int y, out int64_t res[5], out bool mpos, out int s,
@@ -180,7 +209,7 @@ void persp_at_w(uint p, int frac, int x, int y, out int64_t res[5], out bool mpo
     int count = int(persp_word(p, PERSP_COUNT));
     int64_t dx = jbi_w_from32(x - int(persp_word(p, PERSP_XA)));
     int64_t dy = jbi_w_from32(y - int(persp_word(p, PERSP_YA)));
-    jbi_w128 w[3], m, n;
+    jbi_w128 w[3], m;
 
     mn = 0u;
     r = 0u;
@@ -201,37 +230,63 @@ void persp_at_w(uint p, int frac, int x, int y, out int64_t res[5], out bool mpo
         mn = uint(persp_norm(m, s)); // in [2^30, 2^31)
         r = persp_recip(mn);
     }
+    // N_k / 2^s: W_i + R_i / 2^32 is w_i / 2^s rounded down to 32 fractional
+    // bits, so sum a_ik W_i + sum a_ik R_i / 2^32 is under N_k / 2^s by less
+    // than sum a_ik <= 765 units of 2^-32, and its floor is N' unless its
+    // fraction is within 765 of the next integer. There, and where a W_i
+    // does not fit (some points outside the triangle), N' comes from N_k
+    // itself (persp_norm_exact): seldom, so for all in one loop apart.
+    int64_t nn[5];
+    int wi[3];
+    uint wr[3], redo = 0u;
+    bool fits = true;
+
+    for (uint i = 0u; i < 3u; ++i) {
+        int64_t v;
+
+        fits = persp_fix(w[i], s, v) && fits;
+        wi[i] = jbi_w_hi32(v);
+        wr[i] = uint(uint64_t(v));
+    }
     for (int k = 0; k < 5; ++k) {
-        int a0, a1, a2, lo, hi;
+        nn[k] = jbi_w_from32(0);
+        if (!mpos || k >= count)
+            continue;
+        int a0 = persp_attr(p, 0, k + 1), a1 = persp_attr(p, 1, k + 1);
+        int a2 = persp_attr(p, 2, k + 1);
+        uint64_t f = uint64_t(uint(a0)) * uint64_t(wr[0]) + uint64_t(uint(a1)) * uint64_t(wr[1]) +
+                     uint64_t(uint(a2)) * uint64_t(wr[2]);
+
+        nn[k] = int64_t(a0) * int64_t(wi[0]) + int64_t(a1) * int64_t(wi[1]) +
+                int64_t(a2) * int64_t(wi[2]) + int64_t(f >> 32);
+        if (!fits || uint(f) >= 0xfffffd03u) // 2^32 - 765
+            redo |= 1u << k;
+    }
+    while (redo != 0u) {
+        int k = findLSB(redo);
+
+        nn[k] = persp_norm_exact(w, persp_attr(p, 0, k + 1), persp_attr(p, 1, k + 1),
+                                 persp_attr(p, 2, k + 1), s);
+        redo &= redo - 1u;
+    }
+    for (int k = 0; k < 5; ++k) {
         uint q = 0u;
 
         res[k] = jbi_w_from32(0);
         if (k >= count)
             continue;
-        a0 = persp_attr(p, 0, k + 1);
-        a1 = persp_attr(p, 1, k + 1);
-        a2 = persp_attr(p, 2, k + 1);
-        lo = min(min(a0, a1), a2);
-        hi = max(max(a0, a1), a2);
-        // a_ik in 0..255: unsigned products (modulo 2^128, as mul32's are,
-        // without its negative factor's fix-up)
-        n = jbi_w2_add(jbi_w2_add(jbi_w2_mulu32(w[0], uint(a0)), jbi_w2_mulu32(w[1], uint(a1))),
-                       jbi_w2_mulu32(w[2], uint(a2)));
-        if (mpos && jbi_w2_pos(n)) {
-            // N' >= 2^40 exactly when N_k >= 2^(40 + s), tested before any
-            // shift.
-            if (jbi_w2_bitlen(n) > 40 + s) {
-                res[k] = jbi_w_join64(0u, uint(hi) << uint(frac - 32));
-                continue;
-            }
-            q = persp_quot(persp_norm(n, s), mn, r);
-        }
-        // lo << frac and hi << frac (under 2^48), and q << (frac - 22)
-        // plus the bias (under 2^51): all int64, so held in 64 bits
-        res[k] = clamp(jbi_w_addw64(jbi_w_from_u64(jbi_w_shl64(uint64_t(q), frac - 22)),
-                                    jbi_w_from32(1 << (frac - 16))),
-                       jbi_w_join64(0u, uint(lo) << uint(frac - 32)),
-                       jbi_w_join64(0u, uint(hi) << uint(frac - 32)));
+        int a0 = persp_attr(p, 0, k + 1), a1 = persp_attr(p, 1, k + 1);
+        int a2 = persp_attr(p, 2, k + 1);
+
+        // N_k <= 0 gives q = 0, as N' = 0 does; N' >= 2^40 is over every
+        // hi, as q = 2^30 is
+        if (nn[k] > jbi_w_from32(0))
+            q = jbi_w_hi32(nn[k]) >= 256 ? 1u << 30 : persp_quot(uint64_t(nn[k]), mn, r);
+        // q + the bias, 2^(frac - 16), in units of 2^(22 - frac), held to
+        // [lo, hi]: under 2^31, and only then shifted to frac
+        q = clamp(min(q, 1u << 30) + 64u, uint(min(min(a0, a1), a2)) << 22,
+                  uint(max(max(a0, a1), a2)) << 22);
+        res[k] = jbi_w_from_u64(uint64_t(q) << (frac - 22));
     }
 }
 

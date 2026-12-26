@@ -188,7 +188,7 @@ function Step([string]$name, [string]$what, [bool]$vk, [string]$exe, [string[]]$
     [void]$script:Steps.Add($step)
     [void]$script:Running.Add([pscustomobject]@{
         Step = $step; No = $script:StepNo; Process = $process; Clock = $clock
-        Log = $log; Dir = $dir; Expect = $expect
+        Log = $log; Expect = $expect
     })
     return $true
 }
@@ -223,9 +223,6 @@ function Complete-Step($r) {
     } elseif ($r.Expect -ne "" -and $text -notmatch $r.Expect) {
         $result = "FAIL"; $why = "the log lacks: $($r.Expect)"
     }
-    # Images a mismatch wrote are kept beside the log; an empty directory
-    # is not.
-    if (-not (Get-ChildItem $r.Dir)) { Remove-Item $r.Dir }
     $r.Step.Result = $result
     $r.Step.Seconds = $secs
     $r.Step.Why = $why
@@ -618,7 +615,17 @@ if (-not $NoBench -and -not $Quick) {
 # The summary
 
 Wait-Steps 0
-Remove-Item (Join-Path $ResultsDir "*.log.std*")
+# Windows may hold the last program's files open for a moment after it ends.
+foreach ($try in 1..50) {
+    Remove-Item (Join-Path $ResultsDir "*.log.std*") -ErrorAction SilentlyContinue
+    if (-not (Test-Path (Join-Path $ResultsDir "*.log.std*"))) { break }
+    Start-Sleep -Milliseconds 100
+}
+# Images a mismatch wrote are kept in out\; an empty directory is not.
+if (Test-Path (Join-Path $ResultsDir "out")) {
+    Get-ChildItem (Join-Path $ResultsDir "out") -Directory |
+        Where-Object { -not (Get-ChildItem $_.FullName) } | Remove-Item -ErrorAction SilentlyContinue
+}
 $Elapsed = ((Get-Date) - $RunStart).TotalSeconds
 
 # -Only that picks nothing is a mistake, not a pass.

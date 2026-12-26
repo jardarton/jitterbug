@@ -17,6 +17,23 @@
         "type": "github"
       }
     },
+    "abi-baseline-2": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797953525,
+        "narHash": "sha256-NUAYKh1/STETt9QLuSnTXCfIUgHOiLrhtX4SuvLZxAQ=",
+        "owner": "jardarton",
+        "repo": "jitterbug",
+        "rev": "03f806b4654230bcf8a283873f8b88dc81569825",
+        "type": "github"
+      },
+      "original": {
+        "owner": "jardarton",
+        "repo": "jitterbug",
+        "rev": "03f806b4654230bcf8a283873f8b88dc81569825",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1794386569,
@@ -325,6 +342,7 @@
     "root": {
       "inputs": {
         "abi-baseline": "abi-baseline",
+        "abi-baseline-2": "abi-baseline-2",
         "nixpkgs": "nixpkgs",
         "ps1-tests": "ps1-tests",
         "ps1-tests-42352ae": "ps1-tests-42352ae",

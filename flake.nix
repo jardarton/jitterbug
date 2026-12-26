@@ -103,6 +103,11 @@
     url = "github:jardarton/jitterbug/1dece7b65f94fe2fa6fd73a5aa2e3e856af56512";
     flake = false;
   };
+  # A second one, until 1.0.0 replaces both: v0.10.0.
+  inputs.abi-baseline-2 = {
+    url = "github:jardarton/jitterbug/03f806b4654230bcf8a283873f8b88dc81569825";
+    flake = false;
+  };
 
   outputs =
     inputs@{
@@ -112,6 +117,7 @@
       psn00bsdk,
       psxstack,
       abi-baseline,
+      abi-baseline-2,
       ...
     }:
     let
@@ -984,6 +990,12 @@
           name = "baseline";
           source = abi-baseline;
         };
+      abiBaseline2 =
+        pkgs:
+        abiLibs pkgs {
+          name = "baseline-2";
+          source = abi-baseline-2;
+        };
       abiCurrent = pkgs: abiLibs pkgs { name = "current"; };
       # This tree's with a break in the core (tests/abi/plant.sh); its
       # jitterbug_vk is then abiCurrent's.
@@ -1031,6 +1043,9 @@
             echo "the baseline: ${abi-baseline.rev or "a local override"}"
             $abidiff jitterbug $base ${abiCurrent pkgs}
             $abidiff jitterbug_vk $base ${abiCurrent pkgs}
+            echo "the second baseline: ${abi-baseline-2.rev or "a local override"}"
+            $abidiff jitterbug ${abiBaseline2 pkgs} ${abiCurrent pkgs}
+            $abidiff jitterbug_vk ${abiBaseline2 pkgs} ${abiCurrent pkgs}
             $abidiff jitterbug $base ${planted "added-function"}
             export -f tables
             unpinned() { # unpinned DECLARATION TEXT
@@ -1082,7 +1097,7 @@
           FILES = "${abi-baseline}/tests/files/expected";
           buildPhase = ''
             runHook preBuild
-            for libs in old=${abiBaseline pkgs} new=${abiCurrent pkgs}; do
+            for libs in old=${abiBaseline pkgs} old2=${abiBaseline2 pkgs} new=${abiCurrent pkgs}; do
               flags="-pedantic-errors -Wall -Wextra -O2 -I''${libs#*=}/include"
               link="-L''${libs#*=}/lib -ljitterbug_vk -ljitterbug"
               $CC -std=c99 $flags consumer.c -o ''${libs%%=*}-c99 $link
@@ -1111,6 +1126,12 @@
             # The check itself: old programs, this tree's libraries.
             job $run ./old-c99 $base $new $new software vulkan fallback
             job $run ./old-cxx11 $base $new $new software vulkan fallback
+            # The same with the second baseline's.
+            echo "the second baseline: ${abi-baseline-2.rev or "a local override"}"
+            base2=${abiBaseline2 pkgs} files2=${abi-baseline-2}/tests/files/expected
+            job env FILES=$files2 $run --own ./old2-c99 $base2 $base2 $base2 software vulkan
+            job env FILES=$files2 $run ./old2-c99 $base2 $new $new software vulkan fallback
+            job env FILES=$files2 $run ./old2-cxx11 $base2 $new $new software vulkan fallback
             # A core of another release: refused by this tree's jitterbug_vk,
             # with Vulkan there to be had.
             job $run ./old-c99 $base ${planted "core-version"} $new skew

@@ -141,7 +141,7 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 
 [docs/testing.md](testing.md#the-abis-tables-and-symbol-lists) describes how the checks work. "CI" is the hosted workflow, run on every push to `main` and every pull request. "Full check" is `nix flake check` on x86-64 Linux, run by hand before a release; it includes everything CI runs on Linux.
 
-`abi` and `old-binary` compare with an earlier release, today 0.9.4. From 1.0 on, that release is 1.0.0.
+`abi` and `old-binary` compare with earlier releases, today 0.9.4 and 0.10.0. From 1.0 on, 1.0.0 replaces both.
 
 | Promise | Checks | Where |
 |---|---|---|

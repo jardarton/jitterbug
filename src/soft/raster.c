@@ -420,6 +420,19 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
         /* The row's start: the record's closed form at (xl, y). */
         dx = xl - r->ax;
         dy = y - r->ay;
+#if JBI_VSPANS
+        if (t->vec != NULL) {
+            i64 a[5];
+            int k;
+
+            for (k = 0; k < 5; ++k) /* 0 where not interpolated */
+                a[k] = r->start[k] + r->dx[k] * dx + r->dy[k] * dy;
+            t->vec->affine(t->vec, y, xl, xr, a, s->zrow);
+            if (t->zinterp)
+                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+            continue;
+        }
+#endif
         if (t->gouraud) {
             s->r = r->start[0] + s->drdx * dx + r->dy[0] * dy;
             s->g = r->start[1] + s->dgdx * dx + r->dy[1] * dy;
@@ -429,14 +442,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             s->u = r->start[3] + s->dudx * dx + r->dy[3] * dy;
             s->v = r->start[4] + s->dvdx * dx + r->dy[4] * dy;
         }
-#if JBI_VSPANS
-        if (t->vec != NULL) {
-            const i64 a[5] = {s->r, s->g, s->b, s->u, s->v};
-
-            t->vec->affine(t->vec, y, xl, xr, a, s->zrow);
-        } else
-#endif
-            fn(s, y, xl, xr);
+        fn(s, y, xl, xr);
         if (t->zinterp)
             JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
     }
@@ -730,6 +736,9 @@ static void draw_line(const jbi_line_rec *ln, const jbi_depth_line *zl, const jb
 static void draw_fill(const jbi_fill_rec *f, const jbi_rows *rows, const jbi_target *target)
 {
     uint16_t c = (uint16_t)f->color;
+    /* The columns up to the right edge, and those wrapped to the left. */
+    int end = f->x + f->w > JBI_VRAM_W ? JBI_VRAM_W : f->x + f->w, wrap = f->x + f->w - end;
+    int zend = end < target->zw ? end : target->zw, zwrap = wrap < target->zw ? wrap : target->zw;
     int i, j;
 
     for (j = 0; j < f->h; ++j) {
@@ -739,16 +748,17 @@ static void draw_fill(const jbi_fill_rec *f, const jbi_rows *rows, const jbi_tar
         if (!jbi_rows_owns(rows, yy))
             continue;
         row = VROW(target->vram, yy);
-        for (i = 0; i < f->w; ++i)
-            row[(f->x + i) & (JBI_VRAM_W - 1)] = c;
+        for (i = f->x; i < end; ++i)
+            row[i] = c;
+        for (i = 0; i < wrap; ++i)
+            row[i] = c;
         if (target->zplane != NULL) {
             uint32_t *zrow = target->zplane + (size_t)yy * (size_t)target->zw;
 
-            for (i = 0; i < f->w; ++i) {
-                int xx = (f->x + i) & (JBI_VRAM_W - 1);
-                if (xx < target->zw)
-                    zrow[xx] = JBI_DEPTH_FAR;
-            }
+            for (i = f->x; i < zend; ++i)
+                zrow[i] = JBI_DEPTH_FAR;
+            for (i = 0; i < zwrap; ++i)
+                zrow[i] = JBI_DEPTH_FAR;
         }
     }
 }

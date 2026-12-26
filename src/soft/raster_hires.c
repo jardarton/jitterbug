@@ -1132,6 +1132,8 @@ static void draw_hfill(const jbi_fill_rec *f, const jbi_rows *rows, const jbi_hi
     int x = f->x, y = f->y, w = f->w, hh = f->h;
     int w0 = x + w > JBI_VRAM_W ? JBI_VRAM_W - x : w;
     uint16_t c = (uint16_t)f->color;
+    int zend = (x + w0) * n < h->zw ? (x + w0) * n : h->zw;
+    int zwrap = (w - w0) * n < h->zw ? (w - w0) * n : h->zw;
     int j, s, i;
 
     for (j = 0; j < hh; ++j) {
@@ -1150,9 +1152,9 @@ static void draw_hfill(const jbi_fill_rec *f, const jbi_rows *rows, const jbi_hi
             if (h->zplane != NULL) {
                 uint32_t *z = h->zplane + (size_t)row * (size_t)h->zw;
 
-                for (i = x * n; i < (x + w0) * n && i < h->zw; ++i)
+                for (i = x * n; i < zend; ++i)
                     z[i] = JBI_DEPTH_FAR;
-                for (i = 0; i < (w - w0) * n && i < h->zw; ++i)
+                for (i = 0; i < zwrap; ++i)
                     z[i] = JBI_DEPTH_FAR;
             }
         }

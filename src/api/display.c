@@ -185,17 +185,63 @@ static uint8_t widen5(unsigned c)
     return (uint8_t)(c << 3 | c >> 2);
 }
 
+/* On little-endian x86, put all three five-bit channels in the high
+   bits of their output bytes, then copy their top three bits into the
+   low bits together. memcpy accepts unaligned input and output. */
+#if defined(__x86_64__) && !defined(_MSC_VER) && \
+    ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
+#define WIDEN_X86(N, ISA)                                                                      \
+    static __attribute__((target(ISA))) size_t widen##N(const uint8_t *restrict src,           \
+                                                         uint8_t *restrict dst, size_t n,      \
+                                                         unsigned opaque)                      \
+    {                                                                                          \
+        typedef uint16_t packed __attribute__((vector_size(2 * (N))));                         \
+        typedef uint32_t pixels __attribute__((vector_size(4 * (N))));                         \
+        size_t i = 0;                                                                          \
+                                                                                               \
+        for (; i + (N) <= n; i += (N)) {                                                       \
+            packed v;                                                                          \
+            pixels p, rgb, rgba;                                                               \
+                                                                                               \
+            memcpy(&v, src + 2 * i, sizeof v);                                                 \
+            p = __builtin_convertvector(v, pixels);                                            \
+            rgb = (p & 31u) << 3 | (p & (31u << 5)) << 6 | (p & (31u << 10)) << 9;             \
+            rgba = rgb | ((rgb >> 5) & 0x070707u);                                             \
+            if (opaque)                                                                        \
+                rgba |= 0xff000000u;                                                           \
+            else                                                                               \
+                rgba |= (0u - (p >> 15)) << 24;                                                \
+            memcpy(dst + 4 * i, &rgba, sizeof rgba);                                           \
+        }                                                                                      \
+        return i;                                                                              \
+    }
+#ifndef JBI_NO_AVX512
+WIDEN_X86(16, "avx512f,avx512bw")
+#endif
+#ifndef JBI_NO_AVX2
+WIDEN_X86(8, "avx2")
+#endif
+#endif
+
 /* n 15-bit pixels (2 bytes each, low byte first) from src into R, G, B, A
    bytes at dst; the two do not overlap. A is opaque (255) or, with
-   opaque 0, the mask bit's 255 or 0, without a branch so that the loop
-   vectorises; each mode has a copy of its own (widen555_opaque,
-   widen555_mask) with opaque a constant, so the default's loop is the
-   plain 255 one it was before there were modes. */
+   opaque 0, the mask bit's 255 or 0. Each mode has a copy of its own
+   (widen555_opaque, widen555_mask) with opaque a constant. */
 static inline void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t n,
                             unsigned opaque)
 {
     size_t i = 0;
 
+#ifdef WIDEN_X86
+#ifndef JBI_NO_AVX512
+    if (n >= 16 && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw"))
+        i = widen16(src, dst, n, opaque);
+#endif
+#ifndef JBI_NO_AVX2
+    if (i == 0 && n >= 8 && __builtin_cpu_supports("avx2"))
+        i = widen8(src, dst, n, opaque);
+#endif
+#endif
 #ifdef __wasm_simd128__
     /* WebAssembly SIMD (JB_WASM_SIMD): eight pixels a step in 16-bit
        lanes, where the loop below vectorises byte by byte. Each channel

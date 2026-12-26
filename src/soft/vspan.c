@@ -1144,7 +1144,7 @@ static JBI_NOINLINE void wide_slow(const jbi_persp *pp, int x, int y, long long 
 
 #ifdef WIDE
 #define WIDE_Z __attribute__((target("avx512f,avx512vl,avx512cd")))
-static WIDE_Z void wide_zpoints(const jbi_vspan *c, const int32_t *points, uint32_t *zrow,
+static WIDE_Z void wide_zpoints(int zw, int frac, const int32_t *points, uint32_t *zrow,
                                 int xl, int xr, int n, int span);
 #endif
 #ifdef AVX2_ROWS
@@ -1493,19 +1493,19 @@ static WIDE_Z void wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, const
     }
 }
 
-/* Endpoints already evaluated by wide_run_z. Depth can end part
+/* Endpoints already evaluated in a chunk. Depth can end part
    way through a chunk, but the step uses the uncut segment. */
-static WIDE_Z void wide_zpoints(const jbi_vspan *c, const int32_t *points, uint32_t *zrow, int xl,
+static WIDE_Z void wide_zpoints(int zw, int frac, const int32_t *points, uint32_t *zrow, int xl,
                                 int xr, int npts, int len)
 {
-    const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - c->plane.zfrac);
-    int end = c->zw < xl + npts ? c->zw : xl + npts;
+    const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - frac);
+    int end = zw < xl + npts ? zw : xl + npts;
 
     const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     const __m512i segment = _mm512_srli_epi32(lane, len == 8 ? 3 : 2);
     const __m512i i = _mm512_and_si512(lane, _mm512_set1_epi32(len - 1));
     const __m512i one = _mm512_set1_epi32(1);
-    const __m512i exponent = _mm512_set1_epi32(31 + 127 - 1 - c->plane.zfrac);
+    const __m512i exponent = _mm512_set1_epi32(31 + 127 - 1 - frac);
 
     /* Two or four complete segments, each ending at the next
        segment's first pixel. Add len - 1 for negative deltas to
@@ -1552,14 +1552,40 @@ static WIDE_Z void wide_zpoints(const jbi_vspan *c, const int32_t *points, uint3
         wide_zstore(zrow + x, marks, a, step, base);
     }
 }
+
+/* Long rows with compact planes use the same sixteen-pixel
+   conversion as the shared perspective path. Compute the endpoints
+   ahead of the stores. Even a segment cut by the depth window
+   takes its second value at the original uncut endpoint. */
+static WIDE_Z void compact_zrow(const jbi_depth_rec *zr, const jbi_vdepth *v,
+                                uint32_t *zrow, int y, int xl, int xr, int end, int len)
+{
+    uint64_t w = v->plane[0] + (unsigned)y * v->plane[2] + (unsigned)xl * v->plane[1];
+    uint64_t dx = v->plane[1] * (unsigned)len;
+    int32_t points[1 + JBI_VCHUNK / 4];
+    int32_t b = compact_eval(v, zr, w);
+
+    while (xl < end) {
+        int n = end - xl < JBI_VCHUNK ? end - xl : JBI_VCHUNK;
+        int j = 1;
+
+        points[0] = b;
+        for (int x = xl; x < xl + n; x += len) {
+            w += x + len < xr ? dx : v->plane[1] * (unsigned)(xr - x - 1);
+            points[j++] = b = compact_eval(v, zr, w);
+        }
+        wide_zpoints(end, zr->frac, points, zrow, xl, xr, n, len);
+        xl += n;
+    }
+}
 #endif
 
 /*
- * jbi_zrow_resolve, four pixels at a time where a segment's values all have
- * one bit length, as their ends tell; a segment without a marked pixel (all
- * transparent or blended) costs no quotient. Reads and rewrites pixels up
- * to three past the row's part of the triangle, which are not marked and
- * the worker's own.
+ * jbi_zrow_resolve. AVX-512 converts up to sixteen pixels at a time.
+ * The general loop below converts four at once where the endpoints
+ * have the same bit length and skips quotients on unmarked segments.
+ * It can read and rewrite up to three pixels past the triangle, all
+ * unmarked and owned by this worker.
  */
 void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, const jbi_vdepth *vdepth,
                     uint32_t *zrow, int zw, int y, int xl, int xr)
@@ -1576,7 +1602,10 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, const jbi_vdep
 #ifdef WIDE
     if ((len == 8 || len == 4) && __builtin_cpu_supports("avx512f") &&
         __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512cd")) {
-        wide_zrow(zr, zp, vdepth, zrow, y, xl, xr, end);
+        if (vdepth != NULL && vdepth->n && end - xl >= 32)
+            compact_zrow(zr, vdepth, zrow, y, xl, xr, end, len);
+        else
+            wide_zrow(zr, zp, vdepth, zrow, y, xl, xr, end);
         return;
     }
 #endif

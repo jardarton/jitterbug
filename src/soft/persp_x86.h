@@ -637,7 +637,7 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
         c->shade(c, &b, b.texel, c->dst + (size_t)y * c->width, zrow, y / c->scale, x0, n);
 #ifndef FOUR_LANES
         if (compact == 2)
-            wide_zpoints(c, points, zrow, x0, x1, n, span);
+            wide_zpoints(c->zw, c->plane.zfrac, points, zrow, x0, x1, n, span);
 #endif
     }
 }

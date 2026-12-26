@@ -442,17 +442,16 @@
         pkgs:
         {
           tests,
-          page ? "first-light",
           simd ? true,
           threads ? false,
         }:
         let
-          # The page's module: PAGE.js, or PAGE-threads.js with threads.
-          module = page + lib.optionalString threads "-threads";
+          # A page's module is PAGE.js, or PAGE-threads.js with threads.
+          suffix = lib.optionalString threads "-threads";
         in
         pkgs.stdenv.mkDerivation {
           pname =
-            (if tests then "jitterbug-wasm" else "${page}-web")
+            (if tests then "jitterbug-wasm" else "jitterbug-web")
             + lib.optionalString (!simd) "-nosimd"
             + lib.optionalString threads "-threads";
           inherit version src;
@@ -501,31 +500,29 @@
                 (cd build && ${noRebless})
                 ctest --test-dir build --output-on-failure -j $NIX_BUILD_CORES
               ''
-            else if page == "afterglow" then
-              # Every 23rd frame of each run (as the ctest), from 0 and,
-              # threaded, from 11 on four threads a context; the reader of
-              # expected.txt; and single-threaded the page as CMake leaves
-              # it in web/ (afterglow_page), which is what installs.
-              ''
-                node examples/afterglow/web/test-module.cjs build/examples/afterglow/${module}.js \
-                  examples/afterglow examples/afterglow/expected.txt 23 0
-                node examples/afterglow/web/test-reference.cjs examples/afterglow/expected.txt
-              ''
-              + lib.optionalString (!threads) ''
-                node examples/afterglow/web/test-page.cjs build/examples/afterglow/web examples/afterglow
-              ''
-              + lib.optionalString threads ''
-                node examples/afterglow/web/test-module.cjs build/examples/afterglow/${module}.js \
-                  examples/afterglow examples/afterglow/expected.txt 23 11 4
-              ''
             else
+              # Afterglow: every 23rd frame of each run (as the ctest), from
+              # 0 and, threaded, from 11 on four threads a context; the
+              # reader of expected.txt; and single-threaded the page as
+              # CMake leaves it in web/ (afterglow_page), which is what
+              # installs. The other pages: every run of expected.txt.
               ''
-                node examples/${page}/web/test-module.cjs build/examples/${page}/${module}.js \
-                  examples/${page}/web/index.html examples/${page}/expected.txt
-              ''
-              + lib.optionalString threads ''
-                node examples/${page}/web/test-module.cjs build/examples/${page}/${module}.js \
-                  examples/${page}/web/index.html examples/${page}/expected.txt 4
+                cat > checks <<'EOF'
+                node examples/afterglow/web/test-module.cjs build/examples/afterglow/afterglow${suffix}.js examples/afterglow examples/afterglow/expected.txt 23 0
+                node examples/afterglow/web/test-reference.cjs examples/afterglow/expected.txt
+                node examples/demo/web/test-module.cjs build/examples/demo/demo${suffix}.js examples/demo/web/index.html examples/demo/expected.txt
+                node examples/first-light/web/test-module.cjs build/examples/first-light/first-light${suffix}.js examples/first-light/web/index.html examples/first-light/expected.txt
+                ${
+                  if threads then
+                    ''
+                      node examples/afterglow/web/test-module.cjs build/examples/afterglow/afterglow-threads.js examples/afterglow examples/afterglow/expected.txt 23 11 4
+                      node examples/demo/web/test-module.cjs build/examples/demo/demo-threads.js examples/demo/web/index.html examples/demo/expected.txt 4
+                      node examples/first-light/web/test-module.cjs build/examples/first-light/first-light-threads.js examples/first-light/web/index.html examples/first-light/expected.txt 4''
+                  else
+                    "node examples/afterglow/web/test-page.cjs build/examples/afterglow/web examples/afterglow"
+                }
+                EOF
+                xargs -P $NIX_BUILD_CORES -I{} sh -c '{}' < checks
               ''
           )
           + ''
@@ -544,21 +541,25 @@
               ''
             else if threads then
               ''
-                cp build/examples/${page}/${module}.{js,wasm} $out/
-              ''
-            else if page == "afterglow" then
-              # The served page as CMake leaves it in web/ (afterglow-page:
-              # its renderer worker and module beside it, the service worker
-              # and the single file), without the cues it was made from.
-              ''
-                cp build/examples/afterglow/web/{index.html,renderer.js,worker.js,afterglow.js,afterglow.wasm} $out/
-                cp build/examples/afterglow/web/{coi-serviceworker.js,coi-serviceworker.LICENSE} $out/
-                cp build/examples/afterglow/web/afterglow-offline.html $out/
+                for page in first-light demo afterglow; do
+                  mkdir $out/$page
+                  cp build/examples/$page/$page-threads.{js,wasm} $out/$page/
+                done
               ''
             else
+              # Afterglow's served page as CMake leaves it in web/
+              # (afterglow-page: its renderer worker and module beside it,
+              # the service worker and the single file), without the cues it
+              # was made from.
               ''
-                cp build/examples/${page}/{index.html,coi-serviceworker.js,coi-serviceworker.LICENSE} $out/
-                cp build/examples/${page}/${page}.{js,wasm} $out/
+                mkdir $out/{first-light,demo,afterglow}
+                cp build/examples/afterglow/web/{index.html,renderer.js,worker.js,afterglow.js,afterglow.wasm} $out/afterglow/
+                cp build/examples/afterglow/web/{coi-serviceworker.js,coi-serviceworker.LICENSE} $out/afterglow/
+                cp build/examples/afterglow/web/afterglow-offline.html $out/afterglow/
+                for page in first-light demo; do
+                  cp build/examples/$page/{index.html,coi-serviceworker.js,coi-serviceworker.LICENSE} $out/$page/
+                  cp build/examples/$page/$page.{js,wasm} $out/$page/
+                done
               ''
           )
           + ''
@@ -1500,13 +1501,10 @@
       webPage =
         pkgs: page:
         let
-          single = wasm pkgs {
-            tests = false;
-            inherit page;
-          };
+          # One build each for all the pages.
+          single = wasm pkgs { tests = false; };
           threaded = wasm pkgs {
             tests = false;
-            inherit page;
             threads = true;
           };
         in
@@ -1523,7 +1521,7 @@
           }
           ''
             mkdir -p $out
-            cp ${single}/* ${threaded}/* $out/
+            cp ${single}/${page}/* ${threaded}/${page}/* $out/
           '';
 
       # An example's web page (webPage) in headless Chromium, served on

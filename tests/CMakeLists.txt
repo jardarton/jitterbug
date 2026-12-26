@@ -9,6 +9,11 @@
 if(EMSCRIPTEN)
   add_link_options(-sNODERAWFS=1 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB
     -sSTACK_SIZE=8MB ${JB_WASM_NODE_POOL})
+  # Compiled as every build is, but linked at -O1: at -O3 each of about
+  # ninety programs goes through all of Binaryen's passes, most of the
+  # build's time. The examples, their pages and jb-bench, which check the
+  # frame hashes too, are linked as users link.
+  add_link_options($<$<CONFIG:Release>:-O1>)
 endif()
 
 # version: the library reports the version its header declares. Built as

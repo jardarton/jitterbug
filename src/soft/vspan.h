@@ -20,9 +20,9 @@
 #endif
 
 #if JBI_VSPANS
-#define JBI_ZROW_RESOLVE jbi_vspan_zrow
+#define JBI_ZROW_RESOLVE(t, ...) jbi_vspan_zrow(&(t)->zr, &(t)->zp, &(t)->vz, __VA_ARGS__)
 #else
-#define JBI_ZROW_RESOLVE jbi_zrow_resolve
+#define JBI_ZROW_RESOLVE(t, ...) jbi_zrow_resolve(&(t)->zr, &(t)->zp, __VA_ARGS__)
 #endif
 
 #if JBI_SIMD
@@ -127,9 +127,19 @@ enum { JBI_VLINE = JBI_VRAM_W * JBI_MAX_SCALE + 4 * JBI_MAX_SCALE };
 void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *line,
                     int *line_ty, uint32_t *zrow);
 
-/* jbi_zrow_resolve (raster.h). */
-void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int zw, int y,
-                    int xl, int xr);
+/* Denominator at (0, 0), its x/y steps and the leading 40 bits
+   of the depth numerator. A zero numerator selects the wide plane. */
+typedef struct jbi_vdepth {
+    uint64_t plane[3], n;
+    int shift;
+} jbi_vdepth;
+
+void jbi_vspan_zprepare(jbi_vdepth *v, const jbi_depth_rec *z, const jbi_persp *p);
+
+/* jbi_zrow_resolve (raster.h). Pass NULL for synthetic planes
+   without the bounds of a covered triangle (soft_spans). */
+void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, const jbi_vdepth *vdepth,
+                    uint32_t *zrow, int zw, int y, int xl, int xr);
 
 #endif /* JBI_SIMD */
 

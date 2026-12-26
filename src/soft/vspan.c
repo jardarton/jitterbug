@@ -1327,10 +1327,25 @@ static JBI_ALWAYS_INLINE void depths4(uint32_t *z, jbi_v32 v, int l, int frac)
     jbi_v32_store(z, jbi_v32_select(marked, jbi_v32_add(v, jbi_v32_set1(base)), old));
 }
 
+void jbi_vspan_zprepare(jbi_vdepth *v, const jbi_depth_rec *z, const jbi_persp *p)
+{
+    int drop;
+
+    v->n = 0;
+    if (jbi_depth_plane64(z, p, v->plane, &drop)) {
+        jbi_i128 n = jbi_w_value(z->n);
+        int sh = jbi_w_bitlen(n) - 40;
+
+        v->n = sh >= 0 ? jbi_w_shr_lo(n, sh) : jbi_w_lo(n) << -sh;
+        v->shift = z->c - sh + drop;
+    }
+}
+
 /* W at this row's origin and the start of the segment. b holds
    the last endpoint if the previous segment wrote depth. */
 typedef struct {
-    jbi_i128 origin, w;
+    jbi_i128 origin, w; /* general plane */
+    uint64_t wc, dx;    /* compact plane at x, step per segment */
     uint64_t n;
     int shift;
     int32_t b;
@@ -1338,17 +1353,23 @@ typedef struct {
 } ZSteps;
 
 static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_depth_rec *zr, const jbi_persp *zp,
-                                     int y, int xl)
+                                     const jbi_vdepth *v, int y, int xl)
 {
-    jbi_i128 row[JBI_PERSP_ATTRS + 1], n = jbi_w_value(zr->n);
-    int sh = jbi_w_bitlen(n) - 40;
+    jbi_i128 row[JBI_PERSP_ATTRS + 1], n;
+    int sh;
 
+    if (v != NULL && v->n) {
+        s->wc = v->plane[0] + (unsigned)xl * v->plane[1] + (unsigned)y * v->plane[2];
+        s->dx = v->plane[1] * (unsigned)zp->span;
+        return;
+    }
+    n = jbi_w_value(zr->n);
+    sh = jbi_w_bitlen(n) - 40;
     s->n = !jbi_w_pos(n) ? 0 : sh >= 0 ? jbi_w_shr_lo(n, sh) : jbi_w_lo(n) << -sh;
     s->shift = zr->c - sh - 31;
     jbi_persp_row(zp, y, row);
     s->origin = row[0];
     s->w = jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], xl - zp->xa));
-    s->b = s->have = 0;
 }
 
 /* jbi_depth_quot with the leading 40 bits of Zc taken once per row.
@@ -1373,33 +1394,59 @@ static JBI_ALWAYS_INLINE int32_t zeval(const ZSteps *s, const jbi_depth_rec *zr,
     return q < (uint64_t)zr->lo ? zr->lo : q > (uint64_t)zr->hi ? zr->hi : (int32_t)q;
 }
 
+/* As in depth_quot_w (draw.comp), 2^15 <= Zc / 2^(s+c) < 2^40
+   before rounding. Its remaining right shift is in [0, 24].
+   jbi_depth_plane64 gives 40..64 significant bits of W. */
+static JBI_ALWAYS_INLINE int32_t compact_eval(const jbi_vdepth *v, const jbi_depth_rec *zr,
+                                              uint64_t w)
+{
+    int s = 33 - jbi_w_clz64(w);
+    uint64_t q = jbi_w_udiv64((v->n >> (s + v->shift)) << 22, w >> s);
+
+    return q < (uint64_t)zr->lo ? zr->lo : q > (uint64_t)zr->hi ? zr->hi : (int32_t)q;
+}
+
 /* The next segment's start, except at the right edge where the
    endpoint is the last pixel itself. Both values are positive and
    below 2^31 (depth.h), so their difference fits a signed int. */
 static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const jbi_persp *zp,
-                                      int x0, int x1, int xr, int marks, int32_t *a,
-                                      int32_t *step, int short_span)
+                                      const jbi_vdepth *v, int x0, int x1, int xr, int marks,
+                                      int32_t *a, int32_t *step, int short_span)
 {
+    int compact = v != NULL && v->n;
+
     if (marks && !s->have)
-        s->b = zeval(s, zr, s->w);
+        s->b = compact ? compact_eval(v, zr, s->wc) : zeval(s, zr, s->w);
     s->have = marks;
     *a = s->b;
     if (x1 < xr) {
         int len = x1 - x0;
 
-        s->w = jbi_w_add(s->w, zp->gs[0]);
+        if (compact)
+            s->wc += s->dx;
+        else
+            s->w = jbi_w_add(s->w, zp->gs[0]);
         if (!marks)
             return;
-        s->b = zeval(s, zr, s->w);
+        s->b = compact ? compact_eval(v, zr, s->wc) : zeval(s, zr, s->w);
         if (short_span)
             *step = len == 8 ? (s->b - *a) / 8 : (s->b - *a) / 4;
         else
             *step = (s->b - *a) / len;
     } else if (marks) {
         int len = xr - 1 - x0;
-        jbi_i128 w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xr - 1 - zp->xa));
 
-        *step = len ? (zeval(s, zr, w) - *a) / len : 0;
+        if (!len) {
+            *step = 0;
+        } else if (compact) {
+            uint64_t w = s->wc + (unsigned)len * v->plane[1];
+
+            *step = (compact_eval(v, zr, w) - *a) / len;
+        } else {
+            jbi_i128 w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xr - 1 - zp->xa));
+
+            *step = (zeval(s, zr, w) - *a) / len;
+        }
     }
 }
 
@@ -1424,21 +1471,21 @@ static WIDE_Z JBI_ALWAYS_INLINE void wide_zstore(uint32_t *dst, __mmask8 marks, 
     _mm256_mask_storeu_epi32(dst, marks, v);
 }
 
-static WIDE_Z void wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int y,
-                             int xl, int xr, int end)
+static WIDE_Z void wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, const jbi_vdepth *vdepth,
+                             uint32_t *zrow, int y, int xl, int xr, int end)
 {
     const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - zr->frac);
     const int len = zp->span;
-    ZSteps s;
+    ZSteps s = {0};
 
-    zstart(&s, zr, zp, y, xl);
+    zstart(&s, zr, zp, vdepth, y, xl);
     for (int x = xl; x < end; x += len) {
         int m = end - x < len ? end - x : len;
         __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);
         __mmask8 marks = _mm256_cmpeq_epi32_mask(old, _mm256_set1_epi32(JBI_ZMARK));
         int32_t a, step;
 
-        zsegment(&s, zr, zp, x, x + len, xr, marks, &a, &step, 1);
+        zsegment(&s, zr, zp, vdepth, x, x + len, xr, marks, &a, &step, 1);
         if (!marks)
             continue;
         wide_zstore(zrow + x, marks, a, step, base);
@@ -1513,10 +1560,10 @@ static WIDE_Z void wide_zpoints(const jbi_vspan *c, const int32_t *points, uint3
  * to three past the row's part of the triangle, which are not marked and
  * the worker's own.
  */
-void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int zw, int y,
-                    int xl, int xr)
+void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, const jbi_vdepth *vdepth,
+                    uint32_t *zrow, int zw, int y, int xl, int xr)
 {
-    ZSteps zs;
+    ZSteps zs = {0};
     int x0, x1, x, len = zp->span, end = xr < zw ? xr : zw;
 
     if (len % 4 != 0 || zr->frac < JBI_DEPTH_FAST_LO || zr->frac > JBI_DEPTH_FAST_HI) {
@@ -1528,11 +1575,11 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
 #ifdef WIDE
     if ((len == 8 || len == 4) && __builtin_cpu_supports("avx512f") &&
         __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512cd")) {
-        wide_zrow(zr, zp, zrow, y, xl, xr, end);
+        wide_zrow(zr, zp, vdepth, zrow, y, xl, xr, end);
         return;
     }
 #endif
-    zstart(&zs, zr, zp, y, xl);
+    zstart(&zs, zr, zp, vdepth, y, xl);
     for (x0 = xl; x0 < end; x0 = x1) {
         int stop, marks = 0;
         int32_t a, step, last;
@@ -1551,7 +1598,7 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
             for (x = x0; x < stop; ++x)
                 marks |= zrow[x] == JBI_ZMARK;
         }
-        zsegment(&zs, zr, zp, x0, x1, xr, marks, &a, &step, 0);
+        zsegment(&zs, zr, zp, vdepth, x0, x1, xr, marks, &a, &step, 0);
         if (!marks)
             continue;
         last = a + (x1 - 1 - x0) * step;

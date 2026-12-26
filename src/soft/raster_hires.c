@@ -514,6 +514,9 @@ typedef struct {
     int zw, zinterp;
     jbi_depth_rec zr;
     jbi_persp zp;
+#if JBI_VSPANS
+    jbi_vdepth vz;
+#endif
 } HTri;
 
 /*
@@ -707,7 +710,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
 #endif
                 hpersp_span(s, fn, h, &t->pp, y, xl, xr);
             if (t->zinterp)
-                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* The values at the centre of scaled pixel (xl, y) relative to its
@@ -717,7 +720,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
         if (t->wide) {
             hwide_row(t, s, fn, h, y, xl, xr, dxq, dyq);
             if (t->zinterp)
-                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
 #if JBI_VSPANS
@@ -735,7 +738,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
             }
             s->vec->affine(s->vec, y, xl, xr, a, s->zrow);
             if (t->zinterp)
-                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
 #endif
@@ -765,7 +768,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
         }
         fn(s, h, y, xl, xr);
         if (t->zinterp)
-            JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+            JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
     }
 }
 
@@ -910,6 +913,8 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
         }
         s.vec = &vec;
     }
+    if (t.zinterp)
+        jbi_vspan_zprepare(&t.vz, &t.zr, &t.zp);
     hi_rows(&t, &s, rows, h, s.vec != NULL ? hspan_vec : hspan_fn(r->d.depth));
 #else
     depth_index = !textured ? 0 : r->d.depth == 4 ? 1 : r->d.depth == 8 ? 2 : 3;

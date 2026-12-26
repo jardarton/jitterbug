@@ -355,6 +355,7 @@ typedef struct {
     jbi_depth_rec zr;
     jbi_persp zp;
 #if JBI_VSPANS
+    jbi_vdepth vz;
     const jbi_vspan *vec; /* drawn with vector rows, or NULL */
 #endif
 } Tri;
@@ -405,7 +406,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
 #endif
                 persp_span(s, fn, &t->pp, y, xl, xr);
             if (t->zinterp)
-                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* The row's start: the record's closed form at (xl, y). */
@@ -420,7 +421,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
                 a[k] = r->start[k] + r->dx[k] * dx + r->dy[k] * dy;
             t->vec->affine(t->vec, y, xl, xr, a, s->zrow);
             if (t->zinterp)
-                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
 #endif
@@ -435,7 +436,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
         }
         fn(s, y, xl, xr);
         if (t->zinterp)
-            JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+            JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
     }
 }
 
@@ -551,6 +552,8 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
         }
         t.vec = &vec;
     }
+    if (t.zinterp)
+        jbi_vspan_zprepare(&t.vz, &t.zr, &t.zp);
     tri_rows(&t, &s, rows, span_fn(r->d.depth));
 #else
     tri_variant(variant(&r->d), &t, &s, rows);

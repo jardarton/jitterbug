@@ -560,10 +560,57 @@ static int check_depth_values(void)
             zp.span = (n ^ w) & 1 ? 8 : 12; /* 12 always uses the baseline */
             zr.c = w & 15;
             v = jbi_depth_eval(&zr, zp.a[0]);
-            jbi_vspan_zrow(&zr, &zp, &z, 1, 0, 0, 1);
+            jbi_vspan_zrow(&zr, &zp, NULL, &z, 1, 0, 0, 1);
             if (z != jbi_depth_bits((uint64_t)v, zr.frac)) {
                 printf("FAIL depth quotient, Zc %d bits, W %d bits\n", n, w);
                 return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Compact planes, both signs of the step, wide and narrow gradients,
+   complete and clipped segments across two chunk boundaries. Compare
+   unmarked pixels too. */
+static int check_depth_rows(void)
+{
+    const int64_t x[3] = {-32 * 256, 960 * 256, -32 * 256};
+    const int64_t y[3] = {-4 * 256, -4 * 256, 320 * 256};
+    const int32_t depths[][3] = {{1, 4, 8}, {917504, 32768, 65536}, {3, 4096, 17}};
+    enum { WIDTH = 2 * JBI_VCHUNK + 36 };
+    uint32_t actual[WIDTH], expected[WIDTH];
+
+    for (int d = 0; d < 3; ++d) {
+        for (int span = 4; span <= 64; span *= 2) {
+            jbi_depth_rec zr;
+            jbi_persp zp;
+            jbi_vdepth v;
+
+            if (!jbi_depth_rec_setup(&zr, x, y, depths[d], 8, span))
+                return 1;
+            jbi_persp_planes(&zp, &zr.w);
+            jbi_vspan_zprepare(&v, &zr, &zp);
+            if (!v.n) {
+                printf("FAIL expected compact depth plane %d\n", d);
+                return 1;
+            }
+            for (int len = 1; len < WIDTH - 3; ++len) {
+                int xr = 3 + len, zw = len % 3 ? WIDTH : xr - len % span;
+
+                /* Only this triangle's pixels inside the depth plane
+                   can have outstanding marks. */
+                for (int i = 0; i < WIDTH; ++i) {
+                    int mark = i >= 3 && i < xr && i < zw && (i + len) % 23 < 10;
+
+                    actual[i] = expected[i] = mark ? JBI_ZMARK : JBI_DEPTH_FAR;
+                }
+                jbi_zrow_resolve(&zr, &zp, expected, zw, 1, 3, xr);
+                jbi_vspan_zrow(&zr, &zp, &v, actual, zw, 1, 3, xr);
+                if (memcmp(actual, expected, sizeof actual)) {
+                    printf("FAIL depth row %d, span %d, len %d, width %d\n", d, span, len, zw);
+                    return 1;
+                }
             }
         }
     }
@@ -590,7 +637,7 @@ static int check_rounding(void)
             zr.lo = zr.hi = (int32_t)v;
             for (int x = 0; x < 10; ++x)
                 z[x] = x == 3 ? JBI_DEPTH_FAR : JBI_ZMARK;
-            jbi_vspan_zrow(&zr, &zp, z, end, 0, 0, 10);
+            jbi_vspan_zrow(&zr, &zp, NULL, z, end, 0, 0, 10);
             for (int x = 0; x < 10; ++x) {
                 uint32_t want = x < end ? jbi_depth_bits(v, zr.frac) : JBI_ZMARK;
 
@@ -693,6 +740,7 @@ int main(void)
     free(out);
     failures += check_affine_ties();
     failures += check_depth_values();
+    failures += check_depth_rows();
     failures += check_rounding();
 #endif
     free(vram);

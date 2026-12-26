@@ -156,23 +156,34 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 gather8(const jbi_vspan *c, jbi_v16 uv, in
     return _mm256_cvtepi32_epi16(id);
 }
 
-/* As in gather8, but sixteen pairs of VRAM words at a time. The low
-   eight bits of each result are the index. */
-static WIDE JBI_ALWAYS_INLINE __m512i gather_index(const jbi_vspan *c, __m256i uv)
+/* As in gather8, but sixteen pairs at a time. The low four or
+   eight bits of each result are the palette index. */
+static WIDE JBI_ALWAYS_INLINE __m512i gather_index(const jbi_vspan *c, __m256i uv,
+                                                    __mmask16 active, int depth)
 {
     __m256i xy = _mm256_or_si256(_mm256_and_si256(uv, _mm256_broadcastsi128_si256(c->and_uv)),
                                  _mm256_broadcastsi128_si256(c->or_uv));
     __m512i pos = _mm512_cvtepu16_epi32(xy);
     __m512i u = _mm512_and_si512(pos, _mm512_set1_epi32(255));
     __m512i row = _mm512_slli_epi32(_mm512_and_si512(pos, _mm512_set1_epi32(0xff00)), 1);
-    __m512i bit = _mm512_slli_epi32(u, 3);
+    __m512i bit = _mm512_slli_epi32(u, depth == 4 ? 2 : 3);
     __m512i index, tex;
 
     bit = _mm512_add_epi32(bit, _mm512_set1_epi32((int)(c->tpx << 4)));
     index =
         _mm512_or_si512(row, _mm512_and_si512(_mm512_srli_epi32(bit, 5), _mm512_set1_epi32(511)));
-    tex = _mm512_i32gather_epi32(index, c->page, 4);
+    tex = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, index, c->page, 4);
     return _mm512_srlv_epi32(tex, _mm512_and_si512(bit, _mm512_set1_epi32(31)));
+}
+
+/* Take the low word of each lane, in order. */
+static WIDE JBI_ALWAYS_INLINE __m512i low_words(__m512i a, __m512i b)
+{
+    static const uint16_t even[32] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18, 20,
+                                      22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42,
+                                      44, 46, 48, 50, 52, 54, 56, 58, 60, 62};
+
+    return _mm512_permutex2var_epi16(a, _mm512_loadu_si512(even), b);
 }
 
 /* Each pair of palette registers holds 64 colours, indexed by
@@ -465,6 +476,13 @@ static WIDE JBI_ALWAYS_INLINE __m512i wide_dither(int y, int x, int scaled)
     return _mm512_broadcast_i32x4(v.k[0]);
 }
 
+static WIDE JBI_ALWAYS_INLINE __m512i wide_offsets(__m512i d, const uint8_t *cols, __mmask32 mask)
+{
+    __m256i col = _mm256_maskz_loadu_epi8(mask, cols);
+
+    return _mm512_permutexvar_epi16(_mm512_cvtepu8_epi16(col), d);
+}
+
 /* Mask the loads and stores, including the tail. A transparent texel
    leaves both planes alone, a blended pixel leaves depth alone, and
    the depth plane can end before the VRAM does. */
@@ -524,11 +542,8 @@ static WIDE JBI_ALWAYS_INLINE void wide_shade(const jbi_vspan *c, const jbi_vbuf
         __mmask32 mask = n - i >= 32 ? UINT32_MAX : (1u << (n - i)) - 1u;
         __m512i di = d;
 
-        if (dithered && scaled) {
-            __m256i cols = _mm256_maskz_loadu_epi8(mask, c->dither_col + x);
-
-            di = _mm512_permutexvar_epi16(_mm512_cvtepu8_epi16(cols), d);
-        }
+        if (dithered && scaled)
+            di = wide_offsets(d, c->dither_col + x, mask);
         wide_put(c, row + x, mask, zrow, x, textured ? _mm512_maskz_loadu_epi16(mask, t + i) : none,
                  gouraud ? _mm512_maskz_loadu_epi16(mask, b->c[0] + i)
                          : _mm512_broadcast_i32x4(c->flat[0]),
@@ -626,6 +641,7 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m5
 #define AFFINE_512
 #include "soft/affine.h"
 #undef AFFINE_512
+#include "soft/affine_x86.h"
 #endif
 
 #define GOURAUD(X, D, N)                                                        \
@@ -654,6 +670,10 @@ AFFINE_VARIANTS(AFFINE_FN, 1)
 #define WIDE_FN(D, G, R, S, T, N) ROW_FN(wide_affine, WIDE, D, G, R, S, T, N)
 WIDE_VARIANTS(WIDE_FN, 0)
 WIDE_VARIANTS(WIDE_FN, 1)
+#define Q16_VARIANTS(X, N) GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N)
+#define Q16_FN(D, G, R, S, T, N) ROW_FN(q16_affine, WIDE, D, G, R, S, T, N)
+Q16_VARIANTS(Q16_FN, 0)
+Q16_VARIANTS(Q16_FN, 1)
 #endif
 
 static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
@@ -662,6 +682,15 @@ static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
 
 #ifdef WIDE
     if ((d->mode & JBI_RM_GOURAUD) && !(d->tpx & 1) && have_wide()) {
+        if ((n == 1 || (d->mode & JBI_RM_Q16)) && !(d->mode & JBI_RM_PERSP)) {
+            switch (key) {
+#define Q16_CASE(D, G, R, S, T, N) \
+    case 2 * SELECTOR(D, G, R, S, T) + N: return q16_affine_##N##_##D##_##G##R##S##T;
+                Q16_VARIANTS(Q16_CASE, 0)
+                Q16_VARIANTS(Q16_CASE, 1)
+#undef Q16_CASE
+            }
+        }
         switch (key) {
 #define WIDE_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return wide_affine_##N##_##D##_##G##R##S##T;

@@ -539,6 +539,37 @@ static int check_rounding(void)
 }
 #endif
 
+/* A difference of 248 over 31/256 of a pixel is exactly 2^11.
+   Straddle the scaled Q16 cutoff in both directions on each axis. */
+static int check_gradients(void)
+{
+    jbi_prim p = {0};
+    jbi_pass pass = {0};
+    jbi_htri_rec rec;
+
+    p.kind = JBI_PRIM_TRI;
+    p.flags = JBI_F_GOURAUD;
+    p.clip_x1 = p.clip_y1 = 63;
+    p.u.tri.v[1].x = p.u.tri.v[2].y = 1;
+    p.u.tri.qx[1] = p.u.tri.qy[2] = 31;
+    for (int n = 2; n <= 8; ++n) {
+        pass.scale = n;
+        for (int k = 0; k <= 3; ++k) {
+            for (int a = 247; a <= 249; ++a) {
+                int want = a < 248 && (n & (n - 1)) == 0;
+
+                for (int v = 0; v < 3; ++v)
+                    p.u.tri.v[v].r = ((v == 1 + (k & 1)) != (k >= 2)) ? a : 0;
+                if (!jbi_rec_htri(&rec, &p, &pass) || ((rec.d.mode & JBI_RM_Q16) != 0) != want) {
+                    printf("FAIL scaled affine gradient at %dx, case %d, difference %d\n", n, k, a);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
     uint16_t *vram = malloc((size_t)JBI_VRAM_W * JBI_VRAM_H * 2);
@@ -551,6 +582,7 @@ int main(void)
     for (i = 0; i < 512; ++i)
         palettes[i] = word();
     printf("vector spans: %s\n", JBI_SIMD ? "yes" : "no");
+    failures += check_gradients();
     failures += run(1, 60000, vram);
     failures += run(2, 30000, vram);
     failures += run(3, 20000, vram);

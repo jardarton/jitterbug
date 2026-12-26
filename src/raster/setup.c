@@ -520,6 +520,17 @@ static jbi_w128 hstep(i64 g, int n)
  */
 #define NARROW_G ((i64)1 << 30)
 
+/* For scales 2, 4 and 8 the steps are multiples of 2^25 in Q40.
+   The low 24 bits of a starting value can never carry, so dropping
+   them gives exact integer parts throughout the row. Also require
+   gradients under 2^11 per 1x pixel. At covered points the unrounded
+   plane is in [0,255], truncation of both gradients costs under one
+   unit (1026 + 514 pixels at < 2^-12 each), and moving to the sample
+   centre adds under 2^11. Even with the half, bias and a factor of
+   eight for sub-texels the integer part fits a signed 16-bit lane
+   before clamping. See hvalue64 in raster_hires.c. */
+#define Q16_G ((i64)1 << (11 + GFRAC))
+
 int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
 {
     const jbi_vertex *v = p->u.tri.v;
@@ -528,6 +539,7 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     int textured = (flags & JBI_F_TEXTURED) != 0;
     int raw = textured && (flags & JBI_F_RAW);
     int persp = 0, wide = 0, dither, top, mid, bot, i;
+    int compact = (n & (n - 1)) == 0;
     i64 X[3], Y[3], area, cross, minx, maxx, x0, x1, y0, y1;
 
     if (flags & JBI_F_NO_SCALED)
@@ -624,6 +636,8 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
         r->a0[i] = a0;
         if (used) {
             hgradient(a0, a1, a2, X, Y, area, n, &gx, &gy);
+            if (gx >= Q16_G || gx <= -Q16_G || gy >= Q16_G || gy <= -Q16_G)
+                compact = 0;
             if (gx >= NARROW_G || gx <= -NARROW_G || gy >= NARROW_G || gy <= -NARROW_G)
                 wide = 1;
         }
@@ -633,6 +647,8 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | (raw ? JBI_RM_RAW : 0) |
                  ((flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) | (dither ? JBI_RM_DITHER : 0) |
                  (persp ? JBI_RM_PERSP : 0) | (wide ? JBI_RM_WIDE : 0);
+    if (compact && !persp)
+        r->d.mode |= JBI_RM_Q16;
     depth_state(&r->d, p, 3);
     r->ax = (int32_t)X[0];
     r->ay = (int32_t)Y[0];

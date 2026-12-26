@@ -318,17 +318,13 @@ static WIDE JBI_ALWAYS_INLINE V four_pixels(V a, V d)
 static WIDE JBI_NOINLINE void fetch_palette(const jbi_vspan *c, const uint16_t *uv,
                                             uint16_t *restrict out, int n)
 {
-    static const uint16_t even[32] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18, 20,
-                                      22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42,
-                                      44, 46, 48, 50, 52, 54, 56, 58, 60, 62};
-
     for (int i = 0; i < n; i += 32) {
-        __m512i a = gather_index(c, _mm256_loadu_si256((const __m256i *)(const void *)(uv + i)));
-        __m512i b =
-            gather_index(c, _mm256_loadu_si256((const __m256i *)(const void *)(uv + i + 16)));
-        __m512i id = _mm512_permutex2var_epi16(a, _mm512_loadu_si512(even), b);
+        const void *u = uv + i;
+        const void *v = uv + i + 16;
+        __m512i a = gather_index(c, _mm256_loadu_si256((const __m256i *)u), 0xffff, 8);
+        __m512i b = gather_index(c, _mm256_loadu_si256((const __m256i *)v), 0xffff, 8);
 
-        _mm512_storeu_si512(out + i, reg_palette(c, id));
+        _mm512_storeu_si512(out + i, reg_palette(c, low_words(a, b)));
     }
 }
 

@@ -199,6 +199,7 @@ enum {
     JBI_RM_WIDE = 1 << 6,       /* scaled triangle: values need 128 bits */
     JBI_RM_ZCONST = 1 << 7,     /* writes depth zbits (depth.h) */
     JBI_RM_ZINTERP = 1 << 8,    /* writes its depth record's (depth.h) */
+    JBI_RM_Q16 = 1 << 9,        /* scaled triangle: can step in 16.16 */
 };
 
 /* What every record but a fill's starts with. 88 bytes. */

@@ -2481,6 +2481,7 @@ static void plain_faces(int mode)
                 continue;
             }
             before = ot->count;
+            memset(&ot->rec[before], 0xaa, 2 * sizeof ot->rec[0]); /* a field left unset shows */
             jb->api->item_bits = 0;
             jbi_draw3d_add_face(jb, "t", p, 1);
             one = ot->count - before;

@@ -73,7 +73,7 @@ The Vulkan compute backend (`jitterbug_vk`, [include/jitterbug_vk.h](../include/
 | Check | Compiler and target | Execution environment | Hosts | Threads |
 |---|---|---|---|---|
 | `clang` | clang, Release (`-O3`), static | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 |
-| `gcc` | gcc, Release (`-O3`), static | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4; all on arm64) |
+| `gcc` | gcc, Release (`-O3`), static | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4) |
 | `shared` | clang, Release (`-O3`), shared library | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4) |
 | `sanitize` | clang (LLVM 22 on macOS), Release, ASan + UBSan + libFuzzer | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4) |
 | `O0` | clang, Debug (`-O0`) | native build host | `x86_64-linux`, `aarch64-linux`, `aarch64-darwin` | 1–16 (`determinism_threads`: 1 and 4) |
@@ -153,7 +153,7 @@ Compiled with `-O3 -march=x86-64-v3` (enabling SSE3–4.2, AVX, AVX2, BMI1/2, F1
 
 ### `arm64` and `arm64-clang`
 
-Cross-compiled for `aarch64-linux` with both gcc and clang and run under `qemu-aarch64` on an x86-64 host. These two leave out the long tests that compare the build with itself (parity, fuzzing, threads, tools); the whole suite runs on arm64 hardware, in hosted CI's `checks.aarch64-linux.gcc` job:
+Cross-compiled for `aarch64-linux` with both gcc and clang and run under `qemu-aarch64` on an x86-64 host. These two leave out the long tests that compare the build with itself (parity, fuzzing, threads, tools); clang's whole suite runs on arm64 hardware on macOS, in hosted CI too (`checks.aarch64-darwin.clang`):
 
 - **Integer path:** QEMU implements A64 integer semantics as specified, providing strong evidence that both compilers' aarch64 integer code produces identical pixels.
 - **Floating-point paths and friendly maths:** under `qemu-aarch64`, floating-point rounding comes from QEMU's IEEE 754 emulation rather than native arm64 execution. The native run in an Apple silicon NixOS virtual machine (`aarch64-linux`) noted above produced the same hashes in default Linux FP mode; other arm64 machines have not been tested directly.

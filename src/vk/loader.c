@@ -925,14 +925,8 @@ static int create_device(jbi_vk_device *d, const jbi_allocator *alloc)
     return JBI_VK_OK;
 }
 
-/* The device zeroed with its log, the faults asked for and the loader:
-   JBI_VK_OK, or JBI_VK_UNSUPPORTED (logged). */
-static int device_start(jbi_vk_device *d, const jbi_vk_options *opt, jbi_log_fn log,
-                        void *log_user)
+int jbi_vk_device_faults(jbi_vk_device *d, const jbi_vk_options *opt)
 {
-    memset(d, 0, sizeof *d);
-    d->log = log;
-    d->log_user = log_user;
     if (opt != NULL && opt->faults != NULL && opt->nfaults > 0) {
 #ifdef JBI_VK_FAULT_HOOK
         for (int i = 0; i < opt->nfaults && i < JBI_VK_FAULTS; ++i)
@@ -945,6 +939,19 @@ static int device_start(jbi_vk_device *d, const jbi_vk_options *opt, jbi_log_fn 
         return JBI_VK_UNSUPPORTED;
 #endif
     }
+    return JBI_VK_OK;
+}
+
+/* The device zeroed with its log, the faults asked for and the loader:
+   JBI_VK_OK, or JBI_VK_UNSUPPORTED (logged). */
+static int device_start(jbi_vk_device *d, const jbi_vk_options *opt, jbi_log_fn log,
+                        void *log_user)
+{
+    memset(d, 0, sizeof *d);
+    d->log = log;
+    d->log_user = log_user;
+    if (jbi_vk_device_faults(d, opt) != JBI_VK_OK)
+        return JBI_VK_UNSUPPORTED;
     return open_loader(d, opt != NULL ? opt->loader : NULL) ? JBI_VK_OK : JBI_VK_UNSUPPORTED;
 }
 

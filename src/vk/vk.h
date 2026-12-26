@@ -224,8 +224,14 @@ int jbi_vk_max_scale(const struct VkPhysicalDeviceLimits *limits);
 /* Tests only: a Vulkan device, layouts and lazily compiled pipelines
    shared across contexts in one test process (jbi_vk_options.shared).
    Every context still allocates its own buffers, pools, command buffers,
-   timeline semaphore and queue policy. Not for fault-injection tests. */
-jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, int *result);
+   timeline semaphore and queue policy, and has its own faults
+   (jbi_vk_options.faults) in the calls it makes itself: not in those that
+   made the device, its layouts and its pipelines, which a test that fails
+   them, or one of a device's own teardown, needs a device of its own for.
+   log gets the validation layer's messages about every context's calls
+   (NULL: none). */
+jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, jbi_log_fn log, void *log_user,
+                                    int *result);
 void jbi_vk_shared_destroy(jbi_vk_shared *sh);
 
 /* How many primitives were submitted that this version does not draw in

@@ -510,7 +510,8 @@ VkPipeline *jbi_vk_shared_pipe_slot(jbi_vk_shared *sh, int variant, int pipe)
     return &sh->pipes[variant & 3][pipe];
 }
 
-jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, int *result)
+jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, jbi_log_fn log, void *log_user,
+                                    int *result)
 {
     jbi_allocator alloc = {NULL, NULL, NULL};
     jbi_vk_shared *sh = jbi_calloc(&alloc, 1, sizeof *sh);
@@ -533,7 +534,7 @@ jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, int *result)
     }
 #endif
 #endif
-    r = jbi_vk_device_open(&sh->dev, opt, &alloc, NULL, NULL);
+    r = jbi_vk_device_open(&sh->dev, opt, &alloc, log, log_user);
     if (r == JBI_VK_OK) {
         VkResult vr = jbi_vk_layouts_create(&sh->dev, &sh->set_layout, &sh->layout);
 
@@ -1315,7 +1316,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
                                                        : (uint64_t)JBI_VK_BATCH_WORK;
     r = jbi_vk_queue_alloc(s);
     if (r == JBI_VK_OK) {
-        if (opt != NULL && opt->shared != NULL && opt->nfaults == 0) {
+        if (opt != NULL && opt->shared != NULL) {
             s->shared = opt->shared;
             s->dev = opt->shared->dev;
             s->dev.messenger = VK_NULL_HANDLE;
@@ -1324,6 +1325,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
             jbi_vk_shared_lock(s->shared);
             ++s->shared->active;
             jbi_vk_shared_unlock(s->shared);
+            r = jbi_vk_device_faults(&s->dev, opt);
         } else {
             r = jbi_vk_device_open(&s->dev, opt, &s->alloc, cfg->log, cfg->log_user);
         }

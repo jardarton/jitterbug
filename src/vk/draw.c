@@ -804,41 +804,62 @@ static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *
     }
 }
 
+/* Anchor at (0, 0) so both multipliers on the device are unsigned
+   coordinates. All terms fit (persp.h). At 1x the coordinates are
+   whole pixels. Every D_i and its steps contain a factor 256^2.
+   With it removed, at a covered pixel W < 2^20 * 2^62 (the doubled
+   area times the largest depth product), N <= 255 W. The low 96 bits
+   suffice. Depth export's W, with smaller products, fits too. */
+static void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled)
+{
+    jbi_i128 a = jbi_w_sub(pp->a[k], jbi_w_mul32(pp->gx[k], pp->xa));
+    jbi_i128 c = jbi_w_sub(a, jbi_w_mul32(pp->gy[k], pp->ya));
+    jbi_w128 plane[3] = {jbi_w_words(c), jbi_w_words(pp->gx[k]), jbi_w_words(pp->gy[k])};
+
+    if (scaled) {
+        memcpy(dst, plane, sizeof plane);
+    } else {
+        for (int i = 0; i < 3; ++i) {
+            jbi_w128 v = jbi_w2_shr(plane[i], 16);
+            memcpy(dst + 3 * i, &v, 12);
+        }
+    }
+}
+
 /* Each pass stores its perspective planes in place of the unused affine
    values and the start of the perspective record. Keep the count, span
-   and attributes, and the original record for depth_share. Anchor at
-   (0, 0) so the multipliers on the device are unsigned pixel coordinates.
-   All terms fit (persp.h). */
+   and attributes, and the original record for depth_share. */
 static void store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
 {
     jbi_persp pp;
 
     jbi_persp_planes(&pp, pr);
     for (int k = 0; k <= pp.count; ++k) {
-        jbi_i128 a = jbi_w_sub(pp.a[k], jbi_w_mul32(pp.gx[k], pp.xa));
-        jbi_i128 c = jbi_w_sub(a, jbi_w_mul32(pp.gy[k], pp.ya));
+        /* Scaled: W in words 98..109, N in sx through hi (22..81).
+           At 1x: W, U, V in 22..48 and R, G, B in 61..87, from the
+           padding after cross up to the count. */
+        int off = scaled ? (k == 0 ? 98 : 22 + (k - 1) * 12)
+                         : (k < 3 ? 22 + k * 9 : 61 + (k - 3) * 9);
 
-        if (scaled) {
-            /* W in words 98..109, N in sx through hi (22..81). */
-            jbi_w128 plane[3] = {jbi_w_words(c), jbi_w_words(pp.gx[k]), jbi_w_words(pp.gy[k])};
-
-            memcpy(rec + (k == 0 ? 98 : 22 + (k - 1) * 12), plane, sizeof plane);
-        } else {
-            /* At 1x the coordinates are whole pixels. Every D_i and
-               its steps contain a factor 256^2. With it removed, at a
-               covered pixel W < 2^20 * 2^62 (the doubled area times the
-               largest depth product), N <= 255 W. So the low 96 bits
-               suffice. W, U, V in words 22..48 and R, G, B in 61..87,
-               from the padding after cross up to the count. */
-            uint32_t *dst = rec + (k < 3 ? 22 + k * 9 : 61 + (k - 3) * 9);
-            jbi_w128 plane[3] = {jbi_w_words(jbi_w_shr(c, 16)),
-                                 jbi_w_words(jbi_w_shr(pp.gx[k], 16)),
-                                 jbi_w_words(jbi_w_shr(pp.gy[k], 16))};
-
-            for (int i = 0; i < 3; ++i)
-                memcpy(dst + 3 * i, plane + i, 12);
-        }
+        store_plane(rec + off, &pp, k, scaled);
     }
+}
+
+/* Depth at any covered pixel needs only the top 40 bits of its
+   constant numerator (depth.h). Put those bits and the adjusted
+   shift in the record, and the expanded W plane in its first words.
+   The span and depth_share's flag still have their original slots. */
+static void store_depth(uint32_t *dst, jbi_depth_rec *z, int scaled)
+{
+    jbi_i128 n = jbi_w_value(z->n);
+    int shift = jbi_w_bitlen(n) - 40;
+    jbi_persp pp;
+
+    z->n = jbi_w2_make(shift >= 0 ? jbi_w_shr_lo(n, shift) : jbi_w_lo(n) << -shift, 0);
+    z->c -= shift;
+    memcpy(dst, z, sizeof *z);
+    jbi_persp_planes(&pp, &z->w);
+    store_plane(dst, &pp, 0, scaled);
 }
 
 static void store_tri(uint32_t *rec, const jbi_tri_rec *r)
@@ -893,7 +914,7 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
         store_tri(rec, &r);
         if (r.d.mode & JBI_RM_PERSP)
             depth_share(s, &z, &r.persp);
-        memcpy(rec + TRI_WORDS, &z, sizeof z);
+        store_depth(rec + TRI_WORDS, &z, 0);
         return TRI_WORDS + ZTRI_WORDS;
     }
     return 0;
@@ -975,7 +996,7 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         store_htri(rec, &r);
         if (r.d.mode & JBI_RM_PERSP)
             depth_share(s, &z, &r.persp);
-        memcpy(rec + HTRI_WORDS, &z, sizeof z);
+        store_depth(rec + HTRI_WORDS, &z, 1);
         return HTRI_WORDS + ZTRI_WORDS;
     }
     return 0;

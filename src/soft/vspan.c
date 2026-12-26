@@ -3,9 +3,9 @@
  *
  * Drawing takes three steps, each in blocks of eight pixels:
  *   1. values: the attributes at each pixel. They step in 64 bits, two
- *      pixels to a vector, so every one is the scalar loop's; what is kept
- *      is their integer parts, 0..255, in 16-bit lanes;
- *   2. texels: fetched one by one, through the window;
+ *      or eight pixels to a vector, keeping the integer parts in 16-bit
+ *      lanes. The values are exactly the scalar loop's.
+ *   2. texels: scalar loads or gathers, through the window;
  *   3. shading: modulation, dithering, blending, masking and the write, in
  *      16-bit lanes (shade_block).
  * An affine row, often a few pixels long, takes a block through all three
@@ -28,6 +28,21 @@
 #include <string.h>
 
 #include "soft/raster.h"
+
+/* Enable the wider rows function by function. The ordinary ones remain
+   available on all CPUs, including for tests with JBI_NO_AVX512. */
+#if defined(__x86_64__) && !defined(_MSC_VER) && !defined(JBI_NO_AVX512) && \
+    ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
+#include <immintrin.h>
+
+#define WIDE __attribute__((target("avx512f,avx512vl,avx512bw,avx512dq")))
+
+static inline int have_wide(void)
+{
+    return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl") &&
+           __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512dq");
+}
+#endif
 
 /* ------------------------------------------------------------------------ */
 /* Partial blocks */
@@ -95,15 +110,55 @@ static JBI_ALWAYS_INLINE uint64_t texels4(const jbi_vspan *c, uint64_t off01, ui
            texel(c, (uint32_t)(off23 >> 32), (uint32_t)(sub >> 48), depth) << 48;
 }
 
+/* A short block repeats its first texel. Apply the window before
+   addressing the page, for both scalar loads and gathers. */
+static JBI_ALWAYS_INLINE jbi_v16 window_uv(const jbi_vspan *c, jbi_v16 uv, int n)
+{
+    if (n < 8)
+        uv = jbi_v16_select(FIRST_LANES(n), uv, jbi_v16_dup0(uv));
+    return jbi_v16_or(jbi_v16_and(uv, c->and_uv), c->or_uv);
+}
+
+#ifdef WIDE
+/* Eight paletted texels. Gather pairs of adjacent VRAM words, always
+   in the same row and tile. At an even page origin both words are
+   inside the page, even when it wraps. The CLUT reads stay inside
+   its 16 or 256 entries. */
+static WIDE JBI_ALWAYS_INLINE jbi_v16 gather8(const jbi_vspan *c, jbi_v16 uv, int n, int depth)
+{
+    /* xy has v above u. Each VRAM row holds 512 pairs of words.
+       bit is the horizontal bit address, wrapping at 512 * 32. */
+    __m256i xy = _mm256_cvtepu16_epi32(window_uv(c, uv, n));
+    __m256i u = _mm256_and_si256(xy, _mm256_set1_epi32(255));
+    __m256i row = _mm256_slli_epi32(_mm256_and_si256(xy, _mm256_set1_epi32(0xff00)), 1);
+    __m256i bit = depth == 4 ? _mm256_slli_epi32(u, 2) : _mm256_slli_epi32(u, 3);
+    __m256i p, t, id;
+
+    bit = _mm256_add_epi32(bit, _mm256_set1_epi32((int)(c->tpx << 4)));
+    p = _mm256_or_si256(row, _mm256_and_si256(_mm256_srli_epi32(bit, 5), _mm256_set1_epi32(511)));
+    t = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), 255, p, c->page, 4);
+    id = _mm256_srlv_epi32(t, _mm256_and_si256(bit, _mm256_set1_epi32(31)));
+    if (depth == 4) {
+        /* The permutation uses only the low four bits of each lane. */
+        __m256i palette = _mm256_loadu_si256((const __m256i *)(const void *)c->clut);
+        __m256i index = _mm256_castsi128_si256(_mm256_cvtepi32_epi16(id));
+
+        return _mm256_castsi256_si128(_mm256_permutexvar_epi16(index, palette));
+    }
+    p = _mm256_and_si256(_mm256_srli_epi32(id, 1), _mm256_set1_epi32(127));
+    t = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), 255, p, c->clut, 4);
+    id = _mm256_srlv_epi32(t, _mm256_slli_epi32(_mm256_and_si256(id, _mm256_set1_epi32(1)), 4));
+    return _mm256_cvtepi32_epi16(id);
+}
+#endif
+
 /* The first n of a block's texels at coordinates uv (v in the high byte),
    before the window; past them, the first one again. */
 static JBI_ALWAYS_INLINE jbi_v16 texels8(const jbi_vspan *c, jbi_v16 uv, int n, const int depth)
 {
     jbi_v16 u, v, col, sub = jbi_v16_set1(0), lo, hi;
 
-    if (n < 8)
-        uv = jbi_v16_select(FIRST_LANES(n), uv, jbi_v16_dup0(uv));
-    uv = jbi_v16_or(jbi_v16_and(uv, c->and_uv), c->or_uv);
+    uv = window_uv(c, uv, n);
     u = jbi_v16_and(uv, jbi_v16_set1(0xff));
     v = jbi_v16_shr(uv, 8);
     if (depth == 4) {
@@ -445,90 +500,76 @@ static JBI_ALWAYS_INLINE jbi_v16 join_uv(jbi_v16 u, jbi_v16 v)
     return jbi_v16_or(jbi_v16_and(u, jbi_v16_set1(0xff)), jbi_v16_shl(v, 8));
 }
 
-/*
- * Pixels [x, x1) of row y, the attributes a at the first. depth, gouraud,
- * raw, semi and dithered are the variant, literals as for the scalar loops.
- */
-static JBI_ALWAYS_INLINE void affine(const jbi_vspan *c, int y, int x, int x1, const int64_t *a,
-                                     uint32_t *zrow, const int depth, const int gouraud,
-                                     const int raw, const int semi, const int dithered,
-                                     const int scaled)
+#include "soft/affine.h"
+#ifdef WIDE
+/* Same steps modulo 2^64, but keep all eight pixels from block
+   to block. As for affine_block, saturating to signed 16 bits before
+   clamping is exact since both ends of the range fit. */
+static WIDE JBI_ALWAYS_INLINE __m512i wide_start(int64_t first, jbi_v64 s01)
 {
-    uint16_t *row = c->dst + (size_t)y * (size_t)c->width;
-    const jbi_v16 none = jbi_v16_set1(0);
-    jbi_v64 pr, pg, pb, pu, pv;
-    Dither dv;
+    __m512i step = _mm512_set1_epi64((int64_t)jbi_v16_hi64(s01));
+    __m512i i = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
 
-    pr = pg = pb = pu = pv = jbi_v64_set1(0);
-    if (gouraud) {
-        pr = jbi_v64_add(jbi_v64_set1(a[0]), c->step[0].s01);
-        pg = jbi_v64_add(jbi_v64_set1(a[1]), c->step[1].s01);
-        pb = jbi_v64_add(jbi_v64_set1(a[2]), c->step[2].s01);
-    }
-    if (depth) {
-        const int64_t n = scaled && depth == 15 ? c->scale : 1;
-
-        pu = jbi_v64_add(jbi_v64_set1(jbi_w_mulw64(a[3], n)), c->step[3].s01);
-        pv = jbi_v64_add(jbi_v64_set1(jbi_w_mulw64(a[4], n)), c->step[4].s01);
-    }
-    if (dithered)
-        dither_row(&dv, scaled ? y / c->scale : y, x, scaled);
-    for (;;) {
-        int n = x1 - x, room = c->width - x;
-        jbi_v16 texel = none, cr = c->flat[0], cg = c->flat[1], cb = c->flat[2], d = none;
-
-        if (gouraud) {
-            cr = affine_block(c, 0, pr, scaled);
-            cg = affine_block(c, 1, pg, scaled);
-            cb = affine_block(c, 2, pb, scaled);
-        }
-        if (depth) {
-            jbi_v16 u = affine_block(c, 3, pu, scaled), v = affine_block(c, 4, pv, scaled);
-
-            texel = scaled && depth == 15 ? subtexels8(c, u, v, n)
-                                          : texels8(c, join_uv(u, v), n, depth);
-        }
-        if (dithered)
-            d = dither_at(&dv, scaled ? c->dither_col + x : NULL, room, scaled);
-        shade_block(c, row + x, n < 8 ? n : 8, room,
-                    zrow != NULL && x < c->zw ? zrow + x : NULL, c->zw - x, texel, cr, cg,
-                    cb, d, depth != 0, raw, semi, dithered);
-        if (n <= 8)
-            return;
-        x += 8;
-        if (gouraud) {
-            pr = jbi_v64_add(pr, c->step[0].s8);
-            pg = jbi_v64_add(pg, c->step[1].s8);
-            pb = jbi_v64_add(pb, c->step[2].s8);
-        }
-        if (depth) {
-            pu = jbi_v64_add(pu, c->step[3].s8);
-            pv = jbi_v64_add(pv, c->step[4].s8);
-        }
-    }
+    return _mm512_add_epi64(_mm512_set1_epi64(first), _mm512_mullo_epi64(step, i));
 }
 
-#define TEXTURED(X, D, N)                                                     \
-    X(D, 0, 0, 0, 0, N) X(D, 0, 0, 0, 1, N) X(D, 0, 0, 1, 0, N) X(D, 0, 0, 1, 1, N) \
-    X(D, 0, 1, 0, 0, N) X(D, 0, 1, 1, 0, N)                                   \
-    X(D, 1, 0, 0, 0, N) X(D, 1, 0, 0, 1, N) X(D, 1, 0, 1, 0, N) X(D, 1, 0, 1, 1, N)
-#define AFFINE_VARIANTS(X, N)                                                 \
-    X(0, 0, 0, 0, 0, N) X(0, 0, 0, 0, 1, N) X(0, 0, 0, 1, 0, N) X(0, 0, 0, 1, 1, N) \
-    X(0, 1, 0, 0, 0, N) X(0, 1, 0, 0, 1, N) X(0, 1, 0, 1, 0, N) X(0, 1, 0, 1, 1, N) \
-    TEXTURED(X, 4, N) TEXTURED(X, 8, N) TEXTURED(X, 15, N)
+static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m512i p, int scaled)
+{
+    if (!scaled)
+        return _mm512_cvtepi64_epi16(_mm512_srli_epi64(p, 32));
+    return jbi_v16_max(jbi_v16_min(_mm512_cvtsepi64_epi16(_mm512_srai_epi64(p, 40)), c->hi[k]),
+                       c->lo[k]);
+}
 
-#define AFFINE_FN(D, G, R, S, T, N)                                                     \
-    static void affine_##N##_##D##_##G##R##S##T(const jbi_vspan *c, int y, int x, int x1, \
-                                                const int64_t *a, uint32_t *zrow)        \
-    {                                                                                   \
-        affine(c, y, x, x1, a, zrow, D, G, R, S, T, N);                                 \
+#define AFFINE_512
+#include "soft/affine.h"
+#undef AFFINE_512
+#endif
+
+#define GOURAUD(X, D, N)                                                        \
+    X(D, 1, 0, 0, 0, N) X(D, 1, 0, 0, 1, N) X(D, 1, 0, 1, 0, N) X(D, 1, 0, 1, 1, N)
+#define FLAT(X, D, N)                                                           \
+    X(D, 0, 0, 0, 0, N) X(D, 0, 0, 0, 1, N) X(D, 0, 0, 1, 0, N) X(D, 0, 0, 1, 1, N)
+#define TEXTURED(X, D, N)                                                       \
+    FLAT(X, D, N) X(D, 0, 1, 0, 0, N) X(D, 0, 1, 1, 0, N) GOURAUD(X, D, N)
+#define AFFINE_VARIANTS(X, N)                                                   \
+    FLAT(X, 0, N) GOURAUD(X, 0, N) TEXTURED(X, 4, N) TEXTURED(X, 8, N) TEXTURED(X, 15, N)
+
+#define ROW_FN(F, ATTR, D, G, R, S, T, N)                                              \
+    static ATTR void F##_##N##_##D##_##G##R##S##T(                                     \
+        const jbi_vspan *c, int y, int x, int x1, const int64_t *a, uint32_t *zrow)     \
+    {                                                                                  \
+        F(c, y, x, x1, a, zrow, D, G, R, S, T, N);                                     \
     }
+#define AFFINE_FN(D, G, R, S, T, N) ROW_FN(affine, , D, G, R, S, T, N)
 AFFINE_VARIANTS(AFFINE_FN, 0)
 AFFINE_VARIANTS(AFFINE_FN, 1)
 
+#ifdef WIDE
+/* Only the common Gouraud rows. */
+#define WIDE_VARIANTS(X, N) \
+    GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
+#define WIDE_FN(D, G, R, S, T, N) ROW_FN(wide_affine, WIDE, D, G, R, S, T, N)
+WIDE_VARIANTS(WIDE_FN, 0)
+WIDE_VARIANTS(WIDE_FN, 1)
+#endif
+
 static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
 {
-    switch (2 * selector(d, d->depth) + (n > 1)) {
+    int key = 2 * selector(d, d->depth) + (n > 1);
+
+#ifdef WIDE
+    if ((d->mode & JBI_RM_GOURAUD) && !(d->tpx & 1) && have_wide()) {
+        switch (key) {
+#define WIDE_CASE(D, G, R, S, T, N) \
+    case 2 * SELECTOR(D, G, R, S, T) + N: return wide_affine_##N##_##D##_##G##R##S##T;
+            WIDE_VARIANTS(WIDE_CASE, 0)
+            WIDE_VARIANTS(WIDE_CASE, 1)
+#undef WIDE_CASE
+        }
+    }
+#endif
+    switch (key) {
 #define AFFINE_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return affine_##N##_##D##_##G##R##S##T;
         AFFINE_VARIANTS(AFFINE_CASE, 0)
@@ -947,10 +988,7 @@ static JBI_ALWAYS_INLINE void persp_row(const jbi_vspan *c, const jbi_persp *pp,
     }
 }
 
-/* Only these functions use the larger register file. Keep the ordinary
-   rows available even there, including for tests with JBI_NO_AVX512. */
-#if defined(__x86_64__) && !defined(_MSC_VER) && !defined(JBI_NO_AVX512) && \
-    ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
+#ifdef WIDE
 #include "soft/persp512.h"
 #endif
 #undef QUOTIENT_ESTIMATE
@@ -958,7 +996,7 @@ static JBI_ALWAYS_INLINE void persp_row(const jbi_vspan *c, const jbi_persp *pp,
 void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
                      uint32_t *zrow)
 {
-#ifdef JBI_SOFT_PERSP512_H
+#ifdef WIDE
     if (pp->span == (c->scale > 1 ? 8 : 4) && have_wide()) {
         wide_run(c, pp, y, x0, x1, zrow);
         return;

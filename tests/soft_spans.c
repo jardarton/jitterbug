@@ -289,10 +289,10 @@ enum { LONG_ROW = JBI_VCHUNK + 8 };
 static void keep_values(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *texels,
                         uint16_t *dst, uint32_t *zrow, int y1x, int x, int n)
 {
-    (void)texels;
     (void)zrow;
     (void)y1x;
     memcpy(dst + x, b->uv, (size_t)n * 2);
+    memcpy(dst + 4 * LONG_ROW + x, texels, (size_t)n * 2);
     if (c->gouraud)
         for (int k = 0; k < 3; ++k)
             memcpy(dst + (k + 1) * LONG_ROW + x, b->c[k], (size_t)n * 2);
@@ -305,13 +305,11 @@ static void keep_values(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *t
 static int check_values(const uint16_t *vram)
 {
     static const int shifts[] = {0, 1, 22, 33, 34, 40, 62, 63, 64, 72};
-    uint16_t out[4 * LONG_ROW];
+    uint16_t out[5 * LONG_ROW];
     jbi_vspan c = {0};
 
     c.dst = out;
-    c.page = vram;
-    c.clut = palettes;
-    c.depth = 4;
+    c.page = vram + 256 * JBI_VRAM_W;
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
     for (int t = 0; t < 2000; ++t) {
@@ -322,6 +320,11 @@ static int check_values(const uint16_t *vram)
 
         c.scale = t & 1 ? 1 : 3;
         c.gouraud = (t >> 1) & 1;
+        /* The last pair of words, wrapping pages and odd origins. */
+        c.tpx = JBI_VRAM_W - 2 + (t % 3 == 0);
+        c.tpx_lanes = jbi_v16_set1(c.tpx);
+        c.depth = t % 5 < 2 ? 4 : 8;
+        c.clut = palettes + 512 - (1 << c.depth);
         pp.span = t & 1 ? 4 : 8;
         pp.count = c.gouraud ? 5 : 2;
         pp.a[0] = jbi_w_shl(jbi_w_from64((1 << 30) + range(-100, 100)), sh);
@@ -339,8 +342,15 @@ static int check_values(const uint16_t *vram)
         jbi_vspan_persp(&c, &pp, 0, 0, len, NULL);
         for (int x = 0; x < len; ++x) {
             int i = x - x % pp.span, j = i + pp.span < len ? i + pp.span : len - 1;
+            int bit = (out[x] & 255) * c.depth;
+            int col = (c.tpx + bit / 16) & (JBI_VRAM_W - 1);
+            int w = c.page[(out[x] >> 8) * JBI_VRAM_W + col];
             long long a[5], b[5];
 
+            if (out[4 * LONG_ROW + x] != c.clut[(w >> (bit % 16)) & ((1 << c.depth) - 1)]) {
+                printf("FAIL %d-bit texel, row %d, pixel %d\n", c.depth, t, x);
+                return 1;
+            }
             jbi_persp_at(&pp, pp.a, i, frac, bias, a);
             jbi_persp_at(&pp, pp.a, j, frac, bias, b);
             for (int k = 0; k < pp.count; ++k) {

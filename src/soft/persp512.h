@@ -2,21 +2,11 @@
  * vspan.c's default perspective segments on AVX-512. Keep all the N
  * planes in a pair of registers (one lane each of u, v, r, g, b) until
  * the step is known. Then turn the lanes around: one pixel per lane.
- * Only the values stage differs. The planes, quotient rule, texels,
- * shading and writes are the same as for the two-lane path.
+ * Gather paletted texels as for wide affine rows. The planes, quotient
+ * rule, shading and writes are the same as for the two-lane path.
  */
 #ifndef JBI_SOFT_PERSP512_H
 #define JBI_SOFT_PERSP512_H
-
-#include <immintrin.h>
-
-#define WIDE __attribute__((target("avx512f,avx512vl,avx512bw,avx512dq")))
-
-static inline int have_wide(void)
-{
-    return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl") &&
-           __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512dq");
-}
 
 typedef struct {
     __m512i lo, hi;
@@ -122,6 +112,13 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_values(__m512i a, __m512i step, int k
                                                    frac));
 }
 
+static WIDE JBI_ALWAYS_INLINE void wide_fetch(const jbi_vspan *c, const uint16_t *uv,
+                                              uint16_t *out, int n, int depth)
+{
+    for (; n > 0; n -= 8, uv += 8, out += 8)
+        jbi_v16_store(out, gather8(c, jbi_v16_load(uv), n, depth));
+}
+
 /* The usual segments of four pixels at 1x, eight scaled. For four the
    next store replaces the spare four lanes, or the last block ignores
    them as for any short row. Either span divides JBI_VCHUNK. */
@@ -179,8 +176,14 @@ static WIDE JBI_ALWAYS_INLINE void wide_row(const jbi_vspan *c, const jbi_persp 
             }
 #undef VALUES
         }
-        if (!sub)
-            fetch(c, b.uv, b.texel, n);
+        if (!sub) {
+            if ((c->tpx & 1) || c->depth == 15)
+                fetch(c, b.uv, b.texel, n);
+            else if (c->depth == 4)
+                wide_fetch(c, b.uv, b.texel, n, 4);
+            else
+                wide_fetch(c, b.uv, b.texel, n, 8);
+        }
         c->shade(c, &b, b.texel, c->dst + (size_t)y * c->width, zrow, y / c->scale, x0, n);
     }
 }
@@ -194,5 +197,4 @@ static WIDE void wide_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0
         wide_row(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 4);
 }
 
-#undef WIDE
 #endif

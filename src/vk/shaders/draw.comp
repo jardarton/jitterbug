@@ -782,7 +782,10 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         int delta = int(b[k]) - int(a[k]);
         int64_t start = int64_t(a[k]) << (frac - 22);
 
-        step[j] = exact ? int64_t(delta) * (1L << (frac - 22 - sh))
+        // Sign-extend before shifting. The shift is in [4, 18]
+        // and the result fits in 49 signed bits. Writing the shift
+        // directly also avoids a variable 64-bit multiply on radv.
+        step[j] = exact ? jbi_w_from_u64(jbi_w_shl64(int64_t(delta), frac - 22 - sh))
                         : persp_step(int64_t(delta) * (1L << (frac - 22)), len, c);
         v[j] = jbi_w_addw64(start, jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
     }

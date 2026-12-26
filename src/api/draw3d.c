@@ -755,8 +755,11 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     sink.fn = fn;
     sink.r = JB_OK;
     d.notes = &notes;
-    d.cache = &jb->api->placed;
-    jbi_geom_cache_clear(d.cache);
+    /* No later face can reuse a single face's vertices. */
+    if (mesh->face_count > 1) {
+        d.cache = &jb->api->placed;
+        jbi_geom_cache_clear(d.cache);
+    }
     for (i = 0; i < mesh->face_count; i++) {
         /* Each face one item of the frame's statistics, with what the
            pipeline found (api.h). */

@@ -623,7 +623,7 @@ uint plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, bool nar
     uint first = p + PERSP_PLANES, i = uint(k + 1);
     uint64_t n = narrow ? read_narrow(first + 6u * i, x, y) >> (s - 8)
                         : persp_norm(read_plane(first + (SCALED ? 12u : 9u) * i, x, y), s);
-    uint q = persp_quot(n, mn, r);
+    uint q = persp_attr_quot(n, mn, r);
     uint attr = staging[p + 2u + uint(k)];
     uint a = attr & 255u, b = (attr >> 8) & 255u, c = (attr >> 16) & 255u;
 

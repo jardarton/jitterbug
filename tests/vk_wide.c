@@ -482,9 +482,10 @@ static void verify(int op, int rows)
  *     2^62 - 1: the quotient exactly an integer), their neighbours and at
  *     random, then at every m in [2^30, 2^31), each checked by its exact
  *     remainder on the device (seconds on lavapipe);
- *   - persp_quot, floor(n 2^22 / m), at the largest n and the least and
- *     greatest m, and with quotients exactly integers (every one of which
- *     needs the correction), one below and one above, at random m;
+ *   - persp_quot and, for n < 2^39, persp_attr_quot, floor(n 2^22 / m),
+ *     at the largest n and the least and greatest m, with exact integer
+ *     quotients (each needs the correction), one below and one above,
+ *     at random m;
  *   - persp_step, trunc(n / d), at every d from 1 to 64, for n of either
  *     sign at the largest magnitudes (2^48 - 1, 255 2^40), at the largest
  *     internal low part (d = 64, |n| = 65 2^24 - 1 and - 64), and exactly at
@@ -604,6 +605,8 @@ static void build_persp_divisions(int op)
             quot_case(1, ms[i]);
             quot_case(nmax, ms[i]);
             quot_case(nmax - 1, ms[i]);
+            quot_case(((u64)1 << 39) - 1, ms[i]);
+            quot_case(((u64)1 << 39) - 128, ms[i]);
             quot_case(((u64)1 << 39), ms[i]);
         }
         /* m = 2^30: n 2^22 / m = n / 256, an integer at multiples of 256
@@ -725,6 +728,8 @@ static void verify_persp_divisions(int op)
             pcheck(c[38] == (uint32_t)((((u64)1 << 62) - 1) / c[2]) &&
                        c[39] == (uint32_t)((n << 22) / c[2]),
                    op, i, "exact");
+            if (n < ((u64)1 << 39))
+                pcheck(c[40] == (uint32_t)((n << 22) / c[2]), op, i, "attribute");
         } else {
             pcheck(s64(get_u64(c + 38)) == s64(get_u64(c)) / (i64)c[2], op, i, "exact");
         }

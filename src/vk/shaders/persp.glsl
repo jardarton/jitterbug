@@ -15,8 +15,9 @@
 // comes instead from estimates corrected by an exact integer remainder:
 //   - persp_recip: the reciprocal of M' a point, floor((2^62 - 1) / M'),
 //     from two float estimates and one correction;
-//   - persp_quot: each attribute's quotient (persp.h's step 4) from that
-//     reciprocal by 32-bit multiplies, and one correction;
+//   - persp_attr_quot for covered attributes and persp_quot for depth
+//     and general points take that reciprocal and use 32-bit products
+//     and one correction (persp.h's step 4);
 //   - persp_step: a segment's steps (draw.comp's persp_segment) from the
 //     reciprocal of its length, one 32-bit division a segment, by two
 //     32-bit multiplies an attribute, and one correction.
@@ -116,6 +117,22 @@ uint persp_quot(uint64_t n, uint m, uint r)
     uint rem = (nl << 22) - q0 * m; // under 2^32, so in 32 bits
 
     return rem >= m ? q0 + 1u : q0;
+}
+
+// At a covered endpoint the attribute numerator n is below 2^39.
+// As in soft/persp_x86.h, floor(n / 128) r / 2^33 falls short of
+// n 2^22 / m by n t / 2^40 + (n % 128) r / 2^40, each term below
+// 1/2. So one high product and the same correction suffice. Depth
+// can use all 40 bits and takes persp_quot above.
+uint persp_attr_quot(uint64_t n, uint m, uint r)
+{
+    uint hi, lo;
+
+    umulExtended(uint(n >> 7), r, hi, lo);
+    uint q = hi >> 1;
+    uint rem = (uint(n) << 22) - q * m;
+
+    return rem >= m ? q + 1u : q;
 }
 
 // c = floor((2^32 - 1) / d), 1 <= d <= 64, for persp_step: a 32-bit

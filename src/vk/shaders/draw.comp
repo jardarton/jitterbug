@@ -163,7 +163,7 @@ const bool DEPTH = true;
 #else
 const bool DEPTH = false;
 #endif
-// First word after either triangle's draw state and edges.
+// First word after a 1x triangle's draw state and edges.
 #define TRI_HEAD 30u
 
 // jbi_dither_matrix (src/soft/raster.c), row-major.

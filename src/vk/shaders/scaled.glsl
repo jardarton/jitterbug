@@ -12,20 +12,16 @@
 // (texture.glsl's tex_fetch), 15-bit ones from the scaled plane at
 // their sub-texel. Dithering is by the 1x pixel, (x / n, y / n).
 
-// jbi_htri_rec's words (draw.c checks them).
-#define HT_SY 50u
-#define HT_LO 70u
-#define HT_HI 80u
-#define HT_AX 90u
-#define HT_AY 91u
-#define HT_TX 22u
-#define HT_TY 23u
-#define HT_MX 24u
-#define HT_MY 25u
-#define HT_BX 26u
-#define HT_BY 27u
-#define HT_CROSS 28u
-#define HT_A0 92u
+// Packed scaled triangle words (draw.c, htri_blocks and store_htri).
+#define HTRI_HEAD 36u
+#define HT_SY 56u
+#define HT_LO 76u
+#define HT_HI 86u
+#define HT_AX 96u
+#define HT_AY 97u
+#define HT_MY 34u
+#define HT_CROSS 35u
+#define HT_A0 98u
 // The scaled pass's fixed point (setup.h, JBI_REC_HF).
 #define HF 40
 
@@ -93,30 +89,14 @@ int hdither(int x, int y)
 // ---------------------------------------------------------------------------
 // Triangles
 
-// The first scaled column at or right of the edge a-b on the row at yq
-// (1/256 scaled pixels), ya < yb, ya <= yq <= yb (htri_span's rows):
-// ceil(num / d), num = xa dy + (yq - ya)(xb - xa) and d = 256 dy, by
-// floor_div_est. At 8x a vertex is within 2049 1/8 1x pixels of the
-// origin (an 11-bit coordinate and offset, 2048, and a precise position's
-// 288 / 256 slack), |X| <= 4,196,608, and dy is at most 513 1/4 1x pixels,
-// 1,051,136: just over 2^20, so d <= 269,090,816 < 2^29 and |num| <
-// 4.42e12, int64. The quotient is a column, between xa / 256 and xb / 256,
-// at most 16,393 in magnitude, and |yq - ya| <= dy with |xb - xa| / 256 <=
-// 8,202 (1025 1/4 1x pixels). So, in units of the quotient, the products'
-// roundings are under (16,393 + 8,202) 2^-23, under 0.003; the sum, of
-// those rounded products, is within 16,393 + 0.003 of zero and rounds by
-// under 16,394 2^-23; and the division by under 2.5 ULP of a quotient
-// under 2^15, 2.5 2^-9: the estimate is within 0.010 of num / d.
-int hedge(int xa, int ya, int xb, int yb, int yq)
+// The signed high bits of start + yq step give the first scaled
+// column at or right of this edge. The intercept includes the
+// ceiling bias. The step has 38 fractional bits, and the vertex
+// coordinates are in units of 1/256 pixel (raster/edge.h).
+int hedge(uint base, int yq)
 {
-    int dy = yb - ya, d = dy * 256;
-    int64_t num = jbi_w_addw64(jbi_w_mulw64(jbi_w_from32(xa), jbi_w_from32(dy)),
-                               jbi_w_mulw64(jbi_w_from32(yq - ya), jbi_w_from32(xb - xa)));
-    precise float f = (float(xa) * float(dy) + float(yq - ya) * float(xb - xa)) / float(d);
-    int64_t r;
-    int q = floor_div_est(num, d, f, r);
-
-    return r != jbi_w_from32(0) ? q + 1 : q; // the floor q, and the ceiling
+    int64_t a = rec_wide(base, 0u), b = rec_wide(base, 2u);
+    return int(jbi_w_sar64(jbi_w_addw64(a, jbi_w_mulw64(b, jbi_w_from32(yq))), 46));
 }
 
 // A scaled triangle's span on row y, [xl, xr) in its bounds; false if
@@ -128,12 +108,9 @@ bool htri_span(uint base, int y, out int xl, out int xr)
     xr = 0;
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return false;
-    int tx = rec_int(base, HT_TX), ty = rec_int(base, HT_TY);
-    int mx = rec_int(base, HT_MX), my = rec_int(base, HT_MY);
-    int bx = rec_int(base, HT_BX), by = rec_int(base, HT_BY), yq = y * 256;
-
-    xl = hedge(tx, ty, bx, by, yq);
-    xr = yq < my ? hedge(tx, ty, mx, my, yq) : hedge(mx, my, bx, by, yq);
+    int yq = y * 256;
+    xl = hedge(base + 22u, yq);
+    xr = yq < rec_int(base, HT_MY) ? hedge(base + 26u, yq) : hedge(base + 30u, yq);
     if (rec_int(base, HT_CROSS) < 0) {
         int s = xl;
         xl = xr;
@@ -264,7 +241,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
         st[k] = v[k];
         if (!(k < 3u ? gouraud : tdepth != 0u))
             continue;
-        st[k] = rec_w128(base, TRI_HEAD + 4u * k);
+        st[k] = rec_w128(base, HTRI_HEAD + 4u * k);
         v[k] = jbi_w2_add(jbi_w2_sar(jbi_w2_add(jbi_w2_mul32(st[k], dxq),
                                                 jbi_w2_mul32(rec_w128(base, HT_SY + 4u * k), dyq)),
                                      8),
@@ -338,7 +315,7 @@ void apply_htri(uint base, int y, int x0)
         }
 
         for (int x = lo; x < hi;) {
-            persp_segment(base + TRI_HEAD, HF, y, xl, xr, x, pv, pst, next, held, ends,
+            persp_segment(base + HTRI_HEAD, HF, y, xl, xr, x, pv, pst, next, held, ends,
                           tri_depth(base, mode), zon, z);
             for (int stop = min(next, hi); x < stop; ++x) {
                 htri_pixel_hf(base, x, y, x0, pv, fc, mode, gouraud, tdepth, semi_mode, set_mask,
@@ -364,7 +341,7 @@ void apply_htri(uint base, int y, int x0)
     uint q[5], step[5];
     int low[5], high[5];
     for (uint k = 0u; k < 5u; ++k) {
-        uint a = base + TRI_HEAD + k;
+        uint a = base + HTRI_HEAD + k;
         step[k] = staging[a + 5u];
         q[k] = staging[a] + step[k] * uint(lo) + staging[a + 10u] * uint(y);
         low[k] = int(staging[a + 15u]);
@@ -450,7 +427,7 @@ void draw_hrect(uint base, int y, int x0)
 // num held to [0, den]): an exact half to the larger pixel with half_up,
 // floor((c den + 128 den) / (256 den)), else the smaller, the ceiling of
 // (c den - 128 den) / (256 den) (setup.h, jbi_line_nearest), by
-// floor_div_est. At 8x |a|, |b| <= 4,196,608 (hedge's bound for a precise
+// floor_div_est. At 8x |a|, |b| <= 4,196,608 (setup.c's bound for a precise
 // vertex), |b - a| / 256 <= 8,202 and den < 2^15: the products fit 64
 // bits and 256 den 32 bits. The quotient, a pixel between a / 256 and
 // b / 256 less or plus a half, is at most 16,394 in magnitude, and so

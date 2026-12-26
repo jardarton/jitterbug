@@ -23,7 +23,9 @@ enum {
        and, scaled, five pairs of limits. */
     TRI_HEAD = offsetof(jbi_tri_rec, start) / 4,
     AFFINE_WORDS = TRI_HEAD + 3 * 5,
-    HAFFINE_WORDS = TRI_HEAD + 5 * 5,
+    HTRI_HEAD = 36, /* draw state, three 64-bit edge pairs, my and cross */
+    HAFFINE_WORDS = HTRI_HEAD + 5 * 5,
+    HWIDE_WORDS = HTRI_HEAD + (offsetof(jbi_htri_rec, persp) - offsetof(jbi_htri_rec, sx)) / 4,
     /* count, span, five attributes and the narrow flag. */
     PERSP_HEAD = 8,
     FILL_WORDS = sizeof(jbi_fill_rec) / 4,
@@ -128,8 +130,8 @@ WORD(jbi_rect_rec, dv, 27);
 /* The perspective fields packed by store_planes and read by
    draw.comp. The original field offsets also serve tests/vk_persp.comp. */
 _Static_assert(TRI_HEAD + PERSP_HEAD + 6 * 9 <= TRI_WORDS &&
-                   TRI_HEAD + PERSP_HEAD + 6 * 12 <= HTRI_WORDS,
-               "the perspective planes fit the original records");
+                   HTRI_HEAD + PERSP_HEAD + 6 * 12 <= HTRI_WORDS && HWIDE_WORDS <= HTRI_WORDS,
+               "packed planes fit the original records");
 WORD(jbi_tri_rec, persp, 62);
 WORD(jbi_persp_rec, zeta, 0);
 WORD(jbi_persp_rec, d0, 6);
@@ -161,13 +163,16 @@ WORD(jbi_htri_rec, bx, 26);
 WORD(jbi_htri_rec, by, 27);
 WORD(jbi_htri_rec, cross, 28);
 WORD(jbi_htri_rec, n, 29);
-WORD(jbi_htri_rec, sx, 30);
-WORD(jbi_htri_rec, sy, 50);
-WORD(jbi_htri_rec, lo, 70);
-WORD(jbi_htri_rec, hi, 80);
-WORD(jbi_htri_rec, ax, 90);
-WORD(jbi_htri_rec, ay, 91);
-WORD(jbi_htri_rec, a0, 92);
+/* The wide affine fields move together after the packed edges. */
+#define HWORD(m, w) WORD(jbi_htri_rec, m, (w) + TRI_HEAD - HTRI_HEAD)
+HWORD(sx, 36);
+HWORD(sy, 56);
+HWORD(lo, 76);
+HWORD(hi, 86);
+HWORD(ax, 96);
+HWORD(ay, 97);
+HWORD(a0, 98);
+#undef HWORD
 WORD(jbi_htri_rec, persp, 98);
 WORD(jbi_rect_rec, n, 28);
 WORD(jbi_hline_rec, g12, 22);
@@ -413,17 +418,24 @@ static int floor_div(int n, int d) /* d > 0 */
     return (n % d != 0 && n < 0) ? q - 1 : q;
 }
 
-/* One edge in the pass's coordinate units (raster/edge.h). Keep
-   the vertex and slope for all rows in the tile or bin walk. */
+/* The biased intercept at y = 0 and the slope in the pass's units
+   (raster/edge.h). At a row on this edge, start + step y gives
+   the same value as ax times the unit plus (y - ay) times the
+   step and the ceiling bias. Only that sum needs to fit. The
+   intercept and intermediate products wrap modulo 2^64. */
 typedef struct {
-    int x, y;
+    uint64_t start;
     int64_t step;
 } edge;
 
 static inline edge make_edge(int ax, int ay, int bx, int by, int scaled)
 {
-    edge e = {ax, ay, scaled ? jbi_hedge_step(bx - ax, by - ay)
-                             : jbi_edge_step(bx - ax, by - ay)};
+    edge e;
+    int bits = scaled ? JBI_HEDGE_BITS : JBI_EDGE_BITS;
+
+    e.step = scaled ? jbi_hedge_step(bx - ax, by - ay) : jbi_edge_step(bx - ax, by - ay);
+    e.start = ((uint64_t)ax << bits) + ((uint64_t)1 << (bits + (scaled ? 8 : 0))) - 1 -
+              (uint64_t)e.step * (uint64_t)ay;
     return e;
 }
 
@@ -449,9 +461,9 @@ static void mark_span(const blocks *o, int row, int lo, int hi, int scaled)
 static JBI_ALWAYS_INLINE int extreme_x(edge e, int first, int last, int right, int scaled)
 {
     int y = ((e.step >= 0) == right) ? last : first;
+    uint64_t v = e.start + (uint64_t)e.step * ((uint32_t)y << (scaled ? 8 : 0));
 
-    return scaled ? jbi_hedge_column(e.x, e.y, e.step, (int64_t)y * 256)
-                  : jbi_edge_column(e.x, e.y, (int)e.step, y);
+    return (int)jbi_w_sar64(jbi_w_from_u64(v), scaled ? JBI_HEDGE_BITS + 8 : JBI_EDGE_BITS);
 }
 
 /*
@@ -466,10 +478,11 @@ static JBI_ALWAYS_INLINE int extreme_x(edge e, int first, int last, int right, i
  * JBI_VK_BINS entries suffice (draw_run).
  */
 static JBI_ALWAYS_INLINE uint32_t tri_blocks(const jbi_rec_draw *d, edge tb, edge tm, edge mb,
-                                              int cross, int scaled, const blocks *o, uint16_t *out)
+                                              int my, int cross, int scaled, const blocks *o,
+                                              uint16_t *out)
 {
     int side = o->side, right = cross < 0;
-    int ym = scaled ? (int)jbi_w_ceildiv64(mb.y, 256) : mb.y;
+    int ym = scaled ? (int)jbi_w_ceildiv64(my, 256) : my;
     int end = d->y1 / side;
     uint32_t count = 0;
 
@@ -517,10 +530,8 @@ static JBI_ALWAYS_INLINE uint32_t tri_blocks(const jbi_rec_draw *d, edge tb, edg
    fit in signed 32 bits. Its high bits include the ceiling bias. */
 static void store_edge(uint32_t *out, edge e)
 {
-    uint32_t step = (uint32_t)e.step, unit = 1u << JBI_EDGE_BITS;
-
-    out[0] = (uint32_t)e.x * unit + unit - 1 - step * (uint32_t)e.y;
-    out[1] = step;
+    out[0] = (uint32_t)e.start;
+    out[1] = (uint32_t)e.step;
 }
 
 static JBI_ALWAYS_INLINE void tri1_blocks(const uint32_t *rec, const blocks *o, uint32_t *packed)
@@ -540,20 +551,37 @@ static JBI_ALWAYS_INLINE void tri1_blocks(const uint32_t *rec, const blocks *o, 
         store_edge(packed + 26, mb);
         packed[29] = (uint32_t)t.my;
     }
-    tri_blocks(&t.d, tb, tm, mb, t.cross, 0, o, NULL);
+    tri_blocks(&t.d, tb, tm, mb, t.my, t.cross, 0, o, NULL);
 }
 
+/* When marking tiles, calculate the edges once and save them for
+   the dispatch bin list (out) and the shader. The coverage tests
+   also mark tiles and bins directly from unpacked records. */
 static JBI_ALWAYS_INLINE uint32_t htri_blocks(const uint32_t *rec, const blocks *o,
-                                              uint16_t *out)
+                                              uint16_t *out, uint32_t *packed)
 {
     jbi_htri_rec t;
-    edge tb, tm, mb;
+    edge edges[3];
 
-    memcpy(&t, rec, TRI_HEAD * 4);
-    tb = make_edge(t.tx, t.ty, t.bx, t.by, 1);
-    tm = make_edge(t.tx, t.ty, t.mx, t.my, 1);
-    mb = make_edge(t.mx, t.my, t.bx, t.by, 1);
-    return tri_blocks(&t.d, tb, tm, mb, t.cross, 1, o, out);
+    _Static_assert(sizeof(edge) == 16 && HTRI_HEAD == 36, "scaled.glsl packed edges");
+    _Static_assert(JBI_HEDGE_BITS == 38, "scaled.glsl edge precision");
+    if (out != NULL) {
+        memcpy(&t.d, rec, sizeof t.d);
+        memcpy(edges, rec + 22, sizeof edges);
+        memcpy(&t.my, rec + 34, 4);
+        memcpy(&t.cross, rec + 35, 4);
+    } else {
+        memcpy(&t, rec, TRI_HEAD * 4);
+        edges[0] = make_edge(t.tx, t.ty, t.bx, t.by, 1);
+        edges[1] = make_edge(t.tx, t.ty, t.mx, t.my, 1);
+        edges[2] = make_edge(t.mx, t.my, t.bx, t.by, 1);
+        if (packed != NULL) {
+            memcpy(packed + 22, edges, sizeof edges);
+            packed[34] = (uint32_t)t.my;
+            packed[35] = (uint32_t)t.cross;
+        }
+    }
+    return tri_blocks(&t.d, edges[0], edges[1], edges[2], t.my, t.cross, 1, o, out);
 }
 
 /* The minor offset at step i (num = i d), as setup.h and the software
@@ -698,7 +726,7 @@ static void rec_blocks(const uint32_t *rec, int n, const blocks *o)
     } else if (n == 1) {
         tri1_blocks(rec, o, NULL);
     } else {
-        htri_blocks(rec, o, NULL);
+        htri_blocks(rec, o, NULL, NULL);
     }
 }
 
@@ -828,13 +856,14 @@ static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
 {
     jbi_persp pp;
     int narrow = jbi_persp_fits64(pr);
-    uint32_t words = TRI_HEAD + PERSP_HEAD;
+    uint32_t head = scaled ? HTRI_HEAD : TRI_HEAD;
+    uint32_t words = head + PERSP_HEAD;
     uint32_t stride = narrow ? 6 : scaled ? 12 : 9;
 
-    rec[TRI_HEAD] = (uint32_t)pr->count;
-    rec[TRI_HEAD + 1] = (uint32_t)pr->span;
-    memcpy(rec + TRI_HEAD + 2, pr->attr, sizeof pr->attr);
-    rec[TRI_HEAD + 7] = (uint32_t)narrow;
+    rec[head] = (uint32_t)pr->count;
+    rec[head + 1] = (uint32_t)pr->span;
+    memcpy(rec + head + 2, pr->attr, sizeof pr->attr);
+    rec[head + 7] = (uint32_t)narrow;
     jbi_persp_planes(&pp, pr);
     for (int k = 0; k <= pp.count; ++k) {
         store_plane(rec + words, &pp, k, scaled, narrow);
@@ -976,6 +1005,10 @@ static int store_affine(uint32_t *out, const jbi_htri_rec *r)
     int first = r->d.mode & JBI_RM_GOURAUD ? 0 : 3;
     int end = r->d.depth ? 5 : 3;
 
+    /* The shader evaluates all five lanes before selecting flat
+       colours or discarding untextured coordinates. */
+    if (first != 0 || end != 5)
+        memset(out, 0, (HAFFINE_WORDS - HTRI_HEAD) * sizeof *out);
     for (int k = first; k < end; ++k) {
         jbi_i128 d = jbi_w_add(jbi_w_mul32(jbi_w_value(r->sx[k]), dx),
                                jbi_w_mul32(jbi_w_value(r->sy[k]), dy));
@@ -1000,19 +1033,16 @@ static int store_affine(uint32_t *out, const jbi_htri_rec *r)
 
 static uint32_t store_htri(uint32_t *rec, const jbi_htri_rec *r, int force_wide)
 {
-    if (r->d.mode & JBI_RM_PERSP) {
-        memcpy(rec, r, TRI_HEAD * 4);
+    memcpy(rec, r, TRI_HEAD * 4);
+    if (r->d.mode & JBI_RM_PERSP)
         return store_planes(rec, &r->persp, 1);
-    }
-    if ((r->d.mode & JBI_RM_Q16) && !force_wide) {
-        memcpy(rec, r, HAFFINE_WORDS * 4);
-        if (store_affine(rec + TRI_HEAD, r))
-            return HAFFINE_WORDS;
-    }
-    /* Restore any steps overwritten before a varying borrow. */
-    memcpy(rec, r, sizeof *r);
+    if ((r->d.mode & JBI_RM_Q16) && !force_wide && store_affine(rec + HTRI_HEAD, r))
+        return HAFFINE_WORDS;
+    /* The steps through a0 and its pad, without the unused perspective record. */
+    memcpy(rec + HTRI_HEAD, (const uint8_t *)r + offsetof(jbi_htri_rec, sx),
+           (HWIDE_WORDS - HTRI_HEAD) * 4);
     rec[1] &= ~(uint32_t)JBI_RM_Q16;
-    return HTRI_WORDS;
+    return HWIDE_WORDS;
 }
 
 /* The same in the scaled pass, above 1x. */
@@ -1097,8 +1127,17 @@ static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
             jbi_vk_rec_tiles(rec, 1, &writes[0]);
         }
     }
-    if (words[1] != 0)
-        jbi_vk_rec_tiles(rec + words[0], s->scale, &writes[1]);
+    if (words[1] != 0) {
+        uint32_t *scaled = rec + words[0];
+
+        if (p->kind == JBI_PRIM_TRI) {
+            blocks o = {s->scale << JBI_TILE_SHIFT, &writes[1], NULL};
+
+            htri_blocks(scaled, &o, NULL, scaled);
+        } else {
+            jbi_vk_rec_tiles(scaled, s->scale, &writes[1]);
+        }
+    }
     n = (words[0] != 0) + (words[1] != 0);
     /* Textured, its texels, and a 4- or 8-bit one without a slot its CLUT
        in VRAM. Lines and fills read nothing. */
@@ -1207,7 +1246,7 @@ static uint64_t tiled_weight(const jbi_vk *s, const uint32_t *rec, int scaled)
     if (!persp && !zinterp)
         return 1;
     if (persp)
-        w = tiled_span_weight((int)rec[TRI_HEAD + 1]);
+        w = tiled_span_weight((int)rec[(scaled ? HTRI_HEAD : TRI_HEAD) + 1]);
     if (zinterp) {
         const uint32_t *z = rec + (rec[1] >> ZD_SHIFT);
 
@@ -1515,7 +1554,7 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
     if (b->n > 1 && s->recs[s->rec_at[k]] == JBI_PRIM_TRI) {
         blocks o = {1 << BIN_SHIFT_SCALED, NULL, b};
 
-        return htri_blocks(s->recs + s->rec_at[k], &o, out);
+        return htri_blocks(s->recs + s->rec_at[k], &o, out, NULL);
     }
     jbi_vk_rec_bins(s->recs + s->rec_at[k], b);
     for (int r = b->y0; r <= b->y1; ++r)

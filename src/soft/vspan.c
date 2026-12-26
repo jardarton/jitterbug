@@ -1396,11 +1396,12 @@ static JBI_ALWAYS_INLINE int32_t zeval(const ZSteps *s, const jbi_depth_rec *zr,
 
 /* As in depth_quot_w (draw.comp), 2^15 <= Zc / 2^(s+c) < 2^40
    before rounding. Its remaining right shift is in [0, 24].
-   jbi_depth_plane64 gives 40..64 significant bits of W. */
+   jbi_depth_plane64 leaves at least 40 bits of W, so its high
+   word is nonzero and its top bit gives the normalising shift. */
 static JBI_ALWAYS_INLINE int32_t compact_eval(const jbi_vdepth *v, const jbi_depth_rec *zr,
                                               uint64_t w)
 {
-    int s = 33 - jbi_w_clz64(w);
+    int s = 2 + jbi_w_msb32((uint32_t)(w >> 32));
     uint64_t q = jbi_w_udiv64((v->n >> (s + v->shift)) << 22, w >> s);
 
     return q < (uint64_t)zr->lo ? zr->lo : q > (uint64_t)zr->hi ? zr->hi : (int32_t)q;

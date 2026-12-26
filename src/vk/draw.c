@@ -23,6 +23,8 @@ enum {
     TRI_HEAD = offsetof(jbi_tri_rec, start) / 4,
     AFFINE_WORDS = TRI_HEAD + 3 * 5,
     HAFFINE_WORDS = TRI_HEAD + 5 * 5,
+    /* count, span, five attributes and the narrow flag. */
+    PERSP_HEAD = 8,
     FILL_WORDS = sizeof(jbi_fill_rec) / 4,
     LINE_WORDS = sizeof(jbi_line_rec) / 4,
     RECT_WORDS = sizeof(jbi_rect_rec) / 4,
@@ -120,7 +122,11 @@ WORD(jbi_rect_rec, u, 24);
 WORD(jbi_rect_rec, v, 25);
 WORD(jbi_rect_rec, du, 26);
 WORD(jbi_rect_rec, dv, 27);
-/* draw.comp's TRI_PERSP, and persp.glsl's PERSP_* from there */
+/* The perspective fields packed by store_planes and read by
+   draw.comp. The depth record still uses the full jbi_persp_rec. */
+_Static_assert(TRI_HEAD + PERSP_HEAD + 6 * 9 <= TRI_WORDS &&
+                   TRI_HEAD + PERSP_HEAD + 6 * 12 <= HTRI_WORDS,
+               "the perspective planes fit the original records");
 WORD(jbi_tri_rec, persp, 62);
 WORD(jbi_persp_rec, zeta, 0);
 WORD(jbi_persp_rec, d0, 6);
@@ -779,7 +785,8 @@ static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *
    With it removed, at a covered pixel W < 2^20 * 2^62 (the doubled
    area times the largest depth product), N <= 255 W. The low 96 bits
    suffice. Depth export's W, with smaller products, fits too. */
-static void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled, int narrow)
+static JBI_ALWAYS_INLINE void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled,
+                                          int narrow)
 {
     jbi_i128 a = jbi_w_sub(pp->a[k], jbi_w_mul32(pp->gx[k], pp->xa));
     jbi_i128 c = jbi_w_sub(a, jbi_w_mul32(pp->gy[k], pp->ya));
@@ -789,7 +796,7 @@ static void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled, i
         for (int i = 0; i < 3; ++i) {
             uint64_t v = jbi_w2_shr(plane[i], 8).lo;
 
-            memcpy(dst + (scaled ? 4 : 3) * i, &v, sizeof v);
+            memcpy(dst + 2 * i, &v, sizeof v);
         }
     } else if (scaled) {
         memcpy(dst, plane, sizeof plane);
@@ -801,26 +808,26 @@ static void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled, i
     }
 }
 
-/* Each pass stores its perspective planes in place of the unused affine
-   values and the start of the perspective record. Keep the count, span
-   and attributes, and the original record for depth_share. */
-static void store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
+/* After the edges, keep the count, span and attributes of the
+   perspective record, then a word for PERSP_NARROW. Pack just the
+   planes used, W first. A narrow plane always takes six words. */
+static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
 {
     jbi_persp pp;
     int narrow = jbi_persp_fits64(pr);
+    uint32_t words = TRI_HEAD + PERSP_HEAD;
+    uint32_t stride = narrow ? 6 : scaled ? 12 : 9;
 
-    /* PERSP_NARROW in the perspective record's pad. */
-    rec[(scaled ? 98 : 62) + 33] = (uint32_t)narrow;
+    rec[TRI_HEAD] = (uint32_t)pr->count;
+    rec[TRI_HEAD + 1] = (uint32_t)pr->span;
+    memcpy(rec + TRI_HEAD + 2, pr->attr, sizeof pr->attr);
+    rec[TRI_HEAD + 7] = (uint32_t)narrow;
     jbi_persp_planes(&pp, pr);
     for (int k = 0; k <= pp.count; ++k) {
-        /* Scaled: W in words 98..109, N in sx through hi (30..89).
-           At 1x: W, U, V in 30..56 and R, G, B in 61..87, from ay
-           up to the count. */
-        int off = scaled ? (k == 0 ? 98 : TRI_HEAD + (k - 1) * 12)
-                         : (k < 3 ? TRI_HEAD + k * 9 : 61 + (k - 3) * 9);
-
-        store_plane(rec + off, &pp, k, scaled, narrow);
+        store_plane(rec + words, &pp, k, scaled, narrow);
+        words += stride;
     }
+    return words;
 }
 
 /* Depth at any covered pixel needs only the top 40 bits of its
@@ -845,9 +852,12 @@ static void store_depth(uint32_t *dst, jbi_depth_rec *z, int scaled)
 static uint32_t store_tri(uint32_t *rec, const jbi_tri_rec *r)
 {
     if (r->d.mode & JBI_RM_PERSP) {
-        memcpy(rec, r, sizeof *r);
-        store_planes(rec, &r->persp, 0);
-        return TRI_WORDS;
+        int depth = r->d.mode & JBI_RM_ZINTERP;
+        uint32_t words;
+
+        memcpy(rec, r, depth ? sizeof *r : TRI_HEAD * 4);
+        words = store_planes(rec, &r->persp, 0);
+        return depth ? TRI_WORDS : words;
     } else {
         uint32_t words = r->d.mode & JBI_RM_ZINTERP ? TRI_WORDS : AFFINE_WORDS;
 
@@ -973,9 +983,12 @@ static int store_affine(uint32_t *out, const jbi_htri_rec *r)
 static uint32_t store_htri(uint32_t *rec, const jbi_htri_rec *r, int force_wide)
 {
     if (r->d.mode & JBI_RM_PERSP) {
-        memcpy(rec, r, sizeof *r);
-        store_planes(rec, &r->persp, 1);
-        return HTRI_WORDS;
+        int depth = r->d.mode & JBI_RM_ZINTERP;
+        uint32_t words;
+
+        memcpy(rec, r, depth ? sizeof *r : TRI_HEAD * 4);
+        words = store_planes(rec, &r->persp, 1);
+        return depth ? HTRI_WORDS : words;
     }
     if ((r->d.mode & JBI_RM_Q16) && !force_wide) {
         uint32_t words = r->d.mode & JBI_RM_ZINTERP ? HTRI_WORDS : HAFFINE_WORDS;
@@ -1177,13 +1190,8 @@ static uint64_t tiled_weight(const jbi_vk *s, const uint32_t *rec, int scaled)
     zinterp = (d.mode & JBI_RM_ZINTERP) != 0;
     if (!persp && !zinterp)
         return 1;
-    if (persp) {
-        size_t off = scaled ? offsetof(jbi_htri_rec, persp) : offsetof(jbi_tri_rec, persp);
-        jbi_persp_rec pr;
-
-        memcpy(&pr, (const uint8_t *)rec + off, sizeof pr);
-        w = tiled_span_weight(pr.span);
-    }
+    if (persp)
+        w = tiled_span_weight((int)rec[TRI_HEAD + 1]);
     if (zinterp) {
         jbi_depth_rec zr;
 

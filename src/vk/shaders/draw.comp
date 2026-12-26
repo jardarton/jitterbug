@@ -160,11 +160,8 @@ const bool DEPTH = true;
 #else
 const bool DEPTH = false;
 #endif
-// jbi_tri_rec's perspective record (draw.c checks it).
-#define TRI_PERSP 62u
-// First plane after either triangle's draw state and edges.
+// First word after either triangle's draw state and edges.
 #define TRI_HEAD 30u
-#define HT_PERSP 98u
 
 // jbi_dither_matrix (src/soft/raster.c), row-major.
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
@@ -601,26 +598,19 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     return xl < xr;
 }
 
-// With PERSP_NARROW, draw.c stores floor(P / 256) in the low
-// two words of each coefficient. The high products contribute
-// just their low words to the sum modulo 2^64.
-#define PERSP_NARROW 33u
+// A packed perspective record at p (draw.c, store_planes).
+// Count, span, five packed attributes and the narrow flag, then
+// the planes W, U, V and optionally R, G, B, in order.
+#define PERSP_PLANES 8u
+#define PERSP_NARROW 7u
+
+// Each narrow coefficient has two words after removing a factor 256.
 uint64_t read_narrow(uint q, uint x, uint y)
 {
-    const uint w = SCALED ? 4u : 3u;
-    uint hi = staging[q + 1u] + x * staging[q + w + 1u] + y * staging[q + 2u * w + 1u];
+    uint hi = staging[q + 1u] + x * staging[q + 3u] + y * staging[q + 5u];
+    uint64_t lo = staging[q] + uint64_t(x) * staging[q + 2u] + uint64_t(y) * staging[q + 4u];
 
-    return plane_word_sum(q, x, y) + (uint64_t(hi) << 32);
-}
-
-uint plane_offset(uint p, uint k)
-{
-#ifdef JB_SCALED
-    uint q = k == 0u ? p : p - HT_PERSP + TRI_HEAD + (k - 1u) * 12u;
-#else
-    uint q = p - TRI_PERSP + (k < 3u ? TRI_HEAD + k * 9u : 61u + (k - 3u) * 9u);
-#endif
-    return q;
+    return lo + (uint64_t(hi) << 32);
 }
 
 // Both exact endpoints are covered pixels. The spans use the same
@@ -630,19 +620,21 @@ uint plane_offset(uint p, uint k)
 // loop. The bias and both limits are exact at that precision.
 uint plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, bool narrow)
 {
-    uint off = plane_offset(p, uint(k + 1));
-    uint64_t n = narrow ? read_narrow(off, x, y) >> (s - 8) : persp_norm(read_plane(off, x, y), s);
+    uint first = p + PERSP_PLANES, i = uint(k + 1);
+    uint64_t n = narrow ? read_narrow(first + 6u * i, x, y) >> (s - 8)
+                        : persp_norm(read_plane(first + (SCALED ? 12u : 9u) * i, x, y), s);
     uint q = persp_quot(n, mn, r);
-    int a = persp_attr(p, 0, k + 1), b = persp_attr(p, 1, k + 1), c = persp_attr(p, 2, k + 1);
+    uint attr = staging[p + 2u + uint(k)];
+    uint a = attr & 255u, b = (attr >> 8) & 255u, c = (attr >> 16) & 255u;
 
-    return clamp(q + 64u, uint(min(min(a, b), c)) << 22, uint(max(max(a, b), c)) << 22);
+    return clamp(q + 64u, min(min(a, b), c) << 22, max(max(a, b), c) << 22);
 }
 
 void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
                  out uint r)
 {
     bool narrow = staging[p + PERSP_NARROW] != 0u;
-    uint off = plane_offset(p, 0u);
+    uint off = p + PERSP_PLANES;
 
     if (narrow) {
         uint64_t m = read_narrow(off, x, y);
@@ -661,7 +653,7 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
     q[0] = plane_value(p, 0, x, y, s, mn, r, narrow);
     q[1] = plane_value(p, 1, x, y, s, mn, r, narrow);
     q[2] = q[3] = q[4] = 0u;
-    if (rec_int(p, PERSP_COUNT) > 2) {
+    if (rec_int(p, 0u) > 2) {
         q[2] = plane_value(p, 2, x, y, s, mn, r, narrow);
         q[3] = plane_value(p, 3, x, y, s, mn, r, narrow);
         q[4] = plane_value(p, 4, x, y, s, mn, r, narrow);
@@ -711,7 +703,7 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
                    inout int64_t step[5], out int next, inout bool held, inout uint ends[5],
                    uint zp, bool zon, inout zrun z)
 {
-    int span = rec_int(p, PERSP_SPAN);
+    int span = rec_int(p, 1u);
     int s0 = xl + ((x - xl) / span) * span;
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
@@ -847,7 +839,7 @@ void apply_tri(uint base, int y, int x0)
     for (int x = lo; x < hi;) {
 #ifdef JB_PERSP
         if (persp)
-            persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next, held, ends,
+            persp_segment(base + TRI_HEAD, 32, y, xl, xr, x, v, step, next, held, ends,
                           base + TRI_Z, zon, z);
         else
 #endif

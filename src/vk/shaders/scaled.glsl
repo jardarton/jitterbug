@@ -338,7 +338,7 @@ void apply_htri(uint base, int y, int x0)
         }
 
         for (int x = lo; x < hi;) {
-            persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends,
+            persp_segment(base + TRI_HEAD, HF, y, xl, xr, x, pv, pst, next, held, ends,
                           base + HTRI_Z, zon, z);
             for (int stop = min(next, hi); x < stop; ++x) {
                 htri_pixel_hf(base, x, y, x0, pv, fc, mode, gouraud, tdepth, semi_mode, set_mask,

@@ -167,7 +167,6 @@ static int page_coord(const jb_texture *t, int c, int origin)
  */
 static void split_vertex(const jbi_geom_vertex *g, const jb_texture *t, jbi_split_vertex *o)
 {
-    memset(o, 0, sizeof *o);
     o->x = g->x;
     o->y = g->y;
     o->qx = g->sx;
@@ -313,6 +312,7 @@ typedef struct par_worker {
     unsigned serial; /* the draw its copies below are for */
     jbi_gte g;
     jbi_geom_draw d;
+    jbi_geom_cache cache; /* the vertices it placed for this draw */
     unsigned notes;
 } par_worker;
 
@@ -472,6 +472,8 @@ static void par_work(void *ctx, int index, int first, int n)
         w->g = job->jb->api->scene.gte;
         w->d = *job->d;
         w->d.notes = &w->notes;
+        w->d.cache = &w->cache;
+        jbi_geom_cache_clear(&w->cache);
     }
     e.job = job;
     e.w = w;
@@ -626,6 +628,8 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     sink.fn = fn;
     sink.r = JB_OK;
     d.notes = &notes;
+    d.cache = &jb->api->placed;
+    jbi_geom_cache_clear(d.cache);
     for (i = 0; i < mesh->face_count; i++) {
         /* Each face one item of the frame's statistics, with what the
            pipeline found (api.h). */

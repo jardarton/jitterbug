@@ -2307,6 +2307,32 @@ static int console_diff(jb_context *jb, const jb_mesh *m, const jb_mat4 *model)
     return n;
 }
 
+static int same_texture(const jb_texture *a, const jb_texture *b)
+{
+    return a->page_x == b->page_x && a->page_y == b->page_y && a->depth == b->depth &&
+           a->clut_x == b->clut_x && a->clut_y == b->clut_y && a->u == b->u && a->v == b->v &&
+           a->width == b->width && a->height == b->height && a->repeat == b->repeat &&
+           a->id == b->id && a->owner == b->owner;
+}
+
+/* Whether one of quad p's GPU triangles (cyclic 0 1 3 and 1 3 2) is past the
+   GPU's extent limits, 1023 x 511. */
+static int quad_past_limits(const jbi_geom_poly *p)
+{
+    int t, i, j;
+
+    for (t = 0; t < 2; t++)
+        for (i = 0; i < 3; i++)
+            for (j = 0; j < i; j++) {
+                static const int tris[2][3] = {{0, 1, 3}, {1, 3, 2}};
+                const jbi_geom_vertex *a = &p->v[tris[t][i]], *b = &p->v[tris[t][j]];
+
+                if (iabs(a->x - b->x) > 1023 || iabs(a->y - b->y) > 511)
+                    return 1;
+            }
+    return 0;
+}
+
 /* Whether two records of the frame draw the same: every field but the
    place in the bucket, the ID and the flags told of the draw. */
 static int same_record(const jbi_record *a, const jbi_record *b)
@@ -2315,7 +2341,7 @@ static int same_record(const jbi_record *a, const jbi_record *b)
                   a->textured == b->textured && a->passes == b->passes && a->area == b->area &&
                   a->zclass == b->zclass && a->zexp == b->zexp && a->otz == b->otz &&
                   a->tw == b->tw && a->e3 == b->e3 && a->e4 == b->e4 &&
-                  memcmp(&a->tex, &b->tex, sizeof a->tex) == 0 &&
+                  same_texture(&a->tex, &b->tex) &&
                   a->sp.known == b->sp.known && a->sp.positions == b->sp.positions &&
                   a->sp.has_pattr == b->sp.has_pattr && a->sp.skip == b->sp.skip &&
                   memcmp(a->sp.v, b->sp.v, sizeof a->sp.v) == 0 &&
@@ -2337,7 +2363,8 @@ static int same_record(const jbi_record *a, const jbi_record *b)
  * always goes through the splitter; and a face beyond the frame, which
  * jbi_geom_draw.frame_only leaves out with its reason noted, against the
  * polygon it is without, which must record nothing for the same reasons.
- * Random faces in and around the frame, thin, flat and turned away too.
+ * Random faces in and around the frame, thin, flat and turned away too, and
+ * faces that end within a pixel or two of each side of it, at half pixels.
  */
 static void plain_faces(int mode)
 {
@@ -2354,13 +2381,15 @@ static void plain_faces(int mode)
     jbi_geom_draw d;
     char detail[200];
     uint32_t seed = 777;
-    int i, k, extent, w, h, bad = 0, plain = 0, beyond = 0, one_pass = 0, empty = 0;
+    int i, k, extent, w, h, bad = 0, plain = 0, beyond = 0, one_pass = 0, empty = 0, past = 0;
 
-#define NEXT(n) (int)((seed = seed * 1103515245u + 12345u) >> 16) % (n)
+#define NEXT(n) ((int)((seed = seed * 1103515245u + 12345u) >> 16) % (n))
     memset(&cfg, 0, sizeof cfg);
     cfg.width = 320;
     cfg.height = 240;
     cfg.geometry = mode;
+    cfg.scale = 2; /* the splitter goes by the precise positions too */
+    cfg.precise_vertices = 1;
     cfg.max_primitives = 3 * F;
     jb = must_create(&cfg);
     make_texture(jb, &tex[0]);
@@ -2385,7 +2414,6 @@ static void plain_faces(int mode)
         for (k = 1; k < 4; k++) /* often neighbours, so thin or flat */
             face[i].v[k] = (uint16_t)(i % 4 < 2 ? NEXT(V) : (face[i].v[k - 1] + NEXT(3)) % V);
     }
-#undef NEXT
     memset(mat, 0, sizeof mat);
     mat[1].texture = &tex[0];
     mat[1].blend = JB_BLEND_ADD;
@@ -2402,9 +2430,30 @@ static void plain_faces(int mode)
     m.faces = face;
     m.material_count = 4;
     m.materials = mat;
-    for (k = 0; k < 2; k++) {
-        jb_mat4 model = jb_mat4_translate(0.0f, 0.0f, k ? -700.0f : -300.0f);
+    for (k = 0; k < 3; k++) {
+        jb_mat4 model = jb_mat4_translate(0.0f, 0.0f, k == 0 ? -300.0f : k == 1 ? -700.0f : -512.0f);
 
+        if (k == 2) { /* a unit is half a pixel: vertices 0 to 1.5 pixels from a side */
+            jb_camera cam;
+
+            memset(&cam, 0, sizeof cam);
+            cam.target.z = -1.0f;
+            cam.projection = 256.0f;
+            check("plain faces: camera", jb_set_camera(jb, &cam), JB_OK);
+            for (i = 0; i < V; i++) {
+                int side = i % 4, off = NEXT(7) - 3, along = NEXT(400) - 200;
+
+                pos[i].x = (int16_t)(side == 0 ? off - 320 : side == 1 ? off + 320 : along);
+                pos[i].y = (int16_t)(side == 2 ? off - 240 : side == 3 ? off + 240 : along);
+                pos[i].z = 0;
+            }
+            for (i = 0; i < F; i++) {
+                int side = NEXT(4), j;
+
+                for (j = 0; j < 4; j++)
+                    face[i].v[j] = (uint16_t)(4 * NEXT(V / 4) + side);
+            }
+        }
         m.colors = k ? col : NULL;
         check("plain faces: mesh", jbi_geom_check_mesh(&m, "t", &extent, detail, sizeof detail),
               JB_OK);
@@ -2442,7 +2491,8 @@ static void plain_faces(int mode)
             if (ot->count - before != 2 * one) {
                 /* A quad past the GPU's limits is two triangles only as an
                    exact one: nothing to compare. */
-                bad += p[0].n != 4;
+                bad += p[0].n != 4 || !quad_past_limits(&p[0]);
+                past++;
                 continue;
             }
             if (one == 1) {
@@ -2461,7 +2511,9 @@ static void plain_faces(int mode)
         }
         jb_end_frame(jb);
     }
+#undef NEXT
     check("plain faces: as the splitter", bad, 0);
+    check("plain faces: most compared", past < plain / 10, 1);
     check("plain faces: some recorded", plain > 500, 1);
     check("plain faces: some in one output", one_pass > 0, 1);
     check("plain faces: some beyond the frame", beyond > 100, 1);
@@ -2504,7 +2556,7 @@ static void vertex_places(int mode, int scale, int threads, int records)
     uint32_t seed = 12345;
     int i, k, way, w = 0, h = 0, iw = 0, ih = 0;
 
-#define NEXT(n) (int)((seed = seed * 1103515245u + 12345u) >> 16) % (n)
+#define NEXT(n) ((int)((seed = seed * 1103515245u + 12345u) >> 16) % (n))
     for (i = 0; i < V; i++) {
         jb_gte_vec p, n;
 

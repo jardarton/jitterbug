@@ -84,6 +84,9 @@ layout(push_constant) uniform Push {
     int col1;    // to before col1
     uint shift;  // tiled: a bin's side, 1 << shift pixels of the plane (5 to 7)
     uint zw;     // DEPTH: the depth plane's pixels a row (depth.glsl)
+    int span;      // pixels between exact endpoints in this pass
+    uint span_rcp; // ceil(2^19 / span), for segment_start
+    uint step_rcp; // persp_step_rcp(span), for full segments
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -345,6 +348,14 @@ struct zrun {
     int st;
 };
 
+// x - xl < 2^13. The product is below 2^32 and its quotient is
+// high by less than 2^13 / 2^19 = 1/64, at most 1/span. Its floor
+// is therefore exactly floor((x - xl) / span).
+int segment_start(int xl, int x)
+{
+    return xl + int((uint(x - xl) * pc.span_rcp) >> 19) * pc.span;
+}
+
 #ifdef JB_DEPTH_EXPORT
 
 // The words of a record's depth part (draw.c checks them): after a
@@ -493,8 +504,8 @@ void zrun_set(inout zrun z, uint a, uint b, int len, uint c, int dx)
 void depth_segment(uint p, int y, int xl, int xr, int x, out int next, inout bool held,
                    inout zrun z)
 {
-    int span = rec_int(p, PERSP_SPAN);
-    int s0 = xl + ((x - xl) / span) * span;
+    int span = pc.span;
+    int s0 = segment_start(xl, x);
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
     uint a = z.b, b = 0u;
@@ -512,7 +523,7 @@ void depth_segment(uint p, int y, int xl, int xr, int x, out int next, inout boo
         b = a;
     int len = max(e - s0, 1);
 
-    zrun_set(z, a, b, len, persp_step_rcp(len), x - s0);
+    zrun_set(z, a, b, len, len == span ? pc.step_rcp : persp_step_rcp(len), x - s0);
     held = s1 < xr;
     next = s1;
 }
@@ -703,8 +714,8 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
                    inout int64_t step[5], out int next, inout bool held, inout uint ends[5],
                    uint zp, bool zon, inout zrun z)
 {
-    int span = rec_int(p, 1u);
-    int s0 = xl + ((x - xl) / span) * span;
+    int span = pc.span;
+    int s0 = segment_start(xl, x);
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
     int share = DEPTH && DEPTH_SHARE && zon ? rec_int(zp, ZD_SHARE) : 0;
@@ -753,7 +764,7 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     // exactly. The depth step still needs floor((2^32 - 1) / len).
     bool exact = (len & (len - 1)) == 0;
     int sh = findLSB(len);
-    uint c = exact ? 0xffffffffu >> sh : persp_step_rcp(len);
+    uint c = len == span ? pc.step_rcp : persp_step_rcp(len);
 
     for (int k = 0; k < 5; ++k) {
         // planes_at_w's order is u, v, r, g, b; v[]'s r, g, b, u, v.

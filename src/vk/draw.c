@@ -1255,6 +1255,25 @@ static uint32_t depth_zw(const jbi_vk *s, int scaled)
                : 0;
 }
 
+/* All triangles in a pass use that pass's configured perspective
+   span for attributes and depth. The two reciprocals for draw.comp
+   are ceil(2^19 / span) to find the segment and floor((2^32 - 1) /
+   span) for its step. Shifting the second right 13 gives the first
+   less one, including when the span is a power of two. */
+enum { DRAW_WORDS = 15 };
+_Static_assert(DRAW_WORDS * 4 <= JBI_VK_PUSH_BYTES, "draw.comp push constants");
+
+static void draw_params(const jbi_vk *s, int scaled, uint32_t *push)
+{
+    uint32_t span = (uint32_t)(scaled ? s->persp_span : s->persp_span_1x);
+    uint32_t step = UINT32_MAX / span;
+
+    push[11] = depth_zw(s, scaled);
+    push[12] = span;
+    push[13] = (step >> 13) + 1;
+    push[14] = step;
+}
+
 /* A dispatch that writes depths (depth_zw: the pass displayed, with depth
    export on and not paused) takes a DEPTH pipeline (draw.comp), so that
    fills too write their +INFINITY; every other takes one without, which a
@@ -1275,7 +1294,7 @@ static int draw_pipe(jbi_vk *s, int scaled, int persp, int serial)
 static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int scaled,
                             uint64_t work, int y0, int y1, int c0, int c1)
 {
-    uint32_t push[12], off;
+    uint32_t push[DRAW_WORDS], off;
 
     if (!jbi_vk_reserve_work(s, (size_t)words * 4, work, &off))
         return;
@@ -1291,7 +1310,7 @@ static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int 
     push[8] = (uint32_t)c0;
     push[9] = (uint32_t)c1;
     push[10] = 0;
-    push[11] = depth_zw(s, scaled);
+    draw_params(s, scaled, push);
     jbi_vk_dispatch(s, draw_pipe(s, scaled, rec_persp(rec), 1), push, sizeof push, 1, 1);
     ++s->serial_dispatches;
 }
@@ -1507,7 +1526,7 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
 static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint32_t heads,
                            uint32_t nheads)
 {
-    uint32_t push[12], n = scaled ? (uint32_t)s->scale : 1;
+    uint32_t push[DRAW_WORDS], n = scaled ? (uint32_t)s->scale : 1;
     int shift = jbi_vk_bin_shift((int)n);
     /* draw.comp's PART_SHIFT is 4 for the scaled perspective
        pipeline with workgroup storage, 3 otherwise. */
@@ -1524,7 +1543,7 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
     push[8] = 0;
     push[9] = 0;
     push[10] = (uint32_t)shift;
-    push[11] = depth_zw(s, scaled);
+    draw_params(s, scaled, push);
     jbi_vk_dispatch(s, draw_pipe(s, scaled, persp, 0), push, sizeof push, nheads,
                     1u << (2 * shift - GROUP_PIXELS_SHIFT - longer));
 }

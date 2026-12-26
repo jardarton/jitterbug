@@ -1317,22 +1317,18 @@ static uint32_t depth_zw(const jbi_vk *s, int scaled)
 }
 
 /* All triangles in a pass use that pass's configured perspective
-   span for attributes and depth. The two reciprocals for draw.comp
-   are ceil(2^19 / span) to find the segment and floor((2^32 - 1) /
-   span) for its step. Shifting the second right 13 gives the first
-   less one, including when the span is a power of two. */
-enum { DRAW_WORDS = 15 };
+   span for attributes and depth. The reciprocal ceil(2^19 / span)
+   finds the segment in draw.comp. */
+enum { DRAW_WORDS = 14 };
 _Static_assert(DRAW_WORDS * 4 <= JBI_VK_PUSH_BYTES, "draw.comp push constants");
 
 static void draw_params(const jbi_vk *s, int scaled, uint32_t *push)
 {
     uint32_t span = (uint32_t)(scaled ? s->persp_span : s->persp_span_1x);
-    uint32_t step = UINT32_MAX / span;
 
     push[11] = depth_zw(s, scaled);
     push[12] = span;
-    push[13] = (step >> 13) + 1;
-    push[14] = step;
+    push[13] = ((1u << 19) - 1) / span + 1;
 }
 
 /* A dispatch that writes depths (depth_zw: the pass displayed, with depth

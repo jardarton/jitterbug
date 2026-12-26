@@ -86,7 +86,6 @@ layout(push_constant) uniform Push {
     uint zw;     // DEPTH: the depth plane's pixels a row (depth.glsl)
     int span;      // pixels between exact endpoints in this pass
     uint span_rcp; // ceil(2^19 / span), for segment_start
-    uint step_rcp; // persp_step_rcp(span), for full segments
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -489,7 +488,7 @@ uint depth_tri_at(uint p, int x, int y)
 }
 
 // trunc(n / d) for |n| < 2^31 and 1 <= d <= 64, from c =
-// persp_step_rcp(d): persp_step's argument for a numerator under 2^32,
+// persp_step_rcp(d). As 0 < 2^32 / d - c <= 1,
 // floor(|n| c / 2^32) is floor(|n| / d) or one less, which the exact
 // remainder, in [0, 2d), says.
 int depth_step(int n, int d, uint c)
@@ -546,7 +545,7 @@ void depth_segment(uint p, int y, int xl, int xr, int x, out int next, inout boo
         b = a;
     int len = max(e - s0, 1);
 
-    zrun_set(z, a, b, len, len == span ? pc.step_rcp : persp_step_rcp(len), x - s0);
+    zrun_set(z, a, b, len, persp_step_rcp(len), x - s0);
     held = s1 < xr;
     next = s1;
 }
@@ -686,9 +685,8 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
 // from xl; x's segment starts at s0, and its other end e is s0 + span, or
 // xr - 1 for the last; with A and B the exact values there, each value is
 // A + (x - s0) trunc((B - A) / (e - s0)), which v[] gets (r, g, b, u, v)
-// with the steps (persp_step, from the reciprocal of e - s0, one 32-bit
-// division, persp_step_rcp), and *next the first pixel of the next
-// segment.
+// with the steps (persp_step, from the reciprocal of e - s0) and
+// *next the first pixel of the next segment.
 //
 // The exact values (planes_at_w) are the costly part. A segment's B is
 // kept for the next one's A, as soft's persp_span keeps it (a = b): on
@@ -763,17 +761,15 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     }
     // e - s0 is at most the span, 64 (JBI_PERSP_SPAN_MAX), and B - A under
     // 2^30 in magnitude at 22 fractional bits, so their difference
-    // fits an int. Restore the low zero bits before dividing to give
-    // persp_step its original input, under 2^48 in magnitude. A
-    // segment of one pixel (e = s0, B = A) divides 0 by 1, for steps of 0;
-    // so every attribute divides by the same length, from one reciprocal.
+    // fits an int. A segment of one pixel (e = s0, B = A) divides 0
+    // by 1, giving steps of 0.
     int len = max(e - s0, 1);
     // For lengths 1, 2, 4, ..., 64 the low frac - 22 zero bits
     // cover the entire divisor. Even a negative difference divides
     // exactly. The depth step still needs floor((2^32 - 1) / len).
     bool exact = (len & (len - 1)) == 0;
     int sh = findLSB(len);
-    uint c = len == span ? pc.step_rcp : persp_step_rcp(len);
+    uint64_t inv = persp_inv[len - 1];
 
     for (int k = 0; k < 5; ++k) {
         // planes_at_w's order is u, v, r, g, b; v[]'s r, g, b, u, v.
@@ -786,11 +782,11 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         // and the result fits in 49 signed bits. Writing the shift
         // directly also avoids a variable 64-bit multiply on radv.
         step[j] = exact ? jbi_w_from_u64(jbi_w_shl64(int64_t(delta), frac - 22 - sh))
-                        : persp_step(int64_t(delta) * (1L << (frac - 22)), len, c);
+                        : persp_step(delta, inv, frac);
         v[j] = jbi_w_addw64(start, jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
     }
     if (DEPTH && zon)
-        zrun_set(z, za, zb, len, c, x - s0);
+        zrun_set(z, za, zb, len, persp_step_rcp(len), x - s0);
     ends = b;
     held = s1 < xr;
     next = s1;

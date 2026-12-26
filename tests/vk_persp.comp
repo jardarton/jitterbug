@@ -10,7 +10,8 @@
 //   2 persp_quot: n in words 0-1, m in word 2; persp_recip(m) to word 38
 //     and the quotient to word 39. Below 2^39, persp_attr_quot also
 //     gives the quotient in word 40.
-//   3 persp_step: n in words 0-1, d in word 2; the quotient to words 38-39;
+//   3 persp_step: Q22 difference and length in words 0-1, steps for
+//     1x and scaled to words 38-41 and the depth reciprocal to word 42;
 //   4 persp_recip for every m in [pc.from, pc.from + 64 pc.per groups),
 //     pc.per a invocation, each checked by its exact remainder: word 0
 //     counts those wrong (atomically), word 1 holds the least of them;
@@ -215,9 +216,12 @@ void main()
         if (c[b + 1u] < 128u)
             c[b + 40u] = persp_attr_quot(n, c[b + 2u], r);
     } else if (pc.op == 3u) {
-        int d = int(c[b + 2u]);
+        int delta = int(c[b]), d = int(c[b + 1u]);
+        uint64_t r = persp_inv[d - 1];
 
-        put64(b + 38u, persp_step(jbi_w_join64(c[b], c[b + 1u]), d, persp_step_rcp(d)));
+        put64(b + 38u, persp_step(delta, r, 32));
+        put64(b + 40u, persp_step(delta, r, 40));
+        c[b + 42u] = persp_step_rcp(d);
     } else {
         int64_t r;
 

@@ -486,11 +486,9 @@ static void verify(int op, int rows)
  *     at the largest n and the least and greatest m, with exact integer
  *     quotients (each needs the correction), one below and one above,
  *     at random m;
- *   - persp_step, trunc(n / d), at every d from 1 to 64, for n of either
- *     sign at the largest magnitudes (2^48 - 1, 255 2^40), at the largest
- *     internal low part (d = 64, |n| = 65 2^24 - 1 and - 64), and exactly at
- *     multiples of d, one below and one above (the low part's quotient
- *     exactly an integer, which needs its correction), at random;
+ *   - persp_step for each length d from 1 to 64, both signs and both
+ *     precisions, at every residue modulo d near zero and the largest
+ *     magnitude, and at random. Check the depth reciprocal too.
  *   - divide.glsl's floor_div_est (the scaled line correction)
  *     given estimates at the edges of what it takes, within
  *     1 of the quotient: num / d exactly an integer j, with f j, the float
@@ -576,12 +574,14 @@ static void quot_case(u64 n, uint32_t m)
     c[2] = m;
 }
 
-static void step_case(i64 n, int d)
+static void step_case(int delta, int d)
 {
-    uint32_t *c = add_pcase();
+    for (int sign = -1; sign <= 1; sign += 2) {
+        uint32_t *c = add_pcase();
 
-    put_u64(c, (u64)n);
-    c[2] = (uint32_t)d;
+        c[0] = (uint32_t)(sign * delta);
+        c[1] = (uint32_t)d;
+    }
 }
 
 static void build_persp_divisions(int op)
@@ -631,42 +631,18 @@ static void build_persp_divisions(int op)
         return;
     }
     for (int d = 1; d <= 64; ++d) {
-        static const i64 big[] = {((i64)1 << 48) - 1, 255 * ((i64)1 << 40), ((i64)1 << 24) - 1,
-                                  (i64)1 << 24, 1, 0};
-
-        for (size_t i = 0; i < COUNT(big); ++i) {
-            step_case(big[i], d);
-            step_case(-big[i], d);
+        /* The largest rounding errors from the table are at the
+           largest differences. Include every possible fractional
+           quotient there, including the one nearest the next integer. */
+        for (int i = 0; i < d; ++i) {
+            step_case(i, d);
+            step_case((1 << 30) - 1 - i, d);
         }
-        if (d == 64) {
-            /* a = 64, b near 2^24: the high quotient one short, so x
-               = 2^24 (a - qa d) + b is its largest, 65 2^24 - 1, and the
-               low correction made there (65 2^24 - 64 = 64 (2^24 + 2^18 -
-               1), an exact quotient) */
-            static const i64 top[] = {65 * ((i64)1 << 24) - 1, 65 * ((i64)1 << 24) - 64};
-
-            for (size_t i = 0; i < COUNT(top); ++i) {
-                step_case(top[i], d);
-                step_case(-top[i], d);
-            }
-        }
-        for (int i = 0; i < 24; ++i) {
-            i64 k = (i64)below_u((((u64)1 << 48) - 2) / (u64)d) + 1, n = k * d;
-            /* the high part's remainder d - 1, the low part's as large as
-               it gets: (d - 1) 2^24 + 2^24 - 1 */
-            i64 hi = ((i64)below_u(((u64)1 << 24) / (u64)d) * d + d - 1);
-
-            if (hi >= (i64)1 << 24)
-                hi -= d;
-            step_case(n, d);
-            step_case(-n, d);
-            step_case(n - 1, d);
-            step_case(1 - n, d);
-            step_case(n + 1 < ((i64)1 << 48) ? n + 1 : n - 2, d);
-            step_case(hi * ((i64)1 << 24) + ((i64)1 << 24) - 1, d);
-            step_case(-(hi * ((i64)1 << 24) + ((i64)1 << 24) - 1), d);
-            step_case((i64)(next() >> 16) * (next() & 1 ? 1 : -1), d);
-        }
+        step_case(255 << 22, d);
+        step_case(d, d);
+        step_case(d + 1, d);
+        for (int i = 0; i < 48; ++i)
+            step_case((int)below_u(1u << 30), d);
     }
 }
 
@@ -730,7 +706,11 @@ static void verify_persp_divisions(int op)
             if (n < ((u64)1 << 39))
                 pcheck(c[40] == (uint32_t)((n << 22) / c[2]), op, i, "attribute");
         } else {
-            pcheck(s64(get_u64(c + 38)) == s64(get_u64(c)) / (i64)c[2], op, i, "exact");
+            i64 delta = (int32_t)c[0], d = c[1];
+
+            pcheck(s64(get_u64(c + 38)) == delta * (1 << 10) / d, op, i, "1x");
+            pcheck(s64(get_u64(c + 40)) == delta * (1 << 18) / d, op, i, "scaled");
+            pcheck(c[42] == UINT32_MAX / c[1], op, i, "depth reciprocal");
         }
     }
 }

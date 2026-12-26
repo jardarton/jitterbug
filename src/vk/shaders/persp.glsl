@@ -12,15 +12,14 @@
 // No 64-bit division, which a GPU makes a long run of 32-bit steps (radv
 // does: five of them a point and five a segment took the perspective
 // pipelines' every register, with over a thousand spills). Each quotient
-// comes instead from estimates corrected by an exact integer remainder:
+// uses a reciprocal, with an exact remainder where needed.
 //   - persp_recip: the reciprocal of M' a point, floor((2^62 - 1) / M'),
 //     from one float estimate and 32-bit integer products;
 //   - persp_attr_quot for covered attributes and persp_quot for depth
 //     and general points take that reciprocal and use 32-bit products
 //     and one correction (persp.h's step 4);
-//   - persp_step: a segment's steps (draw.comp's persp_segment) from the
-//     reciprocal of its length, one 32-bit division a segment, by two
-//     32-bit multiplies an attribute, and one correction.
+//   - persp_step: a segment's steps from a small table of reciprocals
+//     of all possible lengths, accurate enough to need no correction.
 // Each is the exact floor the division would give, for every input in
 // its bounds (each one's proof), on any device: the float ones under
 // Vulkan's precision rules alone (divide.glsl's floor_div_est
@@ -130,49 +129,45 @@ uint persp_attr_quot(uint64_t n, uint m, uint r)
     return rem >= m ? q + 1u : q;
 }
 
-// c = floor((2^32 - 1) / d), 1 <= d <= 64, for persp_step: a 32-bit
-// division, which persp_segment makes once a segment, for all five of its
-// attributes. It divides x = 2^32 - d, not the constant 2^32 - 1: Apple's
-// Metal compiler (macOS 27.3, Apple M4, under MoltenVK) gets a 32-bit
-// unsigned division wrong when its dividend is a constant just under 2^32
-// (0xfffffff0u to 0xffffffffu, of those tried) and its divisor is not a
-// constant: 0xffffffffu / d is 0xd555557e at d = 3, and 0xfffffffeu / d
-// one too many at d = 5, 15 and 17 (tests/vk_miscompile/metal_udiv.comp).
-// With x = q d + r, 0 <= r < d, 2^32 - 1 = q d + r + d - 1, so c = q + 1
-// when r > 0, else q.
+// For lengths d in [1, 64], ceil(2^54 / d). These are compile-time
+// constants. The table also avoids the run-time uint division that
+// Metal miscompiled on the M4 (tests/vk_miscompile/metal_udiv.comp).
+#define R(i) ((0x3fffffffffffffUL / (i)) + 1UL)
+const uint64_t persp_inv[64] = uint64_t[64](
+    R(1), R(2), R(3), R(4), R(5), R(6), R(7), R(8),
+    R(9), R(10), R(11), R(12), R(13), R(14), R(15), R(16),
+    R(17), R(18), R(19), R(20), R(21), R(22), R(23), R(24),
+    R(25), R(26), R(27), R(28), R(29), R(30), R(31), R(32),
+    R(33), R(34), R(35), R(36), R(37), R(38), R(39), R(40),
+    R(41), R(42), R(43), R(44), R(45), R(46), R(47), R(48),
+    R(49), R(50), R(51), R(52), R(53), R(54), R(55), R(56),
+    R(57), R(58), R(59), R(60), R(61), R(62), R(63), R(64)
+);
+#undef R
+
+// Depth's floor((2^32 - 1) / d). The subtraction gives
+// floor((2^54 - 1) / d), so the shift drops the last 22 places
+// of the same binary division.
 uint persp_step_rcp(int d)
 {
-    uint ud = uint(d), x = 0u - ud, q = x / ud;
-
-    return x - q * ud != 0u ? q + 1u : q;
+    return uint((persp_inv[d - 1] - 1UL) >> 22);
 }
 
-// trunc(n / d) for |n| < 2^48 and 1 <= d <= 64 (draw.comp's persp_segment:
-// the difference of two values held to [0, 255 2^40], over a segment's
-// length, at most its span), from c = persp_step_rcp(d): no 64-bit
-// division. trunc(n / d) is floor(|n| / d) with n's sign. As persp_quot's
-// r, c = 2^32 / d - t with 0 < t <= 1, so for 0 < x < 2^32
-//   floor(x c / 2^32) = floor(x / d - x t / 2^32)
-// is floor(x / d) or one less (x t / 2^32 in (0, 1)). |n| = 2^24 a + b (a,
-// b < 2^24), and qa = floor(a c / 2^32) leaves ra = a - qa d in [0, 2d),
-// uncorrected: |n| = 2^24 qa d + x with x = 2^24 ra + b, under 2^25 d <=
-// 2^31, so floor(|n| / d) = 2^24 qa + floor(x / d), and floor(x c / 2^32)
-// is floor(x / d) or one less, which the exact remainder x - qb d, in [0,
-// 2d), says.
-int64_t persp_step(int64_t n, int d, uint c)
+// For a Q22 endpoint difference delta, return the step at frac = 32
+// or 40 fractional bits. Let v = |delta| < 2^30, s = frac - 22 and
+// r = ceil(2^54 / d). Then v r / 2^(54-s) exceeds v 2^s / d by
+// less than 2^(30+18-54) = 1/64 <= 1/d. The latter is at least 1/d
+// below the next integer, so both floors agree. Restore the sign
+// after taking the floor to truncate towards zero.
+//
+// The final shift is at least 36. Drop the low word of the product
+// straight away, leaving at most 52 significant bits.
+int64_t persp_step(int delta, uint64_t r, int frac)
 {
-    uint64_t an = uint64_t(n < jbi_w_from32(0) ? -n : n);
-    uint ud = uint(d);
-    uint a = uint(an >> 24), b = uint(an) & 0xffffffu, qa, qb, lo;
+    uint v = uint(abs(delta)), hi, unused;
 
-    umulExtended(a, c, qa, lo);
-    uint x = (a - qa * ud) << 24 | b;
+    umulExtended(v, uint(r), hi, unused);
+    uint64_t q = (uint64_t(v) * uint(r >> 32) + hi) >> (54 - 32 - (frac - 22));
 
-    umulExtended(x, c, qb, lo);
-    if (x - qb * ud >= ud)
-        ++qb;
-
-    int64_t q = jbi_w_from_u64((uint64_t(qa) << 24) + uint64_t(qb));
-
-    return n < jbi_w_from32(0) ? -q : q;
+    return delta < 0 ? -int64_t(q) : int64_t(q);
 }

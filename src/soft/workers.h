@@ -57,6 +57,13 @@ int jbi_pool_grow(jbi_pool *p, int count);
    thread, and returns when all have finished. */
 void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx);
 
+/* Independent integer jobs. Call fn(ctx, i) exactly once for each
+   i in [0, count), in any order, on the caller and up to workers - 1
+   helpers. Each takes the next index when free. No allocation, floating
+   point environment changes or wait for helpers that have yet to start.
+   A NULL pool or one worker runs the indices in order on the caller. */
+void jbi_pool_for(jbi_pool *p, int workers, int count, void (*fn)(void *ctx, int i), void *ctx);
+
 /*
  * An ordered job: items 0..count-1, handed out in chunks of chunk items
  * (at least 1) to the calling thread and to those of the pool's first

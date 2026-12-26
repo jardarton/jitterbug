@@ -14,8 +14,9 @@
  * entries that a queued primitive may have written, or one that may write
  * texels or CLUT entries a queued primitive reads (both tracked in
  * 32x32-pixel tiles of the 1x VRAM). A flush runs the workers
- * (jbi_pool_run, workers.h): worker i of K rasterises, for every queued
- * primitive in order, the rows of bands i, i + K, ... in both passes.
+ * (jbi_pool_for, workers.h). Each of K jobs takes bands i, i + K, ...
+ * in both passes, rasterising every queued primitive there in order.
+ * A free worker can take the next job before another worker wakes.
  * Bands are 16 rows of the 1x VRAM and 16 rows of the scaled one. Each
  * pixel is written by one worker in list order, so the result does not
  * depend on the number of threads. A primitive that may read texels it
@@ -338,8 +339,6 @@ static void run_worker(void *ctx, int index)
     jbi_rows hi = {BAND_SHIFT, job->bands, index};
     int n = s->scale, i;
 
-    if (index >= job->bands) /* a bigger pool from an earlier configuration */
-        return;
     for (i = 0; i < job->count; ++i) {
         const jbi_prim *p = &s->queue[i];
 
@@ -364,7 +363,7 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
     job.skip_1x = e->fills_only_1x;
     job.bands = bands;
     if (bands > 1)
-        jbi_pool_run(s->pool, run_worker, &job);
+        jbi_pool_for(s->pool, bands, job.bands, run_worker, &job);
     else
         run_worker(&job, 0);
     s->queued = 0;

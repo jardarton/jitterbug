@@ -2,7 +2,7 @@
  * Worker threads for the software backend's parallel rasterisation
  * (workers.h).
  *
- * A job runs fn(ctx, i) on every worker i; the caller is worker 0. Jobs
+ * An ordinary job runs fn(ctx, i) on every worker i, caller 0. Jobs
  * come in bursts (each flush of the primitive queue, a few per frame), so
  * idle workers spin for a short while on the job counter before sleeping
  * on a condition variable, and the caller spins before sleeping while it
@@ -12,13 +12,15 @@
  * An ordered job (jbi_pool_ordered) is a job of another kind: the caller
  * hands out chunks of items through a counter and merges their results in
  * order, and a worker joins in only if it wakes while chunks are left.
- * Ordinary jobs have even generations and ordered ones odd: a worker that
+ * Independent integer jobs (jbi_pool_for) share that counter and
+ * entry protocol, without marks, a merge or floating-point state.
+ * Ordinary jobs have even generations and the others odd: a worker that
  * sees an odd generation counts itself in (active), and works only if
  * that very job is still open; the caller closes it when its items are
- * merged and then waits until no worker is inside it, so it never waits
+ * taken or merged and waits for the workers inside it, so it never waits
  * for a worker that has not started, and one that wakes after the job is
- * closed does nothing. Each worker computes in the caller's floating-point
- * environment (fegetenv when the job starts) and puts its own back after.
+ * closed does nothing. Workers on an ordered job use the caller's floating-point
+ * environment and restore their own afterwards.
  *
  * Built with JBI_NO_THREADS (CMake: JB_THREADS=OFF, as for the web build
  * unless JB_WASM_THREADS is on), the pool is the caller alone: it never
@@ -111,6 +113,14 @@ void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx)
 {
     (void)p;
     fn(ctx, 0);
+}
+
+void jbi_pool_for(jbi_pool *p, int workers, int count, void (*fn)(void *ctx, int i), void *ctx)
+{
+    (void)p;
+    (void)workers;
+    for (int i = 0; i < count; ++i)
+        fn(ctx, i);
 }
 
 int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
@@ -310,7 +320,7 @@ static void publish(jbi_pool *p, unsigned gen)
     ReleaseSRWLockExclusive(&p->lock);
 }
 
-static void ordered_worker(jbi_pool *p, int index, unsigned gen);
+static void sharing_worker(jbi_pool *p, int index, unsigned gen);
 
 static void finish_one(jbi_pool *p)
 {
@@ -346,7 +356,7 @@ static DWORD WINAPI worker_main(LPVOID arg)
         if (w_load_acq(&p->stop))
             break;
         if (gen & 1u) {
-            ordered_worker(p, w->index, gen);
+            sharing_worker(p, w->index, gen);
             continue;
         }
         p->job_fn(p->job_ctx, w->index);
@@ -569,7 +579,7 @@ static void publish(jbi_pool *p, unsigned gen)
     pthread_mutex_unlock(&p->lock);
 }
 
-static void ordered_worker(jbi_pool *p, int index, unsigned gen);
+static void sharing_worker(jbi_pool *p, int index, unsigned gen);
 
 static void finish_one(jbi_pool *p)
 {
@@ -607,7 +617,7 @@ static void *worker_main(void *arg)
         if (atomic_load_explicit(&p->stop, memory_order_acquire))
             break;
         if (gen & 1u) {
-            ordered_worker(p, w->index, gen);
+            sharing_worker(p, w->index, gen);
             continue;
         }
         p->job_fn(p->job_ctx, w->index);
@@ -759,21 +769,78 @@ static void ordered_chunks(jbi_pool *p, int index)
     }
 }
 
-/* A worker that saw the ordered job of generation gen: in only while that
+/* An independent job (o_work NULL): each index is taken once. */
+static void independent_items(jbi_pool *p)
+{
+    for (;;) {
+        unsigned i = at_add(&p->next, 1);
+
+        if (i >= (unsigned)p->o_count)
+            return;
+        p->job_fn(p->job_ctx, (int)i);
+    }
+}
+
+/* A worker that saw a shared job of generation gen: in only while that
    job is open (the caller waits for active to fall to 0 after closing
    it), and only as one of its first o_workers workers. */
-static void ordered_worker(jbi_pool *p, int index, unsigned gen)
+static void sharing_worker(jbi_pool *p, int index, unsigned gen)
 {
     at_add_sc(&p->active, 1);
     if (at_load_sc(&p->open) == gen && index < p->o_workers) {
-        fenv_t own;
+        if (p->o_work == NULL) {
+            independent_items(p);
+        } else {
+            fenv_t own;
 
-        fegetenv(&own);
-        fesetenv(&p->env);
-        ordered_chunks(p, index);
-        fesetenv(&own);
+            fegetenv(&own);
+            fesetenv(&p->env);
+            ordered_chunks(p, index);
+            fesetenv(&own);
+        }
     }
     at_add(&p->active, (unsigned)-1);
+}
+
+static void close_job(jbi_pool *p)
+{
+    at_store_sc(&p->open, 0);
+    if (at_load_sc(&p->active) != 0) {
+        /* Workers inside are finishing one item or chunk; one that comes in
+           from now on finds the job closed. */
+        int spins = 0;
+
+        do {
+            if (spins < SPIN) {
+                ++spins;
+                cpu_relax();
+            } else {
+                yield_now();
+            }
+        } while (at_load(&p->active) != 0);
+    }
+}
+
+void jbi_pool_for(jbi_pool *p, int workers, int count, void (*fn)(void *ctx, int i), void *ctx)
+{
+    unsigned gen;
+
+    if (p == NULL || p->count <= 1 || workers <= 1 || count <= 1) {
+        for (int i = 0; i < count; ++i)
+            fn(ctx, i);
+        return;
+    }
+    p->job_fn = fn;
+    p->job_ctx = ctx;
+    p->o_workers = workers < p->count ? workers : p->count;
+    p->o_count = count;
+    p->o_work = NULL;
+    at_store(&p->next, 0);
+    gen = next_generation(p, 1);
+    at_store_sc(&p->open, gen);
+    publish(p, gen);
+    independent_items(p);
+    close_job(p);
 }
 
 /* Room for n chunk marks (kept between jobs); 0 without memory. */
@@ -889,21 +956,7 @@ int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
         }
     }
     at_store(&p->halt, 1);
-    at_store_sc(&p->open, 0);
-    if (at_load_sc(&p->active) != 0) {
-        /* Workers inside are finishing a chunk at most; one that comes in
-           from now on finds the job closed. */
-        int spins = 0;
-
-        do {
-            if (spins < SPIN) {
-                ++spins;
-                cpu_relax();
-            } else {
-                yield_now();
-            }
-        } while (at_load(&p->active) != 0);
-    }
+    close_job(p);
     return stopped;
 }
 

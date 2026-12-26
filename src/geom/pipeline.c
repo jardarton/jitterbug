@@ -1009,6 +1009,12 @@ static uint32_t tinted(uint32_t color, uint32_t tint)
     return out;
 }
 
+/* Zero selects neutral modulation, JB_TINT_BLACK has zero RGB. */
+static inline uint32_t base_color(const jb_material *mat)
+{
+    return mat->color == 0 ? 0x808080u : mat->color & 0xffffffu;
+}
+
 /* Gathers the face's vertices in the Z order; returns their count. With
    placed not 0 without their positions (gv, fp), which are placed. */
 static JBI_ALWAYS_INLINE int gather_any(const jbi_geom_draw *d, const jb_mesh *m,
@@ -1017,7 +1023,7 @@ static JBI_ALWAYS_INLINE int gather_any(const jbi_geom_draw *d, const jb_mesh *m
 {
     static const int zorder[4] = {0, 1, 3, 2};
     int n = f->vertices == 4 ? 4 : 3, k, normal_done = 0; /* checked: 3 or 4 */
-    uint32_t base = mat->color == 0 ? 0x808080u : mat->color & 0xffffffu; /* JB_TINT_BLACK: 0 */
+    uint32_t base = base_color(mat);
     jb_gte_vec flat = {0, 0, 0};
 
     for (k = 0; k < n; k++) {
@@ -1582,9 +1588,8 @@ void jbi_geom_cache_clear(jbi_geom_cache *c)
 /* The mesh's vertex i placed, from the draw's cache or into it; into own
    without one, or where its place holds one of the face's vertices before
    it, t's first k. */
-static const jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh *m, int i,
-                                           const jbi_geom_placed *const *t, int k,
-                                           jbi_geom_placed *own)
+static jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh *m, int i,
+                                     jbi_geom_placed *const *t, int k, jbi_geom_placed *own)
 {
     const jb_gte_vec *p = &m->positions[i];
 
@@ -1601,6 +1606,7 @@ static const jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh
             own = place;
         }
     }
+    own->color_key = 0;
     if (d->mode == JB_GEOMETRY_GTE)
         place_gte(d, p->x * (1 << d->shift), p->y * (1 << d->shift), p->z * (1 << d->shift), own);
     else
@@ -1653,37 +1659,81 @@ static uint32_t color_gte(const jbi_geom_draw *d, uint32_t color, const int32_t 
     return out;
 }
 
-/* A polygon's vertices' colours and texel coordinates, once placed: fv in
-   the Z order. The light is worked out again only where the normal
-   changes (a flat face has one). */
-static void color_exact(const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
-                        const jbi_geom_placed *const *t, int n, jbi_geom_poly *out)
+typedef struct lighting {
+    int32_t gte[3];
+    float f[3];
+} lighting;
+
+static JBI_ALWAYS_INLINE void light_normal(const jbi_geom_draw *d, const jb_gte_vec *nrm,
+                                           lighting *l)
 {
-    int gte = d->mode == JB_GEOMETRY_GTE, lit = !mat->unlit, k;
-    int32_t light[3] = {0, 0, 0};
-    float flight[3] = {0.0f, 0.0f, 0.0f};
+    if (d->mode == JB_GEOMETRY_GTE)
+        light_gte(d, nrm, l->gte);
+    else
+        light_float(d, (float)nrm->x, (float)nrm->y, (float)nrm->z, l->f);
+}
+
+static JBI_ALWAYS_INLINE uint32_t vertex_color(const jbi_geom_draw *d, uint32_t color,
+                                               const lighting *l, const jbi_geom_placed *p)
+{
+    double c[3];
+
+    if (l == NULL && !d->fog)
+        return color;
+    if (d->mode == JB_GEOMETRY_GTE)
+        return color_gte(d, color, l != NULL ? l->gte : NULL, p->ir0);
+    unpack(color, c);
+    return color_float(d, c, l != NULL ? l->f : NULL, p->p[2]);
+}
+
+/* An exact mesh vertex with its own normal, or unlit. Its colour,
+   normal, tint, lights and fog are fixed for the draw. The material
+   can change the base colour (when the mesh has none) and lighting,
+   so keep those with the result. Zero marks a newly placed vertex.
+   Flat normals depend on the face and always take color_exact. */
+static void color_cached(const jbi_geom_draw *d, const jb_material *mat, const jb_mesh *m,
+                         const jb_mesh_face *f, jbi_geom_placed *const *t, int n,
+                         jbi_geom_poly *out)
+{
+    uint32_t base = m->colors == NULL ? base_color(mat) : 0;
+    uint32_t key = base | (mat->unlit ? 0x1000000u : 0x2000000u);
+    int k;
+
+    for (k = 0; k < n; k++) {
+        int j = zpos(n, k), i = f->v[j];
+        jbi_geom_vertex *v = &out->v[j];
+        jbi_geom_placed *p = t[k];
+
+        if (p->color_key != key) {
+            uint32_t color = tinted(m->colors != NULL ? m->colors[i] : base, d->tint);
+            lighting l;
+
+            if (!mat->unlit)
+                light_normal(d, &m->normals[i], &l);
+            p->color = vertex_color(d, color, mat->unlit ? NULL : &l, p);
+            p->color_key = key;
+        }
+        v->color = v->pcolor = p->color;
+        v->u = v->pu = m->uv != NULL ? m->uv[2 * i] : 0;
+        v->v = v->pv = m->uv != NULL ? m->uv[2 * i + 1] : 0;
+    }
+}
+
+/* The remaining exact faces: fv in the Z order. Only work out the
+   light again when the normal changes (a flat face has one). */
+static void color_exact(const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
+                        jbi_geom_placed *const *t, int n, jbi_geom_poly *out)
+{
+    lighting l = {0};
+    int k;
 
     for (k = 0; k < n; k++) {
         jbi_geom_vertex *v = &out->v[zpos(n, k)];
-        const jb_gte_vec *nrm = &fv[k].normal, *last = &fv[k > 0 ? k - 1 : 0].normal;
+        const jb_gte_vec *a = &fv[k].normal, *b = &fv[k > 0 ? k - 1 : 0].normal;
 
-        if (lit && (k == 0 || nrm->x != last->x || nrm->y != last->y || nrm->z != last->z)) {
-            if (gte)
-                light_gte(d, nrm, light);
-            else
-                light_float(d, (float)nrm->x, (float)nrm->y, (float)nrm->z, flight);
-        }
-        if (!lit && !d->fog) {
-            v->color = fv[k].color;
-        } else if (gte) {
-            v->color = color_gte(d, fv[k].color, lit ? light : NULL, t[k]->ir0);
-        } else {
-            double c[3];
-
-            unpack(fv[k].color, c);
-            v->color = color_float(d, c, lit ? flight : NULL, t[k]->p[2]);
-        }
-        v->pcolor = v->color;
+        if (!mat->unlit && (k == 0 || a->x != b->x || a->y != b->y || a->z != b->z))
+            light_normal(d, a, &l);
+        v->color = v->pcolor = vertex_color(d, fv[k].color, mat->unlit ? NULL : &l, t[k]);
         v->u = v->pu = fv[k].u;
         v->v = v->pv = fv[k].v;
     }
@@ -1725,7 +1775,7 @@ static JBI_ALWAYS_INLINE s64 corner_area(const jbi_geom_placed *a, const jbi_geo
 
 /* Twice the signed area, front faces negative. For a quad whose first
    triangle is empty, cyclic 1 2 3 is 1 3 2 in the Z order. */
-static JBI_ALWAYS_INLINE s64 face_area(const jbi_geom_placed *const *t, int n, int kind)
+static JBI_ALWAYS_INLINE s64 face_area(jbi_geom_placed *const *t, int n, int kind)
 {
     s64 a = corner_area(t[0], t[1], t[2], kind);
 
@@ -1733,7 +1783,7 @@ static JBI_ALWAYS_INLINE s64 face_area(const jbi_geom_placed *const *t, int n, i
 }
 
 /* Stop as soon as no one side excludes all the vertices. */
-static JBI_ALWAYS_INLINE int corners_beyond(const jbi_geom_placed *const *t, int n, int kind,
+static JBI_ALWAYS_INLINE int corners_beyond(jbi_geom_placed *const *t, int n, int kind,
                                             int w, int h)
 {
     int sides = 15, k;
@@ -1756,7 +1806,7 @@ static JBI_ALWAYS_INLINE int corners_beyond(const jbi_geom_placed *const *t, int
  * polygon past the GPU's extent limits, which goes there as two triangles,
  * is left to it).
  */
-static int face_outputs(const jbi_geom_draw *d, const jbi_geom_placed *const *t, int n,
+static int face_outputs(const jbi_geom_draw *d, jbi_geom_placed *const *t, int n,
                         int double_sided)
 {
     const int one = JBI_GEOM_SUBPIXEL;
@@ -1801,7 +1851,7 @@ static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_m
                 jbi_geom_poly out[2])
 {
     int gte = d->mode == JB_GEOMETRY_GTE, exact = 1, k;
-    const jbi_geom_placed *t[4] = {NULL}; /* n is 3 or 4 */
+    jbi_geom_placed *t[4] = {NULL}; /* n is 3 or 4 */
     jbi_geom_placed own[4];
     fvert mine[4];
     s64 sum = 0;
@@ -1870,6 +1920,10 @@ static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_m
         out[0].bucket = bucket_otz(d, otz_of(d, sum, n), &out[0].otz);
     }
     if (fv == NULL) {
+        if (mat->unlit || m->normals != NULL) {
+            color_cached(d, mat, m, f, t, n, &out[0]);
+            return 1;
+        }
         gather_any(d, m, f, mat, mine, 1);
         fv = mine;
     }

@@ -719,7 +719,12 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     // segment of one pixel (e = s0, B = A) divides 0 by 1, for steps of 0;
     // so every attribute divides by the same length, from one reciprocal.
     int len = max(e - s0, 1);
-    uint c = persp_step_rcp(len);
+    // For lengths 1, 2, 4, ..., 64 the low frac - 22 zero bits
+    // cover the entire divisor. Even a negative difference divides
+    // exactly. The depth step still needs floor((2^32 - 1) / len).
+    bool exact = (len & (len - 1)) == 0;
+    int sh = findLSB(len);
+    uint c = exact ? 0xffffffffu >> sh : persp_step_rcp(len);
 
     for (int k = 0; k < 5; ++k) {
         // planes_at_w's order is u, v, r, g, b; v[]'s r, g, b, u, v.
@@ -728,7 +733,8 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         int delta = int(b[k]) - int(a[k]);
         int64_t start = int64_t(a[k]) << (frac - 22);
 
-        step[j] = persp_step(int64_t(delta) * (1L << (frac - 22)), len, c);
+        step[j] = exact ? int64_t(delta) * (1L << (frac - 22 - sh))
+                        : persp_step(int64_t(delta) * (1L << (frac - 22)), len, c);
         v[j] = jbi_w_addw64(start, jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
     }
     if (DEPTH && zon)

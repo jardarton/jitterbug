@@ -670,9 +670,16 @@ AFFINE_VARIANTS(AFFINE_FN, 1)
     GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
 #define WIDE_FN(D, G, R, S, T, N) ROW_FN(wide_affine, WIDE, D, G, R, S, T, N)
 WIDE_VARIANTS(WIDE_FN, 1)
-#define Q16_FN(D, G, R, S, T, N) ROW_FN(q16_affine, WIDE, D, G, R, S, T, N)
+#define Q16_FN(D, G, R, S, T, N)                                                       \
+    static WIDE void q16_affine_##N##_##D##_##G##R##S##T(                              \
+        const jbi_vspan *c, int y, int x, int x1, const int64_t *a, uint32_t *zrow)    \
+    {                                                                                  \
+        if (!q16_affine(c, y, x, x1, a, zrow, D, G, R, S, T, N))                       \
+            wide_affine_1_##D##_##G##R##S##T(c, y, x, x1, a, zrow);                    \
+    }
 WIDE_VARIANTS(Q16_FN, 0)
 WIDE_VARIANTS(Q16_FN, 1)
+WIDE_VARIANTS(Q16_FN, 2)
 #endif
 
 static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
@@ -682,11 +689,14 @@ static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
 #ifdef WIDE
     if ((d->mode & JBI_RM_GOURAUD) && !(d->tpx & 1) && have_wide()) {
         if (n == 1 || (d->mode & JBI_RM_Q16)) {
-            switch (key) {
+            int pass = n == 1 ? Q16_1X : (n & (n - 1)) == 0 ? Q16_DIRECT : Q16_RESCALED;
+
+            switch (3 * selector(d, d->depth) + pass) {
 #define Q16_CASE(D, G, R, S, T, N) \
-    case 2 * SELECTOR(D, G, R, S, T) + N: return q16_affine_##N##_##D##_##G##R##S##T;
+    case 3 * SELECTOR(D, G, R, S, T) + N: return q16_affine_##N##_##D##_##G##R##S##T;
                 WIDE_VARIANTS(Q16_CASE, 0)
                 WIDE_VARIANTS(Q16_CASE, 1)
+                WIDE_VARIANTS(Q16_CASE, 2)
 #undef Q16_CASE
             }
         }
@@ -764,6 +774,7 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
     c->flat[2] = jbi_v16_set1(d->b);
     c->set_mask = jbi_v16_set1(d->set_mask);
     c->dst = dst;
+    c->inv = jbi_v16_set1((0xffff + n) / n);
     c->width = JBI_VRAM_W * n;
     c->scale = n;
     c->depth = d->depth;
@@ -781,7 +792,6 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
         c->or_u = d->or_x & 0xff;
         c->and_v = d->and_y & 0xff;
         c->or_v = d->or_y & 0xff;
-        c->inv = jbi_v16_set1((0xffff + n) / n);
         c->and_uv = jbi_v16_set1(c->and_u | c->and_v << 8);
         c->or_uv = jbi_v16_set1(c->or_u | c->or_v << 8);
         c->page = vram + (size_t)d->tpy * JBI_VRAM_W;

@@ -522,7 +522,8 @@ static jbi_w128 hstep(i64 g, int n)
 
 /* For scales 2, 4 and 8 the steps are multiples of 2^25 in Q40.
    The low 24 bits of a starting value can never carry, so dropping
-   them gives exact integer parts throughout the row. Also require
+   them gives exact integer parts throughout the row. Other scales
+   can use 16.16 with a row test (affine_x86.h). For both, require
    gradients under 2^11 per 1x pixel. At covered points the unrounded
    plane is in [0,255], truncation of both gradients costs under one
    unit (1026 + 514 pixels at < 2^-12 each), and moving to the sample
@@ -539,7 +540,7 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     int textured = (flags & JBI_F_TEXTURED) != 0;
     int raw = textured && (flags & JBI_F_RAW);
     int persp = 0, wide = 0, dither, top, mid, bot, i;
-    int compact = (n & (n - 1)) == 0;
+    int compact = 1;
     i64 X[3], Y[3], area, cross, minx, maxx, x0, x1, y0, y1;
 
     if (flags & JBI_F_NO_SCALED)

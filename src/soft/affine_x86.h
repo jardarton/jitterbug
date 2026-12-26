@@ -1,26 +1,26 @@
 /* AVX-512 Gouraud rows with 16.16 steps. At 1x, the Q12
    gradients leave the low 16 bits of a Q32 value unchanged.
-   Above 1x, JBI_RM_Q16 gives the corresponding guarantees about
-   stepping and the signed clamp. All additions wrap, just as in
-   the 64-bit rows. Included by vspan.c. */
+   Above 1x, JBI_RM_Q16 bounds the values before the signed clamp.
+   All additions wrap, just as in the 64-bit rows. Included by vspan.c. */
+enum { Q16_1X, Q16_DIRECT, Q16_RESCALED };
+
 typedef struct {
     __m512i p, step;
 } Q16;
 
-static WIDE JBI_ALWAYS_INLINE Q16 q16_start(int64_t first, jbi_v64 s01, int scaled)
+static WIDE JBI_ALWAYS_INLINE Q16 q16_start(uint64_t first, uint64_t dx, int pass)
 {
-    int shift = scaled ? 24 : 16;
-    __m512i step = _mm512_set1_epi32((int)(jbi_v16_hi64(s01) >> shift));
+    int shift = pass ? 24 : 16;
+    __m512i step = _mm512_set1_epi32((int)(dx >> shift));
     __m512i i = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     Q16 q;
 
-    q.p = _mm512_add_epi32(_mm512_set1_epi32((int)((uint64_t)first >> shift)),
-                           _mm512_mullo_epi32(step, i));
+    q.p = _mm512_add_epi32(_mm512_set1_epi32((int)(first >> shift)), _mm512_mullo_epi32(step, i));
     q.step = _mm512_slli_epi32(step, 4);
     return q;
 }
 
-static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int k, int scaled)
+static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int k, int pass)
 {
     static const uint16_t high[32] = {1,  3,  5,  7,  9,  11, 13, 15, 17, 19, 21,
                                       23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43,
@@ -29,18 +29,37 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int 
     __m512i x = _mm512_permutex2var_epi16(q->p, _mm512_loadu_si512(high), next);
 
     q->p = _mm512_add_epi32(next, q->step);
-    if (!scaled)
+    if (!pass)
         return x;
+    /* Undo the factor of n for everything but sub-texels. The
+       reciprocal is exact up to 255 n (subtexels8). Above that,
+       even an overestimate clamps to the same high endpoint. */
+    if (pass == Q16_RESCALED && (k < 3 || c->depth != 15))
+        x = _mm512_mulhi_epu16(_mm512_max_epi16(x, _mm512_setzero_si512()),
+                               _mm512_broadcast_i32x4(c->inv));
     return _mm512_max_epi16(_mm512_min_epi16(x, _mm512_broadcast_i32x4(c->hi[k])),
                             _mm512_broadcast_i32x4(c->lo[k]));
 }
 
 /* A power-of-two scale puts the sub-texel in the low bits.
    Leave them unchanged when applying the window, add the scaled
-   page origin and wrap at the scaled VRAM edge. */
+   page origin and wrap at the scaled VRAM edge. At other scales
+   split and reassemble the coordinate as in sub_texel. */
 static WIDE JBI_ALWAYS_INLINE __m512i q16_coord(__m512i v, unsigned n, unsigned keep, unsigned set,
-                                                unsigned origin, unsigned size)
+                                                unsigned origin, unsigned size, int pass,
+                                                jbi_v16 inv)
 {
+    if (pass == Q16_RESCALED) {
+        __m512i m = _mm512_set1_epi16((short)n);
+        __m512i whole = _mm512_mulhi_epu16(v, _mm512_broadcast_i32x4(inv));
+        __m512i sub = _mm512_sub_epi16(v, _mm512_mullo_epi16(whole, m));
+
+        whole = _mm512_and_si512(whole, _mm512_set1_epi16((short)keep));
+        whole = _mm512_or_si512(whole, _mm512_set1_epi16((short)set));
+        whole = _mm512_add_epi16(whole, _mm512_set1_epi16((short)origin));
+        whole = _mm512_and_si512(whole, _mm512_set1_epi16((short)(size - 1)));
+        return _mm512_add_epi16(_mm512_mullo_epi16(whole, m), sub);
+    }
     __m512i x = _mm512_and_si512(v, _mm512_set1_epi16((short)((keep + 1) * n - 1)));
 
     x = _mm512_or_si512(x, _mm512_set1_epi16((short)(set * n)));
@@ -61,14 +80,14 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_gather(const jbi_vspan *c, __m512i xy,
 }
 
 static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i u, __m512i v,
-                                                    __mmask32 mask)
+                                                    __mmask32 mask, int pass)
 {
     static const uint16_t pairs[32] = {0,  32, 1,  33, 2,  34, 3,  35, 4,  36, 5,
                                        37, 6,  38, 7,  39, 8,  40, 9,  41, 10, 42,
                                        11, 43, 12, 44, 13, 45, 14, 46, 15, 47};
     unsigned n = (unsigned)c->scale;
-    __m512i x = q16_coord(u, n, c->and_u, c->or_u, c->tpx, JBI_VRAM_W);
-    __m512i y = q16_coord(v, n, c->and_v, c->or_v, c->tpy, JBI_VRAM_H);
+    __m512i x = q16_coord(u, n, c->and_u, c->or_u, c->tpx, JBI_VRAM_W, pass, c->inv);
+    __m512i y = q16_coord(v, n, c->and_v, c->or_v, c->tpy, JBI_VRAM_H, pass, c->inv);
     __m512i pos = _mm512_loadu_si512(pairs);
     __m512i lo = _mm512_permutex2var_epi16(x, pos, y);
     __m512i hi = _mm512_permutex2var_epi16(x, _mm512_add_epi16(pos, _mm512_set1_epi16(16)), y);
@@ -96,39 +115,60 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, 
     return reg_palette(c, id);
 }
 
-static WIDE JBI_ALWAYS_INLINE void q16_affine(const jbi_vspan *c, int y, int x, int x1,
-                                              const int64_t *a, uint32_t *zrow, int depth,
-                                              int gouraud, int raw, int semi, int dithered,
-                                              int scaled)
+/* For a scale n that does not divide 2^28, step every attribute
+   multiplied by n, as for sub-texels. The Q40 step s is floor(g
+   2^28 / n), so n s = g 2^28 - r with 0 <= r < n, for either sign.
+   Ignore -r only if all the subtractions up to the last pixel fit
+   in the low 28 bits of n times the starting value. The high bits
+   then step by g exactly, so the high word of the Q16 accumulator
+   gives the exact floor throughout. Otherwise return before writing
+   any pixels and let the general row draw it. */
+static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, int x1,
+                                             const int64_t *a, uint32_t *zrow, int depth,
+                                             int gouraud, int raw, int semi, int dithered, int pass)
 {
     uint16_t *row = c->dst + (size_t)y * (size_t)c->width;
     __m512i d = _mm512_setzero_si512();
     Q16 q[5];
     int count = depth ? 5 : 3;
-    int sub = depth == 15 && scaled;
+    int sub = depth == 15 && pass;
 
     (void)gouraud;
     for (int k = 0; k < count; ++k) {
-        int64_t first = sub && k >= 3 ? jbi_w_mulw64(a[k], c->scale) : a[k];
+        uint64_t first = (uint64_t)a[k], dx = jbi_v16_hi64(c->step[k].s01);
+        uint64_t n = (unsigned)c->scale;
 
-        q[k] = q16_start(first, c->step[k].s01, scaled);
+        if (pass == Q16_RESCALED || (sub && k >= 3))
+            first *= n;
+        if (pass == Q16_RESCALED) {
+            uint64_t low = (1u << 28) - 1u, r;
+
+            if (!sub || k < 3) /* sub-texel steps already include n */
+                dx *= n;
+            r = -dx & low;
+            if ((first & low) < r * (unsigned)(x1 - x - 1))
+                return 0;
+            dx += r;
+        }
+        q[k] = q16_start(first, dx, pass);
     }
     if (dithered)
-        d = wide_dither(scaled ? y / c->scale : y, x, scaled);
+        d = wide_dither(pass ? y / c->scale : y, x, pass);
     for (; x < x1; x += 32) {
         __mmask32 mask = x1 - x >= 32 ? UINT32_MAX : (1u << (x1 - x)) - 1u;
         __m512i t = _mm512_setzero_si512(), di = d;
 
         if (depth) {
-            __m512i u = q16_block(q + 3, c, 3, scaled);
-            __m512i v = q16_block(q + 4, c, 4, scaled);
+            __m512i u = q16_block(q + 3, c, 3, pass);
+            __m512i v = q16_block(q + 4, c, 4, pass);
 
-            t = sub ? q16_subtexels(c, u, v, mask) : q16_texels(c, u, v, mask, depth);
+            t = sub ? q16_subtexels(c, u, v, mask, pass) : q16_texels(c, u, v, mask, depth);
         }
-        if (dithered && scaled)
+        if (dithered && pass)
             di = wide_offsets(d, c->dither_col + x, mask);
-        wide_put(c, row + x, mask, zrow, x, t, q16_block(q, c, 0, scaled),
-                 q16_block(q + 1, c, 1, scaled), q16_block(q + 2, c, 2, scaled), di, depth != 0,
-                 raw, semi, dithered);
+        wide_put(c, row + x, mask, zrow, x, t, q16_block(q, c, 0, pass),
+                 q16_block(q + 1, c, 1, pass), q16_block(q + 2, c, 2, pass), di, depth != 0, raw,
+                 semi, dithered);
     }
+    return 1;
 }

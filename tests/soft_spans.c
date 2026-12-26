@@ -3,7 +3,7 @@
  * their scalar loops do. Both passes are compiled a second time with the
  * scalar loops alone (soft_spans_1x.c, soft_spans_hi.c), and random
  * triangles and rectangles are drawn by the library's copy and by that one
- * into identical VRAMs and depth planes, at 1x, 2x, 3x, 4x and 8x:
+ * into identical VRAMs and depth planes, at every scale:
  *   - of every depth, shading, blend and mask mode, with texture windows,
  *     cached palettes and CLUTs in VRAM, dithered, affine and
  *     perspective-correct with exact values 1 to 64 pixels apart, integer
@@ -417,6 +417,44 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
     return 0;
 }
 
+/* A Q40 unit either side of a colour boundary in the last pixel.
+   Its distance is enough for the remainder of the scaled step to
+   borrow from the next bit, even with the smallest nonzero gradient. */
+static int check_affine_ties(void)
+{
+    jbi_rec_draw d = {0};
+    uint16_t out[64];
+    jbi_vspan c;
+
+    d.mode = JBI_RM_GOURAUD | JBI_RM_Q16;
+    for (int n = 2; n <= 8; ++n) {
+        if (!jbi_vspan_setup(&c, &d, out, n, NULL, NULL, NULL, 0, 0))
+            return 1;
+        for (int sign = -1; sign <= 1; sign += 2) {
+            int64_t step = (sign * (1 << 28) - (sign < 0 ? n - 1 : 0)) / n;
+
+            for (int k = 0; k < 3; ++k) {
+                jbi_vspan_range(&c, k, 0, 255);
+                jbi_vspan_step(&c, k, step);
+            }
+            for (int error = -1; error <= 1; ++error) {
+                int64_t start = ((int64_t)80 << 40) - 32 * step + error;
+                int64_t a[5] = {start, start, start, 0, 0};
+
+                c.affine(&c, 0, 0, 33, a, NULL);
+                for (int x = 0; x <= 32; ++x) {
+                    if (out[x] != ((start + x * step) >> 43) * 0x421) {
+                        printf("FAIL affine tie at %dx, sign %d, error %d, x %d\n",
+                               n, sign, error, x);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 /* A step towards an integer from one Q22 unit on either side.
    A positive inexact step must still fall short in the last pixel.
    Check the sub-texel address at every scale against Q40 stepping. */
@@ -556,7 +594,7 @@ static int check_gradients(void)
         pass.scale = n;
         for (int k = 0; k <= 3; ++k) {
             for (int a = 247; a <= 249; ++a) {
-                int want = a < 248 && (n & (n - 1)) == 0;
+                int want = a < 248;
 
                 for (int v = 0; v < 3; ++v)
                     p.u.tri.v[v].r = ((v == 1 + (k & 1)) != (k >= 2)) ? a : 0;
@@ -588,6 +626,8 @@ int main(void)
     failures += run(3, 20000, vram);
     failures += run(8, 4000, vram);
     failures += run(4, 12000, vram);
+    for (int n = 5; n <= 7; ++n)
+        failures += run(n, 5000, vram);
 #if JBI_SIMD
     /* Give every available width the same rows, even on a CPU where
        the primitive test above always selects the widest. */
@@ -623,6 +663,7 @@ int main(void)
         }
     }
     free(out);
+    failures += check_affine_ties();
     failures += check_depth_values();
     failures += check_rounding();
 #endif

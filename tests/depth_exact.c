@@ -268,6 +268,37 @@ static void triangle_test(long long points)
         fail("triangle", "too few covered points");
 }
 
+/* Test both windings at every possible common W shift. A similar
+   magnitude is insufficient, as is matching only two of the weights. */
+static void share_test(void)
+{
+    for (int k = 0; k < 48; ++k) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            jbi_persp_rec p = {0};
+            jbi_depth_rec z = {0};
+
+            for (int i = 0; i < 3; ++i) {
+                p.zeta[i] = sign;
+                z.w.zeta[i] = sign * ((i64)1 << k);
+            }
+            ++checks;
+            if (jbi_depth_share_shift(&z, &p) != k)
+                fail("depth share", "missed an exact factor");
+            for (int i = 0; i < 3; ++i) {
+                ++checks;
+                z.w.zeta[i] += sign;
+                if (jbi_depth_share_shift(&z, &p) >= 0)
+                    fail("depth share", "accepted a different weight");
+                z.w.zeta[i] -= sign;
+            }
+            ++checks;
+            ++z.w.ddy[1];
+            if (jbi_depth_share_shift(&z, &p) >= 0)
+                fail("depth share", "accepted a different plane");
+        }
+    }
+}
+
 static void line_test(void)
 {
     char detail[160];
@@ -308,6 +339,7 @@ int main(int argc, char **argv)
         seed = strtoull(argv[2], NULL, 0) | 1;
     bits_test();
     triangle_test(points);
+    share_test();
     line_test();
     printf("depth_exact: %lld checks, %lld failures\n", checks, failures);
     return failures != 0;

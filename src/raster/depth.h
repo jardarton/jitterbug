@@ -105,6 +105,30 @@ static inline int jbi_depth_bitlen64(uint64_t v)
     return v == 0 ? 0 : 64 - jbi_w_clz64(v);
 }
 
+/* k where the depth plane is 2^k times the texture's W, or -1.
+   The only possible k is the difference in bit lengths. The depth
+   products are nonzero and below 2^48 in magnitude, the texture's
+   products below 2^62. Check the range before scaling each one. */
+static inline int jbi_depth_share_shift(const jbi_depth_rec *z, const jbi_persp_rec *p)
+{
+    const jbi_persp_rec *w = &z->w;
+    int64_t a = p->zeta[0], b = w->zeta[0];
+    int k;
+
+    if (w->xa != p->xa || w->ya != p->ya || w->span != p->span || !a || !b)
+        return -1;
+    k = jbi_depth_bitlen64((uint64_t)(b < 0 ? -b : b)) -
+        jbi_depth_bitlen64((uint64_t)(a < 0 ? -a : a));
+    if (k < 0 || k >= 48)
+        return -1;
+    for (int i = 0; i < 3; ++i)
+        if (w->d0[i] != p->d0[i] || w->ddx[i] != p->ddx[i] || w->ddy[i] != p->ddy[i] ||
+            !p->zeta[i] || p->zeta[i] > (INT64_MAX >> k) || p->zeta[i] < -(INT64_MAX >> k) ||
+            p->zeta[i] * ((int64_t)1 << k) != w->zeta[i])
+            return -1;
+    return k;
+}
+
 /*
  * v 2^-frac (v > 0) as binary32 bits, rounded to the nearest, ties to
  * even, and held to FLT_MIN..FLT_MAX: never 0 or infinite, which mean

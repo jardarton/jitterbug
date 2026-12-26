@@ -417,8 +417,20 @@ NAME(exact64)(NAME(Planes64) *p, int d, NAME(Values) lo, NAME(Values) hi, int co
     return q;
 }
 
+#ifndef FOUR_LANES
+/* Lane five in wide_run_z carries depth. Apply the same +64 bias
+   to both limits and remove it here, leaving the depth quotient
+   unbiased. The largest upper bound is (2^24 - 1) << 7. */
+static WIDE JBI_ALWAYS_INLINE int32_t depth_endpoint(V q)
+{
+    return _mm256_extract_epi32(_mm512_cvtepi64_epi32(q), 5) - 64;
+}
+#endif
+
 /* For four pixels the next store replaces the spare four lanes, or
-   the last block ignores them. Either span divides JBI_VCHUNK. */
+   the last block ignores them. Either span divides JBI_VCHUNK.
+   compact 0 uses the full planes, 1 the short ones and 2 the short
+   ones with shared depth. These are constants in the callers. */
 static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_persp *pp, int y,
                                               int x0, int x1, uint32_t *zrow, int span,
                                               int count, int compact)
@@ -429,9 +441,19 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
     NAME(Values) lo = NAME(limits)(pp->lo, count), hi = NAME(limits)(pp->hi, count), q;
     NAME(Planes) p, d;
     NAME(Planes64) small;
+#ifndef FOUR_LANES
+    int32_t points[JBI_VCHUNK / 4 + 1];
+#endif
 
     if (compact) {
         NAME(start64)(&small, c, x0 - pp->xa, y - pp->ya, count);
+#ifndef FOUR_LANES
+        if (compact == 2) {
+            small.n.v[0] = _mm512_mask_set1_epi64(small.n.v[0], 32, jbi_w_from_u64(c->plane.zn));
+            lo.v[0] = _mm512_mask_set1_epi64(lo.v[0], 32, (int64_t)c->plane.zlo + 64);
+            hi.v[0] = _mm512_mask_set1_epi64(hi.v[0], 32, (int64_t)c->plane.zhi + 64);
+        }
+#endif
         q = NAME(exact64)(&small, 0, lo, hi, count);
     } else {
         jbi_persp_row(pp, y, row);
@@ -443,6 +465,10 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
     }
     for (; x0 < x1; x0 += n) {
         n = x1 - x0 < JBI_VCHUNK ? x1 - x0 : JBI_VCHUNK;
+#ifndef FOUR_LANES
+        if (compact == 2)
+            points[0] = depth_endpoint(q.v[0]);
+#endif
         for (int i = 0; i < n; i += span) {
             int x = x0 + i, last = x1 - 1 - x;
             NAME(Values) a, step = {0}, t;
@@ -492,6 +518,8 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
                 jbi_v16_store(b.c[2] + i, blue);
             }
 #else
+            if (compact == 2 && last > 0)
+                points[i / span + 1] = depth_endpoint(t.v[0]);
             if (sub) {
                 V scale = SPLAT(c->scale);
 
@@ -545,6 +573,10 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
 #endif
         }
         c->shade(c, &b, b.texel, c->dst + (size_t)y * c->width, zrow, y / c->scale, x0, n);
+#ifndef FOUR_LANES
+        if (compact == 2)
+            wide_zpoints(c, points, zrow, x0, x1, n, span);
+#endif
     }
 }
 
@@ -580,6 +612,14 @@ static TARGET void NAME(run64)(const jbi_vspan *c, const jbi_persp *pp, int y, i
 {
     NAME(draw)(c, pp, y, x0, x1, zrow, 1);
 }
+
+#ifndef FOUR_LANES
+static TARGET void wide_run_z(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
+                              uint32_t *zrow)
+{
+    NAME(draw)(c, pp, y, x0, x1, zrow, 2);
+}
+#endif
 
 #undef MAX_GROUPS
 #undef GROUPS

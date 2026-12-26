@@ -906,8 +906,11 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
                                     (i64)r->d.y0 * 256 + 128 - 128 * (i64)t.n - r->ay);
             }
         }
-        if (t.persp)
+        if (t.persp) {
             vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
+            if (t.zinterp && jbi_vspan_share_depth(&vec, &t.zr, &r->persp))
+                t.zinterp = 0;
+        }
         s.vec = &vec;
     }
     hi_rows(&t, &s, rows, h, s.vec != NULL ? hspan_vec : hspan_fn(r->d.depth));

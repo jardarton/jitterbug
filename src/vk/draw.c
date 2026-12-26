@@ -784,25 +784,7 @@ static void pass_scaled(const jbi_vk *s, jbi_pass *ps)
  */
 static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *p)
 {
-    z->w.pad = 0;
-    if (s->no_depth_share || memcmp(z->w.d0, p->d0, sizeof p->d0) != 0 ||
-        memcmp(z->w.ddx, p->ddx, sizeof p->ddx) != 0 ||
-        memcmp(z->w.ddy, p->ddy, sizeof p->ddy) != 0 || z->w.xa != p->xa || z->w.ya != p->ya ||
-        z->w.span != p->span)
-        return;
-    /* |zeta_i| of the depth's is under 2^48 (depth.h) and the triangle's
-       at least 1, so k is at most 47; each product checked in range */
-    for (int k = 0; k < 48; ++k) {
-        int i = 0;
-
-        while (i < 3 && p->zeta[i] != 0 && p->zeta[i] <= (INT64_MAX >> k) &&
-               p->zeta[i] >= -(INT64_MAX >> k) && p->zeta[i] * ((int64_t)1 << k) == z->w.zeta[i])
-            ++i;
-        if (i == 3) {
-            z->w.pad = 1 + k;
-            return;
-        }
-    }
+    z->w.pad = s->no_depth_share ? 0 : 1 + jbi_depth_share_shift(z, p);
 }
 
 /* Anchor at (0, 0) so both multipliers on the device are unsigned

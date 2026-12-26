@@ -209,7 +209,9 @@ static int run(int n, int count, const uint16_t *vram1x)
     for (i = 0; i < (size_t)s.width; ++i)
         cols[i] = (uint8_t)((i / (size_t)n) & 3);
 
-    for (t = 0; t < count && failures < 10; ++t) {
+    int extra = n <= 3 ? 3000 : 500;
+
+    for (t = 0; t < count + extra && failures < 10; ++t) {
         int wide = next() % 16 == 0;
         int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
         int x = next() % 3 == 0   ? JBI_VRAM_W - w
@@ -226,7 +228,25 @@ static int run(int n, int count, const uint16_t *vram1x)
             rows.index = range(0, rows.count - 1);
         }
         random_state(&p, x, y, w, h);
-        if (next() % 4 == 0)
+        if (t >= count) {
+            /* Same W, and ratios 2^2 and 2^16 between the W planes.
+               Include clipped tails and spans crossing chunk boundaries. */
+            int shift = t % 3 == 0 ? 0 : t % 3 == 1 ? 1 : 8;
+
+            p.flags |= JBI_F_TEXTURED | JBI_F_PERSP | JBI_F_DEPTH;
+            if (p.depth == 0) {
+                p.depth = 15;
+                p.tex.and_x = p.tex.and_y = 255;
+            }
+            p.zmode = JBI_Z_VERTS;
+            p.zexp = 8;
+            span = n == 1 ? 4 : 8;
+            random_tri(&p, x, y, w, h, next() & 1);
+            for (int j = 0; j < 3; ++j) {
+                p.u.tri.z[j] = range(64, 65535);
+                p.zq[j] = p.u.tri.z[j] << shift;
+            }
+        } else if (next() % 4 == 0)
             random_rect(&p, x, y, w, h);
         else
             random_tri(&p, x, y, w, h, next() & 1);

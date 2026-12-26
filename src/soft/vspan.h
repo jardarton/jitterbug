@@ -64,6 +64,8 @@ struct jbi_vspan {
         jbi_vstep step[5]; /* affine: r, g, b, u, v */
         struct {
             uint64_t a[JBI_PERSP_ATTRS + 1], gx[JBI_PERSP_ATTRS + 1], gy[JBI_PERSP_ATTRS + 1];
+            uint64_t zn; /* constant depth numerator, if shared */
+            int32_t zlo, zhi, zfrac;
         } plane;           /* perspective: W, u, v, r, g, b */
     };
     jbi_v16 lo[5], hi[5];  /* affine, scaled: the ranges their integer parts are held to */
@@ -108,6 +110,10 @@ void jbi_vspan_range(jbi_vspan *c, int k, int lo, int hi);
    planes without the bounds of a covered span (soft_spans). */
 jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, const jbi_persp *pp,
                                       const jbi_persp_rec *rec, int bits);
+
+/* If the perspective row can also resolve depth, set it up to
+   do so and return 1. Otherwise keep the separate depth pass. */
+int jbi_vspan_share_depth(jbi_vspan *c, const jbi_depth_rec *z, const jbi_persp_rec *rec);
 
 static inline int jbi_vspan_persp_ok(const jbi_persp *pp)
 {

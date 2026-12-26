@@ -1136,6 +1136,11 @@ static JBI_NOINLINE void wide_slow(const jbi_persp *pp, int x, int y, long long 
     jbi_persp_quot(pt, pp->count, pp->lo, pp->hi, QBITS, 64, q);
 }
 
+#ifdef WIDE
+#define WIDE_Z __attribute__((target("avx512f,avx512vl,avx512cd")))
+static WIDE_Z void wide_zpoints(const jbi_vspan *c, const int32_t *points, uint32_t *zrow,
+                                int xl, int xr, int n, int span);
+#endif
 #ifdef AVX2_ROWS
 #define FOUR_LANES
 #include "soft/persp_x86.h"
@@ -1196,6 +1201,37 @@ jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, const jbi_persp *pp,
     (void)bits;
     (void)rec;
     return narrow_run;
+}
+
+/* With depth W exactly 2^k times perspective W, normalising the
+   two gives the same 31-bit denominator. The depth numerator's
+   shift is the compact planes' plus k, c and the eight bits those
+   planes dropped. Take those extra bits once, leaving the same
+   shift per endpoint as for u, v and the colour channels. */
+int jbi_vspan_share_depth(jbi_vspan *c, const jbi_depth_rec *z, const jbi_persp_rec *rec)
+{
+#ifdef WIDE
+    if (c->persp == wide_run64 && z->frac >= JBI_DEPTH_FAST_LO && z->frac <= JBI_DEPTH_FAST_HI &&
+        __builtin_cpu_supports("avx512cd")) {
+        int k = jbi_depth_share_shift(z, rec);
+        int shift = k + z->c + 8;
+        jbi_i128 num = jbi_w_value(z->n);
+
+        if (k < 0 || jbi_w_bitlen(num) > 64 + shift)
+            return 0;
+        c->plane.zn = jbi_w_shr_lo(num, shift);
+        c->plane.zlo = z->lo;
+        c->plane.zhi = z->hi;
+        c->plane.zfrac = z->frac;
+        c->persp = wide_run_z;
+        return 1;
+    }
+#else
+    (void)c;
+    (void)z;
+    (void)rec;
+#endif
+    return 0;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1366,12 +1402,26 @@ static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const
    leading zeros per lane. Shift each positive v until its leading bit
    is bit 30, then drop seven bits, rounding ties to even. The sum fits
    uint32_t even when rounding carries into the next exponent. */
-static __attribute__((target("avx512f,avx512vl,avx512cd"))) void
-wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int y, int xl, int xr,
-          int end)
+static WIDE_Z JBI_ALWAYS_INLINE void wide_zstore(uint32_t *dst, __mmask8 marks, int32_t a,
+                                                 int32_t step, __m256i base)
+{
+    const __m256i one = _mm256_set1_epi32(1);
+    __m256i v, n, odd;
+
+    v = _mm256_mullo_epi32(_mm256_set1_epi32(step), _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0));
+    v = _mm256_add_epi32(v, _mm256_set1_epi32(a));
+    n = _mm256_lzcnt_epi32(v);
+    v = _mm256_sllv_epi32(v, _mm256_sub_epi32(n, one));
+    odd = _mm256_and_si256(_mm256_srli_epi32(v, 7), one);
+    v = _mm256_add_epi32(_mm256_add_epi32(v, _mm256_set1_epi32(63)), odd);
+    v = _mm256_add_epi32(_mm256_srli_epi32(v, 7), _mm256_slli_epi32(_mm256_sub_epi32(base, n), 23));
+    _mm256_mask_storeu_epi32(dst, marks, v);
+}
+
+static WIDE_Z void wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int y,
+                             int xl, int xr, int end)
 {
     const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - zr->frac);
-    const __m256i one = _mm256_set1_epi32(1);
     const int len = zp->span;
     ZSteps s;
 
@@ -1381,20 +1431,36 @@ wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int y, i
         __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);
         __mmask8 marks = _mm256_cmpeq_epi32_mask(old, _mm256_set1_epi32(JBI_ZMARK));
         int32_t a, step;
-        __m256i v, n, odd;
 
         zsegment(&s, zr, zp, x, x + len, xr, marks, &a, &step, 1);
         if (!marks)
             continue;
-        v = _mm256_mullo_epi32(_mm256_set1_epi32(step), _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0));
-        v = _mm256_add_epi32(v, _mm256_set1_epi32(a));
-        n = _mm256_lzcnt_epi32(v);
-        v = _mm256_sllv_epi32(v, _mm256_sub_epi32(n, one));
-        odd = _mm256_and_si256(_mm256_srli_epi32(v, 7), one);
-        v = _mm256_add_epi32(_mm256_add_epi32(v, _mm256_set1_epi32(63)), odd);
-        v = _mm256_add_epi32(_mm256_srli_epi32(v, 7),
-                             _mm256_slli_epi32(_mm256_sub_epi32(base, n), 23));
-        _mm256_mask_storeu_epi32(zrow + x, marks, v);
+        wide_zstore(zrow + x, marks, a, step, base);
+    }
+}
+
+/* Endpoints already evaluated by wide_run_z. Depth can end part
+   way through a chunk, but the step uses the uncut segment. */
+static WIDE_Z void wide_zpoints(const jbi_vspan *c, const int32_t *points, uint32_t *zrow, int xl,
+                                int xr, int npts, int len)
+{
+    const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - c->plane.zfrac);
+    int end = c->zw < xl + npts ? c->zw : xl + npts;
+
+    for (int x = xl; x < end; x += len, ++points) {
+        int m = end - x < len ? end - x : len;
+        __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);
+        __mmask8 marks = _mm256_cmpeq_epi32_mask(old, _mm256_set1_epi32(JBI_ZMARK));
+        int32_t a, step;
+
+        if (!marks)
+            continue;
+        a = points[0];
+        if (x + len < xr)
+            step = len == 8 ? (points[1] - a) / 8 : (points[1] - a) / 4;
+        else
+            step = xr - 1 > x ? (points[1] - a) / (xr - 1 - x) : 0;
+        wide_zstore(zrow + x, marks, a, step, base);
     }
 }
 #endif

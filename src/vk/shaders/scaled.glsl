@@ -15,7 +15,6 @@
 // pixel, (x / n, y / n).
 
 // jbi_htri_rec's words (draw.c checks them).
-#define HT_SX 22u
 #define HT_SY 42u
 #define HT_LO 62u
 #define HT_HI 72u
@@ -29,7 +28,6 @@
 #define HT_BY 89u
 #define HT_CROSS 90u
 #define HT_A0 92u
-#define HT_PERSP 98u
 // The scaled pass's fixed point (setup.h, JBI_REC_HF).
 #define HF 40
 

@@ -269,6 +269,8 @@
           # The checks of the demo's geometry and the long determinism runs,
           # which one native build and one web build do for all.
           full ? true,
+          # Compiler flags beside CMake's.
+          cflags ? "",
         }:
         let
           # The Vulkan backend's shaders are compiled to SPIR-V as it
@@ -278,6 +280,7 @@
         stdenv.mkDerivation {
           pname = "jitterbug" + lib.optionalString sanitize "-sanitize" + lib.optionalString shared "-shared";
           inherit version src;
+          env = lib.optionalAttrs (cflags != "") { NIX_CFLAGS_COMPILE = cflags; };
           nativeBuildInputs = [
             pkgs.cmake
             pkgs.ninja
@@ -1960,7 +1963,12 @@
           qemu = "${pkgs.qemu-user}/bin/qemu-x86_64";
           emulator = "${qemu};-cpu;Haswell-v4";
         in
-        (jitterbug pkgs { full = false; }).overrideAttrs (old: {
+        # Without the AVX-512 rows, which the other checks draw with where the
+        # build machine has them: here the AVX2 ones.
+        (jitterbug pkgs {
+          full = false;
+          cflags = "-DJBI_NO_AVX512";
+        }).overrideAttrs (old: {
           pname = "jitterbug-x86_64-v3";
           cmakeBuildType = "Release";
           nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.jq ];
@@ -1968,11 +1976,6 @@
             (lib.cmakeFeature "CMAKE_C_FLAGS" "-march=x86-64-v3")
             (lib.cmakeFeature "JB_ISA_EXPECT" "x86-64-v3")
           ];
-          # Without the AVX-512 rows, which the other checks draw with where
-          # the build machine has them: here the rows of every other CPU.
-          env = (old.env or { }) // {
-            NIX_CFLAGS_COMPILE = "-DJBI_NO_AVX512";
-          };
           # Natively where the build machine's CPU has all of x86-64-v3,
           # else every test through QEMU.
           preConfigure = ''
@@ -2158,6 +2161,9 @@
             stdenv = pkgs.gccStdenv;
             vkSuite = "HOST";
             full = false;
+            # The software renderer's baseline rows (SSE2), as x86-64-v3 has
+            # the AVX2 ones; the others draw with the best the CPU has.
+            cflags = "-DJBI_NO_AVX512 -DJBI_NO_AVX2";
           };
           sanitize = jitterbug pkgs {
             stdenv = sanitizeStdenv pkgs;

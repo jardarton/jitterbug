@@ -30,11 +30,14 @@
 #include "soft/raster.h"
 
 /* Enable the wider rows function by function. The ordinary ones remain
-   available on all CPUs, including for tests with JBI_NO_AVX512. */
-#if defined(__x86_64__) && !defined(_MSC_VER) && !defined(JBI_NO_AVX512) && \
+   available on all CPUs, including for tests with both widths off. */
+#if defined(__x86_64__) && !defined(_MSC_VER) && \
     ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
 #include <immintrin.h>
-
+#ifndef JBI_NO_AVX2
+#define AVX2_ROWS __attribute__((target("avx2")))
+#endif
+#ifndef JBI_NO_AVX512
 #define WIDE __attribute__((target("avx512f,avx512vl,avx512bw,avx512dq")))
 
 static inline int have_wide(void)
@@ -42,6 +45,7 @@ static inline int have_wide(void)
     return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl") &&
            __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512dq");
 }
+#endif
 #endif
 
 /* ------------------------------------------------------------------------ */
@@ -898,54 +902,53 @@ static JBI_ALWAYS_INLINE void segment(Segments *s, const jbi_persp *pp, int x, i
     }
 }
 
-/* The values of pixels [x, x + n) of a row up to x1 into b, for segments of
-   2 `twos` pixels, or with twos 4 of 8 or more. */
+/* Pixels 0 and 1 are in p. Make the other pairs in place, two
+   being the increment over two pixels. For shorter segments only
+   the first four lanes are needed. */
+static JBI_ALWAYS_INLINE jbi_v16 values8(jbi_v64 p, jbi_v64 two, int eight, int frac)
+{
+    jbi_v64 q = jbi_v64_add(p, two), four = jbi_v64_add(two, two);
+    jbi_v64 r = eight ? jbi_v64_add(p, four) : p;
+    jbi_v64 t = eight ? jbi_v64_add(q, four) : q;
+
+    return frac == JBI_REC_HF ? jbi_v16_top40(p, q, r, t) : jbi_v16_top32(p, q, r, t);
+}
+
+/* Write each segment directly into the chunk. For spans of two
+   or four, the next store replaces the spare lanes. A final store
+   has room in jbi_vbuf. Only fetch texels for the pixels in hand. */
 static JBI_ALWAYS_INLINE void persp_values(const jbi_vspan *c, jbi_vbuf *b, Segments *s,
                                            const jbi_persp *pp, int x, int n, int x1,
-                                           const int twos, const int frac, const int pairs)
+                                           const int eight, const int frac, const int pairs)
 {
     const int hires15 = frac == JBI_REC_HF && c->depth == 15;
-    jbi_v64 lane[2 * PAIRS][4];
-    int i, j, k, h;
+    const int len = eight ? 8 : pp->span;
+    int i, k;
 
-    for (k = 0; k < 2 * PAIRS; ++k)
-        for (j = 0; j < 4; ++j)
-            lane[k][j] = jbi_v64_set1(0);
-    for (i = 0; i < n; i += 8) {
-        for (j = 0; j < 4 && i + 2 * j < n; j += twos) {
-            if (s->left == 0)
-                segment(s, pp, x + i + 2 * j, x1, pairs, frac, hires15 ? c->scale : 1);
-            s->left -= 2 * twos;
-            for (k = 0; k < pairs; ++k) {
-                jbi_v64 p = s->at[k], q = jbi_v64_add(p, s->step[k]);
-                jbi_v64 two = jbi_v64_add(s->step[k], s->step[k]);
-                jbi_v64 p0 = jbi_v64_firsts(p, q), p1 = jbi_v64_seconds(p, q);
-                jbi_v64 s0 = jbi_v64_firsts(two, two), s1 = jbi_v64_seconds(two, two);
+    for (i = 0; i < n; i += len) {
+        jbi_v16 v[2 * PAIRS];
 
-                for (h = 0; h < twos; ++h) {
-                    lane[2 * k][j + h] = p0;
-                    lane[2 * k + 1][j + h] = p1;
-                    p0 = jbi_v64_add(p0, s0);
-                    p1 = jbi_v64_add(p1, s1);
-                }
-                /* on for a segment longer than this */
-                if (twos == 4 || pp->span > 2 * twos)
-                    s->at[k] = jbi_v64_firsts(p0, p1);
-            }
+        if (!eight || s->left == 0)
+            segment(s, pp, x + i, x1, pairs, frac, hires15 ? c->scale : 1);
+        s->left -= len;
+        for (k = 0; k < pairs; ++k) {
+            jbi_v64 p = s->at[k], q = jbi_v64_add(p, s->step[k]);
+            jbi_v64 two = jbi_v64_add(s->step[k], s->step[k]);
+
+            v[2 * k] = values8(jbi_v64_firsts(p, q), jbi_v64_firsts(two, two), eight, frac);
+            v[2 * k + 1] = values8(jbi_v64_seconds(p, q), jbi_v64_seconds(two, two), eight, frac);
+            if (eight && pp->span > 8)
+                s->at[k] = jbi_v64_add(p, jbi_v64_shlv(two, 2));
         }
-#define VALUES(k)                                                                   \
-    (frac == JBI_REC_HF ? jbi_v16_top40(lane[k][0], lane[k][1], lane[k][2], lane[k][3]) \
-                        : jbi_v16_top32(lane[k][0], lane[k][1], lane[k][2], lane[k][3]))
         if (hires15)
-            jbi_v16_store(b->texel + i, subtexels8(c, VALUES(0), VALUES(1), n - i));
+            jbi_v16_store(b->texel + i, subtexels8(c, v[0], v[1], n - i < len ? n - i : len));
         else
-            jbi_v16_store(b->uv + i, join_uv(VALUES(0), VALUES(1)));
+            jbi_v16_store(b->uv + i, join_uv(v[0], v[1]));
         if (pairs > 1) {
-            jbi_v16_store(b->c[0] + i, VALUES(2));
-            jbi_v16_store(b->c[1] + i, VALUES(3));
-            jbi_v16_store(b->c[2] + i, VALUES(4));
+            jbi_v16_store(b->c[0] + i, v[2]);
+            jbi_v16_store(b->c[1] + i, v[3]);
+            jbi_v16_store(b->c[2] + i, v[4]);
         }
-#undef VALUES
     }
 }
 
@@ -977,31 +980,41 @@ static JBI_ALWAYS_INLINE void persp_row(const jbi_vspan *c, const jbi_persp *pp,
     for (; x0 < x1; x0 += n) {
         n = x1 - x0 < JBI_VCHUNK ? x1 - x0 : JBI_VCHUNK;
         if (pp->span >= 8)
-            persp_values(c, &b, &s, pp, x0, n, x1, 4, frac, pairs);
-        else if (pp->span == 4)
-            persp_values(c, &b, &s, pp, x0, n, x1, 2, frac, pairs);
-        else
             persp_values(c, &b, &s, pp, x0, n, x1, 1, frac, pairs);
+        else
+            persp_values(c, &b, &s, pp, x0, n, x1, 0, frac, pairs);
         if (!(frac == JBI_REC_HF && c->depth == 15))
             fetch(c, b.uv, b.texel, n);
         c->shade(c, &b, b.texel, row, zrow, y / c->scale, x0, n);
     }
 }
 
+#if defined(AVX2_ROWS) || defined(WIDE)
+/* Keep vectors out of the calling convention: MinGW GCC 16 can use
+   an aligned store for a return slot aligned to only 16 bytes. */
+static JBI_NOINLINE void wide_slow(const jbi_persp *pp, int x, int y, long long *q)
+{
+    jbi_i128 row[JBI_PERSP_ATTRS + 1], pt[JBI_PERSP_ATTRS + 1];
+
+    jbi_persp_row(pp, y, row);
+    jbi_persp_point(pp, row, x, pt);
+    jbi_persp_quot(pt, pp->count, pp->lo, pp->hi, QBITS, 64, q);
+}
+
+#ifdef AVX2_ROWS
+#define FOUR_LANES
+#include "soft/persp_x86.h"
+#undef FOUR_LANES
+#endif
 #ifdef WIDE
-#include "soft/persp512.h"
+#include "soft/persp_x86.h"
+#endif
 #endif
 #undef QUOTIENT_ESTIMATE
 
-void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
-                     uint32_t *zrow)
+static void narrow_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
+                       uint32_t *zrow)
 {
-#ifdef WIDE
-    if (pp->span == (c->scale > 1 ? 8 : 4) && have_wide()) {
-        wide_run(c, pp, y, x0, x1, zrow);
-        return;
-    }
-#endif
     if (c->scale > 1) {
         if (pp->count > 2)
             persp_row(c, pp, y, x0, x1, zrow, JBI_REC_HF, 3);
@@ -1013,6 +1026,22 @@ void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int
         else
             persp_row(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 1);
     }
+}
+
+jbi_vpersp_fn jbi_vspan_persp_select(const jbi_vspan *c, const jbi_persp *pp, int bits)
+{
+    if (pp->span == (c->scale > 1 ? 8 : 4)) {
+#ifdef WIDE
+        if (bits >= 512 && have_wide())
+            return wide_run;
+#endif
+#ifdef AVX2_ROWS
+        if (bits >= 256 && __builtin_cpu_supports("avx2"))
+            return avx2_run;
+#endif
+    }
+    (void)bits;
+    return narrow_run;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1106,18 +1135,46 @@ static JBI_ALWAYS_INLINE void depths4(uint32_t *z, jbi_v32 v, int l, int frac)
    the last endpoint if the previous segment wrote depth. */
 typedef struct {
     jbi_i128 origin, w;
+    uint64_t n;
+    int shift;
     int32_t b;
     int have;
 } ZSteps;
 
-static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_persp *zp, int y, int xl)
+static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_depth_rec *zr, const jbi_persp *zp,
+                                     int y, int xl)
 {
-    jbi_i128 row[JBI_PERSP_ATTRS + 1];
+    jbi_i128 row[JBI_PERSP_ATTRS + 1], n = jbi_w_value(zr->n);
+    int sh = jbi_w_bitlen(n) - 40;
 
+    s->n = !jbi_w_pos(n) ? 0 : sh >= 0 ? jbi_w_shr_lo(n, sh) : jbi_w_lo(n) << -sh;
+    s->shift = zr->c - sh - 31;
     jbi_persp_row(zp, y, row);
     s->origin = row[0];
     s->w = jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], xl - zp->xa));
     s->b = s->have = 0;
+}
+
+/* jbi_depth_quot with the leading 40 bits of Zc taken once per row.
+   For positive Zc the remaining right shift is bitlen(M) - 31 + c
+   less the shift already made. Below zero N' would have more than
+   40 bits, at 40 or more it is zero. Otherwise the bits dropped at
+   zstart would all have gone in this shift anyway. */
+static JBI_ALWAYS_INLINE int32_t zeval(const ZSteps *s, const jbi_depth_rec *zr, jbi_i128 w)
+{
+    int bits = jbi_w_bitlen(w);
+    int sh = bits + s->shift;
+    uint64_t m, q;
+
+    if (!jbi_w_pos(w))
+        return zr->hi;
+    if (s->n == 0 || sh >= 40)
+        return zr->lo;
+    if (sh < 0)
+        return zr->hi;
+    m = bits >= 31 ? jbi_w_shr_lo(w, bits - 31) : jbi_w_lo(w) << (31 - bits);
+    q = jbi_w_udiv64((s->n >> sh) << 22, m);
+    return q < (uint64_t)zr->lo ? zr->lo : q > (uint64_t)zr->hi ? zr->hi : (int32_t)q;
 }
 
 /* The next segment's start, except at the right edge where the
@@ -1128,7 +1185,7 @@ static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const
                                       int32_t *step, int short_span)
 {
     if (marks && !s->have)
-        s->b = (int32_t)jbi_depth_eval(zr, s->w);
+        s->b = zeval(s, zr, s->w);
     s->have = marks;
     *a = s->b;
     if (x1 < xr) {
@@ -1137,7 +1194,7 @@ static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const
         s->w = jbi_w_add(s->w, zp->gs[0]);
         if (!marks)
             return;
-        s->b = (int32_t)jbi_depth_eval(zr, s->w);
+        s->b = zeval(s, zr, s->w);
         if (short_span)
             *step = len == 8 ? (s->b - *a) / 8 : (s->b - *a) / 4;
         else
@@ -1146,7 +1203,7 @@ static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const
         int len = xr - 1 - x0;
         jbi_i128 w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xr - 1 - zp->xa));
 
-        *step = len ? ((int32_t)jbi_depth_eval(zr, w) - *a) / len : 0;
+        *step = len ? (zeval(s, zr, w) - *a) / len : 0;
     }
 }
 
@@ -1164,7 +1221,7 @@ wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int y, i
     const int len = zp->span;
     ZSteps s;
 
-    zstart(&s, zp, y, xl);
+    zstart(&s, zr, zp, y, xl);
     for (int x = xl; x < end; x += len) {
         int m = end - x < len ? end - x : len;
         __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);
@@ -1208,12 +1265,13 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
     if (xl >= end)
         return;
 #ifdef WIDE
-    if ((len == 8 || len == 4) && have_wide() && __builtin_cpu_supports("avx512cd")) {
+    if ((len == 8 || len == 4) && __builtin_cpu_supports("avx512f") &&
+        __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512cd")) {
         wide_zrow(zr, zp, zrow, y, xl, xr, end);
         return;
     }
 #endif
-    zstart(&zs, zp, y, xl);
+    zstart(&zs, zr, zp, y, xl);
     for (x0 = xl; x0 < end; x0 = x1) {
         int stop, marks = 0;
         int32_t a, step, last;
@@ -1223,7 +1281,9 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
         /* A mark has its high bit set. Check whole vectors even on
            short spans where there is room. Any extra hits merely cost
            a quotient: depths4 still checks the whole word. */
-        if (stop - x0 <= 8 && x0 + 8 <= zw) {
+        if (stop - x0 <= 4 && x0 + 4 <= zw) {
+            marks = jbi_v32_negative(jbi_v32_load(zrow + x0));
+        } else if (stop - x0 <= 8 && x0 + 8 <= zw) {
             marks = jbi_v32_negative(jbi_v32_load(zrow + x0)) |
                     jbi_v32_negative(jbi_v32_load(zrow + x0 + 4));
         } else {

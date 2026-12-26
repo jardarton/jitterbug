@@ -164,6 +164,9 @@ const bool DEPTH = false;
 #endif
 // jbi_tri_rec's perspective record (draw.c checks it).
 #define TRI_PERSP 62u
+// jbi_htri_rec, also used by scaled.glsl
+#define HT_SX 22u
+#define HT_PERSP 98u
 
 // jbi_dither_matrix (src/soft/raster.c), row-major.
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
@@ -567,6 +570,59 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     return xl < xr;
 }
 
+#ifdef JB_SCALED
+// The scaled pass's perspective planes, expanded in store_htri (draw.c).
+// Each plane at q holds A, Gx, Gy, four words each. Multiply one word
+// of each by 1, x and y. Both coordinates are in [0, 8192), so even
+// with a carry each sum is below 2^47. Propagating the carries gives
+// A + Gx x + Gy y modulo 2^128, exactly the signed value of persp.h.
+uint64_t plane_word_sum(uint q, uint x, uint y)
+{
+    return staging[q] + uint64_t(x) * staging[q + 4u] + uint64_t(y) * staging[q + 8u];
+}
+
+jbi_w128 plane_at(uint q, uint x, uint y)
+{
+    uint64_t a = plane_word_sum(q, x, y);
+    uint64_t b = plane_word_sum(q + 1u, x, y) + (a >> 32);
+    uint64_t c = plane_word_sum(q + 2u, x, y) + (b >> 32);
+    uint64_t d = plane_word_sum(q + 3u, x, y) + (c >> 32);
+
+    return jbi_w2_join(uint(a), uint(b), uint(c), uint(d));
+}
+
+// Both exact endpoints are covered pixels. htri_span uses the same
+// vertices as the planes, so M > 0 and 0 <= N <= 255 M (persp.h).
+// Thus N' < 2^39, and the quotient with bias fits in 32 bits.
+int64_t plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, int frac)
+{
+    jbi_w128 n = plane_at(p - HT_PERSP + HT_SX + uint(k) * 12u, x, y);
+    uint q = persp_quot(persp_norm(n, s), mn, r);
+    int a = persp_attr(p, 0, k + 1), b = persp_attr(p, 1, k + 1), c = persp_attr(p, 2, k + 1);
+
+    q = clamp(q + 64u, uint(min(min(a, b), c)) << 22, uint(max(max(a, b), c)) << 22);
+    return jbi_w_from_u64(uint64_t(q) << (frac - 22));
+}
+
+void planes_at_w(uint p, int frac, uint x, uint y, out int64_t q[5], out int s, out uint mn,
+                 out uint r)
+{
+    jbi_w128 m = plane_at(p, x, y);
+
+    s = jbi_w2_bitlen(m) - 31;
+    mn = uint(persp_norm(m, s));
+    r = persp_recip(mn);
+    q[0] = plane_value(p, 0, x, y, s, mn, r, frac);
+    q[1] = plane_value(p, 1, x, y, s, mn, r, frac);
+    q[2] = q[3] = q[4] = 0L;
+    if (rec_int(p, PERSP_COUNT) > 2) {
+        q[2] = plane_value(p, 2, x, y, s, mn, r, frac);
+        q[3] = plane_value(p, 3, x, y, s, mn, r, frac);
+        q[4] = plane_value(p, 4, x, y, s, mn, r, frac);
+    }
+}
+#endif
+
 // A perspective triangle's values at x (persp.h, soft's persp_span and
 // hpersp_span), from its perspective record at word p, in its pass's
 // fixed point (frac): the row's span [xl, xr) is cut every span pixels
@@ -577,8 +633,8 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // division, persp_step_rcp), and *next the first pixel of the next
 // segment.
 //
-// The exact values are the costly part (persp_at: three 64x64-bit
-// products, 128-bit sums and five quotients), so a segment's B is
+// The exact values are the costly part (persp_at_w at 1x,
+// planes_at_w scaled), so a segment's B is
 // kept for the next one's A, as soft's persp_span keeps it (a = b): on
 // return ends[] holds B and held says whether it is the next segment's A.
 // It is when this segment is not the row's last (s1 < xr): then e = s1,
@@ -634,7 +690,12 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         bool wpos;
         uint wn, wr, zq = 0u;
 
+#ifdef JB_SCALED
+        wpos = true;
+        planes_at_w(p, frac, uint(xe), uint(y), q, ws, wn, wr);
+#else
         persp_at_w(p, frac, xe, y, q, wpos, ws, wn, wr);
+#endif
         if (DEPTH && zon)
             zq = share > 0 ? depth_quot_w(wpos, ws + share - 1, wn, wr, zp)
                            : depth_tri_at(zp, xe, y);

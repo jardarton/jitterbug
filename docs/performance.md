@@ -1060,6 +1060,21 @@ What a frame costs before its pixels are drawn: mesh faces, the GTE and primitiv
 - **Tried and not kept:** stepping triangle edges from row to row without dividing (again within noise); a larger smallest draw for the workers than 16 faces, now that a face costs less (no clear difference under load; worth measuring on an idle machine).
 - **Not built:** set-up records shared between workers. Building them again accounts for a few per cent of the demo's cycles at 3x on four threads, and a shared record would have to cross cores. Nor one evaluation of the W plane for both perspective and depth: the depth rows' own plane is one 128-bit addition every eight pixels, under 1% of a 3x frame with both; their time goes to the quotients.
 
+**A second round**, against the merged build (`d9c1b1e`, with the wider rows and the fix to the vertex cache). Same method, the least of three rounds, load average 24–30, `demo-headless` on one thread, million user cycles a frame:
+
+| Workload | 1x | 2x | 3x |
+|---|---|---|---|
+| GTE path, GCC | 25.3 → 19.8 (-22%) | 47.0 → 42.4 (-10%) | 63.2 → 58.5 (-7%) |
+| `--float 1`, GCC | 26.1 → 20.0 (-23%) | 48.1 → 42.4 (-12%) | 64.1 → 58.7 (-8%) |
+| GTE path, `--depth 1`, GCC | — | — | 80.4 → 74.2 (-8%) |
+| GTE path, Clang | 25.7 → 20.5 (-20%) | — | 65.3 → 59.9 (-8%) |
+
+- **Faces beyond the frame:** about a third of the polygons the pipeline gave in the demo lay wholly off the frame, lit and then culled by the splitter. A mesh draw now leaves such a face out as soon as its corners are placed, with the reasons the statistics had for it (`jbi_geom_draw.frame_only`).
+- **Whole faces in the frame** are written once, into their record, instead of through a zeroed template, the splitter's vertices and two copies (`add_plain` in `src/api/draw3d.c`): 5% at 1x on its own.
+- **Three threads:** the least of nine interleaved runs went 4.65 → 4.32 ms at 1x and 11.1 → 10.1 at 3x. `heavy` runs the same instructions as before.
+- **Not built, after profiling:** the light kept with a vertex (light is 1.5% of a 1x frame) and each vertex placed once a draw, or several at once with vectors (placing is about 2%).
+- **Tried and not kept:** fewer copies between a record and the GP0 decoder (1%, within noise); again, a larger smallest draw for the workers.
+
 ## Vulkan start-up and drawing (after 0.99.0)
 
 0.99.0 (`88ee327`) against the changes below, on the Ryzen 7 7700X desktop: its integrated Radeon 610M (Mesa 26.3.0 `radv`) and Mesa lavapipe. Pixels, depths and hashes are unchanged. The machine was shared (1-minute load average 3 to 21), so the two builds always alternated.

@@ -30,11 +30,14 @@
 #include "soft/raster.h"
 
 /* Enable the wider rows function by function. The ordinary ones remain
-   available on all CPUs, including for tests with JBI_NO_AVX512. */
-#if defined(__x86_64__) && !defined(_MSC_VER) && !defined(JBI_NO_AVX512) && \
+   available on all CPUs, including for tests with both widths off. */
+#if defined(__x86_64__) && !defined(_MSC_VER) && \
     ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
 #include <immintrin.h>
-
+#ifndef JBI_NO_AVX2
+#define AVX2_ROWS __attribute__((target("avx2")))
+#endif
+#ifndef JBI_NO_AVX512
 #define WIDE __attribute__((target("avx512f,avx512vl,avx512bw,avx512dq")))
 
 static inline int have_wide(void)
@@ -42,6 +45,7 @@ static inline int have_wide(void)
     return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl") &&
            __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512dq");
 }
+#endif
 #endif
 
 /* ------------------------------------------------------------------------ */
@@ -985,20 +989,32 @@ static JBI_ALWAYS_INLINE void persp_row(const jbi_vspan *c, const jbi_persp *pp,
     }
 }
 
+#if defined(AVX2_ROWS) || defined(WIDE)
+/* Keep vectors out of the calling convention: MinGW GCC 16 can use
+   an aligned store for a return slot aligned to only 16 bytes. */
+static JBI_NOINLINE void wide_slow(const jbi_persp *pp, int x, int y, long long *q)
+{
+    jbi_i128 row[JBI_PERSP_ATTRS + 1], pt[JBI_PERSP_ATTRS + 1];
+
+    jbi_persp_row(pp, y, row);
+    jbi_persp_point(pp, row, x, pt);
+    jbi_persp_quot(pt, pp->count, pp->lo, pp->hi, QBITS, 64, q);
+}
+
+#ifdef AVX2_ROWS
+#define FOUR_LANES
+#include "soft/persp_x86.h"
+#undef FOUR_LANES
+#endif
 #ifdef WIDE
-#include "soft/persp512.h"
+#include "soft/persp_x86.h"
+#endif
 #endif
 #undef QUOTIENT_ESTIMATE
 
-void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
-                     uint32_t *zrow)
+static void narrow_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
+                       uint32_t *zrow)
 {
-#ifdef WIDE
-    if (pp->span == (c->scale > 1 ? 8 : 4) && have_wide()) {
-        wide_run(c, pp, y, x0, x1, zrow);
-        return;
-    }
-#endif
     if (c->scale > 1) {
         if (pp->count > 2)
             persp_row(c, pp, y, x0, x1, zrow, JBI_REC_HF, 3);
@@ -1010,6 +1026,22 @@ void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int
         else
             persp_row(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 1);
     }
+}
+
+jbi_vpersp_fn jbi_vspan_persp_select(const jbi_vspan *c, const jbi_persp *pp, int bits)
+{
+    if (pp->span == (c->scale > 1 ? 8 : 4)) {
+#ifdef WIDE
+        if (bits >= 512 && have_wide())
+            return wide_run;
+#endif
+#ifdef AVX2_ROWS
+        if (bits >= 256 && __builtin_cpu_supports("avx2"))
+            return avx2_run;
+#endif
+    }
+    (void)bits;
+    return narrow_run;
 }
 
 /* ------------------------------------------------------------------------ */

@@ -302,7 +302,7 @@ static void keep_values(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *t
    every length, including at a chunk boundary. Vary W across the word
    boundary and the limits of the fast quotient, including W < 2^30.
    The reference evaluates both endpoints afresh for each pixel. */
-static int check_values(const uint16_t *vram)
+static int check_values(const uint16_t *vram, jbi_vpersp_fn draw)
 {
     static const int shifts[] = {0, 1, 22, 33, 34, 40, 62, 63, 64, 72};
     uint16_t out[5 * LONG_ROW];
@@ -339,7 +339,7 @@ static int check_values(const uint16_t *vram)
         }
         for (int k = 0; k <= pp.count; ++k)
             pp.gs[k] = jbi_w_mul32(pp.gx[k], pp.span);
-        jbi_vspan_persp(&c, &pp, 0, 0, len, NULL);
+        draw(&c, &pp, 0, 0, len, NULL);
         for (int x = 0; x < len; ++x) {
             int i = x - x % pp.span, j = i + pp.span < len ? i + pp.span : len - 1;
             int bit = (out[x] & 255) * c.depth;
@@ -419,7 +419,26 @@ int main(void)
     failures += run(3, 20000, vram);
     failures += run(8, 4000, vram);
 #if JBI_SIMD
-    failures += check_values(vram);
+    /* Give every available width the same rows, even on a CPU where
+       the primitive test above always selects the widest. */
+    jbi_vspan c = {0};
+    jbi_persp pp = {0};
+    jbi_vpersp_fn last = NULL;
+    uint64_t seed = rng;
+
+    c.scale = 1;
+    pp.span = 4;
+    for (int bits = 128; bits <= 512; bits *= 2) {
+        jbi_vpersp_fn draw = jbi_vspan_persp_select(&c, &pp, bits);
+
+        if (draw != last) {
+            printf("perspective rows: %s\n",
+                   bits == 512 ? "AVX-512" : bits == 256 ? "AVX2" : "baseline");
+            rng = seed;
+            failures += check_values(vram, draw);
+            last = draw;
+        }
+    }
     failures += check_rounding();
 #endif
     free(vram);

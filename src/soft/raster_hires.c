@@ -705,7 +705,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
         if (t->persp) {
 #if JBI_VSPANS
             if (s->vec != NULL)
-                jbi_vspan_persp(s->vec, &t->pp, y, xl, xr, s->zrow);
+                s->vec->persp(s->vec, &t->pp, y, xl, xr, s->zrow);
             else
 #endif
                 hpersp_span(s, fn, h, &t->pp, y, xl, xr);
@@ -906,6 +906,8 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
                                     (i64)r->d.y0 * 256 + 128 - 128 * (i64)t.n - r->ay);
             }
         }
+        if (t.persp)
+            vec.persp = jbi_vspan_persp_select(&vec, &t.pp, 512);
         s.vec = &vec;
     }
     hi_rows(&t, &s, rows, h, s.vec != NULL ? hspan_vec : hspan_fn(r->d.depth));

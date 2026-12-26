@@ -49,6 +49,10 @@ typedef void (*jbi_vshade_fn)(const jbi_vspan *c, const jbi_vbuf *b, const uint1
 typedef void (*jbi_vaffine_fn)(const jbi_vspan *c, int y, int x, int x1, const int64_t *a,
                                uint32_t *zrow);
 
+/* Pixels [x0, x1) of row y of a perspective-correct triangle from its
+   planes, pp->span a power of two from 2 (jbi_vspan_persp_ok). */
+typedef void (*jbi_vpersp_fn)(const jbi_vspan *, const jbi_persp *, int, int, int, uint32_t *);
+
 /* An attribute's steps: 0 and 1, then 2, 4 and 8 pixels. */
 typedef struct jbi_vstep {
     jbi_v64 s01, s2, s4, s8;
@@ -65,6 +69,7 @@ struct jbi_vspan {
     jbi_v16 inv;           /* scaled: 2^16 over the scale, rounded up */
     jbi_vshade_fn shade;
     jbi_vaffine_fn affine;
+    jbi_vpersp_fn persp;
     uint16_t *dst;         /* the VRAM drawn to, */
     int width, scale;      /* its width, and scaled pixels to one of 1x */
     int depth, gouraud, semi_mode, check_mask;
@@ -93,10 +98,9 @@ void jbi_vspan_step(jbi_vspan *c, int k, int64_t step);
 /* The integer parts attribute k is held to, scaled. */
 void jbi_vspan_range(jbi_vspan *c, int k, int lo, int hi);
 
-/* Pixels [x0, x1) of row y of a perspective-correct triangle from its
-   planes, pp->span a power of two from 2 (jbi_vspan_persp_ok). */
-void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
-                     uint32_t *zrow);
+/* The best available perspective row up to bits, so soft_spans can
+   exercise each implementation on a machine with wider instructions. */
+jbi_vpersp_fn jbi_vspan_persp_select(const jbi_vspan *c, const jbi_persp *pp, int bits);
 
 static inline int jbi_vspan_persp_ok(const jbi_persp *pp)
 {

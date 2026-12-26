@@ -1,5 +1,5 @@
 /*
- * Rows of triangles and rectangles eight pixels at a time, for both
+ * Vector rows of triangles and rectangles for both
  * rasterisers (raster.c at 1x, raster_hires.c scaled), giving exactly what
  * their scalar loops do: those are the reference, and tests/soft_spans.c
  * compares the two. vspan.c has the how.

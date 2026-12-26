@@ -1,13 +1,14 @@
 /*
  * The vector rows of vspan.h.
  *
- * Drawing takes three steps, each in blocks of eight pixels:
+ * Drawing takes three steps in blocks of eight pixels (up to 32 for
+ * shading on AVX-512):
  *   1. values: the attributes at each pixel. They step in 64 bits, two
  *      or eight pixels to a vector, keeping the integer parts in 16-bit
  *      lanes. The values are exactly the scalar loop's.
  *   2. texels: scalar loads or gathers, through the window;
  *   3. shading: modulation, dithering, blending, masking and the write, in
- *      16-bit lanes (shade_block).
+ *      16-bit lanes (shade_block or wide_put).
  * An affine row, often a few pixels long, takes a block through all three
  * at a time, in one function a variant (jbi_vspan.affine). Perspective-
  * correct rows and rectangles take a chunk of the row through each step in
@@ -252,51 +253,12 @@ static JBI_ALWAYS_INLINE jbi_v16 subtexels8(const jbi_vspan *c, jbi_v16 u, jbi_v
 /* ------------------------------------------------------------------------ */
 /* Shading */
 
-/* jbi_blend on eight pixels at once, the channels left in their places:
-   back and fore have bit 15 clear. */
-static JBI_ALWAYS_INLINE jbi_v16 vblend(jbi_v16 back, jbi_v16 fore, int mode)
-{
-    jbi_v16 x, sum, carry;
-
-    if (mode == 0) { /* (b + f) >> 1 = (b & f) + ((b ^ f) >> 1) in each */
-        x = jbi_v16_and(jbi_v16_xor(back, fore), jbi_v16_set1(0x7bde));
-        return jbi_v16_add(jbi_v16_and(back, fore), jbi_v16_shr(x, 1));
-    }
-    if (mode == 2) {
-        const jbi_v16 r = jbi_v16_set1(0x001f), g = jbi_v16_set1(0x03e0),
-                      b = jbi_v16_set1(0x7c00);
-
-        return jbi_v16_or(
-            jbi_v16_or(jbi_v16_subsat(jbi_v16_and(back, r), jbi_v16_and(fore, r)),
-                       jbi_v16_subsat(jbi_v16_and(back, g), jbi_v16_and(fore, g))),
-            jbi_v16_subsat(jbi_v16_and(back, b), jbi_v16_and(fore, b)));
-    }
-    if (mode != 1)
-        fore = jbi_v16_and(jbi_v16_shr(fore, 2), jbi_v16_set1(0x1ce7));
-    /* The bits carried out of each channel (5, 10 and 15) come off the sum
-       and fill the channel below them. */
-    sum = jbi_v16_add(back, fore);
-    x = jbi_v16_and(jbi_v16_xor(back, fore), jbi_v16_set1(0x0421));
-    carry = jbi_v16_and(jbi_v16_sub(sum, x), jbi_v16_set1(0x8420));
-    return jbi_v16_or(jbi_v16_sub(sum, carry), jbi_v16_sub(carry, jbi_v16_shr(carry, 5)));
-}
-
-/* One channel, 0..31: texel channel t (untextured: unused) and colour c
-   (0..255) modulated and dithered as the scalar loops do. */
-static JBI_ALWAYS_INLINE jbi_v16 channel(jbi_v16 t, jbi_v16 c, jbi_v16 dither,
-                                         const int textured, const int dithered)
-{
-    if (textured)
-        c = jbi_v16_mul(t, c);
-    if (dithered) {
-        if (textured)
-            c = jbi_v16_shr(c, 4);
-        c = jbi_v16_add(c, dither);
-        c = jbi_v16_max(jbi_v16_min(c, jbi_v16_set1(255)), jbi_v16_set1(0));
-        return jbi_v16_shr(c, 3);
-    }
-    return textured ? jbi_v16_min(jbi_v16_shr(c, 7), jbi_v16_set1(31)) : jbi_v16_shr(c, 3);
-}
+#include "soft/colour.h"
+#ifdef WIDE
+#define COLOUR_512
+#include "soft/colour.h"
+#undef COLOUR_512
+#endif
 
 /*
  * Shades and writes the block's first m pixels at dst (room of them left in
@@ -308,17 +270,10 @@ shade_block(const jbi_vspan *c, uint16_t *dst, int m, int room, uint32_t *zrow, 
             jbi_v16 t, jbi_v16 cr, jbi_v16 cg, jbi_v16 cb, jbi_v16 dither, const int textured,
             const int raw, const int semi, const int dithered)
 {
-    const jbi_v16 zero = jbi_v16_set1(0), m31 = jbi_v16_set1(31), low15 = jbi_v16_set1(0x7fff);
+    const jbi_v16 zero = jbi_v16_set1(0), low15 = jbi_v16_set1(0x7fff);
     jbi_v16 back = load_pixels(dst, room), out, keep = zero, blended = zero;
 
-    if (raw) {
-        out = jbi_v16_and(t, low15);
-    } else {
-        cr = channel(jbi_v16_and(t, m31), cr, dither, textured, dithered);
-        cg = channel(jbi_v16_and(jbi_v16_shr(t, 5), m31), cg, dither, textured, dithered);
-        cb = channel(jbi_v16_and(jbi_v16_shr(t, 10), m31), cb, dither, textured, dithered);
-        out = jbi_v16_or(cr, jbi_v16_or(jbi_v16_shl(cg, 5), jbi_v16_shl(cb, 10)));
-    }
+    out = colour(t, cr, cg, cb, dither, textured, raw, dithered);
     if (textured)
         keep = jbi_v16_eq(t, zero);
     if (c->check_mask)
@@ -447,14 +402,111 @@ static JBI_ALWAYS_INLINE void shade(const jbi_vspan *c, const jbi_vbuf *b, const
     X(1, 1, 0, 0, 0) X(1, 1, 0, 0, 1) X(1, 1, 0, 1, 0) X(1, 1, 0, 1, 1)
 #define SELECTOR(D, G, R, S, T) ((D) * 16 + (G) * 8 + (R) * 4 + (S) * 2 + (T))
 
-#define SHADE_FN(D, G, R, S, T)                                                         \
-    static void shade_##D##G##R##S##T(const jbi_vspan *c, const jbi_vbuf *b,             \
-                                      const uint16_t *t, uint16_t *row, uint32_t *zrow,  \
-                                      int y1x, int x, int n)                             \
+#define SHADE_ROW(F, ATTR, D, G, R, S, T)                                               \
+    static ATTR void F##_##D##G##R##S##T(                                               \
+        const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *t, uint16_t *row,        \
+        uint32_t *zrow, int y1x, int x, int n)                                          \
     {                                                                                   \
-        shade(c, b, t, row, zrow, y1x, x, n, D, G, R, S, T);                            \
+        F(c, b, t, row, zrow, y1x, x, n, D, G, R, S, T);                                \
     }
+#define SHADE_FN(D, G, R, S, T) SHADE_ROW(shade, , D, G, R, S, T)
 VARIANTS(SHADE_FN)
+
+#ifdef WIDE
+/* Above 1x use each scaled pixel's dither column as an index into the
+   four signed offsets. At 1x the same four offsets repeat throughout. */
+static WIDE JBI_ALWAYS_INLINE __m512i wide_dither(int y, int x, int scaled)
+{
+    if (scaled) {
+        const signed char *dm = jbi_dither_matrix[y & 3];
+        __m128i values = _mm_setr_epi16(dm[0], dm[1], dm[2], dm[3], 0, 0, 0, 0);
+
+        return _mm512_broadcast_i32x4(values);
+    }
+    Dither v;
+
+    dither_row(&v, y, x, 0);
+    return _mm512_broadcast_i32x4(v.k[0]);
+}
+
+/* Mask the loads and stores, including the tail. A transparent texel
+   leaves both planes alone, a blended pixel leaves depth alone, and
+   the depth plane can end before the VRAM does. */
+static WIDE JBI_ALWAYS_INLINE void wide_put(const jbi_vspan *c, uint16_t *dst, __mmask32 active,
+                                            uint32_t *zrow, int x, __m512i t, __m512i cr,
+                                            __m512i cg, __m512i cb, __m512i dither,
+                                            const int textured, const int raw, const int semi,
+                                            const int dithered)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i low15 = _mm512_set1_epi16(0x7fff);
+    __m512i back = zero, out;
+    __mmask32 blend = 0;
+
+    if (semi || c->check_mask)
+        back = _mm512_maskz_loadu_epi16(active, dst);
+    out = wide_colour(t, cr, cg, cb, dither, textured, raw, dithered);
+    if (textured)
+        active &= _mm512_cmpneq_epi16_mask(t, zero);
+    if (c->check_mask)
+        active &= ~_mm512_movepi16_mask(back);
+    if (semi) {
+        __m512i mixed = wide_vblend(_mm512_and_si512(back, low15), out, c->semi_mode);
+
+        blend = textured ? _mm512_movepi16_mask(t) : active;
+        out = _mm512_mask_mov_epi16(out, blend, mixed);
+    }
+    if (textured)
+        out = _mm512_or_si512(out, _mm512_andnot_si512(low15, t));
+    out = _mm512_or_si512(out, _mm512_broadcast_i32x4(c->set_mask));
+    _mm512_mask_storeu_epi16(dst, active, out);
+    if (zrow != NULL && x < c->zw && (!semi || textured)) {
+        int n = c->zw - x;
+
+        active &= ~blend;
+        if (n < 32)
+            active &= (1u << n) - 1u;
+        _mm512_mask_storeu_epi32(zrow + x, (__mmask16)active, _mm512_set1_epi32((int)c->zval));
+        if (n > 16)
+            _mm512_mask_storeu_epi32(zrow + x + 16, (__mmask16)(active >> 16),
+                                     _mm512_set1_epi32((int)c->zval));
+    }
+}
+
+static WIDE JBI_ALWAYS_INLINE void wide_shade(const jbi_vspan *c, const jbi_vbuf *b,
+                                              const uint16_t *t, uint16_t *row, uint32_t *zrow,
+                                              int y1x, int x, int n, const int textured,
+                                              const int gouraud, const int raw, const int semi,
+                                              const int dithered)
+{
+    const int scaled = c->scale > 1;
+    __m512i none = _mm512_setzero_si512(), d = none;
+
+    if (dithered)
+        d = wide_dither(y1x, x, scaled);
+    for (int i = 0; i < n; i += 32, x += 32) {
+        __mmask32 mask = n - i >= 32 ? UINT32_MAX : (1u << (n - i)) - 1u;
+        __m512i di = d;
+
+        if (dithered && scaled) {
+            __m256i cols = _mm256_maskz_loadu_epi8(mask, c->dither_col + x);
+
+            di = _mm512_permutexvar_epi16(_mm512_cvtepu8_epi16(cols), d);
+        }
+        wide_put(c, row + x, mask, zrow, x, textured ? _mm512_maskz_loadu_epi16(mask, t + i) : none,
+                 gouraud ? _mm512_maskz_loadu_epi16(mask, b->c[0] + i)
+                         : _mm512_broadcast_i32x4(c->flat[0]),
+                 gouraud ? _mm512_maskz_loadu_epi16(mask, b->c[1] + i)
+                         : _mm512_broadcast_i32x4(c->flat[1]),
+                 gouraud ? _mm512_maskz_loadu_epi16(mask, b->c[2] + i)
+                         : _mm512_broadcast_i32x4(c->flat[2]),
+                 di, textured, raw, semi, dithered);
+    }
+}
+
+#define WIDE_SHADE_FN(D, G, R, S, T) SHADE_ROW(wide_shade, WIDE, D, G, R, S, T)
+VARIANTS(WIDE_SHADE_FN)
+#endif
 
 static int selector(const jbi_rec_draw *d, int depth)
 {
@@ -466,6 +518,16 @@ static int selector(const jbi_rec_draw *d, int depth)
    data. */
 static jbi_vshade_fn shade_fn(const jbi_rec_draw *d)
 {
+#ifdef WIDE
+    if (have_wide()) {
+        switch (selector(d, d->depth != 0)) {
+#define WIDE_SHADE_CASE(D, G, R, S, T) \
+    case SELECTOR(D, G, R, S, T): return wide_shade_##D##G##R##S##T;
+            VARIANTS(WIDE_SHADE_CASE)
+#undef WIDE_SHADE_CASE
+        }
+    }
+#endif
     switch (selector(d, d->depth != 0)) {
 #define SHADE_CASE(D, G, R, S, T) \
     case SELECTOR(D, G, R, S, T): return shade_##D##G##R##S##T;

@@ -136,8 +136,33 @@ void jbi_gte_set_precise(jbi_gte *g, jbi_precise *t);
 /* mtc2/lwc2, mfc2/swc2, ctc2, cfc2. `reg` is 0..31. */
 void jbi_gte_write_data(jbi_gte *g, int reg, uint32_t value);
 uint32_t jbi_gte_read_data(const jbi_gte *g, int reg);
-void jbi_gte_write_ctrl(jbi_gte *g, int reg, uint32_t value);
 uint32_t jbi_gte_read_ctrl(const jbi_gte *g, int reg);
+
+/* Inline ctc2 so that loading a draw's 31 known control registers
+   (jbi_geom_load) resolves these cases at compile time. */
+static inline void jbi_gte_write_ctrl(jbi_gte *g, int reg, uint32_t v)
+{
+    switch (reg & 31) {
+    case JBI_GTE_R33:
+    case JBI_GTE_L33:
+    case JBI_GTE_LB3:
+    case JBI_GTE_H:
+    case JBI_GTE_DQA:
+    case JBI_GTE_ZSF3:
+    case JBI_GTE_ZSF4:
+        g->ctrl[reg] = (uint32_t)(int32_t)(int16_t)v;
+        break;
+    case JBI_GTE_FLAG:
+        v &= 0x7ffff000u;
+        if (v & 0x7f87e000u)
+            v |= JBI_GTE_FLAG_ERROR;
+        g->ctrl[JBI_GTE_FLAG] = v;
+        break;
+    default:
+        g->ctrl[reg & 31] = v;
+        break;
+    }
+}
 
 /* Executes a cop2 command (the instruction's low 25 bits). */
 void jbi_gte_command(jbi_gte *g, uint32_t cmd);

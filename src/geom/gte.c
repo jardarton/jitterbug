@@ -824,28 +824,4 @@ u32 jbi_gte_read_data(const jbi_gte *g, int reg)
     }
 }
 
-void jbi_gte_write_ctrl(jbi_gte *g, int reg, u32 v)
-{
-    switch (reg & 31) {
-    case JBI_GTE_R33:
-    case JBI_GTE_L33:
-    case JBI_GTE_LB3:
-    case JBI_GTE_H:
-    case JBI_GTE_DQA:
-    case JBI_GTE_ZSF3:
-    case JBI_GTE_ZSF4:
-        C[reg] = sext16(v);
-        break;
-    case JBI_GTE_FLAG:
-        v &= 0x7ffff000u;
-        if (v & 0x7f87e000u)
-            v |= JBI_GTE_FLAG_ERROR;
-        C[JBI_GTE_FLAG] = v;
-        break;
-    default:
-        C[reg & 31] = v;
-        break;
-    }
-}
-
 u32 jbi_gte_read_ctrl(const jbi_gte *g, int reg) { return C[reg & 31]; }

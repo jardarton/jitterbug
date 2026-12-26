@@ -191,6 +191,61 @@ static TARGET JBI_ALWAYS_INLINE V NAME(last)(V delta, uint64_t r, int frac)
 }
 
 #ifdef FOUR_LANES
+/* Scalar byte loads, with the 16-entry CLUT in two byte shuffles
+   for 4-bit textures. The two bytes of a VRAM word are in u order
+   on x86. Wrap the byte column within the row before indexing it. */
+static TARGET JBI_ALWAYS_INLINE void avx2_paletted(const jbi_vspan *c, const uint16_t *uv,
+                                                  uint16_t *out, int n, int depth)
+{
+    const unsigned char *page = (const unsigned char *)c->page;
+    const jbi_v16 mask = jbi_v16_set1(255);
+    jbi_v16 lo, hi;
+
+    if (depth == 4) {
+        jbi_v16 a = jbi_v16_load(c->clut), b = jbi_v16_load(c->clut + 8);
+
+        lo = _mm_packus_epi16(_mm_and_si128(a, mask), _mm_and_si128(b, mask));
+        hi = _mm_packus_epi16(_mm_srli_epi16(a, 8), _mm_srli_epi16(b, 8));
+    }
+    for (; n > 0; n -= 8, uv += 8, out += 8) {
+        jbi_v16 p = window_uv(c, jbi_v16_load(uv), n);
+        jbi_v16 u = jbi_v16_and(p, mask), v = jbi_v16_shr(p, 8);
+        jbi_v16 col, a, b, t;
+
+        if (depth == 4)
+            u = jbi_v16_shr(u, 1);
+        col = jbi_v16_and(jbi_v16_add(u, jbi_v16_shl(c->tpx_lanes, 1)),
+                          jbi_v16_set1(2 * JBI_VRAM_W - 1));
+        a = jbi_v16_offsets_lo(col, v, 2 * JBI_VRAM_W);
+        b = jbi_v16_offsets_hi(col, v, 2 * JBI_VRAM_W);
+#define BYTE_AT(i) page[_mm_extract_epi32((i) < 4 ? a : b, (i) & 3)]
+#define SAMPLE(i) (depth == 4 ? BYTE_AT(i) : c->clut[BYTE_AT(i)])
+        t = _mm_setr_epi16(SAMPLE(0), SAMPLE(1), SAMPLE(2), SAMPLE(3),
+                           SAMPLE(4), SAMPLE(5), SAMPLE(6), SAMPLE(7));
+#undef SAMPLE
+#undef BYTE_AT
+        if (depth == 4) {
+            /* Bit zero of u selects the high nibble for odd texels.
+               Only the low eight bytes of each shuffle are used. */
+            jbi_v16 k = _mm_blendv_epi8(t, jbi_v16_shr(t, 4), jbi_v16_shl(p, 7));
+
+            k = _mm_packus_epi16(jbi_v16_and(k, jbi_v16_set1(15)), k);
+            t = _mm_unpacklo_epi8(_mm_shuffle_epi8(lo, k), _mm_shuffle_epi8(hi, k));
+        }
+        jbi_v16_store(out, t);
+    }
+}
+
+static TARGET void avx2_fetch(const jbi_vspan *c, const uint16_t *uv, uint16_t *out, int n)
+{
+    if (c->depth == 4)
+        avx2_paletted(c, uv, out, n, 4);
+    else if (c->depth == 8)
+        avx2_paletted(c, uv, out, n, 8);
+    else
+        fetch(c, uv, out, n);
+}
+
 /* The same high-word shuffle as jbi_v64_highs in each half. */
 static TARGET JBI_ALWAYS_INLINE V avx2_pair(V a, V d, int frac)
 {
@@ -335,7 +390,7 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
         }
         if (!sub) {
 #ifdef FOUR_LANES
-            fetch(c, b.uv, b.texel, n);
+            avx2_fetch(c, b.uv, b.texel, n);
 #else
             if ((c->tpx & 1) || c->depth == 15)
                 fetch(c, b.uv, b.texel, n);

@@ -902,8 +902,29 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
 static void store_htri(uint32_t *rec, const jbi_htri_rec *r)
 {
     memcpy(rec, r, sizeof *r);
-    if (r->d.mode & JBI_RM_PERSP)
+    if (r->d.mode & JBI_RM_PERSP) {
         store_planes(rec, &r->persp, 1);
+    } else if (!(r->d.mode & JBI_RM_WIDE)) {
+        /* The value at (0, 0) in the unused perspective record. The
+           centre offset and the floor only have to be taken once. At
+           (x, y) the numerator has grown by 256 (sx x + sy y), so
+           adding sx x + sy y after the floor gives the same value.
+           The origin itself can be outside int64. At a covered pixel
+           the sum fits (raster_hires.c, hvalue64), so its low word
+           suffices, including for negative gradients. */
+        int dx = 128 - 128 * r->n - r->ax, dy = 128 - 128 * r->n - r->ay;
+        int first = r->d.mode & JBI_RM_GOURAUD ? 0 : 3;
+        int end = r->d.depth ? 5 : 3;
+
+        for (int k = first; k < end; ++k) {
+            jbi_i128 d = jbi_w_add(jbi_w_mul32(jbi_w_value(r->sx[k]), dx),
+                                   jbi_w_mul32(jbi_w_value(r->sy[k]), dy));
+            uint64_t start = ((uint64_t)r->a0[k] << 40) + ((uint64_t)1 << 39) + (1u << 20);
+            uint64_t c = start + jbi_w_words(jbi_w_shr(d, 8)).lo;
+
+            memcpy(rec + 98 + 2 * k, &c, sizeof c);
+        }
+    }
 }
 
 /* The same in the scaled pass (REC_WORDS words at most), above 1x. */

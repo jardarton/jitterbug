@@ -153,43 +153,6 @@ jbi_w128 rec_w128(uint base, uint w)
                        staging[base + w + 3u]);
 }
 
-// The attribute at (dxq, dyq) from vertex 0 of a triangle whose record is
-// not JBI_RM_WIDE, at a pixel of a row's span, in 64 bits and exactly the
-// 128-bit value apply_htri's wide route takes there (raster_hires.c,
-// hvalue64, whose bound this restates): a0 2^40 + 2^39 + 2^20 (at0) plus
-// floor((sx dxq + sy dyq) / 256). Not wide, every gradient is under 2^18
-// a 1x pixel (setup.c), so the steps sx, sy fit 64 bits (under 2^58: the
-// record's low words are the whole value), and split as s = 256 sh + sl
-// (0 <= sl < 256, sh = s >> 8),
-//   floor((sx dxq + sy dyq) / 256) = (shx dxq + shy dyq)
-//                                    + floor((slx dxq + sly dyq) / 256).
-// The second term is two products each under 2^8 2^23 = 2^31 (|dxq|,
-// |dyq| < 2^23), so int32, and its floor is theirs summed by parts:
-// floor((p + q) / 256) = (p >> 8) + (q >> 8) + (((p & 255) + (q & 255))
-// >> 8), with no sum past 2^31. The first may pass through products of
-// 2^72 (|sh| < 2^50) on its way, so it is summed modulo 2^64; and that is
-// its value, because the value itself fits: at any pixel (x, y) of a
-// row's span [xl, xr) (on or right of the left edge, left of the right
-// one, in the rows of the triangle) the plane through the vertices'
-// values is within 0..255, the truncated gradients stray from it by under
-// 1 over the most VRAM allows, and the half pixel to the centre adds under
-// 2^18, so the value is under 2^59 in HF and the first term (the value
-// less at0 and the second term) under 2^60. Every pixel apply_htri
-// evaluates is in [xl, xr), so its value is the wide route's, and so is
-// each pixel's after it, the value plus sx modulo 2^64. tests/hires_wide.c
-// compares the two routes in software, and parity_vk_wide_* (the wide
-// route forced for affine triangles, FORCE_WIDE) on the device.
-int64_t hvalue64(int64_t at0, int64_t sx, int64_t sy, int dxq, int dyq)
-{
-    int64_t shx = jbi_w_sar64(sx, 8), shy = jbi_w_sar64(sy, 8);
-    int p = int(uint(sx) & 255u) * dxq, q = int(uint(sy) & 255u) * dyq;
-    int low = (p >> 8) + (q >> 8) + (((p & 255) + (q & 255)) >> 8);
-
-    return jbi_w_addw64(jbi_w_addw64(jbi_w_mulw64(shx, jbi_w_from32(dxq)),
-                                     jbi_w_mulw64(shy, jbi_w_from32(dyq))),
-                        jbi_w_addw64(at0, jbi_w_from32(low)));
-}
-
 // Scaled pixel x of row y, pixel x - x0 of px, drawn by the triangle at word base
 // (its mode, its texture depth tdepth, 0 untextured, its semi-transparency
 // mode and mask bit) with colour c0, c1, c2 (r, g, b: the integer parts of
@@ -334,7 +297,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
 // vertex 0 (setup.h); a pixel further on adds sx, exactly (floor((d +
 // 256 sx) / 256) = floor(d / 256) + sx), and each pixel's value is held
 // to [lo_k, hi_k]. Two routes, as raster_hires.c's, which give the same
-// values: in 64 bits (hvalue64) for a record that is not JBI_RM_WIDE
+// values: in 64 bits (store_htri) for a record that is not JBI_RM_WIDE
 // (setup.c: each interpolated attribute's gradients under 2^18 a 1x pixel
 // in magnitude, which every integer-vertex triangle's are), and in 128
 // bits for the rest, or for every affine one with FORCE_WIDE (draw.comp;
@@ -418,8 +381,6 @@ void apply_htri(uint base, int y, int x0)
         return;
     }
 
-    int dxq = lo * 256 + 128 - 128 * n - rec_int(base, HT_AX);
-    int dyq = y * 256 + 128 - 128 * n - rec_int(base, HT_AY);
     int lo_i[5], hi_i[5];
     int64_t lo_u = jbi_w_from32(0), hi_u = lo_u, lo_v = lo_u, hi_v = lo_u;
 
@@ -429,7 +390,11 @@ void apply_htri(uint base, int y, int x0)
         if (!(k < 3u ? gouraud : textured))
             continue;
         pst[k] = rec_wide(base, HT_SX + 4u * k);
-        pv[k] = hvalue64(htri_at0(base, k), pst[k], rec_wide(base, HT_SY + 4u * k), dxq, dyq);
+        // The centre and floor are in the origin already (store_htri).
+        pv[k] = jbi_w_addw64(rec_wide(base, HT_PERSP + 2u * k),
+                              jbi_w_addw64(jbi_w_mulw64(pst[k], jbi_w_from32(lo)),
+                                           jbi_w_mulw64(rec_wide(base, HT_SY + 4u * k),
+                                                        jbi_w_from32(y))));
     }
     if (tdepth == 15u) {
         lo_u = rec_wide(base, HT_LO + 6u);

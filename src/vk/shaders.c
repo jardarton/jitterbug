@@ -156,8 +156,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
     if (*out != VK_NULL_HANDLE)
         return JBI_VK_OK;
     spec.force_wide = force_wide ? VK_TRUE : VK_FALSE;
-    spec.px_shared =
-        px_shared || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
+    spec.px_shared = jbi_vk_px_shared(dev, px_shared) ? VK_TRUE : VK_FALSE;
     spec.depth_share =
         scaled || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     r = pipeline(dev, layout, shaders[i].code, shaders[i].bytes,

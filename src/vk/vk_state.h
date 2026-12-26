@@ -420,6 +420,13 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r);
 void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset,
                        VkDeviceSize size);
 
+/* draw.comp's PX_SHARED also determines how many pixels a tiled
+   dispatch assigns to each invocation. */
+static inline int jbi_vk_px_shared(const jbi_vk_device *dev, int force)
+{
+    return force || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
+
 /* shaders.c: the pipelines, created on the backend's layout (shaders.c,
    "When each pipeline is made"): at creation every one but the scaled
    pass's two, and those too with scaled (JBI_VK_OK or why not, logged);

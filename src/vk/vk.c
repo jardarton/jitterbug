@@ -282,9 +282,9 @@
  * to bottom, pixels left to right, each written to VRAM before the next
  * is drawn, on any number of threads, after everything recorded before.
  * Perspective-correct triangles (JBI_RM_PERSP) are evaluated from their
- * record's jbi_persp_rec at each segment's ends, as soft's persp_span
- * does at 1x, with the configuration's persp_span_1x, each end once in
- * a group of eight pixels: a segment's end is the next one's start
+ * expanded planes at each segment's ends, as soft's persp_span does
+ * at 1x with the configuration's persp_span_1x. Within a part of a
+ * row, a segment's end is reused as the next one's start
  * (draw.comp, persp_segment). That code is most of draw.comp, so it is
  * only in the pipelines of dispatches that hold such a triangle (draw.c,
  * "Pipelines"). Textured rectangles (rect_line.glsl) step their texels
@@ -363,9 +363,11 @@
  * rectangle's bounds, a fill's rectangle, wrapping), and are drawn in
  * bins of 32 x 32 scaled pixels (draw.c, "Bins"). A run of records is
  * drawn a chunk at a time, the chunk's records staged once, its 1x
- * records in one dispatch and its scaled ones in another, 128 invocations
- * a bin, each invocation owning 4 words (eight pixels) of one row
- * (draw.comp): one owner a word in either plane, and no division or
+ * records in one dispatch and its scaled ones in another. Each of
+ * 128 invocations a bin owns four words of one row, or 64 invocations
+ * own eight words each in the scaled perspective pipeline with
+ * workgroup storage (draw.comp). One owner a word in either plane,
+ * and no division or
  * remainder by the scale where an invocation finds its pixels (draw.comp
  * says why). The two dispatches' order is free: no record reads what
  * another of the queue writes, nor what its own other pass writes (draw.c
@@ -377,9 +379,8 @@
  * on one thread (the policy's queue unsplit: soft draws it in its
  * place), kept in the queue marked serial and drawn in its place at the
  * FLUSH, so that the raw planes show nothing of it before. Scaled
- * triangles' values are 128-bit (wide.glsl, jbi_w2_*) at the first pixel
- * an invocation covers and stepped exactly from there, each held to its
- * 40-bit range.
+ * triangles step their attributes in fixed point with 40 fractional
+ * bits, taking the wide route where needed (scaled.glsl).
  *
  * Checkpoints
  * -----------

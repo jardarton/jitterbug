@@ -290,7 +290,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
     }
 }
 
-// The scaled triangle at word base on row y, over px (pixels x0..x0 + 7).
+// The scaled triangle at word base on row y, over the part starting at x0.
 // Affine: attribute k at its first covered pixel lo is, before its clamp,
 // a0 2^40 + 2^39 + 2^20 + floor((sx dxq + sy dyq) / 256), with (dxq,
 // dyq) the centre of scaled pixel (lo, y) relative to its 1x pixel, from
@@ -321,13 +321,13 @@ void apply_htri(uint base, int y, int x0)
 {
     int xl, xr;
 
-    // Pixels x0..x0 + 7 outside the record's columns, which hold every
+    // The whole part outside the record's columns, which hold every
     // span: nothing to draw, and no span to find.
-    if (x0 > rec_int(base, 4u) || x0 + 8 <= rec_int(base, 2u))
+    if (x0 > rec_int(base, 4u) || x0 + part_width() <= rec_int(base, 2u))
         return;
     if (!htri_span(base, y, xl, xr))
         return;
-    int lo = max(xl, x0), hi = min(xr, x0 + 8);
+    int lo = max(xl, x0), hi = min(xr, x0 + part_width());
     if (lo >= hi)
         return;
 
@@ -445,7 +445,7 @@ void draw_hrect(uint base, int y, int x0)
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return;
     int n = int(pc.n);
-    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + 8);
+    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + part_width());
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     int semi_mode = rec_int(base, 7u);
     int c[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u));
@@ -589,14 +589,14 @@ void hline_put(uint base, int m, int x, int y, int x0)
 
 // A scaled line: at each major pixel m in [ms, me], the n minor pixels
 // from the one nearest the line there (setup.h, "Lines scaled"), in the
-// bounds. Along x, each of the eight columns is a major pixel of its own;
+// bounds. Along x, each column is a major pixel of its own;
 // along y, row y is one.
 void draw_hline(uint base, int y, int x0)
 {
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return;
     int n = int(pc.n);
-    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + 8);
+    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + part_width());
     int ms = rec_int(base, 34u), me = rec_int(base, 35u), den = 2 * rec_int(base, 36u);
 
     if (rec_int(base, 32u) == 0) { // along x
@@ -623,8 +623,8 @@ void draw_hline(uint base, int y, int x0)
 // ---------------------------------------------------------------------------
 // Fills
 
-// A fill's scaled pass on scaled row y, over px (scaled pixels x0..x0 +
-// 7): every scaled pixel of each 1x pixel's n x n block (setup.h,
+// A fill's scaled pass on scaled row y, over px:
+// every scaled pixel of each 1x pixel's n x n block (setup.h,
 // "Fills"), as src/soft/raster_hires.c's draw_hfill, wrapping at the 1x
 // edges; no mask, no clip.
 void apply_hfill(uint base, int y, int x0)
@@ -636,7 +636,7 @@ void apply_hfill(uint base, int y, int x0)
 
     if (((uint(div_n(y)) - fy) & (VRAM_H - 1u)) >= fh)
         return;
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < part_width(); ++i)
         if (((uint(div_n(x0 + i)) - fx) & (VRAM_W - 1u)) < fw) {
             put(uint(i), color);
             if (DEPTH)

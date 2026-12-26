@@ -12,13 +12,11 @@
 //
 // Tiled (pc.serial 0). The CPU bins the records into the bins they may
 // write (draw.c, "Bins"): squares of their pass's plane, 1 << pc.shift
-// of its pixels a side (32 to 128, so a bin's row is 4 to 16 parts of
-// eight pixels), whatever the scale. 1 << (2 pc.shift - 8) workgroups
-// of 32 invocations per bin with records (x the bin's header, y which
-// 256 of its pixels); with p parts a row (a power of two), invocation i
-// of workgroup (x, y) owns the eight pixels (four words, a part) from
-// column 8 (i & (p - 1)) of row y (32 / p) + i / p of the bin, found by
-// shifts and masks: it keeps the part's four words while it applies the
+// of its pixels a side (32 to 128). Each workgroup of 32 invocations
+// covers 32 * PART pixels, one part of a row per invocation. With p
+// parts a row (a power of two), invocation i of workgroup (x, y) owns
+// PART pixels from column PART (i & (p - 1)) of row y (32 / p) + i / p
+// in the bin at header x. It keeps the part's words while it applies the
 // bin's records to them in order, and writes back those that changed:
 // one owner a word, so the records' order is the order of every pixel's
 // writes, its semi-transparency and its mask check, with no atomics.
@@ -66,8 +64,8 @@ uint persp_word(uint p, uint w)
 #include "depth.glsl"
 #endif
 
-// A workgroup's invocations (main, and draw.c's dispatches: 256 pixels of
-// a bin a workgroup, eight an invocation). 32 measured fastest on radv, a
+// A workgroup's invocations (main and draw.c's tiled_dispatch).
+// 32 measured fastest on radv, a
 // tenth faster than a whole bin's 128 on perspective-correct frames.
 #define GROUP 32u
 #define GROUP_SHIFT 5u
@@ -171,36 +169,45 @@ const bool DEPTH = false;
 // jbi_dither_matrix (src/soft/raster.c), row-major.
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
 
-// The eight pixels being drawn (px_get, px_set), from px_at, the word of
+// The pixels being drawn (px_get, px_set), from px_at, the word of
 // the first, in the plane of the pass (SCALED); serial: each pixel changed
-// goes to that plane at once (above). DEPTH: the eight pixels' column and
-// row in the plane, the depths written to them (zpx, those in zmask),
-// each written at once when serial and else after the dispatch's records
-// (main).
+// goes to that plane at once (above). DEPTH keeps the part's column
+// and row, and for deferred stores the depths written (zpx, zmask).
 //
 // With PX_SHARED, both in workgroup memory, not in arrays of the
 // invocation's own: the drawing functions index them by a pixel's column,
 // not a constant, and a GPU's driver keeps a small array in registers and
-// reads one entry by selecting among all eight (radv: a run of
+// reads one entry by selecting among all elements (radv: a run of
 // conditional moves for every read and write), where workgroup memory is
 // one load or store. Pixel i of invocation l is word i GROUP + l, so that
 // a wave's invocations, which index the same i, read consecutive words.
-// 1 KiB (2 KiB with depth), within the 16 KiB every Vulkan device gives a
+// Up to 4 KiB, within the 16 KiB every Vulkan device gives a
 // workgroup (maxComputeSharedMemorySize). Each invocation reads only its
 // own words (a serial dispatch's invocation 0 alone), so no barrier is
 // needed. Without PX_SHARED (a CPU device: shaders.c), the arrays px and
 // zpx; either way the same values, and the other's storage is compiled
 // out.
-shared uint px_shared[8u * GROUP];
-uint px[8];
+//
+// With workgroup storage a scaled perspective invocation can hold
+// sixteen pixels. It reuses more endpoints on a long run. Serial
+// dispatches are still cut in units of eight by draw.c.
+const uint PART_SHIFT = SCALED && PERSP && PX_SHARED ? 4u : 3u;
+const uint PART = 1u << PART_SHIFT;
+shared uint px_shared[PART * GROUP];
+uint px[PART];
 uint px_at;
 bool px_serial;
 int px_x, px_y;
 #ifdef JB_DEPTH_EXPORT
-shared uint zpx_shared[8u * GROUP];
-uint zpx[8];
+shared uint zpx_shared[PART * GROUP];
+uint zpx[PART];
 #endif
 uint zmask;
+
+int part_width()
+{
+    return px_serial ? 8 : int(PART);
+}
 
 uint px_get(uint i)
 {
@@ -370,13 +377,18 @@ struct zrun {
 // Pixel i of px gets depth bits z (only where DEPTH: callers test it).
 void zput(uint i, uint z)
 {
+    // No other invocation writes this pixel. With sixteen pixels
+    // per lane, storing directly saves the registers needed to flush
+    // the larger depth array (128 down to 80 on radv).
+    if (PART == 16u || px_serial) {
+        depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
+        return;
+    }
     if (PX_SHARED)
         zpx_shared[i * GROUP + gl_LocalInvocationID.x] = z;
     else
         zpx[i] = z;
     zmask |= 1u << i;
-    if (px_serial)
-        depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
 }
 
 // depth.h's quotient (jbi_depth_quot) for Zc = n, shift c, held to [lo,
@@ -683,7 +695,7 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
 // partway, has its A evaluated; every later one is entered at its start
 // (x == next == s0), and only its B is new: a group of eight pixels at a
 // span of 4 (the 1x default) evaluates at most four values, not six, and
-// at a span of 8 (scaled) at most three, not four.
+// a group of sixteen at a span of 8 (scaled) at most four too.
 //
 // With zon (DEPTH, the triangle's depth part at word zp) its depths too,
 // z (zrun_set), from exact values at the same points: its depth part's
@@ -960,8 +972,7 @@ void main()
 {
     uint lid = gl_LocalInvocationID.x;
 
-    // zput's mask, set for a serial draw too, whose zput reads it (and
-    // nothing then uses it): no read of an undefined value.
+    // Depths to store after the last record, where deferred (zput).
     zmask = 0u;
     // Serially only in the PERSP pipelines (draw.c, draw_pipe), whose
     // code draws every record rightly: the others hold no copy of
@@ -977,23 +988,23 @@ void main()
 
     uint head = pc.bins + gl_WorkGroupID.x * 3u;
     uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
-    uint ps = pc.shift - 3u; // a bin's row is 1 << ps parts
+    uint ps = pc.shift - PART_SHIFT; // a bin's row is 1 << ps parts
     int y = int(((b >> 8u) << pc.shift) + (gl_WorkGroupID.y << (GROUP_SHIFT - ps)) + (lid >> ps));
-    int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << 3u));
-    uint words[4];
+    int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << PART_SHIFT));
+    uint words[PART / 2u];
 
     px_serial = false;
     px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
     px_x = x0;
     px_y = y;
-    for (uint i = 0u; i < 4u; ++i) {
+    for (uint i = 0u; i < PART / 2u; ++i) {
         words[i] = plane_word(i);
         px_set(2u * i, half_of(words[i], 0u));
         px_set(2u * i + 1u, half_of(words[i], 1u));
     }
     for (uint n = 0u; n < count; ++n)
         apply(pc.recs + staging[pc.index + first + n], y, x0);
-    for (uint i = 0u; i < 4u; ++i) {
+    for (uint i = 0u; i < PART / 2u; ++i) {
         uint w = px_get(2u * i) | px_get(2u * i + 1u) << 16;
 
         if (w == words[i])
@@ -1001,9 +1012,11 @@ void main()
         plane_put(i, w);
     }
 #ifdef JB_DEPTH_EXPORT
-    for (uint i = 0u; i < 8u; ++i)
-        if ((zmask & (1u << i)) != 0u)
-            depth_store(uint(x0) + i, uint(y), pc.zw,
-                        PX_SHARED ? zpx_shared[i * GROUP + lid] : zpx[i]);
+    if (PART == 8u) {
+        for (uint i = 0u; i < PART; ++i)
+            if ((zmask & (1u << i)) != 0u)
+                depth_store(uint(x0) + i, uint(y), pc.zw,
+                            PX_SHARED ? zpx_shared[i * GROUP + lid] : zpx[i]);
+    }
 #endif
 }

@@ -194,8 +194,8 @@ _Static_assert(JBI_VK_RECS == 2 * JBI_VK_QUEUE_MAX, "a record a pass");
  * about 38 times as often as pixels were covered). Each bin's
  * invocations evaluate only the records whose blocks hold it
  * (rec_blocks); everything hazard-related still counts tiles. A bin is a
- * few workgroups of 256 pixels (draw.comp: 32 invocations, eight pixels
- * each), 4, 16 or 64 of them: its shift is 5 to 7.
+ * few workgroups of 256 or 512 pixels (draw.comp, 32 invocations of
+ * eight or sixteen pixels each). Its shift is 5 to 7.
  *
  * Both passes have bins of 32 pixels of their plane at every scale: the
  * 1x pass the 1x tiles themselves, the scaled pass 32 x 32 scaled pixels
@@ -210,7 +210,7 @@ _Static_assert(JBI_VK_RECS == 2 * JBI_VK_QUEUE_MAX, "a record a pass");
  * tenth slower with them off.
  */
 enum {
-    GROUP_PIXELS_SHIFT = 8, /* a workgroup's pixels (draw.comp, GROUP) */
+    GROUP_PIXELS_SHIFT = 8, /* 32 invocations of eight pixels */
     BIN_SHIFT_1X = 5,
     BIN_SHIFT_SCALED = 5,
     /* The most bins of each pass's plane. */
@@ -223,7 +223,7 @@ enum {
 };
 _Static_assert(BIN_SHIFT_1X >= 5 && BIN_SHIFT_1X <= 7 && BIN_SHIFT_SCALED >= 5 &&
                    BIN_SHIFT_SCALED <= 7,
-               "draw.comp: a bin is 4, 16 or 64 workgroups");
+               "draw.comp: a bin holds whole workgroups");
 _Static_assert((JBI_VRAM_W >> BIN_SHIFT_1X) <= JBI_VK_BIN_COLS &&
                    (JBI_VRAM_W * JBI_MAX_SCALE >> BIN_SHIFT_SCALED) <= JBI_VK_BIN_COLS &&
                    (JBI_VRAM_H * JBI_MAX_SCALE >> BIN_SHIFT_SCALED) <= JBI_VK_BIN_ROWS,
@@ -1471,13 +1471,16 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
  * bin's id, row << 8 | column, and its entries' first and count), their
  * entries after them (each a record's word offset from recs), the records
  * from word recs; with the perspective-correct code if persp. A
- * workgroup for each 256 pixels of each bin (draw.comp).
+ * workgroup for each 256 or 512 pixels of each bin (draw.comp).
  */
 static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint32_t heads,
                            uint32_t nheads)
 {
     uint32_t push[12], n = scaled ? (uint32_t)s->scale : 1;
     int shift = jbi_vk_bin_shift((int)n);
+    /* draw.comp's PART_SHIFT is 4 for the scaled perspective
+       pipeline with workgroup storage, 3 otherwise. */
+    int longer = scaled && persp && jbi_vk_px_shared(&s->dev, s->px_shared);
 
     push[0] = recs;
     push[1] = heads;
@@ -1492,7 +1495,7 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
     push[10] = (uint32_t)shift;
     push[11] = depth_zw(s, scaled);
     jbi_vk_dispatch(s, draw_pipe(s, scaled, persp, 0), push, sizeof push, nheads,
-                    1u << (2 * shift - GROUP_PIXELS_SHIFT));
+                    1u << (2 * shift - GROUP_PIXELS_SHIFT - longer));
 }
 
 /* A pass's bins with entries in the chunk forgotten, their counts 0. */

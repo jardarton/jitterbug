@@ -324,17 +324,20 @@ static int vattr(const jbi_vertex *v, int k)
  * flooring the quotient, other start biases, another reference vertex:
  * docs/conformance.md, "`triangle` and `uv-interpolation`: polygon
  * attribute interpolation"). The numerators can be negative, so they are
- * scaled by multiplying (a left shift of a negative value is undefined);
- * |ax|, |ay| < 2^20, so the products fit.
+ * scaled by multiplying (a left shift of a negative value is undefined).
+ * too_far limits both coordinate differences to at most 1023. Thus
+ * |ax|, |ay| <= 2 * 255 * 1023 < 2^19 and even the scaled numerators
+ * fit in a signed 32-bit int. Widen only after the division.
  */
 static inline void gradient(int a0, int a1, int a2, const jbi_vertex *v0,
                             const jbi_vertex *v1, const jbi_vertex *v2, int area,
                             i64 *ddx, i64 *ddy)
 {
-    i64 ax = (i64)(a1 - a0) * (v2->y - v0->y) - (i64)(a2 - a0) * (v1->y - v0->y);
-    i64 ay = (i64)(a2 - a0) * (v1->x - v0->x) - (i64)(a1 - a0) * (v2->x - v0->x);
-    *ddx = ax * ((i64)1 << GFRAC) / area * GSCALE;
-    *ddy = ay * ((i64)1 << GFRAC) / area * GSCALE;
+    int ax = (a1 - a0) * (v2->y - v0->y) - (a2 - a0) * (v1->y - v0->y);
+    int ay = (a2 - a0) * (v1->x - v0->x) - (a1 - a0) * (v2->x - v0->x);
+    _Static_assert(GFRAC == 12, "32-bit gradient numerator");
+    *ddx = (ax * (1 << GFRAC) / area) * GSCALE;
+    *ddy = (ay * (1 << GFRAC) / area) * GSCALE;
 }
 
 int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)

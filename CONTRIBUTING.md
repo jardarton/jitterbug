@@ -88,7 +88,7 @@ nix develop -c ctest --test-dir build-web --output-on-failure
 
 ## Checks and CI
 
-For everyday work (before committing or opening a pull request), run the parallel `quick-check` flake subset:
+After an edit, one build and its tests without Vulkan take about a minute ([docs/testing.md](docs/testing.md#running-the-test-suite)). Before opening a pull request, run the parallel `quick-check` flake subset:
 
 ```sh
 nix build -L --no-link .#quick-check -j 9 --cores 8

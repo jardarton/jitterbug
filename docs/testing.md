@@ -23,7 +23,18 @@ nix develop -c cmake --build build
 nix develop -c ctest --test-dir build --output-on-failure
 ```
 
-For everyday work, run the parallel `quick-check` subset of the flake checks:
+**After an edit**, build in a directory you keep and run the tests that need no Vulkan device, about 470 of them in a minute (Ryzen 7 7700X, after about 40 s for a build from nothing):
+
+```sh
+nix develop -c cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJB_TOOLS=ON -DJB_EXAMPLES=ON \
+  -DJB_DETERMINISM_SHORT=ON -DJB_DEMO_GEOM_TESTS=OFF
+nix develop -c cmake --build build
+nix develop -c ctest --test-dir build -j 8 --output-on-failure -LE vk -E '^(vk_|api_backend_)'
+```
+
+For a change to `src/vk/`, leave out `-LE` and `-E`. 
+
+**Before a commit is merged**, run the `quick-check` subset of the flake checks, and **before a release** all of them (below):
 
 ```sh
 nix build -L --no-link .#quick-check -j 9 --cores 8

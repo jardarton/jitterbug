@@ -1027,5 +1027,6 @@ On x86-64 and arm64 the software renderer draws triangles and rectangles eight p
 - **Where it gains least:** `heavy` with options on, whose perspective-correct rows are short, and the demo at 1x, where geometry takes most of the frame (its 1x depth cell at one thread is noise: instructions fall 8%).
 - **Size:** the rasterisers' code falls from 431 to 346 KB, as the scalar loops no longer need a copy for every mode.
 - **WebAssembly** keeps the scalar loops, with the same speed as before (`heavy` 2x off 4.66 → 4.66 ms, on 7.95 → 7.89, `fill` 2x on 11.56 → 11.50; Node 24, the least of four interleaved rounds).
-- **Not measured:** arm64 (the NEON code is checked under QEMU, not timed), Intel and Windows.
+- **Apple M4:** `tools/jb-bench/compare.sh` with three rounds, one thread, Apple clang, on a busy machine: 1.55 times as fast over its 18 configurations, from 1.08 times (`heavy` 1x on) to 2.6 (`fill` 1x off); `heavy` 4x off 7.46 → 4.18 ms, `fill` 2x on 7.01 → 3.95.
+- **Not measured:** Intel and Windows.
 - **Tried and not kept:** 128-bit vectors built for AVX2 and BMI2 (`-march=x86-64-v3`) take 5–13% fewer instructions but gain at most 8% in cycles, too little for a second copy of the code and a run-time choice; scalar loops for rows of up to 4 pixels, stepping a triangle's edges from row to row without dividing, a reciprocal for the last perspective segment's steps, and waking the worker pool without its lock when no worker sleeps were all within 1–2%; vector `jb_frame` widening saved 2% of a frame.

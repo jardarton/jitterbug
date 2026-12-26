@@ -601,18 +601,19 @@ jbi_w128 plane_at(uint p, uint k, uint x, uint y)
 
 // Both exact endpoints are covered pixels. The spans use the same
 // vertices as the planes, so M > 0 and 0 <= N <= 255 M (persp.h).
-// Thus N' < 2^39, and the quotient with bias fits in 32 bits.
-int64_t plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, int frac)
+// Thus N' < 2^39, and the quotient with bias fits in 32 bits. Keep
+// the endpoints at the quotient's 22 fractional bits through the
+// loop. The bias and both limits are exact at that precision.
+uint plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r)
 {
     jbi_w128 n = plane_at(p, uint(k + 1), x, y);
     uint q = persp_quot(persp_norm(n, s), mn, r);
     int a = persp_attr(p, 0, k + 1), b = persp_attr(p, 1, k + 1), c = persp_attr(p, 2, k + 1);
 
-    q = clamp(q + 64u, uint(min(min(a, b), c)) << 22, uint(max(max(a, b), c)) << 22);
-    return jbi_w_from_u64(uint64_t(q) << (frac - 22));
+    return clamp(q + 64u, uint(min(min(a, b), c)) << 22, uint(max(max(a, b), c)) << 22);
 }
 
-void planes_at_w(uint p, int frac, uint x, uint y, out int64_t q[5], out int s, out uint mn,
+void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
                  out uint r)
 {
     jbi_w128 m = plane_at(p, 0u, x, y);
@@ -620,13 +621,13 @@ void planes_at_w(uint p, int frac, uint x, uint y, out int64_t q[5], out int s, 
     s = jbi_w2_bitlen(m) - 31;
     mn = uint(persp_norm(m, s));
     r = persp_recip(mn);
-    q[0] = plane_value(p, 0, x, y, s, mn, r, frac);
-    q[1] = plane_value(p, 1, x, y, s, mn, r, frac);
-    q[2] = q[3] = q[4] = 0L;
+    q[0] = plane_value(p, 0, x, y, s, mn, r);
+    q[1] = plane_value(p, 1, x, y, s, mn, r);
+    q[2] = q[3] = q[4] = 0u;
     if (rec_int(p, PERSP_COUNT) > 2) {
-        q[2] = plane_value(p, 2, x, y, s, mn, r, frac);
-        q[3] = plane_value(p, 3, x, y, s, mn, r, frac);
-        q[4] = plane_value(p, 4, x, y, s, mn, r, frac);
+        q[2] = plane_value(p, 2, x, y, s, mn, r);
+        q[3] = plane_value(p, 3, x, y, s, mn, r);
+        q[4] = plane_value(p, 4, x, y, s, mn, r);
     }
 }
 
@@ -670,7 +671,7 @@ void planes_at_w(uint p, int frac, uint x, uint y, out int64_t q[5], out int s, 
 // skipping them took radv 32 more registers a lane in the scaled pass's
 // pipeline.
 void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
-                   inout int64_t step[5], out int next, inout bool held, inout int64_t ends[5],
+                   inout int64_t step[5], out int next, inout bool held, inout uint ends[5],
                    uint zp, bool zon, inout zrun z)
 {
     int span = rec_int(p, PERSP_SPAN);
@@ -682,7 +683,7 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     // undefined they reach LLVM as undef across the loop below, which
     // lavapipe (Mesa 26.3) miscompiled in the 1x DEPTH pipeline in
     // workgroup memory, drawing wrongly or never finishing.
-    int64_t a[5] = int64_t[5](0L, 0L, 0L, 0L, 0L), b[5] = int64_t[5](0L, 0L, 0L, 0L, 0L);
+    uint a[5] = uint[5](0u, 0u, 0u, 0u, 0u), b[5] = uint[5](0u, 0u, 0u, 0u, 0u);
     uint za = z.b, zb = 0u;
 
     // planes_at_w at s0 unless held (then the last segment's B, at its e =
@@ -691,11 +692,11 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     if (held)
         a = ends;
     for (int at = held ? 1 : 0; at < (e > s0 ? 2 : 1); ++at) {
-        int64_t q[5];
+        uint q[5];
         int xe = at == 0 ? s0 : e, ws;
         uint wn, wr, zq = 0u;
 
-        planes_at_w(p, frac, uint(xe), uint(y), q, ws, wn, wr);
+        planes_at_w(p, uint(xe), uint(y), q, ws, wn, wr);
         if (DEPTH && zon)
             zq = share > 0 ? depth_quot_w(ws + share - 1, wn, wr, zp)
                            : depth_tri_at(zp, xe, y);
@@ -712,7 +713,9 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         zb = za;
     }
     // e - s0 is at most the span, 64 (JBI_PERSP_SPAN_MAX), and B - A under
-    // 2^48 in magnitude (both in [0, 255 2^frac]): persp_step's bounds. A
+    // 2^30 in magnitude at 22 fractional bits, so their difference
+    // fits an int. Restore the low zero bits before dividing to give
+    // persp_step its original input, under 2^48 in magnitude. A
     // segment of one pixel (e = s0, B = A) divides 0 by 1, for steps of 0;
     // so every attribute divides by the same length, from one reciprocal.
     int len = max(e - s0, 1);
@@ -722,8 +725,11 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         // planes_at_w's order is u, v, r, g, b; v[]'s r, g, b, u, v.
         int j = k < 2 ? k + 3 : k - 2;
 
-        step[j] = persp_step(jbi_w_subw64(b[k], a[k]), len, c);
-        v[j] = jbi_w_addw64(a[k], jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
+        int delta = int(b[k]) - int(a[k]);
+        int64_t start = int64_t(a[k]) << (frac - 22);
+
+        step[j] = persp_step(int64_t(delta) * (1L << (frac - 22)), len, c);
+        v[j] = jbi_w_addw64(start, jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
     }
     if (DEPTH && zon)
         zrun_set(z, za, zb, len, c, x - s0);
@@ -752,7 +758,8 @@ void apply_tri(uint base, int y, int x0)
     bool held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
     int zfrac = zon ? rec_int(base + TRI_Z, ZD_FRAC) : 0;
-    int64_t v[5], step[5], ends[5] = int64_t[5](0L, 0L, 0L, 0L, 0L); // ends zeroed as persp_segment's a
+    int64_t v[5], step[5];
+    uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u); // ends zeroed as persp_segment's a
     zrun z = zrun(0u, 0u, 0);
 
     // Affine: attribute k (r, g, b where Gouraud, u, v where textured) at

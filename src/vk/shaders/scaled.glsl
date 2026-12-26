@@ -359,7 +359,7 @@ void apply_htri(uint base, int y, int x0)
     // wave's lanes call persp_segment together (draw.comp, apply_tri).
 #ifdef JB_PERSP
     if (persp) {
-        int64_t ends[5] = int64_t[5](0L, 0L, 0L, 0L, 0L); // the last exact values (persp_segment), zeroed as its a
+        uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u); // the last exact values (persp_segment), zeroed as its a
 
         for (int x = lo; x < hi;) {
             persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends,

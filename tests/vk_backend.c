@@ -3629,6 +3629,29 @@ static uint16_t route_pixel(int x, int y)
     return px;
 }
 
+/* On both rows the scaled gradient's remainder puts red just below
+   120 at the sample, so ignoring it gives 15 instead of 14. At 3x
+   the first triangle borrows over part of its box and the second
+   over all of it. At 5x their roles reverse (draw.c, store_affine). */
+static void scaled_affine_borrow(int n)
+{
+    static const int x[2][2] = {{55, 79}, {92, 132}};
+
+    for (int k = 0; k < 2; k++) {
+        int y = 24 + 24 * k, left = k ? 4185 : 4255;
+        long long q[6] = {left, y * 256, k ? 7673 : 6456, y * 256, left, (y + 16) * 256};
+        int red[3] = {128, k ? 116 : 75, 128};
+        jbi_prim p;
+
+        route_tri(&p, q, red, 0, 0, 1023, 511);
+        both_submit(&p);
+        soft->flush(soft);
+        ++checks;
+        if ((route_pixel(x[n == 5][k], y * n) & 31) != 14)
+            fail("the affine borrow sample on soft must have red 14");
+    }
+}
+
 /* The wide-only pixel (at 3x) and floor_div_est's correction arms (r < 0
    at 8x, r >= d at 3x), each by its pixel on soft, then soft's planes
    against Vulkan's (test_scaled_routes' notes). */
@@ -3787,6 +3810,11 @@ static void test_scaled_routes(void)
         }
         scaled_route_tris(scales[i]);
         scaled_route_pixels(scales[i]);
+        if (scales[i] == 3 || scales[i] == 5) {
+            route_clear();
+            scaled_affine_borrow(scales[i]);
+            compare_flushed("scaled affine gradient remainders");
+        }
         if (scales[i] == 3)
             scaled_route_lines();
     }

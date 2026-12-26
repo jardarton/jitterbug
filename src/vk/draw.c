@@ -132,7 +132,7 @@ _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,
                "draw.comp: the kinds");
 _Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_RAW == 2 && JBI_RM_SEMI == 4 && JBI_RM_DITHER == 8 &&
-                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32 && JBI_RM_WIDE == 64,
+                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32 && JBI_RM_Q16 == 512,
                "draw.comp: the mode bits");
 _Static_assert(JBI_REC_NO_CLUT < 0, "texture.glsl: no palette is a negative slot");
 _Static_assert(JBI_PERSP_ATTRS == 5, "persp.glsl: u, v, r, g, b");
@@ -912,32 +912,61 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
     return 0;
 }
 
+/*
+ * A compact scaled affine plane in the unused perspective record.
+ * Work in sub-texels for all five attributes. For a Q12 gradient g
+ * and a Q40 step s = floor(g 2^28 / n), n s = g 2^28 - r, 0 <= r < n.
+ * If C is n times the Q40 value at (0, 0), the value at (x, y) is
+ *
+ *   C + (gx x + gy y) 2^28 - (rx x + ry y).
+ *
+ * The last term is less than 7 (8192 + 4096) in magnitude. Dropping
+ * 28 bits therefore borrows at most one from the high part. Fold a
+ * constant borrow into the origin. If it could vary over the clipped
+ * box, keep the original wide route for this triangle.
+ *
+ * Store Q12 with four low zero bits to put the integer part in the
+ * high half-word. Q16_G in setup.c bounds every covered value even
+ * after multiplying by n, so these 32 bits suffice. Clamping that half
+ * to the scaled integer limits gives floor(n times the clamped
+ * value), including a 15-bit texture's sub-texel (scaled.glsl).
+ */
+static int store_affine(uint32_t *out, const jbi_htri_rec *r)
+{
+    const uint32_t mask = (1u << 28) - 1, n = (uint32_t)r->n;
+    int dx = 128 - 128 * r->n - r->ax, dy = 128 - 128 * r->n - r->ay;
+    int first = r->d.mode & JBI_RM_GOURAUD ? 0 : 3;
+    int end = r->d.depth ? 5 : 3;
+
+    for (int k = first; k < end; ++k) {
+        jbi_i128 d = jbi_w_add(jbi_w_mul32(jbi_w_value(r->sx[k]), dx),
+                               jbi_w_mul32(jbi_w_value(r->sy[k]), dy));
+        uint64_t start = ((uint64_t)r->a0[k] << 40) + ((uint64_t)1 << 39) + (1u << 20);
+        uint64_t c = (start + jbi_w_words(jbi_w_shr(d, 8)).lo) * n;
+        uint64_t sx = r->sx[k].lo * n, sy = r->sy[k].lo * n;
+        uint32_t rx = (uint32_t)-sx & mask, ry = (uint32_t)-sy & mask;
+        uint32_t low = (uint32_t)c & mask;
+
+        if (low < rx * (uint32_t)r->d.x0 + ry * (uint32_t)r->d.y0)
+            c -= (uint64_t)1 << 28;
+        else if (low < rx * (uint32_t)r->d.x1 + ry * (uint32_t)r->d.y1)
+            return 0;
+        out[k] = (uint32_t)(c >> 28) << 4;
+        out[k + 5] = (uint32_t)((sx + rx) >> 24);
+        out[k + 10] = (uint32_t)((sy + ry) >> 24);
+        out[k + 15] = (uint32_t)((uint64_t)r->lo[k] * n >> 40);
+        out[k + 20] = (uint32_t)((uint64_t)r->hi[k] * n >> 40);
+    }
+    return 1;
+}
+
 static void store_htri(uint32_t *rec, const jbi_htri_rec *r)
 {
     memcpy(rec, r, sizeof *r);
-    if (r->d.mode & JBI_RM_PERSP) {
+    if (r->d.mode & JBI_RM_PERSP)
         store_planes(rec, &r->persp, 1);
-    } else if (!(r->d.mode & JBI_RM_WIDE)) {
-        /* The value at (0, 0) in the unused perspective record. The
-           centre offset and the floor only have to be taken once. At
-           (x, y) the numerator has grown by 256 (sx x + sy y), so
-           adding sx x + sy y after the floor gives the same value.
-           The origin itself can be outside int64. At a covered pixel
-           the sum fits (raster_hires.c, hvalue64), so its low word
-           suffices, including for negative gradients. */
-        int dx = 128 - 128 * r->n - r->ax, dy = 128 - 128 * r->n - r->ay;
-        int first = r->d.mode & JBI_RM_GOURAUD ? 0 : 3;
-        int end = r->d.depth ? 5 : 3;
-
-        for (int k = first; k < end; ++k) {
-            jbi_i128 d = jbi_w_add(jbi_w_mul32(jbi_w_value(r->sx[k]), dx),
-                                   jbi_w_mul32(jbi_w_value(r->sy[k]), dy));
-            uint64_t start = ((uint64_t)r->a0[k] << 40) + ((uint64_t)1 << 39) + (1u << 20);
-            uint64_t c = start + jbi_w_words(jbi_w_shr(d, 8)).lo;
-
-            memcpy(rec + 98 + 2 * k, &c, sizeof c);
-        }
-    }
+    else if ((r->d.mode & JBI_RM_Q16) && !store_affine(rec + 98, r))
+        rec[1] &= ~(uint32_t)JBI_RM_Q16;
 }
 
 /* The same in the scaled pass (REC_WORDS words at most), above 1x. */

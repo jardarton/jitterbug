@@ -7,12 +7,10 @@
 // vram.glsl's layout: 512 n words a row), each pixel by setup.h's closed
 // forms ("Triangles scaled", "Perspective-correct triangles",
 // "Rectangles", "Lines scaled", "Fills"), which src/soft/raster_hires.c
-// steps along its rows. Every wide value through wide.glsl: a triangle's
-// in 64 bits unless its record is JBI_RM_WIDE (apply_htri), as
-// raster_hires.c's are. 4- and 8-bit texels and
-// CLUT entries come from the 1x plane (texture.glsl's tex_fetch), 15-bit
-// ones from the scaled plane at their sub-texel; dithering is by the 1x
-// pixel, (x / n, y / n).
+// steps along its rows. Every wide value through wide.glsl.
+// 4- and 8-bit texels and CLUT entries come from the 1x plane
+// (texture.glsl's tex_fetch), 15-bit ones from the scaled plane at
+// their sub-texel. Dithering is by the 1x pixel, (x / n, y / n).
 
 // jbi_htri_rec's words (draw.c checks them).
 #define HT_SY 42u
@@ -291,32 +289,10 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
 }
 
 // The scaled triangle at word base on row y, over the part starting at x0.
-// Affine: attribute k at its first covered pixel lo is, before its clamp,
-// a0 2^40 + 2^39 + 2^20 + floor((sx dxq + sy dyq) / 256), with (dxq,
-// dyq) the centre of scaled pixel (lo, y) relative to its 1x pixel, from
-// vertex 0 (setup.h); a pixel further on adds sx, exactly (floor((d +
-// 256 sx) / 256) = floor(d / 256) + sx), and each pixel's value is held
-// to [lo_k, hi_k]. Two routes, as raster_hires.c's, which give the same
-// values: in 64 bits (store_htri) for a record that is not JBI_RM_WIDE
-// (setup.c: each interpolated attribute's gradients under 2^18 a 1x pixel
-// in magnitude, which every integer-vertex triangle's are), and in 128
-// bits for the rest, or for every affine one with FORCE_WIDE (draw.comp;
-// the tests' check of the 64-bit route): apply_htri_wide. A record's
-// route is the same in every invocation of the dispatch. Perspective
-// (JBI_RM_PERSP, its set-up done; only in a pipeline with PERSP,
-// draw.comp): per segment (persp_segment at 40 bits), not held again, by
-// neither route, in a loop of its own (below); a textured triangle
-// without depths, or whose perspective set-up failed, is affine and
-// routed as any other.
-//
-// The 64-bit route holds only what it uses to the range: of r, g, b and
-// of a 4- or 8-bit texture's u, v the integer part, floor(v / 2^40), held
-// to [floor(lo_k / 2^40), floor(hi_k / 2^40)], in 32 bits; which is the
-// integer part of the value held to [lo_k, hi_k], as the floor is
-// monotonic (v < lo_k: floor(v) <= floor(lo_k), and the floor of lo_k is
-// both; likewise above hi_k; between, floor(v) is between the bounds'
-// floors). |v| < 2^63, so floor(v / 2^40) fits an int. A 15-bit texture's
-// u and v are held in 64 bits, as its sub-texel takes their fractions.
+// Affine: store_affine (draw.c) leaves RM_Q16 set where the scaled
+// values, including sub-texels, can be stepped exactly in 32 bits.
+// Otherwise use the original 128-bit planes, also kept for FORCE_WIDE.
+// Perspective-correct triangles take their own route at 40 bits.
 void apply_htri(uint base, int y, int x0)
 {
     int xl, xr;
@@ -336,30 +312,30 @@ void apply_htri(uint base, int y, int x0)
     uint tdepth = staging[base + REC_DEPTH];
     bool textured = tdepth != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
-    bool wide = !persp && (FORCE_WIDE || (mode & RM_WIDE) != 0u);
+    bool wide = !persp && (FORCE_WIDE || (mode & RM_Q16) == 0u);
     int semi_mode = rec_int(base, 7u);
     int fc[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u)); // flat
     // its depths interpolated where any pixel may take one (apply_tri)
     bool zon = DEPTH && (mode & RM_ZINTERP) != 0u && (textured || (mode & RM_SEMI) == 0u);
     int zfrac = zon ? rec_int(base + HTRI_Z, ZD_FRAC) : 0;
-    // 64 bits: perspective's values and steps, or a narrow triangle's
-    int64_t pv[5], pst[5];
     uint last_uv = ~0u, last_texel = 0u;
     zrun z = zrun(0u, 0u, 0);
     bool held = false;
     int next = lo;
 
-    for (uint k = 0u; k < 5u; ++k) {
-        pv[k] = jbi_w_from32(0);
-        pst[k] = pv[k];
-    }
     // Perspective: a loop of its own, so that the affine routes' values
     // are not live across persp_segment, which the device would otherwise
     // give registers for at once; and a segment at a time, so that a
     // wave's lanes call persp_segment together (draw.comp, apply_tri).
 #ifdef JB_PERSP
     if (persp) {
-        uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u); // the last exact values (persp_segment), zeroed as its a
+        int64_t pv[5], pst[5];
+        uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u);
+
+        for (uint k = 0u; k < 5u; ++k) {
+            pv[k] = jbi_w_from32(0);
+            pst[k] = pv[k];
+        }
 
         for (int x = lo; x < hi;) {
             persp_segment(base + HT_PERSP, HF, y, xl, xr, x, pv, pst, next, held, ends,
@@ -381,52 +357,34 @@ void apply_htri(uint base, int y, int x0)
         return;
     }
 
-    int lo_i[5], hi_i[5];
-    int64_t lo_u = jbi_w_from32(0), hi_u = lo_u, lo_v = lo_u, hi_v = lo_u;
-
+    // Q16 planes of n times each attribute. Start and advance modulo
+    // 2^32. At a covered pixel the signed value fits, and the clamped
+    // integer is in [0, 256 n), so div_n gives its 1x value exactly.
+    // The remainder selects the sub-texel for a 15-bit texture.
+    uint q[5], step[5];
+    int low[5], high[5];
     for (uint k = 0u; k < 5u; ++k) {
-        lo_i[k] = hf_int(rec_wide(base, HT_LO + 2u * k));
-        hi_i[k] = hf_int(rec_wide(base, HT_HI + 2u * k));
-        if (!(k < 3u ? gouraud : textured))
-            continue;
-        pst[k] = rec_wide(base, HT_SX + 4u * k);
-        // The centre and floor are in the origin already (store_htri).
-        pv[k] = jbi_w_addw64(rec_wide(base, HT_PERSP + 2u * k),
-                              jbi_w_addw64(jbi_w_mulw64(pst[k], jbi_w_from32(lo)),
-                                           jbi_w_mulw64(rec_wide(base, HT_SY + 4u * k),
-                                                        jbi_w_from32(y))));
+        uint a = base + HT_PERSP + k;
+        step[k] = staging[a + 5u];
+        q[k] = staging[a] + step[k] * uint(lo) + staging[a + 10u] * uint(y);
+        low[k] = int(staging[a + 15u]);
+        high[k] = int(staging[a + 20u]);
     }
-    if (tdepth == 15u) {
-        lo_u = rec_wide(base, HT_LO + 6u);
-        hi_u = rec_wide(base, HT_HI + 6u);
-        lo_v = rec_wide(base, HT_LO + 8u);
-        hi_v = rec_wide(base, HT_HI + 8u);
-    }
-    // by depth segments where it has depths (apply_tri)
     for (int x = lo; x < hi;) {
         if (zon)
             depth_segment(base + HTRI_Z, y, xl, xr, x, next, held, z);
         for (int stop = zon ? min(next, hi) : hi; x < stop; ++x) {
-            uint u = 0u, v = 0u;
-            int su = 0, sv = 0;
-
-            if (tdepth == 15u) {
-                int64_t eu = clamp(pv[3], lo_u, hi_u), ev = clamp(pv[4], lo_v, hi_v);
-
-                u = uint(hf_int(eu));
-                v = uint(hf_int(ev));
-                su = hf_sub(eu, n);
-                sv = hf_sub(ev, n);
-            } else if (textured) {
-                u = uint(clamp(hf_int(pv[3]), lo_i[3], hi_i[3]));
-                v = uint(clamp(hf_int(pv[4]), lo_i[4], hi_i[4]));
+            int val[5];
+            for (uint k = 0u; k < 5u; ++k) {
+                val[k] = clamp(int(q[k]) >> 16, low[k], high[k]);
+                q[k] += step[k];
             }
-            htri_pixel(base, x, y, x0, gouraud ? clamp(hf_int(pv[0]), lo_i[0], hi_i[0]) : fc[0],
-                       gouraud ? clamp(hf_int(pv[1]), lo_i[1], hi_i[1]) : fc[1],
-                       gouraud ? clamp(hf_int(pv[2]), lo_i[2], hi_i[2]) : fc[2], u, v, su, sv,
-                       mode, tdepth, semi_mode, set_mask, zon, z.v, zfrac, last_uv, last_texel);
-            for (uint k = 0u; k < 5u; ++k)
-                pv[k] = jbi_w_addw64(pv[k], pst[k]);
+            int u = div_n(val[3]), v = div_n(val[4]);
+            int su = val[3] - u * n, sv = val[4] - v * n;
+            htri_pixel(base, x, y, x0, gouraud ? div_n(val[0]) : fc[0],
+                       gouraud ? div_n(val[1]) : fc[1], gouraud ? div_n(val[2]) : fc[2],
+                       uint(u), uint(v), su, sv, mode, tdepth, semi_mode, set_mask, zon, z.v,
+                       zfrac, last_uv, last_texel);
             z.v += uint(z.st);
         }
     }

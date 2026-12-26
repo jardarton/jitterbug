@@ -97,14 +97,14 @@ layout(push_constant) uniform Push {
 #define RM_DITHER 8u
 #define RM_CHECK_MASK 16u
 #define RM_PERSP 32u
-#define RM_WIDE 64u
+#define RM_Q16 512u
 #define RM_ZCONST 128u
 #define RM_ZINTERP 256u
 // jbi_rec_draw.zbits
 #define REC_ZBITS 21u
 // Tests only (jbi_vk_options.force_wide, shaders.c): every affine scaled
 // triangle drawn by the 128-bit route, as raster_hires.c's
-// JBI_HIRES_FORCE_WIDE, against which the 64-bit route is checked
+// JBI_HIRES_FORCE_WIDE, against which the compact route is checked
 // (scaled.glsl, apply_htri); perspective-correct ones (JBI_RM_PERSP) take
 // neither route either way. False in the library's pipelines, which so
 // have no trace of it.

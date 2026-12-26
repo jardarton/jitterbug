@@ -823,8 +823,6 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
     t.r = r;
     t.n = r->n;
     t.persp = (mode & JBI_RM_PERSP) != 0;
-    if (t.persp)
-        jbi_persp_planes(&t.pp, &r->persp);
     t.first = gouraud ? 0 : 3;
     t.count = (gouraud ? 3 : 0) + (textured ? 2 : 0);
     t.wide = (mode & JBI_RM_WIDE) != 0;
@@ -893,7 +891,7 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
 
 #if JBI_VSPANS
     s.vec = NULL;
-    if ((!t.persp || jbi_vspan_persp_ok(&t.pp)) &&
+    if ((!t.persp || jbi_vspan_persp_ok(r->persp.span)) &&
         jbi_vspan_setup(&vec, &r->d, h->pix, h->scale, h->vram, h->palettes, h->dither_col, h->zw,
                         s.zval)) {
         for (i = t.first; i < t.first + t.count && !t.persp; ++i) {
@@ -912,11 +910,15 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
                 t.zinterp = 0;
         }
         s.vec = &vec;
+    } else if (t.persp) {
+        jbi_persp_planes(&t.pp, &r->persp);
     }
     if (t.zinterp)
         jbi_vspan_zprepare(&t.vz, &t.zr, &t.zp);
     hi_rows(&t, &s, rows, h, s.vec != NULL ? hspan_vec : hspan_fn(r->d.depth));
 #else
+    if (t.persp)
+        jbi_persp_planes(&t.pp, &r->persp);
     depth_index = !textured ? 0 : r->d.depth == 4 ? 1 : r->d.depth == 8 ? 2 : 3;
     sel = depth_index * 16 + ((gouraud << 3) | ((mode & JBI_RM_RAW) ? 4 : 0) |
                               ((mode & JBI_RM_SEMI) ? 2 : 0) | ((mode & JBI_RM_DITHER) ? 1 : 0));

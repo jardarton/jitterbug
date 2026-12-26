@@ -272,6 +272,26 @@ static inline void jbi_persp_plane64(uint64_t *a, uint64_t *gx, uint64_t *gy,
     *gy = y;
 }
 
+/* Both widths use the same segment origins and clamping limits. */
+static inline void jbi_persp_info(jbi_persp *pp, const jbi_persp_rec *r)
+{
+    pp->xa = r->xa;
+    pp->ya = r->ya;
+    pp->count = r->count;
+    pp->span = r->span;
+    for (int k = 1; k <= pp->count; ++k) {
+        int lo = jbi_persp_rec_attr(r, 0, k), hi = lo;
+
+        for (int i = 1; i < 3; ++i) {
+            int v = jbi_persp_rec_attr(r, i, k);
+            lo = v < lo ? v : lo;
+            hi = v > hi ? v : hi;
+        }
+        pp->lo[k - 1] = lo;
+        pp->hi[k - 1] = hi;
+    }
+}
+
 /* The record expanded into planes: w_i's at the anchor and per pixel,
    z_j z_l times D_i and its steps, then each attribute's sum over the
    vertices. */
@@ -285,10 +305,7 @@ static inline void jbi_persp_planes(jbi_persp *pp, const jbi_persp_rec *r)
         wx[i] = jbi_w_mul64(r->zeta[i], r->ddx[i]);
         wy[i] = jbi_w_mul64(r->zeta[i], r->ddy[i]);
     }
-    pp->xa = r->xa;
-    pp->ya = r->ya;
-    pp->count = r->count;
-    pp->span = r->span;
+    jbi_persp_info(pp, r);
     for (k = 0; k <= pp->count; ++k) {
         jbi_i128 a = jbi_w_from64(0), gx = jbi_w_from64(0), gy = jbi_w_from64(0);
 
@@ -302,16 +319,6 @@ static inline void jbi_persp_planes(jbi_persp *pp, const jbi_persp_rec *r)
         pp->gx[k] = gx;
         pp->gy[k] = gy;
         pp->gs[k] = jbi_w_mul32(gx, r->span);
-        if (k > 0) {
-            int lo = jbi_persp_rec_attr(r, 0, k), hi = lo;
-            for (i = 1; i < 3; ++i) {
-                int v = jbi_persp_rec_attr(r, i, k);
-                lo = v < lo ? v : lo;
-                hi = v > hi ? v : hi;
-            }
-            pp->lo[k - 1] = lo;
-            pp->hi[k - 1] = hi;
-        }
     }
 }
 

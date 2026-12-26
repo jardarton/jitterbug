@@ -501,8 +501,6 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     t.gouraud = (r->d.mode & JBI_RM_GOURAUD) != 0;
     t.textured = r->d.depth != 0;
     t.persp = (r->d.mode & JBI_RM_PERSP) != 0;
-    if (t.persp)
-        jbi_persp_planes(&t.pp, &r->persp);
     s.fr = r->d.r;
     s.fg = r->d.g;
     s.fb = r->d.b;
@@ -540,7 +538,7 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     }
 #if JBI_VSPANS
     t.vec = NULL;
-    if ((!t.persp || jbi_vspan_persp_ok(&t.pp)) &&
+    if ((!t.persp || jbi_vspan_persp_ok(r->persp.span)) &&
         jbi_vspan_setup(&vec, &r->d, target->vram, 1, target->vram, target->palettes, NULL,
                         target->zw, s.zval)) {
         for (k = t.gouraud ? 0 : 3; k < (t.textured ? 5 : 3) && !t.persp; ++k)
@@ -551,11 +549,15 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
                 t.zinterp = 0;
         }
         t.vec = &vec;
+    } else if (t.persp) {
+        jbi_persp_planes(&t.pp, &r->persp);
     }
     if (t.zinterp)
         jbi_vspan_zprepare(&t.vz, &t.zr, &t.zp);
     tri_rows(&t, &s, rows, span_fn(r->d.depth));
 #else
+    if (t.persp)
+        jbi_persp_planes(&t.pp, &r->persp);
     tri_variant(variant(&r->d), &t, &s, rows);
 #endif
 }

@@ -393,10 +393,13 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
                 printf("FAIL setting up bounded perspective row %d\n", t);
                 return 1;
             }
-            jbi_persp_planes(&pp, &rec);
+            /* The selector must set up the row from the record alone. */
+            memset(&pp, 0, sizeof pp);
         }
         draw = jbi_vspan_persp_select(&c, &pp, t < 2640 ? NULL : &rec, bits);
         draw(&c, &pp, 0, 0, len, NULL);
+        if (t >= 2640)
+            jbi_persp_planes(&pp, &rec);
         jbi_persp_row(&pp, 0, row);
         for (int x = 0; x < len; ++x) {
             int i = x - x % pp.span, j = i + pp.span < len ? i + pp.span : len - 1;

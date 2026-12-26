@@ -105,19 +105,20 @@ void jbi_vspan_step(jbi_vspan *c, int k, int64_t step);
 /* The integer parts attribute k is held to, scaled. */
 void jbi_vspan_range(jbi_vspan *c, int k, int lo, int hi);
 
-/* Select the best available row up to bits and prepare any compact
-   planes in c. rec is the record expanded to pp, or NULL for synthetic
-   planes without the bounds of a covered span (soft_spans). */
-jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, const jbi_persp *pp,
+/* Expand rec for the best available row up to bits. Compact rows
+   take their coefficients from c and just the limits, anchor, count
+   and span from pp. A NULL rec selects full planes already in pp
+   (synthetic rows in soft_spans). */
+jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, jbi_persp *pp,
                                       const jbi_persp_rec *rec, int bits);
 
 /* If the perspective row can also resolve depth, set it up to
    do so and return 1. Otherwise keep the separate depth pass. */
 int jbi_vspan_share_depth(jbi_vspan *c, const jbi_depth_rec *z, const jbi_persp_rec *rec);
 
-static inline int jbi_vspan_persp_ok(const jbi_persp *pp)
+static inline int jbi_vspan_persp_ok(int span)
 {
-    return pp->span >= 2 && (pp->span & (pp->span - 1)) == 0;
+    return span >= 2 && (span & (span - 1)) == 0;
 }
 
 /* Row y of rectangle r. line holds JBI_VLINE pixels (at 1x 1024 + 8 do)

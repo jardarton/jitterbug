@@ -1178,23 +1178,30 @@ static void narrow_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, i
 /* The two vector widths use the same representation in the space
    affine rows use for their steps. Synthetic rows in soft_spans can
    include points outside any triangle and pass no record. */
-static int prepare64(jbi_vspan *c, const jbi_persp *pp, const jbi_persp_rec *rec)
+static int prepare64(jbi_vspan *c, jbi_persp *pp, const jbi_persp_rec *rec)
 {
-    if (rec == NULL || !jbi_persp_fits64(rec))
+    jbi_persp_weights64 w;
+
+    if (rec == NULL)
         return 0;
-    for (int k = 0; k <= pp->count; ++k) {
-        c->plane.a[k] = jbi_w_lo(jbi_w_shr(pp->a[k], 8));
-        c->plane.gx[k] = jbi_w_lo(jbi_w_shr(pp->gx[k], 8));
-        c->plane.gy[k] = jbi_w_lo(jbi_w_shr(pp->gy[k], 8));
+    if (!jbi_persp_fits64(rec)) {
+        jbi_persp_planes(pp, rec);
+        return 0;
     }
+    jbi_persp_info(pp, rec);
+    jbi_persp_weights(&w, rec, 0, 0);
+    for (int k = 0; k <= pp->count; ++k)
+        jbi_persp_plane64(&c->plane.a[k], &c->plane.gx[k], &c->plane.gy[k], &w, rec, k);
     return 1;
 }
 #endif
 
-jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, const jbi_persp *pp,
+jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, jbi_persp *pp,
                                       const jbi_persp_rec *rec, int bits)
 {
-    if (pp->span == (c->scale > 1 ? 8 : 4)) {
+    int span = rec ? rec->span : pp->span;
+
+    if (span == (c->scale > 1 ? 8 : 4)) {
 #ifdef WIDE
         if (bits >= 512 && have_wide())
             return prepare64(c, pp, rec) ? wide_run64 : wide_run;
@@ -1205,7 +1212,8 @@ jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, const jbi_persp *pp,
 #endif
     }
     (void)bits;
-    (void)rec;
+    if (rec)
+        jbi_persp_planes(pp, rec);
     return narrow_run;
 }
 

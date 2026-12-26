@@ -519,7 +519,7 @@ Earlier 0.3.0 figures measured on this laptop (commit `eb75596`, same driver) ar
 0.3.2 removed the earlier shader and batching bottlenecks (1x single-threaded CLUT snapshot dispatch splits, 128-bit arithmetic for ordinary scaled triangles, 64-bit integer divisions in scaled edges/lines and perspective texturing, monolithic draw shader register pressure, per-snapshot copies, and unconditional banded scanout read-backs — scanout now normally takes one read-back a frame, falling back to bands only if read-back buffer growth is refused). 0.4.1 then largely solved the coarse-binning bottleneck by binning tiled dispatches into `32x32`-pixel bins of their own plane (cutting record evaluations per covered pixel on `heavy` at 8x from about 19.7 with `32x32` 1x tiles to about 2.7 with bins, a 7.3x reduction) and hoisting `persp_segment` out of the per-pixel loop so lanes of a wave evaluate perspective segments together (cutting `fill` options on at 8x on `radv` from `132` to `79.5` ms on its own). 0.6.2 then tackled the remaining per-pixel shader work, depth-export work and read-back copies (workgroup-memory pixels on GPUs, 32-bit clamping of colour and paletted-texel integer parts in the 64-bit affine path, confining `draw_serial` to `PERSP` pipelines, segment-wise depth and W-plane sharing, direct `scanout_rgba` widening and coalesced depth copies), speeding up `radv` at 2x–8x by 22–37% with depth off and options off, 8–13% with depth off and options on, and 24–37% with depth on ([Vulkan performance (0.6.2)](#vulkan-performance-062)). 0.9.0 added opt-in frames in flight (`jb_frame_submit` / `jb_frame_get`) and raised the batch ring from 3 to 6, overlapping host frame building with GPU drawing and read-back for +7% to +105% on `radv` ([Frames in flight (0.9.0)](#frames-in-flight-090)). What remains:
 
 - **Integrated GPU vs multi-threaded CPU (and unmeasured discrete 0.4.1–0.9.0):** on the Ryzen 7 7700X + integrated Radeon 610M (`radv`, two compute units), with frames in flight in 0.9.0 Vulkan beats single-threaded software on every measured workload and scale (measured at 1x, 3x and 8x) and beats 8-thread software on `fill` (1x, 3x and 8x) and on `heavy` and `first-light` at 1x, while 8-thread software still stays ahead on `examples/demo` (`5.84` vs `4.90` ms at 3x, down from a `2.4x` gap synchronously to `1.19x`) and on `heavy` and `first-light` at 3x and 8x on this 2-CU iGPU. Synchronous `jb_frame` still leaves the GPU idle while the host builds the next frame. The discrete GTX 1050 Ti has not yet been re-measured since 0.3.2: on 0.3.2 it already beat all 12 CPU threads on `fill` with options on at 4x (`14.24` vs `16.07` ms; `13.73` ms on `auto`) and 8x (`52.96` vs `62.94` ms; `54.23` ms on `auto`) and was much faster than one CPU thread on fill-heavy work (`fill` on 8x: `52.96` vs `377.61` ms), while `heavy` remained about level with one CPU thread and 3–5x slower than 12 threads; 0.4.1–0.9.0 have not yet been measured on the GTX 1050 Ti.
-- **Per-bin serial ordering:** coarse `32x32` 1x-tile binning is no longer the main gap (`heavy` at 8x is down to about 2.7 record evaluations per covered pixel), but each `32x32` bin's invocations still evaluate every record touching that bin serially in queue order to preserve PS1 draw order without atomics or a depth buffer. Wider bin shapes trade a ~10% gain on `first-light` options off at 8x for a 10–14% cost on `heavy`, and smaller bins would require one workgroup to cover several bins if the current 128-invocation, eight-pixels-per-invocation layout (`draw.comp`) is kept.
+- **Per-bin serial ordering:** coarse `32x32` 1x-tile binning is no longer the main gap (`heavy` at 8x is down to about 2.7 record evaluations per covered pixel), but each `32x32` bin's invocations still evaluate every record touching that bin serially in queue order to preserve PS1 draw order without atomics or a depth buffer. Wider bin shapes trade a ~10% gain on `first-light` options off at 8x for a 10–14% cost on `heavy`, and `16x16` bins (possible since `draw.comp`'s workgroups are 32 invocations of eight pixels) were up to 10% slower with options off ([Vulkan start-up and drawing (after 0.99.0)](#vulkan-start-up-and-drawing-after-0990)).
 - **Synchronous `jb_frame` (addressed as opt-in in 0.9.0):** plain `jb_frame` (and `jb_frame_depth`) remain synchronous for callers that want immediate pixels with zero latency. Callers that can tolerate one frame of overlap should use `jb_frame_submit` / `jb_frame_get` ([Frames in flight (0.9.0)](#frames-in-flight-090)), which also reads depth in the same submission (`JB_SUBMIT_DEPTH`).
 - **No zero-copy `VkImage` hand-off yet:** frames are still read back to CPU memory and widened to RGBA8 on the CPU rather than handed straight to a Vulkan host renderer. With frames in flight, CPU widening is off the critical path for GPU-bound frames, but the read-back copy itself still sits in GPU busy time and the host still uploads RGBA8 back to its renderer.
 - **Remaining per-pixel shader work with perspective texturing or depth export on:** with perspective-correct texturing off, turning depth export on still adds +72–166% at 2x–8x on `radv` because depth evaluation adds per-segment quotients and per-pixel binary32 conversion to a shader that otherwise does no perspective arithmetic; and on the scaled path, 0.6.1 profiling observed about 2.9 `persp_at` evaluations per 8 pixels against once per 8-pixel span on software (the software default span at 1x is 4 pixels; subgroup-shuffle endpoint sharing between lanes was not attempted because of bit-exactness risk across varying wave sizes).
@@ -979,3 +979,62 @@ The table below was measured on the same Mac mini as above (macOS 27.3, MoltenVK
 - **`heavy` options on, 1x:** 28–55% faster in every column, and now faster than its own 2x frame (`2.594` against `3.256` ms synchronous, `1.685` against `1.961` in flight).
 - **Elsewhere:** perspective-correct and depth-export frames at 2x–8x gain 4–23% from fewer cuts (`heavy` options on, depth export, in flight: `3.003` → `2.320` ms at 2x), and depth export with options off gains at 1x (`heavy` in flight, depth: `1.321` → `0.796` ms).
 - **Not measured:** AMD `radv`, lavapipe, NVIDIA and Intel. The change lowers the estimate for large spans, so a full submission holds more drawing there than before, though no more than the measured `~90` ms of tiled drawing on the Radeon 610M that `JBI_VK_BATCH_WORK` was sized for.
+
+## Vulkan start-up and drawing (after 0.99.0)
+
+0.99.0 (`88ee327`) against the changes below, on the Ryzen 7 7700X desktop: its integrated Radeon 610M (Mesa 26.3.0 `radv`) and Mesa lavapipe. Pixels, depths and hashes are unchanged. The machine was shared (1-minute load average 3 to 21), so the two builds always alternated.
+
+**Making the pipelines.** `draw.comp` was one SPIR-V module of 184 KB (203 KB with depth export), and specialisation constants chose each of its eight pipelines. A driver compiles a whole module before it drops what the constants rule out, eight times over. CMake now compiles it once for each pipeline (`JB_PERSP`, `JB_SCALED`, `JB_DEPTH_EXPORT`), into 50 to 135 KB each. On `radv` the module change alone left the machine code of seven of the eight byte for byte what it was; the eighth now reads the 1x plane, which it never writes, as read-only. The static library grew from 614 to 1003 KB.
+
+`jb_create` (with "depth", and then `jb_set_depth_export`), one process each, median ms of 4 or 5 cold runs (an empty Mesa shader cache) and three warm ones after each:
+
+| Device | Scale | Cold | Warm |
+|---|---|---:|---:|
+| `radv` | 1x | 266 → 160 (-40%) | 30 → 29 |
+| `radv` | 4x | 540 → 381 (-29%) | 30 → 30 |
+| `radv` | 4x, depth | 1394 → 929 (-33%) | 31 → 32 |
+| lavapipe | 1x | 267 → 131 (-51%) | 252 → 114 (-55%) |
+| lavapipe | 4x | 508 → 328 (-36%) | 488 → 302 (-38%) |
+| lavapipe | 4x, depth | 1335 → 759 (-43%) | 1314 → 748 (-43%) |
+
+**Perspective-correct values** (`persp.glsl`, `persp_at_w`). Each attribute was a sum of three 128-bit products, normalised by a 128-bit shift. The three products are now shifted once, to 32 fractional bits, and each attribute is summed in 64 bits. That gives the same floor except when the fraction is within 765 units of `2^-32` of the next integer (about one value in five million) or a product does not fit; then the 128-bit sum is taken as before. `vk_wide` holds triangles that come out wrong without that exact route.
+
+**Workgroups of 32** invocations, four for each `32x32` bin, instead of one of 128.
+
+`jb-bench --backend vk --threads 1 --frames 40 --warmup 3 --max-time 1.5` on `radv` (`--frames 30 --max-time 1` with `--depth`), median of three alternating rounds' medians, ms/frame:
+
+| Workload | Options | Scale | Depth off | Depth on |
+|---|---|---|---:|---:|
+| `first-light` | off | 1x | 0.23 → 0.20 (-13%) | 0.38 → 0.38 (+0%) |
+| `first-light` | off | 2x | 0.67 → 0.64 (-4%) | 1.15 → 1.11 (-3%) |
+| `first-light` | off | 4x | 2.00 → 1.82 (-9%) | 3.77 → 3.72 (-1%) |
+| `first-light` | off | 8x | 8.05 → 7.09 (-12%) | 15.45 → 15.07 (-2%) |
+| `first-light` | on | 1x | 0.52 → 0.39 (-25%) | 0.61 → 0.49 (-20%) |
+| `first-light` | on | 2x | 1.42 → 1.05 (-26%) | 1.66 → 1.33 (-20%) |
+| `first-light` | on | 4x | 4.53 → 3.37 (-26%) | 5.56 → 4.49 (-19%) |
+| `first-light` | on | 8x | 16.80 → 12.57 (-25%) | 20.58 → 16.82 (-18%) |
+| `heavy` | off | 1x | 1.37 → 1.33 (-3%) | 2.74 → 2.62 (-4%) |
+| `heavy` | off | 2x | 3.64 → 3.61 (-1%) | 5.80 → 5.94 (+2%) |
+| `heavy` | off | 4x | 6.36 → 6.09 (-4%) | 11.01 → 10.57 (-4%) |
+| `heavy` | off | 8x | 15.62 → 13.92 (-11%) | 29.04 → 27.43 (-6%) |
+| `heavy` | on | 1x | 4.57 → 3.21 (-30%) | 4.96 → 3.60 (-27%) |
+| `heavy` | on | 2x | 8.90 → 6.28 (-29%) | 9.64 → 7.17 (-26%) |
+| `heavy` | on | 4x | 17.67 → 12.36 (-30%) | 19.21 → 13.82 (-28%) |
+| `heavy` | on | 8x | 46.19 → 31.46 (-32%) | 51.83 → 37.68 (-27%) |
+| `fill` | off | 1x | 0.34 → 0.31 (-9%) | 0.85 → 0.80 (-6%) |
+| `fill` | off | 2x | 1.33 → 1.31 (-2%) | 2.93 → 2.85 (-3%) |
+| `fill` | off | 4x | 4.35 → 4.30 (-1%) | 10.28 → 10.01 (-3%) |
+| `fill` | off | 8x | 16.25 → 16.03 (-1%) | 39.62 → 38.19 (-4%) |
+| `fill` | on | 1x | 1.80 → 1.17 (-35%) | 1.97 → 1.31 (-34%) |
+| `fill` | on | 2x | 5.04 → 3.57 (-29%) | 5.48 → 3.97 (-28%) |
+| `fill` | on | 4x | 18.36 → 12.76 (-31%) | 20.15 → 14.31 (-29%) |
+| `fill` | on | 8x | 71.10 → 49.06 (-31%) | 79.50 → 56.04 (-30%) |
+
+- **Options on:** 25–35% faster with depth export off, 18–34% with it on.
+- **Options off:** level to 13% faster. The one slower median (`heavy` at 2x with depth, +2%) was 5% faster in a longer run of six rounds.
+- **lavapipe:** level within its noise at 1x and 3x. A frame of `first-light` with options on at 3x takes 2.5% more instructions and the same cycles.
+- **Not measured:** NVIDIA, Intel and Apple GPUs.
+
+**Tried and dropped:** `spirv-opt -O` on top of the eight modules (under 5% off their compile time, larger modules, a new build tool); macros for `wide.glsl`'s one-line helpers (about 5%); an in-memory `VkPipelineCache` (not built: no two pipelines of a context are alike, and Mesa's disk cache already serves the next process); the non-perspective pipeline for the bins of a mixed dispatch without a perspective-correct triangle (40% of them in `heavy`, no gain); no barrier between the 1x and the scaled pass (none); `16x16` bins up to 4x (up to 10% slower with options off); workgroups of 64 (2% slower than 32 on average); a cheaper reciprocal and plane steps in `persp.glsl` (about 1%).
+
+**The Vulkan tests** now share a device and its pipelines wherever a case tests neither (`jbi_vk_shared_create`), with every case and check kept. User seconds under CTest on lavapipe with validation, the two builds run side by side: `vk_entry` 48.6 → 7.9, `vk_backend_1` 43.3 → 32.7, `_2` 45.7 → 41.9 (mostly drawing), `_3` 28.5 → 5.8, `_4` 31.2 → 6.4, `api_backend_vulkan` 6.3 → 3.4, `api_backend_devices` 7.5 → 3.5 (these two from the modules alone).

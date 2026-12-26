@@ -2,6 +2,18 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+### Changed
+
+- **Vulkan start-up (`CMakeLists.txt`, `src/vk/shaders.c`, `src/vk/shaders/draw.comp`):** each drawing pipeline has a SPIR-V module of its own instead of one module cut down by specialisation constants. With an empty shader cache, `jb_create` takes 29–40% less time on `radv` and 36–51% less on lavapipe. The static `jitterbug_vk` grows from 614 to 1003 KB.
+- **Vulkan drawing (`src/vk/shaders/persp.glsl`, `src/vk/shaders/draw.comp`, `src/vk/draw.c`):** perspective-correct values are summed in 64 bits wherever that is exact, and bins are drawn by workgroups of 32 invocations instead of 128. On the Radeon 610M (`radv`), frames with precise vertices and perspective-correct texturing are 25–35% faster (18–34% with depth export), and others level to 13% faster. Every pixel, depth and stored hash is the same. See [docs/performance.md](docs/performance.md#vulkan-start-up-and-drawing-after-0990).
+
+### Tests
+
+- **`vk_entry` and `vk_backend`** share a Vulkan device where a case tests neither creation nor teardown: `vk_entry` takes a sixth of the CPU time, with every check kept. A context on a shared device may have faults of its own, and validation messages about it reach the test.
+- **`vk_wide`** checks triangles whose perspective-correct values need the exact 128-bit sum.
+
 ## 0.99.0 — 2026-12-26
 
 The trial release for 1.0.0. The API is the one meant for 1.0.0, and only fixes are planned before it. Nothing in the API or the drawing changes from 0.10.0, and every stored hash is the same.

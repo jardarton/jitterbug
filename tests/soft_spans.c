@@ -417,6 +417,60 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
     return 0;
 }
 
+/* A step towards an integer from one Q22 unit on either side.
+   A positive inexact step must still fall short in the last pixel.
+   Check the sub-texel address at every scale against Q40 stepping. */
+static int check_ties(uint16_t *out, int bits)
+{
+    jbi_vspan c = {0};
+    jbi_persp pp = {0};
+
+    c.dst = out;
+    c.depth = 15;
+    c.and_uv = jbi_v16_set1(0xffff);
+    c.shade = keep_values;
+    pp.span = 8;
+    pp.count = 2;
+    pp.a[0] = jbi_w_from64((int64_t)1 << 30);
+    pp.hi[0] = pp.hi[1] = 255;
+    for (int n = 2; n <= 8; ++n) {
+        int at = 16 * n;
+
+        c.scale = n;
+        c.width = n * JBI_VRAM_W;
+        c.inv = jbi_v16_set1((65535 + n) / n);
+        for (int y = at - 1; y <= at + 1; ++y)
+            for (int x = at - 1; x <= at + 1; ++x)
+                out[y * c.width + x] = (uint16_t)(1 + (y - at + 1) * 3 + x - at + 1);
+        for (int d = 1; d <= 7; ++d) {
+            long long a[2], b[2];
+            jbi_vpersp_fn draw;
+
+            for (int k = 1; k <= 2; ++k) {
+                int q = (16 << 22) + (k == 1 ? -1 : 1);
+
+                pp.a[k] = jbi_w_from64((int64_t)(q - 64) * 256);
+                pp.gx[k] = jbi_w_from64(k == 1 ? (255 + d) / d : -1);
+                pp.gs[k] = jbi_w_mul32(pp.gx[k], pp.span);
+            }
+            draw = jbi_vspan_persp_select(&c, &pp, NULL, bits);
+            draw(&c, &pp, 0, 0, d + 1, NULL);
+            jbi_persp_at(&pp, pp.a, 0, 40, 1 << 24, a);
+            jbi_persp_at(&pp, pp.a, d, 40, 1 << 24, b);
+            for (int i = 0; i <= d; ++i) {
+                int u = (int)((n * (a[0] + (b[0] - a[0]) / d * i)) >> 40);
+                int v = (int)((n * (a[1] + (b[1] - a[1]) / d * i)) >> 40);
+
+                if (out[4 * LONG_ROW + i] != out[c.width * v + u]) {
+                    printf("FAIL perspective tie at %dx, length %d, pixel %d\n", n, d, i);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 /* The numerator and W across both word boundaries, including cases
    in which the quotient needs fewer than 40 bits of the numerator,
    all of them, or more than fit. A single marked pixel uses the same
@@ -531,6 +585,7 @@ int main(void)
                    bits == 512 ? "AVX-512" : bits == 256 ? "AVX2" : "baseline");
             rng = seed;
             failures += check_values(vram, out, bits);
+            failures += check_ties(out, bits);
             last = draw;
         }
     }

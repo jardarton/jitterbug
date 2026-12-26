@@ -166,12 +166,23 @@ slow:
     }
 }
 
-/* The last step: trunc(delta 2^(frac - QBITS) / len), len 1..7.
+/* Use 32 fractional bits in both passes, so every integer part
+   starts on a word boundary. Full segments divide by four or eight
+   exactly, from Q22 endpoints. For a last segment of length d <= 7
+   the unrounded value at a pixel, even multiplied by the scale for
+   sub-texels, is a multiple of 1 / (d 2^22). Truncating the step
+   towards zero moves it by less than 7 * 8 / 2^32, smaller than
+   that spacing, at both Q32 and Q40. Only an exact integer can
+   therefore change its floor. Both steps are exact or both inexact
+   (all factors of two in d divide 2^10), and in the latter case
+   both move it in the same direction. So the floors always agree.
+
+   The last step: trunc(delta 2^(32 - QBITS) / len), len 1..7.
    For v = |delta| < 2^30, replacing 1/len by ceil(2^51/len) / 2^51
-   raises the magnitude by less than 2^(30+18-51) = 1/8, less than
+   raises the magnitude by less than 2^(30+10-51) = 1/2048, less than
    1/len. So its floor is unchanged. Split that reciprocal at bit 32
    as for QUOTIENT_ESTIMATE, then restore the sign. */
-static TARGET JBI_ALWAYS_INLINE V NAME(last)(V delta, uint64_t r, int frac)
+static TARGET JBI_ALWAYS_INLINE V NAME(last)(V delta, uint64_t r)
 {
 #ifdef FOUR_LANES
     V sign = _mm256_cmpgt_epi64(ZERO, delta);
@@ -183,7 +194,7 @@ static TARGET JBI_ALWAYS_INLINE V NAME(last)(V delta, uint64_t r, int frac)
     V high = OP(mul_epu32)(v, SPLAT((int64_t)(r >> 32)));
     V t = OP(add_epi64)(high, OP(srli_epi64)(low, 32));
 
-    t = OP(srli_epi64)(t, 51 - (frac - QBITS) - 32);
+    t = OP(srli_epi64)(t, 51 - (32 - QBITS) - 32);
 #ifdef FOUR_LANES
     return OP(sub_epi64)(_mm256_xor_si256(t, sign), sign);
 #else
@@ -248,28 +259,28 @@ static TARGET void avx2_fetch(const jbi_vspan *c, const uint16_t *uv, uint16_t *
 }
 
 /* The same high-word shuffle as jbi_v64_highs in each half. */
-static TARGET JBI_ALWAYS_INLINE V avx2_pair(V a, V d, int frac)
+static TARGET JBI_ALWAYS_INLINE V avx2_pair(V a, V d)
 {
     V b = _mm256_add_epi64(a, d);
     V p = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b),
                                                 _MM_SHUFFLE(3, 1, 3, 1)));
 
-    return _mm256_srai_epi32(p, frac - 32);
+    return p;
 }
 
 /* Narrow four pixels at a time. The low half of p has r0 b0 r1 b1
    r2 b2 r3 b3 and the high half g0 - g1 - g2 - g3 -. A second pack
    takes the even lanes into the two halves of the result, the odd
    lanes into blue. The u and v group has no odd lanes in use. */
-static TARGET JBI_ALWAYS_INLINE V avx2_parts(V a, V d, int frac, int span, jbi_v16 *blue)
+static TARGET JBI_ALWAYS_INLINE V avx2_parts(V a, V d, int span, jbi_v16 *blue)
 {
     V two = _mm256_add_epi64(d, d);
-    V p = _mm256_packs_epi32(avx2_pair(a, d, frac), avx2_pair(_mm256_add_epi64(a, two), d, frac));
+    V p = _mm256_packs_epi32(avx2_pair(a, d), avx2_pair(_mm256_add_epi64(a, two), d));
     V q = p;
 
     if (span == 8) {
         a = _mm256_add_epi64(a, _mm256_add_epi64(two, two));
-        q = _mm256_packs_epi32(avx2_pair(a, d, frac), avx2_pair(_mm256_add_epi64(a, two), d, frac));
+        q = _mm256_packs_epi32(avx2_pair(a, d), avx2_pair(_mm256_add_epi64(a, two), d));
     }
     if (blue != NULL)
         *blue = _mm256_castsi256_si128(_mm256_packs_epi32(_mm256_srai_epi32(p, 16),
@@ -286,16 +297,20 @@ static TARGET JBI_ALWAYS_INLINE V avx2_scale(V a, int scale)
     return _mm256_add_epi64(_mm256_mul_epu32(a, m), _mm256_slli_epi64(hi, 32));
 }
 #else
-/* The integer parts of attribute k at the segment's pixels. */
-static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_values(__m512i a, __m512i step, int k, int frac)
+/* Step all five attributes at once. The integer part is word 2
+   of each four-word lane. Take pairs of pixels, then interleave
+   the pairs into one 64-bit lane per attribute in pixel order. */
+static WIDE JBI_ALWAYS_INLINE V four_pixels(V a, V d)
 {
-    __m512i index = _mm512_set1_epi64(k);
-    __m512i start = _mm512_permutexvar_epi64(index, a);
-    __m512i d = _mm512_permutexvar_epi64(index, step);
-    __m512i i = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+    static const uint16_t pairs[32] = {2, 34, 6, 38, 10, 42, 14, 46, 18, 50};
+    static const uint32_t groups[16] = {0, 16, 1, 17, 2, 18, 3, 19, 4, 20};
+    V two = OP(add_epi64)(d, d), b = OP(add_epi64)(a, d);
+    V c = OP(add_epi64)(a, two), e = OP(add_epi64)(b, two);
+    V ix = _mm512_loadu_si512(pairs);
+    V ab = _mm512_permutex2var_epi16(a, ix, b);
+    V ce = _mm512_permutex2var_epi16(c, ix, e);
 
-    return _mm512_cvtepi64_epi16(_mm512_srli_epi64(_mm512_add_epi64(start, _mm512_mullo_epi64(d, i)),
-                                                   frac));
+    return _mm512_permutex2var_epi32(ab, _mm512_loadu_si512(groups), ce);
 }
 
 static WIDE JBI_ALWAYS_INLINE void wide_fetch(const jbi_vspan *c, const uint16_t *uv,
@@ -382,12 +397,12 @@ NAME(exact64)(NAME(Planes64) *p, int d, NAME(Values) lo, NAME(Values) hi, int co
 /* For four pixels the next store replaces the spare four lanes, or
    the last block ignores them. Either span divides JBI_VCHUNK. */
 static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_persp *pp, int y,
-                                              int x0, int x1, uint32_t *zrow, int frac,
-                                              int span, int count, int compact)
+                                              int x0, int x1, uint32_t *zrow, int span,
+                                              int count, int compact)
 {
     jbi_i128 row[JBI_PERSP_ATTRS + 1], pt[JBI_PERSP_ATTRS + 1], w;
     jbi_vbuf b;
-    int n, sub = frac == JBI_REC_HF && c->depth == 15;
+    int n, sub = span == 8 && c->depth == 15;
     NAME(Values) lo = NAME(limits)(pp->lo, count), hi = NAME(limits)(pp->hi, count), q;
     NAME(Planes) p, d;
     NAME(Planes64) small;
@@ -411,9 +426,9 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
             jbi_v16 u, v;
 
             for (int k = 0; k < GROUPS(count); ++k)
-                a.v[k] = OP(slli_epi64)(q.v[k], frac - QBITS);
+                a.v[k] = OP(slli_epi64)(q.v[k], 32 - QBITS);
             if (last >= span) {
-                int shift = frac - QBITS - (span == 8 ? 3 : 2);
+                int shift = 32 - QBITS - (span == 8 ? 3 : 2);
 
                 if (compact) {
                     t = NAME(exact64)(&small, span, lo, hi, count);
@@ -435,19 +450,19 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
                     t = NAME(exact)(pp, lo, hi, NAME(planes)(pt, count), pt[0], x1 - 1, y, count);
                 }
                 for (int k = 0; k < GROUPS(count); ++k)
-                    step.v[k] = NAME(last)(OP(sub_epi64)(t.v[k], q.v[k]), r, frac);
+                    step.v[k] = NAME(last)(OP(sub_epi64)(t.v[k], q.v[k]), r);
             }
 #ifdef FOUR_LANES
             if (sub) {
                 a.v[0] = avx2_scale(a.v[0], c->scale);
                 step.v[0] = avx2_scale(step.v[0], c->scale);
             }
-            V uv = avx2_parts(a.v[0], step.v[0], frac, span, NULL);
+            V uv = avx2_parts(a.v[0], step.v[0], span, NULL);
             u = _mm256_castsi256_si128(uv);
             v = _mm256_extracti128_si256(uv, 1);
             if (count > 2) {
                 jbi_v16 blue;
-                V rg = avx2_parts(a.v[1], step.v[1], frac, span, &blue);
+                V rg = avx2_parts(a.v[1], step.v[1], span, &blue);
 
                 jbi_v16_store(b.c[0] + i, _mm256_castsi256_si128(rg));
                 jbi_v16_store(b.c[1] + i, _mm256_extracti128_si256(rg, 1));
@@ -460,15 +475,34 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
                 a.v[0] = _mm512_mask_mullo_epi64(a.v[0], 3, a.v[0], scale);
                 step.v[0] = _mm512_mask_mullo_epi64(step.v[0], 3, step.v[0], scale);
             }
-#define VALUES(k) wide_values(a.v[0], step.v[0], k, frac)
-            u = VALUES(0);
-            v = VALUES(1);
-            if (count > 2) {
-                jbi_v16_store(b.c[0] + i, VALUES(2));
-                jbi_v16_store(b.c[1] + i, VALUES(3));
-                jbi_v16_store(b.c[2] + i, VALUES(4));
+            V low = four_pixels(a.v[0], step.v[0]);
+
+            if (span == 4) {
+                u = _mm512_castsi512_si128(low);
+                v = _mm_srli_si128(u, 8);
+                if (count > 2) {
+                    __m128i rg = _mm512_extracti32x4_epi32(low, 1);
+
+                    jbi_v16_store(b.c[0] + i, rg);
+                    jbi_v16_store(b.c[1] + i, _mm_srli_si128(rg, 8));
+                    jbi_v16_store(b.c[2] + i, _mm512_extracti32x4_epi32(low, 2));
+                }
+            } else {
+                V next = OP(add_epi64)(a.v[0], OP(slli_epi64)(step.v[0], 2));
+                V high = four_pixels(next, step.v[0]);
+                V lanes = _mm512_set_epi64(11, 3, 10, 2, 9, 1, 8, 0);
+                V uvrg = _mm512_permutex2var_epi64(low, lanes, high);
+
+                u = _mm512_castsi512_si128(uvrg);
+                v = _mm512_extracti32x4_epi32(uvrg, 1);
+                if (count > 2) {
+                    V blue = _mm512_unpacklo_epi64(low, high);
+
+                    jbi_v16_store(b.c[0] + i, _mm512_extracti32x4_epi32(uvrg, 2));
+                    jbi_v16_store(b.c[1] + i, _mm512_extracti32x4_epi32(uvrg, 3));
+                    jbi_v16_store(b.c[2] + i, _mm512_extracti32x4_epi32(blue, 2));
+                }
             }
-#undef VALUES
 #endif
             if (sub)
                 jbi_v16_store(b.texel + i, subtexels8(c, u, v, n - i));
@@ -497,9 +531,9 @@ static TARGET JBI_ALWAYS_INLINE void NAME(draw)(const jbi_vspan *c, const jbi_pe
 #ifdef FOUR_LANES
     if (pp->count == 2) {
         if (pp->span == 8)
-            avx2_row(c, pp, y, x0, x1, zrow, JBI_REC_HF, 8, 2, compact);
+            avx2_row(c, pp, y, x0, x1, zrow, 8, 2, compact);
         else
-            avx2_row(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 4, 2, compact);
+            avx2_row(c, pp, y, x0, x1, zrow, 4, 2, compact);
         return;
     }
     const int count = 5;
@@ -507,9 +541,9 @@ static TARGET JBI_ALWAYS_INLINE void NAME(draw)(const jbi_vspan *c, const jbi_pe
     const int count = pp->count;
 #endif
     if (pp->span == 8)
-        NAME(row)(c, pp, y, x0, x1, zrow, JBI_REC_HF, 8, count, compact);
+        NAME(row)(c, pp, y, x0, x1, zrow, 8, count, compact);
     else
-        NAME(row)(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 4, count, compact);
+        NAME(row)(c, pp, y, x0, x1, zrow, 4, count, compact);
 }
 
 static TARGET void NAME(run)(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,

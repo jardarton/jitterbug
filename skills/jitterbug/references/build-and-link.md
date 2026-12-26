@@ -85,7 +85,7 @@ When included as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES`, and
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.99.0
+  GIT_TAG v0.99.1
 )
 FetchContent_MakeAvailable(jitterbug)
 target_link_libraries(my_app PRIVATE jitterbug::jitterbug)

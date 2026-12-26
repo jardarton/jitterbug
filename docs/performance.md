@@ -982,6 +982,23 @@ The table below was measured on the same Mac mini as above (macOS 27.3, MoltenVK
 - **Elsewhere:** perspective-correct and depth-export frames at 2x–8x gain 4–23% from fewer cuts (`heavy` options on, depth export, in flight: `3.003` → `2.320` ms at 2x), and depth export with options off gains at 1x (`heavy` in flight, depth: `1.321` → `0.796` ms).
 - **Not measured:** AMD `radv`, lavapipe, NVIDIA and Intel. The change lowers the estimate for large spans, so a full submission holds more drawing there than before, though no more than the measured `~90` ms of tiled drawing on the Radeon 610M that `JBI_VK_BATCH_WORK` was sized for.
 
+## 0.99.0 to 0.99.1
+
+What the changes in the sections below add up to: AMD Ryzen 7 7700X, GCC 16.2.0 Release builds of 0.99.0 (`88ee327`) and `8f0fdcb`, on 2026-12-26, on an idle machine. Pixels are the same.
+
+| | 0.99.0 | 0.99.1 | Times as fast |
+|---|---:|---:|---:|
+| `examples/demo`, 1x, 1 thread | 5.9 ms | 2.7 ms | 2.2 |
+| `examples/demo`, 1x, 4 threads | 3.8 ms | 2.5 ms | 1.5 |
+| `examples/demo`, 2x, 1 thread | 10.5 ms | 5.7 ms | 1.8 |
+| `examples/demo`, 2x, 4 threads | 6.3 ms | 4.3 ms | 1.4 |
+| `examples/demo`, 3x, 1 thread | 15.8 ms | 10.6 ms | 1.5 |
+| `examples/demo`, 3x, 4 threads | 10.0 ms | 7.4 ms | 1.4 |
+| 111 frames of `examples/afterglow` (1x, 3x, Guided), 1 thread | 4.48 s | 2.46 s | 1.8 |
+| The same, 4 threads | 2.18 s | 1.42 s | 1.5 |
+
+The demo's rows are the least of four runs of 120 frames, start-up and the hash of each frame included; Afterglow's the least of two. `tools/jb-bench/compare.sh` over its 18 cases (`first-light`, `heavy` and `fill`, options off and on, 1x, 2x and 4x), as geometric means: 2.35 times as fast on 1 thread, 2.02 on 4 and 2.07 on 8. By vector instructions, on one thread and a busy machine: 2.05 with SSE2 alone (`JBI_NO_AVX512`, `JBI_NO_AVX2`), 2.41 with AVX2 and 2.61 with AVX-512.
+
 ## Vector rows (after 0.99.0)
 
 On x86-64 and arm64 the software renderer draws triangles and rectangles eight pixels at a time (`src/soft/vspan.c`; [design.md](design.md#software-backend-and-threading)). Pixels, depths and stored hashes are unchanged. The original SSE2 and NEON paths work as follows.

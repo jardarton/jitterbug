@@ -77,7 +77,7 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.99.0
+  GIT_TAG v0.99.1
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -100,7 +100,7 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 ## Status
 
-**0.99.0** — the trial release for 1.0.0. The API is the one meant for 1.0.0, and only fixes are planned before it. If you use jitterbug, now is the time to [report](https://github.com/jardarton/jitterbug/issues) anything in the API that should change. Nothing in the API or the drawing changes from 0.10.0, but the shared libraries' soversion is now `0.99`: change `find_package(jitterbug 0.10)` to `find_package(jitterbug 0.99)` and rebuild. Coming from 0.9, read [Upgrading from 0.9.4](CHANGELOG.md#upgrading-from-094) too. There is no API or ABI promise before 1.0; [docs/stability.md](docs/stability.md) sets out the compatibility policy that takes effect at 1.0.0. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.99.1** — the trial release for 1.0.0, now about twice as fast. The API is the one meant for 1.0.0, and only fixes are planned before it. If you use jitterbug, now is the time to [report](https://github.com/jardarton/jitterbug/issues) anything in the API that should change. Nothing in the API or the drawing changes from 0.10.0 or 0.99.0, but the shared libraries' soversion is `0.99`: coming from 0.10, change `find_package(jitterbug 0.10)` to `find_package(jitterbug 0.99)` and rebuild. Coming from 0.9, read [Upgrading from 0.9.4](CHANGELOG.md#upgrading-from-094) too. There is no API or ABI promise before 1.0; [docs/stability.md](docs/stability.md) sets out the compatibility policy that takes effect at 1.0.0. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

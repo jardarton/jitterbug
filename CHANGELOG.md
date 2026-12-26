@@ -2,7 +2,11 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
-## Unreleased
+## 0.99.1 — 2026-12-26
+
+Much faster, with the same pixels. On one thread the software renderer draws `jb-bench`'s scenes 2.0 to 2.6 times as fast as 0.99.0 (by the CPU's vector instructions), and `examples/demo` takes about half the time at 1x and two thirds at 3x; Vulkan starts sooner and draws perspective-correct frames faster ([docs/performance.md](docs/performance.md#0990-to-0991)). The API and the ABI do not change, and neither does any pixel, depth or stored hash.
+
+**Upgrading from 0.99.0:** nothing to change. Programs linked to 0.99.0's shared libraries run with these. Update both libraries together.
 
 ### Changed
 

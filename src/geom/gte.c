@@ -197,7 +197,7 @@ static void push_sxy(jbi_gte *g, s32 x, s32 y)
 
 /* Element (row, col) of the matrix whose first control register is base
    (0 RT, 8 LLM, 16 LCM). */
-static s32 mat(const jbi_gte *g, int base, int row, int col)
+static JBI_ALWAYS_INLINE s32 mat(const jbi_gte *g, int base, int row, int col)
 {
     int k = row * 3 + col;
     u32 w = C[base + (k >> 1)];
@@ -205,23 +205,29 @@ static s32 mat(const jbi_gte *g, int base, int row, int col)
     return (k & 1) ? hi16(w) : lo16(w);
 }
 
-static void vertex(const jbi_gte *g, int n, s32 v[3])
+static JBI_ALWAYS_INLINE void vertex(const jbi_gte *g, int n, s32 v[3])
 {
     v[0] = lo16(D[n * 2]);
     v[1] = hi16(D[n * 2]);
     v[2] = lo16(D[n * 2 + 1]);
 }
 
-/* sum = t * 4096 + m[row] . v, with a 44-bit check after each step. */
-static s64 dot(jbi_gte *g, int i, s64 t, const s32 m[3], const s32 v[3])
+/* sum = t * 4096 + m[row] . v, with a 44-bit check after each step. The
+   products are at most 2^30 each, so no step can overflow while t is 2^20
+   short of 32 bits, as it nearly always is. */
+static JBI_ALWAYS_INLINE s64 dot(jbi_gte *g, int i, s64 t, const s32 m[3], const s32 v[3])
 {
-    s64 sum = A(g, i, t * 4096 + (s64)m[0] * v[0]);
+    const s64 room = ((s64)1 << 31) - ((s64)1 << 20);
+    s64 sum = t * 4096 + (s64)m[0] * v[0];
 
+    if (t <= room && t >= -room)
+        return sum + (s64)m[1] * v[1] + (s64)m[2] * v[2];
+    sum = A(g, i, sum);
     sum = A(g, i, sum + (s64)m[1] * v[1]);
     return A(g, i, sum + (s64)m[2] * v[2]);
 }
 
-static void mat_row(const jbi_gte *g, int base, int row, s32 m[3])
+static JBI_ALWAYS_INLINE void mat_row(const jbi_gte *g, int base, int row, s32 m[3])
 {
     m[0] = mat(g, base, row, 0);
     m[1] = mat(g, base, row, 1);
@@ -229,7 +235,8 @@ static void mat_row(const jbi_gte *g, int base, int row, s32 m[3])
 }
 
 /* MAC/IR = (t << 12 + matrix * v) >> sh, for all three rows. */
-static void transform(jbi_gte *g, int base, const s32 *t, const s32 v[3], int sh, int lm)
+static JBI_ALWAYS_INLINE void transform(jbi_gte *g, int base, const s32 *t, const s32 v[3],
+                                        int sh, int lm)
 {
     int i;
 
@@ -334,6 +341,56 @@ static void record_precise(jbi_gte *g, s64 x, s64 y, s64 d1, s64 d2, s64 z, int 
     jbi_precise_record(g->precise, D[JBI_GTE_SXY2], &pv);
 }
 
+/*
+ * rtp where nothing but IR0 saturates, with sf and without lm as the
+ * macros encode it: nearly every vertex on the screen. Returns 0, with
+ * nothing written, for the rest.
+ */
+static JBI_ALWAYS_INLINE int rtp_plain(jbi_gte *g, int n, int last)
+{
+    const s64 room = ((s64)1 << 31) - ((s64)1 << 20); /* as dot's */
+    s64 tx = (s32)C[JBI_GTE_TRX], ty = (s32)C[JBI_GTE_TRY], tz = (s32)C[JBI_GTE_TRZ];
+    s64 vx = lo16(D[n * 2]), vy = hi16(D[n * 2]), vz = lo16(D[n * 2 + 1]);
+    s64 d1, d2, d3, ix, iy, iz, x, y, dq = 0;
+    int overflow;
+    u32 q;
+
+    if (tx > room || tx < -room || ty > room || ty < -room || tz > room || tz < -room)
+        return 0;
+    d1 = tx * 4096 + lo16(C[JBI_GTE_R11R12]) * vx + hi16(C[JBI_GTE_R11R12]) * vy +
+         lo16(C[JBI_GTE_R13R21]) * vz;
+    d2 = ty * 4096 + hi16(C[JBI_GTE_R13R21]) * vx + lo16(C[JBI_GTE_R22R23]) * vy +
+         hi16(C[JBI_GTE_R22R23]) * vz;
+    d3 = tz * 4096 + lo16(C[JBI_GTE_R31R32]) * vx + hi16(C[JBI_GTE_R31R32]) * vy +
+         lo16(C[JBI_GTE_R33]) * vz;
+    ix = d1 >> 12;
+    iy = d2 >> 12;
+    iz = d3 >> 12;
+    if (ix != (short)ix || iy != (short)iy || iz < 0 || iz > 0x7fff)
+        return 0;
+    q = jbi_gte_divide(C[JBI_GTE_H], (u32)iz, &overflow);
+    x = ix * q + (s32)C[JBI_GTE_OFX];
+    y = iy * q + (s32)C[JBI_GTE_OFY];
+    if (last)
+        dq = (s64)lo16(C[JBI_GTE_DQA]) * q + (s32)C[JBI_GTE_DQB];
+    if (overflow || (x >> 16) < -0x400 || (x >> 16) > 0x3ff || (y >> 16) < -0x400 ||
+        (y >> 16) > 0x3ff || dq != (s32)dq)
+        return 0;
+    D[JBI_GTE_MAC1] = D[JBI_GTE_IR1] = (u32)ix;
+    D[JBI_GTE_MAC2] = D[JBI_GTE_IR2] = (u32)iy;
+    D[JBI_GTE_MAC3] = D[JBI_GTE_IR3] = (u32)iz;
+    push_sz(g, (u32)iz);
+    push_sxy(g, (s32)(x >> 16), (s32)(y >> 16));
+    D[JBI_GTE_MAC0] = (u32)y;
+    if (g->precise != NULL && jbi_precise_enabled(g->precise))
+        record_precise(g, x, y, d1, d2, d3, 12, q);
+    if (last) {
+        D[JBI_GTE_MAC0] = (u32)dq;
+        D[JBI_GTE_IR0] = (u32)lm_h(g, dq >> 12);
+    }
+    return 1;
+}
+
 static void rtp(jbi_gte *g, int n, int sh, int lm, int last)
 {
     s32 v[3], m[3], tr[3];
@@ -342,6 +399,8 @@ static void rtp(jbi_gte *g, int n, int sh, int lm, int last)
     u32 q;
     s64 x, y;
 
+    if (sh == 12 && !lm && rtp_plain(g, n, last))
+        return;
     vertex(g, n, v);
     tr[0] = (s32)C[JBI_GTE_TRX];
     tr[1] = (s32)C[JBI_GTE_TRY];

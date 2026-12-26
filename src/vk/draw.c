@@ -9,6 +9,7 @@
  * finer squares of their planes they may write ("Bins"), or one
  * primitive alone, drawn serially.
  */
+#include <assert.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -26,8 +27,6 @@ enum {
        a triangle's, a line's. */
     ZTRI_WORDS = sizeof(jbi_depth_rec) / 4,
     ZLINE_WORDS = sizeof(jbi_depth_line) / 4,
-    /* The most one record and its depth part take: a scaled triangle's. */
-    REC_WORDS = HTRI_WORDS + ZTRI_WORDS,
     /* A dispatch's bin headers: the bin, the first of its entries in
        the record lists, and how many. */
     HEAD_WORDS = 3,
@@ -969,7 +968,7 @@ static void store_htri(uint32_t *rec, const jbi_htri_rec *r)
         rec[1] &= ~(uint32_t)JBI_RM_Q16;
 }
 
-/* The same in the scaled pass (REC_WORDS words at most), above 1x. */
+/* The same in the scaled pass, above 1x. */
 static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec)
 {
     jbi_pass ps;
@@ -1026,15 +1025,15 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
 /*
  * p's records, those of the passes it is drawn in: at 1x its 1x one;
  * above 1x its 1x one (unless the 1x plane takes only fills: the policy's
- * stale tiles, policy.h) and its scaled one. Each into rec[i], words[i]
- * words (0: none) and the 1x tiles it may write, writes[i] (its blocks:
+ * stale tiles, policy.h) and its scaled one. Both packed at rec, words[i]
+ * words each (0: none) and the 1x tiles it may write, writes[i] (its blocks:
  * a scaled one's by the 1x pixels holding its scaled ones, a fill's in
  * either pass those of its 1x rectangle); the 1x one first. *reads: the
  * tiles p reads (its texels, and a CLUT it reads from VRAM, as the
  * policy counts them; the same tiles of the 1x VRAM hold both planes'
  * texels). Returns how many there are.
  */
-static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t (*rec)[REC_WORDS],
+static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
                    uint32_t *words, jbi_tiles *writes, jbi_tiles *reads)
 {
     int n = 0, paletted = (p->flags & JBI_F_TEXTURED) && (p->depth == 4 || p->depth == 8);
@@ -1043,12 +1042,13 @@ static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t (*rec)
     memset(reads, 0, sizeof *reads);
     words[0] = words[1] = 0;
     if (s->scale == 1 || p->kind == JBI_PRIM_FILL || !jbi_policy_skips_1x(&s->policy))
-        words[0] = record_1x(s, p, slot, rec[0]);
+        words[0] = record_1x(s, p, slot, rec);
     if (s->scale > 1)
-        words[1] = record_scaled(s, p, slot, rec[1]);
-    for (int i = 0; i < 2; ++i)
-        if (words[i] != 0)
-            jbi_vk_rec_tiles(rec[i], i ? s->scale : 1, &writes[i]);
+        words[1] = record_scaled(s, p, slot, rec + words[0]);
+    if (words[0] != 0)
+        jbi_vk_rec_tiles(rec, 1, &writes[0]);
+    if (words[1] != 0)
+        jbi_vk_rec_tiles(rec + words[0], s->scale, &writes[1]);
     n = (words[0] != 0) + (words[1] != 0);
     /* Textured, its texels, and a 4- or 8-bit one without a slot its CLUT
        in VRAM. Lines and fills read nothing. */
@@ -1327,11 +1327,12 @@ static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words, int scal
    before its scaled pass, as one thread of the software backend draws
    them (soft.c, run_worker), whose 4- and 8-bit texels then come from
    the 1x plane as the 1x pass left it. */
-static void draw_serials(jbi_vk *s, uint32_t (*rec)[REC_WORDS], const uint32_t *words)
+static void draw_serials(jbi_vk *s, const uint32_t *rec, const uint32_t *words)
 {
-    for (int i = 0; i < 2; ++i)
-        if (words[i] != 0)
-            draw_serial(s, rec[i], words[i], i);
+    if (words[0] != 0)
+        draw_serial(s, rec, words[0], 0);
+    if (words[1] != 0)
+        draw_serial(s, rec + words[0], words[1], 1);
 }
 
 /*
@@ -1355,27 +1356,37 @@ static void draw_serials(jbi_vk *s, uint32_t (*rec)[REC_WORDS], const uint32_t *
  */
 void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
 {
-    uint32_t rec[2][REC_WORDS], words[2];
+    uint32_t words[2], *rec;
     jbi_tiles writes[2], reads, all;
     int self;
 
+    /* The policy flushes at JBI_VK_QUEUE_MAX primitives and
+       vk.c draws a released run at the same number of records
+       (only at 1x). There is always room for this primitive. Build
+       directly after the last record, still outside the live queue. */
+    assert(s->nrecs + 2 <= JBI_VK_RECS);
+    assert(s->rec_at[s->nrecs] <=
+           (JBI_VK_QUEUE_MAX - 1) * (s->recs_z ? PRIM_WORDS_Z : PRIM_WORDS));
+    rec = s->recs + s->rec_at[s->nrecs];
     if (records(s, p, slot, rec, words, writes, &reads) == 0)
         return;
     all = writes[0];
     tiles_add(&all, &writes[1]);
     self = tiles_meet(&reads, &all);
-    if (s->nrecs + 2 > JBI_VK_RECS ||
-        (released && (tiles_meet(&reads, &s->queue_writes) || tiles_meet(&all, &s->queue_reads))))
-        jbi_vk_draw_queue(s); /* never a full queue: the policy's flushes at its count */
-    if (released && self) {
+    if (released &&
+        (self || tiles_meet(&reads, &s->queue_writes) || tiles_meet(&all, &s->queue_reads))) {
+        /* Drawing the queue leaves the new records in place. They
+           overlap their destination if the old queue was shorter. */
         jbi_vk_draw_queue(s);
-        draw_serials(s, rec, words);
-        return;
+        if (self) {
+            draw_serials(s, rec, words);
+            return;
+        }
+        memmove(s->recs, rec, (size_t)(words[0] + words[1]) * 4);
     }
     for (int i = 0; i < 2; ++i) {
         if (words[i] == 0)
             continue;
-        memcpy(s->recs + s->rec_at[s->nrecs], rec[i], (size_t)words[i] * 4);
         s->rec_tiles[s->nrecs] = writes[i];
         s->rec_flags[s->nrecs] = (uint8_t)((i ? REC_SCALED : 0) | (self ? REC_SERIAL : 0));
         s->rec_at[s->nrecs + 1] = s->rec_at[s->nrecs] + words[i];
@@ -1416,12 +1427,12 @@ int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot)
 
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
 {
-    uint32_t rec[2][REC_WORDS], words[2];
+    uint32_t words[2];
     jbi_tiles writes[2], reads;
 
     jbi_vk_draw_queue(s); /* released draws before a change of mode */
-    if (records(s, p, slot, rec, words, writes, &reads) > 0)
-        draw_serials(s, rec, words);
+    if (records(s, p, slot, s->recs, words, writes, &reads) > 0)
+        draw_serials(s, s->recs, words);
 }
 
 /* Record k's bins (rec_blocks at its pass's shift), their ids into out,

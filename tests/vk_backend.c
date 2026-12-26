@@ -2038,6 +2038,20 @@ static void test_draw_hazards(void)
     if (vk->set_threads(vk, 1) != 1 || soft->set_threads(soft, 1) != 1)
         return;
     scramble();
+    {
+        /* A short fill is all that waits. The triangle reading it
+           has to move to the front of the queue, overlapping its
+           original record. Check the texels and the rest of VRAM. */
+        int v[6] = {0, 0, 64, 0, 0, 64}, uv[6] = {0, 0, 64, 0, 0, 64};
+        jbi_prim p;
+
+        both_fill(896, 256, 64, 64, 0x1234);
+        tex_prim(&p, v, uv, 15, 896, 256, 0, 0, JBI_F_RAW);
+        both_submit(&p);
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram("a released triangle sampling a short fill");
+    }
     for (int i = 0; i < 24; ++i) {
         int dx = 8 * (i % 6), dy = 8 * (i / 6);
         int a[6] = {900 + dx, 400 + dy, 1000 + dx, 400 + dy, 900 + dx, 500 + dy};

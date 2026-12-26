@@ -781,6 +781,20 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     next = s1;
 }
 
+// At 1x, affine pipelines step Q16 in one word. Mixed pipelines
+// keep Q32 so that perspective segments can use the same pixel loop.
+#ifdef JB_PERSP
+int tri_attr(int64_t v)
+{
+    return jbi_w_hi32(v);
+}
+#else
+int tri_attr(uint v)
+{
+    return int(v) >> 16;
+}
+#endif
+
 // The triangle at word base on row y, over px (pixels x0..x0 + 7).
 void apply_tri(uint base, int y, int x0)
 {
@@ -801,26 +815,27 @@ void apply_tri(uint base, int y, int x0)
     bool held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
     int zfrac = zon ? rec_int(base + TRI_Z, ZD_FRAC) : 0;
+#ifdef JB_PERSP
     int64_t v[5], step[5];
-    uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u); // ends zeroed as persp_segment's a
+    uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u); // zeroed as in persp_segment
+#else
+    uint v[5], step[5];
+#endif
     zrun z = zrun(0u, 0u, 0);
 
-    // Affine: attribute k (r, g, b where Gouraud, u, v where textured) at
-    // (lo, y), start + dx (lo - ax) + dy (y - ay), then dx a pixel (exact,
-    // as soft's stepping: both modulo 2^64). Perspective: per segment.
+    // Evaluate store_tri's affine planes at (lo, y) modulo 2^32.
+    // Expanding the signed step to Q32 is exact wherever another
+    // pixel follows. Perspective segments set their own values.
     for (uint k = 0u; k < 5u; ++k) {
-        bool used = !persp && (k < 3u ? gouraud : textured);
-
-        v[k] = jbi_w_from32(0);
-        step[k] = jbi_w_from32(0);
-        if (used) {
-            step[k] = rec_wide(base, 32u + 2u * k);
-            v[k] = jbi_w_addw64(
-                jbi_w_addw64(rec_wide(base, 22u + 2u * k),
-                             jbi_w_mulw64(step[k], jbi_w_from32(lo - rec_int(base, 52u)))),
-                jbi_w_mulw64(rec_wide(base, 42u + 2u * k),
-                             jbi_w_from32(y - rec_int(base, 53u))));
-        }
+        uint dx = staging[base + 27u + k], dy = staging[base + 32u + k];
+        uint a = staging[base + 22u + k] + dx * uint(lo) + dy * uint(y);
+#ifdef JB_PERSP
+        v[k] = persp ? jbi_w_from32(0) : int64_t(int(a)) * (1L << 16);
+        step[k] = persp ? jbi_w_from32(0) : int64_t(int(dx)) * (1L << 16);
+#else
+        v[k] = a;
+        step[k] = dx;
+#endif
     }
     // A segment at a time where perspective-correct or with depths, the
     // whole of [lo, hi) in one pass where neither: persp_segment (or
@@ -848,9 +863,9 @@ void apply_tri(uint base, int y, int x0)
                 int d = dither_matrix[(y & 3) * 4 + (x & 3)];
 
                 for (uint k = 0u; k < 3u; ++k)
-                    ch[k] = gouraud ? jbi_w_hi32(v[k]) : rec_int(base, 9u + k); // flat r, g, b
+                    ch[k] = gouraud ? tri_attr(v[k]) : rec_int(base, 9u + k); // flat r, g, b
                 if (textured) {
-                    texel = tex_fetch(base, uint(jbi_w_hi32(v[3])), uint(jbi_w_hi32(v[4])));
+                    texel = tex_fetch(base, uint(tri_attr(v[3])), uint(tri_attr(v[4])));
                     keep = texel == 0u; // transparent
                     stp = texel & 0x8000u;
                     for (uint k = 0u; k < 3u; ++k) {
@@ -880,7 +895,11 @@ void apply_tri(uint base, int y, int x0)
                 }
             }
             for (uint k = 0u; k < 5u; ++k)
+#ifdef JB_PERSP
                 v[k] = jbi_w_addw64(v[k], step[k]);
+#else
+                v[k] += step[k];
+#endif
             z.v += uint(z.st);
         }
     }

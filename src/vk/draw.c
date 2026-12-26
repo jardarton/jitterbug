@@ -859,6 +859,24 @@ static void store_tri(uint32_t *rec, const jbi_tri_rec *r)
     memcpy(rec, r, sizeof *r);
     if (r->d.mode & JBI_RM_PERSP)
         store_planes(rec, &r->persp, 0);
+    else {
+        /* The Q32 start and both gradients are multiples of 2^20.
+           Pack the plane in Q16 at (0, 0), modulo 2^32. At a covered
+           pixel the exact affine value is in [0,255] plus a half and
+           the gradient truncation error, at most (1023+511)/4096.
+           So the integer part fits in the high half, with room to
+           spare. Where two adjacent pixels are covered their step
+           (the difference of those values) fits too. */
+        for (int k = 0; k < 5; ++k) {
+            uint32_t dx = (uint32_t)((uint64_t)r->dx[k] >> 16);
+            uint32_t dy = (uint32_t)((uint64_t)r->dy[k] >> 16);
+            uint32_t start = (uint32_t)((uint64_t)r->start[k] >> 16);
+
+            rec[22 + k] = start - dx * (uint32_t)r->ax - dy * (uint32_t)r->ay;
+            rec[27 + k] = dx;
+            rec[32 + k] = dy;
+        }
+    }
 }
 
 /*

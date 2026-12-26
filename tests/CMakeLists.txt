@@ -2496,6 +2496,9 @@ if(NOT MSVC)
   jb_seed_test(raster_records raster_records.c raster_records_1x.c raster_records_hi.c)
   jb_seed_test(raster_wide raster_wide.c)
 endif()
+# soft_spans: the vector rows of src/soft/vspan.c against the scalar loops, on
+#   random triangles and rectangles at 1x and scaled.
+jb_seed_test(soft_spans soft_spans.c soft_spans_1x.c soft_spans_hi.c)
 # ---- end of Set-up records and wide helpers --------------------------------
 
 # ---- Parity between backends (parity.c) --------------------------------------

@@ -1266,16 +1266,23 @@ static int clipped(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, c
     return count;
 }
 
+static JBI_ALWAYS_INLINE int precise_too_far(s64 dx, s64 dy)
+{
+    const s64 slack = JBI_GEOM_SUBPIXEL + JBI_GEOM_SUBPIXEL / 8;
+
+    return dx > slack || dx < -slack || dy > slack || dy < -slack;
+}
+
 /* A vertex where the precise scaled pass draws it, in 1/JBI_GEOM_SUBPIXEL
    pixels: its sub-pixel position, unless that is more than 1 1/8 pixels
    from its whole-pixel one in either coordinate, where the decoder ignores
    it and draws the whole-pixel one (src/core/gp0.c, PRECISE_SLACK). */
 static void precise_at(const jbi_geom_vertex *v, s64 *x, s64 *y)
 {
-    const s64 one = JBI_GEOM_SUBPIXEL, slack = JBI_GEOM_SUBPIXEL + JBI_GEOM_SUBPIXEL / 8;
+    const s64 one = JBI_GEOM_SUBPIXEL;
     s64 dx = (s64)v->sx - (s64)v->x * one, dy = (s64)v->sy - (s64)v->y * one;
 
-    if (dx > slack || dx < -slack || dy > slack || dy < -slack)
+    if (precise_too_far(dx, dy))
         *x = (s64)v->x * one, *y = (s64)v->y * one;
     else
         *x = v->sx, *y = v->sy;
@@ -1682,44 +1689,63 @@ static void color_exact(const jbi_geom_draw *d, const jb_material *mat, const fv
     }
 }
 
-/* Twice the signed area of corners a b c, front faces negative (NCLIP). */
-static s64 corner_area(const s64 *x, const s64 *y, int a, int b, int c)
+/* Test the placed corners directly in Z order. The whole-pixel position
+   decides facing at 1x, precise_at's position in the precise pass. The
+   off-screen test uses the original sub-pixel positions, even where
+   precise_at falls back. All are within a pixel or two of -1024..1023,
+   so differences fit in int, products in s64. */
+enum { CORNER_WHOLE, CORNER_PRECISE, CORNER_RAW };
+
+typedef struct corner {
+    int x, y;
+} corner;
+
+static JBI_ALWAYS_INLINE corner placed_corner(const jbi_geom_placed *a, int kind)
 {
-    return (x[b] - x[a]) * (y[c] - y[a]) - (x[c] - x[a]) * (y[b] - y[a]);
+    const int one = JBI_GEOM_SUBPIXEL;
+    corner p = {a->sx, a->sy};
+
+    if (kind == CORNER_WHOLE) {
+        p.x = a->x;
+        p.y = a->y;
+    } else if (kind == CORNER_PRECISE && precise_too_far(p.x - a->x * one, p.y - a->y * one)) {
+        p.x = a->x * one;
+        p.y = a->y * one;
+    }
+    return p;
 }
 
-/* faces_away's rule for corners x, y (cyclic). */
-static int corners_away(const s64 *x, const s64 *y, int n)
+static JBI_ALWAYS_INLINE s64 corner_area(const jbi_geom_placed *a, const jbi_geom_placed *b,
+                                         const jbi_geom_placed *c, int kind)
 {
-    s64 w = corner_area(x, y, 0, 1, n - 1);
+    corner p = placed_corner(a, kind), q = placed_corner(b, kind), r = placed_corner(c, kind);
 
-    if (w == 0 && n == 4)
-        w = corner_area(x, y, 1, 2, 3);
-    return w >= 0;
+    return (s64)(q.x - p.x) * (r.y - p.y) - (s64)(r.x - p.x) * (q.y - p.y);
 }
 
-/* Whether corners x, y (cyclic) all lie beyond one side of 0..w by 0..h. */
-static int corners_beyond(const s64 *x, const s64 *y, int n, s64 w, s64 h)
+/* Twice the signed area, front faces negative. For a quad whose first
+   triangle is empty, cyclic 1 2 3 is 1 3 2 in the Z order. */
+static JBI_ALWAYS_INLINE s64 face_area(const jbi_geom_placed *const *t, int n, int kind)
 {
-    int left = 1, right = 1, top = 1, bottom = 1, k;
+    s64 a = corner_area(t[0], t[1], t[2], kind);
+
+    return a != 0 || n == 3 ? a : corner_area(t[1], t[3], t[2], kind);
+}
+
+/* Stop as soon as no one side excludes all the vertices. */
+static JBI_ALWAYS_INLINE int corners_beyond(const jbi_geom_placed *const *t, int n, int kind,
+                                            int w, int h)
+{
+    int sides = 15, k;
 
     for (k = 0; k < n; k++) {
-        left &= x[k] <= 0;
-        right &= x[k] >= w;
-        top &= y[k] <= 0;
-        bottom &= y[k] >= h;
+        corner p = placed_corner(t[k], kind);
+
+        sides &= (p.x <= 0) | (p.x >= w) << 1 | (p.y <= 0) << 2 | (p.y >= h) << 3;
+        if (!sides)
+            return 0;
     }
-    return left | right | top | bottom;
-}
-
-/* Why a polygon beyond the frame draws nothing in an output: off it, or
-   with no area in either GPU triangle, empty (jbi_split_polys_misses). */
-static unsigned beyond_note(const s64 *x, const s64 *y, int n)
-{
-    int area = corner_area(x, y, 0, 1, n - 1) != 0 ||
-               (n == 4 && corner_area(x, y, 1, 3, 2) != 0);
-
-    return area ? JBI_GEOM_NOTE_OUTSIDE : JBI_GEOM_NOTE_EMPTY;
+    return 1;
 }
 
 /*
@@ -1733,30 +1759,12 @@ static unsigned beyond_note(const s64 *x, const s64 *y, int n)
 static int face_outputs(const jbi_geom_draw *d, const jbi_geom_placed *const *t, int n,
                         int double_sided)
 {
-    const s64 one = JBI_GEOM_SUBPIXEL, slack = one + one / 8; /* precise_at's */
-    s64 x[4] = {0}, y[4] = {0}, sx[4] = {0}, sy[4] = {0}; /* n is 3 or 4 */
+    const int one = JBI_GEOM_SUBPIXEL;
     int k, passes = 0;
 
-    for (k = 0; k < n; k++) {
-        const jbi_geom_placed *q = t[zpos(n, k)];
-
-        x[k] = q->x;
-        y[k] = q->y;
-        sx[k] = q->sx;
-        sy[k] = q->sy;
-    }
     if (!double_sided) {
-        s64 px[4] = {0}, py[4] = {0};
-
-        for (k = 0; k < n; k++) {
-            s64 dx = sx[k] - x[k] * one, dy = sy[k] - y[k] * one;
-            int far = dx > slack || dx < -slack || dy > slack || dy < -slack;
-
-            px[k] = far ? x[k] * one : sx[k];
-            py[k] = far ? y[k] * one : sy[k];
-        }
-        passes = (corners_away(x, y, n) ? 0 : JBI_GEOM_PASS_1X) |
-                 (corners_away(px, py, n) ? 0 : JBI_GEOM_PASS_PRECISE);
+        passes = (face_area(t, n, CORNER_WHOLE) < 0 ? JBI_GEOM_PASS_1X : 0) |
+                 (face_area(t, n, CORNER_PRECISE) < 0 ? JBI_GEOM_PASS_PRECISE : 0);
         if (passes == 0) {
             note(d, JBI_GEOM_NOTE_BACK);
             return -1;
@@ -1764,17 +1772,18 @@ static int face_outputs(const jbi_geom_draw *d, const jbi_geom_placed *const *t,
         if (passes == (JBI_GEOM_PASS_1X | JBI_GEOM_PASS_PRECISE))
             passes = 0;
     }
-    if (d->frame_only && corners_beyond(x, y, n, d->width, d->height) &&
-        corners_beyond(sx, sy, n, d->width * one, d->height * one)) {
+    if (d->frame_only && corners_beyond(t, n, CORNER_WHOLE, d->width, d->height) &&
+        corners_beyond(t, n, CORNER_RAW, d->width * one, d->height * one)) {
         unsigned why = passes != 0 ? JBI_GEOM_NOTE_BACK : 0;
 
-        for (k = 0; k < n; k++)
-            if (x[k] - x[0] > 511 || x[0] - x[k] > 511 || y[k] - y[0] > 255 || y[0] - y[k] > 255)
+        for (k = 1; k < n; k++)
+            if (t[k]->x - t[0]->x > 511 || t[0]->x - t[k]->x > 511 ||
+                t[k]->y - t[0]->y > 255 || t[0]->y - t[k]->y > 255)
                 return passes;
         if (passes != JBI_GEOM_PASS_PRECISE)
-            why |= beyond_note(x, y, n);
+            why |= face_area(t, n, CORNER_WHOLE) ? JBI_GEOM_NOTE_OUTSIDE : JBI_GEOM_NOTE_EMPTY;
         if (passes != JBI_GEOM_PASS_1X)
-            why |= beyond_note(sx, sy, n);
+            why |= face_area(t, n, CORNER_RAW) ? JBI_GEOM_NOTE_OUTSIDE : JBI_GEOM_NOTE_EMPTY;
         note(d, why);
         return -1;
     }
@@ -1792,7 +1801,7 @@ static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_m
                 jbi_geom_poly out[2])
 {
     int gte = d->mode == JB_GEOMETRY_GTE, exact = 1, k;
-    const jbi_geom_placed *t[4];
+    const jbi_geom_placed *t[4] = {NULL}; /* n is 3 or 4 */
     jbi_geom_placed own[4];
     fvert mine[4];
     s64 sum = 0;

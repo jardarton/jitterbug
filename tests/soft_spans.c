@@ -3,7 +3,7 @@
  * their scalar loops do. Both passes are compiled a second time with the
  * scalar loops alone (soft_spans_1x.c, soft_spans_hi.c), and random
  * triangles and rectangles are drawn by the library's copy and by that one
- * into identical VRAMs and depth planes, at 1x, 2x, 3x and 8x:
+ * into identical VRAMs and depth planes, at 1x, 2x, 3x, 4x and 8x:
  *   - of every depth, shading, blend and mask mode, with texture windows,
  *     cached palettes and CLUTs in VRAM, dithered, affine and
  *     perspective-correct with exact values 1 to 64 pixels apart, integer
@@ -587,6 +587,7 @@ int main(void)
     failures += run(2, 30000, vram);
     failures += run(3, 20000, vram);
     failures += run(8, 4000, vram);
+    failures += run(4, 12000, vram);
 #if JBI_SIMD
     /* Give every available width the same rows, even on a CPU where
        the primitive test above always selects the widest. */

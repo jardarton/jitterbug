@@ -157,7 +157,8 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 gather8(const jbi_vspan *c, jbi_v16 uv, in
 }
 
 /* As in gather8, but sixteen pairs at a time. The low four or
-   eight bits of each result are the palette index. */
+   eight bits of each result are the palette index, or the low sixteen
+   bits the direct texel. */
 static WIDE JBI_ALWAYS_INLINE __m512i gather_index(const jbi_vspan *c, __m256i uv,
                                                     __mmask16 active, int depth)
 {
@@ -166,7 +167,7 @@ static WIDE JBI_ALWAYS_INLINE __m512i gather_index(const jbi_vspan *c, __m256i u
     __m512i pos = _mm512_cvtepu16_epi32(xy);
     __m512i u = _mm512_and_si512(pos, _mm512_set1_epi32(255));
     __m512i row = _mm512_slli_epi32(_mm512_and_si512(pos, _mm512_set1_epi32(0xff00)), 1);
-    __m512i bit = _mm512_slli_epi32(u, depth == 4 ? 2 : 3);
+    __m512i bit = _mm512_slli_epi32(u, depth == 4 ? 2 : depth == 8 ? 3 : 4);
     __m512i index, tex;
 
     bit = _mm512_add_epi32(bit, _mm512_set1_epi32((int)(c->tpx << 4)));
@@ -668,12 +669,10 @@ AFFINE_VARIANTS(AFFINE_FN, 1)
 #define WIDE_VARIANTS(X, N) \
     GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
 #define WIDE_FN(D, G, R, S, T, N) ROW_FN(wide_affine, WIDE, D, G, R, S, T, N)
-WIDE_VARIANTS(WIDE_FN, 0)
 WIDE_VARIANTS(WIDE_FN, 1)
-#define Q16_VARIANTS(X, N) GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N)
 #define Q16_FN(D, G, R, S, T, N) ROW_FN(q16_affine, WIDE, D, G, R, S, T, N)
-Q16_VARIANTS(Q16_FN, 0)
-Q16_VARIANTS(Q16_FN, 1)
+WIDE_VARIANTS(Q16_FN, 0)
+WIDE_VARIANTS(Q16_FN, 1)
 #endif
 
 static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
@@ -682,19 +681,18 @@ static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
 
 #ifdef WIDE
     if ((d->mode & JBI_RM_GOURAUD) && !(d->tpx & 1) && have_wide()) {
-        if ((n == 1 || (d->mode & JBI_RM_Q16)) && !(d->mode & JBI_RM_PERSP)) {
+        if (n == 1 || (d->mode & JBI_RM_Q16)) {
             switch (key) {
 #define Q16_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return q16_affine_##N##_##D##_##G##R##S##T;
-                Q16_VARIANTS(Q16_CASE, 0)
-                Q16_VARIANTS(Q16_CASE, 1)
+                WIDE_VARIANTS(Q16_CASE, 0)
+                WIDE_VARIANTS(Q16_CASE, 1)
 #undef Q16_CASE
             }
         }
         switch (key) {
 #define WIDE_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return wide_affine_##N##_##D##_##G##R##S##T;
-            WIDE_VARIANTS(WIDE_CASE, 0)
             WIDE_VARIANTS(WIDE_CASE, 1)
 #undef WIDE_CASE
         }

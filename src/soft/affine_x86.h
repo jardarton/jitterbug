@@ -35,6 +35,48 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int 
                             _mm512_broadcast_i32x4(c->lo[k]));
 }
 
+/* A power-of-two scale puts the sub-texel in the low bits.
+   Leave them unchanged when applying the window, add the scaled
+   page origin and wrap at the scaled VRAM edge. */
+static WIDE JBI_ALWAYS_INLINE __m512i q16_coord(__m512i v, unsigned n, unsigned keep, unsigned set,
+                                                unsigned origin, unsigned size)
+{
+    __m512i x = _mm512_and_si512(v, _mm512_set1_epi16((short)((keep + 1) * n - 1)));
+
+    x = _mm512_or_si512(x, _mm512_set1_epi16((short)(set * n)));
+    x = _mm512_add_epi16(x, _mm512_set1_epi16((short)(origin * n)));
+    return _mm512_and_si512(x, _mm512_set1_epi16((short)(size * n - 1)));
+}
+
+/* One pair of signed 16-bit lanes per pixel gives x + width y.
+   At an even page origin both words read stay in the page. */
+static WIDE JBI_ALWAYS_INLINE __m512i q16_gather(const jbi_vspan *c, __m512i xy, __mmask16 mask)
+{
+    __m512i off = _mm512_madd_epi16(xy, _mm512_set1_epi32((c->width << 16) + 1));
+    __m512i tex = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), mask,
+                                              _mm512_srli_epi32(off, 1), c->dst, 4);
+    __mmask16 odd = _mm512_test_epi32_mask(off, _mm512_set1_epi32(1));
+
+    return _mm512_mask_srli_epi32(tex, odd, tex, 16);
+}
+
+static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i u, __m512i v,
+                                                    __mmask32 mask)
+{
+    static const uint16_t pairs[32] = {0,  32, 1,  33, 2,  34, 3,  35, 4,  36, 5,
+                                       37, 6,  38, 7,  39, 8,  40, 9,  41, 10, 42,
+                                       11, 43, 12, 44, 13, 45, 14, 46, 15, 47};
+    unsigned n = (unsigned)c->scale;
+    __m512i x = q16_coord(u, n, c->and_u, c->or_u, c->tpx, JBI_VRAM_W);
+    __m512i y = q16_coord(v, n, c->and_v, c->or_v, c->tpy, JBI_VRAM_H);
+    __m512i pos = _mm512_loadu_si512(pairs);
+    __m512i lo = _mm512_permutex2var_epi16(x, pos, y);
+    __m512i hi = _mm512_permutex2var_epi16(x, _mm512_add_epi16(pos, _mm512_set1_epi16(16)), y);
+
+    return low_words(q16_gather(c, lo, (__mmask16)mask),
+                     q16_gather(c, hi, (__mmask16)(mask >> 16)));
+}
+
 static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, __m512i v,
                                                  __mmask32 active, int depth)
 {
@@ -44,6 +86,8 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, 
     __m512i b = gather_index(c, _mm512_extracti64x4_epi64(uv, 1), (__mmask16)(active >> 16), depth);
     __m512i id = low_words(a, b);
 
+    if (depth == 15)
+        return id;
     if (depth == 4) {
         __m256i palette = _mm256_loadu_si256((const __m256i *)(const void *)c->clut);
 
@@ -61,10 +105,14 @@ static WIDE JBI_ALWAYS_INLINE void q16_affine(const jbi_vspan *c, int y, int x, 
     __m512i d = _mm512_setzero_si512();
     Q16 q[5];
     int count = depth ? 5 : 3;
+    int sub = depth == 15 && scaled;
 
     (void)gouraud;
-    for (int k = 0; k < count; ++k)
-        q[k] = q16_start(a[k], c->step[k].s01, scaled);
+    for (int k = 0; k < count; ++k) {
+        int64_t first = sub && k >= 3 ? jbi_w_mulw64(a[k], c->scale) : a[k];
+
+        q[k] = q16_start(first, c->step[k].s01, scaled);
+    }
     if (dithered)
         d = wide_dither(scaled ? y / c->scale : y, x, scaled);
     for (; x < x1; x += 32) {
@@ -75,7 +123,7 @@ static WIDE JBI_ALWAYS_INLINE void q16_affine(const jbi_vspan *c, int y, int x, 
             __m512i u = q16_block(q + 3, c, 3, scaled);
             __m512i v = q16_block(q + 4, c, 4, scaled);
 
-            t = q16_texels(c, u, v, mask, depth);
+            t = sub ? q16_subtexels(c, u, v, mask) : q16_texels(c, u, v, mask, depth);
         }
         if (dithered && scaled)
             di = wide_offsets(d, c->dither_col + x, mask);

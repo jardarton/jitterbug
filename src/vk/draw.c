@@ -804,6 +804,50 @@ static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *
     }
 }
 
+/* Each pass stores its perspective planes in place of the unused affine
+   values and the start of the perspective record. Keep the count, span
+   and attributes, and the original record for depth_share. Anchor at
+   (0, 0) so the multipliers on the device are unsigned pixel coordinates.
+   All terms fit (persp.h). */
+static void store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
+{
+    jbi_persp pp;
+
+    jbi_persp_planes(&pp, pr);
+    for (int k = 0; k <= pp.count; ++k) {
+        jbi_i128 a = jbi_w_sub(pp.a[k], jbi_w_mul32(pp.gx[k], pp.xa));
+        jbi_i128 c = jbi_w_sub(a, jbi_w_mul32(pp.gy[k], pp.ya));
+
+        if (scaled) {
+            /* W in words 98..109, N in sx through hi (22..81). */
+            jbi_w128 plane[3] = {jbi_w_words(c), jbi_w_words(pp.gx[k]), jbi_w_words(pp.gy[k])};
+
+            memcpy(rec + (k == 0 ? 98 : 22 + (k - 1) * 12), plane, sizeof plane);
+        } else {
+            /* At 1x the coordinates are whole pixels. Every D_i and
+               its steps contain a factor 256^2. With it removed, at a
+               covered pixel W < 2^20 * 2^62 (the doubled area times the
+               largest depth product), N <= 255 W. So the low 96 bits
+               suffice. W, U, V in words 22..48 and R, G, B in 61..87,
+               from the padding after cross up to the count. */
+            uint32_t *dst = rec + (k < 3 ? 22 + k * 9 : 61 + (k - 3) * 9);
+            jbi_w128 plane[3] = {jbi_w_words(jbi_w_shr(c, 16)),
+                                 jbi_w_words(jbi_w_shr(pp.gx[k], 16)),
+                                 jbi_w_words(jbi_w_shr(pp.gy[k], 16))};
+
+            for (int i = 0; i < 3; ++i)
+                memcpy(dst + 3 * i, plane + i, 12);
+        }
+    }
+}
+
+static void store_tri(uint32_t *rec, const jbi_tri_rec *r)
+{
+    memcpy(rec, r, sizeof *r);
+    if (r->d.mode & JBI_RM_PERSP)
+        store_planes(rec, &r->persp, 0);
+}
+
 /*
  * p's 1x record into rec (TRI_WORDS words at most, and ZTRI_WORDS more for
  * its depth part where it has one: setup.h, JBI_RM_ZINTERP). slot is the pool slot
@@ -843,10 +887,10 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
          * the record (a set-up that failed above fails here first) */
         if (!jbi_rec_tri_z(&z, &r, &q, &ps)) {
             r.d.mode &= ~JBI_RM_ZINTERP;
-            memcpy(rec, &r, sizeof r);
+            store_tri(rec, &r);
             return TRI_WORDS;
         }
-        memcpy(rec, &r, sizeof r);
+        store_tri(rec, &r);
         if (r.d.mode & JBI_RM_PERSP)
             depth_share(s, &z, &r.persp);
         memcpy(rec + TRI_WORDS, &z, sizeof z);
@@ -855,32 +899,11 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
     return 0;
 }
 
-/* A scaled perspective triangle has no affine attributes. In the
-   shader's copy, put the five N planes in sx through hi (words 22..81)
-   and W in place of the start of the perspective record (98..109).
-   Keep its count, span and vertex attributes, and the original record
-   for depth_share. No change to either record size or bin entries. */
 static void store_htri(uint32_t *rec, const jbi_htri_rec *r)
 {
-    enum { N_WORD = offsetof(jbi_htri_rec, sx) / 4, W_WORD = offsetof(jbi_htri_rec, persp) / 4 };
-    jbi_persp pp;
-
     memcpy(rec, r, sizeof *r);
-    if (!(r->d.mode & JBI_RM_PERSP))
-        return;
-    jbi_persp_planes(&pp, &r->persp);
-    for (int k = 0; k <= pp.count; ++k) {
-        uint32_t *dst = rec + (k == 0 ? W_WORD : N_WORD + (k - 1) * 12);
-        jbi_i128 a = jbi_w_sub(pp.a[k], jbi_w_mul32(pp.gx[k], pp.xa));
-        jbi_w128 plane[3];
-
-        /* Anchor at (0, 0) so both multipliers on the device are
-           unsigned pixel coordinates. All terms fit (persp.h). */
-        plane[0] = jbi_w_words(jbi_w_sub(a, jbi_w_mul32(pp.gy[k], pp.ya)));
-        plane[1] = jbi_w_words(pp.gx[k]);
-        plane[2] = jbi_w_words(pp.gy[k]);
-        memcpy(dst, plane, sizeof plane);
-    }
+    if (r->d.mode & JBI_RM_PERSP)
+        store_planes(rec, &r->persp, 1);
 }
 
 /* The same in the scaled pass (REC_WORDS words at most), above 1x. */

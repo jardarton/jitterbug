@@ -2687,6 +2687,27 @@ static void test_persp_extremes(void)
             snprintf(what, sizeof what, "perspective extremes, span %d, %d thread%s", spans[s],
                      threads, threads == 1 ? "" : "s");
             compare_vram(what);
+
+            /* Even after dividing out 256^2 at 1x, these W and N need
+               the third word of each plane. Draw through a small window
+               with a disjoint texture page, in both windings. */
+            for (int i = 0; i < 2; ++i) {
+                const int uv[6] = {255, 7, 33, 230, 104, 111};
+                const int v[2][6] = {{0, 0, 1023, 0, 0, 511}, {0, 0, 0, 511, 1023, 0}};
+                jbi_prim p;
+
+                tex_prim(&p, v[i], uv, 15, 768, 256, 0, 0, JBI_F_GOURAUD | JBI_F_PERSP);
+                for (int k = 0; k < 3; ++k) {
+                    p.u.tri.z[k] = 0x7fffffff - k * 0x12345678;
+                    p.u.tri.pattr[k][k + 2] = 255;
+                }
+                p.clip_x0 = 295;
+                p.clip_x1 = 420;
+                p.clip_y0 = 160;
+                p.clip_y1 = 195;
+                both_submit(&p);
+                compare_flushed("1x perspective planes above 64 bits");
+            }
         }
         vk->destroy(vk);
         soft->destroy(soft);

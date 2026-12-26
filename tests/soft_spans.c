@@ -24,6 +24,7 @@
 
 #include "soft/raster.h"
 #include "soft/simd.h"
+#include "soft/vspan.h"
 
 void jbi_raster_prim_scalar(const jbi_prim *p, const jbi_rows *rows, const jbi_target *t);
 void jbi_raster_prim_hires_scalar(const jbi_prim *p, const jbi_rows *rows, const jbi_hires *h);
@@ -280,6 +281,127 @@ static int run(int n, int count, const uint16_t *vram1x)
     return failures;
 }
 
+#if JBI_SIMD
+/* Keep the attributes themselves so a transparent texel or a small
+   change in colour hidden by modulation can't hide a bad step. */
+enum { LONG_ROW = JBI_VCHUNK + 8 };
+
+static void keep_values(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *texels,
+                        uint16_t *dst, uint32_t *zrow, int y1x, int x, int n)
+{
+    (void)zrow;
+    (void)y1x;
+    memcpy(dst + x, b->uv, (size_t)n * 2);
+    memcpy(dst + 4 * LONG_ROW + x, texels, (size_t)n * 2);
+    if (c->gouraud)
+        for (int k = 0; k < 3; ++k)
+            memcpy(dst + (k + 1) * LONG_ROW + x, b->c[k], (size_t)n * 2);
+}
+
+/* Both default spans, both attribute counts, short final segments of
+   every length, including at a chunk boundary. Vary W across the word
+   boundary and the limits of the fast quotient, including W < 2^30.
+   The reference evaluates both endpoints afresh for each pixel. */
+static int check_values(const uint16_t *vram)
+{
+    static const int shifts[] = {0, 1, 22, 33, 34, 40, 62, 63, 64, 72};
+    uint16_t out[5 * LONG_ROW];
+    jbi_vspan c = {0};
+
+    c.dst = out;
+    c.page = vram + 256 * JBI_VRAM_W;
+    c.and_uv = jbi_v16_set1(0xffff);
+    c.shade = keep_values;
+    for (int t = 0; t < 2000; ++t) {
+        jbi_persp pp = {0};
+        int sh = shifts[t / 4 % 10], frac = t & 1 ? JBI_REC_FRAC : JBI_REC_HF;
+        int64_t bias = (int64_t)1 << (frac - 16);
+        int len = 1 + (t / 40 % 8) + (t / 320 % 2 ? JBI_VCHUNK : 0);
+
+        c.scale = t & 1 ? 1 : 3;
+        c.gouraud = (t >> 1) & 1;
+        /* The last pair of words, wrapping pages and odd origins. */
+        c.tpx = JBI_VRAM_W - 2 + (t % 3 == 0);
+        c.tpx_lanes = jbi_v16_set1(c.tpx);
+        c.depth = t % 5 < 2 ? 4 : 8;
+        c.clut = palettes + 512 - (1 << c.depth);
+        pp.span = t & 1 ? 4 : 8;
+        pp.count = c.gouraud ? 5 : 2;
+        pp.a[0] = jbi_w_shl(jbi_w_from64((1 << 30) + range(-100, 100)), sh);
+        pp.gx[0] = jbi_w_shl(jbi_w_from64(range(-1000, 1000)), sh);
+        for (int k = 1; k <= pp.count; ++k) {
+            int64_t start = (int64_t)attr() << 30;
+            int64_t step = (int64_t)range(-255, 255) * (1 << 30) / len;
+
+            pp.a[k] = jbi_w_shl(jbi_w_from64(start + range(-50000, 50000)), sh);
+            pp.gx[k] = jbi_w_add(jbi_w_shl(jbi_w_from64(step), sh), jbi_w_from64(next()));
+            pp.hi[k - 1] = 255;
+        }
+        for (int k = 0; k <= pp.count; ++k)
+            pp.gs[k] = jbi_w_mul32(pp.gx[k], pp.span);
+        jbi_vspan_persp(&c, &pp, 0, 0, len, NULL);
+        for (int x = 0; x < len; ++x) {
+            int i = x - x % pp.span, j = i + pp.span < len ? i + pp.span : len - 1;
+            int bit = (out[x] & 255) * c.depth;
+            int col = (c.tpx + bit / 16) & (JBI_VRAM_W - 1);
+            int w = c.page[(out[x] >> 8) * JBI_VRAM_W + col];
+            long long a[5], b[5];
+
+            if (out[4 * LONG_ROW + x] != c.clut[(w >> (bit % 16)) & ((1 << c.depth) - 1)]) {
+                printf("FAIL %d-bit texel, row %d, pixel %d\n", c.depth, t, x);
+                return 1;
+            }
+            jbi_persp_at(&pp, pp.a, i, frac, bias, a);
+            jbi_persp_at(&pp, pp.a, j, frac, bias, b);
+            for (int k = 0; k < pp.count; ++k) {
+                long long step = i == j ? 0 : (b[k] - a[k]) / (j - i);
+                int got = k < 2 ? (out[x] >> (8 * k)) & 255 : out[(k - 1) * LONG_ROW + x];
+
+                if (got != (a[k] + step * (x - i)) >> frac) {
+                    printf("FAIL perspective row %d, length %d, pixel %d, attribute %d\n", t, len, x, k);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* A constant endpoint isolates the integer-to-binary32 conversion.
+   Cover every remainder at every bit length, both tie directions and
+   carries across powers of two. Clip inside a segment. */
+static int check_rounding(void)
+{
+    jbi_depth_rec zr = {0};
+    jbi_persp zp = {0};
+
+    for (int bits = 1; bits <= 31; ++bits) {
+        uint32_t top = 1u << bits;
+
+        for (uint32_t i = 1; i < top && i <= 256; ++i) {
+            uint32_t z[10], v = top - i;
+            int end = 1 + (int)(i % 10);
+
+            zp.span = i & 1 ? 4 : 8;
+            zr.frac = i & 2 ? JBI_DEPTH_FAST_LO : JBI_DEPTH_FAST_HI;
+            zr.lo = zr.hi = (int32_t)v;
+            for (int x = 0; x < 10; ++x)
+                z[x] = x == 3 ? JBI_DEPTH_FAR : JBI_ZMARK;
+            jbi_vspan_zrow(&zr, &zp, z, end, 0, 0, 10);
+            for (int x = 0; x < 10; ++x) {
+                uint32_t want = x < end ? jbi_depth_bits(v, zr.frac) : JBI_ZMARK;
+
+                if (z[x] != (x == 3 ? JBI_DEPTH_FAR : want)) {
+                    printf("FAIL depth %u, frac %d, pixel %d\n", v, zr.frac, x);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+#endif
+
 int main(void)
 {
     uint16_t *vram = malloc((size_t)JBI_VRAM_W * JBI_VRAM_H * 2);
@@ -296,6 +418,10 @@ int main(void)
     failures += run(2, 30000, vram);
     failures += run(3, 20000, vram);
     failures += run(8, 4000, vram);
+#if JBI_SIMD
+    failures += check_values(vram);
+    failures += check_rounding();
+#endif
     free(vram);
     return failures != 0;
 }

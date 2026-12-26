@@ -6,6 +6,7 @@
  * gets depth +INFINITY where it lies in the window (backend.h, depth).
  */
 #include <stddef.h>
+#include <string.h>
 
 #include "soft/soft_state.h"
 
@@ -100,6 +101,19 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
         const uint16_t *src = s->vram + (size_t)syy * JBI_VRAM_W;
         uint16_t *dst = s->vram + (size_t)dyy * JBI_VRAM_W;
 
+        /* memmove has the row's overlap rule. Keep row order, since
+           even an entire source row may be an earlier destination. */
+        if (!mask.check && !mask.set && (s->zplane == NULL || s->checkpoint.active) &&
+            sx >= 0 && dx >= 0 && w > 0 && sx <= JBI_VRAM_W - w && dx <= JBI_VRAM_W - w) {
+            memmove(dst + dx, src + sx, (size_t)w * 2);
+            if (s->hvram != NULL) {
+                int n = s->scale, hw = JBI_VRAM_W * n;
+                for (i = 0; i < n; ++i)
+                    memmove(s->hvram + (dyy * n + i) * hw + dx * n,
+                            s->hvram + (syy * n + i) * hw + sx * n, (size_t)w * n * 2);
+            }
+            continue;
+        }
         if (s->hvram != NULL) {
             int n = s->scale, hw = JBI_VRAM_W * n, zw = s->zwin * n, k, r;
 

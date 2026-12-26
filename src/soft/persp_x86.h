@@ -49,7 +49,8 @@ static TARGET JBI_ALWAYS_INLINE NAME(Planes) NAME(planes)(const jbi_i128 *v, int
     p.lo[0] = _mm256_unpacklo_epi64(a, ZERO);
     p.hi[0] = _mm256_unpackhi_epi64(a, ZERO);
     if (count > 2) {
-        V b = _mm256_zextsi128_si256(_mm_loadu_si128((const __m128i *)(v + 5)));
+        /* not _mm256_zextsi128_si256, which GCC has from 10 on */
+        V b = _mm256_inserti128_si256(ZERO, _mm_loadu_si128((const __m128i *)(v + 5)), 0);
 
         a = _mm256_loadu_si256((const V *)(v + 3));
         p.lo[1] = _mm256_unpacklo_epi64(a, b);

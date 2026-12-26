@@ -408,56 +408,65 @@ static int edge_x(int ax, int ay, int bx, int by, int y)
     return -floor_div(-(ax * dy + (y - ay) * (bx - ax)), dy);
 }
 
-/* Row y's span [*l, *r) before the bounds, y in the record's rows. */
-static void row_span(const jbi_tri_rec *t, int y, int *l, int *r)
+/* The first scaled column at or right of the edge a-b on the row at yq
+   (1/256 scaled pixels), as setup.h's rule and raster_hires.c's hedge
+   give it: ya < yb, ya <= yq <= yb. The products are under 2^45. */
+static int hedge_x(int64_t xa, int64_t ya, int64_t xb, int64_t yb, int64_t yq)
 {
-    int a = edge_x(t->tx, t->ty, t->bx, t->by, y);
-    int b = y < t->my ? edge_x(t->tx, t->ty, t->mx, t->my, y)
-                      : edge_x(t->mx, t->my, t->bx, t->by, y);
+    int64_t dy = yb - ya;
 
-    *l = t->cross < 0 ? b : a;
-    *r = t->cross < 0 ? a : b;
+    return (int)jbi_w_ceildiv64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
+}
+
+/* The least (greatest for right) column of this edge on rows
+   first..last. Its column is the ceiling of a linear function of y,
+   so the sign of its slope tells which end to evaluate. */
+static JBI_ALWAYS_INLINE int extreme_x(int ax, int ay, int bx, int by, int first, int last,
+                                       int right, int scaled)
+{
+    int y = ((bx >= ax) == right) ? last : first;
+
+    return scaled ? hedge_x(ax, ay, bx, by, (int64_t)y * 256) : edge_x(ax, ay, bx, by, y);
 }
 
 /*
- * The blocks of each block row that a triangle's spans can reach. On the
- * rows ya..yb a block row has of the record's, the spans' left ends are
- * one edge's columns and their right ends another's (the long edge, or
- * the short edge top-mid on rows above my and mid-bot from my on). An
- * edge's column, ceil of a linear function of y, is monotonic in y, so
- * over rows one edge serves it is least and greatest at their first and
- * last; those are among ya, yb, my - 1 and my. So the least left end and
- * the greatest right end over the four (those in ya..yb) bound every
- * span, whichever rows ya..yb are: no pixel the triangle covers lies
- * outside the blocks marked, which are those of [least left, greatest
- * right) within the bounds, on the block row (vk_backend checks it
- * against every row of many triangles, tiles and bins of every side).
+ * The blocks each block row of a triangle can reach, in either pass.
+ * Over rows ya..yb the least left end and greatest right end bound all
+ * the spans. The long edge serves the whole interval. The short edge
+ * top-mid serves rows strictly before ym (ceil(my / 256) in the scaled
+ * pass), mid-bot the rest. Only the block row straddling ym can need
+ * both short edges. vk_backend checks this against every row, both for
+ * tiles and for bins of every side.
  */
-static void tri_blocks(const jbi_tri_rec *t, const blocks *o)
+static JBI_ALWAYS_INLINE void tri_blocks(const jbi_rec_draw *d, int tx, int ty, int mx, int my,
+                                         int bx, int by, int cross, int scaled, const blocks *o)
 {
-    int side = o->side;
+    int side = o->side, right = cross < 0;
+    int ym = scaled ? (int)jbi_w_ceildiv64(my, 256) : my;
+    int end = d->y1 / side;
 
-    for (int row = t->d.y0 / side; row <= t->d.y1 / side; ++row) {
+    for (int row = d->y0 / side; row <= end; ++row) {
         int ya = row * side, yb = ya + side - 1;
-        int ys[4], lo = t->d.x1 + 1, hi = t->d.x0;
+        int a, b, lo, hi;
 
-        ya = ya < t->d.y0 ? t->d.y0 : ya;
-        yb = yb > t->d.y1 ? t->d.y1 : yb;
-        ys[0] = ya;
-        ys[1] = yb;
-        ys[2] = t->my - 1;
-        ys[3] = t->my;
-        for (int i = 0; i < 4; ++i) {
-            int l, r;
+        ya = ya < d->y0 ? d->y0 : ya;
+        yb = yb > d->y1 ? d->y1 : yb;
+        a = extreme_x(tx, ty, bx, by, ya, yb, right, scaled);
+        if (ya >= ym) {
+            b = extreme_x(mx, my, bx, by, ya, yb, !right, scaled);
+        } else {
+            b = extreme_x(tx, ty, mx, my, ya, yb < ym ? yb : ym - 1, !right, scaled);
+            if (yb >= ym) {
+                int c = extreme_x(mx, my, bx, by, ym, yb, !right, scaled);
 
-            if (ys[i] < ya || ys[i] > yb)
-                continue;
-            row_span(t, ys[i], &l, &r);
-            lo = l < lo ? l : lo;
-            hi = r > hi ? r : hi;
+                if (right ? c < b : c > b)
+                    b = c;
+            }
         }
-        lo = lo < t->d.x0 ? t->d.x0 : lo;
-        hi = hi > t->d.x1 + 1 ? t->d.x1 + 1 : hi;
+        lo = right ? b : a;
+        hi = right ? a : b;
+        lo = lo < d->x0 ? d->x0 : lo;
+        hi = hi > d->x1 + 1 ? d->x1 + 1 : hi;
         if (lo < hi)
             blocks_mark(o, lo, ya, hi - 1, yb);
     }
@@ -526,70 +535,6 @@ static void line_blocks(const jbi_line_rec *l, const blocks *o)
  * those of the scaled pixels they may write, a 1x tile of it the 32 n by
  * 32 n scaled pixels of 32 x 32 1x ones.
  */
-
-/* The first scaled column at or right of the edge a-b on the row at yq
-   (1/256 scaled pixels), as setup.h's rule and raster_hires.c's hedge
-   give it: ya < yb, ya <= yq <= yb. The products are under 2^45. */
-static int hedge_x(int64_t xa, int64_t ya, int64_t xb, int64_t yb, int64_t yq)
-{
-    int64_t dy = yb - ya;
-
-    return (int)jbi_w_ceildiv64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
-}
-
-/* Row y's span [*l, *r) before the bounds, y in the record's rows. */
-static void hrow_span(const jbi_htri_rec *t, int y, int *l, int *r)
-{
-    int64_t yq = (int64_t)y * 256;
-    int a = hedge_x(t->tx, t->ty, t->bx, t->by, yq);
-    int b = yq < t->my ? hedge_x(t->tx, t->ty, t->mx, t->my, yq)
-                       : hedge_x(t->mx, t->my, t->bx, t->by, yq);
-
-    *l = t->cross < 0 ? b : a;
-    *r = t->cross < 0 ? a : b;
-}
-
-/*
- * As tri_blocks, on scaled rows: on the scaled rows ya..yb a block row
- * has of the record's, each span end is one edge's column, ceil of a
- * linear function of the row, so monotonic over the rows one edge
- * serves; the short edge top-mid serves the rows with 256 y < my, below
- * ym = ceil(my / 256), and mid-bot the rest. So the least left end and
- * the greatest right end over ya, yb, ym - 1 and ym (those in ya..yb)
- * bound every span, and the blocks marked are those of [least left,
- * greatest right) within the bounds, on the block row (vk_backend checks
- * it against every row of many triangles at every scale, tiles and bins).
- */
-static void htri_blocks(const jbi_htri_rec *t, const blocks *o)
-{
-    int side = o->side;
-    int ym = (int)jbi_w_ceildiv64(t->my, 256);
-
-    for (int row = t->d.y0 / side; row <= t->d.y1 / side; ++row) {
-        int ya = row * side, yb = ya + side - 1;
-        int ys[4], lo = t->d.x1 + 1, hi = t->d.x0;
-
-        ya = ya < t->d.y0 ? t->d.y0 : ya;
-        yb = yb > t->d.y1 ? t->d.y1 : yb;
-        ys[0] = ya;
-        ys[1] = yb;
-        ys[2] = ym - 1;
-        ys[3] = ym;
-        for (int i = 0; i < 4; ++i) {
-            int l, r;
-
-            if (ys[i] < ya || ys[i] > yb)
-                continue;
-            hrow_span(t, ys[i], &l, &r);
-            lo = l < lo ? l : lo;
-            hi = r > hi ? r : hi;
-        }
-        lo = lo < t->d.x0 ? t->d.x0 : lo;
-        hi = hi > t->d.x1 + 1 ? t->d.x1 + 1 : hi;
-        if (lo < hi)
-            blocks_mark(o, lo, ya, hi - 1, yb);
-    }
-}
 
 /* A scaled line's first minor pixel at major pixel m (setup.h,
    jbi_hline_rec; raster_hires.c, draw_hline). */
@@ -670,12 +615,12 @@ static void rec_blocks(const uint32_t *rec, int n, const blocks *o)
         jbi_tri_rec t;
 
         memcpy(&t, rec, sizeof t);
-        tri_blocks(&t, o);
+        tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 0, o);
     } else {
         jbi_htri_rec t;
 
         memcpy(&t, rec, sizeof t);
-        htri_blocks(&t, o);
+        tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 1, o);
     }
 }
 

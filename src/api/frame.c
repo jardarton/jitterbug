@@ -109,7 +109,9 @@ static int not_in_frame(jb_context *jb, const char *fn)
     return 1;
 }
 
-/* jbi_frame_record, with the failure's result in *res. */
+/* jbi_frame_record, with the failure's result in *res. With tmpl, the
+   record's fields but next, zclass and id are left for the caller to set
+   (copy_at). */
 static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jbi_record *tmpl,
                              jb_result *res)
 {
@@ -145,7 +147,7 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jb
         id = jbi_debug_attach_on(jb, bucket >= 1 && bucket <= a->ot_size ? bucket - 1 : -1,
                                  tmpl != NULL ? tmpl->otz : 0, tmpl != NULL ? tmpl->dflags : 0u);
     }
-    r = jbi_ot_add(a->frame_ot, bucket);
+    r = tmpl != NULL ? jbi_ot_take(a->frame_ot, bucket) : jbi_ot_add(a->frame_ot, bucket);
     if (r == NULL) {
         *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                             "%s: the frame is full (%d records); raise jb_config.max_primitives",

@@ -138,6 +138,10 @@ void jbi_ot_clear(jb_ot *ot);
    or NULL when the table is full. */
 jbi_record *jbi_ot_add(jb_ot *ot, int bucket);
 
+/* The same without zeroing it, for a caller that sets every field but
+   next. */
+jbi_record *jbi_ot_take(jb_ot *ot, int bucket);
+
 /* Draws every record, bucket buckets - 1 first, each bucket in the order
    its records were added. */
 void jbi_ot_draw(jb_context *jb, const jb_ot *ot);

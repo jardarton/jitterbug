@@ -170,11 +170,9 @@ static int tri_overlap(const pt *a, const pt *b)
 static int tri_misses(const pt *t, const i64 *r)
 {
     pt c[4];
-    int s = orient(t[0], t[1], t[2]), k;
+    int s, k;
     i64 x0 = t[0].x, x1 = t[0].x, y0 = t[0].y, y1 = t[0].y;
 
-    if (s == 0)
-        return 1;
     for (k = 1; k < 3; ++k) {
         x0 = t[k].x < x0 ? t[k].x : x0;
         x1 = t[k].x > x1 ? t[k].x : x1;
@@ -183,6 +181,14 @@ static int tri_misses(const pt *t, const i64 *r)
     }
     if (x1 <= r[0] || x0 >= r[1] || y1 <= r[2] || y0 >= r[3])
         return 1;
+    s = orient(t[0], t[1], t[2]);
+    if (s == 0)
+        return 1;
+    /* A corner strictly inside the rectangle is on no edge line's outer
+       side, so no edge line has the whole rectangle there. */
+    for (k = 0; k < 3; ++k)
+        if (t[k].x > r[0] && t[k].x < r[1] && t[k].y > r[2] && t[k].y < r[3])
+            return 0;
     c[0].x = r[0], c[0].y = r[2];
     c[1].x = r[1], c[1].y = r[2];
     c[2].x = r[1], c[2].y = r[3];
@@ -315,8 +321,8 @@ static int poly_fits(const sv *v, int n)
 }
 
 /* jbi_split_polys_misses's answer for polygon v at the positions given, in
-   format f. */
-static int misses_at(const jbi_split_view *view, const sv *v, int n, int f)
+   format f; culled: it is known to draw nothing of the view there. */
+static int misses_at(const jbi_split_view *view, const sv *v, int n, int f, int culled)
 {
     int t[2 * JBI_SPLIT_MAX_IN][3], m, j, flat = 1;
     i64 r[4];
@@ -331,7 +337,7 @@ static int misses_at(const jbi_split_view *view, const sv *v, int n, int f)
             p[k] = pos(&v[t[j][k]], f);
         if (orient(p[0], p[1], p[2]) != 0)
             flat = 0;
-        if (!tri_misses(p, r))
+        if (!culled && !tri_misses(p, r))
             return 0;
     }
     return flat ? JBI_SPLIT_FLAT : JBI_SPLIT_MISSES;
@@ -340,34 +346,34 @@ static int misses_at(const jbi_split_view *view, const sv *v, int n, int f)
 int jbi_split_polys_misses(const jbi_split_view *view, const sv *const *v, const int *n,
                            int count, int k, unsigned pass)
 {
-    sv t[JBI_SPLIT_MAX_IN], e[JBI_SPLIT_MAX_IN];
+    sv e[JBI_SPLIT_MAX_IN];
     int f = pass == JBI_SPLIT_PASS_PRECISE, fits = 1, live = 0, seam = 0, i, j;
 
     if (count < 1 || count > JBI_SPLIT_MAX_PRIM || k < 0 || k >= count)
         return JBI_SPLIT_FLAT;
     /* As jbi_split_polys judges the primitive: culled whole, passed
        through, and with a vertex on a seam. */
-    for (j = 0; j < count; ++j) {
+    for (j = 0; j < count; ++j)
         if (n[j] < 3 || n[j] > JBI_SPLIT_MAX_IN)
             return JBI_SPLIT_FLAT;
-        for (i = 0; i < n[j]; ++i) {
-            take(&t[i], &v[j][i], view->perspective_given);
-            seam |= seam_vertex(&t[i]);
-        }
-        live += !culled_poly(view, t, n[j]);
-        fits = fits && poly_fits(t, n[j]);
-        if (j == k)
-            memcpy(e, t, sizeof(sv) * (size_t)n[j]);
+    for (j = 0; j < count; ++j) {
+        live += !culled_poly(view, v[j], n[j]);
+        fits = fits && poly_fits(v[j], n[j]);
     }
+    if (live == 0 || fits)
+        return misses_at(view, v[k], n[k], f, live == 0);
     /* Clipped: the positions clip_prim works with in this format. */
-    if (live > 0 && !fits)
-        for (i = 0; i < n[k]; ++i) {
-            if (!f)
-                settle(&e[i]);
-            else if (seam && seam_vertex(&e[i]))
-                e[i].qx = e[i].x * (i64)ONE, e[i].qy = e[i].y * (i64)ONE;
-        }
-    return misses_at(view, e, n[k], f);
+    for (j = 0; j < count; ++j)
+        for (i = 0; i < n[j]; ++i)
+            seam |= seam_vertex(&v[j][i]);
+    for (i = 0; i < n[k]; ++i) {
+        e[i] = v[k][i];
+        if (!f)
+            settle(&e[i]);
+        else if (seam && seam_vertex(&e[i]))
+            e[i].qx = e[i].x * (i64)ONE, e[i].qy = e[i].y * (i64)ONE;
+    }
+    return misses_at(view, e, n[k], f, 0);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1454,7 +1460,8 @@ int jbi_split_polys(const jbi_split_view *view, const sv *const *v, const int *n
 {
     prim p;
     emitter em;
-    int k, i, f, fits = 1, live = 0, left = 0;
+    int k, i, f, fits = 1, left = 0;
+    unsigned live = 0; /* the polygons not culled, a bit each */
 
     if (dropped != NULL)
         *dropped = 0;
@@ -1470,21 +1477,25 @@ int jbi_split_polys(const jbi_split_view *view, const sv *const *v, const int *n
     em.pieces = 0;
     p.count = count;
     for (k = 0; k < count; ++k) {
-        p.n[k] = n[k];
-        for (i = 0; i < n[k]; ++i)
-            take(&p.v[k][i], &v[k][i], view->perspective_given);
-        if (!culled_poly(view, p.v[k], n[k]))
-            ++live;
-        fits = fits && poly_fits(p.v[k], n[k]);
+        if (!culled_poly(view, v[k], n[k]))
+            live |= 1u << k;
+        fits = fits && poly_fits(v[k], n[k]);
     }
     if (live == 0)
         return 0;
+    for (k = 0; k < count; ++k) {
+        p.n[k] = n[k];
+        if (fits && view->perspective_given)
+            continue; /* passed through from v */
+        for (i = 0; i < n[k]; ++i)
+            take(&p.v[k][i], &v[k][i], view->perspective_given);
+    }
     if (fits) {
         /* Passed through, as the GP0 words of the same vertices draw. */
         for (k = 0; k < count; ++k) {
-            const sv *q = p.v[k];
+            const sv *q = view->perspective_given ? v[k] : p.v[k];
 
-            if (culled_poly(view, q, n[k]))
+            if (!(live & 1u << k))
                 continue;
             if (n[k] == 3) {
                 fn(user, k, q, 3, JBI_SPLIT_PASS_1X | JBI_SPLIT_PASS_PRECISE, NULL);

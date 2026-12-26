@@ -129,7 +129,7 @@ void jbi_ot_clear(jb_ot *ot)
     ot->count = 0;
 }
 
-jbi_record *jbi_ot_add(jb_ot *ot, int bucket)
+jbi_record *jbi_ot_take(jb_ot *ot, int bucket)
 {
     int32_t k;
     jbi_record *r;
@@ -138,13 +138,23 @@ jbi_record *jbi_ot_add(jb_ot *ot, int bucket)
         return NULL;
     k = ot->count++;
     r = &ot->rec[k];
-    memset(r, 0, sizeof *r);
     r->next = -1;
     if (ot->tail[bucket] < 0)
         ot->head[bucket] = k;
     else
         ot->rec[ot->tail[bucket]].next = k;
     ot->tail[bucket] = k;
+    return r;
+}
+
+jbi_record *jbi_ot_add(jb_ot *ot, int bucket)
+{
+    jbi_record *r = jbi_ot_take(ot, bucket);
+
+    if (r != NULL) {
+        memset(r, 0, sizeof *r);
+        r->next = -1;
+    }
     return r;
 }
 

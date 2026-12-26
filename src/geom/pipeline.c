@@ -3,8 +3,9 @@
  * into the GTE's registers, and faces through the GTE path or the float
  * path, with near, far and guard-band clipping, and their subdivision.
  *
- * Arithmetic: the GTE path's results for exact faces come from the GTE
- * itself (src/geom/gte.c). Everything else is integer, or IEEE double and
+ * Arithmetic: the GTE path's results for exact faces are the GTE's
+ * (src/geom/gte.c), computed without its registers and flags where nothing
+ * saturates (place_gte, lit_gte). Everything else is integer, or IEEE double and
  * float written one operation at a time (fmath.c says why that is the same
  * on every platform). Clipping works in double on the GTE's exact 44-bit
  * sums (GTE units x 4096, which double holds exactly), or on the float
@@ -19,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/compiler.h"
 #include "core/printf.h"
 #include "geom/fmath.h"
 
@@ -315,6 +317,8 @@ jb_result jbi_geom_view_setup(jbi_geom_view *v, const jbi_scene *s, int w, int h
     return JB_OK;
 }
 
+static void place_set_up(jbi_geom_draw *d);
+
 jb_result jbi_geom_begin(jbi_geom_draw *d, const jbi_scene *s, const jb_mat4 *model, int w,
                          int h, int ot_size, int extent, const char *fn, char *detail, size_t n)
 {
@@ -488,6 +492,7 @@ jb_result jbi_geom_begin(jbi_geom_draw *d, const jbi_scene *s, const jb_mat4 *mo
             d->fog_color[c] = (float)ch;
         }
     }
+    place_set_up(d);
     return JB_OK;
 }
 
@@ -745,11 +750,6 @@ static int outside_plane(double pl[PLANES][4], const double p[3])
     return -1;
 }
 
-static int inside(double pl[PLANES][4], const double p[3])
-{
-    return outside_plane(pl, p) < 0;
-}
-
 /* ------------------------------------------------------------------------ */
 /* Projection */
 
@@ -844,13 +844,15 @@ static double fog_amount(const jbi_geom_draw *d, double z)
     return f < 0.0 ? 0.0 : f > 1.0 ? 1.0 : f == f ? f : 1.0;
 }
 
+/* Each channel rounded to the nearest byte, halves up, held to 0..255
+   (NaN is 0). */
 static uint32_t pack(const double c[3])
 {
     uint32_t out = 0;
     int i;
 
     for (i = 0; i < 3; i++)
-        out |= (uint32_t)clamp64(round_d(c[i]), 0, 255) << (8 * i);
+        out |= (c[i] >= 255.0 ? 255u : c[i] > 0.0 ? (uint32_t)(int)(c[i] + 0.5) : 0u) << (8 * i);
     return out;
 }
 
@@ -888,8 +890,16 @@ static int bucket_otz(const jbi_geom_draw *d, s64 otz, int32_t *otz_out)
    path's biased depths). */
 static s64 otz_of(const jbi_geom_draw *d, s64 sum, int n)
 {
-    s64 p = sum * 3 * d->r.zsf3, q = (s64)n * 4096, r = p / q;
+    s64 p, q, r;
 
+    /* AVSZ3's and AVSZ4's own arithmetic (ZSF3 = 4 k, ZSF4 = 3 k). */
+    if (n == 3)
+        return (sum * d->r.zsf3) >> 12;
+    if (n == 4)
+        return (sum * d->r.zsf4) >> 12;
+    p = sum * 3 * d->r.zsf3;
+    q = (s64)n * 4096;
+    r = p / q;
     return r * q > p ? r - 1 : r;
 }
 
@@ -940,13 +950,6 @@ static uint32_t gte_fogged(jbi_gte *g, uint32_t color, int32_t ir0)
     jbi_gte_command(g, JBI_GTE_CMD_DPCS);
     return jbi_gte_read_data(g, JBI_GTE_RGB2) & 0xffffffu;
 }
-
-/* FLAG bits that make a projection unusable as it is. */
-#define SATURATED                                                                                \
-    (JBI_GTE_FLAG_MAC_POS(1) | JBI_GTE_FLAG_MAC_POS(2) | JBI_GTE_FLAG_MAC_POS(3) |               \
-     JBI_GTE_FLAG_MAC_NEG(1) | JBI_GTE_FLAG_MAC_NEG(2) | JBI_GTE_FLAG_MAC_NEG(3) |               \
-     JBI_GTE_FLAG_IR(1) | JBI_GTE_FLAG_IR(2) | JBI_GTE_FLAG_SZ_OTZ | JBI_GTE_FLAG_DIVIDE |       \
-     JBI_GTE_FLAG_MAC0_POS | JBI_GTE_FLAG_MAC0_NEG | JBI_GTE_FLAG_SX | JBI_GTE_FLAG_SY)
 
 /* ------------------------------------------------------------------------ */
 /* Faces */
@@ -1049,19 +1052,15 @@ static int zpos(int n, int i)
     return n == 4 ? cyc[i & 3] : i;
 }
 
-/* The float path's lighting, saturating as NCCS does, into out: each
-   channel the colour times the light, unrounded and not yet saturated,
-   so that fog moves it as NCDS does and the byte is rounded once, at the
-   end (pack). */
-static void float_lit(const jbi_geom_draw *d, const double nrm[3], const double color[3],
-                      double out[3])
+/* The float path's light on a normal (4.12), saturating as NCCS does. */
+static void light_float(const jbi_geom_draw *d, float nx, float ny, float nz, float out[3])
 {
     float n[3], dots[JBI_LIGHTS];
     int c, k;
 
-    n[0] = (float)nrm[0] / 4096.0f;
-    n[1] = (float)nrm[1] / 4096.0f;
-    n[2] = (float)nrm[2] / 4096.0f;
+    n[0] = nx / 4096.0f;
+    n[1] = ny / 4096.0f;
+    n[2] = nz / 4096.0f;
     for (k = 0; k < JBI_LIGHTS; k++) {
         float t = d->lto[k][0] * n[0];
 
@@ -1074,9 +1073,29 @@ static void float_lit(const jbi_geom_draw *d, const double nrm[3], const double 
 
         for (k = 0; k < JBI_LIGHTS; k++)
             l = l + d->lcol[k][c] * dots[k];
-        l = l < 0.0f ? 0.0f : l > 7.9997f ? 7.9997f : l;
-        out[c] = (double)((float)color[c] * l);
+        out[c] = l < 0.0f ? 0.0f : l > 7.9997f ? 7.9997f : l;
     }
+}
+
+/* A vertex's colour on the float path: each channel times the light
+   (light_float's, NULL unlit), unrounded and not yet saturated, so that
+   fog at depth moves it as NCDS does and the byte is rounded once, at the
+   end. */
+static uint32_t color_float(const jbi_geom_draw *d, const double color[3], const float *light,
+                            double depth)
+{
+    double c[3];
+    int k;
+
+    for (k = 0; k < 3; k++)
+        c[k] = light != NULL ? (double)((float)color[k] * light[k]) : color[k];
+    if (d->fog) {
+        double f = fog_amount(d, depth);
+
+        for (k = 0; k < 3; k++)
+            c[k] = c[k] + ((double)d->fog_color[k] - c[k]) * f;
+    }
+    return pack(c);
 }
 
 /* One attribute set's colour at vertex v (projected already): lit and
@@ -1085,11 +1104,10 @@ static void float_lit(const jbi_geom_draw *d, const double nrm[3], const double 
 static uint32_t shade(jbi_gte *g, const jbi_geom_draw *d, const double col[3],
                       const double nrm[3], double depth, const jbi_geom_vertex *v, int lit)
 {
-    uint32_t color = pack(col);
-    double c[3];
-    int k;
+    float light[3];
 
     if (d->mode == JB_GEOMETRY_GTE) {
+        uint32_t color = pack(col);
         jb_gte_vec n;
 
         n.x = (int16_t)clamp64(round_d(nrm[0]), -32768, 32767);
@@ -1102,16 +1120,8 @@ static uint32_t shade(jbi_gte *g, const jbi_geom_draw *d, const double col[3],
         return color;
     }
     if (lit)
-        float_lit(d, nrm, col, c);
-    else
-        memcpy(c, col, sizeof c);
-    if (d->fog) {
-        double f = fog_amount(d, depth);
-
-        for (k = 0; k < 3; k++)
-            c[k] = c[k] + ((double)d->fog_color[k] - c[k]) * f;
-    }
-    return pack(c);
+        light_float(d, (float)nrm[0], (float)nrm[1], (float)nrm[2], light);
+    return color_float(d, col, lit ? light : NULL, depth);
 }
 
 /*
@@ -1383,124 +1393,23 @@ static int piece_count(const jbi_geom_draw *d, jbi_geom_poly out[2], int double_
     return count;
 }
 
-/* A polygon (a face, or with in a piece of one) of n vertices fv in the Z
-   order through the GTE path (jbi_geom_face). */
-static int poly_gte(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
-                    int n, const inherit *in, jbi_geom_poly out[2])
+/* A polygon's vertex as the GTE's packed SXY. */
+static uint32_t packed_sxy(const jbi_geom_vertex *v)
 {
-    int k, exact = 1, lit = !mat->unlit;
-    uint32_t sxy[4], flags = 0;
-    int32_t sz[4], ir0[4];
-    s64 sums[4][3];
-    double p[4][3];
-    int32_t mac0;
+    return (uint32_t)(uint16_t)v->x | (uint32_t)(uint16_t)v->y << 16;
+}
 
-    /* Project, as console code would. */
-    if (d->fog) {
-        for (k = 0; k < 3; k++) {
-            put_v(g, 0, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2]);
-            jbi_gte_command(g, JBI_GTE_CMD_RTPS);
-            flags |= jbi_gte_read_ctrl(g, JBI_GTE_FLAG);
-            sxy[k] = jbi_gte_read_data(g, JBI_GTE_SXY2);
-            sz[k] = (int32_t)jbi_gte_read_data(g, JBI_GTE_SZ3);
-            ir0[k] = (int32_t)jbi_gte_read_data(g, JBI_GTE_IR0);
-        }
-    } else {
-        for (k = 0; k < 3; k++)
-            put_v(g, k, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2]);
-        jbi_gte_command(g, JBI_GTE_CMD_RTPT);
-        flags |= jbi_gte_read_ctrl(g, JBI_GTE_FLAG);
-        for (k = 0; k < 3; k++) {
-            sxy[k] = jbi_gte_read_data(g, JBI_GTE_SXY0 + k);
-            sz[k] = (int32_t)jbi_gte_read_data(g, JBI_GTE_SZ1 + k);
-            ir0[k] = 0;
-        }
-    }
-    jbi_gte_command(g, JBI_GTE_CMD_NCLIP);
-    mac0 = (int32_t)jbi_gte_read_data(g, JBI_GTE_MAC0);
-    if (n == 4) {
-        put_v(g, 0, fv[3].gv[0], fv[3].gv[1], fv[3].gv[2]);
-        jbi_gte_command(g, JBI_GTE_CMD_RTPS);
-        flags |= jbi_gte_read_ctrl(g, JBI_GTE_FLAG);
-        sxy[3] = jbi_gte_read_data(g, JBI_GTE_SXY2);
-        sz[3] = (int32_t)jbi_gte_read_data(g, JBI_GTE_SZ3);
-        ir0[3] = (int32_t)jbi_gte_read_data(g, JBI_GTE_IR0);
-    }
-    jbi_gte_command(g, n == 4 ? JBI_GTE_CMD_AVSZ4 : JBI_GTE_CMD_AVSZ3);
+/* Whether a polygon (its vertices round the face, at whole pixels) faces
+   away as the GTE path judges it: NCLIP of the GPU's first triangle
+   (v[0] v[1] v[3] of a quad) not below 0, or for a quad whose first
+   triangle has no area, of its second (v[1] v[2] v[3]). */
+static int faces_away(const jbi_geom_vertex *v, int n)
+{
+    int32_t mac0 = jb_gte_nclip(packed_sxy(&v[0]), packed_sxy(&v[1]), packed_sxy(&v[n == 4 ? 3 : 2]), NULL);
 
-    /* The GTE's sums, exactly (TR x 4096 + RT x V, which the set-up keeps
-       from overflowing 44 bits). */
-    for (k = 0; k < n; k++) {
-        int r;
-
-        for (r = 0; r < 3; r++) {
-            sums[k][r] = (s64)d->r.tr[r] * 4096 + (s64)d->r.rt.m[r][0] * fv[k].gv[0] +
-                         (s64)d->r.rt.m[r][1] * fv[k].gv[1] + (s64)d->r.rt.m[r][2] * fv[k].gv[2];
-            p[k][r] = (double)sums[k][r];
-        }
-    }
-    if (flags & SATURATED)
-        exact = 0;
-    /* Exact only inside every clipping plane, tested on the full-precision
-       sums as the clipped path tests them (not on the truncated SZ), so a
-       face just beyond the far plane is not drawn, and two faces sharing an
-       edge that crosses a plane are both cut there (never one cut and its
-       neighbour exact: a T-junction). */
-    if (exact) {
-        double pl[PLANES][4];
-
-        planes(d, 4096.0, pl);
-        for (k = 0; k < n && exact; k++)
-            exact = inside(pl, p[k]);
-    }
-    if (!exact)
-        return clipped(g, d, mat, fv, p, n, 4096.0, in, out);
-
-    /* Culled when NCLIP of the first three says it faces away; a quad whose
-       first triangle has no area is judged by its second (cyclic 1 2 3).
-       That is the 1x pass's decision; the precise scaled pass's is the same
-       rule on the sub-pixel positions it draws (facing). */
     if (mac0 == 0 && n == 4)
-        mac0 = jb_gte_nclip(sxy[1], sxy[3], sxy[2], NULL);
-    for (k = 0; k < n; k++) {
-        jbi_geom_vertex *v = &out[0].v[n == 4 ? (k == 2 ? 3 : k == 3 ? 2 : k) : k];
-
-        project_gte(d, p[k][0], p[k][1], p[k][2], v);
-        v->x = JB_GTE_SX(sxy[k]);
-        v->y = JB_GTE_SY(sxy[k]);
-        v->z = sz[k];
-        v->zf = (double)sz[k];
-    }
-    if (in == NULL && (out[0].passes = facing(out[0].v, n, mac0 >= 0, mat->double_sided)) < 0) {
-        note(d, JBI_GEOM_NOTE_BACK);
-        return 0;
-    }
-    out[0].n = n;
-    if (in != NULL && piece_culled(&out[0], mat->double_sided)) {
-        note(d, JBI_GEOM_NOTE_BACK);
-        return 0;
-    }
-    out[0].material = mat;
-    out[0].exact = 1;
-    if (in != NULL) {
-        out[0].bucket = in->bucket;
-        out[0].otz = in->otz;
-    } else {
-        out[0].bucket = bucket_otz(d, jbi_gte_read_data(g, JBI_GTE_OTZ), &out[0].otz);
-    }
-    for (k = 0; k < n; k++) {
-        jbi_geom_vertex *v = &out[0].v[n == 4 ? (k == 2 ? 3 : k == 3 ? 2 : k) : k];
-        uint32_t c = fv[k].color;
-
-        if (lit)
-            c = gte_lit(g, &fv[k].normal, c, d->fog, ir0[k]);
-        else if (d->fog)
-            c = gte_fogged(g, c, ir0[k]);
-        v->color = v->pcolor = c;
-        v->u = v->pu = fv[k].u;
-        v->v = v->pv = fv[k].v;
-    }
-    return in != NULL ? piece_count(d, out, mat->double_sided) : 1;
+        mac0 = jb_gte_nclip(packed_sxy(&v[1]), packed_sxy(&v[2]), packed_sxy(&v[3]), NULL);
+    return mac0 >= 0;
 }
 
 /* Model to GTE units in float, for the float path and for points; 0 when
@@ -1522,71 +1431,321 @@ static int float_view(const jbi_geom_draw *d, float x, float y, float z, double 
     return 1;
 }
 
-/* A polygon's vertex as the GTE's packed SXY. */
-static uint32_t packed_sxy(const jbi_geom_vertex *v)
+/* ------------------------------------------------------------------------ */
+/* Placing a vertex */
+
+static void place_set_up(jbi_geom_draw *d)
 {
-    return (uint32_t)(uint16_t)v->x | (uint32_t)(uint16_t)v->y << 16;
+    int gte = d->mode == JB_GEOMETRY_GTE, r;
+    double pl[PLANES][4];
+
+    planes(d, gte ? 4096.0 : 1.0, pl);
+    d->place_near = -pl[0][3];
+    d->place_far = pl[1][3];
+    d->place_h = pl[2][0];
+    for (r = 0; r < 4; r++)
+        d->guard[r] = pl[2 + r][2];
+    for (r = 0; r < 3; r++)
+        d->tr12[r] = (s64)d->r.tr[r] * 4096;
+    d->h20 = (double)d->r.h * 4096.0 * 256.0;
+    d->of8[0] = (double)d->r.ofx / 256.0;
+    d->of8[1] = (double)d->r.ofy / 256.0;
 }
 
-/* Whether a polygon (its vertices round the face, at whole pixels) faces
-   away as the GTE path judges it: NCLIP of the GPU's first triangle
-   (v[0] v[1] v[3] of a quad) not below 0, or for a quad whose first
-   triangle has no area, of its second (v[1] v[2] v[3]). */
-static int faces_away(const jbi_geom_vertex *v, int n)
+/* Whether p is inside every plane of place_set_up, by side()'s sums. */
+static JBI_ALWAYS_INLINE int place_inside(const jbi_geom_draw *d, const double p[3])
 {
-    int32_t mac0 = jb_gte_nclip(packed_sxy(&v[0]), packed_sxy(&v[1]), packed_sxy(&v[n == 4 ? 3 : 2]), NULL);
+    double hx = d->place_h * p[0], hy = d->place_h * p[1], z = p[2];
 
-    if (mac0 == 0 && n == 4)
-        mac0 = jb_gte_nclip(packed_sxy(&v[1]), packed_sxy(&v[2]), packed_sxy(&v[3]), NULL);
-    return mac0 >= 0;
+    return z >= d->place_near && z <= d->place_far && hx + d->guard[0] * z >= 0.0 &&
+           -hx + d->guard[1] * z >= 0.0 && hy + d->guard[2] * z >= 0.0 &&
+           -hy + d->guard[3] * z >= 0.0;
 }
 
-/* The same through the float path. */
-static int poly_float(const jbi_geom_draw *d, const jb_material *mat, const fvert *fv, int n,
-                      const inherit *in, jbi_geom_poly out[2])
+/* round_up for |x| below 2^30. */
+static JBI_ALWAYS_INLINE int32_t round_up32(double x)
 {
-    int i, all = 1;
-    double p[4][3], pl[PLANES][4];
-    cvert cv[4];
+    int32_t i = (int32_t)(x + 0.5);
 
-    for (i = 0; i < n; i++)
-        if (!float_view(d, fv[i].fp[0], fv[i].fp[1], fv[i].fp[2], p[i])) {
-            note(d, JBI_GEOM_NOTE_OUTSIDE); /* not finite */
+    return (double)i > x + 0.5 ? i - 1 : i;
+}
+
+/*
+ * RTPS of the vertex gv (its model position x 2^shift) with d's registers,
+ * where nothing saturates: IR1 and IR2 the sums >> 12, SZ, the GTE's
+ * divide, SX and SY, and with fog IR0. The sums (which the set-up keeps
+ * from overflowing 44 bits) are exact in p, and the planes are tested on
+ * them as the clipped path tests them, not on the truncated SZ, so a face
+ * just beyond the far plane is not drawn, and two faces sharing an edge
+ * that crosses a plane are both cut there (never one cut and its neighbour
+ * exact: a T-junction). Inside them SZ is within H / 2 + 1..32767, so
+ * neither it nor the divide can saturate; what else can (IR1, IR2, SX, SY,
+ * and the depth cue's MAC0) is tested, and the vertex then not exact. The
+ * sub-pixel position is project_gte's.
+ */
+static JBI_ALWAYS_INLINE void place_gte(const jbi_geom_draw *d, int gx, int gy, int gz,
+                                        jbi_geom_placed *t)
+{
+    const int16_t(*m)[3] = d->r.rt.m;
+    s64 x = d->tr12[0] + (s64)m[0][0] * gx + (s64)m[0][1] * gy + (s64)m[0][2] * gz;
+    s64 y = d->tr12[1] + (s64)m[1][0] * gx + (s64)m[1][1] * gy + (s64)m[1][2] * gz;
+    s64 z = d->tr12[2] + (s64)m[2][0] * gx + (s64)m[2][1] * gy + (s64)m[2][2] * gz;
+    s64 ix = x >> 12, iy = y >> 12, sz = z >> 12, q, X, Y;
+    int overflow;
+    double k, bx, by;
+
+    t->p[0] = (double)x;
+    t->p[1] = (double)y;
+    t->p[2] = (double)z;
+    t->finite = 1;
+    t->exact = 0;
+    if (!place_inside(d, t->p) || ix < -32768 || ix > 32767 || iy < -32768 || iy > 32767)
+        return;
+    q = jbi_gte_divide((uint32_t)d->r.h, (uint32_t)sz, &overflow);
+    X = ix * q + d->r.ofx;
+    Y = iy * q + d->r.ofy;
+    if (X >> 16 < -1024 || X >> 16 > 1023 || Y >> 16 < -1024 || Y >> 16 > 1023)
+        return;
+    t->ir0 = 0;
+    if (d->fog) {
+        s64 dq = (s64)d->r.dqa * q + d->r.dqb;
+
+        if (dq > 0x7fffffff || dq < -(s64)0x7fffffff - 1)
+            return;
+        t->ir0 = (int32_t)clamp64(dq >> 12, 0, 4096);
+    }
+    t->exact = 1;
+    t->x = (int)(X >> 16);
+    t->y = (int)(Y >> 16);
+    t->sx = (int32_t)(X >> 8);
+    t->sy = (int32_t)(Y >> 8);
+    t->z = (int32_t)sz;
+    t->zf = (double)sz;
+    k = d->h20 / (t->p[2] * 4096.0);
+    bx = d->of8[0] + t->p[0] * k;
+    by = d->of8[1] + t->p[1] * k;
+    if (q < 0x1ffff && bx >= (double)(t->sx - 256) && bx <= (double)(t->sx + 256) &&
+        by >= (double)(t->sy - 256) && by <= (double)(t->sy + 256)) {
+        t->sx = round_up32(bx);
+        t->sy = round_up32(by);
+    }
+}
+
+/* The float path's: exact inside every plane. */
+static void place_float(const jbi_geom_draw *d, float x, float y, float z, jbi_geom_placed *t)
+{
+    jbi_geom_vertex v;
+
+    t->exact = 0;
+    t->ir0 = 0;
+    t->finite = float_view(d, x, y, z, t->p);
+    if (!t->finite || !place_inside(d, t->p))
+        return;
+    t->exact = 1;
+    project_float(d, t->p[0], t->p[1], t->p[2], &v);
+    t->x = v.x;
+    t->y = v.y;
+    t->sx = v.sx;
+    t->sy = v.sy;
+    t->z = v.z;
+    t->zf = v.zf;
+}
+
+void jbi_geom_cache_clear(jbi_geom_cache *c)
+{
+    int i;
+
+    for (i = 0; i < JBI_GEOM_CACHE; i++)
+        c->index[i] = -1;
+}
+
+/* The mesh's vertex i placed, from the draw's cache or into it (into own
+   without one). */
+static const jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh *m, int i,
+                                           jbi_geom_placed *own)
+{
+    const jb_gte_vec *p = &m->positions[i];
+
+    if (d->cache != NULL) {
+        int at = i % JBI_GEOM_CACHE;
+
+        own = &d->cache->v[at];
+        if (d->cache->index[at] == i)
+            return own;
+        d->cache->index[at] = i;
+    }
+    if (d->mode == JB_GEOMETRY_GTE)
+        place_gte(d, p->x * (1 << d->shift), p->y * (1 << d->shift), p->z * (1 << d->shift), own);
+    else
+        place_float(d, (float)p->x, (float)p->y, (float)p->z, own);
+    return own;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Exact faces */
+
+/* The light on a normal, as NCCS and NCDS make it (IR1-3 after the colour
+   matrix, which saturate to 0..0x7fff). */
+static void light_gte(const jbi_geom_draw *d, const jb_gte_vec *n, int32_t out[3])
+{
+    int32_t l[3];
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        const int16_t *m = d->r.llm.m[i];
+        int32_t v = ((int32_t)m[0] * n->x + (int32_t)m[1] * n->y + (int32_t)m[2] * n->z) >> 12;
+
+        l[i] = v < 0 ? 0 : v > 0x7fff ? 0x7fff : v; /* |m| <= 4096: no overflow */
+    }
+    for (i = 0; i < 3; i++) {
+        const int16_t *m = d->r.lcm.m[i];
+
+        out[i] = (int32_t)clamp64(((s64)d->r.bk[i] * 4096 + (s64)m[0] * l[0] + (s64)m[1] * l[1] +
+                                   (s64)m[2] * l[2]) >> 12,
+                                  0, 0x7fff);
+    }
+}
+
+/* A vertex's colour on the GTE path: NCCS's, NCDS's (fog) or DPCS's (fog,
+   unlit). light is light_gte's, NULL unlit. */
+static uint32_t color_gte(const jbi_geom_draw *d, uint32_t color, const int32_t *light,
+                          int32_t ir0)
+{
+    uint32_t out = 0;
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        int32_t c = (int32_t)((color >> (8 * i)) & 0xffu);
+        int32_t mac = light != NULL ? c * light[i] * 16 : c * 65536;
+
+        if (d->fog) /* + (FC - it) x IR0; FC is at most 0xff0 */
+            mac += (int32_t)clamp64((d->r.fc[i] * 4096 - mac) >> 12, -0x8000, 0x7fff) * ir0;
+        mac >>= 16;
+        out |= (uint32_t)(mac < 0 ? 0 : mac > 255 ? 255 : mac) << (8 * i);
+    }
+    return out;
+}
+
+/* A polygon's vertices' colours and texel coordinates, once placed: fv in
+   the Z order. The light is worked out again only where the normal
+   changes (a flat face has one). */
+static void color_exact(const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
+                        const jbi_geom_placed *const *t, int n, jbi_geom_poly *out)
+{
+    int gte = d->mode == JB_GEOMETRY_GTE, lit = !mat->unlit, k;
+    int32_t light[3] = {0, 0, 0};
+    float flight[3] = {0.0f, 0.0f, 0.0f};
+
+    for (k = 0; k < n; k++) {
+        jbi_geom_vertex *v = &out->v[zpos(n, k)];
+        const jb_gte_vec *nrm = &fv[k].normal, *last = &fv[k > 0 ? k - 1 : 0].normal;
+
+        if (lit && (k == 0 || nrm->x != last->x || nrm->y != last->y || nrm->z != last->z)) {
+            if (gte)
+                light_gte(d, nrm, light);
+            else
+                light_float(d, (float)nrm->x, (float)nrm->y, (float)nrm->z, flight);
+        }
+        if (!lit && !d->fog) {
+            v->color = fv[k].color;
+        } else if (gte) {
+            v->color = color_gte(d, fv[k].color, lit ? light : NULL, t[k]->ir0);
+        } else {
+            double c[3];
+
+            unpack(fv[k].color, c);
+            v->color = color_float(d, c, lit ? flight : NULL, t[k]->p[2]);
+        }
+        v->pcolor = v->color;
+        v->u = v->pu = fv[k].u;
+        v->v = v->pv = fv[k].v;
+    }
+}
+
+/*
+ * A polygon through d's path (jbi_geom_face): face f of mesh m, or with fv
+ * n vertices of its own in the Z order (a piece's, with in; m and f
+ * unused). A face's colours, normals and texel coordinates are gathered
+ * only once it is known to be drawn.
+ */
+static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *f,
+                const jb_material *mat, const fvert *fv, int n, const inherit *in,
+                jbi_geom_poly out[2])
+{
+    int gte = d->mode == JB_GEOMETRY_GTE, exact = 1, k;
+    const jbi_geom_placed *t[4];
+    jbi_geom_placed own[4];
+    fvert mine[4];
+    s64 sum = 0;
+
+    for (k = 0; k < n; k++) {
+        t[k] = &own[k];
+        if (fv == NULL)
+            t[k] = place_vertex(d, m, f->v[zpos(n, k)], &own[k]);
+        else if (gte)
+            place_gte(d, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2], &own[k]);
+        else
+            place_float(d, fv[k].fp[0], fv[k].fp[1], fv[k].fp[2], &own[k]);
+        if (!t[k]->finite) {
+            note(d, JBI_GEOM_NOTE_OUTSIDE);
             return 0;
         }
-    planes(d, 1.0, pl);
-    for (i = 0; i < n; i++)
-        all &= inside(pl, p[i]);
-    if (!all)
-        return clipped(NULL, d, mat, fv, p, n, 1.0, in, out);
-    /* Wholly inside: the face itself, culled as the GTE path culls, by
+        exact &= t[k]->exact;
+    }
+    if (!exact) {
+        double p[4][3];
+
+        for (k = 0; k < n; k++)
+            memcpy(p[k], t[k]->p, sizeof p[k]);
+        if (fv == NULL) {
+            gather(d, m, f, mat, mine);
+            fv = mine;
+        }
+        return clipped(g, d, mat, fv, p, n, gte ? 4096.0 : 1.0, in, out);
+    }
+
+    /* Wholly inside: the face itself, culled as console code culls, by
        NCLIP's sign for its corners as rounded to the screen (as the GPU
-       draws them), not by its unrounded orientation: a face seen almost
-       edge on can be turned away by a hair while its rounded corners face
-       the eye, and dropping it left a pixel's gap on a silhouette. */
-    for (i = 0; i < n; i++)
-        to_cvert(&cv[i], p[zpos(n, i)], &fv[zpos(n, i)]);
+       draws them; a quad whose first triangle has no area is judged by its
+       second, cyclic 1 2 3), not by its unrounded orientation: a face seen
+       almost edge on can be turned away by a hair while its rounded corners
+       face the eye, and dropping it left a pixel's gap on a silhouette.
+       That is the 1x pass's decision; the precise scaled pass's is the same
+       rule on the sub-pixel positions it draws (facing). */
+    for (k = 0; k < n; k++) {
+        jbi_geom_vertex *v = &out[0].v[zpos(n, k)];
+
+        v->x = t[k]->x;
+        v->y = t[k]->y;
+        v->sx = t[k]->sx;
+        v->sy = t[k]->sy;
+        v->z = t[k]->z;
+        v->zf = t[k]->zf;
+        sum += order_depth(d, v);
+        if (gte) /* the FIFO as the commands leave it (stats_internal reads it) */
+            jbi_gte_write_data(g, JBI_GTE_SXYP, packed_sxy(v));
+    }
+    out[0].n = n;
     out[0].material = mat;
     out[0].exact = 1;
-    finish(NULL, d, cv, n, !mat->unlit, &out[0]);
-    if (in != NULL) {
-        out[0].bucket = in->bucket;
-        out[0].otz = in->otz;
-        return piece_count(d, out, mat->double_sided);
-    }
-    if ((out[0].passes = facing(out[0].v, n, faces_away(out[0].v, n), mat->double_sided)) < 0) {
+    if (in != NULL ? piece_culled(&out[0], mat->double_sided)
+                   : (out[0].passes = facing(out[0].v, n, faces_away(out[0].v, n),
+                                             mat->double_sided)) < 0) {
         note(d, JBI_GEOM_NOTE_BACK);
         return 0;
     }
-    return 1;
-}
-
-static int poly_any(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
-                    int n, const inherit *in, jbi_geom_poly out[2])
-{
-    if (d->mode == JB_GEOMETRY_GTE)
-        return poly_gte(g, d, mat, fv, n, in, out);
-    return poly_float(d, mat, fv, n, in, out);
+    if (in != NULL) {
+        out[0].bucket = in->bucket;
+        out[0].otz = in->otz;
+    } else {
+        out[0].bucket = bucket_otz(d, otz_of(d, sum, n), &out[0].otz);
+    }
+    if (fv == NULL) {
+        gather(d, m, f, mat, mine);
+        fv = mine;
+    }
+    color_exact(d, mat, fv, t, n, &out[0]);
+    return in != NULL ? piece_count(d, out, mat->double_sided) : 1;
 }
 
 int jbi_geom_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int face,
@@ -1594,8 +1753,7 @@ int jbi_geom_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, int f
 {
     const jb_mesh_face *f = &mesh->faces[face];
     const jb_material *mat = &mesh->materials[f->material];
-    fvert fv[4];
-    int n = gather(d, mesh, f, mat, fv), count = poly_any(g, d, mat, fv, n, NULL, out), k;
+    int count = poly(g, d, mesh, f, mat, NULL, f->vertices == 4 ? 4 : 3, NULL, out), k;
 
     for (k = 0; k < count; k++)
         out[k].piece = 0;
@@ -2219,7 +2377,7 @@ static int mesh_piece(void *user, const jbi_geom_piece *piece)
 
     for (i = 0; i < piece->n; i++)
         fv[zpos(piece->n, i)] = piece->v[i];
-    count = poly_any(mp->g, mp->d, mp->mat, fv, piece->n, &mp->in, p);
+    count = poly(mp->g, mp->d, NULL, NULL, mp->mat, fv, piece->n, &mp->in, p);
     for (i = 0; i < count; i++)
         p[i].piece = 1;
     return count > 0 ? mp->emit(mp->user, p, count) : 0;
@@ -2275,7 +2433,7 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
         quiet.notes = NULL;
         for (k = 0; k < n; k++)
             fv[zpos(n, k)] = sv[k].f;
-        count = poly_any(g, &quiet, &both, fv, n, NULL, p);
+        count = poly(g, &quiet, NULL, NULL, &both, fv, n, NULL, p);
     }
     if (count == 0) {
         /* Nothing of the face itself is inside the planes, but pieces cut

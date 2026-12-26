@@ -501,8 +501,12 @@ static void hgradient(int a0, int a1, int a2, const i64 *X, const i64 *Y, i64 ar
    0 <= m < n, that is q 2^28 + floor(m 2^28 / n), q 2^28 being whole. */
 static jbi_w128 hstep(i64 g, int n)
 {
-    i64 q = jbi_w_floordiv64(g, n), m = g - q * n;
+    i64 q, m;
 
+    if (g == 0) /* as every attribute not interpolated */
+        return jbi_w_words(jbi_w_from64(0));
+    q = jbi_w_floordiv64(g, n);
+    m = g - q * n;
     return jbi_w_words(jbi_w_add(jbi_w_shl(jbi_w_from64(q), HF - GFRAC),
                                  jbi_w_from64((m << (HF - GFRAC)) / n)));
 }

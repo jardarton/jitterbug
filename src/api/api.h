@@ -140,6 +140,7 @@ struct jbi_api {
     /* Mesh faces on the workers (draw3d.c): scratch, made when first
        wanted. */
     struct jbi_par *par;
+    jbi_geom_cache placed; /* a mesh draw's vertices on the calling thread */
 
     /* Textures placed in VRAM (texture.c): owned. */
     struct jbi_textures *textures;

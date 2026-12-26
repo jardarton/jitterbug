@@ -132,7 +132,43 @@ typedef struct jbi_geom_draw {
     float amb[3];
     double fog_near, fog_far; /* GTE units */
     float fog_color[3];
+    /* What placing a vertex takes of the above, made once (place_set_up in
+       pipeline.c), in the path's units: the near and far planes, the
+       projection distance, and the guard band's sides (x h + z guard[0] >=
+       0 and so on: planes()). The GTE path's: TR x 4096, H x 4096 x 256 and
+       OFX, OFY in 1/256 pixels. */
+    double place_near, place_far, place_h, guard[4];
+    int64_t tr12[3];
+    double h20, of8[2];
+    /* Per draw, set by the caller after jbi_geom_begin (NULL by default):
+       the mesh's vertices as placed for the faces before, so that faces
+       that share a vertex place it once. Empty (jbi_geom_cache_clear)
+       before the draw's first face, for one mesh and one thread; what it
+       holds changes no result. */
+    struct jbi_geom_cache *cache;
 } jbi_geom_draw;
+
+/* A vertex placed: transformed and projected, not yet lit. */
+typedef struct jbi_geom_placed {
+    double p[3];     /* its view position: the GTE path's sums (GTE units x
+                        4096), the float path's GTE units */
+    double zf;       /* jbi_geom_vertex's, as x, y, sx, sy and z are */
+    int x, y;
+    int32_t sx, sy, z;
+    int32_t ir0;     /* GTE path with fog: its depth cue */
+    int finite;      /* float path: every coordinate is */
+    int exact;       /* inside every plane, and nothing saturated on the
+                        GTE; else only p and finite are set */
+} jbi_geom_placed;
+
+/* Direct mapped by the vertex's index: a mesh's faces use neighbours. */
+enum { JBI_GEOM_CACHE = 128 };
+typedef struct jbi_geom_cache {
+    int32_t index[JBI_GEOM_CACHE]; /* the vertex in each place, -1 none */
+    jbi_geom_placed v[JBI_GEOM_CACHE];
+} jbi_geom_cache;
+
+void jbi_geom_cache_clear(jbi_geom_cache *c);
 
 /* jbi_geom_draw.notes:
      CUT      a segment was cut at a plane, near, far or the guard band
@@ -304,11 +340,14 @@ void jbi_geom_load(jbi_gte *g, const jbi_geom_draw *d);
  * Face face of mesh (checked by jbi_geom_check_mesh with d's extent)
  * through d's path, into *out; 1 for a polygon, 0 when it is culled.
  *
- * GTE path, on g with d loaded. The face's vertices in the console's Z
- * order (cyclic 0 1 3 2 for a quad), multiplied by 2^shift, are
- * projected: with fog each by RTPS (for its own IR0), else three by RTPT
- * and a quad's fourth by RTPS; NCLIP runs on the first three, then AVSZ3
- * or AVSZ4. If no vertex saturated anything (FLAG's MAC, IR1, IR2, SZ,
+ * GTE path, giving what the GTE's commands give with d loaded (exact
+ * faces are computed by the same arithmetic without its registers, but for
+ * the screen FIFO, SXY0-2, left as the commands leave it: place_gte in
+ * pipeline.c; clipped ones are lit on g). The face's vertices in the
+ * console's Z order (cyclic 0 1 3 2 for a quad), multiplied by 2^shift, are
+ * projected: with fog each as by RTPS (for its own IR0), else three as by
+ * RTPT and a quad's fourth by RTPS; NCLIP is of the first three, then
+ * AVSZ3 or AVSZ4. If no vertex saturated anything (FLAG's MAC, IR1, IR2, SZ,
  * divide and SX/SY bits) and every vertex is inside the six clipping
  * planes below (tested on the exact sums: depth within near_f..far_f, the
  * exact screen position within JBI_GEOM_GUARD_MIN..MAX), the face is

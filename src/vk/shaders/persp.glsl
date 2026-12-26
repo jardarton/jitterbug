@@ -264,9 +264,14 @@ void persp_at_w(uint p, int frac, int x, int y, out int64_t res[5], out bool mpo
     }
     while (redo != 0u) {
         int k = findLSB(redo);
+        int64_t v = persp_norm_exact(w, persp_attr(p, 0, k + 1), persp_attr(p, 1, k + 1),
+                                     persp_attr(p, 2, k + 1), s);
 
-        nn[k] = persp_norm_exact(w, persp_attr(p, 0, k + 1), persp_attr(p, 1, k + 1),
-                                 persp_attr(p, 2, k + 1), s);
+        // Not nn[k] = v: Intel's Windows driver 101.2145 (UHD Graphics 630)
+        // loses that write, its index known only at run time.
+        for (int j = 0; j < 5; ++j)
+            if (j == k)
+                nn[j] = v;
         redo &= redo - 1u;
     }
     for (int k = 0; k < 5; ++k) {

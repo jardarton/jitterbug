@@ -348,7 +348,7 @@ static void bins_set(jbi_vk_bins *b, int bx0, int by0, int bx1, int by1)
         for (int w = bx0 >> 5; w <= bx1 >> 5; ++w) {
             int lo = w == bx0 >> 5 ? bx0 & 31 : 0, hi = w == bx1 >> 5 ? bx1 & 31 : 31;
 
-            b->row[r][w] |= (hi == 31 ? ~0u : (1u << (hi + 1)) - 1) & ~((1u << lo) - 1);
+            b->row[r][w] |= (~0u << lo) & (~0u >> (31 - hi));
         }
     b->y0 = by0 < b->y0 ? by0 : b->y0;
     b->y1 = by1 > b->y1 ? by1 : b->y1;
@@ -418,6 +418,22 @@ static int hedge_x(int64_t xa, int64_t ya, int64_t xb, int64_t yb, int64_t yq)
     return (int)jbi_w_ceildiv64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
 }
 
+/* A triangle's clipped span of blocks on one known row. Its tile
+   columns are in 0..31 and never wrap. Bins are powers of two. */
+static void mark_span(const blocks *o, int row, int lo, int hi, int scaled)
+{
+    if (o->tiles != NULL) {
+        int first = scaled ? lo / o->side : lo >> JBI_TILE_SHIFT;
+        int last = scaled ? hi / o->side : hi >> JBI_TILE_SHIFT;
+
+        o->tiles->row[row] |= (~0u << first) & (~0u >> (31 - last));
+    } else {
+        int shift = o->bins->shift;
+
+        bins_set(o->bins, lo >> shift, row, hi >> shift, row);
+    }
+}
+
 /* The least (greatest for right) column of this edge on rows
    first..last. Its column is the ceiling of a linear function of y,
    so the sign of its slope tells which end to evaluate. */
@@ -468,7 +484,7 @@ static JBI_ALWAYS_INLINE void tri_blocks(const jbi_rec_draw *d, int tx, int ty, 
         lo = lo < d->x0 ? d->x0 : lo;
         hi = hi > d->x1 + 1 ? d->x1 + 1 : hi;
         if (lo < hi)
-            blocks_mark(o, lo, ya, hi - 1, yb);
+            mark_span(o, row, lo, hi - 1, scaled);
     }
 }
 

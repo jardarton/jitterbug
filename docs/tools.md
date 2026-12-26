@@ -320,3 +320,10 @@ jb-bench [options]
 | `--stats` | — | Print primitive counts, pixel areas and overdraw for each workload without timing. |
 | `--quick` | — | Short run: `--scales 1,2 --threads 1,0 --frames 20 --warmup 3` (`--threads 1` under single-threaded Emscripten; `--threads 1,0` with `JB_WASM_THREADS=ON`). |
 | `--check` | — | Draw short deterministic runs and verify their frame hashes against stored values (exit status `1` on mismatch). Times nothing; registered as `jb_bench_check` in CTest (plus `jb_bench_check_depth` with `--depth`, `jb_bench_check_inflight` with `--inflight --depth`, `jb_bench_check_vk` with `--backend vk`, `jb_bench_check_depth_vk` with `--backend vk --depth`, and `jb_bench_check_inflight_vk` with `--backend vk --inflight --depth` — pass `--backend vk`, `--depth` and `--inflight` before `--check`). |
+
+To see whether a change is faster, compare two builds with `tools/jb-bench/compare.sh OLD_BENCH NEW_BENCH [options]`. It runs both in turn, five rounds (`ROUNDS`) at 1x, 2x and 4x on one thread, and prints each configuration's lowest median and the ratio, in about a minute. `jb-bench` options go to both, as `--backend vk` or `--workloads heavy`:
+
+```sh
+cp build/tools/jb-bench/jb-bench /tmp/old-bench   # before the change
+tools/jb-bench/compare.sh /tmp/old-bench build/tools/jb-bench/jb-bench
+```

@@ -43,6 +43,11 @@ Leaves the implicit Vulkan layers on (overlays and the like, which other
 software installs); by default they are off (VK_LOADER_LAYERS_DISABLE),
 as on Linux the tests run without them.
 
+.PARAMETER Jobs
+How many steps run side by side (default 3): most of a step is the software
+renderer it compares with, not the GPU. The bench always runs alone. A GPU
+reset takes every step then running with it: look for the cause with -Jobs 1.
+
 .PARAMETER TimeoutMinutes
 A step running longer is stopped and fails (default 20).
 
@@ -65,6 +70,7 @@ param(
     [switch]$NoBench,
     [switch]$Validation,
     [switch]$KeepImplicitLayers,
+    [int]$Jobs = 3,
     [int]$TimeoutMinutes = 20,
     [string]$Results = ""
 )
@@ -103,9 +109,8 @@ function Quote([string]$a) {
     return '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
 
-# Runs bin\<exe> with its arguments in dir, its output (stdout, then
-# stderr) to log; returns its exit status, -1 on a timeout (which stops it).
-function Invoke-Program([string]$exe, [string[]]$arguments, [string]$log, [string]$dir) {
+# Starts bin\<exe> with its arguments in dir, its output to go to log.
+function Start-Program([string]$exe, [string[]]$arguments, [string]$log, [string]$dir) {
     $start = @{
         FilePath = (Join-Path $Bin $exe); WorkingDirectory = $dir; NoNewWindow = $true
         PassThru = $true; RedirectStandardOutput = "$log.stdout"; RedirectStandardError = "$log.stderr"
@@ -118,7 +123,13 @@ function Invoke-Program([string]$exe, [string[]]$arguments, [string]$log, [strin
     Set-Content -Path $log -Value "> $exe $line" -Encoding ASCII
     $p = Start-Process @start
     $null = $p.Handle # so that ExitCode is kept
-    if (-not $p.WaitForExit($TimeoutMinutes * 60 * 1000)) {
+    return $p
+}
+
+# Waits up to ms for a program to end (stopping it then), puts its output
+# (stdout, then stderr) in log and returns its exit status, -1 when stopped.
+function Complete-Program($p, [string]$log, [int]$ms) {
+    if (-not $p.HasExited -and -not $p.WaitForExit($ms)) {
         try { $p.Kill() } catch { }
         [void]$p.WaitForExit(30000)
         $status = -1
@@ -128,7 +139,8 @@ function Invoke-Program([string]$exe, [string[]]$arguments, [string]$log, [strin
     foreach ($part in "$log.stdout", "$log.stderr") {
         if (Test-Path $part) {
             Get-Content $part | Add-Content -Path $log -Encoding ASCII
-            Remove-Item $part
+            # A step started meanwhile may hold it open: gone at the end.
+            Remove-Item $part -ErrorAction SilentlyContinue
         }
     }
     if ($status -eq -1) {
@@ -144,14 +156,17 @@ $FailPattern = "Vulkan validation error|jb_vk_force: no context on Vulkan|" +
                "jb_vk_force: [0-9]+ primitives? not drawn on Vulkan"
 
 $Steps = New-Object System.Collections.ArrayList
+$Running = New-Object System.Collections.ArrayList
 $StepNo = 0
 
 # A step: bin\<exe> with its arguments, on Vulkan when vk
 # (JB_TEST_BACKEND=vk, and the device), what it proves for the summary,
-# and expect, a pattern its output must have. Returns whether it ran.
+# and expect, a pattern its output must have. Starts it once fewer than
+# Jobs run, and returns whether it is one of the run's.
 function Step([string]$name, [string]$what, [bool]$vk, [string]$exe, [string[]]$arguments,
               [string]$expect = "") {
     if ($Only -ne "" -and $name -notmatch $Only) { return $false }
+    Wait-Steps ([Math]::Max(1, $Jobs) - 1)
     $script:StepNo++
     $log = Join-Path $ResultsDir ("{0:D2}-{1}.log" -f $script:StepNo, $name)
     $dir = Join-Path $ResultsDir "out\$name"
@@ -161,14 +176,42 @@ function Step([string]$name, [string]$what, [bool]$vk, [string]$exe, [string[]]$
         $env:JB_VULKAN_DEVICE = $Device
         if ($Validation) { $env:JB_VULKAN_VALIDATION = "1" }
     }
-    Write-Host ("[{0:D2}] {1,-30} " -f $script:StepNo, $name) -NoNewline
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $status = Invoke-Program $exe $arguments $log $dir
-    $secs = $clock.Elapsed.TotalSeconds
+    $process = Start-Program $exe $arguments $log $dir
     foreach ($v in "JB_TEST_BACKEND", "JB_VULKAN_DEVICE", "JB_VULKAN_VALIDATION") {
         Remove-Item "Env:$v" -ErrorAction SilentlyContinue
     }
-    $text = Get-Content $log -Raw
+    $step = [pscustomobject]@{
+        Name = $name; Result = ""; Seconds = 0.0; Why = ""; What = $what
+        Log = (Split-Path $log -Leaf)
+    }
+    [void]$script:Steps.Add($step)
+    [void]$script:Running.Add([pscustomobject]@{
+        Step = $step; No = $script:StepNo; Process = $process; Clock = $clock
+        Log = $log; Dir = $dir; Expect = $expect
+    })
+    return $true
+}
+
+# Waits until at most most steps run, finishing each as it ends.
+function Wait-Steps([int]$most) {
+    while ($true) {
+        foreach ($r in @($script:Running)) {
+            if ($r.Process.HasExited -or $r.Clock.Elapsed.TotalMinutes -ge $TimeoutMinutes) {
+                $script:Running.Remove($r)
+                Complete-Step $r
+            }
+        }
+        if ($script:Running.Count -le $most) { return }
+        Start-Sleep -Milliseconds 50
+    }
+}
+
+# A step that ended, or ran out of time: its result, kept and printed.
+function Complete-Step($r) {
+    $status = Complete-Program $r.Process $r.Log 0
+    $secs = $r.Clock.Elapsed.TotalSeconds
+    $text = Get-Content $r.Log -Raw
     $result = "PASS"
     $why = ""
     if ($status -eq -1) {
@@ -177,20 +220,19 @@ function Step([string]$name, [string]$what, [bool]$vk, [string]$exe, [string[]]$
         $result = "FAIL"; $why = "exit status $status"
     } elseif ($text -match $FailPattern) {
         $result = "FAIL"; $why = "the log says: " + $Matches[0]
-    } elseif ($expect -ne "" -and $text -notmatch $expect) {
-        $result = "FAIL"; $why = "the log lacks: $expect"
+    } elseif ($r.Expect -ne "" -and $text -notmatch $r.Expect) {
+        $result = "FAIL"; $why = "the log lacks: $($r.Expect)"
     }
     # Images a mismatch wrote are kept beside the log; an empty directory
     # is not.
-    if (-not (Get-ChildItem $dir)) { Remove-Item $dir }
+    if (-not (Get-ChildItem $r.Dir)) { Remove-Item $r.Dir }
+    $r.Step.Result = $result
+    $r.Step.Seconds = $secs
+    $r.Step.Why = $why
     $color = "Green"
     if ($result -ne "PASS") { $color = "Red" }
-    Write-Host ("{0} {1,7:N1} s {2}" -f $result, $secs, $why) -ForegroundColor $color
-    [void]$script:Steps.Add([pscustomobject]@{
-        Name = $name; Result = $result; Seconds = $secs; Why = $why; What = $what
-        Log = (Split-Path $log -Leaf)
-    })
-    return $true
+    Write-Host ("[{0:D2}] {1,-30} {2} {3,7:N1} s {4}" -f $r.No, $r.Step.Name, $result, $secs, $why) `
+        -ForegroundColor $color
 }
 
 # ---------------------------------------------------------------------------
@@ -203,8 +245,9 @@ function Get-Devices([string]$dir) {
     for ($i = 0; $i -lt 16; $i++) {
         $env:JB_VULKAN_DEVICE = "$i"
         $log = Join-Path $dir "device-$i.log"
-        $status = Invoke-Program "test_vk_wide.exe" @() $log $dir
+        $p = Start-Program "test_vk_wide.exe" @() $log $dir
         Remove-Item Env:JB_VULKAN_DEVICE
+        $status = Complete-Program $p $log ($TimeoutMinutes * 60 * 1000)
         $text = Get-Content $log -Raw
         if ($text -match "Vulkan device [0-9]+ \((.+)\) lacks (.+)") {
             $name = $Matches[1]
@@ -271,6 +314,7 @@ Write-Host "Results: $ResultsDir`n"
 
 # When the steps began, for the driver resets (TDRs) logged since.
 $RunStart = Get-Date
+$RunJobs = $Jobs
 $q = 1
 if ($Quick) { $q = 4 }
 function Seeds([int]$n) { return [Math]::Max(1, [int][Math]::Floor($n * $SeedScale / $q)) }
@@ -555,6 +599,9 @@ $null = Step "vk-bench-check-inflight" "vk: the same with depth export and frame
 # jb-bench, soft and Vulkan: frame times at 1x, 2x, 4x and 8x. Timings are
 # observations: a bench step fails only when the program does.
 
+# Alone: nothing else may run beside a timing.
+Wait-Steps 0
+$Jobs = 1
 $BenchLogs = @()
 if (-not $NoBench -and -not $Quick) {
     $bench = @("--scales", "1,2,4,8", "--threads", "1,0", "--options", "off,on", "--frames", "60",
@@ -570,6 +617,10 @@ if (-not $NoBench -and -not $Quick) {
 # ---------------------------------------------------------------------------
 # The summary
 
+Wait-Steps 0
+Remove-Item (Join-Path $ResultsDir "*.log.std*")
+$Elapsed = ((Get-Date) - $RunStart).TotalSeconds
+
 # -Only that picks nothing is a mistake, not a pass.
 if ($Only -ne "" -and $Steps.Count -eq 0) {
     Write-Host "No step matches -Only '$Only'." -ForegroundColor Red
@@ -579,8 +630,6 @@ if ($Only -ne "" -and $Steps.Count -eq 0) {
 $pass = @($Steps | Where-Object { $_.Result -eq "PASS" }).Count
 $fail = @($Steps | Where-Object { $_.Result -eq "FAIL" }).Count
 $skip = @($Steps | Where-Object { $_.Result -eq "SKIP" }).Count
-$total = 0.0
-foreach ($s in $Steps) { $total += $s.Seconds }
 $os = $null; $cpu = $null; $gpus = @()
 try {
     $os = Get-CimInstance Win32_OperatingSystem
@@ -603,7 +652,7 @@ try {
     }
 }
 $counts = "{0} passed, {1} failed, {2} skipped, of {3} steps in {4:N0} s" -f $pass, $fail, $skip,
-          $Steps.Count, $total
+          $Steps.Count, $Elapsed
 
 $out = New-Object System.Collections.ArrayList
 [void]$out.Add("jitterbug on Windows: the Vulkan backend on $DeviceName")
@@ -617,7 +666,7 @@ foreach ($g in $gpus) { [void]$out.Add("GPU:      $($g.Name), driver $($g.Driver
 [void]$out.Add("device:   $DeviceName (JB_VULKAN_DEVICE=$Device)")
 foreach ($d in $Devices) { [void]$out.Add(("devices:  {0}: {1} [{2}]" -f $d.Index, $d.Name, $d.Wide)) }
 [void]$out.Add("options:  SeedScale $SeedScale, Quick $Quick, Validation $Validation, " +
-              "KeepImplicitLayers $KeepImplicitLayers, Only '$Only'")
+              "KeepImplicitLayers $KeepImplicitLayers, Jobs $RunJobs, Only '$Only'")
 [void]$out.Add("TDRs:     $tdrNote")
 foreach ($e in $tdrs) { [void]$out.Add("TDR:      $($e.TimeCreated): $($e.Message)") }
 [void]$out.Add("")

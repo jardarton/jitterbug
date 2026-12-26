@@ -30,6 +30,8 @@ All three workloads are deterministic, integer-only, 320x240 double-buffered sce
 
 ## How to measure your own
 
+To compare two builds, use [`tools/jb-bench/compare.sh`](tools.md#jb-bench) (about a minute). For the numbers themselves:
+
 ```sh
 # Optimised native benchmark via Nix (Release, no -march)
 nix build .#bench

@@ -760,6 +760,15 @@ static JBI_NOINLINE void slow_quotients(const jbi_persp *pp, const Planes *p, in
         q[k] = jbi_v64_set2(out[2 * k] >> 6, out[2 * k + 1] >> 6);
 }
 
+static inline int64_t reciprocal(uint64_t mn)
+{
+    return (int64_t)jbi_w_udiv64(((uint64_t)1 << 62) - 1, mn);
+}
+
+/* floor(n r / 2^40), for both widths of vector (proof above). */
+#define QUOTIENT_ESTIMATE(n, r, add, mul32, shr) \
+    shr(add(mul32(shr(n, 32), r), shr(mul32(n, r), 32)), 8)
+
 /* Q at p. */
 static JBI_ALWAYS_INLINE void exact(const Segments *s, const jbi_persp *pp, const Planes *p,
                                     int pairs, jbi_v64 *q)
@@ -786,14 +795,13 @@ static JBI_ALWAYS_INLINE void exact(const Segments *s, const jbi_persp *pp, cons
     }
     mn = jbi_w_shr_lo(p->w, sh);
     m = jbi_v64_set1((int64_t)mn);
-    r = jbi_v64_set1((int64_t)jbi_w_udiv64(((uint64_t)1 << 62) - 1, mn));
+    r = jbi_v64_set1(reciprocal(mn));
     for (k = 0; k < pairs; ++k) {
         jbi_v64 n = nn[k], t, over;
 
         /* floor(n r / 2^40), and its remainder less m: negative where that
            is the quotient, else it is one more */
-        t = jbi_v64_shr(jbi_v64_add(jbi_v64_mul32(jbi_v64_shr(n, 32), r),
-                                    jbi_v64_shr(jbi_v64_mul32(n, r), 32)), 8);
+        t = QUOTIENT_ESTIMATE(n, r, jbi_v64_add, jbi_v64_mul32, jbi_v64_shr);
         over = jbi_v64_sub(jbi_v64_sub(jbi_v64_shlv(n, QBITS), jbi_v64_mul32(t, m)), m);
         t = jbi_v64_sub(jbi_v64_add(t, jbi_v64_set1(64 + 1)), jbi_v64_shr(over, 63));
         /* held to [lo, hi]: plus what it is over or under, if it is */
@@ -939,9 +947,23 @@ static JBI_ALWAYS_INLINE void persp_row(const jbi_vspan *c, const jbi_persp *pp,
     }
 }
 
+/* Only these functions use the larger register file. Keep the ordinary
+   rows available even there, including for tests with JBI_NO_AVX512. */
+#if defined(__x86_64__) && !defined(_MSC_VER) && !defined(JBI_NO_AVX512) && \
+    ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
+#include "soft/persp512.h"
+#endif
+#undef QUOTIENT_ESTIMATE
+
 void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
                      uint32_t *zrow)
 {
+#ifdef JBI_SOFT_PERSP512_H
+    if (pp->span == (c->scale > 1 ? 8 : 4) && have_wide()) {
+        wide_run(c, pp, y, x0, x1, zrow);
+        return;
+    }
+#endif
     if (c->scale > 1) {
         if (pp->count > 2)
             persp_row(c, pp, y, x0, x1, zrow, JBI_REC_HF, 3);

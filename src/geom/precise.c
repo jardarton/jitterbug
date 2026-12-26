@@ -36,8 +36,15 @@ enum {
     PRECISE_SLOTS = 1 << PRECISE_BITS,
     PRECISE_PROBES = 16,
     SEQ_MAX = 0xffff,
+    KEY_MASK = 0x07ff07ff, /* two 11-bit coordinates */
+    MULTIPLE = 1 << 15,
 };
 
+/* Hash the sign-extended coordinates as before, but store only their
+   significant bits. MULTIPLE marks a key that may have several records
+   in this frame. A new depth marks every earlier record and the new
+   one. Replacement preserves the mark. Eviction can leave it set on
+   the only survivor, in which case lookup just finishes the probe. */
 typedef struct {
     uint32_t key;
     uint16_t stamp;
@@ -133,6 +140,7 @@ void jbi_precise_begin_frame(jbi_precise *t)
 void jbi_precise_record(jbi_precise *t, uint32_t sxy, const jbi_precise_vertex *v)
 {
     unsigned h, i;
+    uint32_t key;
     int dx, dy, z;
     Slot *s;
 
@@ -150,6 +158,7 @@ void jbi_precise_record(jbi_precise *t, uint32_t sxy, const jbi_precise_vertex *
 
     z = v->z < 0 ? 0 : v->z > 0xffff ? 0xffff : v->z;
     h = slot_of(sxy);
+    key = sxy & KEY_MASK;
     s = 0;
     for (i = 0; i < PRECISE_PROBES; i++) {
         Slot *c = &t->slots[(h + i) & (PRECISE_SLOTS - 1)];
@@ -159,11 +168,16 @@ void jbi_precise_record(jbi_precise *t, uint32_t sxy, const jbi_precise_vertex *
             s->first = (uint16_t)t->seq;
             break;
         }
-        if (c->key == sxy && same_depth(c->z, z)) {
+        if ((c->key & KEY_MASK) != (sxy & KEY_MASK))
+            continue;
+        if (same_depth(c->z, z)) {
             s = c; /* the same vertex again: the last write wins */
+            key = c->key;
             t->counters.replaced++;
             break;
         }
+        c->key |= MULTIPLE;
+        key |= MULTIPLE;
     }
     if (s == 0) {
         /* A full chain: replace its oldest record. */
@@ -177,7 +191,7 @@ void jbi_precise_record(jbi_precise *t, uint32_t sxy, const jbi_precise_vertex *
         s->first = (uint16_t)t->seq;
         t->counters.evicted++;
     }
-    s->key = sxy;
+    s->key = key;
     s->stamp = t->stamp;
     s->last = (uint16_t)t->seq;
     if (t->seq < SEQ_MAX)
@@ -200,7 +214,9 @@ static int latest(const jbi_precise *t, uint32_t sxy)
 
         if (c->stamp != t->stamp)
             break;
-        if (c->key == sxy && (best < 0 || c->last > t->slots[best].last))
+        if (c->key == (sxy & KEY_MASK))
+            return (int)k;
+        if ((c->key & KEY_MASK) == (sxy & KEY_MASK) && (best < 0 || c->last > t->slots[best].last))
             best = (int)k;
     }
     return best;
@@ -249,8 +265,8 @@ static unsigned seq_gap(const Slot *a, const Slot *b)
  */
 enum { POLY_CANDIDATES = 6, POLY_ISOLATED = 512 };
 
-unsigned jbi_precise_lookup_poly(const jbi_precise *t, const uint32_t *sxy, int n,
-                                 jbi_precise_vertex *v)
+static unsigned choose_poly(const jbi_precise *t, const uint32_t *sxy, int n,
+                            jbi_precise_vertex *v)
 {
     const Slot *cand[JBI_PRECISE_POLY_MAX][POLY_CANDIDATES];
     int count[JBI_PRECISE_POLY_MAX], pick[JBI_PRECISE_POLY_MAX], best[JBI_PRECISE_POLY_MAX];
@@ -258,8 +274,6 @@ unsigned jbi_precise_lookup_poly(const jbi_precise *t, const uint32_t *sxy, int 
     unsigned hits = 0, best_cost = ~0u;
     int i, j, many = 0;
 
-    if (n > JBI_PRECISE_POLY_MAX)
-        n = JBI_PRECISE_POLY_MAX;
     for (i = 0; i < n; i++) {
         unsigned h, p;
 
@@ -273,7 +287,7 @@ unsigned jbi_precise_lookup_poly(const jbi_precise *t, const uint32_t *sxy, int 
 
             if (c->stamp != t->stamp)
                 break;
-            if (c->key != key[i])
+            if ((c->key & KEY_MASK) != (key[i] & KEY_MASK))
                 continue;
             k = count[i] < POLY_CANDIDATES ? count[i]++ : POLY_CANDIDATES;
             while (k > 0 && c->last > cand[i][k - 1]->last) {
@@ -283,6 +297,8 @@ unsigned jbi_precise_lookup_poly(const jbi_precise *t, const uint32_t *sxy, int 
             }
             if (k < POLY_CANDIDATES)
                 cand[i][k] = c;
+            if (!(c->key & MULTIPLE))
+                break;
         }
         if (count[i] > 0)
             hits |= 1u << i;
@@ -292,9 +308,7 @@ unsigned jbi_precise_lookup_poly(const jbi_precise *t, const uint32_t *sxy, int 
     }
 
     /* Each combination of candidates, latest first, keeping the first with
-       the smallest sum of pairwise gaps. Nearly every primitive has one
-       combination; more have several when a program projects its scenery
-       twice. */
+       the smallest sum of pairwise gaps. */
     while (many) {
         unsigned cost = 0;
 
@@ -334,6 +348,43 @@ unsigned jbi_precise_lookup_poly(const jbi_precise *t, const uint32_t *sxy, int 
         if (gap != ~0u && gap > POLY_ISOLATED)
             v[i].z = 0;
     }
+    return hits;
+}
+
+/* Most polygons have at most one record per vertex, all projected
+   together. In that case there is no choice to make. Every pair's
+   gap is at most the latest first projection minus the earliest last
+   (or zero if all the ranges overlap), so a single bound also rules
+   out isolated vertices. Fall back to the full search on either doubt. */
+unsigned jbi_precise_lookup_poly(const jbi_precise *t, const uint32_t *sxy, int n,
+                                 jbi_precise_vertex *v)
+{
+    unsigned hits = 0, first = 0, last = SEQ_MAX;
+
+    if (n > JBI_PRECISE_POLY_MAX)
+        n = JBI_PRECISE_POLY_MAX;
+    for (int i = 0; i < n; i++) {
+        uint32_t key = normalise(sxy[i]);
+        unsigned h = slot_of(key);
+
+        for (unsigned p = 0; p < PRECISE_PROBES; p++) {
+            const Slot *c = &t->slots[(h + p) & (PRECISE_SLOTS - 1)];
+
+            if (c->stamp != t->stamp)
+                break;
+            if ((c->key & KEY_MASK) != (key & KEY_MASK))
+                continue;
+            if (c->key & MULTIPLE)
+                return choose_poly(t, sxy, n, v);
+            hits |= 1u << i;
+            fill(key, c, &v[i]);
+            first = c->first > first ? c->first : first;
+            last = c->last < last ? c->last : last;
+            break;
+        }
+    }
+    if (first > last + POLY_ISOLATED)
+        return choose_poly(t, sxy, n, v);
     return hits;
 }
 

@@ -330,6 +330,23 @@ static void test_collisions(void)
         CHECK(!jbi_precise_lookup(table, keys[k], &v), "old key %u kept", k);
     for (k = 4; k < 20; k++)
         CHECK(jbi_precise_lookup(table, keys[k], &v) && v.z == (int)k + 1, "key %u lost", k);
+
+    /* The next eviction puts the second depth of the newest key
+       earlier in the probe chain than the first. Replacing it must
+       preserve both candidates. Upper coordinate bits are ignored. */
+    key = keys[19];
+    b.x = sx(key) * 256;
+    b.y = sy(key) * 256;
+    jbi_precise_record(table, key ^ 0xf800f800u, &b);
+    b.z++;
+    jbi_precise_record(table, key, &b);
+    a = b;
+    a.z = 20;
+    jbi_precise_record(table, key, &a);
+    CHECK(jbi_precise_lookup(table, key, &v) && v.z == 20, "earlier slot hid depth %d", v.z);
+    CHECK(jbi_precise_lookup_poly(table, &key, 1, &v) == 1 && v.z == 20,
+          "polygon lost later slot, z %d", v.z);
+    CHECK(jbi_precise_count(table) == 16, "replacement changed the full chain");
     jbi_precise_enable(table, 0);
 }
 
@@ -420,6 +437,20 @@ static void test_poly(void)
     jbi_precise_record(table, ka[2], &a[2]);
     hits = jbi_precise_lookup_poly(table, ka, 3, v);
     CHECK(hits == 7 && v[1].z == b[1].z, "near: z %d", v[1].z);
+
+    /* The only two hits have one record each. Their gap is exactly
+       the isolation threshold or one more. Misses must stay untouched. */
+    for (i = 512; i <= 513; i++) {
+        jbi_precise_begin_frame(table);
+        jbi_precise_record(table, ka[0], &a[0]);
+        filler(i - 1);
+        jbi_precise_record(table, ka[2], &a[2]);
+        v[1].z = -1;
+        hits = jbi_precise_lookup_poly(table, ka, 3, v);
+        CHECK(hits == 5 && v[1].z == -1 && v[0].z == (i == 512 ? a[0].z : 0) &&
+                  v[2].z == (i == 512 ? a[2].z : 0),
+              "gap %d: hits %x, depths %d %d %d", i, hits, v[0].z, v[1].z, v[2].z);
+    }
 
     /* set_depth corrects the latest record of its key only. */
     jbi_precise_begin_frame(table);

@@ -1071,8 +1071,16 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
         x1 = xr - x0 > len ? x0 + len : xr;
         e = x1 < xr ? x1 : xr - 1;
         stop = x1 < end ? x1 : end;
-        for (x = x0; x < stop; ++x)
-            marks |= zrow[x] == JBI_ZMARK;
+        /* A mark has its high bit set. Check whole vectors even on
+           short spans where there is room. Any extra hits merely cost
+           a quotient: depths4 still checks the whole word. */
+        if (stop - x0 <= 8 && x0 + 8 <= zw) {
+            marks = jbi_v32_negative(jbi_v32_load(zrow + x0)) |
+                    jbi_v32_negative(jbi_v32_load(zrow + x0 + 4));
+        } else {
+            for (x = x0; x < stop; ++x)
+                marks |= zrow[x] == JBI_ZMARK;
+        }
         if (marks && !have)
             a = jbi_depth_eval(zr, w);
         if (x1 < xr)
@@ -1084,7 +1092,8 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
         if (e > x0) {
             b = jbi_depth_eval(zr, x1 < xr ? w
                                            : jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], e - zp->xa)));
-            step = jbi_tdiv_steps(b - a, e - x0);
+            /* The endpoints are both positive and below 2^31 (depth.h). */
+            step = ((int32_t)b - (int32_t)a) / (e - x0);
         }
         last = a + (x1 - 1 - x0) * step;
         x = x0;

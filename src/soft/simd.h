@@ -129,6 +129,7 @@ static JBI_ALWAYS_INLINE jbi_v16 jbi_v16_top32(jbi_v64 a, jbi_v64 b, jbi_v64 c, 
 #define jbi_v32_add(a, b) vaddq_u32(a, b)
 #define jbi_v32_and(a, b) vandq_u32(a, b)
 #define jbi_v32_eq(a, b) vceqq_u32(a, b)
+#define jbi_v32_negative(a) (vmaxvq_u32(a) >> 31)
 /* By a count known only at run time. */
 #define jbi_v32_shrv(a, n) vshlq_u32(a, vdupq_n_s32(-(n)))
 #define jbi_v32_shlv(a, n) vshlq_u32(a, vdupq_n_s32(n))
@@ -245,6 +246,7 @@ static JBI_ALWAYS_INLINE jbi_v16 jbi_v16_top32(jbi_v64 a, jbi_v64 b, jbi_v64 c, 
 #define jbi_v32_add(a, b) _mm_add_epi32(a, b)
 #define jbi_v32_and(a, b) _mm_and_si128(a, b)
 #define jbi_v32_eq(a, b) _mm_cmpeq_epi32(a, b)
+#define jbi_v32_negative(a) (_mm_movemask_epi8(a) & 0x8888)
 /* By a count known only at run time. */
 #define jbi_v32_shrv(a, n) _mm_srl_epi32(a, _mm_cvtsi32_si128(n))
 #define jbi_v32_shlv(a, n) _mm_sll_epi32(a, _mm_cvtsi32_si128(n))

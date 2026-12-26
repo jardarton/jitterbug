@@ -254,6 +254,7 @@ add_library(jb_internal OBJECT
   src/soft/scanout.c
   src/soft/soft.c
   src/soft/transfer.c
+  src/soft/vspan.c
   src/soft/workers.c
   src/geom/fixed.c
   src/geom/fmath.c

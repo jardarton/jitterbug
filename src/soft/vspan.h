@@ -1,0 +1,99 @@
+/*
+ * Rows of triangles and rectangles eight pixels at a time, for both
+ * rasterisers (raster.c at 1x, raster_hires.c scaled), giving exactly what
+ * their scalar loops do: those are the reference, and tests/soft_spans.c
+ * compares the two. vspan.c has the how.
+ */
+#ifndef JBI_SOFT_VSPAN_H
+#define JBI_SOFT_VSPAN_H
+
+#include "raster/persp.h"
+#include "raster/setup.h"
+#include "soft/simd.h"
+
+/* The scalar loops alone, for the tests that compile a rasteriser again
+   (as the reference, or with a hook a pixel). */
+#ifdef JBI_SPAN_SCALAR
+#define JBI_VSPANS 0
+#else
+#define JBI_VSPANS JBI_SIMD
+#endif
+
+#if JBI_SIMD
+
+enum { JBI_VCHUNK = 256 }; /* pixels of a row worked on at once */
+
+/* A row's pixels between the steps that make them, with room for a whole
+   last block. */
+typedef struct jbi_vbuf {
+    uint16_t c[3][JBI_VCHUNK + 8];   /* r, g, b, 0..255 */
+    uint16_t uv[JBI_VCHUNK + 8];     /* u, and v in the high byte */
+    uint16_t texel[JBI_VCHUNK + 8];
+} jbi_vbuf;
+
+typedef struct jbi_vspan jbi_vspan;
+
+/* Shades pixels [x, x + n) of a row (1x row y1x) from the texels t and the
+   colours of b, and writes them and their depth zval at zrow (NULL: none). */
+typedef void (*jbi_vshade_fn)(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *t,
+                              uint16_t *row, uint32_t *zrow, int y1x, int x, int n);
+
+/* Draws pixels [x, x1) of row y of an affine triangle with the attributes a
+   at the first; zrow: the depth plane's row y, or NULL. */
+typedef void (*jbi_vaffine_fn)(const jbi_vspan *c, int y, int x, int x1, const int64_t *a,
+                               uint32_t *zrow);
+
+/* An attribute's steps: 0 and 1, then 2, 4 and 8 pixels. */
+typedef struct jbi_vstep {
+    jbi_v64 s01, s2, s4, s8;
+} jbi_vstep;
+
+/* What a primitive's rows share. */
+struct jbi_vspan {
+    jbi_vstep step[5];     /* affine: r, g, b, u, v */
+    jbi_v16 lo[5], hi[5];  /* affine, scaled: the ranges their integer parts are held to */
+    jbi_v16 flat[3];       /* the colour when it is not interpolated */
+    jbi_v16 and_uv, or_uv; /* the texture window, v in the high byte */
+    jbi_v16 set_mask;
+    jbi_v16 tpx_lanes;     /* tpx */
+    jbi_v16 inv;           /* scaled: 2^16 over the scale, rounded up */
+    jbi_vshade_fn shade;
+    jbi_vaffine_fn affine;
+    uint16_t *dst;         /* the VRAM drawn to, */
+    int width, scale;      /* its width, and scaled pixels to one of 1x */
+    int depth, gouraud, semi_mode, check_mask;
+    const uint16_t *page;  /* the texture page's row 0 in the 1x VRAM */
+    const uint16_t *clut;
+    uint32_t tpx, tpy, and_u, or_u, and_v, or_v;
+    const uint8_t *dither_col; /* scaled: jbi_hires's */
+    int zw;                    /* the depth plane's width */
+    uint32_t zval;
+};
+
+/*
+ * Sets c up for record d, drawn to dst (scale n, 1024 n pixels wide). vram
+ * is the 1x VRAM. Returns 0 where the scalar loops must draw it: a
+ * primitive that may read texels or CLUT entries it writes itself, which
+ * must see each pixel written before it reads the next, and a texture page
+ * or CLUT the GPU's registers cannot name.
+ */
+int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
+                    const uint16_t *vram, const uint16_t *palettes, const uint8_t *dither_col,
+                    int zw, uint32_t zval);
+
+/* Attribute k's (r, g, b, u, v) step a pixel. */
+void jbi_vspan_step(jbi_vspan *c, int k, int64_t step);
+
+/* The integer parts attribute k is held to, scaled. */
+void jbi_vspan_range(jbi_vspan *c, int k, int lo, int hi);
+
+/* Row y of rectangle r. line holds JBI_VLINE pixels (at 1x 1024 + 8 do)
+   and *line_ty, -1 at first, the row of texels in it: both are kept from
+   row to row. */
+enum { JBI_VLINE = JBI_VRAM_W * JBI_MAX_SCALE + 4 * JBI_MAX_SCALE };
+void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *line,
+                    int *line_ty, uint32_t *zrow);
+
+#endif /* JBI_SIMD */
+
+#endif

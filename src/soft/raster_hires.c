@@ -56,6 +56,7 @@
 #include "soft/raster.h"
 
 #include "core/compiler.h"
+#include "raster/edge.h"
 #include "soft/vspan.h"
 
 #include <stddef.h>
@@ -494,13 +495,6 @@ static inline i64 hvalue64(int a0, i64 shx, i64 slx, i64 shy, i64 sly, i64 dxq, 
                                 jbi_w_floordiv64(slx * dxq + sly * dyq, 256));
 }
 
-/* First scaled column at or right of edge a-b on the row at yq (1/256). */
-static inline int hedge(i64 xa, i64 ya, i64 xb, i64 yb, i64 yq)
-{
-    i64 dy = yb - ya;
-    return (int)jbi_w_ceildiv64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
-}
-
 /* What a triangle's rows need besides its record (draw_htri). */
 typedef struct {
     const jbi_htri_rec *r;
@@ -676,6 +670,9 @@ static JBI_ALWAYS_INLINE void
 hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpanFn fn)
 {
     const jbi_htri_rec *r = t->r;
+    i64 tb = jbi_hedge_step(r->bx - r->tx, r->by - r->ty);
+    i64 tm = jbi_hedge_step(r->mx - r->tx, r->my - r->ty);
+    i64 mb = jbi_hedge_step(r->bx - r->mx, r->by - r->my);
     int y;
 
     for (y = r->d.y0; y <= r->d.y1; ++y) {
@@ -686,9 +683,9 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
             y = jbi_rows_next(rows, y) - 1;
             continue;
         }
-        xl = hedge(r->tx, r->ty, r->bx, r->by, yq);
-        xr = yq < r->my ? hedge(r->tx, r->ty, r->mx, r->my, yq)
-                        : hedge(r->mx, r->my, r->bx, r->by, yq);
+        xl = jbi_hedge_column(r->tx, r->ty, tb, yq);
+        xr = yq < r->my ? jbi_hedge_column(r->tx, r->ty, tm, yq)
+                         : jbi_hedge_column(r->mx, r->my, mb, yq);
         if (r->cross < 0) {
             int tmp = xl;
             xl = xr;

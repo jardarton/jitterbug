@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "raster_records.h"
+#include "raster/edge.h"
 
 typedef int64_t i64;
 typedef uint64_t u64;
@@ -149,6 +150,40 @@ static int edgehi(i64 ax, i64 ay, i64 bx, i64 by, int y)
 {
     i64 dy = by - ay;
     return (int)jbi_w_ceildiv64(ax * dy + ((i64)y * 256 - ay) * (bx - ax), 256 * dy);
+}
+
+/* Compare the slopes with division on every 1x rise, and at
+   extreme scaled deltas, including rows exactly on the endpoints. */
+static void edge_steps(void)
+{
+    static const int dx[] = {-1023, -511, -1, 0, 1, 511, 1023};
+    static const int dxq[] = {-262464, -262463, -65537, -1, 0, 1, 65537, 262463, 262464};
+    static const int dyq[] = {1, 255, 256, 257, 65537, 131071, 131391, 131392};
+
+    for (int dy = 1; dy <= 511; ++dy)
+        for (size_t i = 0; i < sizeof dx / sizeof dx[0]; ++i) {
+            int ax = dx[i] < 0 ? 2046 : -2048;
+            int step = jbi_edge_step(dx[i], dy);
+
+            for (int y = 0; y <= dy; ++y)
+                check(jbi_edge_column(ax, 0, step, y) == edge1x(ax, 0, ax + dx[i], dy, y),
+                      "edge slope", "1x", dx[i], y);
+        }
+    for (int n = 2; n <= MAXN; ++n)
+        for (size_t i = 0; i < sizeof dxq / sizeof dxq[0]; ++i)
+            for (size_t j = 0; j < sizeof dyq / sizeof dyq[0]; ++j) {
+                int ax = (dxq[i] < 0 ? 2046 * 256 + 288 : -2048 * 256 - 288) * n;
+                int bx = ax + dxq[i] * n;
+                i64 step = jbi_hedge_step(bx - ax, dyq[j] * n);
+
+                for (int ay = 0; ay >= -n; ay -= n) {
+                    int by = ay + dyq[j] * n;
+
+                    for (int y = 0; 256 * y <= by; ++y)
+                        check(jbi_hedge_column(ax, ay, step, 256 * y) == edgehi(ax, ay, bx, by, y),
+                              "edge slope", "scaled", n, y);
+                }
+            }
 }
 
 /* The row's covered columns [xl, xr), from a record's sorted vertices. */
@@ -1044,6 +1079,7 @@ int main(void)
     uint8_t *cols = malloc((size_t)JBI_VRAM_W * MAXN);
     size_t i;
 
+    edge_steps();
     scaled_steps();
     vram1 = malloc((size_t)JBI_VRAM_W * JBI_VRAM_H * 2);
     if (vram1 == NULL || hvram == NULL || cols == NULL)

@@ -56,6 +56,7 @@
 #include "soft/raster.h"
 
 #include "core/compiler.h"
+#include "raster/edge.h"
 #include "soft/vspan.h"
 
 #include <stddef.h>
@@ -285,19 +286,6 @@ static inline int floor_div(int n, int d) /* d > 0 */
     return (n % d != 0 && n < 0) ? q - 1 : q;
 }
 
-static inline int ceil_div(int n, int d) /* d > 0 */
-{
-    return -floor_div(-n, d);
-}
-
-/* First pixel column at or right of the edge a-b at row y (ay < by,
-   ay <= y <= by). */
-static inline int edge_x(int ax, int ay, int bx, int by, int y)
-{
-    int dy = by - ay;
-    return ceil_div(ax * dy + (y - ay) * (bx - ax), dy);
-}
-
 /* A small bias for perspective values, so that values on an integer do
    not truncate below it: 2^-16. */
 #define PBIAS ((i64)1 << (FRAC - 16))
@@ -380,6 +368,9 @@ static JBI_ALWAYS_INLINE void
 tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
 {
     const jbi_tri_rec *r = t->r;
+    int tb = jbi_edge_step(r->bx - r->tx, r->by - r->ty);
+    int tm = jbi_edge_step(r->mx - r->tx, r->my - r->ty);
+    int mb = jbi_edge_step(r->bx - r->mx, r->by - r->my);
     int y;
 
     for (y = r->d.y0; y <= r->d.y1; ++y) {
@@ -390,9 +381,9 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             y = jbi_rows_next(rows, y) - 1;
             continue;
         }
-        xl = edge_x(r->tx, r->ty, r->bx, r->by, y);
-        xr = y < r->my ? edge_x(r->tx, r->ty, r->mx, r->my, y)
-                       : edge_x(r->mx, r->my, r->bx, r->by, y);
+        xl = jbi_edge_column(r->tx, r->ty, tb, y);
+        xr = y < r->my ? jbi_edge_column(r->tx, r->ty, tm, y)
+                       : jbi_edge_column(r->mx, r->my, mb, y);
         if (r->cross < 0) {
             int tmp = xl;
             xl = xr;

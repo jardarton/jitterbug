@@ -372,17 +372,18 @@
       #   tests = true:  the library, its tests and the examples (first-light,
       #                  the demo and Afterglow, their pages' modules too),
       #                  run under Node by ctest (checks.wasm)
-      #   tests = false: an example's web page, ready to serve: page is its
-      #                  directory under examples/, and the name of its
-      #                  module (packages.first-light-web, packages.demo-web,
-      #                  packages.afterglow-web)
+      #   tests = false: the examples' web pages, ready to serve, each in a
+      #                  directory of its name under examples/
+      #                  (packages.first-light-web, packages.demo-web and
+      #                  packages.afterglow-web each take theirs)
       #   simd:          WebAssembly SIMD (JB_WASM_SIMD, the default); false
       #                  builds the fallback without it (checks.wasm-nosimd)
       #   threads:       WebAssembly threads (JB_WASM_THREADS): the tests
       #                  with them under Node, the multi-threaded ones
-      #                  among them (checks.wasm-threads), or a page's
-      #                  threaded module, PAGE-threads.js and .wasm alone,
-      #                  for webPage to put beside the single-threaded one
+      #                  among them (checks.wasm-threads), or the
+      #                  pages' threaded modules, PAGE-threads.js and .wasm
+      #                  alone, for webPage to put beside the
+      #                  single-threaded ones
       # Pre-warmed Emscripten system-library cache for Release builds (single-
       # threaded and -pthread, C and C++, Node and web): depends only on
       # pkgs.emscripten (not src), so it builds once into /nix/store and is

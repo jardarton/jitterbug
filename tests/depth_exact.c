@@ -12,7 +12,9 @@
  *             scales 1 to 8) with depths log-uniform in 1..2^24 - 1 and
  *             (near, near, far) and (far, far, near): at covered points
  *             the record form (jbi_depth_rec_m, a shader's) and the planes
- *             (jbi_persp_planes, soft's) give the same M, and v 2^-(22 - c)
+ *             (jbi_persp_planes, soft's) give the same M, its compact
+ *             form (jbi_depth_plane64) keeps the normalised value
+ *             and shift, and v 2^-(22 - c)
  *             is within depth.h's bound of the exact Zc / M (evaluated in
  *             double, whose error is far smaller); equal depths whose
  *             depth / 2^c is whole give it exactly
@@ -183,6 +185,8 @@ static void triangle_test(long long points)
         jbi_depth_rec r;
         jbi_persp pp;
         double D, zc;
+        u64 plane[3];
+        int compact, drop;
 
         ++tries;
         for (i = 0; i < 3; ++i) {
@@ -206,6 +210,7 @@ static void triangle_test(long long points)
         if (!jbi_depth_rec_setup(&r, X, Y, zq, 8, 8))
             continue;
         jbi_persp_planes(&pp, &r.w);
+        compact = jbi_depth_plane64(&r, &pp, plane, &drop);
         zmin = zmax = zq[0];
         for (i = 1; i < 3; ++i) {
             zmin = zq[i] < zmin ? zq[i] : zmin;
@@ -237,6 +242,16 @@ static void triangle_test(long long points)
                          (long long)px, (long long)py);
                 fail("triangle", detail);
                 continue;
+            }
+            if (compact) {
+                u64 w = plane[0] + plane[1] * (u64)px + plane[2] * (u64)py;
+                int bits = jbi_depth_bitlen64(w);
+                int s = jbi_w_bitlen(m) - 31;
+                u64 mn = s >= 0 ? jbi_w_shr_lo(m, s) : jbi_w_lo(m) << -s;
+
+                ++checks;
+                if (bits < 40 || bits - 31 + drop != s || w >> (bits - 31) != mn)
+                    fail("triangle", "compact depth plane changed the normalisation");
             }
             v = jbi_depth_eval(&r, m);
             {

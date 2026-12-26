@@ -105,6 +105,43 @@ static inline int jbi_depth_bitlen64(uint64_t v)
     return v == 0 ? 0 : 64 - jbi_w_clz64(v);
 }
 
+/*
+ * Pack the depth denominator M as an intercept at (0, 0) and two
+ * steps, for evaluation modulo 2^64 at covered pixels. Let B be
+ * bitlen(Zc) and L = floor(log2(min zq)). Since 2^L <= Zc/M < 2^24,
+ *
+ *     2^(B-25) < M < 2^(B-L).
+ *
+ * With drop = B - L - 64, floor(M / 2^drop) is in [2^39, 2^64).
+ * Its leading 31 bits are M' and its normalising shift plus drop
+ * gives the original s, including when drop is negative. B <= 115
+ * and B > L, so -63 <= drop <= 51. For a right shift, require the
+ * steps to be exact multiples of 2^drop. Rounding down just the
+ * intercept then gives the exact floor for every integer (x, y).
+ */
+static inline int jbi_depth_plane64(const jbi_depth_rec *z, const jbi_persp *p,
+                                    uint64_t out[3], int *drop)
+{
+    int l = jbi_depth_bitlen64((uint64_t)z->lo) - 1 - (22 - z->c);
+    int d = jbi_w_bitlen(jbi_w_value(z->n)) - l - 64;
+    jbi_i128 x = p->gx[0], y = p->gy[0], a;
+
+    if (d > 0 && ((jbi_w_lo(x) | jbi_w_lo(y)) & ((UINT64_C(1) << d) - 1)))
+        return 0;
+    a = jbi_w_sub(jbi_w_sub(p->a[0], jbi_w_mul32(x, p->xa)), jbi_w_mul32(y, p->ya));
+    if (d > 0) {
+        out[0] = jbi_w2_shr(jbi_w_words(a), d).lo;
+        out[1] = jbi_w2_shr(jbi_w_words(x), d).lo;
+        out[2] = jbi_w2_shr(jbi_w_words(y), d).lo;
+    } else {
+        out[0] = jbi_w_lo(a) << -d;
+        out[1] = jbi_w_lo(x) << -d;
+        out[2] = jbi_w_lo(y) << -d;
+    }
+    *drop = d;
+    return 1;
+}
+
 /* k where the depth plane is 2^k times the texture's W, or -1.
    The only possible k is the difference in bit lengths. The depth
    products are nonzero and below 2^48 in magnitude, the texture's

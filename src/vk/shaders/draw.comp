@@ -330,6 +330,16 @@ jbi_w128 read_plane(uint q, uint x, uint y)
 #endif
 }
 
+// Two words per coefficient after scaling the plane on the host.
+// Only the low halves of x and y are nonzero.
+uint64_t read_narrow(uint q, uint x, uint y)
+{
+    uint hi = staging[q + 1u] + x * staging[q + 3u] + y * staging[q + 5u];
+    uint64_t lo = staging[q] + uint64_t(x) * staging[q + 2u] + uint64_t(y) * staging[q + 4u];
+
+    return lo + (uint64_t(hi) << 32);
+}
+
 // ---------------------------------------------------------------------------
 // Depth (src/raster/depth.h, setup.h's "Depth")
 
@@ -370,7 +380,8 @@ uint tri_depth(uint base, uint mode)
 #define ZD_C 5u
 #define ZD_W 7u
 // draw.c's store_depth sets 1 + k where the W plane is 2^k times a
-// perspective-correct triangle's, else 0 (depth_quot_w)
+// perspective-correct triangle's, else -1 for a compact independent
+// plane or 0 for a wide one (depth_quot_w, depth_tri_at)
 #define ZD_SHARE 6u
 #define ZL_N 0u
 #define ZL_ZA 2u
@@ -457,9 +468,22 @@ uint depth_quot_w(int s, uint mn, uint r, uint p)
 // The depth record's own W, at a covered pixel.
 uint depth_tri_at(uint p, int x, int y)
 {
-    jbi_w128 m = read_plane(p + ZD_W, uint(x), uint(y));
-    int s = jbi_w2_bitlen(m) - 31;
-    uint mn = uint(persp_norm(m, s));
+    int s;
+    uint mn;
+
+    if (rec_int(p, ZD_SHARE) < 0) {
+        uint64_t w = read_narrow(p + ZD_W, uint(x), uint(y));
+
+        // jbi_depth_plane64 guarantees bitlen(w) >= 40. The high
+        // word gives bitlen(w) - 31 directly. ZD_C includes drop.
+        s = findMSB(uint(w >> 32)) + 2;
+        mn = uint(w >> s);
+    } else {
+        jbi_w128 m = read_plane(p + ZD_W, uint(x), uint(y));
+
+        s = jbi_w2_bitlen(m) - 31;
+        mn = uint(persp_norm(m, s));
+    }
 
     return depth_quot_w(s, mn, persp_recip(mn), p);
 }
@@ -608,15 +632,6 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // the planes W, U, V and optionally R, G, B, in order.
 #define PERSP_PLANES 8u
 #define PERSP_NARROW 7u
-
-// Each narrow coefficient has two words after removing a factor 256.
-uint64_t read_narrow(uint q, uint x, uint y)
-{
-    uint hi = staging[q + 1u] + x * staging[q + 3u] + y * staging[q + 5u];
-    uint64_t lo = staging[q] + uint64_t(x) * staging[q + 2u] + uint64_t(y) * staging[q + 4u];
-
-    return lo + (uint64_t(hi) << 32);
-}
 
 // Both exact endpoints are covered pixels. The spans use the same
 // vertices as the planes, so M > 0 and 0 <= N <= 255 M (persp.h).

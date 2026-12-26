@@ -876,8 +876,9 @@ static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
    constant numerator (depth.h), with its shift adjusted. When a
    perspective record has the same edges and its W times 2^k is
    depth's W, the shader can take both from one normalisation.
-   Store k + 1 then. Otherwise store zero and append depth's own
-   plane, including where the pipeline disables sharing. */
+   Store k + 1 then. Otherwise append depth's own plane, including
+   where the pipeline disables sharing. Tag it -1 for two words
+   per coefficient or zero for the general form. */
 static uint32_t store_depth(const jbi_vk *s, uint32_t *rec, uint32_t words,
                             const jbi_depth_rec *z, const jbi_persp_rec *persp, int scaled)
 {
@@ -885,8 +886,9 @@ static uint32_t store_depth(const jbi_vk *s, uint32_t *rec, uint32_t words,
     int shift = jbi_w_bitlen(n) - 40;
     uint64_t top = shift >= 0 ? jbi_w_shr_lo(n, shift) : jbi_w_lo(n) << -shift;
     uint32_t *dst = rec + words;
-    int share = 0;
+    int share = 0, drop;
     jbi_persp pp;
+    uint64_t plane[3];
 
     rec[1] |= words << ZD_SHIFT;
     if (persp != NULL && !s->no_depth_share && jbi_vk_can_share_depth(&s->dev, scaled))
@@ -900,6 +902,12 @@ static uint32_t store_depth(const jbi_vk *s, uint32_t *rec, uint32_t words,
     if (share)
         return words + ZD_W;
     jbi_persp_planes(&pp, &z->w);
+    if (jbi_depth_plane64(z, &pp, plane, &drop)) {
+        memcpy(dst + ZD_W, plane, sizeof plane);
+        dst[ZD_SHARE] = UINT32_MAX;
+        dst[ZD_C] = (uint32_t)(z->c - shift + drop);
+        return words + ZD_W + 6;
+    }
     store_plane(dst + ZD_W, &pp, 0, scaled, 0);
     return words + ZD_W + (scaled ? 12 : 9);
 }
@@ -1250,7 +1258,7 @@ static uint64_t tiled_weight(const jbi_vk *s, const uint32_t *rec, int scaled)
     if (zinterp) {
         const uint32_t *z = rec + (rec[1] >> ZD_SHIFT);
 
-        if (persp && z[ZD_SHARE])
+        if (persp && z[ZD_SHARE] && z[ZD_SHARE] != UINT32_MAX)
             w += (w + 3) / 4;
         else
             w += tiled_span_weight(scaled ? s->persp_span : s->persp_span_1x);

@@ -408,8 +408,8 @@ endif()
 # compiles a GLSL compute shader to SPIR-V for Vulkan 1.2 at build time, as
 # the comma-separated words that a C array initialiser #includes
 # (<dir>/<name>.spv.inc, its name in <out_var>; <name> the source's unless
-# given), with each macro defined (-D). #include in the shader finds
-# src/vk/shaders.
+# given), with each macro defined (-D) and no debug names (-g0). #include
+# in the shader finds src/vk/shaders.
 function(jb_vk_shader out src dir)
   cmake_parse_arguments(ARG "" "NAME" "DEFINES" ${ARGN})
   get_filename_component(_name "${src}" NAME_WE)
@@ -422,7 +422,7 @@ function(jb_vk_shader out src dir)
   endforeach()
   set(_out "${dir}/${_name}.spv.inc")
   add_custom_command(OUTPUT "${_out}"
-    COMMAND "${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}" -V --target-env vulkan1.2 -x ${_defs}
+    COMMAND "${Vulkan_GLSLANG_VALIDATOR_EXECUTABLE}" -V -g0 --target-env vulkan1.2 -x ${_defs}
       "-I${PROJECT_SOURCE_DIR}/src/vk/shaders" --depfile "${_out}.d" -o "${_out}" "${src}"
     DEPENDS "${src}"
     DEPFILE "${_out}.d"
@@ -435,16 +435,32 @@ if(JB_HAVE_VULKAN)
   set(_jb_vk_spv_dir "${CMAKE_CURRENT_BINARY_DIR}/vk_shaders")
   file(MAKE_DIRECTORY "${_jb_vk_spv_dir}")
   set(_jb_vk_spv "")
-  foreach(_shader draw load copy copy_rows replicate average snapshot scanout)
+  foreach(_shader load copy copy_rows replicate average snapshot scanout)
     jb_vk_shader(_inc "${CMAKE_CURRENT_SOURCE_DIR}/src/vk/shaders/${_shader}.comp"
       "${_jb_vk_spv_dir}")
     list(APPEND _jb_vk_spv "${_inc}")
   endforeach()
-  # draw.comp again with depth export's code, for the DEPTH pipelines
-  # (shaders.c), apart so that the others' module is no larger for it.
-  jb_vk_shader(_inc "${CMAKE_CURRENT_SOURCE_DIR}/src/vk/shaders/draw.comp" "${_jb_vk_spv_dir}"
-    NAME draw_depth DEFINES JB_DEPTH_EXPORT)
-  list(APPEND _jb_vk_spv "${_inc}")
+  # draw.comp, a module for each of its eight pipelines (shaders.c), each
+  # with that pipeline's code alone: draw_1x, draw_scaled_persp_z, ...
+  foreach(_pass 1x scaled)
+    foreach(_persp "" _persp)
+      foreach(_z "" _z)
+        set(_defines "")
+        if(_pass STREQUAL "scaled")
+          list(APPEND _defines JB_SCALED)
+        endif()
+        if(_persp)
+          list(APPEND _defines JB_PERSP)
+        endif()
+        if(_z)
+          list(APPEND _defines JB_DEPTH_EXPORT)
+        endif()
+        jb_vk_shader(_inc "${CMAKE_CURRENT_SOURCE_DIR}/src/vk/shaders/draw.comp"
+          "${_jb_vk_spv_dir}" NAME draw_${_pass}${_persp}${_z} DEFINES ${_defines})
+        list(APPEND _jb_vk_spv "${_inc}")
+      endforeach()
+    endforeach()
+  endforeach()
   set(_jb_vk_sources
     src/vk/batch.c
     src/vk/devices.c

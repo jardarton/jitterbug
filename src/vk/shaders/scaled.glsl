@@ -396,6 +396,7 @@ void apply_htri(uint base, int y, int x0)
     // are not live across persp_segment, which the device would otherwise
     // give registers for at once; and a segment at a time, so that a
     // wave's lanes call persp_segment together (draw.comp, apply_tri).
+#ifdef JB_PERSP
     if (persp) {
         int64_t ends[5] = int64_t[5](0L, 0L, 0L, 0L, 0L); // the last exact values (persp_segment), zeroed as its a
 
@@ -412,6 +413,7 @@ void apply_htri(uint base, int y, int x0)
         }
         return;
     }
+#endif
     if (wide) {
         apply_htri_wide(base, y, x0, xl, xr, lo, hi, mode, gouraud, tdepth, fc, semi_mode,
                         set_mask, zon, zfrac);

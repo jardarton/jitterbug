@@ -1602,8 +1602,19 @@
           doCheck = true;
           checkPhase = ''
             runHook preCheck
-            examples/afterglow/afterglow-headless --expect ../examples/afterglow/expected.txt
-            examples/afterglow/afterglow-headless --threads 1 --expect ../examples/afterglow/expected.txt
+            # Each frame is drawn on its own, so the reel is dealt out to as
+            # many processes as there are cores: every 8th frame from each
+            # of the first 8, on one thread and on the player's own count.
+            seq 0 7 | xargs -P $NIX_BUILD_CORES -I{} \
+              examples/afterglow/afterglow-headless --threads 1 --start {} --step 8 \
+                --expect ../examples/afterglow/expected.txt | tee reel-1t.log
+            seq 0 7 | xargs -P $(((NIX_BUILD_CORES + 3) / 4)) -I{} \
+              examples/afterglow/afterglow-headless --start {} --step 8 \
+                --expect ../examples/afterglow/expected.txt | tee reel.log
+            # Every frame of the three runs was compared, both times.
+            for log in reel-1t.log reel.log; do
+              awk '/frames match/ { m += $2; n += $4 } END { print m " of " n; exit !(m == 6660 && n == 6660) }' $log
+            done
             runHook postCheck
           '';
           installPhase = ''
@@ -1892,7 +1903,8 @@
       # machine.
       O0 =
         pkgs:
-        (jitterbug pkgs { vkSuite = "HOST"; }).overrideAttrs {
+        # Its shaders are the clang check's; the backend is built, not run.
+        (jitterbug pkgs { vkSuite = null; }).overrideAttrs {
           pname = "jitterbug-O0";
           cmakeBuildType = "Debug";
         };
@@ -1901,11 +1913,13 @@
       # POPCNT, SSE3 to SSE4.2, SSSE3, AVX, AVX2, BMI1, BMI2, F16C, FMA,
       # LZCNT and MOVBE anywhere (and rely on OSXSAVE), and
       # -ffp-contract=off is what keeps fused multiply-adds out of the float
-      # options (docs/determinism.md, "How the code keeps it"). The tests run under
-      # QEMU's user-mode emulation of a Haswell (the oldest model QEMU has
-      # with all of x86-64-v3), whatever CPU the build machine has, so a
-      # pass always means the suite ran. As in the arm64 checks, every test
-      # goes through CMAKE_CROSSCOMPILING_EMULATOR, which postBuild asserts.
+      # options (docs/determinism.md, "How the code keeps it"). The tests run
+      # natively where the build machine's CPU has all of x86-64-v3, about
+      # ten times faster; elsewhere under QEMU's user-mode emulation of a
+      # Haswell (the oldest model QEMU has with all of it), so a pass always
+      # means the suite ran. The isa test and jb-bench --check run on that
+      # Haswell everywhere. Under QEMU every test goes through
+      # CMAKE_CROSSCOMPILING_EMULATOR, which postBuild asserts.
       # postBuild also asserts that the isa test runs with --expect
       # x86-64-v3 (tests/isa.c: it fails unless the build was compiled for
       # x86-64-v3 and the CPU the tests see advertises and executes each of
@@ -1925,20 +1939,34 @@
           nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.jq ];
           cmakeFlags = builtins.filter (f: !(lib.hasPrefix "-DJB_LAVAPIPE_ICD" f)) old.cmakeFlags ++ [
             (lib.cmakeFeature "CMAKE_C_FLAGS" "-march=x86-64-v3")
-            (lib.cmakeFeature "CMAKE_CROSSCOMPILING_EMULATOR" emulator)
             (lib.cmakeFeature "JB_ISA_EXPECT" "x86-64-v3")
             (lib.cmakeBool "JB_DEMO_GEOM_TESTS" false)
             (lib.cmakeBool "JB_DETERMINISM_SHORT" true)
           ];
+          # Natively where the build machine's CPU has all of x86-64-v3,
+          # else every test through QEMU.
+          preConfigure = ''
+            v3=1
+            for f in cx16 lahf_lm popcnt pni sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe; do
+              grep -m1 '^flags' /proc/cpuinfo | grep -qw $f || v3=0
+            done
+            if [ $v3 = 0 ]; then
+              cmakeFlagsArray+=("-DCMAKE_CROSSCOMPILING_EMULATOR=${emulator}")
+            fi
+            echo "x86-64-v3 tests: $([ $v3 = 1 ] && echo natively || echo under QEMU)"
+          '';
           postBuild = ''
             ctest --show-only=json-v1 > tests.json
-            jq -e --arg emu ${qemu} --arg cmake ${pkgs.cmake}/bin/cmake \
+            [ $v3 = 1 ] || jq -e --arg emu ${qemu} --arg cmake ${pkgs.cmake}/bin/cmake \
               '[.tests[] | select((.command[0] != $emu or .command[1:3] != ["-cpu", "Haswell-v4"])
                                   and .command[0] != $cmake) | .name]
                | if length == 0 then true else error("not run through the emulator: \(.)") end' \
               tests.json
             jq -e '[.tests[] | select(.name == "isa") | .command[-2:]] == [["--expect", "x86-64-v3"]]' \
               tests.json
+            # A CPU with x86-64-v3 and nothing newer runs what was built.
+            ${qemu} -cpu Haswell-v4 tests/test_isa --expect x86-64-v3
+            ${qemu} -cpu Haswell-v4 tools/jb-bench/jb-bench --check
             # The instructions tests/isa.c executes, one class each, are in it.
             objdump=''${OBJDUMP:-objdump}
             $objdump -d tests/test_isa > isa.dis
@@ -1958,7 +1986,7 @@
             fi
           '';
           meta = old.meta // {
-            description = "jitterbug for x86-64-v3, tested under QEMU";
+            description = "jitterbug for x86-64-v3, tested";
           };
         });
     in
@@ -2103,6 +2131,9 @@
           sanitize = jitterbug pkgs {
             stdenv = sanitizeStdenv pkgs;
             sanitize = true;
+            # The sanitizers see the backend's C code, not the shaders nor
+            # lavapipe: HOST runs all of it, and clang has the parity runs.
+            vkSuite = "HOST";
           };
           # A shared library: its exports are exactly the header's functions
           # (tests/exports.cmake).

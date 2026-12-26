@@ -497,8 +497,8 @@ static void test_scale_lost(void)
         jb_result r = JB_OK;
         jb_context *jb;
 
+        /* a device of its own, as in test_depth_lost: for the pipelines */
         set_fault("vkQueueSubmit", skip, VK_LOST);
-        share_device();
         jb = create(0, &r);
         snprintf(what, sizeof what, "lost in jb_set_scale (submit %d): created", skip + 1);
         check(what, jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
@@ -531,8 +531,9 @@ static void test_depth_lost(void)
     jb_result r = JB_OK;
     jb_context *jb;
 
+    /* A device of its own: the depth pipelines made before the loss are the
+       context's, and it must destroy them. */
     set_fault("vkQueueSubmit", 1, VK_LOST);
-    share_device();
     jb = create(0, &r);
     check("lost in jb_set_depth_export: created", jb != NULL, 1);
     if (jb != NULL) {

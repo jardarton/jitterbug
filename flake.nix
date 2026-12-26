@@ -1689,12 +1689,13 @@
               tests.json
             file tools/jb-bench/jb-bench | grep -q 'ARM aarch64'
             ${noRebless}
-            # Under QEMU, some fifteen times slower than natively, what an
-            # architecture or its compiler could change: the stored hashes,
-            # the maths and the layouts. The whole suites run natively in
-            # hosted CI, gcc's on arm64 Linux and clang's on an arm64 Mac.
-            ctest --output-on-failure -j $NIX_BUILD_CORES --no-tests=error -R \
-              '^(determinism_threads|conformance_.*|isa|demo|demo_inflight|afterglow|first_light.*|console_scene.*|(friendly|sprite|draw3d)_scene|api_(golden.*|draw3d|files|png)|seed_.*|parity_(jbc|seed|fuzz_all).*|jb_bench_check.*|persp_exact|depth_exact|gte.*|geom_(float|pipeline|subdiv).*|raster_.*|soft_spans|hires_.*|abi_layout.*|exports.*)$'
+            # Under QEMU, some fifteen times slower than natively, without
+            # the long tests that compare the build with itself (parity,
+            # fuzzing, threads, tools): the stored hashes, the maths, the
+            # layouts and any new test are left. The whole suites run natively
+            # in hosted CI, gcc's on arm64 Linux and clang's on an arm64 Mac.
+            ctest --output-on-failure -j $NIX_BUILD_CORES --no-tests=error -E \
+              '^(parity_(depth|fuzz_(vram|draw|tex|lines|phase)).*|geom_parallel|split_fuzz|fuzz_.*|probe_.*|jb_view.*|placer|afterglow_4t|api_(projection|friendly|texture|records|inflight|debug)|.*_duplicate|demo_headless_cli|header_images)$'
           '';
           installPhase = ''
             mkdir -p $out

@@ -379,10 +379,9 @@ static JBI_ALWAYS_INLINE void shade(const jbi_vspan *c, const jbi_vbuf *b, const
 }
 
 /* Every variant a record can have (setup.c): textured, gouraud, raw, semi,
-   dithered. A raw texture has no colour to interpolate or dither, and a
-   flat untextured primitive is not dithered. */
+   dithered. A raw texture has no colour to interpolate or dither. */
 #define VARIANTS(X)                                                           \
-    X(0, 0, 0, 0, 0) X(0, 0, 0, 1, 0)                                         \
+    X(0, 0, 0, 0, 0) X(0, 0, 0, 0, 1) X(0, 0, 0, 1, 0) X(0, 0, 0, 1, 1)        \
     X(0, 1, 0, 0, 0) X(0, 1, 0, 0, 1) X(0, 1, 0, 1, 0) X(0, 1, 0, 1, 1)        \
     X(1, 0, 0, 0, 0) X(1, 0, 0, 0, 1) X(1, 0, 0, 1, 0) X(1, 0, 0, 1, 1)        \
     X(1, 0, 1, 0, 0) X(1, 0, 1, 1, 0)                                         \
@@ -514,7 +513,7 @@ static JBI_ALWAYS_INLINE void affine(const jbi_vspan *c, int y, int x, int x1, c
     X(D, 0, 1, 0, 0, N) X(D, 0, 1, 1, 0, N)                                   \
     X(D, 1, 0, 0, 0, N) X(D, 1, 0, 0, 1, N) X(D, 1, 0, 1, 0, N) X(D, 1, 0, 1, 1, N)
 #define AFFINE_VARIANTS(X, N)                                                 \
-    X(0, 0, 0, 0, 0, N) X(0, 0, 0, 1, 0, N)                                   \
+    X(0, 0, 0, 0, 0, N) X(0, 0, 0, 0, 1, N) X(0, 0, 0, 1, 0, N) X(0, 0, 0, 1, 1, N) \
     X(0, 1, 0, 0, 0, N) X(0, 1, 0, 0, 1, N) X(0, 1, 0, 1, 0, N) X(0, 1, 0, 1, 1, N) \
     TEXTURED(X, 4, N) TEXTURED(X, 8, N) TEXTURED(X, 15, N)
 
@@ -1003,6 +1002,7 @@ void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *
             for (j = 0; j < n; ++j)
                 line[i * n + j] = p[r->du > 0 ? j : n - 1 - j];
         }
+        jbi_v16_store(line + texels * n, jbi_v16_set1(0)); /* what a last block reads past them */
     } else if (d->depth != 0 && ty != *line_ty) {
         uint16_t uv[JBI_VRAM_W + 8], one[JBI_VRAM_W + 8];
 
@@ -1013,6 +1013,7 @@ void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *
             fetch(c, uv, one, texels);
             for (i = 0; i < texels; ++i) /* eight at once, n of them kept */
                 jbi_v16_store(line + i * n, jbi_v16_set1(one[i]));
+            jbi_v16_store(line + texels * n, jbi_v16_set1(0));
         }
         *line_ty = ty;
     }

@@ -927,6 +927,10 @@ static int create_device(jbi_vk_device *d, const jbi_allocator *alloc)
 
 int jbi_vk_device_faults(jbi_vk_device *d, const jbi_vk_options *opt)
 {
+#ifdef JBI_VK_FAULT_HOOK
+    d->nfaults = 0; /* not those of the shared device it is a copy of */
+    memset(d->fault_calls, 0, sizeof d->fault_calls);
+#endif
     if (opt != NULL && opt->faults != NULL && opt->nfaults > 0) {
 #ifdef JBI_VK_FAULT_HOOK
         for (int i = 0; i < opt->nfaults && i < JBI_VK_FAULTS; ++i)

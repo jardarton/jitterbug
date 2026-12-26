@@ -494,17 +494,29 @@ static void hgradient(int a0, int a1, int a2, const i64 *X, const i64 *Y, i64 ar
     *gy = ny * ((i64)1 << (GFRAC + 8)) * n / area;
 }
 
-/* A gradient per 1x pixel (under 2^46) as the step per scaled pixel, in
-   HF, rounded down: under 2^74 / n, so in 128 bits (CPU only). It is
-   floor(g 2^28 / n) without a 128-bit division (a library call where the
-   target has no such instruction, as WebAssembly): with g = q n + m,
-   0 <= m < n, that is q 2^28 + floor(m 2^28 / n), q 2^28 being whole. */
+/* Step per scaled pixel in HF, floor(g 2^28 / n), with |g| < 2^46.
+   For |g| < 2^31 use a reciprocal r = 2^62 / n rounded down for a
+   negative g, up (strictly) otherwise. Then g r / 2^34 differs from
+   g 2^28 / n by at least zero and less than 2^31 / 2^34 = 1/8.
+   Its floor is the same, since the original fractional part is at
+   most (n - 1) / n and n <= 8. */
 static jbi_w128 hstep(i64 g, int n)
 {
+    static const i64 recip[] = {
+        0, (i64)1 << 62, ((i64)1 << 62) / 2, ((i64)1 << 62) / 3, ((i64)1 << 62) / 4,
+        ((i64)1 << 62) / 5, ((i64)1 << 62) / 6, ((i64)1 << 62) / 7, ((i64)1 << 62) / 8};
     i64 q, m;
 
+    _Static_assert(JBI_MAX_SCALE == 8 && HF - GFRAC == 28, "hstep reciprocal");
     if (g == 0) /* as every attribute not interpolated */
         return jbi_w_words(jbi_w_from64(0));
+    if (g > -((i64)1 << 31) && g < ((i64)1 << 31)) {
+        i64 r = recip[n] + (g >= 0);
+
+        return jbi_w_words(jbi_w_sar(jbi_w_mul64(g, r), 34));
+    }
+    /* Steep precise triangles. Split g = q n + m, 0 <= m < n, to
+       avoid a 128-bit division. The step is under 2^74 / n. */
     q = jbi_w_floordiv64(g, n);
     m = g - q * n;
     return jbi_w_words(jbi_w_add(jbi_w_shl(jbi_w_from64(q), HF - GFRAC),

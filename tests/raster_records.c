@@ -992,6 +992,47 @@ static void persp_forms(int count)
     }
 }
 
+/* The precise vertices (0,0), (a,y), (a,y+1) in 1/256 pixels give
+   a doubled area a before scaling. With the third red value different
+   by d, the x gradient in GFRAC is trunc(-d y 2^20 / a). Vary both
+   signs across hstep's 2^31 boundary and through non-integral steps. */
+static void scaled_steps(void)
+{
+    static const int ys[] = {1, 31, 2047, 2048, 2049, 6143, 6144, 6145, 130816};
+    jbi_prim p = {0};
+    jbi_pass ps = {0};
+
+    p.kind = JBI_PRIM_TRI;
+    p.flags = JBI_F_GOURAUD;
+    p.clip_x1 = p.clip_y1 = 63;
+    for (int n = 2; n <= MAXN; ++n) {
+        ps.scale = n;
+        for (int a = 1; a <= 9; ++a) {
+            p.u.tri.qx[1] = p.u.tri.qx[2] = a;
+            for (size_t k = 0; k < sizeof ys / sizeof ys[0]; ++k) {
+                int y = ys[k];
+
+                p.u.tri.qy[1] = y;
+                p.u.tri.qy[2] = y + 1;
+                p.u.tri.v[1].y = p.u.tri.v[2].y = (y + 128) / 256;
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    int d = sign * (y == 130816 ? 255 : 1);
+                    i64 g = -(i64)d * y * ((i64)1 << 20) / a;
+                    jbi_i128 num = jbi_w_shl(jbi_w_from64(g), 28);
+                    jbi_w128 want = jbi_w_words(jbi_w_floordiv(num, jbi_w_from64(n)));
+                    jbi_htri_rec r;
+
+                    p.u.tri.v[0].r = p.u.tri.v[1].r = d < 0 ? -d : 0;
+                    p.u.tri.v[2].r = d > 0 ? d : 0;
+                    check(jbi_rec_htri(&r, &p, &ps) &&
+                              r.sx[0].lo == want.lo && r.sx[0].hi == want.hi,
+                          "scaled x step equals floor division", "hstep", a, sign * y);
+                }
+            }
+        }
+    }
+}
+
 int main(void)
 {
     static const Pass passes[] = {
@@ -1003,6 +1044,7 @@ int main(void)
     uint8_t *cols = malloc((size_t)JBI_VRAM_W * MAXN);
     size_t i;
 
+    scaled_steps();
     vram1 = malloc((size_t)JBI_VRAM_W * JBI_VRAM_H * 2);
     if (vram1 == NULL || hvram == NULL || cols == NULL)
         return 2;

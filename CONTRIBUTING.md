@@ -192,7 +192,7 @@ include/jitterbug.h     public C99/C++ API (the API reference)
 include/jitterbug_vk.h  public C99/C++ header for the optional Vulkan backend (jb_vulkan, device enumeration/selection)
 src/core/               context, GP0 state and command decode, backend interface, VRAM layout and placer
 src/raster/             shared per-primitive set-up records, wide-integer, perspective and depth helpers, queue policy
-src/soft/               software backend: 1x and scaled VRAMs, rasterisers, transfers, worker pool, scanout
+src/soft/               software backend: 1x and scaled VRAMs, rasterisers (scalar, and vector rows in vspan.c), transfers, worker pool, scanout
 src/vk/                 Vulkan compute backend (jitterbug_vk): entry.c, devices.c, stub.c (WebAssembly), dynlib.c, loader, device, 1x and scaled (2x–8x) VRAMs, transfers, drawing (draw.c, scaled.c, shaders/), bounded submissions, checkpoints, scanout
 src/geom/               GTE, deterministic float maths, 3D pipeline, screen-space splitter, scene state
 src/api/                jb_* entry points, 2D/3D friendly layer, bitmap font, .jbt/.jbm loaders

@@ -235,10 +235,12 @@ void persp_at_w(uint p, int frac, int x, int y, out int64_t res[5], out bool mpo
     // than sum a_ik <= 765 units of 2^-32, and its floor is N' unless its
     // fraction is within 765 of the next integer. There, and where a W_i
     // does not fit (some points outside the triangle), N' comes from N_k
-    // itself (persp_norm_exact): seldom, so for all in one loop apart.
+    // itself (persp_norm_exact), seldom. Not put off to a loop of its own
+    // over the k that need it: Intel's Windows driver lost its write to
+    // nn[k], and lavapipe never left such a loop (docs/determinism.md).
     int64_t nn[5];
     int wi[3];
-    uint wr[3], redo = 0u;
+    uint wr[3];
     bool fits = true;
 
     for (uint i = 0u; i < 3u; ++i) {
@@ -260,19 +262,7 @@ void persp_at_w(uint p, int frac, int x, int y, out int64_t res[5], out bool mpo
         nn[k] = int64_t(a0) * int64_t(wi[0]) + int64_t(a1) * int64_t(wi[1]) +
                 int64_t(a2) * int64_t(wi[2]) + int64_t(f >> 32);
         if (!fits || uint(f) >= 0xfffffd03u) // 2^32 - 765
-            redo |= 1u << k;
-    }
-    while (redo != 0u) {
-        int k = findLSB(redo);
-        int64_t v = persp_norm_exact(w, persp_attr(p, 0, k + 1), persp_attr(p, 1, k + 1),
-                                     persp_attr(p, 2, k + 1), s);
-
-        // Not nn[k] = v: Intel's Windows driver 101.2145 (UHD Graphics 630)
-        // loses that write, its index known only at run time.
-        for (int j = 0; j < 5; ++j)
-            if (j == k)
-                nn[j] = v;
-        redo &= redo - 1u;
+            nn[k] = persp_norm_exact(w, a0, a1, a2, s);
     }
     for (int k = 0; k < 5; ++k) {
         uint q = 0u;

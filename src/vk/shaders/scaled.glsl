@@ -13,18 +13,18 @@
 // their sub-texel. Dithering is by the 1x pixel, (x / n, y / n).
 
 // jbi_htri_rec's words (draw.c checks them).
-#define HT_SY 42u
-#define HT_LO 62u
-#define HT_HI 72u
-#define HT_AX 82u
-#define HT_AY 83u
-#define HT_TX 84u
-#define HT_TY 85u
-#define HT_MX 86u
-#define HT_MY 87u
-#define HT_BX 88u
-#define HT_BY 89u
-#define HT_CROSS 90u
+#define HT_SY 50u
+#define HT_LO 70u
+#define HT_HI 80u
+#define HT_AX 90u
+#define HT_AY 91u
+#define HT_TX 22u
+#define HT_TY 23u
+#define HT_MX 24u
+#define HT_MY 25u
+#define HT_BX 26u
+#define HT_BY 27u
+#define HT_CROSS 28u
 #define HT_A0 92u
 // The scaled pass's fixed point (setup.h, JBI_REC_HF).
 #define HF 40
@@ -264,7 +264,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
         st[k] = v[k];
         if (!(k < 3u ? gouraud : tdepth != 0u))
             continue;
-        st[k] = rec_w128(base, HT_SX + 4u * k);
+        st[k] = rec_w128(base, TRI_HEAD + 4u * k);
         v[k] = jbi_w2_add(jbi_w2_sar(jbi_w2_add(jbi_w2_mul32(st[k], dxq),
                                                 jbi_w2_mul32(rec_w128(base, HT_SY + 4u * k), dyq)),
                                      8),
@@ -291,7 +291,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
 // The scaled triangle at word base on row y, over the part starting at x0.
 // Affine: store_affine (draw.c) leaves RM_Q16 set where the scaled
 // values, including sub-texels, can be stepped exactly in 32 bits.
-// Otherwise use the original 128-bit planes, also kept for FORCE_WIDE.
+// Otherwise use the original 128-bit planes, also used for FORCE_WIDE.
 // Perspective-correct triangles take their own route at 40 bits.
 void apply_htri(uint base, int y, int x0)
 {
@@ -364,7 +364,7 @@ void apply_htri(uint base, int y, int x0)
     uint q[5], step[5];
     int low[5], high[5];
     for (uint k = 0u; k < 5u; ++k) {
-        uint a = base + HT_PERSP + k;
+        uint a = base + TRI_HEAD + k;
         step[k] = staging[a + 5u];
         q[k] = staging[a] + step[k] * uint(lo) + staging[a + 10u] * uint(y);
         low[k] = int(staging[a + 15u]);

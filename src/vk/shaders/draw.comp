@@ -162,8 +162,8 @@ const bool DEPTH = false;
 #endif
 // jbi_tri_rec's perspective record (draw.c checks it).
 #define TRI_PERSP 62u
-// jbi_htri_rec, also used by scaled.glsl
-#define HT_SX 22u
+// First plane after either triangle's draw state and edges.
+#define TRI_HEAD 30u
 #define HT_PERSP 98u
 
 // jbi_dither_matrix (src/soft/raster.c), row-major.
@@ -586,12 +586,12 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     xr = 0;
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return false;
-    int tx = rec_int(base, 54u), ty = rec_int(base, 55u);
-    int mx = rec_int(base, 56u), my = rec_int(base, 57u);
-    int bx = rec_int(base, 58u), by = rec_int(base, 59u);
+    int tx = rec_int(base, 22u), ty = rec_int(base, 23u);
+    int mx = rec_int(base, 24u), my = rec_int(base, 25u);
+    int bx = rec_int(base, 26u), by = rec_int(base, 27u);
     xl = edge_x(tx, ty, bx, by, y);
     xr = y < my ? edge_x(tx, ty, mx, my, y) : edge_x(mx, my, bx, by, y);
-    if (rec_int(base, 60u) < 0) { // cross: mid left of the long edge
+    if (rec_int(base, 28u) < 0) { // cross: mid left of the long edge
         int s = xl;
         xl = xr;
         xr = s;
@@ -616,9 +616,9 @@ uint64_t read_narrow(uint q, uint x, uint y)
 uint plane_offset(uint p, uint k)
 {
 #ifdef JB_SCALED
-    uint q = k == 0u ? p : p - HT_PERSP + HT_SX + (k - 1u) * 12u;
+    uint q = k == 0u ? p : p - HT_PERSP + TRI_HEAD + (k - 1u) * 12u;
 #else
-    uint q = p - TRI_PERSP + (k < 3u ? 22u + k * 9u : 61u + (k - 3u) * 9u);
+    uint q = p - TRI_PERSP + (k < 3u ? TRI_HEAD + k * 9u : 61u + (k - 3u) * 9u);
 #endif
     return q;
 }
@@ -827,8 +827,8 @@ void apply_tri(uint base, int y, int x0)
     // Expanding the signed step to Q32 is exact wherever another
     // pixel follows. Perspective segments set their own values.
     for (uint k = 0u; k < 5u; ++k) {
-        uint dx = staging[base + 27u + k], dy = staging[base + 32u + k];
-        uint a = staging[base + 22u + k] + dx * uint(lo) + dy * uint(y);
+        uint dx = staging[base + TRI_HEAD + 5u + k], dy = staging[base + TRI_HEAD + 10u + k];
+        uint a = staging[base + TRI_HEAD + k] + dx * uint(lo) + dy * uint(y);
 #ifdef JB_PERSP
         v[k] = persp ? jbi_w_from32(0) : int64_t(int(a)) * (1L << 16);
         step[k] = persp ? jbi_w_from32(0) : int64_t(int(dx)) * (1L << 16);

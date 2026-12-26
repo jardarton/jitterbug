@@ -218,16 +218,17 @@ typedef struct jbi_rec_draw {
     uint32_t zbits;         /* with JBI_RM_ZCONST, the depth written */
 } jbi_rec_draw;
 
-/* A triangle at 1x. 384 bytes. */
+/* A triangle at 1x. 384 bytes. Both passes keep the bounds and
+   edges first: Vulkan packs affine planes directly after them. */
 typedef struct jbi_tri_rec {
     jbi_rec_draw d;
+    int32_t tx, ty, mx, my, bx, by; /* vertices sorted by y: top, mid, bot */
+    int32_t cross;    /* -1: mid is left of the long edge top-bot */
+    int32_t pad;
     int64_t start[5]; /* r, g, b, u, v at vertex 0 plus half, FRAC bits */
     int64_t dx[5];    /* their gradients per pixel along x, FRAC bits */
     int64_t dy[5];    /* along y */
     int32_t ax, ay;   /* vertex 0 */
-    int32_t tx, ty, mx, my, bx, by; /* vertices sorted by y: top, mid, bot */
-    int32_t cross;    /* -1: mid is left of the long edge top-bot */
-    int32_t pad;
     jbi_persp_rec persp; /* with JBI_RM_PERSP */
 } jbi_tri_rec;
 
@@ -235,12 +236,12 @@ typedef struct jbi_tri_rec {
    pixels. */
 typedef struct jbi_htri_rec {
     jbi_rec_draw d;
-    jbi_w128 sx[5], sy[5]; /* steps of r, g, b, u, v per scaled pixel, HF */
-    int64_t lo[5], hi[5];  /* the ranges values are held to, HF */
-    int32_t ax, ay;
     int32_t tx, ty, mx, my, bx, by;
     int32_t cross;
     int32_t n;     /* the scale */
+    jbi_w128 sx[5], sy[5]; /* steps of r, g, b, u, v per scaled pixel, HF */
+    int64_t lo[5], hi[5];  /* the ranges values are held to, HF */
+    int32_t ax, ay;
     int32_t a0[5]; /* vertex 0's r, g, b, u, v */
     int32_t pad;
     jbi_persp_rec persp;

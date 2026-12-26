@@ -18,6 +18,11 @@
 
 enum {
     TRI_WORDS = sizeof(jbi_tri_rec) / 4,
+    /* Up to the affine planes, then five origins, x and y steps
+       and, scaled, five pairs of limits. */
+    TRI_HEAD = offsetof(jbi_tri_rec, start) / 4,
+    AFFINE_WORDS = TRI_HEAD + 3 * 5,
+    HAFFINE_WORDS = TRI_HEAD + 5 * 5,
     FILL_WORDS = sizeof(jbi_fill_rec) / 4,
     LINE_WORDS = sizeof(jbi_line_rec) / 4,
     RECT_WORDS = sizeof(jbi_rect_rec) / 4,
@@ -85,18 +90,18 @@ WORD(jbi_tri_rec, d.or_x, 17);
 WORD(jbi_tri_rec, d.and_y, 18);
 WORD(jbi_tri_rec, d.or_y, 19);
 WORD(jbi_tri_rec, d.clut, 20);
-WORD(jbi_tri_rec, start, 22);
-WORD(jbi_tri_rec, dx, 32);
-WORD(jbi_tri_rec, dy, 42);
-WORD(jbi_tri_rec, ax, 52);
-WORD(jbi_tri_rec, ay, 53);
-WORD(jbi_tri_rec, tx, 54);
-WORD(jbi_tri_rec, ty, 55);
-WORD(jbi_tri_rec, mx, 56);
-WORD(jbi_tri_rec, my, 57);
-WORD(jbi_tri_rec, bx, 58);
-WORD(jbi_tri_rec, by, 59);
-WORD(jbi_tri_rec, cross, 60);
+WORD(jbi_tri_rec, tx, 22);
+WORD(jbi_tri_rec, ty, 23);
+WORD(jbi_tri_rec, mx, 24);
+WORD(jbi_tri_rec, my, 25);
+WORD(jbi_tri_rec, bx, 26);
+WORD(jbi_tri_rec, by, 27);
+WORD(jbi_tri_rec, cross, 28);
+WORD(jbi_tri_rec, start, 30);
+WORD(jbi_tri_rec, dx, 40);
+WORD(jbi_tri_rec, dy, 50);
+WORD(jbi_tri_rec, ax, 60);
+WORD(jbi_tri_rec, ay, 61);
 WORD(jbi_line_rec, c, 22);
 WORD(jbi_line_rec, cs, 28);
 WORD(jbi_line_rec, ax, 34);
@@ -139,20 +144,20 @@ _Static_assert(sizeof(jbi_tri_rec) % 4 == 0 && sizeof(jbi_fill_rec) % 4 == 0 &&
                    sizeof(jbi_line_rec) % 4 == 0 && sizeof(jbi_rect_rec) % 4 == 0,
                "whole words");
 /* scaled.glsl's (its draw state as the triangle's) */
-WORD(jbi_htri_rec, sx, 22);
-WORD(jbi_htri_rec, sy, 42);
-WORD(jbi_htri_rec, lo, 62);
-WORD(jbi_htri_rec, hi, 72);
-WORD(jbi_htri_rec, ax, 82);
-WORD(jbi_htri_rec, ay, 83);
-WORD(jbi_htri_rec, tx, 84);
-WORD(jbi_htri_rec, ty, 85);
-WORD(jbi_htri_rec, mx, 86);
-WORD(jbi_htri_rec, my, 87);
-WORD(jbi_htri_rec, bx, 88);
-WORD(jbi_htri_rec, by, 89);
-WORD(jbi_htri_rec, cross, 90);
-WORD(jbi_htri_rec, n, 91);
+WORD(jbi_htri_rec, tx, 22);
+WORD(jbi_htri_rec, ty, 23);
+WORD(jbi_htri_rec, mx, 24);
+WORD(jbi_htri_rec, my, 25);
+WORD(jbi_htri_rec, bx, 26);
+WORD(jbi_htri_rec, by, 27);
+WORD(jbi_htri_rec, cross, 28);
+WORD(jbi_htri_rec, n, 29);
+WORD(jbi_htri_rec, sx, 30);
+WORD(jbi_htri_rec, sy, 50);
+WORD(jbi_htri_rec, lo, 70);
+WORD(jbi_htri_rec, hi, 80);
+WORD(jbi_htri_rec, ax, 90);
+WORD(jbi_htri_rec, ay, 91);
 WORD(jbi_htri_rec, a0, 92);
 WORD(jbi_htri_rec, persp, 98);
 WORD(jbi_rect_rec, n, 28);
@@ -507,7 +512,7 @@ static JBI_ALWAYS_INLINE uint32_t htri_blocks(const uint32_t *rec, const blocks 
 {
     jbi_htri_rec t;
 
-    memcpy(&t, rec, sizeof t);
+    memcpy(&t, rec, TRI_HEAD * 4);
     return tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 1, o, out);
 }
 
@@ -653,7 +658,7 @@ static void rec_blocks(const uint32_t *rec, int n, const blocks *o)
     } else if (n == 1) {
         jbi_tri_rec t;
 
-        memcpy(&t, rec, sizeof t);
+        memcpy(&t, rec, TRI_HEAD * 4);
         tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 0, o, NULL);
     } else {
         htri_blocks(rec, o, NULL);
@@ -808,11 +813,11 @@ static void store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
     rec[(scaled ? 98 : 62) + 33] = (uint32_t)narrow;
     jbi_persp_planes(&pp, pr);
     for (int k = 0; k <= pp.count; ++k) {
-        /* Scaled: W in words 98..109, N in sx through hi (22..81).
-           At 1x: W, U, V in 22..48 and R, G, B in 61..87, from the
-           padding after cross up to the count. */
-        int off = scaled ? (k == 0 ? 98 : 22 + (k - 1) * 12)
-                         : (k < 3 ? 22 + k * 9 : 61 + (k - 3) * 9);
+        /* Scaled: W in words 98..109, N in sx through hi (30..89).
+           At 1x: W, U, V in 30..56 and R, G, B in 61..87, from ay
+           up to the count. */
+        int off = scaled ? (k == 0 ? 98 : TRI_HEAD + (k - 1) * 12)
+                         : (k < 3 ? TRI_HEAD + k * 9 : 61 + (k - 3) * 9);
 
         store_plane(rec + off, &pp, k, scaled, narrow);
     }
@@ -835,12 +840,18 @@ static void store_depth(uint32_t *dst, jbi_depth_rec *z, int scaled)
     store_plane(dst, &pp, 0, scaled, 0);
 }
 
-static void store_tri(uint32_t *rec, const jbi_tri_rec *r)
+/* The short records end after the packed planes. Preserve the full
+   length before an interpolated depth part at its fixed offset. */
+static uint32_t store_tri(uint32_t *rec, const jbi_tri_rec *r)
 {
-    memcpy(rec, r, sizeof *r);
-    if (r->d.mode & JBI_RM_PERSP)
+    if (r->d.mode & JBI_RM_PERSP) {
+        memcpy(rec, r, sizeof *r);
         store_planes(rec, &r->persp, 0);
-    else {
+        return TRI_WORDS;
+    } else {
+        uint32_t words = r->d.mode & JBI_RM_ZINTERP ? TRI_WORDS : AFFINE_WORDS;
+
+        memcpy(rec, r, words * 4);
         /* The Q32 start and both gradients are multiples of 2^20.
            Pack the plane in Q16 at (0, 0), modulo 2^32. At a covered
            pixel the exact affine value is in [0,255] plus a half and
@@ -853,10 +864,11 @@ static void store_tri(uint32_t *rec, const jbi_tri_rec *r)
             uint32_t dy = (uint32_t)((uint64_t)r->dy[k] >> 16);
             uint32_t start = (uint32_t)((uint64_t)r->start[k] >> 16);
 
-            rec[22 + k] = start - dx * (uint32_t)r->ax - dy * (uint32_t)r->ay;
-            rec[27 + k] = dx;
-            rec[32 + k] = dy;
+            rec[TRI_HEAD + k] = start - dx * (uint32_t)r->ax - dy * (uint32_t)r->ay;
+            rec[TRI_HEAD + 5 + k] = dx;
+            rec[TRI_HEAD + 10 + k] = dy;
         }
+        return words;
     }
 }
 
@@ -899,8 +911,7 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
          * the record (a set-up that failed above fails here first) */
         if (!jbi_rec_tri_z(&z, &r, &q, &ps)) {
             r.d.mode &= ~JBI_RM_ZINTERP;
-            store_tri(rec, &r);
-            return TRI_WORDS;
+            return store_tri(rec, &r);
         }
         store_tri(rec, &r);
         if (r.d.mode & JBI_RM_PERSP)
@@ -912,7 +923,7 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
 }
 
 /*
- * A compact scaled affine plane in the unused perspective record.
+ * Compact scaled affine planes in place of the wide ones.
  * Work in sub-texels for all five attributes. For a Q12 gradient g
  * and a Q40 step s = floor(g 2^28 / n), n s = g 2^28 - r, 0 <= r < n.
  * If C is n times the Q40 value at (0, 0), the value at (x, y) is
@@ -959,13 +970,24 @@ static int store_affine(uint32_t *out, const jbi_htri_rec *r)
     return 1;
 }
 
-static void store_htri(uint32_t *rec, const jbi_htri_rec *r)
+static uint32_t store_htri(uint32_t *rec, const jbi_htri_rec *r, int force_wide)
 {
-    memcpy(rec, r, sizeof *r);
-    if (r->d.mode & JBI_RM_PERSP)
+    if (r->d.mode & JBI_RM_PERSP) {
+        memcpy(rec, r, sizeof *r);
         store_planes(rec, &r->persp, 1);
-    else if ((r->d.mode & JBI_RM_Q16) && !store_affine(rec + 98, r))
-        rec[1] &= ~(uint32_t)JBI_RM_Q16;
+        return HTRI_WORDS;
+    }
+    if ((r->d.mode & JBI_RM_Q16) && !force_wide) {
+        uint32_t words = r->d.mode & JBI_RM_ZINTERP ? HTRI_WORDS : HAFFINE_WORDS;
+
+        memcpy(rec, r, words * 4);
+        if (store_affine(rec + TRI_HEAD, r))
+            return words;
+    }
+    /* Restore any steps overwritten before a varying borrow. */
+    memcpy(rec, r, sizeof *r);
+    rec[1] &= ~(uint32_t)JBI_RM_Q16;
+    return HTRI_WORDS;
 }
 
 /* The same in the scaled pass, above 1x. */
@@ -1010,10 +1032,9 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
          * the record (a set-up that failed above fails here first) */
         if (!jbi_rec_htri_z(&z, &r, &q, &ps)) {
             r.d.mode &= ~JBI_RM_ZINTERP;
-            store_htri(rec, &r);
-            return HTRI_WORDS;
+            return store_htri(rec, &r, s->force_wide);
         }
-        store_htri(rec, &r);
+        store_htri(rec, &r, s->force_wide);
         if (r.d.mode & JBI_RM_PERSP)
             depth_share(s, &z, &r.persp);
         store_depth(rec + HTRI_WORDS, &z, 1);

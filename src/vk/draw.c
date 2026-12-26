@@ -32,6 +32,7 @@ enum {
     HLINE_WORDS = sizeof(jbi_hline_rec) / 4,
     /* Depth export's parts after a record with JBI_RM_ZINTERP (setup.h):
        a triangle's, a line's. */
+    ZD_SHIFT = 16, /* triangle depth offset in the high half of mode */
     ZD_N = 0,
     ZD_LO = 2,
     ZD_HI = 3,
@@ -56,8 +57,7 @@ enum {
 
 /* draw.comp reads the records by these word offsets and kinds; and its
    depth parts (depth.glsl, draw.comp's "Depth") after them. */
-_Static_assert(TRI_WORDS == 96 && HTRI_WORDS == 132 && LINE_WORDS == 42 && HLINE_WORDS == 42,
-               "draw.comp: TRI_Z, HTRI_Z, LINE_Z");
+_Static_assert(LINE_WORDS == 42 && HLINE_WORDS == 42, "draw.comp: LINE_Z");
 _Static_assert(offsetof(jbi_rec_draw, zbits) == 21 * 4, "draw.comp: REC_ZBITS");
 _Static_assert(offsetof(jbi_depth_line, n) == 0 && offsetof(jbi_depth_line, za) == 2 * 4 &&
                    offsetof(jbi_depth_line, zb) == 3 * 4 && offsetof(jbi_depth_line, den) == 4 * 4 &&
@@ -193,6 +193,7 @@ _Static_assert(sizeof(jbi_hline_rec) <= sizeof(jbi_htri_rec) &&
                    sizeof(jbi_rect_rec) <= sizeof(jbi_htri_rec) &&
                    sizeof(jbi_fill_rec) <= sizeof(jbi_htri_rec),
                "a triangle's record is the largest scaled");
+_Static_assert(TRI_WORDS < 32768 && HTRI_WORDS < 32768, "the depth offset fits above mode");
 _Static_assert(ZLINE_WORDS <= ZTRI_WORDS, "a line's depth part fits the same bound");
 _Static_assert(JBI_VK_RECS == 2 * JBI_VK_QUEUE_MAX, "a record a pass");
 
@@ -821,15 +822,17 @@ static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
    depth's W, the shader can take both from one normalisation.
    Store k + 1 then. Otherwise store zero and append depth's own
    plane, including where the pipeline disables sharing. */
-static uint32_t store_depth(const jbi_vk *s, uint32_t *dst, const jbi_depth_rec *z,
-                            const jbi_persp_rec *persp, int scaled)
+static uint32_t store_depth(const jbi_vk *s, uint32_t *rec, uint32_t words,
+                            const jbi_depth_rec *z, const jbi_persp_rec *persp, int scaled)
 {
     jbi_i128 n = jbi_w_value(z->n);
     int shift = jbi_w_bitlen(n) - 40;
     uint64_t top = shift >= 0 ? jbi_w_shr_lo(n, shift) : jbi_w_lo(n) << -shift;
+    uint32_t *dst = rec + words;
     int share = 0;
     jbi_persp pp;
 
+    rec[1] |= words << ZD_SHIFT;
     if (persp != NULL && !s->no_depth_share && jbi_vk_can_share_depth(&s->dev, scaled))
         share = 1 + jbi_depth_share_shift(z, persp);
     memcpy(dst + ZD_N, &top, sizeof top);
@@ -839,27 +842,20 @@ static uint32_t store_depth(const jbi_vk *s, uint32_t *dst, const jbi_depth_rec 
     dst[ZD_C] = (uint32_t)(z->c - shift);
     dst[ZD_SHARE] = (uint32_t)share;
     if (share)
-        return ZD_W;
+        return words + ZD_W;
     jbi_persp_planes(&pp, &z->w);
     store_plane(dst + ZD_W, &pp, 0, scaled, 0);
-    return ZD_W + (scaled ? 12 : 9);
+    return words + ZD_W + (scaled ? 12 : 9);
 }
 
-/* The short records end after the packed planes. Preserve the full
-   length before an interpolated depth part at its fixed offset. */
+/* Append any depth part immediately after the packed planes. */
 static uint32_t store_tri(uint32_t *rec, const jbi_tri_rec *r)
 {
     if (r->d.mode & JBI_RM_PERSP) {
-        int depth = r->d.mode & JBI_RM_ZINTERP;
-        uint32_t words;
-
-        memcpy(rec, r, depth ? sizeof *r : TRI_HEAD * 4);
-        words = store_planes(rec, &r->persp, 0);
-        return depth ? TRI_WORDS : words;
+        memcpy(rec, r, TRI_HEAD * 4);
+        return store_planes(rec, &r->persp, 0);
     } else {
-        uint32_t words = r->d.mode & JBI_RM_ZINTERP ? TRI_WORDS : AFFINE_WORDS;
-
-        memcpy(rec, r, words * 4);
+        memcpy(rec, r, TRI_HEAD * 4);
         /* The Q32 start and both gradients are multiples of 2^20.
            Pack the plane in Q16 at (0, 0), modulo 2^32. At a covered
            pixel the exact affine value is in [0,255] plus a half and
@@ -876,7 +872,7 @@ static uint32_t store_tri(uint32_t *rec, const jbi_tri_rec *r)
             rec[TRI_HEAD + 5 + k] = dx;
             rec[TRI_HEAD + 10 + k] = dy;
         }
-        return words;
+        return AFFINE_WORDS;
     }
 }
 
@@ -921,9 +917,8 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
             r.d.mode &= ~JBI_RM_ZINTERP;
             return store_tri(rec, &r);
         }
-        store_tri(rec, &r);
-        return TRI_WORDS + store_depth(s, rec + TRI_WORDS, &z,
-                                       r.d.mode & JBI_RM_PERSP ? &r.persp : NULL, 0);
+        return store_depth(s, rec, store_tri(rec, &r), &z,
+                           r.d.mode & JBI_RM_PERSP ? &r.persp : NULL, 0);
     }
     return 0;
 }
@@ -979,19 +974,13 @@ static int store_affine(uint32_t *out, const jbi_htri_rec *r)
 static uint32_t store_htri(uint32_t *rec, const jbi_htri_rec *r, int force_wide)
 {
     if (r->d.mode & JBI_RM_PERSP) {
-        int depth = r->d.mode & JBI_RM_ZINTERP;
-        uint32_t words;
-
-        memcpy(rec, r, depth ? sizeof *r : TRI_HEAD * 4);
-        words = store_planes(rec, &r->persp, 1);
-        return depth ? HTRI_WORDS : words;
+        memcpy(rec, r, TRI_HEAD * 4);
+        return store_planes(rec, &r->persp, 1);
     }
     if ((r->d.mode & JBI_RM_Q16) && !force_wide) {
-        uint32_t words = r->d.mode & JBI_RM_ZINTERP ? HTRI_WORDS : HAFFINE_WORDS;
-
-        memcpy(rec, r, words * 4);
+        memcpy(rec, r, HAFFINE_WORDS * 4);
         if (store_affine(rec + TRI_HEAD, r))
-            return words;
+            return HAFFINE_WORDS;
     }
     /* Restore any steps overwritten before a varying borrow. */
     memcpy(rec, r, sizeof *r);
@@ -1043,9 +1032,8 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
             r.d.mode &= ~JBI_RM_ZINTERP;
             return store_htri(rec, &r, s->force_wide);
         }
-        store_htri(rec, &r, s->force_wide);
-        return HTRI_WORDS + store_depth(s, rec + HTRI_WORDS, &z,
-                                        r.d.mode & JBI_RM_PERSP ? &r.persp : NULL, 1);
+        return store_depth(s, rec, store_htri(rec, &r, s->force_wide), &z,
+                           r.d.mode & JBI_RM_PERSP ? &r.persp : NULL, 1);
     }
     return 0;
 }
@@ -1187,7 +1175,7 @@ static uint64_t tiled_weight(const jbi_vk *s, const uint32_t *rec, int scaled)
     if (persp)
         w = tiled_span_weight((int)rec[TRI_HEAD + 1]);
     if (zinterp) {
-        const uint32_t *z = rec + (scaled ? HTRI_WORDS : TRI_WORDS);
+        const uint32_t *z = rec + (rec[1] >> ZD_SHIFT);
 
         if (persp && z[ZD_SHARE])
             w += (w + 3) / 4;

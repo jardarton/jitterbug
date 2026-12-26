@@ -273,7 +273,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
     // by depth segments where it has depths (apply_tri)
     for (int x = lo; x < hi;) {
         if (zon)
-            depth_segment(base + HTRI_Z, y, xl, xr, x, next, held, z);
+            depth_segment(tri_depth(base, mode), y, xl, xr, x, next, held, z);
         for (int stop = zon ? min(next, hi) : hi; x < stop; ++x) {
             // held to [lo_k, hi_k] (lo_k <= hi_k)
             for (uint k = 0u; k < 5u; ++k)
@@ -317,7 +317,7 @@ void apply_htri(uint base, int y, int x0)
     int fc[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u)); // flat
     // its depths interpolated where any pixel may take one (apply_tri)
     bool zon = DEPTH && (mode & RM_ZINTERP) != 0u && (textured || (mode & RM_SEMI) == 0u);
-    int zfrac = zon ? rec_int(base + HTRI_Z, ZD_FRAC) : 0;
+    int zfrac = zon ? rec_int(tri_depth(base, mode), ZD_FRAC) : 0;
     uint last_uv = ~0u, last_texel = 0u;
     zrun z = zrun(0u, 0u, 0);
     bool held = false;
@@ -339,7 +339,7 @@ void apply_htri(uint base, int y, int x0)
 
         for (int x = lo; x < hi;) {
             persp_segment(base + TRI_HEAD, HF, y, xl, xr, x, pv, pst, next, held, ends,
-                          base + HTRI_Z, zon, z);
+                          tri_depth(base, mode), zon, z);
             for (int stop = min(next, hi); x < stop; ++x) {
                 htri_pixel_hf(base, x, y, x0, pv, fc, mode, gouraud, tdepth, semi_mode, set_mask,
                               zon, z.v, zfrac, last_uv, last_texel);
@@ -372,7 +372,7 @@ void apply_htri(uint base, int y, int x0)
     }
     for (int x = lo; x < hi;) {
         if (zon)
-            depth_segment(base + HTRI_Z, y, xl, xr, x, next, held, z);
+            depth_segment(tri_depth(base, mode), y, xl, xr, x, next, held, z);
         for (int stop = zon ? min(next, hi) : hi; x < stop; ++x) {
             int val[5];
             for (uint k = 0u; k < 5u; ++k) {

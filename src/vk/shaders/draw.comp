@@ -356,14 +356,18 @@ int segment_start(int xl, int x)
     return xl + int((uint(x - xl) * pc.span_rcp) >> 19) * pc.span;
 }
 
+// The high half of a triangle's mode holds the word offset of
+// its depth part where RM_ZINTERP is set (draw.c, ZD_SHIFT).
+uint tri_depth(uint base, uint mode)
+{
+    return base + (mode >> 16);
+}
+
 #ifdef JB_DEPTH_EXPORT
 
-// The words of a record's depth part (draw.c checks them): after a
-// triangle's record (TRI_Z, HTRI_Z) the numerator, limits, scale,
+// After a triangle's planes come the numerator, limits, scale,
 // shift and sharing flag from store_depth, then W only if needed.
 // After a line's record (LINE_Z), a jbi_depth_line.
-#define TRI_Z 96u
-#define HTRI_Z 132u
 #define LINE_Z 42u
 #define ZD_N 0u
 #define ZD_LO 2u
@@ -563,8 +567,6 @@ bool depth_line_bits(uint base, uint tail, int f, out uint z)
 // Without JB_DEPTH_EXPORT (above): what the drawing functions name, never
 // reached (DEPTH is false).
 #define LINE_Z 42u
-#define TRI_Z 96u
-#define HTRI_Z 132u
 #define ZD_FRAC 4u
 #define DEPTH_FAR 0x7f800000u
 #define ZD_SHARE 6u
@@ -818,7 +820,7 @@ void apply_tri(uint base, int y, int x0)
     bool zon = DEPTH && (mode & RM_ZINTERP) != 0u && (textured || (mode & RM_SEMI) == 0u);
     bool held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
-    int zfrac = zon ? rec_int(base + TRI_Z, ZD_FRAC) : 0;
+    int zfrac = zon ? rec_int(tri_depth(base, mode), ZD_FRAC) : 0;
 #ifdef JB_PERSP
     int64_t v[5], step[5];
     uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u); // zeroed as in persp_segment
@@ -852,11 +854,11 @@ void apply_tri(uint base, int y, int x0)
 #ifdef JB_PERSP
         if (persp)
             persp_segment(base + TRI_HEAD, 32, y, xl, xr, x, v, step, next, held, ends,
-                          base + TRI_Z, zon, z);
+                          tri_depth(base, mode), zon, z);
         else
 #endif
         if (zon)
-            depth_segment(base + TRI_Z, y, xl, xr, x, next, held, z);
+            depth_segment(tri_depth(base, mode), y, xl, xr, x, next, held, z);
         for (int stop = persp || zon ? min(next, hi) : hi; x < stop; ++x) {
             uint i = uint(x - x0), dst = px_get(i);
 

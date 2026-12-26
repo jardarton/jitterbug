@@ -826,20 +826,13 @@ static void pass_scaled(const jbi_vk *s, jbi_pass *ps)
    With it removed, at a covered pixel W < 2^20 * 2^62 (the doubled
    area times the largest depth product), N <= 255 W. The low 96 bits
    suffice. Depth export's W, with smaller products, fits too. */
-static JBI_ALWAYS_INLINE void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled,
-                                          int narrow)
+static JBI_ALWAYS_INLINE void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled)
 {
     jbi_i128 a = jbi_w_sub(pp->a[k], jbi_w_mul32(pp->gx[k], pp->xa));
     jbi_i128 c = jbi_w_sub(a, jbi_w_mul32(pp->gy[k], pp->ya));
     jbi_w128 plane[3] = {jbi_w_words(c), jbi_w_words(pp->gx[k]), jbi_w_words(pp->gy[k])};
 
-    if (narrow) {
-        for (int i = 0; i < 3; ++i) {
-            uint64_t v = jbi_w2_shr(plane[i], 8).lo;
-
-            memcpy(dst + 2 * i, &v, sizeof v);
-        }
-    } else if (scaled) {
+    if (scaled) {
         memcpy(dst, plane, sizeof plane);
     } else {
         for (int i = 0; i < 3; ++i) {
@@ -858,16 +851,28 @@ static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
     int narrow = jbi_persp_fits64(pr);
     uint32_t head = scaled ? HTRI_HEAD : TRI_HEAD;
     uint32_t words = head + PERSP_HEAD;
-    uint32_t stride = narrow ? 6 : scaled ? 12 : 9;
 
     rec[head] = (uint32_t)pr->count;
     rec[head + 1] = (uint32_t)pr->span;
     memcpy(rec + head + 2, pr->attr, sizeof pr->attr);
     rec[head + 7] = (uint32_t)narrow;
+    if (narrow) {
+        jbi_persp_weights64 w;
+
+        jbi_persp_weights(&w, pr, -pr->xa, -pr->ya);
+        for (int k = 0; k <= pr->count; ++k) {
+            uint64_t v[3];
+
+            jbi_persp_plane64(v, v + 1, v + 2, &w, pr, k);
+            memcpy(rec + words, v, sizeof v);
+            words += 6;
+        }
+        return words;
+    }
     jbi_persp_planes(&pp, pr);
     for (int k = 0; k <= pp.count; ++k) {
-        store_plane(rec + words, &pp, k, scaled, narrow);
-        words += stride;
+        store_plane(rec + words, &pp, k, scaled);
+        words += scaled ? 12 : 9;
     }
     return words;
 }
@@ -908,7 +913,7 @@ static uint32_t store_depth(const jbi_vk *s, uint32_t *rec, uint32_t words,
         dst[ZD_C] = (uint32_t)(z->c - shift + drop);
         return words + ZD_W + 6;
     }
-    store_plane(dst + ZD_W, &pp, 0, scaled, 0);
+    store_plane(dst + ZD_W, &pp, 0, scaled);
     return words + ZD_W + (scaled ? 12 : 9);
 }
 

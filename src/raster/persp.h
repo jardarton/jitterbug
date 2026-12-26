@@ -223,8 +223,53 @@ static inline int jbi_persp_fits64(const jbi_persp_rec *pr)
         lo = z < lo ? z : lo;
         hi = z > hi ? z : hi;
     }
-    return jbi_w_bitlen(jbi_w_mul64(lo, area)) >= 39 &&
-           jbi_w_bitlen(jbi_w_mul64(hi, area)) <= 64;
+    return jbi_w_words(jbi_w_mul64(hi, area)).hi == 0 &&
+           jbi_w_lo(jbi_w_mul64(lo, area)) >= (UINT64_C(1) << 38);
+}
+
+/* Form the compact planes directly. A step contains a factor 256,
+   so divide it before multiplying. A weight at the origin can have
+   any low byte. Split it as 256 h + l, 0 <= l < 256, and account for
+   the carry out of the low bytes once per attribute. All the other
+   sums and products need only the low 64 bits, including when a
+   weight is negative. */
+typedef struct jbi_persp_weights64 {
+    uint64_t h[3], gx[3], gy[3];
+    uint32_t l[3];
+} jbi_persp_weights64;
+
+/* dx and dy from the anchor to the origin of the planes. */
+static inline void jbi_persp_weights(jbi_persp_weights64 *w, const jbi_persp_rec *r,
+                                     int dx, int dy)
+{
+    for (int i = 0; i < 3; ++i) {
+        int64_t d = r->d0[i] + r->ddx[i] * dx + r->ddy[i] * dy;
+        jbi_w128 v = jbi_w_words(jbi_w_mul64(r->zeta[i], d));
+
+        w->h[i] = jbi_w2_shr(v, 8).lo;
+        w->l[i] = (uint32_t)(v.lo & 255);
+        w->gx[i] = (uint64_t)r->zeta[i] * (uint64_t)jbi_w_sar64(r->ddx[i], 8);
+        w->gy[i] = (uint64_t)r->zeta[i] * (uint64_t)jbi_w_sar64(r->ddy[i], 8);
+    }
+}
+
+static inline void jbi_persp_plane64(uint64_t *a, uint64_t *gx, uint64_t *gy,
+                                     const jbi_persp_weights64 *w, const jbi_persp_rec *r, int k)
+{
+    uint64_t high = 0, x = 0, y = 0;
+    uint32_t low = 0;
+
+    for (int i = 0; i < 3; ++i) {
+        uint32_t c = (uint32_t)jbi_persp_rec_attr(r, i, k);
+
+        high += c * w->h[i];
+        low += c * w->l[i];
+        x += c * w->gx[i];
+        y += c * w->gy[i];
+    }
+    *a = high + (low >> 8);
+    *gx = x;
+    *gy = y;
 }
 
 /* The record expanded into planes: w_i's at the anchor and per pixel,

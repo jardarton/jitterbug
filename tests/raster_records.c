@@ -987,6 +987,42 @@ static void footprints(const Pass *ps, int count, uint16_t *hvram, uint8_t *cols
     free(before);
 }
 
+/* Check both origins, even for triangles whose full range does not
+   fit. The low 64 bits of each coefficient must still agree. */
+static void compact_planes(const jbi_persp_rec *r, const jbi_persp *pp, int x, int y)
+{
+    jbi_persp_weights64 w;
+    jbi_i128 row[6], pt[6];
+
+    jbi_persp_weights(&w, r, x - r->xa, y - r->ya);
+    jbi_persp_row(pp, y, row);
+    jbi_persp_point(pp, row, x, pt);
+    for (int k = 0; k <= r->count; ++k) {
+        uint64_t a, gx, gy;
+
+        jbi_persp_plane64(&a, &gx, &gy, &w, r, k);
+        check(a == jbi_w2_shr(jbi_w_words(pt[k]), 8).lo &&
+                  gx == jbi_w2_shr(jbi_w_words(pp->gx[k]), 8).lo &&
+                  gy == jbi_w2_shr(jbi_w_words(pp->gy[k]), 8).lo,
+              "compact plane agrees with shifted full plane", "persp", x, y);
+    }
+}
+
+static void compact_bounds(void)
+{
+    jbi_persp_rec r = {0};
+
+    r.d0[1] = 1 << 20;
+    r.zeta[0] = r.zeta[1] = INT64_C(1) << 18;
+    r.zeta[2] = (INT64_C(1) << 44) - 1;
+    check(jbi_persp_fits64(&r), "both compact bounds met", "persp", 0, 0);
+    --r.zeta[1];
+    check(!jbi_persp_fits64(&r), "too few bits in W", "persp", 0, 0);
+    ++r.zeta[1];
+    ++r.zeta[2];
+    check(!jbi_persp_fits64(&r), "too many bits in W", "persp", 0, 0);
+}
+
 /* The record's direct evaluation against soft's planes, far and near. */
 static void persp_forms(int count)
 {
@@ -1007,6 +1043,8 @@ static void persp_forms(int count)
         if (!jbi_persp_rec_setup(&r, &p, X, Y, (int)(next() & 1), 8))
             continue;
         jbi_persp_planes(&pp, &r);
+        compact_planes(&r, &pp, r.xa, r.ya);
+        compact_planes(&r, &pp, 0, 0);
         for (j = 0; j < 40; ++j) {
             int reach = j < 20 ? 64 : j < 36 ? 1 << 16 : (1 << 24) - 1;
             int x = r.xa + range(-reach, reach), y = r.ya + range(-reach, reach);
@@ -1095,6 +1133,7 @@ int main(void)
         bounds(&passes[i], 1500, hvram, cols);
         footprints(&passes[i], 600, hvram, cols);
     }
+    compact_bounds();
     persp_forms(3000);
     printf("closed forms: %lld triangles drawn (%lld wide), %lld drawing nothing; pixels "
            "compared: %lld affine 1x, %lld narrow, %lld wide, %lld perspective\n",

@@ -2708,6 +2708,28 @@ static void test_persp_extremes(void)
                 both_submit(&p);
                 compare_flushed("1x perspective planes above 64 bits");
             }
+            /* |D| = 2^32 in 1/256 pixel units. The smallest depth
+               products straddle W = 2^38, the largest W = 2^64.
+               Check each draw before the next one overwrites it. */
+            for (int i = 0; i < 4; ++i) {
+                static const int z[][3] = {{7, 8, 9}, {8, 8, 9}, {65535, 65535, 65534},
+                                           {65536, 65536, 65534}};
+                const int uv[6] = {255, 7, 33, 230, 104, 111};
+                const int v[6] = {21, 33, 277, 33, 21, 289};
+                jbi_prim p;
+
+                tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_GOURAUD | JBI_F_PERSP);
+                for (int k = 0; k < 3; ++k) {
+                    p.u.tri.z[k] = z[i][k];
+                    p.u.tri.pattr[k][k + 2] = 255;
+                }
+                p.clip_x0 = 30;
+                p.clip_x1 = 187;
+                p.clip_y0 = 40;
+                p.clip_y1 = 75;
+                both_submit(&p);
+                compare_flushed("1x perspective plane width cutoff");
+            }
         }
         vk->destroy(vk);
         soft->destroy(soft);

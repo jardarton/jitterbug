@@ -127,6 +127,7 @@ WORD(jbi_persp_rec, ya, 25);
 WORD(jbi_persp_rec, count, 26);
 WORD(jbi_persp_rec, span, 27);
 WORD(jbi_persp_rec, attr, 28);
+WORD(jbi_persp_rec, pad, 33);
 _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,
                "draw.comp: the kinds");
@@ -804,19 +805,50 @@ static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *
     }
 }
 
+/* Within a triangle the three weights |D_i| sum to |D|. Therefore W
+   is in [lo, hi] |D| where lo and hi bound |zeta_i|. Use 64 bits if
+   2^38 <= W < 2^64. Every gradient contains a factor 256. Dropping
+   the low eight bits of the constant and dividing the gradients by
+   256 then gives floor(P / 256) exactly, even for negative coefficients.
+   For each covered endpoint, 0 <= N <= 255 W, so all these values
+   fit, and the normalising right shift (bitlen(W) - 31) would have
+   discarded at least these bits anyway. */
+static int narrow_planes(const jbi_persp_rec *pr)
+{
+    int64_t area = pr->d0[0] + pr->d0[1] + pr->d0[2];
+    int64_t lo = INT64_MAX, hi = 0;
+
+    if (area < 0)
+        area = -area;
+    for (int i = 0; i < 3; ++i) {
+        int64_t z = pr->zeta[i] < 0 ? -pr->zeta[i] : pr->zeta[i];
+
+        lo = z < lo ? z : lo;
+        hi = z > hi ? z : hi;
+    }
+    return jbi_w_bitlen(jbi_w_mul64(lo, area)) >= 39 &&
+           jbi_w_bitlen(jbi_w_mul64(hi, area)) <= 64;
+}
+
 /* Anchor at (0, 0) so both multipliers on the device are unsigned
    coordinates. All terms fit (persp.h). At 1x the coordinates are
    whole pixels. Every D_i and its steps contain a factor 256^2.
    With it removed, at a covered pixel W < 2^20 * 2^62 (the doubled
    area times the largest depth product), N <= 255 W. The low 96 bits
    suffice. Depth export's W, with smaller products, fits too. */
-static void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled)
+static void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled, int narrow)
 {
     jbi_i128 a = jbi_w_sub(pp->a[k], jbi_w_mul32(pp->gx[k], pp->xa));
     jbi_i128 c = jbi_w_sub(a, jbi_w_mul32(pp->gy[k], pp->ya));
     jbi_w128 plane[3] = {jbi_w_words(c), jbi_w_words(pp->gx[k]), jbi_w_words(pp->gy[k])};
 
-    if (scaled) {
+    if (narrow) {
+        for (int i = 0; i < 3; ++i) {
+            uint64_t v = jbi_w2_shr(plane[i], 8).lo;
+
+            memcpy(dst + (scaled ? 4 : 3) * i, &v, sizeof v);
+        }
+    } else if (scaled) {
         memcpy(dst, plane, sizeof plane);
     } else {
         for (int i = 0; i < 3; ++i) {
@@ -832,7 +864,10 @@ static void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled)
 static void store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
 {
     jbi_persp pp;
+    int narrow = narrow_planes(pr);
 
+    /* PERSP_NARROW in the perspective record's pad. */
+    rec[(scaled ? 98 : 62) + 33] = (uint32_t)narrow;
     jbi_persp_planes(&pp, pr);
     for (int k = 0; k <= pp.count; ++k) {
         /* Scaled: W in words 98..109, N in sx through hi (22..81).
@@ -841,7 +876,7 @@ static void store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
         int off = scaled ? (k == 0 ? 98 : 22 + (k - 1) * 12)
                          : (k < 3 ? 22 + k * 9 : 61 + (k - 3) * 9);
 
-        store_plane(rec + off, &pp, k, scaled);
+        store_plane(rec + off, &pp, k, scaled, narrow);
     }
 }
 
@@ -859,7 +894,7 @@ static void store_depth(uint32_t *dst, jbi_depth_rec *z, int scaled)
     z->c -= shift;
     memcpy(dst, z, sizeof *z);
     jbi_persp_planes(&pp, &z->w);
-    store_plane(dst, &pp, 0, scaled);
+    store_plane(dst, &pp, 0, scaled, 0);
 }
 
 static void store_tri(uint32_t *rec, const jbi_tri_rec *r)

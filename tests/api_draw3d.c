@@ -2307,6 +2307,168 @@ static int console_diff(jb_context *jb, const jb_mesh *m, const jb_mat4 *model)
     return n;
 }
 
+/* Whether two records of the frame draw the same: every field but the
+   place in the bucket, the ID and the flags told of the draw. */
+static int same_record(const jbi_record *a, const jbi_record *b)
+{
+    int i, same = a->kind == b->kind && a->sub == b->sub && a->window == b->window &&
+                  a->textured == b->textured && a->passes == b->passes && a->area == b->area &&
+                  a->zclass == b->zclass && a->zexp == b->zexp && a->otz == b->otz &&
+                  a->tw == b->tw && a->e3 == b->e3 && a->e4 == b->e4 &&
+                  memcmp(&a->tex, &b->tex, sizeof a->tex) == 0 &&
+                  a->sp.known == b->sp.known && a->sp.positions == b->sp.positions &&
+                  a->sp.has_pattr == b->sp.has_pattr && a->sp.skip == b->sp.skip &&
+                  memcmp(a->sp.v, b->sp.v, sizeof a->sp.v) == 0 &&
+                  memcmp(a->sp.zq, b->sp.zq, sizeof a->sp.zq) == 0 &&
+                  memcmp(a->sp.pattr, b->sp.pattr, sizeof a->sp.pattr) == 0 &&
+                  a->u.poly.vertices == b->u.poly.vertices &&
+                  a->u.poly.gouraud == b->u.poly.gouraud && a->u.poly.blend == b->u.poly.blend &&
+                  a->u.poly.texture == b->u.poly.texture && a->u.poly.raw == b->u.poly.raw;
+
+    for (i = 0; i < 4; i++)
+        same = same && memcmp(&a->u.poly.v[i], &b->u.poly.v[i], sizeof a->u.poly.v[i]) == 0;
+    return same;
+}
+
+/*
+ * What a mesh draw does with an exact face without the splitter is what
+ * the splitter would do: a face in the frame recorded at once (add_plain
+ * in draw3d.c) against the same polygon given as one not exact, which
+ * always goes through the splitter; and a face beyond the frame, which
+ * jbi_geom_draw.frame_only leaves out with its reason noted, against the
+ * polygon it is without, which must record nothing for the same reasons.
+ * Random faces in and around the frame, thin, flat and turned away too.
+ */
+static void plain_faces(int mode)
+{
+    enum { V = 60, F = 4000 };
+    static jb_gte_vec pos[V];
+    static uint32_t col[V];
+    static uint8_t uv[2 * V];
+    static jb_mesh_face face[F];
+    jb_material mat[4];
+    jb_texture tex[2];
+    jb_config cfg;
+    jb_context *jb;
+    jb_mesh m;
+    jbi_geom_draw d;
+    char detail[200];
+    uint32_t seed = 777;
+    int i, k, extent, w, h, bad = 0, plain = 0, beyond = 0, one_pass = 0, empty = 0;
+
+#define NEXT(n) (int)((seed = seed * 1103515245u + 12345u) >> 16) % (n)
+    memset(&cfg, 0, sizeof cfg);
+    cfg.width = 320;
+    cfg.height = 240;
+    cfg.geometry = mode;
+    cfg.max_primitives = 3 * F;
+    jb = must_create(&cfg);
+    make_texture(jb, &tex[0]);
+    tex[1] = tex[0];
+    tex[1].repeat = 1;
+    for (i = 0; i < V; i++) {
+        memset(&pos[i], 0, sizeof pos[i]);
+        pos[i].x = (int16_t)(NEXT(900) - 450);
+        pos[i].y = (int16_t)(NEXT(700) - 350);
+        pos[i].z = (int16_t)(i % 3 == 0 ? 0 : NEXT(200) - 100);
+        if (i % 5 == 4) /* close to the one before: thin faces */
+            pos[i] = pos[i - 1], pos[i].x = (int16_t)(pos[i].x + 1);
+        col[i] = (uint32_t)NEXT(0x7fff) * 511u & 0xffffffu;
+        uv[2 * i] = (uint8_t)NEXT(16);
+        uv[2 * i + 1] = (uint8_t)NEXT(16);
+    }
+    memset(face, 0, sizeof face);
+    for (i = 0; i < F; i++) {
+        face[i].vertices = (uint8_t)(3 + (i & 1));
+        face[i].material = (uint16_t)NEXT(4);
+        face[i].v[0] = (uint16_t)NEXT(V);
+        for (k = 1; k < 4; k++) /* often neighbours, so thin or flat */
+            face[i].v[k] = (uint16_t)(i % 4 < 2 ? NEXT(V) : (face[i].v[k - 1] + NEXT(3)) % V);
+    }
+#undef NEXT
+    memset(mat, 0, sizeof mat);
+    mat[1].texture = &tex[0];
+    mat[1].blend = JB_BLEND_ADD;
+    mat[2].texture = &tex[1];
+    mat[2].raw = 1;
+    mat[2].double_sided = 1;
+    mat[3].unlit = 1;
+    mat[3].color = JB_RGB(9, 99, 199);
+    memset(&m, 0, sizeof m);
+    m.vertex_count = V;
+    m.positions = pos;
+    m.uv = uv;
+    m.face_count = F;
+    m.faces = face;
+    m.material_count = 4;
+    m.materials = mat;
+    for (k = 0; k < 2; k++) {
+        jb_mat4 model = jb_mat4_translate(0.0f, 0.0f, k ? -700.0f : -300.0f);
+
+        m.colors = k ? col : NULL;
+        check("plain faces: mesh", jbi_geom_check_mesh(&m, "t", &extent, detail, sizeof detail),
+              JB_OK);
+        jbi_frame_size(jb, &w, &h);
+        check("plain faces: draw",
+              jbi_geom_begin(&d, &jb->api->scene, &model, w, h, jbi_frame_ot_size(jb), extent, "t",
+                             detail, sizeof detail),
+              JB_OK);
+        jbi_geom_load(&jb->api->scene.gte, &d);
+        jb_begin_frame(jb, 0);
+        for (i = 0; i < F; i++) {
+            const jb_ot *ot = jb->api->frame_ot;
+            jbi_geom_poly p[2], q[2];
+            unsigned notes[2] = {0, 0}, why;
+            int n, only, before, one;
+
+            d.notes = &notes[0];
+            d.frame_only = 0;
+            n = jbi_geom_face(&jb->api->scene.gte, &d, &m, i, p);
+            d.notes = &notes[1];
+            d.frame_only = 1;
+            only = jbi_geom_face(&jb->api->scene.gte, &d, &m, i, q);
+            if (n != 1 || !p[0].exact) {
+                bad += only != n || notes[0] != notes[1];
+                continue;
+            }
+            before = ot->count;
+            jb->api->item_bits = 0;
+            jbi_draw3d_add_face(jb, "t", p, 1);
+            one = ot->count - before;
+            why = jb->api->item_bits & ((1u << JBI_ITEM_FLAGS) - 1u);
+            p[0].exact = 0;
+            jb->api->item_bits = 0;
+            jbi_draw3d_add_face(jb, "t", p, 1);
+            if (ot->count - before != 2 * one) {
+                /* A quad past the GPU's limits is two triangles only as an
+                   exact one: nothing to compare. */
+                bad += p[0].n != 4;
+                continue;
+            }
+            if (one == 1) {
+                bad += !same_record(&ot->rec[before], &ot->rec[before + 1]);
+                bad += only != 1;
+                plain++;
+                one_pass += p[0].passes != 0;
+            }
+            if (only == 0) {
+                bad += one != 0 || (notes[0] | why) != notes[1];
+                beyond++;
+                empty += (notes[1] & JBI_GEOM_NOTE_EMPTY) != 0;
+            } else {
+                bad += notes[0] != notes[1];
+            }
+        }
+        jb_end_frame(jb);
+    }
+    check("plain faces: as the splitter", bad, 0);
+    check("plain faces: some recorded", plain > 500, 1);
+    check("plain faces: some in one output", one_pass > 0, 1);
+    check("plain faces: some beyond the frame", beyond > 100, 1);
+    check("plain faces: some of those empty", empty > 0, 1);
+    jb_destroy(jb);
+}
+
 static jb_context *wide_context(int scale)
 {
     jb_config cfg;
@@ -4529,6 +4691,7 @@ int main(void)
     lines(JB_GEOMETRY_GTE);
     lines(JB_GEOMETRY_FLOAT);
     for (int mode = JB_GEOMETRY_GTE; mode <= JB_GEOMETRY_FLOAT; mode++) {
+        plain_faces(mode);
         vertex_places(mode, 1, 1, 0);
         vertex_places(mode, 2, 4, 0);
         vertex_places(mode, 1, 4, 80);

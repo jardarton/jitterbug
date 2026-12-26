@@ -167,6 +167,15 @@ jb_result jbi_frame_add_polys_cap(jb_context *jb, const char *fn, const int *whe
    JB_ERROR_OUT_OF_MEMORY with cap->full when the capture had no room. */
 jb_result jbi_draw3d_add_face_cap(jb_context *jb, const char *fn, const struct jbi_geom_poly *p,
                                   int count, jbi_capture *cap);
+/*
+ * For a polygon that is passed through as it is, one record: a place for
+ * it in scene bucket where (or in cap, when not NULL), of a draw with otz
+ * and dflags (record.h), counted, given its debug ID and refused as
+ * jbi_frame_add_poly's are. Its next, zclass and id are set; the caller
+ * sets every other field. NULL with the failure in *res.
+ */
+jbi_record *jbi_frame_slot(jb_context *jb, const char *fn, int where, int32_t otz,
+                           unsigned dflags, jbi_capture *cap, jb_result *res);
 /* A mark (above) after the events so far; 0 with cap->full set when there
    is no room. */
 int jbi_capture_mark(jbi_capture *cap, unsigned bits);

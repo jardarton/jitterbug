@@ -7,9 +7,12 @@
  * vertices' sub-pixel positions and depths in the records for precise
  * vertices and perspective-correct texturing, and with both the affine and
  * the perspective-correct attributes where the pipeline's guard band cut
- * a face. A mesh draw's faces go through jbi_geom_mesh_face, which cuts
- * those too long on the screen into pieces at the draw's subdivision
- * threshold (jb_mesh_draw.subdivision, else the context's). And
+ * a face. A whole face that the splitter would pass through is recorded at
+ * once (add_plain), and one beyond the frame gives no polygon at all
+ * (jbi_geom_draw.frame_only). A mesh draw's faces go through
+ * jbi_geom_mesh_face, which cuts those too long on the screen into pieces
+ * at the draw's subdivision threshold (jb_mesh_draw.subdivision, else the
+ * context's). And
  * jb_frame_projection, the projection those draws would use, from the
  * same per-draw set-up.
  *
@@ -230,6 +233,115 @@ jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_pol
     return jbi_draw3d_add_face_cap(jb, fn, p, count, NULL);
 }
 
+/*
+ * Whether the splitter would pass polygon p of 3 or 4 vertices through,
+ * told cheaply: every vertex in the GPU's range and all within its limits
+ * of each other, and one of its GPU triangles (a quad's, cyclic 0 1 3 and
+ * 1 3 2) with area and a corner strictly inside the frame, so not culled
+ * (src/geom/split.c, tri_misses), by the whole-pixel positions. 0 says
+ * nothing: the splitter decides.
+ */
+static int plain_poly(const jb_context *jb, const jbi_geom_poly *p)
+{
+    static const int tris[2][3] = {{0, 1, 3}, {1, 3, 2}};
+    const jbi_geom_vertex *v = p->v;
+    int x0 = v[0].x, x1 = x0, y0 = v[0].y, y1 = y0, w = jb->api->frame_w, h = jb->api->res_h;
+    int k, t;
+
+    for (k = 1; k < p->n; ++k) {
+        x0 = v[k].x < x0 ? v[k].x : x0;
+        x1 = v[k].x > x1 ? v[k].x : x1;
+        y0 = v[k].y < y0 ? v[k].y : y0;
+        y1 = v[k].y > y1 ? v[k].y : y1;
+    }
+    if (x0 < -1024 || x1 > 1023 || y0 < -1024 || y1 > 1023 || x1 - x0 > 1023 || y1 - y0 > 511)
+        return 0;
+    for (t = 0; t < p->n - 2; ++t) {
+        const jbi_geom_vertex *a = &v[p->n == 3 ? 0 : tris[t][0]];
+        const jbi_geom_vertex *b = &v[p->n == 3 ? 1 : tris[t][1]];
+        const jbi_geom_vertex *c = &v[p->n == 3 ? 2 : tris[t][2]];
+
+        if ((b->x - a->x) * (c->y - a->y) == (c->x - a->x) * (b->y - a->y))
+            continue;
+        if ((a->x > 0 && a->x < w && a->y > 0 && a->y < h) ||
+            (b->x > 0 && b->x < w && b->y > 0 && b->y < h) ||
+            (c->x > 0 && c->x < w && c->y > 0 && c->y < h))
+            return 1;
+    }
+    return 0;
+}
+
+/* An exact polygon the splitter would pass through (plain_poly) recorded
+   as it would be from face_poly's template and vertices (frame.c,
+   poly_piece), written once, in its place. */
+static jb_result add_plain(jb_context *jb, const char *fn, const jbi_geom_poly *p,
+                           jbi_capture *cap)
+{
+    static const int zorder[4] = {0, 1, 3, 2};
+    const jb_material *m = p->material;
+    const jb_texture *t = m->texture;
+    unsigned dflags = p->piece ? (unsigned)JB_DEBUG_SUBDIVIDED : 0u;
+    int u0 = t != NULL ? t->u : 0, v0 = t != NULL ? t->v : 0, gouraud = 0, i;
+    jb_result res;
+    jbi_record *r = jbi_frame_slot(jb, fn, p->bucket, p->otz, dflags, cap, &res);
+
+    if (r == NULL)
+        return res;
+    for (i = 1; i < p->n; ++i)
+        gouraud |= p->v[i].color != p->v[0].color;
+    r->kind = JBI_REC_POLY;
+    r->sub = 1;
+    r->window = r->textured = t != NULL;
+    r->passes = (uint8_t)p->passes;
+    r->area = 0;
+    r->dflags = (uint8_t)dflags;
+    r->zexp = (int16_t)jb->api->draw_zexp;
+    r->otz = p->otz;
+    r->e3 = r->e4 = 0;
+    if (t != NULL) {
+        r->tex = *t;
+        r->tw = t->repeat ? jbi_record_window(t) : JBI_NO_WINDOW;
+    } else {
+        memset(&r->tex, 0, sizeof r->tex);
+        r->tw = 0;
+    }
+    r->sp.known = (1u << p->n) - 1;
+    r->sp.positions = 0;
+    r->sp.has_pattr = 1;
+    r->sp.skip = 0;
+    r->u.poly.vertices = p->n;
+    r->u.poly.gouraud = gouraud;
+    r->u.poly.blend = m->blend;
+    r->u.poly.texture = NULL;
+    r->u.poly.raw = t != NULL && m->raw;
+    for (i = 0; i < p->n; ++i) {
+        const jbi_geom_vertex *g = &p->v[p->n == 4 ? zorder[i] : i];
+        jb_vertex *o = &r->u.poly.v[i];
+
+        o->x = g->x;
+        o->y = g->y;
+        o->color = gouraud ? g->color : p->v[0].color;
+        o->u = page_coord(t, g->u, u0);
+        o->v = page_coord(t, g->v, v0);
+        r->sp.v[i].x = g->sx;
+        r->sp.v[i].y = g->sy;
+        r->sp.v[i].z = g->z;
+        r->sp.zq[i] = zq_of(g);
+        r->sp.pattr[i][0] = (uint8_t)o->u;
+        r->sp.pattr[i][1] = (uint8_t)o->v;
+        r->sp.pattr[i][2] = (uint8_t)(o->color & 0xff);
+        r->sp.pattr[i][3] = (uint8_t)(o->color >> 8 & 0xff);
+        r->sp.pattr[i][4] = (uint8_t)(o->color >> 16 & 0xff);
+    }
+    if (i < 4) {
+        memset(&r->u.poly.v[i], 0, sizeof r->u.poly.v[i]);
+        memset(&r->sp.v[i], 0, sizeof r->sp.v[i]);
+        r->sp.zq[i] = 0;
+        memset(r->sp.pattr[i], 0, sizeof r->sp.pattr[i]);
+    }
+    return JB_OK;
+}
+
 jb_result jbi_draw3d_add_face_cap(jb_context *jb, const char *fn, const jbi_geom_poly *p,
                                   int count, jbi_capture *cap)
 {
@@ -244,6 +356,8 @@ jb_result jbi_draw3d_add_face_cap(jb_context *jb, const char *fn, const jbi_geom
 
         return r != JB_OK ? r : jbi_draw3d_add_face_cap(jb, fn, &p[1], 1, cap);
     }
+    if (count == 1 && p->exact && plain_poly(jb, p))
+        return add_plain(jb, fn, p, cap);
     for (k = 0; k < count; k++) {
         face_poly(&p[k], v[k], &tmpl[k]);
         tmpl[k].zexp = (int16_t)jb->api->draw_zexp;
@@ -622,6 +736,7 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
         return r;
     sub = draw->subdivision == 0 ? jb->api->scene.subdivision : draw->subdivision;
     d.subdivision = sub > 0 ? sub : 0;
+    d.frame_only = 1;
     if (par_draw(jb, fn, &d, mesh, draw->depth_bias, &r))
         return r;
     sink.jb = jb;

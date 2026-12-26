@@ -1009,9 +1009,11 @@ static uint32_t tinted(uint32_t color, uint32_t tint)
     return out;
 }
 
-/* Gathers the face's vertices in the Z order; returns their count. */
-static int gather(const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *f,
-                  const jb_material *mat, fvert *v)
+/* Gathers the face's vertices in the Z order; returns their count. With
+   placed not 0 without their positions (gv, fp), which are placed. */
+static JBI_ALWAYS_INLINE int gather_any(const jbi_geom_draw *d, const jb_mesh *m,
+                                        const jb_mesh_face *f, const jb_material *mat, fvert *v,
+                                        const int placed)
 {
     static const int zorder[4] = {0, 1, 3, 2};
     int n = f->vertices == 4 ? 4 : 3, k, normal_done = 0; /* checked: 3 or 4 */
@@ -1022,12 +1024,14 @@ static int gather(const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *
         int i = f->v[n == 4 ? zorder[k] : k];
         fvert *o = &v[k];
 
-        o->gv[0] = m->positions[i].x * (1 << d->shift);
-        o->gv[1] = m->positions[i].y * (1 << d->shift);
-        o->gv[2] = m->positions[i].z * (1 << d->shift);
-        o->fp[0] = (float)m->positions[i].x;
-        o->fp[1] = (float)m->positions[i].y;
-        o->fp[2] = (float)m->positions[i].z;
+        if (!placed) {
+            o->gv[0] = m->positions[i].x * (1 << d->shift);
+            o->gv[1] = m->positions[i].y * (1 << d->shift);
+            o->gv[2] = m->positions[i].z * (1 << d->shift);
+            o->fp[0] = (float)m->positions[i].x;
+            o->fp[1] = (float)m->positions[i].y;
+            o->fp[2] = (float)m->positions[i].z;
+        }
         if (m->normals != NULL) {
             o->normal = m->normals[i];
         } else {
@@ -1042,6 +1046,12 @@ static int gather(const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *
         o->v = m->uv != NULL ? m->uv[2 * i + 1] : 0;
     }
     return n;
+}
+
+static int gather(const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *f,
+                  const jb_material *mat, fvert *v)
+{
+    return gather_any(d, m, f, mat, v, 0);
 }
 
 /* The Z-order index of each cyclic position. */
@@ -1491,6 +1501,7 @@ static JBI_ALWAYS_INLINE void place_gte(const jbi_geom_draw *d, int gx, int gy, 
     s64 y = d->tr12[1] + (s64)m[1][0] * gx + (s64)m[1][1] * gy + (s64)m[1][2] * gz;
     s64 z = d->tr12[2] + (s64)m[2][0] * gx + (s64)m[2][1] * gy + (s64)m[2][2] * gz;
     s64 ix = x >> 12, iy = y >> 12, sz = z >> 12, q, X, Y;
+    int32_t sx, sy;
     int overflow;
     double k, bx, by;
 
@@ -1515,20 +1526,22 @@ static JBI_ALWAYS_INLINE void place_gte(const jbi_geom_draw *d, int gx, int gy, 
         t->ir0 = (int32_t)clamp64(dq >> 12, 0, 4096);
     }
     t->exact = 1;
-    t->x = (int)(X >> 16);
-    t->y = (int)(Y >> 16);
-    t->sx = (int32_t)(X >> 8);
-    t->sy = (int32_t)(Y >> 8);
     t->z = (int32_t)sz;
     t->zf = (double)sz;
+    sx = (int32_t)(X >> 8);
+    sy = (int32_t)(Y >> 8);
     k = d->h20 / (t->p[2] * 4096.0);
     bx = d->of8[0] + t->p[0] * k;
     by = d->of8[1] + t->p[1] * k;
-    if (q < 0x1ffff && bx >= (double)(t->sx - 256) && bx <= (double)(t->sx + 256) &&
-        by >= (double)(t->sy - 256) && by <= (double)(t->sy + 256)) {
-        t->sx = round_up32(bx);
-        t->sy = round_up32(by);
+    if (q < 0x1ffff && bx >= (double)(sx - 256) && bx <= (double)(sx + 256) &&
+        by >= (double)(sy - 256) && by <= (double)(sy + 256)) {
+        sx = round_up32(bx);
+        sy = round_up32(by);
     }
+    t->x = (int)(X >> 16);
+    t->y = (int)(Y >> 16);
+    t->sx = sx;
+    t->sy = sy;
 }
 
 /* The float path's: exact inside every plane. */
@@ -1669,6 +1682,105 @@ static void color_exact(const jbi_geom_draw *d, const jb_material *mat, const fv
     }
 }
 
+/* Twice the signed area of corners a b c, front faces negative (NCLIP). */
+static s64 corner_area(const s64 *x, const s64 *y, int a, int b, int c)
+{
+    return (x[b] - x[a]) * (y[c] - y[a]) - (x[c] - x[a]) * (y[b] - y[a]);
+}
+
+/* faces_away's rule for corners x, y (cyclic). */
+static int corners_away(const s64 *x, const s64 *y, int n)
+{
+    s64 w = corner_area(x, y, 0, 1, n - 1);
+
+    if (w == 0 && n == 4)
+        w = corner_area(x, y, 1, 2, 3);
+    return w >= 0;
+}
+
+/* Whether corners x, y (cyclic) all lie beyond one side of 0..w by 0..h. */
+static int corners_beyond(const s64 *x, const s64 *y, int n, s64 w, s64 h)
+{
+    int left = 1, right = 1, top = 1, bottom = 1, k;
+
+    for (k = 0; k < n; k++) {
+        left &= x[k] <= 0;
+        right &= x[k] >= w;
+        top &= y[k] <= 0;
+        bottom &= y[k] >= h;
+    }
+    return left | right | top | bottom;
+}
+
+/* Why a polygon beyond the frame draws nothing in an output: off it, or
+   with no area in either GPU triangle, empty (jbi_split_polys_misses). */
+static unsigned beyond_note(const s64 *x, const s64 *y, int n)
+{
+    int area = corner_area(x, y, 0, 1, n - 1) != 0 ||
+               (n == 4 && corner_area(x, y, 1, 3, 2) != 0);
+
+    return area ? JBI_GEOM_NOTE_OUTSIDE : JBI_GEOM_NOTE_EMPTY;
+}
+
+/*
+ * An exact face's outputs, as facing gives them, from its placed corners t
+ * (Z order); -1 with the notes made when it is left out: facing away in
+ * both, or with d->frame_only beyond the frame in both outputs' positions
+ * (the splitter would cull it and note the same, src/api/frame.c; a
+ * polygon past the GPU's extent limits, which goes there as two triangles,
+ * is left to it).
+ */
+static int face_outputs(const jbi_geom_draw *d, const jbi_geom_placed *const *t, int n,
+                        int double_sided)
+{
+    const s64 one = JBI_GEOM_SUBPIXEL, slack = one + one / 8; /* precise_at's */
+    s64 x[4] = {0}, y[4] = {0}, sx[4] = {0}, sy[4] = {0}; /* n is 3 or 4 */
+    int k, passes = 0;
+
+    for (k = 0; k < n; k++) {
+        const jbi_geom_placed *q = t[zpos(n, k)];
+
+        x[k] = q->x;
+        y[k] = q->y;
+        sx[k] = q->sx;
+        sy[k] = q->sy;
+    }
+    if (!double_sided) {
+        s64 px[4] = {0}, py[4] = {0};
+
+        for (k = 0; k < n; k++) {
+            s64 dx = sx[k] - x[k] * one, dy = sy[k] - y[k] * one;
+            int far = dx > slack || dx < -slack || dy > slack || dy < -slack;
+
+            px[k] = far ? x[k] * one : sx[k];
+            py[k] = far ? y[k] * one : sy[k];
+        }
+        passes = (corners_away(x, y, n) ? 0 : JBI_GEOM_PASS_1X) |
+                 (corners_away(px, py, n) ? 0 : JBI_GEOM_PASS_PRECISE);
+        if (passes == 0) {
+            note(d, JBI_GEOM_NOTE_BACK);
+            return -1;
+        }
+        if (passes == (JBI_GEOM_PASS_1X | JBI_GEOM_PASS_PRECISE))
+            passes = 0;
+    }
+    if (d->frame_only && corners_beyond(x, y, n, d->width, d->height) &&
+        corners_beyond(sx, sy, n, d->width * one, d->height * one)) {
+        unsigned why = passes != 0 ? JBI_GEOM_NOTE_BACK : 0;
+
+        for (k = 0; k < n; k++)
+            if (x[k] - x[0] > 511 || x[0] - x[k] > 511 || y[k] - y[0] > 255 || y[0] - y[k] > 255)
+                return passes;
+        if (passes != JBI_GEOM_PASS_PRECISE)
+            why |= beyond_note(x, y, n);
+        if (passes != JBI_GEOM_PASS_1X)
+            why |= beyond_note(sx, sy, n);
+        note(d, why);
+        return -1;
+    }
+    return passes;
+}
+
 /*
  * A polygon through d's path (jbi_geom_face): face f of mesh m, or with fv
  * n vertices of its own in the Z order (a piece's, with in; m and f
@@ -1719,6 +1831,11 @@ static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_m
        face the eye, and dropping it left a pixel's gap on a silhouette.
        That is the 1x pass's decision; the precise scaled pass's is the same
        rule on the sub-pixel positions it draws (facing). */
+    if (gte) /* the FIFO as the commands leave it (stats_internal reads it) */
+        for (k = 0; k < 3; k++)
+            g->data[JBI_GTE_SXY0 + k] = JB_GTE_PAIR(t[n - 3 + k]->x, t[n - 3 + k]->y);
+    if (in == NULL && (out[0].passes = face_outputs(d, t, n, mat->double_sided)) < 0)
+        return 0;
     for (k = 0; k < n; k++) {
         jbi_geom_vertex *v = &out[0].v[zpos(n, k)];
 
@@ -1729,26 +1846,22 @@ static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_m
         v->z = t[k]->z;
         v->zf = t[k]->zf;
         sum += order_depth(d, v);
-        if (gte) /* the FIFO as the commands leave it (stats_internal reads it) */
-            jbi_gte_write_data(g, JBI_GTE_SXYP, packed_sxy(v));
     }
     out[0].n = n;
     out[0].material = mat;
     out[0].exact = 1;
-    if (in != NULL ? piece_culled(&out[0], mat->double_sided)
-                   : (out[0].passes = facing(out[0].v, n, faces_away(out[0].v, n),
-                                             mat->double_sided)) < 0) {
-        note(d, JBI_GEOM_NOTE_BACK);
-        return 0;
-    }
     if (in != NULL) {
+        if (piece_culled(&out[0], mat->double_sided)) {
+            note(d, JBI_GEOM_NOTE_BACK);
+            return 0;
+        }
         out[0].bucket = in->bucket;
         out[0].otz = in->otz;
     } else {
         out[0].bucket = bucket_otz(d, otz_of(d, sum, n), &out[0].otz);
     }
     if (fv == NULL) {
-        gather(d, m, f, mat, mine);
+        gather_any(d, m, f, mat, mine, 1);
         fv = mine;
     }
     color_exact(d, mat, fv, t, n, &out[0]);
@@ -2433,11 +2546,12 @@ int jbi_geom_mesh_face(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *mesh, 
         /* Not the face's own polygons: nothing noted of them (only its
            pieces decide what is drawn). */
         jb_material both = *mp.mat;
-        jbi_geom_draw quiet = *d;
+        jbi_geom_draw quiet = *d; /* and wherever it lies */
         fvert fv[4];
 
         both.double_sided = 1;
         quiet.notes = NULL;
+        quiet.frame_only = 0;
         for (k = 0; k < n; k++)
             fv[zpos(n, k)] = sv[k].f;
         count = poly(g, &quiet, NULL, NULL, &both, fv, n, NULL, p);

@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "core/compiler.h"
+#include "raster/edge.h"
 #include "vk/vk_state.h"
 
 enum {
@@ -1038,6 +1039,32 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
     return 0;
 }
 
+/* For a 1x triangle the bins are the tiles just marked. Replace
+   the vertices with three edges in the same space. At row y the
+   signed high bits of start + y step give jbi_edge_column, including
+   the rounding bias. Only the sum needs to fit in signed 32 bits. */
+static void store_edge(uint32_t *out, int ax, int ay, int bx, int by)
+{
+    uint32_t step = (uint32_t)jbi_edge_step(bx - ax, by - ay);
+    uint32_t unit = 1u << JBI_EDGE_BITS;
+
+    out[0] = (uint32_t)ax * unit + unit - 1 - step * (uint32_t)ay;
+    out[1] = step;
+}
+
+static void store_edges(uint32_t *rec)
+{
+    jbi_tri_rec t;
+
+    _Static_assert((int)BIN_SHIFT_1X == (int)JBI_TILE_SHIFT, "1x bins use the saved tiles");
+    _Static_assert(JBI_EDGE_BITS == 18, "draw.comp edge precision");
+    memcpy(&t, rec, TRI_HEAD * 4);
+    store_edge(rec + 22, t.tx, t.ty, t.bx, t.by);
+    store_edge(rec + 24, t.tx, t.ty, t.mx, t.my);
+    store_edge(rec + 26, t.mx, t.my, t.bx, t.by);
+    rec[29] = (uint32_t)t.my;
+}
+
 /*
  * p's records, those of the passes it is drawn in: at 1x its 1x one;
  * above 1x its 1x one (unless the 1x plane takes only fills: the policy's
@@ -1061,8 +1088,11 @@ static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
         words[0] = record_1x(s, p, slot, rec);
     if (s->scale > 1)
         words[1] = record_scaled(s, p, slot, rec + words[0]);
-    if (words[0] != 0)
+    if (words[0] != 0) {
         jbi_vk_rec_tiles(rec, 1, &writes[0]);
+        if (p->kind == JBI_PRIM_TRI)
+            store_edges(rec);
+    }
     if (words[1] != 0)
         jbi_vk_rec_tiles(rec + words[0], s->scale, &writes[1]);
     n = (words[0] != 0) + (words[1] != 0);

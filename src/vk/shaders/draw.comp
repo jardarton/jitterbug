@@ -233,24 +233,18 @@ int64_t rec_wide(uint base, uint w)
     return jbi_w_join64(staging[base + w], staging[base + w + 1u]);
 }
 
-// floor(n / d), ceil(n / d) for d > 0, from the truncating division alone.
+// floor(n / d) for d > 0, from the truncating division alone.
 int floor_div(int n, int d)
 {
     int q = n / d;
     return q * d > n ? q - 1 : q;
 }
 
-int ceil_div(int n, int d)
+// draw.c's store_edge. Start and step wrap, their sum at
+// a covered row fits and the rounding bias is already included.
+int edge_x(uint base, int y)
 {
-    return -floor_div(-n, d);
-}
-
-// The first column at or right of the edge a-b on row y (ay < by): the
-// products are under 2^21 (setup.h's bounds).
-int edge_x(int ax, int ay, int bx, int by, int y)
-{
-    int dy = by - ay;
-    return ceil_div(ax * dy + (y - ay) * (bx - ax), dy);
+    return int(staging[base] + staging[base + 1u] * uint(y)) >> 18;
 }
 
 // jbi_blend (src/soft/raster.h), on the same ints.
@@ -597,11 +591,8 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     xr = 0;
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return false;
-    int tx = rec_int(base, 22u), ty = rec_int(base, 23u);
-    int mx = rec_int(base, 24u), my = rec_int(base, 25u);
-    int bx = rec_int(base, 26u), by = rec_int(base, 27u);
-    xl = edge_x(tx, ty, bx, by, y);
-    xr = y < my ? edge_x(tx, ty, mx, my, y) : edge_x(mx, my, bx, by, y);
+    xl = edge_x(base + 22u, y);
+    xr = y < rec_int(base, 29u) ? edge_x(base + 24u, y) : edge_x(base + 26u, y);
     if (rec_int(base, 28u) < 0) { // cross: mid left of the long edge
         int s = xl;
         xl = xr;

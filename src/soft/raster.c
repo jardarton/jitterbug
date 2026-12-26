@@ -407,9 +407,14 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
         if (t->zplane != NULL)
             s->zrow = t->zplane + (size_t)y * (size_t)t->zw;
         if (t->persp) {
-            persp_span(s, fn, &t->pp, y, xl, xr);
+#if JBI_VSPANS
+            if (t->vec != NULL)
+                jbi_vspan_persp(t->vec, &t->pp, y, xl, xr, s->zrow);
+            else
+#endif
+                persp_span(s, fn, &t->pp, y, xl, xr);
             if (t->zinterp)
-                jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* The row's start: the record's closed form at (xl, y). */
@@ -433,7 +438,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
 #endif
             fn(s, y, xl, xr);
         if (t->zinterp)
-            jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+            JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
     }
 }
 
@@ -536,10 +541,10 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     }
 #if JBI_VSPANS
     t.vec = NULL;
-    if (!t.persp &&
+    if ((!t.persp || jbi_vspan_persp_ok(&t.pp)) &&
         jbi_vspan_setup(&vec, &r->d, target->vram, 1, target->vram, target->palettes, NULL,
                         target->zw, s.zval)) {
-        for (k = t.gouraud ? 0 : 3; k < (t.textured ? 5 : 3); ++k)
+        for (k = t.gouraud ? 0 : 3; k < (t.textured ? 5 : 3) && !t.persp; ++k)
             jbi_vspan_step(&vec, k, r->dx[k]);
         t.vec = &vec;
     }

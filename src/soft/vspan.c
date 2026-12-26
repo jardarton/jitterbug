@@ -9,8 +9,9 @@
  *   3. shading: modulation, dithering, blending, masking and the write, in
  *      16-bit lanes (shade_block).
  * An affine row, often a few pixels long, takes a block through all three
- * at a time, in one function a variant (jbi_vspan.affine). Rectangles take
- * a row through the last two in turn (fetch, shade).
+ * at a time, in one function a variant (jbi_vspan.affine). Perspective-
+ * correct rows and rectangles take a chunk of the row through each step in
+ * turn (fetch, shade).
  *
  * A row's last block computes the lanes past its end too, but fetches no
  * texel for them and writes none: those pixels and texels may be another
@@ -650,6 +651,311 @@ void jbi_vspan_range(jbi_vspan *c, int k, int lo, int hi)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Perspective-correct rows */
+
+/*
+ * The exact values of jbi_persp_eval have 22 fractional bits of the pass's
+ * frac: they are Q 2^(frac - 22) with
+ *     Q = clamp(q + 64, lo 2^22, hi 2^22),
+ * q step 4's quotient (persp.h) and 64 the bias 2^(frac - 16). Here Q is
+ * worked with, two attributes to a vector (u v, r g, b and nothing). The
+ * difference of two over a segment's length 2^s <= 64 is then exact in
+ * either pass's frac: a shift, and no division.
+ *
+ * All of a point's quotients take one division (exact), where M is 2^30 or
+ * more and every N' under 2^40, as at nearly every covered point. With
+ * K = 2^62 - 1 and r = floor(K / M'), under 2^32 as M' >= 2^30, and
+ * K = r M' + b, 0 <= b < M', r = 2^62 / M' - t with t = (b + 1) / M',
+ * 0 < t <= 1. So N' r / 2^40 = (N' << 22) / M' - N' t / 2^40 is less than 1
+ * below the quotient (N' < 2^40): its floor is q or q - 1, and the
+ * remainder says which. N' r is under 2^72: floor(N' r / 2^40) is
+ * (nh r + floor(nl r / 2^32)) >> 8 for N' = 2^32 nh + nl, both products of
+ * 32 bits (persp.glsl's persp_quot).
+ */
+enum { QBITS = 22, PAIRS = 3 };
+
+/* The planes at a point: W, and N_k's words, two attributes to a vector. */
+typedef struct {
+    jbi_i128 w;
+    jbi_v64 lo[PAIRS], hi[PAIRS];
+} Planes;
+
+typedef struct {
+    jbi_i128 row[JBI_PERSP_ATTRS + 1];
+    Planes pt, span; /* at the next exact pixel, and a segment's step */
+    jbi_v64 lo[PAIRS], hi[PAIRS]; /* the ranges, as Q */
+    /* The segment: its first pixel's Q and the next segment's, and the
+       value and step a pixel in the pass's frac. */
+    jbi_v64 qa[PAIRS], qb[PAIRS], at[PAIRS], step[PAIRS];
+    int left; /* its pixels not yet taken */
+    int shift; /* a whole one's length is 2^shift */
+} Segments;
+
+static JBI_ALWAYS_INLINE void planes_pair(Planes *p, int k, jbi_i128 v0, jbi_i128 v1)
+{
+    jbi_w128 a = jbi_w_words(v0), b = jbi_w_words(v1);
+
+    p->lo[k] = jbi_v64_set2(a.lo, b.lo);
+    p->hi[k] = jbi_v64_set2(a.hi, b.hi);
+}
+
+/* The planes at column x of a row (jbi_persp_point). */
+static JBI_ALWAYS_INLINE jbi_i128 plane_at(const jbi_persp *pp, const jbi_i128 *row, int k, int x)
+{
+    return jbi_w_add(row[k], jbi_w_mul32(pp->gx[k], x - pp->xa));
+}
+
+static JBI_ALWAYS_INLINE void planes_at(Planes *p, const jbi_persp *pp, const jbi_i128 *row,
+                                        int x, int pairs)
+{
+    p->w = plane_at(pp, row, 0, x);
+    planes_pair(p, 0, plane_at(pp, row, 1, x), plane_at(pp, row, 2, x));
+    if (pairs > 1) {
+        planes_pair(p, 1, plane_at(pp, row, 3, x), plane_at(pp, row, 4, x));
+        planes_pair(p, 2, plane_at(pp, row, 5, x), jbi_w_from64(0));
+    }
+}
+
+/* p += d (jbi_persp_step): the carry out of a sum is the majority of the
+   operands' and the inverted sum's top bits. */
+static JBI_ALWAYS_INLINE void planes_add(Planes *p, const Planes *d, int pairs)
+{
+    int k;
+
+    p->w = jbi_w_add(p->w, d->w);
+    for (k = 0; k < pairs; ++k) {
+        jbi_v64 a = p->lo[k], b = d->lo[k], sum = jbi_v64_add(a, b);
+        jbi_v64 carry = jbi_v64_or(jbi_v64_and(a, b), jbi_v64_andnot(jbi_v64_or(a, b), sum));
+
+        p->lo[k] = sum;
+        p->hi[k] = jbi_v64_add(jbi_v64_add(p->hi[k], d->hi[k]), jbi_v64_shr(carry, 63));
+    }
+}
+
+/* Q at p by jbi_persp_quot, for the points exact does not take. */
+static JBI_NOINLINE void slow_quotients(const jbi_persp *pp, const Planes *p, int pairs,
+                                        jbi_v64 *q)
+{
+    jbi_i128 v[2 * PAIRS + 1];
+    long long out[2 * PAIRS] = {0};
+    int k;
+
+    v[0] = p->w;
+    for (k = 0; k < pairs; ++k) {
+        int64_t lo[2], hi[2];
+        int i;
+
+        jbi_v64_store(lo, p->lo[k]);
+        jbi_v64_store(hi, p->hi[k]);
+        for (i = 0; i < 2; ++i) {
+            jbi_w128 w;
+
+            w.lo = (uint64_t)lo[i];
+            w.hi = (uint64_t)hi[i];
+            v[2 * k + 1 + i] = jbi_w_value(w);
+        }
+    }
+    jbi_persp_quot(v, pp->count, pp->lo, pp->hi, QBITS + 6, 1 << 12, out);
+    for (k = 0; k < pairs; ++k)
+        q[k] = jbi_v64_set2(out[2 * k] >> 6, out[2 * k + 1] >> 6);
+}
+
+/* Q at p. */
+static JBI_ALWAYS_INLINE void exact(const Segments *s, const jbi_persp *pp, const Planes *p,
+                                    int pairs, jbi_v64 *q)
+{
+    uint64_t mn;
+    int sh = jbi_w_bitlen(p->w) - 31, k;
+    jbi_v64 m, r, nn[PAIRS], high = jbi_v64_set1(0);
+
+    if (sh < 0 || !jbi_w_pos(p->w)) {
+        slow_quotients(pp, p, pairs, q);
+        return;
+    }
+    for (k = 0; k < pairs; ++k) {
+        jbi_v64 lo = p->lo[k], hi = p->hi[k];
+
+        nn[k] = sh < 64 ? jbi_v64_or(jbi_v64_shrv(lo, sh), jbi_v64_shlv(hi, 64 - sh))
+                        : jbi_v64_shrv(hi, sh - 64);
+        high = jbi_v64_or(high, jbi_v64_or(jbi_v64_or(jbi_v64_shrv(hi, sh), jbi_v64_shr(hi, 63)),
+                                           jbi_v64_shr(nn[k], 40)));
+    }
+    if (jbi_v64_any(high)) { /* a negative N, or one far over its range */
+        slow_quotients(pp, p, pairs, q);
+        return;
+    }
+    mn = jbi_w_shr_lo(p->w, sh);
+    m = jbi_v64_set1((int64_t)mn);
+    r = jbi_v64_set1((int64_t)jbi_w_udiv64(((uint64_t)1 << 62) - 1, mn));
+    for (k = 0; k < pairs; ++k) {
+        jbi_v64 n = nn[k], t, over;
+
+        /* floor(n r / 2^40), and its remainder less m: negative where that
+           is the quotient, else it is one more */
+        t = jbi_v64_shr(jbi_v64_add(jbi_v64_mul32(jbi_v64_shr(n, 32), r),
+                                    jbi_v64_shr(jbi_v64_mul32(n, r), 32)), 8);
+        over = jbi_v64_sub(jbi_v64_sub(jbi_v64_shlv(n, QBITS), jbi_v64_mul32(t, m)), m);
+        t = jbi_v64_sub(jbi_v64_add(t, jbi_v64_set1(64 + 1)), jbi_v64_shr(over, 63));
+        /* held to [lo, hi]: plus what it is over or under, if it is */
+        over = jbi_v64_sub(s->hi[k], t);
+        t = jbi_v64_add(t, jbi_v64_and(over, jbi_v64_sign(over)));
+        over = jbi_v64_sub(s->lo[k], t);
+        q[k] = jbi_v64_add(t, jbi_v64_andnot(over, jbi_v64_sign(over)));
+    }
+}
+
+/* a n modulo 2^64, 0 <= n < 2^32. */
+static JBI_ALWAYS_INLINE jbi_v64 times64(jbi_v64 a, int n)
+{
+    jbi_v64 m = jbi_v64_set1(n);
+
+    return jbi_v64_add(jbi_v64_mul32(a, m), jbi_v64_shlv(jbi_v64_mul32(jbi_v64_shr(a, 32), m), 32));
+}
+
+/* The segment from x of a row's pixels up to x1, whose qb is set; u and v
+   sub times over (subtexels8). */
+static JBI_ALWAYS_INLINE void segment(Segments *s, const jbi_persp *pp, int x, int x1, int pairs,
+                                      const int frac, int sub)
+{
+    int k, last = x1 - 1 - x; /* pixels to the row's last */
+
+    for (k = 0; k < pairs; ++k) {
+        s->qa[k] = s->qb[k];
+        s->at[k] = jbi_v64_shlv(s->qa[k], frac - QBITS);
+        s->step[k] = jbi_v64_set1(0);
+    }
+    s->left = pp->span;
+    if (x1 - x > pp->span) {
+        planes_add(&s->pt, &s->span, pairs);
+        exact(s, pp, &s->pt, pairs, s->qb);
+        for (k = 0; k < pairs; ++k)
+            s->step[k] = jbi_v64_shlv(jbi_v64_sub(s->qb[k], s->qa[k]), frac - QBITS - s->shift);
+    } else if (last > 0) { /* to the last pixel's values */
+        Planes p;
+        jbi_v64 q[PAIRS];
+
+        planes_at(&p, pp, s->row, x1 - 1, pairs);
+        exact(s, pp, &p, pairs, q);
+        for (k = 0; k < pairs; ++k) {
+            int64_t d[2];
+
+            jbi_v64_store(d, jbi_v64_shlv(jbi_v64_sub(q[k], s->qa[k]), frac - QBITS));
+            s->step[k] = jbi_v64_set2(jbi_tdiv_steps(d[0], last), jbi_tdiv_steps(d[1], last));
+        }
+    }
+    if (sub != 1) {
+        s->at[0] = times64(s->at[0], sub);
+        s->step[0] = times64(s->step[0], sub);
+    }
+}
+
+/* The values of pixels [x, x + n) of a row up to x1 into b, for segments of
+   2 `twos` pixels, or with twos 4 of 8 or more. */
+static JBI_ALWAYS_INLINE void persp_values(const jbi_vspan *c, jbi_vbuf *b, Segments *s,
+                                           const jbi_persp *pp, int x, int n, int x1,
+                                           const int twos, const int frac, const int pairs)
+{
+    const int hires15 = frac == JBI_REC_HF && c->depth == 15;
+    jbi_v64 lane[2 * PAIRS][4];
+    int i, j, k, h;
+
+    for (k = 0; k < 2 * PAIRS; ++k)
+        for (j = 0; j < 4; ++j)
+            lane[k][j] = jbi_v64_set1(0);
+    for (i = 0; i < n; i += 8) {
+        for (j = 0; j < 4 && i + 2 * j < n; j += twos) {
+            if (s->left == 0)
+                segment(s, pp, x + i + 2 * j, x1, pairs, frac, hires15 ? c->scale : 1);
+            s->left -= 2 * twos;
+            for (k = 0; k < pairs; ++k) {
+                jbi_v64 p = s->at[k], q = jbi_v64_add(p, s->step[k]);
+                jbi_v64 two = jbi_v64_add(s->step[k], s->step[k]);
+                jbi_v64 p0 = jbi_v64_firsts(p, q), p1 = jbi_v64_seconds(p, q);
+                jbi_v64 s0 = jbi_v64_firsts(two, two), s1 = jbi_v64_seconds(two, two);
+
+                for (h = 0; h < twos; ++h) {
+                    lane[2 * k][j + h] = p0;
+                    lane[2 * k + 1][j + h] = p1;
+                    p0 = jbi_v64_add(p0, s0);
+                    p1 = jbi_v64_add(p1, s1);
+                }
+                /* on for a segment longer than this */
+                if (twos == 4 || pp->span > 2 * twos)
+                    s->at[k] = jbi_v64_firsts(p0, p1);
+            }
+        }
+#define VALUES(k)                                                                   \
+    (frac == JBI_REC_HF ? jbi_v16_top40(lane[k][0], lane[k][1], lane[k][2], lane[k][3]) \
+                        : jbi_v16_top32(lane[k][0], lane[k][1], lane[k][2], lane[k][3]))
+        if (hires15)
+            jbi_v16_store(b->texel + i, subtexels8(c, VALUES(0), VALUES(1), n - i));
+        else
+            jbi_v16_store(b->uv + i, join_uv(VALUES(0), VALUES(1)));
+        if (pairs > 1) {
+            jbi_v16_store(b->c[0] + i, VALUES(2));
+            jbi_v16_store(b->c[1] + i, VALUES(3));
+            jbi_v16_store(b->c[2] + i, VALUES(4));
+        }
+#undef VALUES
+    }
+}
+
+static JBI_ALWAYS_INLINE void persp_row(const jbi_vspan *c, const jbi_persp *pp, int y, int x0,
+                                        int x1, uint32_t *zrow, const int frac, const int pairs)
+{
+    uint16_t *row = c->dst + (size_t)y * (size_t)c->width;
+    Segments s;
+    jbi_vbuf b;
+    int n, k;
+
+    s.left = 0;
+    s.shift = jbi_ctz32((uint32_t)pp->span);
+    for (k = 0; k < pairs; ++k) {
+        int i = 2 * k, j = i + 1 < pp->count ? i + 1 : i;
+
+        s.lo[k] = jbi_v64_shlv(jbi_v64_set2(pp->lo[i], pp->lo[j]), QBITS);
+        s.hi[k] = jbi_v64_shlv(jbi_v64_set2(pp->hi[i], pp->hi[j]), QBITS);
+    }
+    jbi_persp_row(pp, y, s.row);
+    planes_at(&s.pt, pp, s.row, x0, pairs);
+    s.span.w = pp->gs[0];
+    planes_pair(&s.span, 0, pp->gs[1], pp->gs[2]);
+    if (pairs > 1) {
+        planes_pair(&s.span, 1, pp->gs[3], pp->gs[4]);
+        planes_pair(&s.span, 2, pp->gs[5], jbi_w_from64(0));
+    }
+    exact(&s, pp, &s.pt, pairs, s.qb);
+    for (; x0 < x1; x0 += n) {
+        n = x1 - x0 < JBI_VCHUNK ? x1 - x0 : JBI_VCHUNK;
+        if (pp->span >= 8)
+            persp_values(c, &b, &s, pp, x0, n, x1, 4, frac, pairs);
+        else if (pp->span == 4)
+            persp_values(c, &b, &s, pp, x0, n, x1, 2, frac, pairs);
+        else
+            persp_values(c, &b, &s, pp, x0, n, x1, 1, frac, pairs);
+        if (!(frac == JBI_REC_HF && c->depth == 15))
+            fetch(c, b.uv, b.texel, n);
+        c->shade(c, &b, b.texel, row, zrow, y / c->scale, x0, n);
+    }
+}
+
+void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
+                     uint32_t *zrow)
+{
+    if (c->scale > 1) {
+        if (pp->count > 2)
+            persp_row(c, pp, y, x0, x1, zrow, JBI_REC_HF, 3);
+        else
+            persp_row(c, pp, y, x0, x1, zrow, JBI_REC_HF, 1);
+    } else {
+        if (pp->count > 2)
+            persp_row(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 3);
+        else
+            persp_row(c, pp, y, x0, x1, zrow, JBI_REC_FRAC, 1);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
 /* Rectangles */
 
 /* The coordinates of n >= 1 texels of a row, u stepping by du. */
@@ -710,6 +1016,90 @@ void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *
         *line_ty = ty;
     }
     c->shade(c, NULL, line + sx0, c->dst + (size_t)y * (size_t)c->width, zrow, 0, d->x0, len);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Interpolated depth */
+
+/* The marked pixels among the four at z given the depths of v, all of
+   bit length l: jbi_depth_bits_fast's steps. */
+static JBI_ALWAYS_INLINE void depths4(uint32_t *z, jbi_v32 v, int l, int frac)
+{
+    jbi_v32 old = jbi_v32_load(z), marked = jbi_v32_eq(old, jbi_v32_set1(JBI_ZMARK));
+    uint32_t base = ((uint32_t)(l - 1 - frac + 127) << 23) - 0x800000u;
+
+    if (l > 24) {
+        int sh = l - 24;
+        jbi_v32 odd = jbi_v32_and(jbi_v32_shrv(v, sh), jbi_v32_set1(1));
+
+        v = jbi_v32_add(jbi_v32_add(v, jbi_v32_set1((1u << (sh - 1)) - 1u)), odd);
+        v = jbi_v32_shrv(v, sh);
+    } else {
+        v = jbi_v32_shlv(v, 24 - l);
+    }
+    jbi_v32_store(z, jbi_v32_select(marked, jbi_v32_add(v, jbi_v32_set1(base)), old));
+}
+
+/*
+ * jbi_zrow_resolve, four pixels at a time where a segment's values all have
+ * one bit length, as their ends tell; a segment without a marked pixel (all
+ * transparent or blended) costs no quotient. Reads and rewrites pixels up
+ * to three past the row's part of the triangle, which are not marked and
+ * the worker's own.
+ */
+void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int zw, int y,
+                    int xl, int xr)
+{
+    jbi_i128 row[JBI_PERSP_ATTRS + 1], w;
+    int64_t a = 0, b = 0;
+    int x0, x1, x, have = 0, len = zp->span, end = xr < zw ? xr : zw;
+
+    if (len % 4 != 0 || zr->frac < JBI_DEPTH_FAST_LO || zr->frac > JBI_DEPTH_FAST_HI) {
+        jbi_zrow_resolve(zr, zp, zrow, zw, y, xl, xr);
+        return;
+    }
+    if (xl >= end)
+        return;
+    jbi_persp_row(zp, y, row);
+    w = jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], xl - zp->xa));
+    for (x0 = xl; x0 < end; x0 = x1) {
+        int e, stop, marks = 0;
+        int64_t step = 0, last;
+
+        x1 = xr - x0 > len ? x0 + len : xr;
+        e = x1 < xr ? x1 : xr - 1;
+        stop = x1 < end ? x1 : end;
+        for (x = x0; x < stop; ++x)
+            marks |= zrow[x] == JBI_ZMARK;
+        if (marks && !have)
+            a = jbi_depth_eval(zr, w);
+        if (x1 < xr)
+            w = jbi_w_add(w, zp->gs[0]);
+        have = marks;
+        if (!marks)
+            continue;
+        b = a;
+        if (e > x0) {
+            b = jbi_depth_eval(zr, x1 < xr ? w
+                                           : jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], e - zp->xa)));
+            step = jbi_tdiv_steps(b - a, e - x0);
+        }
+        last = a + (x1 - 1 - x0) * step;
+        x = x0;
+        if (jbi_clz32((uint32_t)a) == jbi_clz32((uint32_t)last)) {
+            uint32_t s = (uint32_t)step;
+            jbi_v32 v = jbi_v32_add(jbi_v32_set1((uint32_t)a), jbi_v32_set4(0, s, 2 * s, 3 * s));
+
+            for (; x < stop && x + 4 <= zw; x += 4) {
+                depths4(zrow + x, v, 32 - jbi_clz32((uint32_t)a), zr->frac);
+                v = jbi_v32_add(v, jbi_v32_set1(4 * s));
+            }
+        }
+        for (; x < stop; ++x)
+            if (zrow[x] == JBI_ZMARK)
+                zrow[x] = jbi_depth_bits_fast((uint32_t)(a + (x - x0) * step), zr->frac);
+        a = b;
+    }
 }
 
 #endif /* JBI_SIMD */

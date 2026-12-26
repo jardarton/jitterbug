@@ -703,9 +703,14 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
         if (t->zplane != NULL)
             s->zrow = t->zplane + (size_t)y * (size_t)t->zw;
         if (t->persp) {
-            hpersp_span(s, fn, h, &t->pp, y, xl, xr);
+#if JBI_VSPANS
+            if (s->vec != NULL)
+                jbi_vspan_persp(s->vec, &t->pp, y, xl, xr, s->zrow);
+            else
+#endif
+                hpersp_span(s, fn, h, &t->pp, y, xl, xr);
             if (t->zinterp)
-                jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* The values at the centre of scaled pixel (xl, y) relative to its
@@ -715,7 +720,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
         if (t->wide) {
             hwide_row(t, s, fn, h, y, xl, xr, dxq, dyq);
             if (t->zinterp)
-                jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
             continue;
         }
 #if JBI_VSPANS
@@ -733,7 +738,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
             }
             s->vec->affine(s->vec, y, xl, xr, a, s->zrow);
             if (t->zinterp)
-                jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
             continue;
         }
 #endif
@@ -763,7 +768,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
         }
         fn(s, h, y, xl, xr);
         if (t->zinterp)
-            jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+            JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
     }
 }
 
@@ -888,10 +893,10 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
 
 #if JBI_VSPANS
     s.vec = NULL;
-    if (!t.persp &&
+    if ((!t.persp || jbi_vspan_persp_ok(&t.pp)) &&
         jbi_vspan_setup(&vec, &r->d, h->pix, h->scale, h->vram, h->palettes, h->dither_col, h->zw,
                         s.zval)) {
-        for (i = t.first; i < t.first + t.count; ++i) {
+        for (i = t.first; i < t.first + t.count && !t.persp; ++i) {
             jbi_vspan_range(&vec, i, (int)(s.lo[i] >> HF), (int)(s.hi[i] >> HF));
             if (!t.wide) {
                 jbi_vspan_step(&vec, i, t.sx64[i]);

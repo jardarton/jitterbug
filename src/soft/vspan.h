@@ -19,6 +19,12 @@
 #define JBI_VSPANS JBI_SIMD
 #endif
 
+#if JBI_VSPANS
+#define JBI_ZROW_RESOLVE jbi_vspan_zrow
+#else
+#define JBI_ZROW_RESOLVE jbi_zrow_resolve
+#endif
+
 #if JBI_SIMD
 
 enum { JBI_VCHUNK = 256 }; /* pixels of a row worked on at once */
@@ -87,12 +93,26 @@ void jbi_vspan_step(jbi_vspan *c, int k, int64_t step);
 /* The integer parts attribute k is held to, scaled. */
 void jbi_vspan_range(jbi_vspan *c, int k, int lo, int hi);
 
+/* Pixels [x0, x1) of row y of a perspective-correct triangle from its
+   planes, pp->span a power of two from 2 (jbi_vspan_persp_ok). */
+void jbi_vspan_persp(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
+                     uint32_t *zrow);
+
+static inline int jbi_vspan_persp_ok(const jbi_persp *pp)
+{
+    return pp->span >= 2 && (pp->span & (pp->span - 1)) == 0;
+}
+
 /* Row y of rectangle r. line holds JBI_VLINE pixels (at 1x 1024 + 8 do)
    and *line_ty, -1 at first, the row of texels in it: both are kept from
    row to row. */
 enum { JBI_VLINE = JBI_VRAM_W * JBI_MAX_SCALE + 4 * JBI_MAX_SCALE };
 void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *line,
                     int *line_ty, uint32_t *zrow);
+
+/* jbi_zrow_resolve (raster.h). */
+void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int zw, int y,
+                    int xl, int xr);
 
 #endif /* JBI_SIMD */
 

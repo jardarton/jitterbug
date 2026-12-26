@@ -109,11 +109,11 @@ static int not_in_frame(jb_context *jb, const char *fn)
     return 1;
 }
 
-/* jbi_frame_record, with the failure's result in *res. With tmpl, the
-   record's fields but next, zclass and id are left for the caller to set
-   (copy_at). */
-static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jbi_record *tmpl,
-                             jb_result *res)
+/* jbi_frame_record, with the failure's result in *res, for a draw with otz
+   and dflags (record.h). With raw, the record's fields but next, zclass
+   and id are left for the caller to set. */
+static jbi_record *record_at(jb_context *jb, const char *fn, int where, int32_t otz,
+                             unsigned dflags, int raw, jb_result *res)
 {
     struct jbi_api *a = jb->api;
     jbi_record *r;
@@ -145,9 +145,9 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jb
         if (*res != JB_OK)
             return NULL;
         id = jbi_debug_attach_on(jb, bucket >= 1 && bucket <= a->ot_size ? bucket - 1 : -1,
-                                 tmpl != NULL ? tmpl->otz : 0, tmpl != NULL ? tmpl->dflags : 0u);
+                                 otz, dflags);
     }
-    r = tmpl != NULL ? jbi_ot_take(a->frame_ot, bucket) : jbi_ot_add(a->frame_ot, bucket);
+    r = raw ? jbi_ot_take(a->frame_ot, bucket) : jbi_ot_add(a->frame_ot, bucket);
     if (r == NULL) {
         *res = jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                             "%s: the frame is full (%d records); raise jb_config.max_primitives",
@@ -155,8 +155,7 @@ static jbi_record *record_at(jb_context *jb, const char *fn, int where, const jb
         a->item_bits |= JBI_ITEM_FULL; /* the frame's statistics: dropped for want of room */
     } else {
         *res = JB_OK;
-        if (tmpl != NULL)
-            a->item_bits |= (unsigned)tmpl->dflags << JBI_ITEM_FLAGS; /* the frame's statistics */
+        a->item_bits |= dflags << JBI_ITEM_FLAGS; /* the frame's statistics */
         /* Its depth by where it goes (include/jitterbug.h, depth export):
            the background far, the overlay in front, the scene its
            vertices'. */
@@ -187,14 +186,14 @@ jbi_record *jbi_frame_record(jb_context *jb, const char *fn, int where)
 {
     jb_result r;
 
-    return record_at(jb, fn, where, NULL, &r);
+    return record_at(jb, fn, where, 0, 0, 0, &r);
 }
 
 /* A record where that is a copy of tmpl, or NULL with *res. */
 static jbi_record *copy_at(jb_context *jb, const char *fn, int where, const jbi_record *tmpl,
                            jb_result *res)
 {
-    jbi_record *rec = record_at(jb, fn, where, tmpl, res);
+    jbi_record *rec = record_at(jb, fn, where, tmpl->otz, tmpl->dflags, 1, res);
     int32_t next;
     uint32_t id;
     uint8_t zclass;
@@ -235,29 +234,54 @@ static int clamp_int(int64_t q)
     return q < -0x7fffffff ? -0x7fffffff : q > 0x7fffffff ? 0x7fffffff : (int)q;
 }
 
-/* A record captured (frame.h): a copy of tmpl, as copy_at makes it before
-   the frame gives it its place, ID and depth class. */
-static jbi_record *capture_record(adder *ad, int poly)
+/* A record's place in cap (frame.h), its next, zclass and id as they are
+   before the frame gives it its own; NULL without room. */
+static jbi_record *capture_slot(jbi_capture *c, int where)
 {
-    jbi_capture *c = ad->cap;
     jbi_cap_ev *e;
     jbi_record *rec;
 
     if (c->nev >= c->ev_cap || c->nrec >= c->rec_cap) {
         c->full = 1;
-        ad->r = JB_ERROR_OUT_OF_MEMORY;
         return NULL;
     }
     rec = &c->rec[c->nrec];
-    *rec = *ad->tmpl[poly];
     rec->next = -1;
     rec->zclass = 0;
     rec->id = 0;
     e = &c->ev[c->nev++];
     e->kind = JBI_CAP_REC;
-    e->where = ad->where[poly];
+    e->where = where;
     e->bits = 0;
     e->index = c->nrec++;
+    return rec;
+}
+
+jbi_record *jbi_frame_slot(jb_context *jb, const char *fn, int where, int32_t otz,
+                           unsigned dflags, jbi_capture *cap, jb_result *res)
+{
+    jbi_record *rec;
+
+    if (cap == NULL)
+        return record_at(jb, fn, where, otz, dflags, 1, res);
+    rec = capture_slot(cap, where);
+    *res = rec != NULL ? JB_OK : JB_ERROR_OUT_OF_MEMORY;
+    return rec;
+}
+
+/* A record captured: a copy of tmpl, as copy_at makes it. */
+static jbi_record *capture_record(adder *ad, int poly)
+{
+    jbi_record *rec = capture_slot(ad->cap, ad->where[poly]);
+
+    if (rec == NULL) {
+        ad->r = JB_ERROR_OUT_OF_MEMORY;
+        return NULL;
+    }
+    *rec = *ad->tmpl[poly];
+    rec->next = -1;
+    rec->zclass = 0;
+    rec->id = 0;
     ++ad->captured;
     return rec;
 }

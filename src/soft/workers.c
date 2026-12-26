@@ -465,13 +465,7 @@ void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx)
 #include <stdatomic.h>
 #include <unistd.h>
 
-/* On x86-64 Linux PAUSE can cost dozens of cycles. Between bursts
-   back off sooner. Keep the caller's spin budget when joining a job. */
-#if defined(__linux__) && defined(__x86_64__)
-enum { SPIN = 4000, IDLE_SPIN = 1024 };
-#else
-enum { SPIN = 4000, IDLE_SPIN = SPIN };
-#endif
+enum { SPIN = 4000 };
 
 typedef struct {
     struct jbi_pool *pool;
@@ -599,7 +593,7 @@ static void *worker_main(void *arg)
         int spins = 0;
 
         while ((gen = atomic_load_explicit(&p->generation, memory_order_acquire)) == seen) {
-            if (++spins < IDLE_SPIN) {
+            if (++spins < SPIN) {
                 cpu_relax();
                 continue;
             }

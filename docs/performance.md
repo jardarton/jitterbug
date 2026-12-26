@@ -1178,7 +1178,7 @@ Starting at `d9c1b1e`, on a shared Ryzen 7 7700X running Linux, GCC 16.2 Release
 | Byte loads and palette shuffles on AVX2 | Afterglow 3x | 309 | 291 |
 | Prepare the depth numerator once per row | fill 3x on with depth | 83.8 | 80.8 |
 
-Two pairs for the first change, three for the others. Afterglow ran 24 frames at stride 89. Against `d9c1b1e` compiled for x86-64-v3 the AVX2 rows including byte loads took 286 instead of 345 million cycles there. No other CPU was timed. With four threads, reducing the idle spin limit from 4,000 to 1,024 polls on x86-64 Linux cut the 1x demo's aggregate cycles from 54 to 45 million. Wake-up times depended on system load.
+Two pairs for the first change, three for the others. Afterglow ran 24 frames at stride 89. Against `d9c1b1e` compiled for x86-64-v3 the AVX2 rows including byte loads took 286 instead of 345 million cycles there. No other CPU was timed. **Tried and not kept:** idle workers that sleep after 1,024 polls instead of 4,000 cut the 1x demo's aggregate cycles with four threads from 54 to 45 million, but frames of a tenth of a millisecond (`first-light` at 1x, two threads) took 15% longer or more.
 
 Across `jb-bench` with both options on at 1x through 4x, the revised SSE2 path saved 5% of cycles against `d9c1b1e` on SSE2, with or without depth. AVX2 saved another 25% without depth and 19% with depth. Geometric means of 12 ratios each, three runs per build in rotating order, 25 frames plus three warm-ups counted by `perf stat`. The AVX2 path adds 17 KiB of code to `vspan.o` in the full build. Define `JBI_NO_AVX512` to exercise AVX2, and both `JBI_NO_AVX512` and `JBI_NO_AVX2` for SSE2.
 

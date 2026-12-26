@@ -20,7 +20,7 @@
 ## Why jitterbug
 
 - **The console's own rules, not a shader imitation.** Rather than faking the look in floating-point shaders, jitterbug implements the GPU's integer rules: fill convention, 12-bit attribute gradients, 15-bit colour with 4x4 dithering, 4- and 8-bit palette textures, the four semi-transparency blend modes, mask bits, the CLUT cache and back-to-front depth sorting.
-- **Classic artefacts on runtime switches.** Toggle internal resolution (1x–8x), sub-pixel vertices, perspective-correct texturing, automatic polygon subdivision, 4x4 dithering, the CLUT cache, 16:9 widescreen, fixed-point GTE vs float geometry, coverage alpha and depth export on the fly without recreating the context (15-bit colour, shared VRAM and depth sorting are part of the renderer in 0.10; [docs/api.md](docs/api.md)).
+- **Classic artefacts on runtime switches.** Toggle internal resolution (1x–8x), sub-pixel vertices, perspective-correct texturing, automatic polygon subdivision, 4x4 dithering, the CLUT cache, 16:9 widescreen, fixed-point GTE vs float geometry, coverage alpha and depth export on the fly without recreating the context (15-bit colour, shared VRAM and depth sorting are part of the renderer in 0.99; [docs/api.md](docs/api.md)).
 - **The real VRAM.** Textures, palettes and display buffers share one 1024x512 16-bit VRAM, so palette animation, render-to-texture and VRAM-to-VRAM copies behave as on the console ([docs/design.md](docs/design.md)).
 - **Same pixels everywhere — CPU or Vulkan.** An integer-only software rasteriser and 1x console path paired with deterministic IEEE 754 host maths (`-ffp-contract=off` / `/fp:strict`) produces identical frame hashes — and identical exported depths — across GCC, Clang and MSVC, x86-64, aarch64 and wasm32, and from 1 to 16 worker threads. The optional Vulkan backend (`jitterbug_vk`, [include/jitterbug_vk.h](include/jitterbug_vk.h)) reproduces the same pixels and depths byte for byte at 1x–8x across Mesa lavapipe, AMD Linux (`radv`), Windows NVIDIA/Intel and macOS Apple silicon via MoltenVK ([docs/determinism.md](docs/determinism.md)). Opt-in frames in flight (`jb_frame_submit` / `jb_frame_get`) overlap host frame building with Vulkan GPU drawing and read-back for identical bytes ([docs/api.md](docs/api.md#frames-in-flight)).
 - **Checkable output without a window.** Always-on frame statistics (`jb_frame_stats`), a dependency-free deterministic PNG writer (`jb_frame_save_png`, `jb_png_write`), per-pixel debug draw IDs (`jb_set_debug_ids`) and `jb-view` (`png`, `sheet`, `inspect`, plus an interactive `show` window when built with raylib and raygui) let CI, coding agents and humans inspect frames and diagnose missing draws ([docs/api.md](docs/api.md#frame-statistics), [docs/tools.md](docs/tools.md#jb-view)).
@@ -77,7 +77,7 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.10.0
+  GIT_TAG v0.99.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -85,7 +85,7 @@ target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
 # Or link jitterbug::vulkan for the optional Vulkan backend (brings jitterbug::jitterbug).
 ```
 
-When built as a subproject, tests, tools, examples and install rules default to `OFF`, so only `jitterbug::jitterbug` (and `jitterbug::vulkan` if Vulkan headers and `glslang` are found, or as a stub under Emscripten) is built. For `find_package(jitterbug 0.10)` (with `COMPONENTS vulkan`), `add_subdirectory`, `pkg-config`, Nix and Emscripten (WebAssembly), see [docs/getting-started.md](docs/getting-started.md).
+When built as a subproject, tests, tools, examples and install rules default to `OFF`, so only `jitterbug::jitterbug` (and `jitterbug::vulkan` if Vulkan headers and `glslang` are found, or as a stub under Emscripten) is built. For `find_package(jitterbug 0.99)` (with `COMPONENTS vulkan`), `add_subdirectory`, `pkg-config`, Nix and Emscripten (WebAssembly), see [docs/getting-started.md](docs/getting-started.md).
 
 ## Limitations
 
@@ -93,14 +93,14 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 - **A renderer, not an engine.** No windowing, input, audio, physics or scene graph; it produces an RGBA8 frame buffer for your own loop.
 - **No depth buffer for drawing.** Ordering is by back-to-front depth sorting (an ordering table), just as on the console, so intersecting polygons can sort imperfectly. `jb_billboard.sort_point` (paired with a facing-weighted nearest-corner heuristic) helps keep ground-standing billboards in front of their face, per-pixel debug draw IDs (`jb_set_debug_ids` / `jb_frame_ids`) show which draw made the last non-blended write to any pixel ([docs/api.md](docs/api.md#debug-draw-ids), [examples/sort-debug](examples/sort-debug/README.md)), and export-only per-pixel depth (`jb_set_depth_export` / `jb_frame_depth`) lets a host renderer depth-test its own geometry against jitterbug's picture without changing how jitterbug draws ([docs/api.md](docs/api.md#depth-export), [examples/raylib-settings](examples/raylib-settings/README.md)).
-- **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.10.
-- **Vulkan backend scope in 0.10.** `jitterbug_vk` matches the software backend's pixels, exported depths and debug draw IDs at 1x–8x and overlaps host building with GPU drawing and read-back via opt-in frames in flight (`jb_frame_submit` / `jb_frame_get`, [docs/performance.md](docs/performance.md#frames-in-flight-090)), but still reads frames back to CPU memory. 16x scaling and a zero-copy `VkImage` hand-off are not in 0.10.
+- **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.99.
+- **Vulkan backend scope in 0.99.** `jitterbug_vk` matches the software backend's pixels, exported depths and debug draw IDs at 1x–8x and overlaps host building with GPU drawing and read-back via opt-in frames in flight (`jb_frame_submit` / `jb_frame_get`, [docs/performance.md](docs/performance.md#frames-in-flight-090)), but still reads frames back to CPU memory. 16x scaling and a zero-copy `VkImage` hand-off are not in 0.99.
 - **Platforms.** Tested on Linux (`x86_64-linux` and `aarch64-linux`), macOS arm64 (Apple silicon — software renderer and Vulkan via MoltenVK; Intel Macs `x86_64-darwin` are not built or tested), WebAssembly (Emscripten, single-threaded and threaded), and Windows x86-64 (MinGW-w64 UCRT under Wine and natively on Windows 10 GPUs, plus native MSVC). See [docs/determinism.md](docs/determinism.md) and [docs/testing.md](docs/testing.md) for exact coverage.
 - **Not a console emulator.** Does not emulate a PlayStation CPU, BIOS, CD-ROM, DMA or GPU timing, and does not run existing PlayStation software — it is a rendering backend you link into your own C/C++ game or native port.
 
 ## Status
 
-**0.10.0** — prepares the stable 1.0 API. The headers now say what a program may rely on: the rules for callbacks, how long pointers stay valid, how contexts move between threads, how to check the library's version, and that struct layouts are fixed from 1.0 (later releases add calls, not fields). Every function and callback type names its calling convention (`JB_CALL`), which matters only to Windows programs built with another default (`/Gv`, `/Gz`). Apart from that and the version numbers the API is unchanged from 0.9.4, and it draws the same pixels, but the shared libraries' soversion is now `0.10`: change `find_package(jitterbug 0.9)` to `find_package(jitterbug 0.10)`, rebuild, and read [Upgrading from 0.9.4](CHANGELOG.md#upgrading-from-094). There is no API or ABI promise before 1.0; [docs/stability.md](docs/stability.md) sets out the compatibility policy that takes effect at 1.0.0. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+**0.99.0** — the trial release for 1.0.0. The API is the one meant for 1.0.0, and only fixes are planned before it. If you use jitterbug, now is the time to [report](https://github.com/jardarton/jitterbug/issues) anything in the API that should change. Nothing in the API or the drawing changes from 0.10.0, but the shared libraries' soversion is now `0.99`: change `find_package(jitterbug 0.10)` to `find_package(jitterbug 0.99)` and rebuild. Coming from 0.9, read [Upgrading from 0.9.4](CHANGELOG.md#upgrading-from-094) too. There is no API or ABI promise before 1.0; [docs/stability.md](docs/stability.md) sets out the compatibility policy that takes effect at 1.0.0. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 

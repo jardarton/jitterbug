@@ -1,6 +1,6 @@
 # Design and architecture
 
-jitterbug is a standalone C library that renders 3D and 2D scenes with the PlayStation GPU's arithmetic, memory model and visual rules. This page describes how the codebase is structured, how its subsystems work together, the design choices made for 0.1–0.10, and what is intentionally out of scope.
+jitterbug is a standalone C library that renders 3D and 2D scenes with the PlayStation GPU's arithmetic, memory model and visual rules. This page describes how the codebase is structured, how its subsystems work together, the design choices made for 0.1–0.99, and what is intentionally out of scope.
 
 ## Architecture
 
@@ -167,7 +167,7 @@ All non-console enhancements are off by default so a fresh context starts with t
 
 ## Design choices
 
-These choices were made for 0.1 and still hold in 0.10, with 0.3 adding the optional Vulkan backend, 0.4 adding device selection, the WebAssembly stub and coverage alpha, 0.5 adding automatic polygon subdivision, 0.6 adding depth export, 0.7 adding billboard sort points and debug draw IDs, 0.8 adding frame statistics, built-in PNG output, `jb_frame_projection` and `jb-view`, and 0.9 adding opt-in frames in flight:
+These choices were made for 0.1 and still hold in 0.99, with 0.3 adding the optional Vulkan backend, 0.4 adding device selection, the WebAssembly stub and coverage alpha, 0.5 adding automatic polygon subdivision, 0.6 adding depth export, 0.7 adding billboard sort points and debug draw IDs, 0.8 adding frame statistics, built-in PNG output, `jb_frame_projection` and `jb-view`, and 0.9 adding opt-in frames in flight:
 
 1. **Software backend as reference, Vulkan as an optional companion.** The software renderer stays the exact reference and ships inside a small, dependency-free `libjitterbug`. The Vulkan compute backend lives in a separate `libjitterbug_vk` that reproduces the software pixels byte for byte, opens the Vulkan loader at run time, and builds as a stub under Emscripten, so programs never take a hard dependency on Vulkan.
 2. **WebAssembly as a first-class target.** Hobby and game-jam developers frequently publish on the web, and a browser demo lets anyone inspect the renderer without building anything. Because browser threads require `SharedArrayBuffer` and cross-origin isolation (`COOP`/`COEP`) headers that static hosts often omit, the default Emscripten build stays single-threaded (`JB_WASM_THREADS=OFF`), while `-DJB_WASM_THREADS=ON` builds a threaded module on Web Workers (`-pthread`, pre-created pool, memory growth kept on) with identical pixels. Fixed-width WebAssembly SIMD (`JB_WASM_SIMD`) is enabled by default in both builds, with `-DJB_WASM_SIMD=OFF` available for older engines. The example web pages ship both SIMD modules alongside `coi-serviceworker.js` for static hosts and fall back to single-threaded automatically when isolation or threads are unavailable.

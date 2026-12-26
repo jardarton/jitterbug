@@ -1,6 +1,6 @@
 # Stability
 
-> **This policy takes effect with jitterbug 1.0.0.** At 0.10.0 there is no API or ABI promise yet: any 0.x minor release may break either, shared libraries use soversion `0.10`, CMake package matching uses `SameMinorVersion`, and [CHANGELOG.md](../CHANGELOG.md) records every break.
+> **This policy takes effect with jitterbug 1.0.0.** 0.99.0 is the trial release for it, with the API meant for 1.0.0. There is no promise yet: any 0.x minor release may break the API or ABI, shared libraries use soversion `0.99`, CMake package matching uses `SameMinorVersion`, and [CHANGELOG.md](../CHANGELOG.md) records every break.
 
 What a program or package that uses jitterbug 1.0 can rely on in every later 1.x release, and what may still change.
 
@@ -131,10 +131,10 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 ## For packagers
 
 - **Upgrade both libraries together.** `libjitterbug` alone is a complete install. If you ship `libjitterbug_vk` too, build both from one source release. If they are separate packages, make the Vulkan one depend on the exact version of the other, as `jitterbug_vk.pc` does.
-- **Sonames** are `libjitterbug.so.1` and `libjitterbug_vk.so.1` for all of 1.x (0.10 uses `0.10`). On macOS the names are `libjitterbug.1.dylib` and `libjitterbug_vk.1.dylib` (`0.10` at 0.10).
+- **Sonames** are `libjitterbug.so.1` and `libjitterbug_vk.so.1` for all of 1.x (0.99 uses `0.99`). On macOS the names are `libjitterbug.1.dylib` and `libjitterbug_vk.1.dylib` (`0.99` at 0.99).
 - **No ELF symbol versions** are used, for all of 1.x.
-- **CMake:** `find_package(jitterbug 1.N)` accepts any 1.x from 1.N on, and no other major version (0.10 uses `SameMinorVersion`).
-- **Windows:** from 1.0 the DLLs will be `jitterbug-1.dll` and `jitterbug_vk-1.dll`, with MinGW and MSVC alike, and import libraries will keep unversioned names. These names come with 1.0 and are not built yet (0.10 builds `libjitterbug.dll` and `libjitterbug_vk.dll` under MinGW).
+- **CMake:** `find_package(jitterbug 1.N)` accepts any 1.x from 1.N on, and no other major version (0.99 uses `SameMinorVersion`).
+- **Windows:** from 1.0 the DLLs will be `jitterbug-1.dll` and `jitterbug_vk-1.dll`, with MinGW and MSVC alike, and import libraries will keep unversioned names. These names come with 1.0 and are not built yet (0.99 builds `libjitterbug.dll` and `libjitterbug_vk.dll` under MinGW).
 - Programs built against 0.x must be rebuilt for 1.0.
 
 ## What enforces this policy

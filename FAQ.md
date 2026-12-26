@@ -20,7 +20,7 @@ At 1x with non-console enhancements off, jitterbug reproduces the real-console r
 
 ## What are the runtime switches?
 
-You can toggle ten rendering options on a live context without recreating it: internal resolution (`1x`–`8x`), precise sub-pixel vertices (above 1x), perspective-correct texturing, 4x4 dithering (at 1x), the hardware CLUT cache, 16:9 widescreen (when reserved at context creation), fixed-point GTE vs deterministic float geometry, coverage alpha in `jb_frame` (`jb_set_frame_alpha`), automatic polygon subdivision for friendly mesh draws (`jb_set_subdivision`), and export-only per-pixel depth (`jb_set_depth_export`). All non-console enhancements start off so a fresh context matches the console's look (with the CLUT cache on and dithering off, as after a hardware reset). You can also enable debug draw IDs (`jb_set_debug_ids`) between frames without changing any rendered pixel. In 0.10, 15-bit drawing colour, shared 1024x512 VRAM and depth sorting have no switches. See [docs/api.md](docs/api.md).
+You can toggle ten rendering options on a live context without recreating it: internal resolution (`1x`–`8x`), precise sub-pixel vertices (above 1x), perspective-correct texturing, 4x4 dithering (at 1x), the hardware CLUT cache, 16:9 widescreen (when reserved at context creation), fixed-point GTE vs deterministic float geometry, coverage alpha in `jb_frame` (`jb_set_frame_alpha`), automatic polygon subdivision for friendly mesh draws (`jb_set_subdivision`), and export-only per-pixel depth (`jb_set_depth_export`). All non-console enhancements start off so a fresh context matches the console's look (with the CLUT cache on and dithering off, as after a hardware reset). You can also enable debug draw IDs (`jb_set_debug_ids`) between frames without changing any rendered pixel. In 0.99, 15-bit drawing colour, shared 1024x512 VRAM and depth sorting have no switches. See [docs/api.md](docs/api.md).
 
 ## How do I reduce affine texture wobble? (Subdivision vs perspective-correct texturing)
 
@@ -100,7 +100,7 @@ You can supply `jb_texture_desc` and `jb_mesh` structs directly from code, or co
 
 ## Is the API or ABI stable?
 
-Not yet. There is no API or ABI promise before 1.0: at 0.10, CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.10)` matches `0.10.x` only) and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.10`.
+Not yet. There is no API or ABI promise before 1.0: at 0.99, CMake package matching uses `SameMinorVersion` (`find_package(jitterbug 0.99)` matches `0.99.x` only) and both shared libraries (`libjitterbug` and `libjitterbug_vk`) use soversion `0.99`.
 
 From 1.0.0, every 1.x release promises that:
 

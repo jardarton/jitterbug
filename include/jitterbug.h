@@ -103,7 +103,7 @@ extern "C" {
 
 /* The version. The build reads it from here. No ABI promise before 1.0. */
 #define JB_VERSION_MAJOR 0
-#define JB_VERSION_MINOR 10
+#define JB_VERSION_MINOR 99
 #define JB_VERSION_PATCH 0
 
 #define JB_VERSION_NUMBER(major, minor, patch) (((major) << 16) | ((minor) << 8) | (patch))

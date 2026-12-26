@@ -2,7 +2,15 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
-## Unreleased
+## 0.99.0 — 2026-12-26
+
+The trial release for 1.0.0. The API is the one meant for 1.0.0, and only fixes are planned before it. Nothing in the API or the drawing changes from 0.10.0, and every stored hash is the same.
+
+**Upgrading from 0.10.0:** ask for the new version (`find_package(jitterbug 0.99)`, `GIT_TAG v0.99.0`) and rebuild. The shared libraries' soversion is now `0.99`. Update both libraries together.
+
+### Changed
+
+- **Version (`include/jitterbug.h`):** bumped to `0.99.0` (shared-library soversion `0.99`; CMake's `find_package(jitterbug 0.10)` does not accept it).
 
 ### Documentation
 
@@ -10,7 +18,7 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
 ### Added
 
-- **Tests:** `api_files` reads a fixed set of version 1 `.jbt` and `.jbm` files that never changes (`tests/files/v1/`). `checks.abi` fails when a type, constant or macro of the headers is not pinned by the ABI tests.
+- **Tests:** `api_files` reads a fixed set of version 1 `.jbt` and `.jbm` files that never changes (`tests/files/v1/`). `checks.abi` fails when a type, constant or macro of the headers is not pinned by the ABI tests. Both ABI checks also compare with 0.10.0, besides 0.9.4.
 
 ## 0.10.0 — 2026-12-22
 

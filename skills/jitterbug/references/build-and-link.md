@@ -39,17 +39,17 @@ cmake --install build
 
 ## 1. CMake Integration
 
-### `find_package` (0.10)
+### `find_package` (0.99)
 
-Pre-1.0 uses `SameMinorVersion` compatibility (soversion `0.10`): a `0.10.x`
-install satisfies `find_package(jitterbug 0.10)` while `0.9`, `0.11`, or `1.0`
+Pre-1.0 uses `SameMinorVersion` compatibility (soversion `0.99`): a `0.99.x`
+install satisfies `find_package(jitterbug 0.99)` while `0.10` or `1.0`
 will not.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
 project(my_app LANGUAGES C)
 
-find_package(jitterbug 0.10 REQUIRED)
+find_package(jitterbug 0.99 REQUIRED)
 add_executable(my_app main.c)
 target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 set_target_properties(my_app PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
@@ -60,11 +60,11 @@ With the optional Vulkan backend (`jitterbug::vulkan` brings
 
 ```cmake
 # Required Vulkan backend component:
-find_package(jitterbug 0.10 REQUIRED COMPONENTS vulkan)
+find_package(jitterbug 0.99 REQUIRED COMPONENTS vulkan)
 target_link_libraries(my_app PRIVATE jitterbug::vulkan)
 
 # Or optional:
-find_package(jitterbug 0.10 REQUIRED OPTIONAL_COMPONENTS vulkan)
+find_package(jitterbug 0.99 REQUIRED OPTIONAL_COMPONENTS vulkan)
 if(TARGET jitterbug::vulkan)
   target_link_libraries(my_app PRIVATE jitterbug::vulkan)
   target_compile_definitions(my_app PRIVATE HAVE_JITTERBUG_VK=1)
@@ -85,7 +85,7 @@ When included as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES`, and
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.10.0
+  GIT_TAG v0.99.0
 )
 FetchContent_MakeAvailable(jitterbug)
 target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
@@ -102,7 +102,7 @@ target_link_libraries(my_app PRIVATE jitterbug::jitterbug)
 
 | Option | Default | Effect |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | Build shared libs (`libjitterbug.so.0.10`, `libjitterbug_vk.so.0.10` on Linux; install IDs `@rpath/libjitterbug.0.10.dylib` and `@rpath/libjitterbug_vk.0.10.dylib`, compatibility and current version `0.10.0`, beside unversioned `.dylib` link names on macOS) instead of static archives. |
+| `BUILD_SHARED_LIBS` | `OFF` | Build shared libs (`libjitterbug.so.0.99`, `libjitterbug_vk.so.0.99` on Linux; install IDs `@rpath/libjitterbug.0.99.dylib` and `@rpath/libjitterbug_vk.0.99.dylib`, compatibility and current version `0.99.0`, beside unversioned `.dylib` link names on macOS) instead of static archives. |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON`, or `OFF`. Needs Vulkan headers + `glslangValidator`/`glslang` at build time (stub under Emscripten). |
 | `JB_THREADS` | `ON` | Worker threads for software rasterisation, large mesh draws and eligible `jb_frame` widening runs on both backends (`OFF` drops pthread dependency; forced by `JB_WASM_THREADS` under Emscripten). |
 | `JB_TOOLS` | `OFF` | Build/install `jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`. |
@@ -235,7 +235,7 @@ cmake --build build-wasm
   header, `jitterbug::vulkan` target, and `vulkan` component whose `jb_vulkan`
   always returns `JB_ERROR_UNSUPPORTED` — so one codebase links
   `jitterbug::vulkan` everywhere and relies on `backend_fallback = 1`.
-- For `find_package(jitterbug 0.10)` under Emscripten, pass **both**
+- For `find_package(jitterbug 0.99)` under Emscripten, pass **both**
   `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
 - File I/O (`jb_frame_save_png`, `jb_*_load`) uses C `fopen`: mount a
   filesystem (`NODERAWFS` under Node, or `MEMFS`/`IDBFS` in browsers).

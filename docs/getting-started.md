@@ -26,7 +26,7 @@ Useful CMake options (defined in [CMakeLists.txt](../CMakeLists.txt)):
 
 | Option | Default | Effect |
 |---|---|---|
-| `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` / `libjitterbug.0.10.dylib` (and `libjitterbug_vk.so` / `libjitterbug_vk.0.10.dylib` when Vulkan is enabled) instead of static archives. |
+| `BUILD_SHARED_LIBS` | `OFF` | Build `libjitterbug.so` / `libjitterbug.0.99.dylib` (and `libjitterbug_vk.so` / `libjitterbug_vk.0.99.dylib` when Vulkan is enabled) instead of static archives. |
 | `JB_VULKAN` | `AUTO` | `AUTO`, `ON` or `OFF`. Builds the optional Vulkan backend (`jitterbug_vk`) when Vulkan headers and `glslang` are found (`ON` requires them; `OFF` disables it). Under Emscripten, `AUTO` and `ON` build `jitterbug_vk` as a stub with the same header, target (`jitterbug::vulkan`) and `vulkan` package component whose `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (needing no Vulkan headers or `glslang`). |
 | `JB_VULKAN_LOADER_DEFAULT` | empty | Fallback Vulkan loader path opened by `jitterbug_vk` if the platform's loader search finds none (on macOS, tried after `@rpath`, `/usr/local/lib` and `/opt/homebrew/lib`, and before falling back to `libMoltenVK.dylib`; overridden at run time by `JB_VULKAN_LOADER`). Used by the Nix flake packages. |
 | `JB_THREADS` | `ON` (follows `JB_WASM_THREADS` under Emscripten) | Build the worker thread pool (POSIX pthreads / Win32 threads, or Emscripten Web Workers when `JB_WASM_THREADS=ON`). `OFF` removes the thread-library dependency. |
@@ -52,7 +52,7 @@ Every integration method below is tested against an installed build by [tests/pa
 cmake_minimum_required(VERSION 3.24)
 project(my_game LANGUAGES C)
 
-find_package(jitterbug 0.10 REQUIRED)
+find_package(jitterbug 0.99 REQUIRED)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
@@ -62,7 +62,7 @@ set_target_properties(my_game PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 To use the optional Vulkan backend as well, request the `vulkan` component and link `jitterbug::vulkan` (which brings `jitterbug::jitterbug` with it):
 
 ```cmake
-find_package(jitterbug 0.10 REQUIRED COMPONENTS vulkan)
+find_package(jitterbug 0.99 REQUIRED COMPONENTS vulkan)
 
 add_executable(my_game main.c)
 target_link_libraries(my_game PRIVATE jitterbug::vulkan)
@@ -71,7 +71,7 @@ target_link_libraries(my_game PRIVATE jitterbug::vulkan)
 Or ask for it optionally so your project builds whether or not the install includes `jitterbug_vk`:
 
 ```cmake
-find_package(jitterbug 0.10 REQUIRED OPTIONAL_COMPONENTS vulkan)
+find_package(jitterbug 0.99 REQUIRED OPTIONAL_COMPONENTS vulkan)
 if(TARGET jitterbug::vulkan)
   target_link_libraries(my_game PRIVATE jitterbug::vulkan)
   target_compile_definitions(my_game PRIVATE MY_HAVE_VULKAN=1)
@@ -80,7 +80,7 @@ else()
 endif()
 ```
 
-If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. Before 1.0 there is no API or ABI promise: CMake package version matching uses `SameMinorVersion` (`0.10.x` matches `0.10` alone) and both shared libraries use soversion `0.10`. See [stability.md](stability.md) for the 1.x compatibility policy and packaging rules. To upgrade from 0.9, update `find_package(jitterbug 0.9)` to `find_package(jitterbug 0.10)` and rebuild your program; [CHANGELOG.md](../CHANGELOG.md#upgrading-from-094) lists the few other things to check.
+If jitterbug was installed to a custom prefix, pass `-DCMAKE_PREFIX_PATH=<prefix>` when configuring your project. Before 1.0 there is no API or ABI promise: CMake package version matching uses `SameMinorVersion` (`0.99.x` matches `0.99` alone) and both shared libraries use soversion `0.99`. See [stability.md](stability.md) for the 1.x compatibility policy and packaging rules. To upgrade from 0.10, change `find_package(jitterbug 0.10)` to `find_package(jitterbug 0.99)` and rebuild your program. From 0.9, [CHANGELOG.md](../CHANGELOG.md#upgrading-from-094) lists the few other things to check.
 
 ### pkg-config
 
@@ -122,7 +122,7 @@ Fetch jitterbug directly from CMake with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.10.0
+  GIT_TAG v0.99.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -145,7 +145,7 @@ When built as a subproject, `JB_TESTS`, `JB_TOOLS`, `JB_EXAMPLES` and `JB_INSTAL
 
 jitterbug provides a Nix flake (`flake.nix`) for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin` (Apple silicon macOS; no `x86_64-darwin`):
 
-- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.10)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
+- `packages.default` builds and installs the static libraries (`libjitterbug.a` and `libjitterbug_vk.a`), headers, CMake package (with component `vulkan`), `jitterbug.pc`, `jitterbug_vk.pc` and tools (`jb-tex`, `jb-mesh`, `jb-view`, `jb-bench`). Add it to a derivation's `buildInputs` and consume it through `find_package(jitterbug 0.99)` (with `COMPONENTS vulkan` if needed) or `pkg-config` (verified by the `package-nix` flake check).
 - **Nix Vulkan loader note:** on NixOS and in Nix builds on macOS, the store's `vulkan-loader` (`libvulkan.so.1` or `libvulkan.1.dylib`) is not on a default library path. The flake's native Vulkan-enabled packages (`packages.default`, `jb-view`, `raylib-settings`, etc.) are built with `JB_VULKAN_LOADER_DEFAULT` pointing at their pinned `vulkan-loader` in the Nix store, which `jitterbug_vk` tries automatically if the platform's loader search finds none — so Nix-built programs find the Vulkan loader without `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` or a wrapper (while `JB_VULKAN_LOADER` still overrides it). The loader default locates a loader only, not a driver: the loader still needs an installed Vulkan driver/ICD (system drivers on NixOS, or `VK_DRIVER_FILES` pointing to a driver manifest such as the flake's MoltenVK manifest on macOS).
 - `devShells.default` (`nix develop`) provides CMake, Ninja, clang, pkg-config, SDL3, raylib, raygui, Emscripten, Node, and the Vulkan headers, loader, `glslang`, validation layers and `vulkan-tools` (plus `lldb` and the flake's MoltenVK on `aarch64-darwin`).
 - `packages.afterglow-web`, `packages.demo-web` and `packages.first-light-web` build the ready-to-serve browser pages, and `packages.pages` the GitHub Pages site (Afterglow at its root, the archipelago demo under `archipelago/`); `packages.raylib-settings` builds the raylib 6 + raygui settings example; `packages.jb-view` builds `jb-view` with `show`'s interactive window (`JB_VIEW_WINDOW=ON`); `packages.bench` builds an optimised `jb-bench`; `packages.source` builds the reproducible source tarball; `packages.windows-vk-tests` (on `x86_64-linux`) cross-compiles the Windows x86-64 Vulkan test package; on `aarch64-darwin`, `packages.moltenvk` builds MoltenVK 1.4.2 against its pinned SPIRV-Cross and `packages.gpu-checks` (`vk-moltenvk`, `raylib-settings-gpu`) runs the opt-in Metal GPU tests.
@@ -160,7 +160,7 @@ emcmake cmake -S . -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-wasm
 ```
 
-Under Emscripten, `JB_WASM_THREADS` is `OFF` by default (forcing `JB_THREADS=OFF`) so the default output runs in any compatible browser tab without requiring cross-origin isolation headers. Pass `-DJB_WASM_THREADS=ON` to build with WebAssembly threads instead: this forces `JB_THREADS=ON`, compiles and links with `-pthread` (also propagated through the installed `jitterbug::jitterbug` target and `jitterbug.pc`), and runs worker threads (rasterisation, large mesh draws and eligible `jb_frame` widening runs) on a pool of Web Workers created before the module starts (`-sPTHREAD_POOL_SIZE`, with `-sPTHREAD_POOL_SIZE_STRICT=2` so requesting more threads than the pool holds degrades cleanly and logs `"jitterbug: started only N of M"` on the software backend). In browsers, a threaded module requires cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers for `SharedArrayBuffer`) and WebAssembly threads — roughly Chrome/Edge 92+, Firefox 89+ and Safari 16.4+ when combined with the default SIMD module (`JB_WASM_SIMD=ON`, which is a separate option) — and memory growth remains enabled (Emscripten's 2 GB default maximum shared memory on pages). `JB_WASM_SIMD` stays `ON` by default in both builds (ignored on native builds), adding `-msimd128` (requiring Chrome 91+, Firefox 89+ or Safari 16.4+ for the default single-threaded SIMD module); pass `-DJB_WASM_SIMD=OFF` for a scalar module targeting older engines with identical pixels. The flake's web pages (`packages.afterglow-web`, `packages.demo-web`, `packages.first-light-web`) ship both SIMD modules (single-threaded and threaded) alongside `coi-serviceworker.js` for static hosts and fall back to single-threaded automatically when isolation or threads are unavailable (see [examples/afterglow/README.md](../examples/afterglow/README.md#browser-webassembly) and [examples/demo/README.md](../examples/demo/README.md#browser-webassembly)). With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.10)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
+Under Emscripten, `JB_WASM_THREADS` is `OFF` by default (forcing `JB_THREADS=OFF`) so the default output runs in any compatible browser tab without requiring cross-origin isolation headers. Pass `-DJB_WASM_THREADS=ON` to build with WebAssembly threads instead: this forces `JB_THREADS=ON`, compiles and links with `-pthread` (also propagated through the installed `jitterbug::jitterbug` target and `jitterbug.pc`), and runs worker threads (rasterisation, large mesh draws and eligible `jb_frame` widening runs) on a pool of Web Workers created before the module starts (`-sPTHREAD_POOL_SIZE`, with `-sPTHREAD_POOL_SIZE_STRICT=2` so requesting more threads than the pool holds degrades cleanly and logs `"jitterbug: started only N of M"` on the software backend). In browsers, a threaded module requires cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` headers for `SharedArrayBuffer`) and WebAssembly threads — roughly Chrome/Edge 92+, Firefox 89+ and Safari 16.4+ when combined with the default SIMD module (`JB_WASM_SIMD=ON`, which is a separate option) — and memory growth remains enabled (Emscripten's 2 GB default maximum shared memory on pages). `JB_WASM_SIMD` stays `ON` by default in both builds (ignored on native builds), adding `-msimd128` (requiring Chrome 91+, Firefox 89+ or Safari 16.4+ for the default single-threaded SIMD module); pass `-DJB_WASM_SIMD=OFF` for a scalar module targeting older engines with identical pixels. The flake's web pages (`packages.afterglow-web`, `packages.demo-web`, `packages.first-light-web`) ship both SIMD modules (single-threaded and threaded) alongside `coi-serviceworker.js` for static hosts and fall back to single-threaded automatically when isolation or threads are unavailable (see [examples/afterglow/README.md](../examples/afterglow/README.md#browser-webassembly) and [examples/demo/README.md](../examples/demo/README.md#browser-webassembly)). With `JB_VULKAN=ON` (or the default `AUTO`), `jitterbug_vk` builds as a WebAssembly stub (`src/vk/stub.c`) exposing the same header, `jitterbug::vulkan` target and `vulkan` CMake component without Vulkan headers or `glslang`: `jb_vulkan` always fails with `JB_ERROR_UNSUPPORTED` (and `jb_vulkan_devices` / `jb_vulkan_context_device` report no Vulkan), so one program can link `jitterbug::vulkan` everywhere and rely on `jb_config.backend_fallback = 1` to run on the software backend in the browser (pass `-DJB_VULKAN=OFF` to omit the stub). When using `find_package(jitterbug 0.99)` with Emscripten, pass both `-DCMAKE_PREFIX_PATH=<prefix>` and `-DCMAKE_FIND_ROOT_PATH=<prefix>`.
 
 ## Using the Vulkan backend
 

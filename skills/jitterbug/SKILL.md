@@ -7,7 +7,7 @@ description: >
   the frame/debug APIs.
 ---
 
-# Jitterbug (0.10)
+# Jitterbug (0.99)
 
 `jitterbug` is a C99 PlayStation-GPU-style software (and optional Vulkan)
 renderer with deterministic output and no global state.

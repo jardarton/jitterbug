@@ -56,9 +56,9 @@ static const uint32_t spv_scanout[] = {
 #include "scanout.spv.inc"
 };
 
-/* draw.comp's specialisation constants (its constant_ids 0 to 2). */
+/* draw.comp's specialisation constants (its constant_ids 0 to 3). */
 typedef struct {
-    VkBool32 force_wide, px_shared, depth_share;
+    VkBool32 force_wide, px_shared, depth_share, word_texels;
 } draw_spec;
 
 /*
@@ -71,16 +71,16 @@ typedef struct {
  * DEPTH_SHARE, whether a DEPTH pipeline may take a triangle's depths from
  * its W plane: always, but in the 1x pass on a CPU device, where
  * lavapipe's LLVM miscompiled that pipeline with it for some x86 CPUs
- * (draw.comp). A module that leaves a constant unused ignores it (Vulkan
- * ignores a map entry whose ID a module has not). *call: the Vulkan call
- * that failed, if one did.
+ * (draw.comp). WORD_TEXELS enables direct word addressing for texture
+ * fetches on GPUs (texture.glsl). Vulkan ignores map entries for IDs
+ * absent from the module. On failure, *call names the failed Vulkan call.
  */
 static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint32_t *code,
                          size_t bytes, const draw_spec *spec, VkPipeline *out, const char **call)
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
-    VkSpecializationMapEntry entries[3];
+    VkSpecializationMapEntry entries[4];
     VkSpecializationInfo special;
     VkShaderModule m;
     VkResult r;
@@ -101,12 +101,12 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
     info.stage.module = m;
     info.stage.pName = "main";
     if (spec != NULL) {
-        for (uint32_t i = 0; i < 3; ++i) {
+        for (uint32_t i = 0; i < 4; ++i) {
             entries[i].constantID = i;
             entries[i].offset = i * (uint32_t)sizeof(VkBool32);
             entries[i].size = sizeof(VkBool32);
         }
-        special.mapEntryCount = 3;
+        special.mapEntryCount = 4;
         special.pMapEntries = entries;
         special.dataSize = sizeof *spec;
         special.pData = spec;
@@ -158,6 +158,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
     spec.force_wide = force_wide ? VK_TRUE : VK_FALSE;
     spec.px_shared = jbi_vk_px_shared(dev, px_shared) ? VK_TRUE : VK_FALSE;
     spec.depth_share = jbi_vk_can_share_depth(dev, scaled) ? VK_TRUE : VK_FALSE;
+    spec.word_texels = dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     r = pipeline(dev, layout, shaders[i].code, shaders[i].bytes,
                  draw >= 0 && draw < 8 ? &spec : NULL, out, &call);
     if (r == VK_SUCCESS)

@@ -413,24 +413,18 @@ static int floor_div(int n, int d) /* d > 0 */
     return (n % d != 0 && n < 0) ? q - 1 : q;
 }
 
-/* The first column at or right of the edge a-b on row y, as the record's
-   rule (setup.h) and the software backend (src/soft/raster.c, edge_x) give
-   it: ay < by, ay <= y <= by. */
-static int edge_x(int ax, int ay, int bx, int by, int y)
+/* One edge in the pass's coordinate units (raster/edge.h). Keep
+   the vertex and slope for all rows in the tile or bin walk. */
+typedef struct {
+    int x, y;
+    int64_t step;
+} edge;
+
+static inline edge make_edge(int ax, int ay, int bx, int by, int scaled)
 {
-    int dy = by - ay;
-
-    return -floor_div(-(ax * dy + (y - ay) * (bx - ax)), dy);
-}
-
-/* The first scaled column at or right of the edge a-b on the row at yq
-   (1/256 scaled pixels), as setup.h's rule and raster_hires.c's hedge
-   give it: ya < yb, ya <= yq <= yb. The products are under 2^45. */
-static int hedge_x(int64_t xa, int64_t ya, int64_t xb, int64_t yb, int64_t yq)
-{
-    int64_t dy = yb - ya;
-
-    return (int)jbi_w_ceildiv64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
+    edge e = {ax, ay, scaled ? jbi_hedge_step(bx - ax, by - ay)
+                             : jbi_edge_step(bx - ax, by - ay)};
+    return e;
 }
 
 /* A triangle's clipped span of blocks on one known row. Its tile
@@ -452,12 +446,12 @@ static void mark_span(const blocks *o, int row, int lo, int hi, int scaled)
 /* The least (greatest for right) column of this edge on rows
    first..last. Its column is the ceiling of a linear function of y,
    so the sign of its slope tells which end to evaluate. */
-static JBI_ALWAYS_INLINE int extreme_x(int ax, int ay, int bx, int by, int first, int last,
-                                       int right, int scaled)
+static JBI_ALWAYS_INLINE int extreme_x(edge e, int first, int last, int right, int scaled)
 {
-    int y = ((bx >= ax) == right) ? last : first;
+    int y = ((e.step >= 0) == right) ? last : first;
 
-    return scaled ? hedge_x(ax, ay, bx, by, (int64_t)y * 256) : edge_x(ax, ay, bx, by, y);
+    return scaled ? jbi_hedge_column(e.x, e.y, e.step, (int64_t)y * 256)
+                  : jbi_edge_column(e.x, e.y, (int)e.step, y);
 }
 
 /*
@@ -471,12 +465,11 @@ static JBI_ALWAYS_INLINE int extreme_x(int ax, int ay, int bx, int by, int first
  * bins instead of marking blocks. As each is listed at most once,
  * JBI_VK_BINS entries suffice (draw_run).
  */
-static JBI_ALWAYS_INLINE uint32_t tri_blocks(const jbi_rec_draw *d, int tx, int ty, int mx,
-                                              int my, int bx, int by, int cross, int scaled,
-                                              const blocks *o, uint16_t *out)
+static JBI_ALWAYS_INLINE uint32_t tri_blocks(const jbi_rec_draw *d, edge tb, edge tm, edge mb,
+                                              int cross, int scaled, const blocks *o, uint16_t *out)
 {
     int side = o->side, right = cross < 0;
-    int ym = scaled ? (int)jbi_w_ceildiv64(my, 256) : my;
+    int ym = scaled ? (int)jbi_w_ceildiv64(mb.y, 256) : mb.y;
     int end = d->y1 / side;
     uint32_t count = 0;
 
@@ -486,13 +479,13 @@ static JBI_ALWAYS_INLINE uint32_t tri_blocks(const jbi_rec_draw *d, int tx, int 
 
         ya = ya < d->y0 ? d->y0 : ya;
         yb = yb > d->y1 ? d->y1 : yb;
-        a = extreme_x(tx, ty, bx, by, ya, yb, right, scaled);
+        a = extreme_x(tb, ya, yb, right, scaled);
         if (ya >= ym) {
-            b = extreme_x(mx, my, bx, by, ya, yb, !right, scaled);
+            b = extreme_x(mb, ya, yb, !right, scaled);
         } else {
-            b = extreme_x(tx, ty, mx, my, ya, yb < ym ? yb : ym - 1, !right, scaled);
+            b = extreme_x(tm, ya, yb < ym ? yb : ym - 1, !right, scaled);
             if (yb >= ym) {
-                int c = extreme_x(mx, my, bx, by, ym, yb, !right, scaled);
+                int c = extreme_x(mb, ym, yb, !right, scaled);
 
                 if (right ? c < b : c > b)
                     b = c;
@@ -518,13 +511,49 @@ static JBI_ALWAYS_INLINE uint32_t tri_blocks(const jbi_rec_draw *d, int tx, int 
     return count;
 }
 
+/* A 1x triangle's bins are the tiles found here. When queueing,
+   replace the vertices in place with the same edges used to find
+   those tiles. Only the sum start + y step at a covered row must
+   fit in signed 32 bits. Its high bits include the ceiling bias. */
+static void store_edge(uint32_t *out, edge e)
+{
+    uint32_t step = (uint32_t)e.step, unit = 1u << JBI_EDGE_BITS;
+
+    out[0] = (uint32_t)e.x * unit + unit - 1 - step * (uint32_t)e.y;
+    out[1] = step;
+}
+
+static JBI_ALWAYS_INLINE void tri1_blocks(const uint32_t *rec, const blocks *o, uint32_t *packed)
+{
+    jbi_tri_rec t;
+    edge tb, tm, mb;
+
+    _Static_assert((int)BIN_SHIFT_1X == (int)JBI_TILE_SHIFT, "1x bins use the saved tiles");
+    _Static_assert(JBI_EDGE_BITS == 18, "draw.comp edge precision");
+    memcpy(&t, rec, TRI_HEAD * 4);
+    tb = make_edge(t.tx, t.ty, t.bx, t.by, 0);
+    tm = make_edge(t.tx, t.ty, t.mx, t.my, 0);
+    mb = make_edge(t.mx, t.my, t.bx, t.by, 0);
+    if (packed != NULL) {
+        store_edge(packed + 22, tb);
+        store_edge(packed + 24, tm);
+        store_edge(packed + 26, mb);
+        packed[29] = (uint32_t)t.my;
+    }
+    tri_blocks(&t.d, tb, tm, mb, t.cross, 0, o, NULL);
+}
+
 static JBI_ALWAYS_INLINE uint32_t htri_blocks(const uint32_t *rec, const blocks *o,
                                               uint16_t *out)
 {
     jbi_htri_rec t;
+    edge tb, tm, mb;
 
     memcpy(&t, rec, TRI_HEAD * 4);
-    return tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 1, o, out);
+    tb = make_edge(t.tx, t.ty, t.bx, t.by, 1);
+    tm = make_edge(t.tx, t.ty, t.mx, t.my, 1);
+    mb = make_edge(t.mx, t.my, t.bx, t.by, 1);
+    return tri_blocks(&t.d, tb, tm, mb, t.cross, 1, o, out);
 }
 
 /* The minor offset at step i (num = i d), as setup.h and the software
@@ -667,10 +696,7 @@ static void rec_blocks(const uint32_t *rec, int n, const blocks *o)
         memcpy(&l, rec, sizeof l);
         hline_blocks(&l, o);
     } else if (n == 1) {
-        jbi_tri_rec t;
-
-        memcpy(&t, rec, TRI_HEAD * 4);
-        tri_blocks(&t.d, t.tx, t.ty, t.mx, t.my, t.bx, t.by, t.cross, 0, o, NULL);
+        tri1_blocks(rec, o, NULL);
     } else {
         htri_blocks(rec, o, NULL);
     }
@@ -1039,32 +1065,6 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
     return 0;
 }
 
-/* For a 1x triangle the bins are the tiles just marked. Replace
-   the vertices with three edges in the same space. At row y the
-   signed high bits of start + y step give jbi_edge_column, including
-   the rounding bias. Only the sum needs to fit in signed 32 bits. */
-static void store_edge(uint32_t *out, int ax, int ay, int bx, int by)
-{
-    uint32_t step = (uint32_t)jbi_edge_step(bx - ax, by - ay);
-    uint32_t unit = 1u << JBI_EDGE_BITS;
-
-    out[0] = (uint32_t)ax * unit + unit - 1 - step * (uint32_t)ay;
-    out[1] = step;
-}
-
-static void store_edges(uint32_t *rec)
-{
-    jbi_tri_rec t;
-
-    _Static_assert((int)BIN_SHIFT_1X == (int)JBI_TILE_SHIFT, "1x bins use the saved tiles");
-    _Static_assert(JBI_EDGE_BITS == 18, "draw.comp edge precision");
-    memcpy(&t, rec, TRI_HEAD * 4);
-    store_edge(rec + 22, t.tx, t.ty, t.bx, t.by);
-    store_edge(rec + 24, t.tx, t.ty, t.mx, t.my);
-    store_edge(rec + 26, t.mx, t.my, t.bx, t.by);
-    rec[29] = (uint32_t)t.my;
-}
-
 /*
  * p's records, those of the passes it is drawn in: at 1x its 1x one;
  * above 1x its 1x one (unless the 1x plane takes only fills: the policy's
@@ -1089,9 +1089,13 @@ static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
     if (s->scale > 1)
         words[1] = record_scaled(s, p, slot, rec + words[0]);
     if (words[0] != 0) {
-        jbi_vk_rec_tiles(rec, 1, &writes[0]);
-        if (p->kind == JBI_PRIM_TRI)
-            store_edges(rec);
+        if (p->kind == JBI_PRIM_TRI) {
+            blocks o = {1 << JBI_TILE_SHIFT, &writes[0], NULL};
+
+            tri1_blocks(rec, &o, rec);
+        } else {
+            jbi_vk_rec_tiles(rec, 1, &writes[0]);
+        }
     }
     if (words[1] != 0)
         jbi_vk_rec_tiles(rec + words[0], s->scale, &writes[1]);

@@ -14,7 +14,7 @@
 // pipelines' every register, with over a thousand spills). Each quotient
 // comes instead from estimates corrected by an exact integer remainder:
 //   - persp_recip: the reciprocal of M' a point, floor((2^62 - 1) / M'),
-//     from two float estimates and one correction;
+//     from one float estimate and 32-bit integer products;
 //   - persp_attr_quot for covered attributes and persp_quot for depth
 //     and general points take that reciprocal and use 32-bit products
 //     and one correction (persp.h's step 4);
@@ -23,7 +23,7 @@
 //     32-bit multiplies an attribute, and one correction.
 // Each is the exact floor the division would give, for every input in
 // its bounds (each one's proof), on any device: the float ones under
-// Vulkan's precision rules alone, by divide.glsl's floor_div_est (whose
+// Vulkan's precision rules alone (divide.glsl's floor_div_est
 // comment has the model: precise, so SPIR-V NoContraction and no fused
 // or rearranged steps; any rounding mode, so each conversion, multiply
 // and add within 1 ULP of its value, under 2^-23 of it; OpFDiv within 2.5
@@ -64,36 +64,31 @@ uint64_t persp_norm(jbi_w128 a, int s)
 // uint. persp.h's step 4 has r = floor(2^62 / M'), which is 2^32 at M' =
 // 2^30; with K it is a 32-bit factor, and persp_quot's bound holds for it.
 //
-// f estimates 2^62 / m: float(m) is m (1 + e1) with |e1| <= 2^-23 (an ULP
-// of m, under 2^31, is at most 2^-23 m), and the division adds e2, |e2|
-// <= 2.5 2^-23, so f = (2^62 / m) (1 + e2) / (1 + e1), within 3.5 2^-23
-// (1 + 2^-22) of 2^62 / m in proportion. 2^62 / m <= 2^32, so f is within
-// 1792.001 of it, and |f - K / m| <= |f - 2^62 / m| + 1 / m < 1793. f is
-// held to 2^32 - 256 at most (the largest float under 2^32), so that the
-// conversion is defined: f may be 2^32 itself (at m = 2^30, say), and
-// held it may be further from K / m than f was, but never by more than
-// 1793: where it is held f is above 2^32 - 256, and K / m, under 2^32,
-// is either above 2^32 - 256 too, so within 256 of the held value, or
-// below it, and the held value then lies between K / m and f. So q1, the
-// held f's floor, is within 1794 of K / m. The remainder R = K - q1 m
-// is then exact in int64: q1 m < 2^63, and |R| < 1794 m < 2^42. g
-// estimates R / m: float(R) is R (1 + e3), |e3| <= 2^-23, so g is R / m
-// times (1 + e3)(1 + e2) / (1 + e1), within 4.6 2^-23 of it in
-// proportion, and as |R / m| < 1794, within 0.001 of it, and
-// floor_div_est (m < 2^31, the quotient and floor(g) under 1795 in
-// magnitude) gives floor(R / m) from it: r = q1 + floor(R / m), exactly.
-// Every float on the way is an integer, or a quotient of integers with a
-// divisor under 2^31 (at least 2^-31 if not zero), so normal, and
-// flushing denormals changes nothing.
+// Estimate just the high bits. For F = 2^51 / m, f = F (1 + e2) /
+// (1 + e1), where |e1| <= 2^-23 for float(m) and |e2| <= 2.5 2^-23
+// for OpFDiv. All values are normal. Since 2^20 < F <= 2^21, the
+// absolute error is at most 2^21 * 3.5 / (2^23 - 1) < 1. Therefore
+// h = floor((f - 1) / 2) satisfies 0 < F - 2h < 4. With r = h 2^12
+// we have 0 < 2^62 / m - r < 8192, so R = K - r m is nonnegative
+// and below 8192 m < 2^44.
+//
+// A = floor(R / 2^12) = 2^50 - 1 - h m fits in a word. Its low
+// word is just ~(h m). Approximate R / m by A r / 2^50. It falls
+// short by less than
+//   (R / m) (2^62 / m - r) m / 2^62 + r / 2^50
+//   < 8192^2 / 2^31 + 2^-18 < 1.
+// Add the floor of that estimate to r. The remaining K - r m is
+// now in [0, 2m), so its low word ~(r m) gives the exact correction.
 uint persp_recip(uint m)
 {
-    precise float f = 4611686018427387904.0 / float(m); // 2^62, exact
-    uint q1 = uint(min(f, 4294967040.0));
-    int64_t big = jbi_w_join64(0xffffffffu, 0x3fffffffu); // K
-    int64_t rem = jbi_w_subw64(big, jbi_w_from_u64(uint64_t(q1) * uint64_t(m)));
-    precise float g = float(rem) / float(m);
+    precise float f = 2251799813685248.0 / float(m);
+    uint h = (uint(f) - 1u) >> 1;
+    uint r = h << 12;
+    uint t, unused;
 
-    return q1 + uint(floor_div_est(rem, int(m), g, rem));
+    umulExtended(~(h * m), r, t, unused);
+    r += t >> 18;
+    return ~(r * m) >= m ? r + 1u : r;
 }
 
 // floor(n 2^22 / m) for n < 2^40 and 2^30 <= m < 2^31 (persp.h's N' and

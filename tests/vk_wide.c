@@ -491,14 +491,13 @@ static void verify(int op, int rows)
  *     internal low part (d = 64, |n| = 65 2^24 - 1 and - 64), and exactly at
  *     multiples of d, one below and one above (the low part's quotient
  *     exactly an integer, which needs its correction), at random;
- *   - divide.glsl's floor_div_est (persp_recip's correction, and the
- *     scaled pass's) given estimates at the edges of what it takes, within
+ *   - divide.glsl's floor_div_est (the scaled line correction)
+ *     given estimates at the edges of what it takes, within
  *     1 of the quotient: num / d exactly an integer j, with f j, the float
  *     just below j (the remainder then exactly d: its >=), and those
  *     nearest j - 1 and j + 1; num / d just below j (num = j d - 1) with f
  *     j (the remainder -1) and above; d from 1 to 2^31 - 1, num of either
- *     sign, which persp_recip's own estimates, within 0.001, may never
- *     need on a given device (only m = 2^31 - 1 divides 2^62 - 1);
+ *     sign;
  *   - persp_at, all five values at once, against jbi_persp_rec_at: persp.h's
  *     two failures of 0.1's double evaluator (tests/persp_exact.c's
  *     counterexamples: the exact value 121 at 1x, and the scaled sliver

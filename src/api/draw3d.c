@@ -622,6 +622,7 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
         return r;
     sub = draw->subdivision == 0 ? jb->api->scene.subdivision : draw->subdivision;
     d.subdivision = sub > 0 ? sub : 0;
+    d.frame_only = 1;
     if (par_draw(jb, fn, &d, mesh, draw->depth_bias, &r))
         return r;
     sink.jb = jb;

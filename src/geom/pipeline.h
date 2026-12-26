@@ -121,6 +121,12 @@ typedef struct jbi_geom_draw {
        draw IDs); NULL for none. Writing them is all the pipeline does with
        it. */
     unsigned *notes;
+    /* Per draw, set by the caller after jbi_geom_begin (0 by default): 1
+       for a caller that only draws into the width x height frame. A whole
+       face (exact, not a piece) beyond one of its sides in both outputs
+       then gives no polygon, and notes OUTSIDE or EMPTY as the frame's
+       splitter would. */
+    int frame_only;
     /* Float path, and both paths' float transforms. g: model to GTE
        units, 3 rows of 4 (the last column the translation). */
     float g[3][4];
@@ -181,8 +187,8 @@ void jbi_geom_cache_clear(jbi_geom_cache *c);
      OUTSIDE  the same beyond the guard band (or the frame's planes a
               subdivided piece is judged by), or with coordinates that are
               not finite once transformed.
-   EMPTY is not the pipeline's: the frame's (src/api/stats.c), for what
-   had nothing to draw. */
+   EMPTY is the frame's (src/api/stats.c), for what had nothing to draw;
+   the pipeline's only with frame_only. */
 enum {
     JBI_GEOM_NOTE_CUT = 1,
     JBI_GEOM_NOTE_BACK = 2,

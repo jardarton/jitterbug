@@ -41,10 +41,22 @@
  * draws only the rows a worker owns (jbi_rows); every row's values are
  * computed from the record alone, so the result is the same however the
  * rows are shared out. raster_hires.c is the scaled pass.
+ *
+ * Triangles and rectangles are drawn eight pixels at a time where there
+ * are vectors to do it with (vspan.h), else, and where those cannot, by
+ * the loops here, which define the pixels.
  */
+
+/* A test's hook on every pixel (JBI_RASTER_PIXEL, below) needs the scalar
+   loops. */
+#if defined(JBI_RASTER_PIXEL) && !defined(JBI_SPAN_SCALAR)
+#define JBI_SPAN_SCALAR
+#endif
+
 #include "soft/raster.h"
 
 #include "core/compiler.h"
+#include "soft/vspan.h"
 
 #include <stddef.h>
 
@@ -137,7 +149,9 @@ typedef struct {
 /*
  * One span of pixels [x0, x1) on row y. The constant arguments select the
  * variant; every call site passes literals, so each instantiation below is
- * a branch-free loop on them.
+ * a branch-free loop on them. This is the reference: where there are
+ * vector rows (vspan.h), they give the same pixels, and this draws only the
+ * triangles they cannot (draw_tri), with the mode bits taken at run time.
  */
 static JBI_ALWAYS_INLINE void
 span_impl(Span *s, int y, int x0, int x1, const int depth, const int gouraud,
@@ -225,13 +239,15 @@ span_impl(Span *s, int y, int x0, int x1, const int depth, const int gouraud,
 #define SPAN_Z(D)                                                             \
     static JBI_NOINLINE void span_z_##D(Span *s, int y, int x0, int x1)       \
     {                                                                         \
-        span_impl(s, y, x0, x1, D, s->gouraud, s->raw, s->semi, s->dither, 1); \
+        span_impl(s, y, x0, x1, D, s->gouraud, s->raw, s->semi, s->dither,    \
+                  s->zrow != NULL);                                           \
     }
 SPAN_Z(0)
 SPAN_Z(4)
 SPAN_Z(8)
 SPAN_Z(15)
 
+#if !JBI_VSPANS
 #define SPAN_FN(D, G, R, S, T)                                                \
     static void span_##D##_##G##R##S##T(Span *s, int y, int x0, int x1)       \
     {                                                                         \
@@ -252,8 +268,16 @@ SPAN_FNS_D(0)
 SPAN_FNS_D(4)
 SPAN_FNS_D(8)
 SPAN_FNS_D(15)
+#endif
 
 typedef void (*SpanFn)(Span *s, int y, int x0, int x1);
+
+#if JBI_VSPANS
+static SpanFn span_fn(int depth)
+{
+    return depth == 0 ? span_z_0 : depth == 4 ? span_z_4 : depth == 8 ? span_z_8 : span_z_15;
+}
+#endif
 
 static inline int floor_div(int n, int d) /* d > 0 */
 {
@@ -342,6 +366,9 @@ typedef struct {
     int zw, zinterp;
     jbi_depth_rec zr;
     jbi_persp zp;
+#if JBI_VSPANS
+    const jbi_vspan *vec; /* drawn with vector rows, or NULL */
+#endif
 } Tri;
 
 /*
@@ -380,9 +407,14 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
         if (t->zplane != NULL)
             s->zrow = t->zplane + (size_t)y * (size_t)t->zw;
         if (t->persp) {
-            persp_span(s, fn, &t->pp, y, xl, xr);
+#if JBI_VSPANS
+            if (t->vec != NULL)
+                jbi_vspan_persp(t->vec, &t->pp, y, xl, xr, s->zrow);
+            else
+#endif
+                persp_span(s, fn, &t->pp, y, xl, xr);
             if (t->zinterp)
-                jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* The row's start: the record's closed form at (xl, y). */
@@ -397,12 +429,20 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             s->u = r->start[3] + s->dudx * dx + r->dy[3] * dy;
             s->v = r->start[4] + s->dvdx * dx + r->dy[4] * dy;
         }
-        fn(s, y, xl, xr);
+#if JBI_VSPANS
+        if (t->vec != NULL) {
+            const i64 a[5] = {s->r, s->g, s->b, s->u, s->v};
+
+            t->vec->affine(t->vec, y, xl, xr, a, s->zrow);
+        } else
+#endif
+            fn(s, y, xl, xr);
         if (t->zinterp)
-            jbi_zrow_resolve(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+            JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
     }
 }
 
+#if !JBI_VSPANS
 /*
  * The variant for sel = depth index (0 untextured, 1 4-bit, 2 8-bit, 3
  * 15-bit) * 16 + (gouraud raw semi dither): a switch over tri_rows inlined
@@ -447,12 +487,17 @@ static int variant(const jbi_rec_draw *d)
            ((d->mode & JBI_RM_RAW) ? 4 : 0) + ((d->mode & JBI_RM_SEMI) ? 2 : 0) +
            ((d->mode & JBI_RM_DITHER) ? 1 : 0);
 }
+#endif
 
 static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_rows *rows,
                      const jbi_target *target)
 {
     Tri t;
     Span s;
+#if JBI_VSPANS
+    jbi_vspan vec;
+    int k;
+#endif
 
     t.r = r;
     t.gouraud = (r->d.mode & JBI_RM_GOURAUD) != 0;
@@ -494,7 +539,19 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
             s.zval = JBI_ZMARK;
         }
     }
+#if JBI_VSPANS
+    t.vec = NULL;
+    if ((!t.persp || jbi_vspan_persp_ok(&t.pp)) &&
+        jbi_vspan_setup(&vec, &r->d, target->vram, 1, target->vram, target->palettes, NULL,
+                        target->zw, s.zval)) {
+        for (k = t.gouraud ? 0 : 3; k < (t.textured ? 5 : 3) && !t.persp; ++k)
+            jbi_vspan_step(&vec, k, r->dx[k]);
+        t.vec = &vec;
+    }
+    tri_rows(&t, &s, rows, span_fn(r->d.depth));
+#else
     tri_variant(variant(&r->d), &t, &s, rows);
+#endif
 }
 
 /* ------------------------------------------------------------------------ */
@@ -516,7 +573,20 @@ static void draw_rect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_ta
     jbi_tex_source tex = jbi_rec_tex(&rc->d, target->palettes);
     int zx1 = target->zplane != NULL && (rc->d.mode & JBI_RM_ZCONST) ? target->zw : 0;
     int px, py;
+#if JBI_VSPANS
+    jbi_vspan vec;
 
+    if (jbi_vspan_setup(&vec, &rc->d, vram, 1, vram, target->palettes, NULL, target->zw,
+                        rc->d.zbits)) {
+        uint16_t line[JBI_VRAM_W + 8];
+        int line_ty = -1;
+
+        for (py = jbi_rows_next(rows, y0); py < y1; py = jbi_rows_next(rows, py + 1))
+            jbi_vspan_rect(&vec, rc, py, line, &line_ty,
+                           zx1 > 0 ? target->zplane + (size_t)py * (size_t)target->zw : NULL);
+        return;
+    }
+#endif
     for (py = y0; py < y1; ++py) {
         uint16_t *row;
         uint32_t *zrow = NULL;

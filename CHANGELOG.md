@@ -2,6 +2,16 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+### Changed
+
+- **Faster software renderer on x86-64 and arm64:** triangles, rectangles and depth export are drawn eight pixels at a time with SSE2 or NEON (`src/soft/vspan.c`). `jb-bench` frames take 1.1 to 3.3 times less time on one thread and `examples/demo` at 3x about 1.35 times less ([docs/performance.md](docs/performance.md#vector-rows-after-0990)). Every pixel, depth and stored hash is the same. WebAssembly and other CPUs keep the scalar loops and their speed.
+
+### Added
+
+- **Tests:** `soft_spans` compares the vector rows with the scalar loops on random triangles and rectangles.
+
 ## 0.99.0 — 2026-12-26
 
 The trial release for 1.0.0. The API is the one meant for 1.0.0, and only fixes are planned before it. Nothing in the API or the drawing changes from 0.10.0, and every stored hash is the same.

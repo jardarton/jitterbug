@@ -1,0 +1,301 @@
+/*
+ * soft_spans: the rasterisers' vector spans (src/soft/vspan.h) give what
+ * their scalar loops do. Both passes are compiled a second time with the
+ * scalar loops alone (soft_spans_1x.c, soft_spans_hi.c), and random
+ * triangles and rectangles are drawn by the library's copy and by that one
+ * into identical VRAMs and depth planes, at 1x, 2x, 3x and 8x:
+ *   - of every depth, shading, blend and mask mode, with texture windows,
+ *     cached palettes and CLUTs in VRAM, dithered, affine and
+ *     perspective-correct with exact values 1 to 64 pixels apart, integer
+ *     and precise vertices, slivers among them;
+ *   - mostly a few pixels wide, some hundreds, many against the VRAM's
+ *     right edge and across the depth plane's;
+ *   - many whose texture page is where they draw, which must see their own
+ *     pixels in order;
+ *   - whole, and as one worker's bands of rows.
+ * The clip window is compared after each, and everything after each scale,
+ * so that a pixel written outside shows. Where the library has no vector
+ * spans (simd.h) the two copies are the same code.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "soft/raster.h"
+#include "soft/simd.h"
+
+void jbi_raster_prim_scalar(const jbi_prim *p, const jbi_rows *rows, const jbi_target *t);
+void jbi_raster_prim_hires_scalar(const jbi_prim *p, const jbi_rows *rows, const jbi_hires *h);
+
+static uint64_t rng = 0x2545f4914f6cdd1du;
+
+static uint32_t next(void)
+{
+    uint64_t z = (rng += 0x9e3779b97f4a7c15u);
+
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebu;
+    return (uint32_t)((z ^ (z >> 31)) >> 32);
+}
+
+/* lo..hi inclusive */
+static int range(int lo, int hi)
+{
+    return lo + (int)(next() % (uint32_t)(hi - lo + 1));
+}
+
+static int attr(void)
+{
+    uint32_t k = next() % 4;
+
+    return k == 0 ? 0 : k == 1 ? 255 : range(0, 255);
+}
+
+/* A VRAM word: often transparent, often with bit 15 clear. */
+static uint16_t word(void)
+{
+    uint32_t v = next();
+
+    return (uint16_t)((v >> 16) % 5 == 0 ? 0 : (v >> 20) & 1 ? v & 0x7fff : v);
+}
+
+static uint16_t palettes[512];
+
+/* The state every kind shares; the clip window is w by h at (x, y). */
+static void random_state(jbi_prim *p, int x, int y, int w, int h)
+{
+    uint32_t f = next();
+
+    memset(p, 0, sizeof *p);
+    p->clip_x0 = (int16_t)x;
+    p->clip_y0 = (int16_t)y;
+    p->clip_x1 = (int16_t)(x + w - 1);
+    p->clip_y1 = (int16_t)(y + h - 1);
+    p->row1 = JBI_VRAM_H - 1;
+    p->flags = (uint8_t)((f & 1 ? JBI_F_GOURAUD : 0) | (f & 6 ? JBI_F_TEXTURED : 0) |
+                         ((f & 24) == 24 ? JBI_F_RAW : 0) | (f & 32 ? JBI_F_SEMI : 0));
+    p->dither = (uint8_t)((f >> 6) & 1);
+    p->semi_mode = (uint8_t)((f >> 7) & 3);
+    p->check_mask = (f >> 9) % 4 == 0;
+    p->set_mask = (f >> 11) % 4 == 0 ? 0x8000 : 0;
+    if (p->flags & JBI_F_TEXTURED) {
+        uint32_t m = (f >> 13) & 3;
+
+        p->depth = (uint8_t)(m == 0 ? 8 : m == 1 ? 15 : 4);
+        p->tex.tpx = range(0, 15) * 64;
+        p->tex.tpy = range(0, 1) * 256;
+        if ((f >> 15) % 4 == 0) { /* its own page */
+            p->tex.tpx = x / 64 * 64;
+            p->tex.tpy = y / 256 * 256;
+        }
+        p->tex.clut_x = range(0, 63) * 16;
+        p->tex.clut_y = (f >> 17) % 4 == 0 ? range(y, y + h - 1) : range(0, 511);
+        p->tex.clut = (f >> 19) & 1 ? palettes + 16 * range(0, 15) : NULL;
+        p->tex.and_x = p->tex.and_y = 0xff;
+        if ((f >> 20) % 4 == 0) {
+            uint32_t mx = next() & 31, my = next() & 31;
+
+            p->tex.and_x = ~(mx * 8) & 0xff;
+            p->tex.and_y = ~(my * 8) & 0xff;
+            p->tex.or_x = (next() & mx) * 8;
+            p->tex.or_y = (next() & my) * 8;
+        }
+    }
+    if ((f >> 22) & 1) {
+        p->flags |= JBI_F_DEPTH;
+        p->zmode = (uint8_t)range(JBI_Z_NONE, JBI_Z_VERTS);
+        p->zexp = (int16_t)((f >> 23) % 8 == 0 ? range(-140, 160) : range(0, 16));
+        p->zq[0] = range(1, 1 << range(1, 23));
+        p->zq[1] = range(1, 1 << range(1, 23));
+        p->zq[2] = (f >> 26) & 1 ? p->zq[0] + range(0, 99) : range(1, 1 << 20);
+    }
+}
+
+static void random_tri(jbi_prim *p, int x, int y, int w, int h, int precise)
+{
+    int i, k, sliver = next() % 8 == 0, out = next() % 4 == 0 ? 200 : 6;
+
+    p->kind = JBI_PRIM_TRI;
+    if (next() & 1)
+        p->flags |= JBI_F_PERSP;
+    for (i = 0; i < 3; ++i) {
+        jbi_vertex *v = &p->u.tri.v[i];
+
+        v->x = range(x - out, x + w + out);
+        v->y = range(y - out, y + h + out);
+        if (sliver && i == 2) { /* near the middle of the long edge */
+            v->x = (v[-1].x + v[-2].x) / 2 + range(-1, 1);
+            v->y = (v[-1].y + v[-2].y) / 2 + range(-1, 1);
+        }
+        v->r = attr();
+        v->g = attr();
+        v->b = attr();
+        v->u = attr();
+        v->v = attr();
+        p->u.tri.qx[i] = v->x * 256 + (precise ? range(-288, 288) : 0);
+        p->u.tri.qy[i] = v->y * 256 + (precise ? range(-288, 288) : 0);
+        p->u.tri.z[i] = range(1, 1 << range(1, 30));
+        for (k = 0; k < 5; ++k)
+            p->u.tri.pattr[i][k] = (uint8_t)attr();
+    }
+}
+
+static void random_rect(jbi_prim *p, int x, int y, int w, int h)
+{
+    p->kind = JBI_PRIM_RECT;
+    p->flags &= (uint8_t)~JBI_F_GOURAUD;
+    p->flip_x = next() & 1;
+    p->flip_y = next() & 1;
+    p->u.rect.x = range(x - 9, x + w - 1);
+    p->u.rect.y = range(y - 9, y + h - 1);
+    p->u.rect.w = range(1, w + 9);
+    p->u.rect.h = range(1, h + 9);
+    p->u.rect.r = attr();
+    p->u.rect.g = attr();
+    p->u.rect.b = attr();
+    p->u.rect.u = range(0, 256);
+    p->u.rect.v = attr();
+}
+
+/* One scale's VRAM and depth plane, twice: [0] the library's, [1] the
+   scalar copy's. */
+typedef struct {
+    int n, width, zw;
+    uint16_t *pix[2];
+    uint32_t *z[2];
+} Planes;
+
+/* The first difference in the 1x window, or -1. */
+static long long differs(const Planes *s, int x, int y, int w, int h)
+{
+    int n = s->n, row;
+    size_t zlen = (size_t)(x * n < s->zw ? (s->zw - x * n < w * n ? s->zw - x * n : w * n) : 0);
+
+    for (row = y * n; row < (y + h) * n; ++row) {
+        size_t at = (size_t)row * (size_t)s->width + (size_t)(x * n);
+        size_t zat = (size_t)row * (size_t)s->zw + (size_t)(x * n);
+
+        if (memcmp(s->pix[0] + at, s->pix[1] + at, (size_t)(w * n) * 2) != 0 ||
+            (zlen > 0 && memcmp(s->z[0] + zat, s->z[1] + zat, zlen * 4) != 0))
+            return row;
+    }
+    return -1;
+}
+
+static int run(int n, int count, const uint16_t *vram1x)
+{
+    static const int spans[] = {1, 2, 3, 4, 8, 8, 16, 64};
+    Planes s;
+    uint8_t *cols = malloc((size_t)JBI_VRAM_W * (size_t)n);
+    size_t pixels, zpixels, i;
+    int k, t, failures = 0;
+
+    s.n = n;
+    s.width = JBI_VRAM_W * n;
+    s.zw = 517 * n; /* across the middle of many */
+    pixels = (size_t)s.width * JBI_VRAM_H * (size_t)n;
+    zpixels = (size_t)s.zw * JBI_VRAM_H * (size_t)n;
+    for (k = 0; k < 2; ++k) {
+        s.pix[k] = malloc(pixels * 2);
+        s.z[k] = calloc(zpixels, 4);
+        if (s.pix[k] == NULL || s.z[k] == NULL || cols == NULL)
+            exit(2);
+    }
+    for (i = 0; i < pixels; ++i)
+        s.pix[0][i] = word();
+    memcpy(s.pix[1], s.pix[0], pixels * 2);
+    for (i = 0; i < (size_t)s.width; ++i)
+        cols[i] = (uint8_t)((i / (size_t)n) & 3);
+
+    for (t = 0; t < count && failures < 10; ++t) {
+        int wide = next() % 16 == 0;
+        int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
+        int x = next() % 3 == 0   ? JBI_VRAM_W - w
+                : next() % 3 == 0 ? 517 - range(0, w)
+                                  : range(0, JBI_VRAM_W - w);
+        int y = range(0, JBI_VRAM_H - h), span = spans[next() % 8];
+        jbi_rows rows = {4, 1, 0};
+        jbi_prim p;
+        long long at;
+
+        if (next() % 4 == 0) {
+            rows.shift = range(0, 2);
+            rows.count = range(2, 5);
+            rows.index = range(0, rows.count - 1);
+        }
+        random_state(&p, x, y, w, h);
+        if (next() % 4 == 0)
+            random_rect(&p, x, y, w, h);
+        else
+            random_tri(&p, x, y, w, h, next() & 1);
+        for (k = 0; k < 2; ++k) {
+            if (n == 1) {
+                jbi_target g;
+
+                g.vram = s.pix[k];
+                g.dither_off = 0;
+                g.persp = 1;
+                g.persp_span = span;
+                g.palettes = palettes;
+                g.zplane = s.z[k];
+                g.zw = s.zw;
+                (k == 0 ? jbi_raster_prim : jbi_raster_prim_scalar)(&p, &rows, &g);
+            } else {
+                jbi_hires g;
+
+                g.pix = s.pix[k];
+                g.scale = n;
+                g.width = s.width;
+                g.dither = 1;
+                g.dither_col = cols;
+                g.vram = vram1x;
+                g.persp_span = span;
+                g.palettes = palettes;
+                g.zplane = s.z[k];
+                g.zw = s.zw;
+                (k == 0 ? jbi_raster_prim_hires : jbi_raster_prim_hires_scalar)(&p, &rows, &g);
+            }
+        }
+        at = differs(&s, x, y, w, h);
+        if (at >= 0) {
+            ++failures;
+            printf("FAIL %dx, primitive %d (kind %d, flags %02x, depth %d, blend %d, dither %d, "
+                   "span %d, window %d,%d %dx%d): row %lld differs from the scalar loops'\n",
+                   n, t, p.kind, p.flags, p.depth, p.semi_mode, p.dither, span, x, y, w, h, at);
+            memcpy(s.pix[1], s.pix[0], pixels * 2); /* go on from equal ones */
+            memcpy(s.z[1], s.z[0], zpixels * 4);
+        }
+    }
+    if (memcmp(s.pix[0], s.pix[1], pixels * 2) != 0 || memcmp(s.z[0], s.z[1], zpixels * 4) != 0) {
+        ++failures;
+        printf("FAIL %dx: pixels outside the clip windows differ\n", n);
+    }
+    printf("%dx: %d primitives, %d failures\n", n, t, failures);
+    for (k = 0; k < 2; ++k) {
+        free(s.pix[k]);
+        free(s.z[k]);
+    }
+    free(cols);
+    return failures;
+}
+
+int main(void)
+{
+    uint16_t *vram = malloc((size_t)JBI_VRAM_W * JBI_VRAM_H * 2);
+    int i, failures = 0;
+
+    if (vram == NULL)
+        return 2;
+    for (i = 0; i < JBI_VRAM_W * JBI_VRAM_H; ++i)
+        vram[i] = word();
+    for (i = 0; i < 512; ++i)
+        palettes[i] = word();
+    printf("vector spans: %s\n", JBI_SIMD ? "yes" : "no");
+    failures += run(1, 60000, vram);
+    failures += run(2, 30000, vram);
+    failures += run(3, 20000, vram);
+    failures += run(8, 4000, vram);
+    free(vram);
+    return failures != 0;
+}

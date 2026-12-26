@@ -1447,6 +1447,41 @@ static WIDE_Z void wide_zpoints(const jbi_vspan *c, const int32_t *points, uint3
     const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - c->plane.zfrac);
     int end = c->zw < xl + npts ? c->zw : xl + npts;
 
+    const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m512i segment = _mm512_srli_epi32(lane, len == 8 ? 3 : 2);
+    const __m512i i = _mm512_and_si512(lane, _mm512_set1_epi32(len - 1));
+    const __m512i one = _mm512_set1_epi32(1);
+    const __m512i exponent = _mm512_set1_epi32(31 + 127 - 1 - c->plane.zfrac);
+
+    /* Two or four complete segments, each ending at the next
+       segment's first pixel. Add len - 1 for negative deltas to
+       make the arithmetic shift truncate towards zero. */
+    for (; xl + 16 <= end && xl + 16 < xr; xl += 16, points += len == 8 ? 2 : 4) {
+        __m512i old = _mm512_loadu_si512(zrow + xl);
+        __mmask16 marks = _mm512_cmpeq_epi32_mask(old, _mm512_set1_epi32(JBI_ZMARK));
+        __m128i a, b, delta, step;
+        __m512i v, n, odd, first, d;
+
+        if (!marks)
+            continue;
+        a = len == 8 ? _mm_loadl_epi64((const __m128i *)(const void *)points)
+                     : _mm_loadu_si128((const __m128i *)(const void *)points);
+        b = len == 8 ? _mm_loadl_epi64((const __m128i *)(const void *)(points + 1))
+                     : _mm_loadu_si128((const __m128i *)(const void *)(points + 1));
+        delta = _mm_sub_epi32(b, a);
+        step = _mm_add_epi32(delta, _mm_srli_epi32(_mm_srai_epi32(delta, 31), len == 8 ? 29 : 30));
+        step = _mm_srai_epi32(step, len == 8 ? 3 : 2);
+        first = _mm512_permutexvar_epi32(segment, _mm512_castsi128_si512(a));
+        d = _mm512_permutexvar_epi32(segment, _mm512_castsi128_si512(step));
+        v = _mm512_add_epi32(first, _mm512_mullo_epi32(d, i));
+        n = _mm512_lzcnt_epi32(v);
+        v = _mm512_sllv_epi32(v, _mm512_sub_epi32(n, one));
+        odd = _mm512_and_si512(_mm512_srli_epi32(v, 7), one);
+        v = _mm512_add_epi32(_mm512_add_epi32(v, _mm512_set1_epi32(63)), odd);
+        v = _mm512_add_epi32(_mm512_srli_epi32(v, 7),
+                             _mm512_slli_epi32(_mm512_sub_epi32(exponent, n), 23));
+        _mm512_mask_storeu_epi32(zrow + xl, marks, v);
+    }
     for (int x = xl; x < end; x += len, ++points) {
         int m = end - x < len ? end - x : len;
         __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);

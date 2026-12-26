@@ -665,21 +665,27 @@ AFFINE_VARIANTS(AFFINE_FN, 0)
 AFFINE_VARIANTS(AFFINE_FN, 1)
 
 #ifdef WIDE
-/* Only the common Gouraud rows. */
+/* Keep the full-width fallback for Gouraud rows. For flat colour
+   specialise only the common untextured and 4-bit Q16 rows. The
+   general affine loop handles the rare borrow on a rescaled row. */
 #define WIDE_VARIANTS(X, N) \
     GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
+#define Q16_VARIANTS(X, N) \
+    FLAT(X, 0, N) GOURAUD(X, 0, N) TEXTURED(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
 #define WIDE_FN(D, G, R, S, T, N) ROW_FN(wide_affine, WIDE, D, G, R, S, T, N)
 WIDE_VARIANTS(WIDE_FN, 1)
+#define Q16_FALLBACK_0(D, M) affine_1_##D##_##M
+#define Q16_FALLBACK_1(D, M) wide_affine_1_##D##_##M
 #define Q16_FN(D, G, R, S, T, N)                                                       \
     static WIDE void q16_affine_##N##_##D##_##G##R##S##T(                              \
         const jbi_vspan *c, int y, int x, int x1, const int64_t *a, uint32_t *zrow)    \
     {                                                                                  \
         if (!q16_affine(c, y, x, x1, a, zrow, D, G, R, S, T, N))                       \
-            wide_affine_1_##D##_##G##R##S##T(c, y, x, x1, a, zrow);                    \
+            Q16_FALLBACK_##G(D, G##R##S##T)(c, y, x, x1, a, zrow);                     \
     }
-WIDE_VARIANTS(Q16_FN, 0)
-WIDE_VARIANTS(Q16_FN, 1)
-WIDE_VARIANTS(Q16_FN, 2)
+Q16_VARIANTS(Q16_FN, 0)
+Q16_VARIANTS(Q16_FN, 1)
+Q16_VARIANTS(Q16_FN, 2)
 #endif
 
 static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
@@ -687,16 +693,16 @@ static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
     int key = 2 * selector(d, d->depth) + (n > 1);
 
 #ifdef WIDE
-    if ((d->mode & JBI_RM_GOURAUD) && !(d->tpx & 1) && have_wide()) {
+    if (!(d->tpx & 1) && have_wide()) {
         if (n == 1 || (d->mode & JBI_RM_Q16)) {
             int pass = n == 1 ? Q16_1X : (n & (n - 1)) == 0 ? Q16_DIRECT : Q16_RESCALED;
 
             switch (3 * selector(d, d->depth) + pass) {
 #define Q16_CASE(D, G, R, S, T, N) \
     case 3 * SELECTOR(D, G, R, S, T) + N: return q16_affine_##N##_##D##_##G##R##S##T;
-                WIDE_VARIANTS(Q16_CASE, 0)
-                WIDE_VARIANTS(Q16_CASE, 1)
-                WIDE_VARIANTS(Q16_CASE, 2)
+                Q16_VARIANTS(Q16_CASE, 0)
+                Q16_VARIANTS(Q16_CASE, 1)
+                Q16_VARIANTS(Q16_CASE, 2)
 #undef Q16_CASE
             }
         }

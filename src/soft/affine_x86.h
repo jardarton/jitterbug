@@ -134,7 +134,8 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, 
    alone take part in the masked shading and stores. */
 static WIDE JBI_ALWAYS_INLINE void q16_put(const jbi_vspan *c, uint16_t *row, int x, Q16 q[5],
                                            uint32_t *zrow, __m512i d, __mmask32 mask, int half,
-                                           int depth, int raw, int semi, int dithered, int pass)
+                                           int depth, int gouraud, int raw, int semi, int dithered,
+                                           int pass)
 {
     int sub = depth == 15 && pass;
     __m512i t = _mm512_setzero_si512(), di = d;
@@ -147,9 +148,11 @@ static WIDE JBI_ALWAYS_INLINE void q16_put(const jbi_vspan *c, uint16_t *row, in
     }
     if (dithered && pass)
         di = wide_offsets(d, c->dither_col + x, mask);
-    wide_put(c, row + x, mask, zrow, x, t, q16_block(q, c, 0, pass, half),
-             q16_block(q + 1, c, 1, pass, half), q16_block(q + 2, c, 2, pass, half), di, depth != 0,
-             raw, semi, dithered);
+    wide_put(c, row + x, mask, zrow, x, t,
+             gouraud ? q16_block(q, c, 0, pass, half) : _mm512_broadcast_i32x4(c->flat[0]),
+             gouraud ? q16_block(q + 1, c, 1, pass, half) : _mm512_broadcast_i32x4(c->flat[1]),
+             gouraud ? q16_block(q + 2, c, 2, pass, half) : _mm512_broadcast_i32x4(c->flat[2]),
+             di, depth != 0, raw, semi, dithered);
 }
 
 /* For a scale n that does not divide 2^28, step every attribute
@@ -170,8 +173,7 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
     int count = depth ? 5 : 3;
     int sub = depth == 15 && pass;
 
-    (void)gouraud;
-    for (int k = 0; k < count; ++k) {
+    for (int k = gouraud ? 0 : 3; k < count; ++k) {
         uint64_t first = (uint64_t)a[k], dx = jbi_v16_hi64(c->step[k].s01);
         uint64_t n = (unsigned)c->scale;
 
@@ -192,13 +194,14 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
     if (dithered)
         d = wide_dither(pass ? y / c->scale : y, x, pass);
     if (depth && !sub && x1 - x <= 16) {
-        q16_put(c, row, x, q, zrow, d, (1u << (x1 - x)) - 1u, 1, depth, raw, semi, dithered, pass);
+        q16_put(c, row, x, q, zrow, d, (1u << (x1 - x)) - 1u, 1, depth, gouraud,
+                raw, semi, dithered, pass);
         return 1;
     }
     for (; x < x1; x += 32) {
         __mmask32 mask = x1 - x >= 32 ? UINT32_MAX : (1u << (x1 - x)) - 1u;
 
-        q16_put(c, row, x, q, zrow, d, mask, 0, depth, raw, semi, dithered, pass);
+        q16_put(c, row, x, q, zrow, d, mask, 0, depth, gouraud, raw, semi, dithered, pass);
     }
     return 1;
 }

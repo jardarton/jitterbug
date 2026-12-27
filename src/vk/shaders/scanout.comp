@@ -42,29 +42,25 @@ void main()
     uint row = pc.y + r; // pc.y < ph, r < rows <= ph
     if (row >= pc.ph)
         row -= pc.ph;
-    uint base = row * (pc.pw >> 1), word = 0u;
+    // The first byte is always halfword aligned, even for 24-bit
+    // output. Read a word directly or join halves of adjacent words.
+    uint words = pc.pw >> 1u;
+    uint base = row * words;
+    uint width = pc.bytes == 0u ? 2u * pc.width : pc.width;
+    uint first = pc.bytes == 0u ? 2u * pc.x : pc.x;
+    uint c = (first >> 2u) + j;
 
-    if (pc.bytes == 0u) {
-        for (uint k = 0u; k < 2u; ++k) {
-            uint i = 2u * j + k;
-            if (i >= pc.width)
-                break;
-            uint c = pc.x + i; // pc.x < pw, i < width <= pw
-            if (c >= pc.pw)
-                c -= pc.pw;
-            uint src = pc.plane == 0u ? vram[base + (c >> 1)] : hvram[base + (c >> 1)];
-            word |= half_of(src, c & 1u) << (16u * k);
-        }
-    } else {
-        for (uint k = 0u; k < 4u; ++k) {
-            uint i = 4u * j + k;
-            if (i >= pc.width)
-                break;
-            uint a = pc.x + i; // pc.x < 2 pw, i < width <= 2 pw
-            if (a >= 2u * pc.pw)
-                a -= 2u * pc.pw;
-            word |= ((vram[base + (a >> 2)] >> ((a & 3u) * 8u)) & 0xffu) << (8u * k);
-        }
+    if (c >= words)
+        c -= words;
+    uint word = pc.plane == 0u ? vram[base + c] : hvram[base + c];
+    if ((first & 2u) != 0u) {
+        if (++c == words)
+            c = 0u;
+        uint right = pc.plane == 0u ? vram[base + c] : hvram[base + c];
+        word = (word >> 16u) | (right << 16u);
     }
+    uint left = width - 4u * j;
+    if (left < 4u)
+        word &= (1u << (8u * left)) - 1u;
     readback[pc.dst + r * pc.pitch + j] = word;
 }

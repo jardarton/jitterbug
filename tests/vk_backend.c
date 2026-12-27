@@ -529,6 +529,10 @@ static void test_scanout(void)
         compare_scanout(0, 0, 320, 240, rgb24, 1, "320x240");
         compare_scanout(1000, 500, 100, 30, rgb24, 1, "wrapping");
         compare_scanout(1023, 511, 640, 480, rgb24, 1, "wrapping from the last pixel");
+        for (int w = 1; w <= 5; ++w) {
+            compare_scanout(1023, 511, w, 2, rgb24, 1, "partial word across a wrap");
+            compare_scanout(1022, 511, w, 2, rgb24, 1, "partial word from an even pixel");
+        }
         compare_scanout(5, 7, 682, 512, rgb24, 1, "682x512");
         compare_scanout(3, 0, 2000, 600, rgb24, 1, "beyond the limits");
         compare_scanout(-7, -3, 256, 240, rgb24, 1, "negative position");

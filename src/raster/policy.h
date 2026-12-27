@@ -201,6 +201,10 @@ typedef void (*jbi_policy_sink)(void *user, const jbi_policy_event *e);
 
 typedef struct jbi_policy {
     jbi_policy_sink sink;
+    /* Optional synchronisation for a sink batching released DRAWs.
+       A flush is also a boundary in this mode, even though there
+       are no QUEUE events to release. */
+    void (*finish_draws)(void *user);
     void *user;
     int pool_size;
 

@@ -27,6 +27,7 @@ enum {
     JBI_SOFT_PALETTE_POOL = 65536,
     /* Primitives the queue holds before it is drawn. */
     JBI_SOFT_QUEUE_MAX = 8192,
+    JBI_SOFT_LAYERS = 64,
 };
 
 _Static_assert((int)JBI_SOFT_PALETTE_POOL >= (int)JBI_POLICY_POOL_MIN, "the policy's smallest pool");
@@ -96,8 +97,13 @@ struct jbi_soft {
     /* Rasterising workers beyond the caller, created on demand. */
     jbi_pool *pool;
 
-    /* The copy's row buffer (transfer.c). */
-    uint16_t line[JBI_VRAM_W * JBI_MAX_SCALE];
+    /* A transfer finishes released DRAWs before it needs the row
+       buffer. At 1x on one thread, use that space for large draws. */
+    union {
+        uint16_t line[JBI_VRAM_W * JBI_MAX_SCALE];
+        jbi_prim layers[JBI_SOFT_LAYERS];
+    };
+    int held;
 
     jbi_soft_checkpoint checkpoint;
 
@@ -110,6 +116,10 @@ struct jbi_soft {
     /* The test-only operations (backend.h), which base.test points at. */
     jbi_backend_test test;
 };
+
+_Static_assert(sizeof(jbi_prim) * JBI_SOFT_LAYERS <=
+                   sizeof(uint16_t) * JBI_VRAM_W * JBI_MAX_SCALE,
+               "layers fit in the copy row");
 
 /* soft.c */
 void jbi_soft_submit(jbi_soft *s, const jbi_prim *p);

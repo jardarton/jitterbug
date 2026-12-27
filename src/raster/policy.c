@@ -237,6 +237,8 @@ void jbi_policy_flush(jbi_policy *pol)
         e.tiles = &pol->dirty;
         e.tiles_1x = &pol->dirty_1x;
         emit(pol, &e);
+    } else if (!pol->queue_max && pol->finish_draws) {
+        pol->finish_draws(pol->user);
     }
     drained(pol);
 }

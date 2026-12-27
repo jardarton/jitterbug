@@ -253,6 +253,7 @@ add_library(jb_internal OBJECT
   src/raster/setup.c
   src/soft/raster.c
   src/soft/raster_hires.c
+  src/soft/reuse.c
   src/soft/scanout.c
   src/soft/soft.c
   src/soft/transfer.c

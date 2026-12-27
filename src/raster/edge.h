@@ -3,7 +3,7 @@
 #ifndef JBI_RASTER_EDGE_H
 #define JBI_RASTER_EDGE_H
 
-#include "core/prim.h"
+#include "raster/setup.h"
 #include "raster/wide.h"
 
 enum { JBI_EDGE_BITS = 18, JBI_HEDGE_BITS = 38 };
@@ -50,6 +50,36 @@ static inline int jbi_hedge_column(int ax, int ay, int64_t step, int64_t yq)
     int64_t v = ax * unit + (yq - ay) * step;
 
     return (int)jbi_w_sar64(v + 256 * unit - 1, JBI_HEDGE_BITS + 8);
+}
+
+/* The same row bounds for rasterisation and copying a previously
+   shaded span. A horizontal edge has no rows. */
+typedef struct {
+    int64_t tb, tm, mb;
+} jbi_hedges;
+
+static inline jbi_hedges jbi_htri_edges(const jbi_htri_rec *r)
+{
+    jbi_hedges e = {jbi_hedge_step(r->bx - r->tx, r->by - r->ty),
+                    jbi_hedge_step(r->mx - r->tx, r->my - r->ty),
+                    jbi_hedge_step(r->bx - r->mx, r->by - r->my)};
+    return e;
+}
+
+static inline void jbi_htri_span(const jbi_htri_rec *r, const jbi_hedges *e, int64_t yq, int *l,
+                                 int *end)
+{
+    int xl = jbi_hedge_column(r->tx, r->ty, e->tb, yq);
+    int xr = yq < r->my ? jbi_hedge_column(r->tx, r->ty, e->tm, yq)
+                         : jbi_hedge_column(r->mx, r->my, e->mb, yq);
+
+    if (r->cross < 0) {
+        int tmp = xl;
+        xl = xr;
+        xr = tmp;
+    }
+    *l = xl < r->d.x0 ? r->d.x0 : xl;
+    *end = xr > r->d.x1 + 1 ? r->d.x1 + 1 : xr;
 }
 
 #endif

@@ -43,6 +43,27 @@ typedef struct {
     uint16_t palette[256]; /* the cached palette (the policy keeps the rest) */
 } jbi_soft_checkpoint;
 
+/* Large, repeated triangles (reuse.c). The pixel rows themselves
+   borrow an idle queue bank. A worker only receives the spans to
+   save after drawing or to copy back in place of drawing. */
+enum { JBI_SOFT_REPEATS = 4 };
+typedef struct {
+    jbi_prim key;
+    int seen, saved;
+    int offset, bytes;
+    int y, rows;
+} jbi_repeat;
+
+typedef struct {
+    jbi_repeat entry[JBI_SOFT_REPEATS];
+    int bank;
+} jbi_repeat_cache;
+
+typedef struct {
+    unsigned char *data;
+    int index, y, rows, save;
+} jbi_repeat_job;
+
 /* Above 1x a second bank makes the queue a ring. One bank can
    still take a full policy queue while the other holds earlier
    primitives for the exact 1x plane. Both banks can hold either. */
@@ -60,6 +81,7 @@ typedef struct {
        is reused by the policy after every flush. */
     uint16_t palette[JBI_SOFT_RUNS * JBI_SOFT_COLOURS];
     uint16_t slot[JBI_SOFT_RING];
+    jbi_repeat_cache cache;
 } jbi_soft_scaled;
 
 struct jbi_soft {
@@ -143,6 +165,11 @@ void jbi_soft_zfar_1x(jbi_soft *s, int x, int y);
  * smoothed from the high-resolution image.
  */
 uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y);
+
+/* reuse.c: selected draws in an independent scaled pass. */
+int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs);
+void jbi_soft_repeat(const jbi_soft *s, const jbi_rows *rows, const jbi_prim *p,
+                     const jbi_repeat_job *job);
 
 /* transfer.c: the backend operations. */
 void jbi_soft_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color);

@@ -673,9 +673,7 @@ static JBI_ALWAYS_INLINE void
 hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpanFn fn)
 {
     const jbi_htri_rec *r = t->r;
-    i64 tb = jbi_hedge_step(r->bx - r->tx, r->by - r->ty);
-    i64 tm = jbi_hedge_step(r->mx - r->tx, r->my - r->ty);
-    i64 mb = jbi_hedge_step(r->bx - r->mx, r->by - r->my);
+    jbi_hedges edges = jbi_htri_edges(r);
     int y;
 
     for (y = r->d.y0; y <= r->d.y1; ++y) {
@@ -686,18 +684,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
             y = jbi_rows_next(rows, y) - 1;
             continue;
         }
-        xl = jbi_hedge_column(r->tx, r->ty, tb, yq);
-        xr = yq < r->my ? jbi_hedge_column(r->tx, r->ty, tm, yq)
-                         : jbi_hedge_column(r->mx, r->my, mb, yq);
-        if (r->cross < 0) {
-            int tmp = xl;
-            xl = xr;
-            xr = tmp;
-        }
-        if (xl < r->d.x0)
-            xl = r->d.x0;
-        if (xr > r->d.x1 + 1)
-            xr = r->d.x1 + 1;
+        jbi_htri_span(r, &edges, yq, &xl, &xr);
         if (xl >= xr)
             continue;
         if (t->zplane != NULL)

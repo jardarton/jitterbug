@@ -361,6 +361,8 @@ typedef struct {
     int start, count;
     int mode;
     int bands; /* workers sharing the rows: s->threads, or 1 */
+    int repeats;
+    const jbi_repeat_job *repeat;
 } FlushJob;
 
 /* Does any of the rows [y0, y1] belong to rs? */
@@ -377,11 +379,15 @@ static void run_worker(void *ctx, int index)
     const jbi_soft *s = job->s;
     jbi_rows lo = {BAND_SHIFT, job->bands, index};
     jbi_rows hi = {BAND_SHIFT, job->bands, index};
-    int n = s->scale, i;
+    int n = s->scale, i, next = 0;
 
     for (i = 0; i < job->count; ++i) {
         const jbi_prim *p = entry(s, job->start + i);
 
+        if (next < job->repeats && job->repeat[next].index == i) {
+            jbi_soft_repeat(s, &hi, p, job->repeat + next++);
+            continue;
+        }
         if ((job->mode == LOW || job->mode == BOTH ||
              (job->mode == FILLS && p->kind == JBI_PRIM_FILL)) &&
             rows_touch(&lo, p->row0, p->row1))
@@ -395,7 +401,11 @@ static void run_worker(void *ctx, int index)
 static void dispatch(jbi_soft *s, int start, int count, int bands, int mode)
 {
     jbi_target target;
-    FlushJob job = {s, &s->target, start, count, mode, bands};
+    jbi_repeat_job repeat[JBI_SOFT_REPEATS];
+    FlushJob job = {s, &s->target, start, count, mode, bands, 0, repeat};
+
+    if (mode == HIGH && !s->hires.zplane)
+        job.repeats = jbi_soft_repeats(s, start, count, repeat);
 
     if (mode == LOW) {
         target = s->target;
@@ -602,6 +612,10 @@ static void enqueue(jbi_soft *s, const jbi_policy_event *e)
        preceding 1x work is finished. */
     if (s->scaled && s->queued + s->scaled->low.kept == JBI_SOFT_RING)
         finish_low(s);
+    /* A bank is idle only until the next queue entry reaches it. */
+    if (s->scaled &&
+        ((s->head + s->queued) & (JBI_SOFT_RING - 1)) / JBI_SOFT_QUEUE_MAX == s->scaled->cache.bank)
+        s->scaled->cache.bank = -1;
     q = entry(s, s->head + s->queued++);
 
     *q = *e->prim;
@@ -979,6 +993,8 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     s->scale = scale;
     s->threads = threads;
     s->dither = dither;
+    if (s->scaled)
+        s->scaled->cache.bank = -1;
     if (s->hvram != NULL && fresh) {
         for (i = 0; i < JBI_VRAM_W * scale; ++i)
             s->scaled->dither_col[i] = (uint8_t)((i / scale) & 3);

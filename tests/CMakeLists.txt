@@ -849,6 +849,8 @@ jb_seed_test(queue_policy queue_policy.c)
 
 # soft_deferred: exact 1x dependencies and overwrites above 1x.
 jb_seed_test(soft_deferred soft_deferred.c)
+# soft_reuse: shaded backgrounds, changed sources and command bank wraps.
+jb_seed_test(soft_reuse soft_reuse.c)
 
 # seed_rtt: a drawn 15-bit texture sampled above 1x, which the recorded
 # scenes never do (the scaled rasteriser's sub-texel sampling).

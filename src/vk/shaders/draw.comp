@@ -72,12 +72,13 @@ uint persp_word(uint p, uint w)
 // tenth faster than a whole bin's 128 on perspective-correct frames.
 #define GROUP 32u
 #define GROUP_SHIFT 5u
+#define ENTRY_OFFSET 0x3ffffu // low 18 bits, bin_entry in draw.c
 layout(local_size_x = GROUP) in;
 
 layout(push_constant) uniform Push {
     uint recs;   // word of the first record in staging
     uint bins;   // word of the bin headers: bin (column | row << 8), first, count
-    uint index;  // word of the entries: each a record's word offset from recs
+    uint index;  // first packed bin entry (draw.c, bin_entry)
     uint serial; // 1: the one record at recs, drawn serially
     uint n;      // the pass: 1 the 1x plane, else the scale of the scaled plane
     uint rcp;    // ceil(2^18 / n), for div_n (scaled.glsl)
@@ -1121,7 +1122,9 @@ void main()
     uint head = pc.bins + gl_WorkGroupID.x * 3u;
     uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
     uint ps = pc.shift - PART_SHIFT; // a bin's row is 1 << ps parts
-    int y = int(((b >> 8u) << pc.shift) + (gl_WorkGroupID.y << (GROUP_SHIFT - ps)) + (lid >> ps));
+    uint group_rows = 1u << (GROUP_SHIFT - ps);
+    uint top = ((b >> 8u) << pc.shift) + gl_WorkGroupID.y * group_rows;
+    int y = int(top + (lid >> ps));
     int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << PART_SHIFT));
     uint words[PART / 2u];
 
@@ -1136,7 +1139,7 @@ void main()
     // part of the fill only. Negative offsets wrap to large unsigned
     // values and fail the first two comparisons, even if adding size
     // would wrap back. Handle the wrapped part in the ordinary loop.
-    uint rec = pc.recs + staging[pc.index + first];
+    uint rec = pc.recs + (staging[pc.index + first] & ENTRY_OFFSET);
     bool filled = false;
     uint color = 0u;
 
@@ -1173,17 +1176,28 @@ void main()
             px_set(2u * i + 1u, half_of(words[i], 1u));
         }
     }
+    // In eight-row units this group spans [last - extra, last].
+    // For any record [first, first + distance] that overlaps it,
+    // 0 <= last - first <= distance + extra. Reducing the difference
+    // modulo 128 and saturating distance at 127 can only admit more
+    // records. An entry with zero high bits always passes.
+    uint last = (top + group_rows - 1u) >> 3u;
+    uint extra = last - (top >> 3u);
+
     // Lanes can divide their row differently for each record. Make
     // the shared colours and depths visible to the next owners. The
-    // loop bounds come from the bin and its first record, identical
-    // for the whole workgroup.
+    // loop bounds and the skip test are uniform across the group.
     for (uint n = uint(filled); n < count; ++n) {
+        uint entry = staging[pc.index + first + n];
+
+        if (((last - (entry >> 18u)) & 127u) > (~entry >> 25u) + extra)
+            continue;
         if (PX_SHARED)
             barrier();
         px_offset = lid * PART;
         px_y = y;
         row_shift = ROW_SHIFT;
-        apply(pc.recs + staging[pc.index + first + n], y, x0);
+        apply(pc.recs + (entry & ENTRY_OFFSET), y, x0);
     }
     if (PX_SHARED)
         barrier();

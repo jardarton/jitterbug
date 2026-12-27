@@ -4947,6 +4947,48 @@ static void test_row_owners(int n, int persp)
     rng = kept;
 }
 
+/* At 4x each 256 lines is a period of the packed bin entries.
+   Cross the wrap in both short and long records, and cross the
+   saturation point at 128 groups of eight. Include the pipeline
+   that assigns two such groups to each workgroup. */
+static void test_entry_rows(void)
+{
+    uint64_t kept = rng;
+    static const int v[6] = {1, 241, 62, 259, 47, 284};
+    static const int uv[6] = {0};
+    uint16_t texel = 0x7fff;
+
+    if (!both_scale(4, 1)) {
+        fail("bin row bounds: scale");
+        return;
+    }
+    both_load(768, 0, 1, 1, &texel, mask_of(0, 0));
+    for (int persp = 0; persp <= 1; ++persp) {
+        jbi_prim p;
+
+        both_fill(0, 0, 64, 512, 0);
+        if (persp) {
+            tex_prim(&p, v, uv, 15, 768, 0, 0, 0, JBI_F_PERSP);
+            for (int k = 0; k < 3; ++k)
+                p.u.tri.z[k] = 37 + 101 * k;
+            both_submit(&p);
+        }
+        for (int i = 0; i < 64; ++i) {
+            int y = i < 32 ? 240 + i : i - 32;
+            int h = i < 32 ? 1 + (i * 7) % 29 : 247 + (i % 19);
+
+            rect_prim(&p, i, y, 1, h, 0, 0, 63, 511);
+            p.flags = 0;
+            p.check_mask = 0;
+            p.u.rect.r = 248;
+            both_submit(&p);
+        }
+        compare_flushed("bin row bounds: wrap and saturation");
+    }
+    both_scale(1, 1);
+    rng = kept;
+}
+
 /*
  * The perspective-correct values' divisions (src/vk/shaders/persp.glsl:
  * estimates and exact corrections, with no 64-bit division) at the edges
@@ -8580,6 +8622,7 @@ int main(int argc, char **argv)
         PART(test_row_owners(1, 1));
         PART(test_row_owners(3, 0));
         PART(test_row_owners(3, 1));
+        PART(test_entry_rows());
         PART(test_persp_divisions());
         PART(test_persp_pipelines());
     }

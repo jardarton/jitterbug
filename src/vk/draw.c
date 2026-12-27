@@ -259,6 +259,7 @@ _Static_assert(JBI_VK_BINS <= 32768,
 _Static_assert((PRIM_WORDS_Z + (BINS_1X + BINS_SCALED) * (HEAD_WORDS + 1)) * 4 <= JBI_VK_CHUNK,
                "a dispatch holds any one primitive");
 _Static_assert(JBI_VK_CHUNK <= JBI_VK_STAGING, "a dispatch fits a batch's staging");
+_Static_assert(JBI_VK_CHUNK <= 4u << 18, "draw.comp: a record offset fits 18 bits");
 
 void jbi_vk_bins_init(jbi_vk_bins *b, int n, int shift)
 {
@@ -1889,7 +1890,7 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
  * A tiled dispatch of draw.comp in the pass (scaled or not) over the
  * nheads bin headers at word heads of the open batch's staging (each the
  * bin's id, row << 8 | column, and its entries' first and count), their
- * entries after them (each a record's word offset from recs), the records
+ * entries after them (bin_entry, below), the records
  * from word recs; with the perspective-correct code if persp. A
  * workgroup for each 256 or 512 pixels of each bin (draw.comp).
  */
@@ -1930,13 +1931,30 @@ static void bins_drop(jbi_vk *s, int scaled)
     s->bin_nused[scaled] = 0;
 }
 
+/* The low 18 bits are the record offset in words within this chunk.
+   In the spare bits, encode its inclusive row bounds in units of
+   eight pixels, so a workgroup can skip an entry before fetching
+   the record. Store the first unit modulo 128 and the complement of
+   the distance to the last one, saturated at 127. Zero high bits
+   therefore allow every row, including wrapped fills and the single
+   record in draw_bins_apart. See draw.comp for the overlap test. */
+static inline uint32_t bin_entry(const uint32_t *rec, uint32_t offset)
+{
+    if (rec[0] != JBI_PRIM_FILL) {
+        uint32_t first = rec[3] >> 3, distance = (rec[5] >> 3) - first;
+
+        offset |= ((first & 127u) << 18) | ((distance < 127u ? ~distance : 0u) << 25);
+    }
+    return offset;
+}
+
 /*
  * The dispatch of the records [first, end) of one pass whose bins' entry
  * counts are in its bin_count, the bins with any in its bin_used (draw_run;
  * each record's bins from bin_ents[bin_ent_at[k - first]]): their headers
  * at word *head_at of the open batch's staging, one for each of the
  * first draw bins (any already drawn bins come last). Then the entries
- * (the staged records' word offsets, bin by bin in queue order), the
+ * (bin_entry, bin by bin in queue order), the
  * records themselves from word recs. Advance *head_at past the entries.
  * The counts are 0 again afterwards.
  */
@@ -1963,11 +1981,16 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
         pos += c;
     }
     for (int k = first; k < end; ++k) {
+        const uint32_t *rec;
+        uint32_t entry;
+
         if (((s->rec_flags[k] & REC_SCALED) != 0) != scaled)
             continue;
-        persp |= rec_persp(s->recs + s->rec_at[k]);
+        rec = s->recs + s->rec_at[k];
+        persp |= rec_persp(rec);
+        entry = bin_entry(rec, s->rec_at[k] - base);
         for (uint32_t e = s->bin_ent_at[k - first]; e < s->bin_ent_at[k - first + 1]; ++e)
-            index[count[s->bin_ents[e]]++] = s->rec_at[k] - base;
+            index[count[s->bin_ents[e]]++] = entry;
     }
     bins_drop(s, scaled);
     tiled_dispatch(s, scaled, persp, recs, *head_at, draw);

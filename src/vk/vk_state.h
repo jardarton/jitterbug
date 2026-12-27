@@ -257,12 +257,12 @@ struct jbi_vk {
     jbi_vk_device dev;
     jbi_vk_shared *shared; /* tests only (jbi_vk_options.shared); NULL when owned */
 
-    jbi_vk_buffer vram;     /* device-local, JBI_VK_VRAM_BYTES */
+    jbi_vk_buffer vram;     /* JBI_VK_VRAM_BYTES, optionally host mapped */
     jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries, then scratch */
     jbi_vk_buffer readback; /* host-visible, JBI_VK_READBACK_BYTES or a frame's (transfer.c) */
     jbi_vk_buffer marks;    /* host-visible, JBI_VK_MARKS_BYTES */
     jbi_vk_buffer saved;    /* device-local, JBI_VK_VRAM_BYTES: a checkpoint's (vk.c) */
-    /* The scaled plane (scaled.c): device-local, jbi_vk_plane_bytes(scale)
+    /* The scaled plane (scaled.c), optionally mapped at 2x, jbi_vk_plane_bytes(scale)
        above 1x, else none; and a checkpoint's copy of it, made by the
        first checkpoint_begin at this scale. */
     jbi_vk_buffer hvram;

@@ -6834,8 +6834,8 @@ static void test_readback_mark(void)
  * of its memory and meets nothing a submission still running may write
  * (src/vk/batch.c, jbi_vk_sync_check), through loads in many submissions
  * while others run (a budget of one unit: every row its own), stores,
- * scanouts, a checkpoint and a change of scale, at 1x and 3x; and the
- * pixels are soft's.
+ * scanouts, a checkpoint and a change of scale, at 1x, 2x and 3x.
+ * The pixels must agree with software.
  */
 static void test_sync_ranges(void)
 {
@@ -6844,8 +6844,8 @@ static void test_sync_ranges(void)
 
     o.check_sync = 1;
     o.batch_work = 1;
-    for (int k = 0; k < 2; ++k) {
-        int n = k == 0 ? 1 : 3, scale, result;
+    for (int n = 1; n <= 3; ++n) {
+        int scale, result;
         jbi_vk_stats st;
         jbi_config cfg;
         char what[160];
@@ -6875,6 +6875,14 @@ static void test_sync_ranges(void)
             compare_store(below(1024), below(512), 1 + below(200), 1 + below(100),
                           "sync ranges: a store");
         }
+        /* Odd origins and widths exercise a mapped plane's stride
+           and the rounding of both ends of its invalidated range.
+           Read a pending scaled clear first, then the final word. */
+        both_fill(0, 0, 320, 240, 0x5a5a);
+        compare_scanout_rgba(3, 7, 317, 231, 0, "sync ranges: a pending clear");
+        both_fill(1008, 510, 16, 2, 0x7bde);
+        compare_scanout(961, 493, 63, 19, 0, 1, "sync ranges: the last pixel");
+        compare_scanout_rgba(961, 493, 63, 19, 0, "sync ranges: read again");
         compare_scanout(0, 0, 320, 240, 0, 1, "sync ranges: a scanout");
         compare_scanout(100, 50, 320, 240, 1, 1, "sync ranges: a 24-bit scanout");
         if (both_begin("sync ranges")) {

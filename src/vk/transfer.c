@@ -858,7 +858,7 @@ static int pack(jbi_vk *s, int bytes, int plane, uint32_t x, uint32_t y, uint32_
 typedef struct {
     uint8_t *frame;
     size_t stride; /* the frame's row, in bytes */
-    uint32_t pitch; /* the readback buffer's, in words */
+    uint32_t pitch; /* source words per row, packed or at VRAM stride */
     uint32_t n, w;  /* the scale; 24-bit: the display pixels a row */
     jbi_widen_fn widen; /* scanout_rgba's, with its user and opaque */
     void *user;
@@ -917,7 +917,36 @@ static void out_24(void *user, uint32_t r, uint32_t count, const uint8_t *from)
 static int pack_15(jbi_vk *s, uint32_t x, uint32_t y, int w, int h, rows_out out, frame_rows *f)
 {
     uint32_t n = (uint32_t)s->scale, wn = (uint32_t)w * n;
+    const jbi_vk_buffer *src = n > 1 ? &s->hvram : &s->vram;
 
+    /* For small display areas on an integrated GPU, reading the
+       original rows at VRAM stride can save a dispatch and copy.
+       Prefer packed rows above one MiB or beyond 2x.
+       Wrapping, 24-bit and in-flight frames also keep the shader. */
+    if (src->map && !s->drop_readbacks && !s->readback_fixed &&
+        x + (uint32_t)w <= JBI_VRAM_W && y + (uint32_t)h <= JBI_VRAM_H &&
+        wn * (uint32_t)h * n <= JBI_VK_READBACK_BYTES / 2) {
+        uint32_t stride = JBI_VRAM_W * n, rows = (uint32_t)h * n;
+        VkDeviceSize start = (y * n * stride + x * n) * 2;
+        VkDeviceSize bytes = ((rows - 1) * stride + wn) * 2;
+
+        if (n > 1)
+            jbi_vk_finish_clear(s);
+        /* record_mark includes the host barrier. Finish all writes
+           and verify their batch marks before reading any pixel. */
+        jbi_vk_finish(s);
+        if (s->failed)
+            return 0;
+        VkResult r = jbi_vk_buffer_invalidate(&s->dev, src, start, bytes);
+
+        if (r != VK_SUCCESS) {
+            jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
+            return 0;
+        }
+        f->pitch = stride / 2;
+        out(f, 0, rows, (const uint8_t *)src->map + start);
+        return 1;
+    }
     f->pitch = (wn + 1) / 2;
     return pack(s, 0, n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, x * n, y * n, wn, (uint32_t)h * n,
                 f->pitch, wn * JBI_VK_WORK_MOVE, out, f);

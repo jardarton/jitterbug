@@ -109,8 +109,8 @@ int jbi_vk_scaled_set(jbi_vk *s, int scale)
        picture is still there, untouched, as in soft. */
     drop(s, 1);
     memset(&fresh, 0, sizeof fresh);
-    r = scale > 1 ? jbi_vk_buffer_create(&s->dev, &fresh, jbi_vk_plane_bytes(scale), usage, 0,
-                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+    r = scale > 1 ? jbi_vk_plane_create(&s->dev, &fresh, jbi_vk_plane_bytes(scale), usage,
+                                        scale == 2)
                   : JBI_VK_OK;
     if (r != JBI_VK_OK) {
         /* Out of memory is a fallback to the old scale, as in soft; any

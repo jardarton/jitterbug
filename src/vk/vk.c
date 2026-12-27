@@ -8,11 +8,14 @@
  * once a checkpoint begins, one per batch, and one for each frame in
  * flight once one is taken:
  *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
- *     pixels a word (src/vk/shaders/vram.glsl), device-local. Every shader
+ *     pixels a word (src/vk/shaders/vram.glsl). Every shader
  *     gives each word one owner invocation, which reads, changes and writes
  *     it, so transfers at odd x or of odd widths keep the other half.
  *   - above 1x, the scaled plane, 1024N x 512N pixels in the same layout,
- *     device-local ("The scaled plane").
+ *     as described in "The scaled plane". Both planes prefer device-local
+ *     memory. At 1x and 2x on an integrated GPU, a cacheable mapping
+ *     takes priority so the host can read small display areas directly
+ *     after waiting for the device (transfer.c, pack_15).
  *   - the palette pool: the queue policy's slots (JBI_VK_POOL 16-bit
  *     entries) and two areas of 256 entries beyond them, device-local.
  *     SNAPSHOT copies a CLUT out of VRAM into its slot (snapshot.comp,
@@ -1400,8 +1403,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         s->dev.sync_user = s;
     }
     if (r == JBI_VK_OK)
-        r = jbi_vk_buffer_create(&s->dev, &s->vram, JBI_VK_VRAM_BYTES, plane, 0,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        r = jbi_vk_plane_create(&s->dev, &s->vram, JBI_VK_VRAM_BYTES, plane, 1);
     if (r == JBI_VK_OK)
         r = jbi_vk_buffer_create(&s->dev, &s->pool, JBI_VK_POOL_BYTES, plane, 0,
                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);

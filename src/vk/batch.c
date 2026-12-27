@@ -525,6 +525,7 @@ static void record_mark(jbi_vk *s, int k, uint64_t value)
 {
     VkCommandBuffer c = s->batches[k].cmd;
     VkMemoryBarrier host;
+    VkPipelineStageFlags stages = VK_PIPELINE_STAGE_TRANSFER_BIT;
 
     barrier(s, c);
     s->dev.vk.CmdFillBuffer(c, s->marks.buf, JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)k,
@@ -532,9 +533,15 @@ static void record_mark(jbi_vk *s, int k, uint64_t value)
     memset(&host, 0, sizeof host);
     host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    /* A mapped display can be read after this submission completes.
+       Make its compute writes visible along with copies and the mark. */
+    if (s->vram.map || s->hvram.map) {
+        stages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        host.srcAccessMask |= VK_ACCESS_SHADER_WRITE_BIT;
+    }
     host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
-                                 1, &host, 0, NULL, 0, NULL);
+    s->dev.vk.CmdPipelineBarrier(c, stages, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0,
+                                 NULL);
 }
 
 /*
@@ -586,6 +593,8 @@ void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset
             why = "a running readback's mark";
         else if (buf == &s->readback && b->reads_back)
             why = "a running readback's pixels";
+        else if (buf == &s->vram || buf == &s->hvram)
+            why = "a running submission's display plane";
         else if (buf == &b->staging)
             why = "a running submission's staging";
     }

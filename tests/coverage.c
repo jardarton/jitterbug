@@ -278,6 +278,32 @@ static void compare(jbi_backend *b, jbi_backend *ref, int n, int threads, int wh
     }
 }
 
+/* A run at 1x can have several possible replacements. The first
+   scaled run has just one draw, covering only the top row. */
+static void change_scale(jbi_backend *b, jbi_backend *ref, int threads)
+{
+    for (int i = 0; i < 2; ++i) {
+        jbi_prim p = rect();
+
+        submit(b, &p, 0);
+        submit(ref, &p, 1);
+        p.u.rect.g = 248;
+        submit(b, &p, 0);
+        submit(ref, &p, 1);
+        if (b->configure(b, MAX_N, 0, threads) != MAX_N ||
+            ref->configure(ref, MAX_N, 0, 1) != MAX_N)
+            exit(2);
+        p.u.rect.h = 1;
+        p.row1 = 0;
+        p.u.rect.r = 16;
+        submit(b, &p, 1);
+        submit(ref, &p, 1);
+        compare(b, ref, MAX_N, threads, CASES + i, 1);
+        if (b->configure(b, 1, 0, threads) != 1 || ref->configure(ref, 1, 0, 1) != 1)
+            exit(2);
+    }
+}
+
 static void exercise(int n, int threads)
 {
     jbi_config cfg;
@@ -306,6 +332,8 @@ static void exercise(int n, int threads)
             compare(b, ref, n, threads, i, depth);
         }
     }
+    if (n == 1)
+        change_scale(b, ref, threads);
     ref->destroy(ref);
     jbt_destroy(ctx);
 }

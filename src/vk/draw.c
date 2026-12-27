@@ -56,6 +56,7 @@ enum {
     /* rec_flags: the record is the scaled pass's; it is drawn serially. */
     REC_SCALED = 1,
     REC_SERIAL = 2,
+    REC_COVER = 4, /* 1x record with a possible replacement in pending() */
 };
 
 /* draw.comp reads the records by these word offsets and kinds; and its
@@ -1439,6 +1440,8 @@ static void draw_serials(jbi_vk *s, const uint32_t *rec, const uint32_t *words)
         draw_serial(s, rec + words[0], words[1], 1);
 }
 
+static void candidate_1x(jbi_vk *s, const jbi_prim *p);
+
 /*
  * The queue's records are drawn together, each bin's invocations reading
  * texels and CLUTs while other bins' write theirs, so no record may read
@@ -1497,6 +1500,8 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
         s->rec_at[s->nrecs + 1] = s->rec_at[s->nrecs] + words[i];
         ++s->nrecs;
     }
+    if (s->scale == 1)
+        candidate_1x(s, p);
     tiles_add(&s->queue_writes, &all);
     tiles_add(&s->queue_reads, &reads);
     if (slot >= 0 && (p->flags & JBI_F_TEXTURED) && (p->depth == 4 || p->depth == 8)) {
@@ -1588,6 +1593,24 @@ static inline Pending *pending(jbi_vk *s)
     return (Pending *)(void *)(s->recs + JBI_VK_QUEUE_MAX * words);
 }
 
+/* At scale 1 the queue has at most one record per primitive and
+   there is no deferred pass. Use the same spare space to remember
+   only possible replacements. Test opacity at draw time: a raw
+   write can still change the texture before the queue is released. */
+static void candidate_1x(jbi_vk *s, const jbi_prim *p)
+{
+    int i = s->nrecs - 1;
+    jbi_vk_low *l = &s->low;
+
+    if (i == 0)
+        l->candidates = 0;
+    if (jbi_box_include(&l->box, p, i == 0) && i > 0 && p->kind != JBI_PRIM_LINE) {
+        pending(s)[i].p = *p;
+        s->rec_flags[i] |= REC_COVER;
+        l->candidates = i + 1;
+    }
+}
+
 /* Leave the first 128 KiB of scratch alone for a serial copy's
    row. An averaged store can use all of scratch, so draws the
    retained work first (transfer.c). Units are 16-bit entries. */
@@ -1606,6 +1629,8 @@ void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot)
     q = pending(s) + ((l->head + l->queued) & (PENDING_MAX - 1));
     q->p = *p;
     q->slot = slot;
+    if (l->queued == 0)
+        l->candidates = 0; /* the last run may have been at scale 1 */
     if (jbi_box_include(&l->box, p, l->queued == 0))
         l->candidates = l->queued + 1;
     if (slot >= 0) {
@@ -1701,12 +1726,20 @@ static int opaque_texels(const jbi_vk *s, const jbi_prim *p)
 static int hidden_prefix(jbi_vk *s, const jbi_vk_low *l)
 {
     const Pending *q = pending(s);
+    int scaled = s->scale > 1;
+    int head = scaled ? l->head : 0;
 
+    assert(l->candidates <= (scaled ? l->queued : s->nrecs));
     for (int i = l->candidates - 1; i > 0; --i) {
-        const jbi_prim *b = &q[(l->head + i) & (PENDING_MAX - 1)].p;
-        const jbi_prim *a = i > 1 ? &q[(l->head + i - 1) & (PENDING_MAX - 1)].p : NULL;
-        int count = jbi_cover_count(a, b, &l->box, s->scale, jbi_vk_zwin(s) != 0);
+        const jbi_prim *a = NULL, *b;
+        int count;
 
+        if (!scaled && !(s->rec_flags[i] & REC_COVER))
+            continue;
+        b = &q[(head + i) & (PENDING_MAX - 1)].p;
+        if (i > 1 && (scaled || (s->rec_flags[i - 1] & REC_COVER)))
+            a = &q[(head + i - 1) & (PENDING_MAX - 1)].p;
+        count = jbi_cover_count(a, b, &l->box, s->scale, jbi_vk_zwin(s) != 0);
         if (count && opaque_texels(s, b) && (count == 1 || opaque_texels(s, a)))
             return i + 1 - count;
     }
@@ -1995,6 +2028,9 @@ void jbi_vk_draw_queue(jbi_vk *s)
 {
     int first = 0;
 
+    if (s->scale == 1 && s->nrecs > 1 && s->low.candidates > 1 &&
+        jbi_box_inside(&s->low.box) && !jbi_tiles_meet(&s->queue_reads, &s->queue_writes))
+        first = hidden_prefix(s, &s->low);
     if (s->released)
         jbi_vk_forget(s, &s->queue_writes);
     s->released = 0;

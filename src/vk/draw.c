@@ -843,17 +843,18 @@ static JBI_ALWAYS_INLINE void store_plane(uint32_t *dst, const jbi_persp *pp, in
     }
 }
 
-/* After the edges, keep the count, span and attributes of the
-   perspective record, then a word for PERSP_NARROW. Pack just the
-   planes used, W first. A narrow plane always takes six words. */
+/* After the edges, keep the packed attribute count, span, vertex
+   attributes and a word for PERSP_NARROW. Pack W first, then the
+   two texture planes and zero, one or three lighting planes. */
 static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
 {
     jbi_persp pp;
+    int count = jbi_persp_neutral(pr) ? 3 : pr->count;
     int narrow = jbi_persp_fits64(pr);
     uint32_t head = scaled ? HTRI_HEAD : TRI_HEAD;
     uint32_t words = head + PERSP_HEAD;
 
-    rec[head] = (uint32_t)pr->count;
+    rec[head] = (uint32_t)count;
     rec[head + 1] = (uint32_t)pr->span;
     memcpy(rec + head + 2, pr->attr, sizeof pr->attr);
     rec[head + PERSP_NARROW] = (uint32_t)narrow;
@@ -861,7 +862,7 @@ static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
         jbi_persp_weights64 w;
 
         jbi_persp_weights(&w, pr, -pr->xa, -pr->ya);
-        for (int k = 0; k <= pr->count; ++k) {
+        for (int k = 0; k <= count; ++k) {
             uint64_t v[3];
 
             jbi_persp_plane64(v, v + 1, v + 2, &w, pr, k);
@@ -871,7 +872,7 @@ static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
         return words;
     }
     jbi_persp_planes(&pp, pr);
-    for (int k = 0; k <= pp.count; ++k) {
+    for (int k = 0; k <= count; ++k) {
         store_plane(rec + words, &pp, k, scaled);
         words += scaled ? 12 : 9;
     }

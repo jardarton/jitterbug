@@ -4862,6 +4862,60 @@ static void opaque_pairs(int persp)
     compare_flushed(persp ? "opaque upload: perspective pairs" : "opaque upload: affine pairs");
 }
 
+/* Mix packed records with two, three and five perspective attributes.
+   The depth part follows the last plane, including on a triangle
+   whose lighting is neutral after clipping but coloured at 1x. */
+static void neutral_planes(int n)
+{
+    enum { W = 208, H = 19, MAX_N = 3 };
+    static uint32_t za[W * H * MAX_N * MAX_N], zb[W * H * MAX_N * MAX_N];
+    static const uint16_t tex[] = {0x1847, 0x783e, 0x27ab, 0x3ab0, 0xc327, 0, 0x5aa5, 0x7559};
+    static const int uv[] = {1, 0, 243, 0, 51, 0};
+    size_t len = (size_t)W * H * n * n;
+    int written = 0;
+
+    if (soft->depth(soft, W) != JBI_CREATE_OK || vk->depth(vk, W) != JBI_CREATE_OK) {
+        fail("neutral lighting: no depth plane");
+    } else {
+        both_load(768, 256, 8, 1, tex, mask_of(0, 0));
+        both_fill(0, 0, W, H, 0x2356);
+        for (int i = 0; i < 8; ++i) {
+            int x = 26 * i;
+            int v[] = {x, 0, x + 26, 3, x + 11, H};
+            int flags = JBI_F_DEPTH | JBI_F_PERSP | (i < 6 ? JBI_F_GOURAUD : 0);
+            jbi_prim p;
+
+            tex_prim(&p, v, uv, 15, 768, 256, 0, 0, flags);
+            p.tex.and_x = 7;
+            p.tex.and_y = 0;
+            p.clip_x0 = (int16_t)(x + 3);
+            p.dither = 1;
+            p.zmode = JBI_Z_VERTS;
+            for (int j = 0; j < 3; ++j) {
+                uint8_t *a = p.u.tri.pattr[j];
+
+                p.u.tri.z[j] = (1 + j) * (i & 1 ? 2048 : 1);
+                p.zq[j] = p.u.tri.z[j] + (i & 2 ? 7 : 0);
+                p.u.tri.v[j].b = 31;
+                a[2] = a[3] = a[4] = (uint8_t)(251 - j * 117);
+                if ((i == 4 || i == 5) && j == 2)
+                    a[3 + (i & 1)] ^= 127;
+            }
+            both_submit(&p);
+        }
+        compare_flushed("neutral lighting: colours");
+        soft->depth_scanout(soft, 0, 0, W, H, za);
+        vk->depth_scanout(vk, 0, 0, W, H, zb);
+        ++checks;
+        for (size_t i = 0; i < len; ++i)
+            written |= za[i] != JBI_DEPTH_FAR;
+        if (!written || memcmp(za, zb, len * sizeof *za) != 0)
+            fail("neutral lighting: missing or different depths");
+    }
+    soft->depth(soft, 0);
+    vk->depth(vk, 0);
+}
+
 /*
  * Perspective-correct segments where a value is reused (draw.comp,
  * persp_segment: each segment's end the next one's start), against soft,
@@ -4939,6 +4993,7 @@ static void test_persp_segments(void)
                          n, precise);
                 compare_flushed(what);
                 if (n == 1 || (n == 3 && precise)) {
+                    neutral_planes(n);
                     opaque_pairs(1);
                     if (span == 8)
                         opaque_pairs(0);

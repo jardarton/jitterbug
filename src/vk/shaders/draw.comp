@@ -716,7 +716,8 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 
 // A packed perspective record at p (draw.c, store_planes).
 // Count, span, five packed attributes and the narrow flag, then
-// the planes W, U, V and optionally R, G, B, in order.
+// the planes W, U, V and optionally R or R, G, B, in order.
+// Count 3 means all three channels have identical vertex lighting.
 #define PERSP_PLANES 8u
 #define PERSP_NARROW 7u
 
@@ -765,8 +766,11 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
     q[2] = q[3] = q[4] = 0u;
     if (rec_int(p, 0u) > 2) {
         q[2] = plane_value(p, 2, x, y, s, mn, r, narrow);
-        q[3] = plane_value(p, 3, x, y, s, mn, r, narrow);
-        q[4] = plane_value(p, 4, x, y, s, mn, r, narrow);
+        q[3] = q[4] = q[2];
+        if (rec_int(p, 0u) > 3) {
+            q[3] = plane_value(p, 3, x, y, s, mn, r, narrow);
+            q[4] = plane_value(p, 4, x, y, s, mn, r, narrow);
+        }
     }
 }
 
@@ -804,7 +808,7 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
 // normalisation planes_at_w made at that point where draw.c found the
 // depth's W 2^k times it (ZD_SHARE, depth_quot_w) and the pipeline
 // allows it (DEPTH_SHARE), else on its own (depth_tri_at). All five
-// attributes are stepped, planes_at_w's 0 for those past the record's count:
+// attributes are stepped, with zeroes for flat shading. For flat records
 // skipping them took radv 32 more registers a lane in the scaled pass's
 // pipeline. The integer_uv argument is constant at each call site.
 // Short spans can use colour rounding for UV too if the consumer

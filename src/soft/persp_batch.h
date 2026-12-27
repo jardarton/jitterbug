@@ -124,7 +124,10 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
                                          int x1, uint32_t *zrow, int share)
 {
     const V relative = _mm512_setr_epi64(8, 16, 24, 32, 40, 48, 56, 64);
-    int sub = c->depth == 15;
+    /* A replicated page needs only floor(u) and floor(v). This
+       also permits scales whose sub-texels cannot be extracted
+       by a shift. */
+    int sub = c->depth == 15 && !c->replicated;
     int sh = sub ? 8 - __builtin_ctz((unsigned)c->scale) : 8;
     wide_Planes64 base;
     wide_Values lo = wide_limits(pp->lo, 5), hi = wide_limits(pp->hi, 5);
@@ -182,6 +185,8 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
         }
         if (sub)
             fetch_subtexels(c, &b, n);
+        else if (c->depth == 15)
+            fetch_direct(c, &b, n);
         else if (c->depth == 4)
             wide_fetch(c, b.uv, b.texel, n, 4);
         else
@@ -202,8 +207,8 @@ static WIDE JBI_ALWAYS_INLINE int batch_start(const jbi_vspan *c, const jbi_pers
                                               int x0, int x1, uint32_t *zrow, int share)
 {
     if (x1 - x0 > 128 && pp->span == 8 && pp->count == 5 && !(c->tpx & 1) &&
-        (c->depth != 15 || !(c->scale & (c->scale - 1))) && __builtin_cpu_supports("avx512cd") &&
-        __builtin_cpu_supports("avx512ifma")) {
+        (c->depth != 15 || c->replicated || !(c->scale & (c->scale - 1))) &&
+        __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma")) {
         int end = x0 + ((x1 - 1 - x0) & ~63);
 
         batch_run(c, pp, y, x0, end, zrow, share);

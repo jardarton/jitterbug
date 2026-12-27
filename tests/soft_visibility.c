@@ -117,35 +117,56 @@ static int proof(jbi_soft *s, int mode, int depth)
     int count = PREFIX + 2 + (mode == ENDS);
     int start = (s->head + JBI_SOFT_RING - count) & (JBI_SOFT_RING - 1);
     int hidden = mode == CLUT4 || mode == SEMI_SOLID || (mode == NO_DEPTH && !depth);
-    jbi_visible_rows rows;
-    const unsigned char *table;
+    int top = mode == ENDS ? 16 : Y, bottom = mode == ENDS ? 33 : END;
+    jbi_rows job = {JBI_SOFT_BAND_SHIFT, 1, 0};
 
     if (h->runs != 1 || h->kept != count)
         return 1;
-    table = jbi_soft_visibility(s, start, count);
-    if (!table)
-        return 1;
-    memcpy(&rows, table + PREFIX * sizeof rows, sizeof rows);
+    /* Compare each job with a direct walk of the visible interval,
+       including jobs with no bands and partially clipped end bands. */
+    for (job.count = 1; job.count <= 8; ++job.count) {
+        for (job.index = 0; job.index < job.count; ++job.index) {
+            const unsigned char *table = jbi_soft_visibility(s, start, count, &job);
+            jbi_visible_rows rows;
+            int lo = -1, hi = -1;
+
+            if (!table) {
+                if (jbi_rows_touch(&job, Y * s->scale, (END + 1) * s->scale - 1))
+                    return 1;
+                continue;
+            }
+            memcpy(&rows, table + PREFIX * sizeof rows, sizeof rows);
+            for (int y = top * s->scale; !hidden && y < (bottom + 1) * s->scale; ++y)
+                if (jbi_rows_owns(&job, y)) {
+                    if (lo < 0)
+                        lo = y / s->scale;
+                    hi = y / s->scale;
+                }
+            if (rows.bottom != hi || (hi >= 0 && rows.top != lo))
+                return 1;
+        }
+    }
+    job.count = 1;
+    job.index = 0;
     h->kept = JBI_SOFT_RING;
-    table = jbi_soft_visibility(s, start, count);
+    const unsigned char *table = jbi_soft_visibility(s, start, count, &job);
+
     h->kept = count;
-    if (table)
-        return 1;
-    if (hidden)
-        return rows.bottom != -1;
-    return rows.top != (mode == ENDS ? 16 : Y) || rows.bottom != (mode == ENDS ? 33 : END);
+    return table != NULL;
 }
 
-static int run(int n, int depth)
+static int run(int n, int depth, int threads)
 {
     jbi_config cfg = {0};
     int scale, failed = 0;
     size_t plane = (size_t)JBI_VRAM_W * JBI_VRAM_H * sizeof(uint16_t);
 
     cfg.scale = n;
-    cfg.threads = cfg.exact_1x = cfg.dither = 1;
+    cfg.threads = threads;
+    cfg.exact_1x = cfg.dither = 1;
     cfg.persp_span = 6;
     jbi_backend *b = jbi_soft_create(&cfg, &scale);
+    cfg.threads = 1;
     jbi_backend *ref = jbi_soft_create(&cfg, &scale);
     jbi_soft *s = jbi_soft_from(b), *r = jbi_soft_from(ref);
 
@@ -300,5 +321,5 @@ int main(void)
     for (int n = 2; n <= JBI_MAX_SCALE; ++n)
         if (walk(n))
             return 1;
-    return run(2, 0) || run(3, 1) || run(5, 0);
+    return run(2, 0, 1) || run(3, 1, 3) || run(5, 0, 4);
 }

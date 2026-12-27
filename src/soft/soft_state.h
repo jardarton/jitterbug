@@ -161,8 +161,9 @@ static inline jbi_prim *jbi_soft_entry(const jbi_soft *s, int i)
 }
 
 /* visibility.c: inclusive 1x rows that can still be seen in the
-   scaled pass. The table occupies unused bytes in the command ring. */
-const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count);
+   job's scaled bands. Each job uses separate bytes of the unused ring. */
+const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count,
+                                         const jbi_rows *rs);
 
 /* soft.c */
 void jbi_soft_submit(jbi_soft *s, const jbi_prim *p);

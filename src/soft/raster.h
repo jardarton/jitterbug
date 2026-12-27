@@ -46,6 +46,14 @@ static inline int jbi_rows_next(const jbi_rows *rs, int y)
     return (band + k) << rs->shift;
 }
 
+/* Does any of the rows [y0, y1] belong to rs? */
+static inline int jbi_rows_touch(const jbi_rows *rs, int y0, int y1)
+{
+    if (y0 < 0)
+        y0 = 0;
+    return y0 <= y1 && jbi_rows_next(rs, y0) <= y1;
+}
+
 /* The 1x pass's target and options. */
 typedef struct jbi_target {
     uint16_t *vram;   /* 1024 x 512, row-major */

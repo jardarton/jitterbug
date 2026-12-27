@@ -393,7 +393,6 @@ typedef struct {
     int bands; /* workers sharing the rows: s->threads, or 1 */
     int repeats;
     const jbi_repeat_job *repeat;
-    const unsigned char *visible;
 } FlushJob;
 
 /* A direct texture whose whole window is still replicated. Only
@@ -411,14 +410,6 @@ static int replicated(const jbi_soft *s, const jbi_draw_box *box)
     return 1;
 }
 
-/* Does any of the rows [y0, y1] belong to rs? */
-static int rows_touch(const jbi_rows *rs, int y0, int y1)
-{
-    if (y0 < 0)
-        y0 = 0;
-    return y0 <= y1 && jbi_rows_next(rs, y0) <= y1;
-}
-
 static void run_worker(void *ctx, int index)
 {
     const FlushJob *job = ctx;
@@ -427,7 +418,12 @@ static void run_worker(void *ctx, int index)
     jbi_rows hi = {BAND_SHIFT, job->bands, index};
     jbi_hires target = s->hires;
     int n = s->scale, i, next = 0;
+    const unsigned char *visible = NULL;
 
+    /* Each job can identify hidden rows in its own bands without
+       waiting for the others. Only long scaled queues pay for it. */
+    if (job->mode == HIGH && job->count >= 96)
+        visible = jbi_soft_visibility(s, job->start, job->count, &hi);
     for (i = 0; i < job->count; ++i) {
         const jbi_prim *p = jbi_soft_entry(s, job->start + i);
         jbi_prim clipped;
@@ -438,10 +434,10 @@ static void run_worker(void *ctx, int index)
         }
         /* Always capture complete repeat images above, even when a
            later draw will hide part of the image in this pass. */
-        if (job->visible && p->kind == JBI_PRIM_TRI) {
+        if (visible && p->kind == JBI_PRIM_TRI) {
             jbi_visible_rows r;
 
-            memcpy(&r, job->visible + (size_t)i * sizeof r, sizeof r);
+            memcpy(&r, visible + (size_t)i * sizeof r, sizeof r);
             if (r.bottom < 0)
                 continue;
             if (r.top > p->clip_y0 || r.bottom < p->clip_y1) {
@@ -453,10 +449,10 @@ static void run_worker(void *ctx, int index)
         }
         if ((job->mode == LOW || job->mode == BOTH ||
              (job->mode == FILLS && p->kind == JBI_PRIM_FILL)) &&
-            rows_touch(&lo, p->row0, p->row1))
+            jbi_rows_touch(&lo, p->row0, p->row1))
             jbi_raster_prim(p, &lo, job->target);
         if (job->mode != LOW && s->hvram != NULL &&
-            rows_touch(&hi, p->row0 * n, p->row1 * n + n - 1)) {
+            jbi_rows_touch(&hi, p->row0 * n, p->row1 * n + n - 1)) {
             jbi_draw_box tex;
 
             target.replicated = job->mode == HIGH && p->kind == JBI_PRIM_TRI && p->depth == 15 &&
@@ -471,17 +467,13 @@ static void dispatch(jbi_soft *s, int start, int count, int bands, int mode)
 {
     jbi_target target;
     jbi_repeat_job repeat[JBI_SOFT_REPEATS];
-    FlushJob job = {s, &s->target, start, count, mode, bands, 0, repeat, NULL};
+    FlushJob job = {s, &s->target, start, count, mode, bands, 0, repeat};
 
     /* The policy releases feedback separately, with one band.
        A 1x pass shared between workers has disjoint reads and writes. */
     if (mode == HIGH || (!s->scaled && bands > 1 && !s->raw && !s->checkpoint.active))
         job.repeats = jbi_soft_repeats(s, start, count, repeat);
 
-    /* Many overlapping triangles can pay for a coverage pass.
-       With multiple workers a serial pass delayed the drawing. */
-    if (mode == HIGH && bands == 1 && count >= 96)
-        job.visible = jbi_soft_visibility(s, start, count);
     if (mode == LOW) {
         target = s->target;
         target.palettes = s->scaled->palette;

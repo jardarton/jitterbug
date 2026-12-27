@@ -5836,6 +5836,58 @@ static void scaled_checkpoints(int n, int threads)
     vk->set_exact_1x(vk, 1);
 }
 
+/* Two released draws around an upload on one thread at 1x. Only
+   independent uploads may precede the first draw. A palette already
+   captured from the destination must still be the original one. */
+static void test_released_upload(void)
+{
+    uint16_t texel = 0x1111, red = 31, green = 0x3e0;
+    jbi_prim p;
+    uint64_t before;
+
+    if (!both_scale(1, 1)) {
+        fail("released upload: configure");
+        return;
+    }
+    soft->set_clut_cache(soft, 1);
+    vk->set_clut_cache(vk, 1);
+    soft->clear_cache(soft);
+    vk->clear_cache(vk);
+    compare_flushed("released upload: before");
+
+    before = dispatches();
+    both_fill(0, 0, 64, 48, 0x15);
+    both_load(640, 0, 1, 1, &red, mask_of(0, 0));
+    tex_rect(&p, 7, 5, 1, 1, 0, 0, 15, 640, 0, 0, 0, JBI_F_RAW, 0, 0);
+    both_submit(&p);
+    vk->flush(vk);
+    ++checks;
+    if (dispatches() - before != 2)
+        fail("released upload: expected one upload and one draw");
+    compare_raw(7, 5, red, "released upload: disjoint from a clear");
+
+    p.u.rect.x = 8;
+    both_submit(&p);
+    both_load(640, 0, 1, 1, &green, mask_of(0, 0));
+    compare_raw(8, 5, red, "released upload: overwrite a texture");
+    both_submit(&p);
+    both_load(8, 5, 1, 1, &red, mask_of(0, 0));
+    compare_raw(8, 5, red, "released upload: overwrite a destination");
+
+    both_load(640, 0, 1, 1, &texel, mask_of(0, 0));
+    both_load(769, 480, 1, 1, &red, mask_of(0, 0));
+    tex_rect(&p, 9, 5, 1, 1, 0, 0, 4, 640, 0, 768, 480, JBI_F_RAW, 0, 0);
+    both_submit(&p);
+    both_load(769, 480, 1, 1, &green, mask_of(0, 0));
+    soft->clear_cache(soft);
+    vk->clear_cache(vk);
+    p.u.rect.x = 10;
+    both_submit(&p);
+    compare_raw(9, 5, red, "released upload: before a palette change");
+    compare_raw(10, 5, green, "released upload: after a palette change");
+    compare_flushed("released upload: after");
+}
+
 /* A palette upload between the clear and the scene. A disjoint upload
    can run first. The same fill must also be available by itself on a
    raw access, a transfer or a texture read, before any queued writes. */
@@ -8228,6 +8280,7 @@ int main(int argc, char **argv)
         PART(test_frames_in_flight_large());
         PART(test_held_self_sampling());
         PART(test_work_split());
+        PART(test_released_upload());
         PART(test_clear_upload());
         PART(test_deferred_1x());
         PART(test_bins_worst());

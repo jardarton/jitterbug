@@ -287,7 +287,7 @@ struct jbi_vk {
        whether it is drawn serially (draw.c, rec_flags), and the tiles all
        of them write and read (vk.c, "Textures"). released: they are
        released work (DRAW events), drawn before anything else is
-       recorded but a SNAPSHOT they allow ahead of them (vk.c, "Palettes
+       recorded except independent loads and snapshots (vk.c, "Palettes
        ahead"); else they are the policy's queue, drawn at its FLUSH.
        pool_lo..pool_hi - 1: the pool entries the records' palettes may
        take (none when equal). */

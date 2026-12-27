@@ -187,8 +187,9 @@
  *
  * At scales above 1x with exact_1x and no checkpoint, QUEUE holds
  * primitives in the raw ring in draw.c until FLUSH. The displayed
- * pass draws there. The 1x pass can stay in the ring, with its own
- * copy of the used pool slots in scratch, until an access needs it
+ * pass draws there, except that a lone clear can wait over unrelated
+ * loads to initialise the next pass. The 1x pass can stay in the ring
+ * with its own copy of the used pool slots until an access needs it
  * or a clear replaces it (raster/defer.h). ALONE and self-sampling
  * keep the order of both passes. The records below are built when
  * drawn in this mode, always before a change in configuration.
@@ -208,7 +209,7 @@
  * draws (draw.c, "Bins"). A primitive whose record draws nothing
  * (setup.h) is not kept.
  * QUEUE adds a record and FLUSH draws them all. DRAW adds one and releases it: released
- * records are drawn before anything else is recorded (jbi_vk_reserve and
+ * records are drawn before any dependent command (jbi_vk_reserve and
  * jbi_vk_submit draw them first, and so does a QUEUE after a change of
  * mode), so consecutive DRAWs share dispatches while every later command,
  * a raw read included, still finds them drawn, as the software backend's
@@ -216,8 +217,12 @@
  * must. At most JBI_VK_QUEUE_MAX records wait: the policy's queue flushes
  * there, and released ones are drawn at that count.
  *
- * Palettes ahead. The one command that may be recorded before the
- * released records is a SNAPSHOT that cannot tell the difference (held,
+ * Independent uploads. A load that touches none of the released run's
+ * texture or destination tiles can be staged ahead of it, including
+ * across a submission. Older snapshots still run before the load.
+ * A raw write always draws the run first.
+ *
+ * Palettes ahead. A SNAPSHOT can also precede released records (held,
  * with the run it joins: "Palettes"; snapshot,
  * jbi_vk_queue_meets_snapshot), as its run is recorded before any other
  * command, the released draws' included: no released record may write a

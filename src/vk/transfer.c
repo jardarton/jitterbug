@@ -150,11 +150,28 @@ void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *
                     jbi_mask mask)
 {
     jbi_vk *s = (jbi_vk *)b;
+    int ahead = 0;
 
     jbi_policy_load(&s->policy);
     jbi_vk_low_access(s, x, y, w, h, 1);
+
+    /* At 1x a released run can span an unrelated upload. Stage
+       these rows ahead of the run, even across a submission. Older
+       palette snapshots still precede the load (jbi_vk_cmd). */
+    if (s->released) {
+        jbi_tiles dst = {{0}};
+
+        jbi_tiles_mark(&dst, x, y, w, h);
+        ahead = !jbi_tiles_meet(&dst, &s->queue_reads) && !jbi_tiles_meet(&dst, &s->queue_writes);
+        if (ahead) {
+            if (s->snaps.count)
+                jbi_vk_emit_snapshots(s);
+            s->released = 0;
+        }
+    }
     stage_loads(s, JBI_VK_LOAD_PLANES, x, y, w, h, src, mask);
-    /* Staging has drained any preceding released DRAWs. */
+    if (ahead)
+        s->released = s->nrecs > 0;
     loaded_tiles(s, x, y, w, h, src, mask);
 }
 

@@ -646,7 +646,10 @@ static void wait_for(jbi_vk *s, uint64_t value)
     VkSemaphoreWaitInfo info;
     VkResult r;
 
-    if (s->failed || value == 0)
+    /* A successful wait on this timeline covers every lower value,
+       including the last use of a batch about to be recycled. Only
+       actual waits advance waited. The caller still checks the marks. */
+    if (s->failed || value <= s->waited)
         return;
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
@@ -656,7 +659,7 @@ static void wait_for(jbi_vk *s, uint64_t value)
     r = JBI_VK_TRY(&s->dev, WaitSemaphores, s->dev.device, &info, UINT64_MAX);
     if (r != VK_SUCCESS)
         jbi_vk_fail(s, "vkWaitSemaphores", r);
-    else if (value > s->waited)
+    else
         s->waited = value;
 }
 

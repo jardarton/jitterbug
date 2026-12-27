@@ -7671,8 +7671,9 @@ static void test_wait_fault(void)
     uint16_t px[16];
     int result, i, frame_w, frame_h, stride;
 
-    /* Creation's wait (the first) succeeds; batches 1 to 5 open without a
-       wait (never submitted); batch 0's reuse waits, and fails. */
+    /* Creation's wait succeeds. Batches 1 to 5 are new and batch 0
+       has already completed. The first reuse still needing a wait
+       (batch 1) fails. */
     b = create_faulty(&shared_opt, "vkWaitSemaphores", 1, VK_OOM, &result);
     if (b == NULL) {
         fail("wait fault: not created");

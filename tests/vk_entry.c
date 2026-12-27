@@ -1030,6 +1030,10 @@ static void inflight_after(int waited, int fail, int own_device, const char *nam
         waits = fault_calls(jb, 1);
         snprintf(what, sizeof what, "%s: get", name);
         check(what, jb_frame_get(jb, &f), JB_OK);
+        /* The later VRAM read has already drained the timeline, or
+           the backend has failed. Neither needs a second wait. */
+        snprintf(what, sizeof what, "%s: get waited for nothing", name);
+        check(what, fault_calls(jb, 1), waits);
         if (fail == FAIL_NONE) {
             snprintf(what, sizeof what, "%s: drawn, jb_frame's bytes", name);
             check(what,
@@ -1039,8 +1043,6 @@ static void inflight_after(int waited, int fail, int own_device, const char *nam
         } else {
             snprintf(what, sizeof what, "%s: black, device_lost", name);
             check(what, f.rgba != NULL && f.device_lost && all_black(&f), 1);
-            snprintf(what, sizeof what, "%s: get waited for nothing", name);
-            check(what, fault_calls(jb, 1), waits);
             /* later frames: taken at the submit, black, no slot used */
             jbi_vk_stats_get(jbi_vk_from(jbi_context_backend(jb)), &st0);
             check("in flight after a failure: submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH), JB_OK);

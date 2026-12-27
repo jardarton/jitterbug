@@ -216,7 +216,9 @@ static int run(int n, int count, const uint16_t *vram1x)
 
     int direct = count + extra + short_rows + 768;
     int sprites = direct + (n > 1 ? 192 : 0);
-    for (t = 0; t < sprites + 512 && failures < 10; ++t) {
+    int affine = sprites + 512;
+    int end = affine + (n == 1 ? 49 * 32 : 0);
+    for (t = 0; t < end && failures < 10; ++t) {
         int wide = next() % 16 == 0;
         int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
         int x = next() % 3 == 0   ? JBI_VRAM_W - w
@@ -232,7 +234,15 @@ static int run(int n, int count, const uint16_t *vram1x)
         int trial = t - count - extra;
         int groups = n > 1 && t >= count && trial < 0 && (t % 4 == 0);
 
-        if (t >= sprites) {
+        if (t >= affine) {
+            /* Every length through six runs of eight and one beyond.
+               Include groups that span non-adjacent rows and end at
+               the last word of VRAM. */
+            w = 1 + (t - affine) / 32;
+            h = 1 + (t - affine) % 16;
+            x = JBI_VRAM_W - w;
+            y = JBI_VRAM_H - h;
+        } else if (t >= sprites) {
             w = 1 + (t - sprites) % 17;
             h = range(1, 12);
             x = (t & 4) ? 517 - range(1, w) : JBI_VRAM_W - w;
@@ -286,7 +296,24 @@ static int run(int n, int count, const uint16_t *vram1x)
             rows.index = range(0, rows.count - 1);
         }
         random_state(&p, x, y, w, h);
-        if (t >= sprites) {
+        if (t >= affine) {
+            random_tri(&p, x, y, w, h, 0);
+            p.flags = JBI_F_GOURAUD | JBI_F_TEXTURED;
+            p.depth = ((t - affine) & 16) ? 8 : 4;
+            p.dither = 1;
+            p.check_mask = 0;
+            p.tex.tpx = 960;
+            p.tex.tpy = 0;
+            p.tex.clut = palettes + 512 - (1 << p.depth);
+            p.tex.and_x = (t & 4) ? 247 : 255;
+            p.tex.or_x = (t & 4) ? 8 : 0;
+            p.tex.and_y = 255;
+            p.tex.or_y = 0;
+            for (int j = 0; j < 3; ++j) {
+                p.u.tri.v[j].x = j ? x + w : x - 64;
+                p.u.tri.v[j].y = j == 2 ? y + h : y;
+            }
+        } else if (t >= sprites) {
             /* A clipped sprite in the last four VRAM words, or one
                texel beyond the group. Include flipped origins wrapping
                through zero, split worker bands and partial depth rows. */

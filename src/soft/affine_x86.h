@@ -35,19 +35,25 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_limit(const jbi_vspan *c, __m512i x, i
                             _mm512_broadcast_i32x4(c->lo[k]));
 }
 
-static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int k, int pass,
-                                                int half)
+static WIDE JBI_ALWAYS_INLINE __m512i high_words(__m512i a, __m512i b)
 {
     static const uint16_t high[32] = {1,  3,  5,  7,  9,  11, 13, 15, 17, 19, 21,
                                       23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43,
                                       45, 47, 49, 51, 53, 55, 57, 59, 61, 63};
+
+    return _mm512_permutex2var_epi16(a, _mm512_loadu_si512(high), b);
+}
+
+static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int k, int pass,
+                                                int half)
+{
     __m512i next = _mm512_add_epi32(q->p, q->step);
     __m512i x;
 
     if (half)
         x = _mm512_zextsi256_si512(_mm512_cvtepi32_epi16(_mm512_srli_epi32(q->p, 16)));
     else
-        x = _mm512_permutex2var_epi16(q->p, _mm512_loadu_si512(high), next);
+        x = high_words(q->p, next);
 
     q->p = _mm512_add_epi32(next, q->step);
     return q16_limit(c, x, k, pass, k >= 3 && c->depth == 15);
@@ -161,20 +167,28 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, 
    as the gather needs. Clamp the high half in place, then apply the
    window there, discarding the unused low half. The row stride is
    2^9 words. Texels are 2^2 or 2^3 bits each. */
-static WIDE JBI_ALWAYS_INLINE __m512i q16_indices(const jbi_vspan *c, Q16 *u, Q16 *v,
+static WIDE JBI_ALWAYS_INLINE __m512i q16_index_at(const jbi_vspan *c, __m512i u, __m512i v,
                                                   __mmask16 active, int depth, int pass)
 {
-    __m512i x = q16_limit(c, u->p, 3, pass, 0);
-    __m512i y = q16_limit(c, v->p, 4, pass, 0);
+    __m512i x = q16_limit(c, u, 3, pass, 0);
+    __m512i y = q16_limit(c, v, 4, pass, 0);
 
-    u->p = _mm512_add_epi32(u->p, u->step);
-    v->p = _mm512_add_epi32(v->p, v->step);
     x = _mm512_or_si512(_mm512_and_si512(x, _mm512_set1_epi32((int)(c->and_u << 16))),
                          _mm512_set1_epi32((int)(c->or_u << 16)));
     y = _mm512_or_si512(_mm512_and_si512(y, _mm512_set1_epi32((int)(c->and_v << 16))),
                          _mm512_set1_epi32((int)(c->or_v << 16)));
     return gather_bits(c, _mm512_srli_epi32(y, 16 - 9),
                        _mm512_srli_epi32(x, depth == 4 ? 16 - 2 : 16 - 3), active);
+}
+
+static WIDE JBI_ALWAYS_INLINE __m512i q16_indices(const jbi_vspan *c, Q16 *u, Q16 *v,
+                                                  __mmask16 active, int depth, int pass)
+{
+    __m512i indices = q16_index_at(c, u->p, v->p, active, depth, pass);
+
+    u->p = _mm512_add_epi32(u->p, u->step);
+    v->p = _mm512_add_epi32(v->p, v->step);
+    return indices;
 }
 
 static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i u, __m512i v,
@@ -287,6 +301,100 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
     return 1;
 }
 
+/* Four independent runs of up to eight pixels at 1x. Each packed
+   position is x | y << 16. Broadcast each into eight lanes and use
+   the first five of those lanes to find the starts of r, g, b, u, v.
+   The same eight steps from each start apply to all four runs. */
+static WIDE JBI_ALWAYS_INLINE void q16_group(const jbi_vspan *c, const uint32_t a[15],
+                                            __m128i positions, __mmask32 mask, int depth)
+{
+    __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7);
+    __m512i pair = _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
+    __m512i dx = _mm512_broadcast_i64x4(_mm256_maskz_loadu_epi32(31, a + 5));
+    __m512i dy = _mm512_broadcast_i64x4(_mm256_maskz_loadu_epi32(31, a + 10));
+    __m512i start[2], values[5][2], indices[2], phase[2];
+
+    for (int i = 0; i < 2; ++i) {
+        __m512i index = _mm512_add_epi32(pair, _mm512_set1_epi32(2 * i));
+        __m512i xy = _mm512_permutexvar_epi32(index, _mm512_castsi128_si512(positions));
+        __m512i x = _mm512_and_si512(xy, _mm512_set1_epi32(65535));
+        __m512i y = _mm512_srli_epi32(xy, 16);
+
+        start[i] = _mm512_add_epi32(_mm512_mullo_epi32(dx, x), _mm512_mullo_epi32(dy, y));
+        /* The low four bits select the dither entry. x is below
+           1024, so shifting xy by 14 gives exactly 4*y. */
+        phase[i] = _mm512_or_si512(_mm512_srli_epi32(xy, 14),
+                                  _mm512_and_si512(_mm512_add_epi32(xy, lane),
+                                                   _mm512_set1_epi32(3)));
+    }
+    for (int k = 0; k < 5; ++k) {
+        __m512i steps = _mm512_mullo_epi32(lane, _mm512_set1_epi32((int)a[k + 5]));
+        __m512i ramp = _mm512_add_epi32(steps, _mm512_set1_epi32((int)a[k]));
+        __m512i select = _mm512_add_epi32(_mm512_slli_epi32(pair, 3), _mm512_set1_epi32(k));
+
+        for (int i = 0; i < 2; ++i)
+            values[k][i] = _mm512_add_epi32(ramp, _mm512_permutexvar_epi32(select, start[i]));
+    }
+    for (int i = 0; i < 2; ++i)
+        indices[i] = q16_index_at(c, values[3][i], values[4][i], (__mmask16)(mask >> (16 * i)),
+                                  depth, Q16_1X);
+    __m512i texels = palette_texels(c, low_words(indices[0], indices[1]), depth);
+    __m128i dm = _mm_loadu_si128((const __m128i *)(const void *)jbi_dither_matrix);
+    __m512i matrix = _mm512_broadcast_i64x4(_mm256_cvtepi8_epi16(dm));
+    __m512i d = _mm512_permutexvar_epi16(low_words(phase[0], phase[1]), matrix);
+    __m512i out = wide_colour(texels, high_words(values[0][0], values[0][1]),
+                              high_words(values[1][0], values[1][1]),
+                              high_words(values[2][0], values[2][1]), d, 1, 0, 1);
+    __m128i dst = _mm_madd_epi16(positions, _mm_set1_epi32((JBI_VRAM_W << 16) + 1));
+
+    mask &= _mm512_cmpneq_epi16_mask(texels, _mm512_setzero_si512());
+    out = _mm512_or_si512(out, _mm512_and_si512(texels, _mm512_set1_epi16(-32768)));
+    out = _mm512_or_si512(out, _mm512_broadcast_i32x4(c->set_mask));
+#define STORE_RUN(I)                                                                       \
+    _mm_mask_storeu_epi16(c->dst + _mm_extract_epi32(dst, I), (__mmask8)(mask >> (8 * I)), \
+                          _mm512_extracti32x4_epi32(out, I))
+    STORE_RUN(0);
+    STORE_RUN(1);
+    STORE_RUN(2);
+    STORE_RUN(3);
+#undef STORE_RUN
+}
+
+/* No self-sampling, mask checks, blending or depth. All the runs
+   own disjoint pixels. Unused positions are zero or an earlier
+   valid address and have no active lanes in the gathers or stores. */
+static WIDE JBI_ALWAYS_INLINE void q16_short_rows(const jbi_vspan *c, const jbi_tri_rec *r,
+                                                 const jbi_rows *rows, const uint32_t a[15],
+                                                 int depth)
+{
+    jbi_edges edges = jbi_tri_edges(r);
+    __m128i positions = _mm_setzero_si128();
+    uint32_t mask = 0;
+
+    for (int y = r->d.y0; y <= r->d.y1; ++y) {
+        int xl, xr;
+
+        if (!jbi_rows_owns(rows, y)) {
+            y = jbi_rows_next(rows, y) - 1;
+            continue;
+        }
+        jbi_tri_span(r, &edges, y, &xl, &xr);
+        for (int x = xl; x < xr; x += 8) {
+            int n = xr - x < 8 ? xr - x : 8;
+
+            positions = _mm_alignr_epi32(positions, _mm_set1_epi32(x | (y << 16)), 3);
+            mask = (mask << 8) | ((1u << n) - 1);
+            /* Each run contributes at least its first pixel. */
+            if (mask & 0x01000000u) {
+                q16_group(c, a, positions, mask, depth);
+                mask = 0;
+            }
+        }
+    }
+    if (mask)
+        q16_group(c, a, positions, mask, depth);
+}
+
 /* For opaque Gouraud shading of paletted textures reuse the first
    sixteen steps and the stride of every attribute across rows. Two
    multiplies give the offsets of all five planes at the row's start.
@@ -382,6 +490,13 @@ static WIDE int q16_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_
         }
     } else {
         jbi_tri_q16(a, r);
+        if (dither && !c->check_mask && r->d.x1 - r->d.x0 < 48) {
+            if (c->depth == 4)
+                q16_short_rows(c, r, rows, a, 4);
+            else
+                q16_short_rows(c, r, rows, a, 8);
+            return 1;
+        }
     }
     if (c->depth == 4) {
         if (dither)

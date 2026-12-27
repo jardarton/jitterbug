@@ -6,7 +6,7 @@
  * ------
  * Four buffers of the backend's own, a fifth above 1x, one or two more
  * once a checkpoint begins, one per batch, and one for each frame in
- * flight once one is taken:
+ * flight once one is taken, plus an optional synchronous display buffer:
  *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
  *     pixels a word (src/vk/shaders/vram.glsl). Every shader
  *     gives each word one owner invocation, which reads, changes and writes
@@ -14,8 +14,8 @@
  *   - above 1x, the scaled plane, 1024N x 512N pixels in the same layout,
  *     as described in "The scaled plane". Both planes prefer device-local
  *     memory. At 1x and 2x on an integrated GPU, a cacheable mapping
- *     takes priority so the host can read small display areas directly
- *     after waiting for the device (transfer.c, pack_15).
+ *     takes priority so the host can read small display areas and 1x
+ *     VRAM directly after waiting (transfer.c, finish_mapped).
  *   - the palette pool: the queue policy's slots (JBI_VK_POOL 16-bit
  *     entries) and two areas of 256 entries beyond them, device-local.
  *     SNAPSHOT copies a CLUT out of VRAM into its slot (snapshot.comp,
@@ -31,7 +31,7 @@
  *     of 256 bytes, whole atoms of its own (vk_state.h), zeroed by the
  *     host at creation (marks_zero).
  *   - the readback buffer, all of VRAM at first, host-visible (cached
- *     where there is such memory): a store copies the rows it needs into
+ *     where there is such memory): an unmapped store copies its rows into
  *     it and waits, in bands of rows where a scaled plane's are more than
  *     it holds (transfer.c, read_rows); a scanout's dispatch packs the
  *     pixels it shows into it, in the frame's layout, and it grows to
@@ -45,6 +45,9 @@
  *   - a readback buffer for each frame in flight, host-visible (cached
  *     where there is such memory), made when a frame is first taken so,
  *     grown to hold its rows and depths (transfer.c, "Frames in flight").
+ *   - an independent cached mapping on integrated devices for large
+ *     synchronous RGBA images (transfer.c, jbi_vk_frame_view). It stays
+ *     valid across all other reads, frame submissions and scale changes.
  *   - the saved planes, device-local, made by the first checkpoint_begin
  *     (the scaled one by the first at that scale) and kept until the
  *     backend goes (the scaled one until the scale changes): what a

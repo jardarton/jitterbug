@@ -409,16 +409,50 @@ void jbi_vk_read_raw(jbi_vk *s, int plane, int x, int y, int w, int h, uint16_t 
     }
 }
 
-/* The 1x plane's w x h pixels from (x, y), wrapping, into dst. */
+/* A cached plane on an integrated GPU, after every queued submission
+   and its mark. record_mark makes the compute and transfer writes visible
+   to the host. No command writes this mapping while we read it. */
+static int finish_mapped(jbi_vk *s, const jbi_vk_buffer *src, VkDeviceSize at, VkDeviceSize bytes)
+{
+    VkResult r;
+
+    jbi_vk_finish(s);
+    if (s->failed)
+        return 0;
+    r = jbi_vk_buffer_invalidate(&s->dev, src, at, bytes);
+    if (r != VK_SUCCESS)
+        jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
+    return !s->failed;
+}
+
+/* The 1x plane's w x h pixels from (x, y), wrapping, into dst.
+   A staged copy already joins vertically wrapped runs. On a shared
+   mapping the two runs come straight from the ends of the plane. */
 static void store_1x_rows(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
 {
-    const uint8_t *rows = read_rows(s, JBI_PLANE_1X, (uint32_t)y, (uint32_t)h);
+    const uint8_t *rows;
+    int first = h;
 
+    if (s->vram.map && !s->drop_readbacks && !s->readback_fixed) {
+        const VkDeviceSize stride = JBI_VRAM_W * 2;
+        int wrap = y + h > JBI_VRAM_H;
+        VkDeviceSize at = wrap ? 0 : y * stride;
+        VkDeviceSize bytes = wrap ? JBI_VK_VRAM_BYTES : h * stride;
+
+        rows = finish_mapped(s, &s->vram, at, bytes) ? (const uint8_t *)s->vram.map + y * stride
+                                                    : NULL;
+        if (wrap)
+            first = JBI_VRAM_H - y;
+    } else {
+        rows = read_rows(s, JBI_PLANE_1X, (uint32_t)y, (uint32_t)h);
+    }
     if (rows == NULL) {
         memset(dst, 0, (size_t)w * h * sizeof *dst);
         return;
     }
-    unpack_rows(rows, JBI_VRAM_W, x, w, h, dst);
+    unpack_rows(rows, JBI_VRAM_W, x, w, first, dst);
+    if (first < h)
+        unpack_rows(s->vram.map, JBI_VRAM_W, x, w, h - first, dst + first * w);
 }
 
 /* Above 1x, the scaled plane averaged (scaled.c), as soft's store. */
@@ -946,17 +980,8 @@ static int pack_15(jbi_vk *s, uint32_t x, uint32_t y, int w, int h, rows_out out
 
         if (n > 1)
             jbi_vk_finish_clear(s);
-        /* record_mark includes the host barrier. Finish all writes
-           and verify their batch marks before reading any pixel. */
-        jbi_vk_finish(s);
-        if (s->failed)
+        if (!finish_mapped(s, src, start, bytes))
             return 0;
-        VkResult r = jbi_vk_buffer_invalidate(&s->dev, src, start, bytes);
-
-        if (r != VK_SUCCESS) {
-            jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
-            return 0;
-        }
         f->pitch = stride / 2;
         out(f, 0, rows, (const uint8_t *)src->map + start);
         return 1;

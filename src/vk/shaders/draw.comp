@@ -710,7 +710,9 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 // vertices as the planes, so M > 0 and 0 <= N <= 255 M (persp.h).
 // Thus N' < 2^39, and the quotient with bias fits in 32 bits. Keep
 // the endpoints at the quotient's 22 fractional bits through the
-// loop. The bias and both limits are exact at that precision.
+// loop. For the smallest vertex attribute lo, N >= lo M. Taking
+// the same floor shift preserves N' >= lo M' since lo is a nonnegative
+// integer. Thus q already meets the lower limit, even before the bias.
 uint plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, bool narrow)
 {
     uint first = p + PERSP_PLANES, i = uint(k + 1);
@@ -720,7 +722,7 @@ uint plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, bool nar
     uint attr = staging[p + 2u + uint(k)];
     uint a = attr & 255u, b = (attr >> 8) & 255u, c = (attr >> 16) & 255u;
 
-    return clamp(q + 64u, min(min(a, b), c) << 22, max(max(a, b), c) << 22);
+    return min(q + 64u, max(max(a, b), c) << 22);
 }
 
 void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,

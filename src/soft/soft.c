@@ -558,21 +558,35 @@ static int opaque_texels(const jbi_soft *s, const jbi_prim *p, int n, int *budge
    pass. The caller has excluded reads of any of the run's writes,
    including feedback within a draw. A primitive's CLUT is already
    saved, so skipping its pixels has no effect on palette state.
-   At most two boxfuls of direct colours are inspected. */
-static int hidden_prefix(const jbi_soft *s, const jbi_draw_box *box, int start, int count, int n,
-                         int depth)
+   At most two boxfuls of direct colours are inspected.
+
+   An opaque replacement never blends. Drop that work for the
+   current pass only. The retained 1x pass can see other texels,
+   so give its caller the entries whose blend flags need restoring. */
+static int hidden_prefix(jbi_soft *s, const jbi_draw_box *box, int start, int count, int n,
+                         int depth, jbi_prim **restore)
 {
-    const jbi_prim *linear = n == 1 ? (s->queue ? s->queue : s->layers) : NULL;
+    jbi_prim *linear = n == 1 ? (s->queue ? s->queue : s->layers) : NULL;
     int budget = 2 * (box->x1 - box->x0) * (box->y1 - box->y0);
 
     for (int i = count - 1; i > 0; --i) {
-        const jbi_prim *q = linear ? linear + i : jbi_soft_entry(s, start + i);
-        const jbi_prim *p = i > 1 ? (linear ? q - 1 : jbi_soft_entry(s, start + i - 1)) : NULL;
+        jbi_prim *q = linear ? linear + i : jbi_soft_entry(s, start + i);
+        jbi_prim *p = i > 1 ? (linear ? q - 1 : jbi_soft_entry(s, start + i - 1)) : NULL;
         int covered = jbi_cover_count(p, q, box, n, depth);
 
         if (covered && opaque_texels(s, q, n, &budget, NULL) &&
-            (covered == 1 || opaque_texels(s, p, n, &budget, q)))
+            (covered == 1 || opaque_texels(s, p, n, &budget, q))) {
+            for (int k = 0; k < covered; ++k) {
+                jbi_prim *layer = k == 0 ? q : p;
+
+                if (layer->flags & JBI_F_SEMI) {
+                    layer->flags &= (uint8_t)~JBI_F_SEMI;
+                    if (restore)
+                        restore[k] = layer;
+                }
+            }
             return i + 1 - covered;
+        }
     }
     return 0;
 }
@@ -596,12 +610,15 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
             finish_low(s);
         if (keep_low(s, &candidates)) {
             const jbi_draw_box *box = &h->run[h->runs - 1].box;
+            jbi_prim *restore[2] = {NULL, NULL};
 
             if (candidates > 1)
-                skip =
-                    hidden_prefix(s, box, s->head, candidates, s->scale, s->hires.zplane != NULL);
-
+                skip = hidden_prefix(s, box, s->head, candidates, s->scale, s->hires.zplane != NULL,
+                                     restore);
             dispatch(s, s->head + skip, s->queued - skip, bands, HIGH);
+            for (int k = 0; k < 2; ++k)
+                if (restore[k])
+                    restore[k]->flags |= JBI_F_SEMI;
             s->head = (s->head + s->queued) & (JBI_SOFT_RING - 1);
             s->queued = 0;
             return;
@@ -615,7 +632,7 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
             if (jbi_box_include(&box, s->queue + i, i == 0))
                 candidates = i + 1;
         if (candidates > 1 && jbi_box_inside(&box))
-            skip = hidden_prefix(s, &box, 0, candidates, 1, s->target.zplane != NULL);
+            skip = hidden_prefix(s, &box, 0, candidates, 1, s->target.zplane != NULL, NULL);
     }
     dispatch(s, s->head + skip, s->queued - skip, bands, e->fills_only_1x ? FILLS : BOTH);
     s->queued = 0;
@@ -676,7 +693,7 @@ static void finish_draws(void *user)
         if (jbi_box_inside(&box)) {
             jbi_tiles_mark(&writes, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
             if (!jbi_tiles_meet(&reads, &writes))
-                skip = hidden_prefix(s, &box, 0, s->held, 1, s->target.zplane != NULL);
+                skip = hidden_prefix(s, &box, 0, s->held, 1, s->target.zplane != NULL, NULL);
         }
     }
     for (int i = skip; i < s->held; ++i)

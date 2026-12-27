@@ -95,6 +95,7 @@ enum {
     NONE_Z,
     ZERO,
     BLEND,
+    BLEND_1X,
     PARTIAL_LOAD,
     MASKED_LOAD,
     MASK_TEST,
@@ -141,6 +142,13 @@ static void run(jbi_backend *b, int which, int n, int separate)
     b->load(b, 0, 0, SIDE, SIDE, clear, mask);
     b->load(b, PAGE, 0, SIDE, SIDE, tex, mask);
     switch (which) {
+    case BLEND_1X:
+        /* The scaled texture is opaque. Its 1x counterpart still
+           blends when a deferred pass is forced by compare(). */
+        for (int i = 0; i < SIDE * SIDE; ++i)
+            tex[i] |= 0x8000;
+        b->test->write_raw(b, JBI_PLANE_1X, PAGE, 0, SIDE, SIDE, tex);
+        break;
     case GAP:
         ++d.u.tri.qx[1];
         break;

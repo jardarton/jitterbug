@@ -214,7 +214,7 @@ static int run(int n, int count, const uint16_t *vram1x)
 
     int short_rows = (n == 1 ? 17 : 33) * 32;
 
-    for (t = 0; t < count + extra + short_rows + 256 && failures < 10; ++t) {
+    for (t = 0; t < count + extra + short_rows + 768 && failures < 10; ++t) {
         int wide = next() % 16 == 0;
         int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
         int x = next() % 3 == 0   ? JBI_VRAM_W - w
@@ -234,10 +234,16 @@ static int run(int n, int count, const uint16_t *vram1x)
             /* Several rows of short perspective segments in one
                vector, with a partial last group. Include the last
                possible destination word, varying dither phases and
-               rows from disjoint worker bands. */
+               rows from disjoint worker bands. Repeat ending on the
+               depth boundary and crossing it, with interpolated Z. */
             w = (1 + (trial & 31) + n - 1) / n;
             h = 1 + (trial / 32) % 8;
-            x = JBI_VRAM_W - w;
+            if (trial < short_rows + 256)
+                x = JBI_VRAM_W - w;
+            else if (trial < short_rows + 512)
+                x = 517 - w;
+            else
+                x = 517 - range(1, w);
             y = (trial & 8) ? JBI_VRAM_H - h : range(1, 240);
         } else if (trial >= 0) {
             /* Every length through four segments, then the first
@@ -276,7 +282,7 @@ static int run(int n, int count, const uint16_t *vram1x)
             p.tex.clut = palettes + 512 - (1 << p.depth);
             p.tex.and_x = p.tex.and_y = 255;
             p.tex.or_x = p.tex.or_y = 0;
-            p.zmode = (trial & 8) && !grouped ? JBI_Z_VERTS : JBI_Z_NONE;
+            p.zmode = (grouped ? trial >= short_rows + 256 : trial & 8) ? JBI_Z_VERTS : JBI_Z_NONE;
             p.zexp = 8;
             for (int j = 0; j < 3; ++j) {
                 jbi_vertex *v = &p.u.tri.v[j];
@@ -286,6 +292,8 @@ static int run(int n, int count, const uint16_t *vram1x)
                 p.u.tri.qx[j] = j ? x * 256 + len * 256 / n : v->x * 256;
                 p.u.tri.qy[j] = v->y * 256;
                 p.zq[j] = p.u.tri.z[j] = range(512, 8191);
+                if (grouped && (trial & 32))
+                    p.zq[j] <<= 8;
                 for (k = 0; k < 5; ++k)
                     p.u.tri.pattr[j][k] = (uint8_t)attr();
             }

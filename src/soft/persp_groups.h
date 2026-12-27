@@ -6,12 +6,14 @@
  * transparent texels and unused lanes in the final group.
  *
  * Included by persp_batch.h for the same AVX-512 feature set. The
- * caller has ruled out self-sampling, blending, mask tests and depth.
+ * caller has ruled out self-sampling, blending, mask tests and depth clipping.
+ * Interpolated depths share W with the other planes.
  * The segments cover disjoint pixels and all belong to this worker.
  */
 typedef struct {
     uint16_t x[8], y[8], distance[8];
     uint16_t *dst[8];
+    uint32_t *z[8];
 } SegmentGroup;
 
 static BATCH JBI_ALWAYS_INLINE V group_plane(const jbi_vspan *c, int k, V x, V y)
@@ -63,9 +65,34 @@ static BATCH JBI_ALWAYS_INLINE void group_store(uint16_t *const *dst, unsigned m
     }
 }
 
+/* Replicate the left endpoint and step of each segment. The conversion
+   to binary32 matches the horizontal batches, and only the pixels that
+   wrote colour may write depth. */
+static BATCH JBI_ALWAYS_INLINE void group_depth(uint32_t *const *dst, unsigned mask, int span,
+                                                int first, V a, V d, int frac)
+{
+    V index = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    V k = OP(and_si512)(index, _mm512_set1_epi32(span - 1));
+    V l = OP(add_epi32)(OP(srli_epi32)(index, span == 8 ? 3 : 2), _mm512_set1_epi32(first));
+    V start = _mm512_permutexvar_epi32(l, a);
+    V step = _mm512_permutexvar_epi32(l, d);
+    V v = OP(add_epi32)(start, OP(mullo_epi32)(k, step));
+
+    v = wide_zbits(v, frac);
+    if (span == 8) {
+        _mm256_mask_storeu_epi32(dst[0], (__mmask8)mask, _mm512_castsi512_si256(v));
+        _mm256_mask_storeu_epi32(dst[1], (__mmask8)(mask >> 8), _mm512_extracti64x4_epi64(v, 1));
+    } else {
+        _mm_mask_storeu_epi32(dst[0], (__mmask8)mask, _mm512_castsi512_si128(v));
+        _mm_mask_storeu_epi32(dst[1], (__mmask8)(mask >> 4), _mm512_extracti32x4_epi32(v, 1));
+        _mm_mask_storeu_epi32(dst[2], (__mmask8)(mask >> 8), _mm512_extracti32x4_epi32(v, 2));
+        _mm_mask_storeu_epi32(dst[3], (__mmask8)(mask >> 12), _mm512_extracti32x4_epi32(v, 3));
+    }
+}
+
 static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_persp *pp,
                                                const SegmentGroup *g, uint64_t mask, int span,
-                                               int depth, int dither)
+                                               int depth, int dither, int z)
 {
     /* Q32 gives the same floors as Q40 here, by the argument in
        persp_x86.h. No sub-texel bits are needed for paletted textures.
@@ -90,6 +117,22 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
     BatchDiv r = batch_divisor(group_plane(c, 0, right, row));
     V recip = _mm512_permutexvar_epi64(distance, _mm512_loadu_si512(inv));
     V q[2][5];
+    V za = ZERO, zd = ZERO;
+
+    /* Depth has no fractional step bits. For a delta below 2^31
+       the same reciprocal, multiplied by twice the magnitude, raises
+       the quotient by less than 2^-20. Truncate towards zero. */
+    if (z) {
+        V n = SPLAT(jbi_w_from_u64(c->plane.zn));
+        V a = batch_quot(n, &l, c->plane.zlo, c->plane.zhi, 0);
+        V b = batch_quot(n, &r, c->plane.zlo, c->plane.zhi, 0);
+        V delta = OP(sub_epi64)(b, a);
+        V d = _mm512_madd52hi_epu64(ZERO, OP(slli_epi64)(_mm512_abs_epi64(delta), 1), recip);
+
+        d = _mm512_mask_sub_epi64(d, _mm512_movepi64_mask(delta), ZERO, d);
+        za = _mm512_castsi256_si512(_mm512_cvtepi64_epi32(a));
+        zd = _mm512_castsi256_si512(_mm512_cvtepi64_epi32(d));
+    }
 
     for (int k = 0; k < 5; ++k) {
         int lo = pp->lo[k] << QBITS, hi = pp->hi[k] << QBITS;
@@ -128,13 +171,19 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
         group_store(dst + step, active >> 8, _mm512_extracti32x4_epi32(out, 1), span);
         group_store(dst + 2 * step, active >> 16, _mm512_extracti32x4_epi32(out, 2), span);
         group_store(dst + 3 * step, active >> 24, _mm512_extracti32x4_epi32(out, 3), span);
+        if (z) {
+            uint32_t *const *p = g->z + 4 * j;
+            group_depth(p, active, span, 4 * j, za, zd, c->plane.zfrac);
+            group_depth(p + 16 / span, active >> 16, span, 4 * j + 16 / span, za, zd,
+                        c->plane.zfrac);
+        }
     }
 }
 
 static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_persp *pp,
                                                const jbi_tri_rec *r, const jbi_htri_rec *h,
                                                const jbi_rows *rows, int span, int depth,
-                                               int dither)
+                                               int dither, uint32_t *zplane)
 {
     const jbi_rec_draw *draw = h ? &h->d : &r->d;
     jbi_edges edges;
@@ -166,9 +215,11 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
             g.y[m] = (uint16_t)y;
             g.distance[m] = (uint16_t)(last >= span ? span : last);
             g.dst[m] = c->dst + (size_t)y * (size_t)c->width + x;
+            if (zplane)
+                g.z[m] = zplane + (size_t)y * (size_t)c->zw + x;
             mask |= ((UINT64_C(1) << n) - 1) << (span * m);
             if (++m == 8) {
-                group_draw(c, pp, &g, mask, span, depth, dither);
+                group_draw(c, pp, &g, mask, span, depth, dither, zplane != NULL);
                 mask = 0;
                 m = 0;
             }
@@ -182,22 +233,38 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
             g.y[m] = g.y[0];
             g.distance[m] = 0;
             g.dst[m] = g.dst[0];
+            if (zplane)
+                g.z[m] = g.z[0];
         }
-        group_draw(c, pp, &g, mask, span, depth, dither);
+        group_draw(c, pp, &g, mask, span, depth, dither, zplane != NULL);
     }
 }
 
-static BATCH void group_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
-                                 const jbi_htri_rec *h, const jbi_rows *rows, int dither)
+static BATCH JBI_ALWAYS_INLINE void group_triangle(const jbi_vspan *c, const jbi_persp *pp,
+                                                   const jbi_tri_rec *r, const jbi_htri_rec *h,
+                                                   const jbi_rows *rows, int dither,
+                                                   uint32_t *zplane)
 {
     if (h) {
         if (c->depth == 4)
-            group_rows(c, pp, NULL, h, rows, 8, 4, dither);
+            group_rows(c, pp, NULL, h, rows, 8, 4, dither, zplane);
         else
-            group_rows(c, pp, NULL, h, rows, 8, 8, dither);
+            group_rows(c, pp, NULL, h, rows, 8, 8, dither, zplane);
     } else if (c->depth == 4) {
-        group_rows(c, pp, r, NULL, rows, 4, 4, dither);
+        group_rows(c, pp, r, NULL, rows, 4, 4, dither, zplane);
     } else {
-        group_rows(c, pp, r, NULL, rows, 4, 8, dither);
+        group_rows(c, pp, r, NULL, rows, 4, 8, dither, zplane);
     }
+}
+
+/* Specialise once per triangle so the common colour-only loop
+   needs no depth pointers, mask checks or interpolation. */
+static BATCH void draw_groups(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
+                              const jbi_htri_rec *h, const jbi_rows *rows, int dither,
+                              uint32_t *zplane)
+{
+    if (zplane)
+        group_triangle(c, pp, r, h, rows, dither, zplane);
+    else
+        group_triangle(c, pp, r, h, rows, dither, NULL);
 }

@@ -120,10 +120,11 @@ void jbi_vspan_range(jbi_vspan *c, int k, int lo, int hi);
 jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, jbi_persp *pp,
                                       const jbi_persp_rec *rec, int bits);
 
-/* Try a whole perspective triangle without depth after selecting
-   the vector row. Pass exactly one record, as for jbi_vspan_triangle. */
+/* Try a whole perspective triangle after selecting the vector row
+   and setting up shared depth where possible. Pass exactly one record,
+   as for jbi_vspan_triangle. */
 int jbi_vspan_persp_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
-                             const jbi_htri_rec *h, const struct jbi_rows *rows);
+                             const jbi_htri_rec *h, const struct jbi_rows *rows, uint32_t *zplane);
 
 /* If the perspective row can also resolve depth, set it up to
    do so and return 1. Otherwise keep the separate depth pass. */

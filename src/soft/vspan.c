@@ -1165,6 +1165,23 @@ static JBI_NOINLINE void wide_slow(const jbi_persp *pp, int x, int y, long long 
 
 #ifdef WIDE
 #define WIDE_Z __attribute__((target("avx512f,avx512vl,avx512cd")))
+/* Positive fixed-point depths below 2^31. Move the leading bit to
+   bit 30, drop seven bits with ties to even and add the exponent.
+   Rounding may carry into the next exponent. */
+static WIDE_Z JBI_ALWAYS_INLINE __m512i wide_zbits(__m512i v, int frac)
+{
+    __m512i n = _mm512_lzcnt_epi32(v);
+    __m512i exponent = _mm512_set1_epi32(31 + 127 - 1 - frac);
+    __m512i one = _mm512_set1_epi32(1);
+    __m512i odd;
+
+    v = _mm512_sllv_epi32(v, _mm512_sub_epi32(n, one));
+    odd = _mm512_and_si512(_mm512_srli_epi32(v, 7), one);
+    v = _mm512_add_epi32(_mm512_add_epi32(v, _mm512_set1_epi32(63)), odd);
+    return _mm512_add_epi32(_mm512_srli_epi32(v, 7),
+                            _mm512_slli_epi32(_mm512_sub_epi32(exponent, n), 23));
+}
+
 static WIDE_Z void wide_zpoints(int zw, int frac, const int32_t *points, uint32_t *zrow,
                                 int xl, int xr, int n, int span);
 #endif
@@ -1239,19 +1256,22 @@ jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, jbi_persp *pp,
 }
 
 int jbi_vspan_persp_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
-                             const jbi_htri_rec *h, const jbi_rows *rows)
+                             const jbi_htri_rec *h, const jbi_rows *rows, uint32_t *zplane)
 {
 #ifdef WIDE
     const jbi_rec_draw *d = h ? &h->d : &r->d;
 
+    /* A group stores depth with the colour mask. Keep horizontal
+       rows when depth needs clipping or a separate interpolation. */
+    if (zplane ? c->persp != wide_run_z || d->x1 >= c->zw : c->persp != wide_run64)
+        return 0;
     /* Short rows leave many shading lanes empty. For long ones
        keep the endpoint reuse of the horizontal batches. */
-    if (c->persp == wide_run64 && pp->count == 5 && !c->check_mask &&
-        (c->depth == 4 || c->depth == 8) && !(c->tpx & 1) &&
+    if (pp->count == 5 && !c->check_mask && (c->depth == 4 || c->depth == 8) && !(c->tpx & 1) &&
         (c->shade == wide_shade_11000 || c->shade == wide_shade_11001) &&
         d->x1 - d->x0 < 16 * pp->span && __builtin_cpu_supports("avx512cd") &&
         __builtin_cpu_supports("avx512ifma")) {
-        group_triangle(c, pp, r, h, rows, c->shade == wide_shade_11001);
+        draw_groups(c, pp, r, h, rows, c->shade == wide_shade_11001, zplane);
         return 1;
     }
 #else
@@ -1260,6 +1280,7 @@ int jbi_vspan_persp_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_
     (void)r;
     (void)h;
     (void)rows;
+    (void)zplane;
 #endif
     return 0;
 }
@@ -1558,8 +1579,6 @@ static WIDE_Z void wide_zpoints(int zw, int frac, const int32_t *points, uint32_
     const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     const __m512i segment = _mm512_srli_epi32(lane, len == 8 ? 3 : 2);
     const __m512i i = _mm512_and_si512(lane, _mm512_set1_epi32(len - 1));
-    const __m512i one = _mm512_set1_epi32(1);
-    const __m512i exponent = _mm512_set1_epi32(31 + 127 - 1 - frac);
 
     /* Two or four complete segments, each ending at the next
        segment's first pixel. Add len - 1 for negative deltas to
@@ -1568,7 +1587,7 @@ static WIDE_Z void wide_zpoints(int zw, int frac, const int32_t *points, uint32_
         __m512i old = _mm512_loadu_si512(zrow + xl);
         __mmask16 marks = _mm512_cmpeq_epi32_mask(old, _mm512_set1_epi32(JBI_ZMARK));
         __m128i a, b, delta, step;
-        __m512i v, n, odd, first, d;
+        __m512i v, first, d;
 
         if (!marks)
             continue;
@@ -1582,12 +1601,7 @@ static WIDE_Z void wide_zpoints(int zw, int frac, const int32_t *points, uint32_
         first = _mm512_permutexvar_epi32(segment, _mm512_castsi128_si512(a));
         d = _mm512_permutexvar_epi32(segment, _mm512_castsi128_si512(step));
         v = _mm512_add_epi32(first, _mm512_mullo_epi32(d, i));
-        n = _mm512_lzcnt_epi32(v);
-        v = _mm512_sllv_epi32(v, _mm512_sub_epi32(n, one));
-        odd = _mm512_and_si512(_mm512_srli_epi32(v, 7), one);
-        v = _mm512_add_epi32(_mm512_add_epi32(v, _mm512_set1_epi32(63)), odd);
-        v = _mm512_add_epi32(_mm512_srli_epi32(v, 7),
-                             _mm512_slli_epi32(_mm512_sub_epi32(exponent, n), 23));
+        v = wide_zbits(v, frac);
         _mm512_mask_storeu_epi32(zrow + xl, marks, v);
     }
     for (int x = xl; x < end; x += len, ++points) {

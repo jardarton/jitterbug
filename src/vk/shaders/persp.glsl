@@ -13,8 +13,9 @@
 // does: five of them a point and five a segment took the perspective
 // pipelines' every register, with over a thousand spills). Each quotient
 // uses a reciprocal, with an exact remainder where needed.
-//   - persp_recip: the reciprocal of M' a point, floor((2^62 - 1) / M'),
-//     from one float estimate and 32-bit integer products;
+//   - persp_attr_recip estimates 2^62 / M' with one float division
+//     and 32-bit integer products. For depth and general points
+//     persp_recip corrects this to floor((2^62 - 1) / M').
 //   - persp_attr_quot for covered attributes and persp_quot for depth
 //     and general points take that reciprocal and use 32-bit products
 //     and one correction (persp.h's step 4);
@@ -75,10 +76,10 @@ uint64_t persp_norm(jbi_w128 a, int s)
 // word is just ~(h m). Approximate R / m by A r / 2^50. It falls
 // short by less than
 //   (R / m) (2^62 / m - r) m / 2^62 + r / 2^50
-//   < 8192^2 / 2^31 + 2^-18 < 1.
-// Add the floor of that estimate to r. The remaining K - r m is
-// now in [0, 2m), so its low word ~(r m) gives the exact correction.
-uint persp_recip(uint m)
+//   < 8192^2 / 2^31 + 2^-18.
+// Adding the floor of the estimate thus gives 0 < 2^62 / m - r
+// < 1 + 2^-5 + 2^-18 + 1/m < 17/16. This suffices for attributes.
+uint persp_attr_recip(uint m)
 {
     precise float f = 2251799813685248.0 / float(m);
     uint h = (uint(f) - 1u) >> 1;
@@ -86,7 +87,14 @@ uint persp_recip(uint m)
     uint t, unused;
 
     umulExtended(~(h * m), r, t, unused);
-    r += t >> 18;
+    return r + (t >> 18);
+}
+
+uint persp_recip(uint m)
+{
+    uint r = persp_attr_recip(m);
+
+    // K - r m is in [0, 2m). Its low word gives the exact correction.
     return ~(r * m) >= m ? r + 1u : r;
 }
 
@@ -113,11 +121,13 @@ uint persp_quot(uint64_t n, uint m, uint r)
     return rem >= m ? q0 + 1u : q0;
 }
 
-// At a covered endpoint the attribute numerator n is below 2^39.
 // As in soft/persp_x86.h, floor(n / 128) r / 2^33 falls short of
-// n 2^22 / m by n t / 2^40 + (n % 128) r / 2^40, each term below
-// 1/2. So one high product and the same correction suffice. Depth
-// can use all 40 bits and takes persp_quot above.
+// n 2^22 / m by n t / 2^40 + (n % 128) r / 2^40. With persp_recip
+// each term is below 1/2 for n < 2^39. With persp_attr_recip use
+// n < 256 m at a covered endpoint (N <= 255 M before normalising).
+// For m < 3 * 2^29 the error is below (3/8)(17/16) + 1/2. Otherwise
+// r <= 2^33 / 3 and the error is below (1/2)(17/16) + 1/3. Both
+// are below one, so the same single remainder correction suffices.
 uint persp_attr_quot(uint64_t n, uint m, uint r)
 {
     uint hi, lo;

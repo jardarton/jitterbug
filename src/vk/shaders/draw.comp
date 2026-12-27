@@ -759,7 +759,7 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
         s = jbi_w2_bitlen(m) - 31;
         mn = uint(persp_norm(m, s));
     }
-    r = persp_recip(mn);
+    r = DEPTH ? persp_recip(mn) : persp_attr_recip(mn);
     q[0] = plane_value(p, 0, x, y, s, mn, r, narrow);
     q[1] = plane_value(p, 1, x, y, s, mn, r, narrow);
     q[2] = q[3] = q[4] = 0u;

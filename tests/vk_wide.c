@@ -608,6 +608,8 @@ static void build_persp_divisions(int op)
             quot_case(((u64)1 << 39) - 1, ms[i]);
             quot_case(((u64)1 << 39) - 128, ms[i]);
             quot_case(((u64)1 << 39), ms[i]);
+            quot_case((u64)ms[i] * 256 - 1, ms[i]);
+            quot_case((u64)ms[i] * 256 - 128, ms[i]);
         }
         /* m = 2^30: n 2^22 / m = n / 256, an integer at multiples of 256
            and one below at 255 past them */
@@ -718,6 +720,8 @@ static void verify_persp_divisions(int op)
                    op, i, "exact");
             if (n < ((u64)1 << 39))
                 pcheck(c[40] == (uint32_t)((n << 22) / c[2]), op, i, "attribute");
+            if ((n >> 8) < c[2])
+                pcheck(c[41] == (uint32_t)((n << 22) / c[2]), op, i, "covered attribute");
         } else {
             i64 delta = (int32_t)c[0], d = c[1];
 

@@ -9,7 +9,8 @@
 //   1 persp_recip: m in word 0; r to word 38;
 //   2 persp_quot: n in words 0-1, m in word 2; persp_recip(m) to word 38
 //     and the quotient to word 39. Below 2^39, persp_attr_quot also
-//     gives the quotient in word 40.
+//     gives the quotient in word 40. Below 256 m, also use the
+//     shorter reciprocal for word 41.
 //   3 persp_step: Q22 difference and length in words 0-1, steps for
 //     1x and scaled to words 38-41 and the depth reciprocal to word 42,
 //     Q24 start bias and step to 43-44 for d <= 4;
@@ -188,8 +189,10 @@ void main()
             uint m = pc.from + i * pc.per + k;
             uint r = persp_recip(m);
             int64_t rem = jbi_w_subw64(big, jbi_w_from_u64(uint64_t(r) * uint64_t(m)));
+            uint64_t error = (1ul << 62) - uint64_t(persp_attr_recip(m)) * uint64_t(m);
 
-            if (rem < jbi_w_from32(0) || rem >= jbi_w_from32(int(m))) {
+            if (rem < jbi_w_from32(0) || rem >= jbi_w_from32(int(m)) ||
+                error == 0ul || error >= uint64_t(m + ((m + 15u) >> 4))) {
                 atomicAdd(c[0], 1u);
                 atomicMin(c[1], m);
             }
@@ -216,6 +219,8 @@ void main()
         c[b + 39u] = persp_quot(n, c[b + 2u], r);
         if (c[b + 1u] < 128u)
             c[b + 40u] = persp_attr_quot(n, c[b + 2u], r);
+        if ((n >> 8) < c[b + 2u])
+            c[b + 41u] = persp_attr_quot(n, c[b + 2u], persp_attr_recip(c[b + 2u]));
     } else if (pc.op == 3u) {
         int delta = int(c[b]), d = int(c[b + 1u]);
         uint64_t r = persp_inv[d - 1];

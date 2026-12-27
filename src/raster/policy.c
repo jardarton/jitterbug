@@ -11,15 +11,9 @@
 /* ------------------------------------------------------------------------ */
 /* Tiles */
 
-static uint32_t col_mask(int x0, int x1) /* tile columns x0..x1, inclusive */
-{
-    uint32_t hi = x1 >= JBI_TILE_COLS - 1 ? ~0u : (1u << (x1 + 1)) - 1;
-    return hi & ~((1u << x0) - 1);
-}
-
 void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h)
 {
-    int x0, x1, y0, y1, r;
+    int y0, y1, r;
     uint32_t m;
 
     if (w <= 0 || h <= 0)
@@ -30,30 +24,11 @@ void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h)
         y = 0, h = JBI_VRAM_H;
     x &= JBI_VRAM_W - 1;
     y &= JBI_VRAM_H - 1;
-    if (x + w > JBI_VRAM_W) {
-        jbi_tiles_mark(t, 0, y, x + w - JBI_VRAM_W, h);
-        w = JBI_VRAM_W - x;
-    }
-    if (y + h > JBI_VRAM_H) {
-        jbi_tiles_mark(t, x, 0, w, y + h - JBI_VRAM_H);
-        h = JBI_VRAM_H - y;
-    }
-    x0 = x >> JBI_TILE_SHIFT;
-    x1 = (x + w - 1) >> JBI_TILE_SHIFT;
     y0 = y >> JBI_TILE_SHIFT;
     y1 = (y + h - 1) >> JBI_TILE_SHIFT;
-    m = col_mask(x0, x1);
+    m = jbi_tile_columns(x, w);
     for (r = y0; r <= y1; ++r)
-        t->row[r] |= m;
-}
-
-static int tiles_meet(const jbi_tiles *a, const jbi_tiles *b)
-{
-    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
-        if (a->row[r] & b->row[r])
-            return 1;
-    }
-    return 0;
+        t->row[r & (JBI_TILE_ROWS - 1)] |= m;
 }
 
 static int rect_meets(const jbi_tiles *t, int x, int y, int w, int h)
@@ -61,7 +36,7 @@ static int rect_meets(const jbi_tiles *t, int x, int y, int w, int h)
     jbi_tiles probe = {{0}};
 
     jbi_tiles_mark(&probe, x, y, w, h);
-    return tiles_meet(&probe, t);
+    return jbi_tiles_meet(&probe, t);
 }
 
 void jbi_policy_prim_bounds(const jbi_prim *p, int *x, int *y, int *w, int *h)
@@ -174,14 +149,6 @@ void jbi_policy_read_tiles(const jbi_prim *p, jbi_tiles *out, int clut)
     jbi_tiles_mark(out, p->tex.tpx + u0, p->tex.tpy + v0, u1 - u0 + 1, v1 - v0 + 1);
     if (cols != 0 && clut)
         jbi_tiles_mark(out, p->tex.clut_x, p->tex.clut_y, cols, 1);
-}
-
-static int reads_tiles(const jbi_prim *p, const jbi_tiles *t, int clut)
-{
-    jbi_tiles probe = {{0}};
-
-    jbi_policy_read_tiles(p, &probe, clut);
-    return tiles_meet(&probe, t);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -323,15 +290,21 @@ static int clut_misses(const jbi_policy *pol, const jbi_prim *p)
            clut_entries(p) > pol->clut_n;
 }
 
+/* A snapshot reads just one row, possibly across the right edge. */
+static int clut_dirty(const jbi_policy *pol, const jbi_prim *p)
+{
+    return jbi_tiles_meet_row(&pol->dirty, p->tex.clut_x, p->tex.clut_y, clut_entries(p));
+}
+
 /*
  * The pool slot of the palette p draws with, copied out of the 1x VRAM
  * first when load is set: VRAM there must be as the commands before p
  * left it. Each load takes the next slots. Queued, a load that does not
  * fit flushes first. Drawn at once (no queue), nothing the policy holds
  * refers to the pool, but a sink that holds DRAWs to draw them together
- * (policy.h, "The pool") reads each one's slot later: loads go on through
- * the whole pool, every DRAW's palette in slots of its own, and only one
- * that does not fit starts again at the pool's start.
+ * (policy.h, "The pool") reads each one's slot later. Until those draws
+ * are finished, every load gets slots of its own. A load that wraps to
+ * the start must finish any DRAWs still using those slots first.
  */
 static int clut_use(jbi_policy *pol, const jbi_prim *p, int load)
 {
@@ -400,26 +373,29 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
     if (p->row0 > p->row1) {
         /* Nothing to draw; the cache still sees the primitive. */
         if (load) {
-            jbi_tiles t = {{0}};
-
-            jbi_tiles_mark(&t, p->tex.clut_x, p->tex.clut_y, clut_entries(p), 1);
-            if (pol->queued > 0 && tiles_meet(&t, &pol->dirty))
+            if (pol->queued > 0 && clut_dirty(pol, p))
                 jbi_policy_flush(pol);
             if (jbi_policy_skips_1x(pol) && pol->stale_any)
-                resolve_tiles(pol, &t);
+                jbi_policy_resolve(pol, p->tex.clut_x, p->tex.clut_y, clut_entries(p), 1);
             clut_use(pol, p, 1);
         }
         return;
     }
+    /* Compute the texture footprint once. Only a live palette belongs
+       to the draw's reads. A snapshot is finished before drawing starts. */
+    jbi_tiles reads = {{0}};
+
+    jbi_policy_read_tiles(p, &reads, live);
     jbi_policy_prim_bounds(p, &x, &y, &w, &h);
     jbi_tiles_mark(&own, x, y, w, h);
     /* Queued primitives are drawn together, so one that reads what a
        queued one writes (RAW), or writes what a queued one reads (WAR),
        waits for the queue to be drawn. A cache load reads the CLUT now. */
     if (pol->queued > 0 &&
-        (reads_tiles(p, &pol->dirty, live || load) || tiles_meet(&own, &pol->reads)))
+        (jbi_tiles_meet(&reads, &pol->dirty) || (load && clut_dirty(pol, p)) ||
+         jbi_tiles_meet(&own, &pol->reads)))
         jbi_policy_flush(pol);
-    if (pol->split && (p->flags & JBI_F_TEXTURED) && reads_tiles(p, &own, live)) {
+    if (pol->split && (p->flags & JBI_F_TEXTURED) && jbi_tiles_meet(&reads, &own)) {
         /* Reading its own pixels: drawn alone, in row order. */
         alone = 1;
         jbi_policy_flush(pol);
@@ -427,9 +403,10 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
     /* The scaled pass reads 4- and 8-bit texels and CLUTs at 1x, and a
        cache load reads the CLUT. */
     if (jbi_policy_skips_1x(pol) && pol->stale_any && paletted) {
-        jbi_tiles t = {{0}};
+        jbi_tiles t = reads;
 
-        jbi_policy_read_tiles(p, &t, live || load);
+        if (load)
+            jbi_tiles_mark(&t, p->tex.clut_x, p->tex.clut_y, clut_entries(p), 1);
         resolve_tiles(pol, &t);
     }
     if (paletted && !live)
@@ -441,7 +418,9 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
             pol->dirty_1x.row[r] |= own.row[r];
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
         pol->dirty.row[r] |= own.row[r];
-    jbi_policy_read_tiles(p, &pol->reads, live);
+    if (p->flags & JBI_F_TEXTURED)
+        for (int r = 0; r < JBI_TILE_ROWS; ++r)
+            pol->reads.row[r] |= reads.row[r];
     e = event(alone ? JBI_POLICY_ALONE : JBI_POLICY_QUEUE);
     e.prim = p;
     e.slot = slot;

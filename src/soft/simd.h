@@ -40,6 +40,7 @@ typedef uint32x4_t jbi_v32;
 #define jbi_v16_store(p, a) vst1q_u16(p, a)
 #define jbi_v16_set1(x) vdupq_n_u16((uint16_t)(x))
 #define jbi_v16_add(a, b) vaddq_u16(a, b)
+#define jbi_v16_addsat(a, b) vqaddq_u16(a, b)
 #define jbi_v16_sub(a, b) vsubq_u16(a, b)
 #define jbi_v16_subsat(a, b) vqsubq_u16(a, b)
 #define jbi_v16_mul(a, b) vmulq_u16(a, b)
@@ -127,6 +128,8 @@ static JBI_ALWAYS_INLINE jbi_v16 jbi_v16_top32(jbi_v64 a, jbi_v64 b, jbi_v64 c, 
     vcombine_u32(vcreate_u32((uint64_t)(uint32_t)(b) << 32 | (uint32_t)(a)),       \
                  vcreate_u32((uint64_t)(uint32_t)(d) << 32 | (uint32_t)(c)))
 #define jbi_v32_add(a, b) vaddq_u32(a, b)
+/* High halves of the even and odd pixels in display order. */
+#define jbi_v32_high16(e, o) vreinterpretq_u16_u32(vsriq_n_u32(o, e, 16))
 #define jbi_v32_and(a, b) vandq_u32(a, b)
 #define jbi_v32_eq(a, b) vceqq_u32(a, b)
 #define jbi_v32_negative(a) (vmaxvq_u32(a) >> 31)
@@ -148,6 +151,7 @@ typedef __m128i jbi_v32;
 #define jbi_v16_store(p, a) _mm_storeu_si128((__m128i *)(void *)(p), a)
 #define jbi_v16_set1(x) _mm_set1_epi16((short)(x))
 #define jbi_v16_add(a, b) _mm_add_epi16(a, b)
+#define jbi_v16_addsat(a, b) _mm_adds_epu16(a, b)
 #define jbi_v16_sub(a, b) _mm_sub_epi16(a, b)
 #define jbi_v16_subsat(a, b) _mm_subs_epu16(a, b)
 #define jbi_v16_mul(a, b) _mm_mullo_epi16(a, b)
@@ -244,6 +248,8 @@ static JBI_ALWAYS_INLINE jbi_v16 jbi_v16_top32(jbi_v64 a, jbi_v64 b, jbi_v64 c, 
 #define jbi_v32_set1(x) _mm_set1_epi32((int)(x))
 #define jbi_v32_set4(a, b, c, d) _mm_set_epi32((int)(d), (int)(c), (int)(b), (int)(a))
 #define jbi_v32_add(a, b) _mm_add_epi32(a, b)
+#define jbi_v32_high16(e, o) \
+    _mm_or_si128(_mm_srli_epi32(e, 16), _mm_and_si128(o, _mm_set1_epi32(-65536)))
 #define jbi_v32_and(a, b) _mm_and_si128(a, b)
 #define jbi_v32_eq(a, b) _mm_cmpeq_epi32(a, b)
 #define jbi_v32_negative(a) (_mm_movemask_epi8(a) & 0x8888)

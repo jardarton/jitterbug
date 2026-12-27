@@ -256,6 +256,7 @@ add_library(jb_internal OBJECT
   src/soft/scanout.c
   src/soft/soft.c
   src/soft/transfer.c
+  src/soft/visibility.c
   src/soft/vspan.c
   src/soft/workers.c
   src/geom/fixed.c
@@ -443,7 +444,7 @@ if(JB_HAVE_VULKAN)
       "${_jb_vk_spv_dir}")
     list(APPEND _jb_vk_spv "${_inc}")
   endforeach()
-  # draw.comp, a module for each of its eight pipelines (shaders.c), each
+  # draw.comp, a module for each general pipeline (shaders.c), each
   # with that pipeline's code alone: draw_1x, draw_scaled_persp_z, ...
   foreach(_pass 1x scaled)
     foreach(_persp "" _persp)

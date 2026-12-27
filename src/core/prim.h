@@ -43,6 +43,13 @@ typedef struct jbi_vertex {
     int u, v;
 } jbi_vertex;
 
+static inline void jbi_vertex_rgb(uint32_t w, jbi_vertex *v)
+{
+    v->r = (int)(w & 0xff);
+    v->g = (int)((w >> 8) & 0xff);
+    v->b = (int)((w >> 16) & 0xff);
+}
+
 /* Flags for primitives. */
 enum {
     JBI_F_GOURAUD = 1 << 0,

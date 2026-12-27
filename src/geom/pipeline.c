@@ -22,6 +22,7 @@
 
 #include "core/compiler.h"
 #include "core/printf.h"
+#include "geom/divide.h"
 #include "geom/fmath.h"
 
 typedef int64_t s64;
@@ -1009,6 +1010,12 @@ static uint32_t tinted(uint32_t color, uint32_t tint)
     return out;
 }
 
+/* Zero selects neutral modulation, JB_TINT_BLACK has zero RGB. */
+static inline uint32_t base_color(const jb_material *mat)
+{
+    return mat->color == 0 ? 0x808080u : mat->color & 0xffffffu;
+}
+
 /* Gathers the face's vertices in the Z order; returns their count. With
    placed not 0 without their positions (gv, fp), which are placed. */
 static JBI_ALWAYS_INLINE int gather_any(const jbi_geom_draw *d, const jb_mesh *m,
@@ -1017,7 +1024,7 @@ static JBI_ALWAYS_INLINE int gather_any(const jbi_geom_draw *d, const jb_mesh *m
 {
     static const int zorder[4] = {0, 1, 3, 2};
     int n = f->vertices == 4 ? 4 : 3, k, normal_done = 0; /* checked: 3 or 4 */
-    uint32_t base = mat->color == 0 ? 0x808080u : mat->color & 0xffffffu; /* JB_TINT_BLACK: 0 */
+    uint32_t base = base_color(mat);
     jb_gte_vec flat = {0, 0, 0};
 
     for (k = 0; k < n; k++) {
@@ -1266,16 +1273,23 @@ static int clipped(jbi_gte *g, const jbi_geom_draw *d, const jb_material *mat, c
     return count;
 }
 
+static JBI_ALWAYS_INLINE int precise_too_far(s64 dx, s64 dy)
+{
+    const s64 slack = JBI_GEOM_SUBPIXEL + JBI_GEOM_SUBPIXEL / 8;
+
+    return dx > slack || dx < -slack || dy > slack || dy < -slack;
+}
+
 /* A vertex where the precise scaled pass draws it, in 1/JBI_GEOM_SUBPIXEL
    pixels: its sub-pixel position, unless that is more than 1 1/8 pixels
    from its whole-pixel one in either coordinate, where the decoder ignores
    it and draws the whole-pixel one (src/core/gp0.c, PRECISE_SLACK). */
 static void precise_at(const jbi_geom_vertex *v, s64 *x, s64 *y)
 {
-    const s64 one = JBI_GEOM_SUBPIXEL, slack = JBI_GEOM_SUBPIXEL + JBI_GEOM_SUBPIXEL / 8;
+    const s64 one = JBI_GEOM_SUBPIXEL;
     s64 dx = (s64)v->sx - (s64)v->x * one, dy = (s64)v->sy - (s64)v->y * one;
 
-    if (dx > slack || dx < -slack || dy > slack || dy < -slack)
+    if (precise_too_far(dx, dy))
         *x = (s64)v->x * one, *y = (s64)v->y * one;
     else
         *x = v->sx, *y = v->sy;
@@ -1502,7 +1516,6 @@ static JBI_ALWAYS_INLINE void place_gte(const jbi_geom_draw *d, int gx, int gy, 
     s64 z = d->tr12[2] + (s64)m[2][0] * gx + (s64)m[2][1] * gy + (s64)m[2][2] * gz;
     s64 ix = x >> 12, iy = y >> 12, sz = z >> 12, q, X, Y;
     int32_t sx, sy;
-    int overflow;
     double k, bx, by;
 
     t->p[0] = (double)x;
@@ -1512,7 +1525,7 @@ static JBI_ALWAYS_INLINE void place_gte(const jbi_geom_draw *d, int gx, int gy, 
     t->exact = 0;
     if (!place_inside(d, t->p) || ix < -32768 || ix > 32767 || iy < -32768 || iy > 32767)
         return;
-    q = jbi_gte_divide((uint32_t)d->r.h, (uint32_t)sz, &overflow);
+    q = jbi_gte_quotient((uint32_t)d->r.h, (uint32_t)sz);
     X = ix * q + d->r.ofx;
     Y = iy * q + d->r.ofy;
     if (X >> 16 < -1024 || X >> 16 > 1023 || Y >> 16 < -1024 || Y >> 16 > 1023)
@@ -1575,9 +1588,9 @@ void jbi_geom_cache_clear(jbi_geom_cache *c)
 /* The mesh's vertex i placed, from the draw's cache or into it; into own
    without one, or where its place holds one of the face's vertices before
    it, t's first k. */
-static const jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh *m, int i,
-                                           const jbi_geom_placed *const *t, int k,
-                                           jbi_geom_placed *own)
+static JBI_ALWAYS_INLINE jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh *m,
+                                                         int i, jbi_geom_placed *const *t, int k,
+                                                         jbi_geom_placed *own)
 {
     const jb_gte_vec *p = &m->positions[i];
 
@@ -1594,6 +1607,7 @@ static const jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh
             own = place;
         }
     }
+    own->color_key = 0;
     if (d->mode == JB_GEOMETRY_GTE)
         place_gte(d, p->x * (1 << d->shift), p->y * (1 << d->shift), p->z * (1 << d->shift), own);
     else
@@ -1646,80 +1660,143 @@ static uint32_t color_gte(const jbi_geom_draw *d, uint32_t color, const int32_t 
     return out;
 }
 
-/* A polygon's vertices' colours and texel coordinates, once placed: fv in
-   the Z order. The light is worked out again only where the normal
-   changes (a flat face has one). */
-static void color_exact(const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
-                        const jbi_geom_placed *const *t, int n, jbi_geom_poly *out)
+typedef struct lighting {
+    int32_t gte[3];
+    float f[3];
+} lighting;
+
+static JBI_ALWAYS_INLINE void light_normal(const jbi_geom_draw *d, const jb_gte_vec *nrm,
+                                           lighting *l)
 {
-    int gte = d->mode == JB_GEOMETRY_GTE, lit = !mat->unlit, k;
-    int32_t light[3] = {0, 0, 0};
-    float flight[3] = {0.0f, 0.0f, 0.0f};
+    if (d->mode == JB_GEOMETRY_GTE)
+        light_gte(d, nrm, l->gte);
+    else
+        light_float(d, (float)nrm->x, (float)nrm->y, (float)nrm->z, l->f);
+}
+
+static JBI_ALWAYS_INLINE uint32_t vertex_color(const jbi_geom_draw *d, uint32_t color,
+                                               const lighting *l, const jbi_geom_placed *p)
+{
+    double c[3];
+
+    if (l == NULL && !d->fog)
+        return color;
+    if (d->mode == JB_GEOMETRY_GTE)
+        return color_gte(d, color, l != NULL ? l->gte : NULL, p->ir0);
+    unpack(color, c);
+    return color_float(d, c, l != NULL ? l->f : NULL, p->p[2]);
+}
+
+/* An exact mesh vertex with its own normal, or unlit. Its colour,
+   normal, tint, lights and fog are fixed for the draw. The material
+   can change the base colour (when the mesh has none) and lighting,
+   so keep those with the result. Zero marks a newly placed vertex.
+   Flat normals depend on the face and always take color_exact. */
+static void color_cached(const jbi_geom_draw *d, const jb_material *mat, const jb_mesh *m,
+                         const jb_mesh_face *f, jbi_geom_placed *const *t, int n,
+                         jbi_geom_poly *out)
+{
+    uint32_t base = m->colors == NULL ? base_color(mat) : 0;
+    uint32_t key = base | (mat->unlit ? 0x1000000u : 0x2000000u);
+    int k;
+
+    for (k = 0; k < n; k++) {
+        int j = zpos(n, k), i = f->v[j];
+        jbi_geom_vertex *v = &out->v[j];
+        jbi_geom_placed *p = t[k];
+
+        if (p->color_key != key) {
+            uint32_t color = tinted(m->colors != NULL ? m->colors[i] : base, d->tint);
+            lighting l;
+
+            if (!mat->unlit)
+                light_normal(d, &m->normals[i], &l);
+            p->color = vertex_color(d, color, mat->unlit ? NULL : &l, p);
+            p->color_key = key;
+        }
+        v->color = v->pcolor = p->color;
+        v->u = v->pu = m->uv != NULL ? m->uv[2 * i] : 0;
+        v->v = v->pv = m->uv != NULL ? m->uv[2 * i + 1] : 0;
+    }
+}
+
+/* The remaining exact faces: fv in the Z order. Only work out the
+   light again when the normal changes (a flat face has one). */
+static void color_exact(const jbi_geom_draw *d, const jb_material *mat, const fvert *fv,
+                        jbi_geom_placed *const *t, int n, jbi_geom_poly *out)
+{
+    lighting l = {0};
+    int k;
 
     for (k = 0; k < n; k++) {
         jbi_geom_vertex *v = &out->v[zpos(n, k)];
-        const jb_gte_vec *nrm = &fv[k].normal, *last = &fv[k > 0 ? k - 1 : 0].normal;
+        const jb_gte_vec *a = &fv[k].normal, *b = &fv[k > 0 ? k - 1 : 0].normal;
 
-        if (lit && (k == 0 || nrm->x != last->x || nrm->y != last->y || nrm->z != last->z)) {
-            if (gte)
-                light_gte(d, nrm, light);
-            else
-                light_float(d, (float)nrm->x, (float)nrm->y, (float)nrm->z, flight);
-        }
-        if (!lit && !d->fog) {
-            v->color = fv[k].color;
-        } else if (gte) {
-            v->color = color_gte(d, fv[k].color, lit ? light : NULL, t[k]->ir0);
-        } else {
-            double c[3];
-
-            unpack(fv[k].color, c);
-            v->color = color_float(d, c, lit ? flight : NULL, t[k]->p[2]);
-        }
-        v->pcolor = v->color;
+        if (!mat->unlit && (k == 0 || a->x != b->x || a->y != b->y || a->z != b->z))
+            light_normal(d, a, &l);
+        v->color = v->pcolor = vertex_color(d, fv[k].color, mat->unlit ? NULL : &l, t[k]);
         v->u = v->pu = fv[k].u;
         v->v = v->pv = fv[k].v;
     }
 }
 
-/* Twice the signed area of corners a b c, front faces negative (NCLIP). */
-static s64 corner_area(const s64 *x, const s64 *y, int a, int b, int c)
+/* Test the placed corners directly in Z order. The whole-pixel position
+   decides facing at 1x, precise_at's position in the precise pass. The
+   off-screen test uses the original sub-pixel positions, even where
+   precise_at falls back. All are within a pixel or two of -1024..1023,
+   so differences fit in int, products in s64. */
+enum { CORNER_WHOLE, CORNER_PRECISE, CORNER_RAW };
+
+typedef struct corner {
+    int x, y;
+} corner;
+
+static JBI_ALWAYS_INLINE corner placed_corner(const jbi_geom_placed *a, int kind)
 {
-    return (x[b] - x[a]) * (y[c] - y[a]) - (x[c] - x[a]) * (y[b] - y[a]);
+    const int one = JBI_GEOM_SUBPIXEL;
+    corner p = {a->sx, a->sy};
+
+    if (kind == CORNER_WHOLE) {
+        p.x = a->x;
+        p.y = a->y;
+    } else if (kind == CORNER_PRECISE && precise_too_far(p.x - a->x * one, p.y - a->y * one)) {
+        p.x = a->x * one;
+        p.y = a->y * one;
+    }
+    return p;
 }
 
-/* faces_away's rule for corners x, y (cyclic). */
-static int corners_away(const s64 *x, const s64 *y, int n)
+static JBI_ALWAYS_INLINE s64 corner_area(const jbi_geom_placed *a, const jbi_geom_placed *b,
+                                         const jbi_geom_placed *c, int kind)
 {
-    s64 w = corner_area(x, y, 0, 1, n - 1);
+    corner p = placed_corner(a, kind), q = placed_corner(b, kind), r = placed_corner(c, kind);
 
-    if (w == 0 && n == 4)
-        w = corner_area(x, y, 1, 2, 3);
-    return w >= 0;
+    return (s64)(q.x - p.x) * (r.y - p.y) - (s64)(r.x - p.x) * (q.y - p.y);
 }
 
-/* Whether corners x, y (cyclic) all lie beyond one side of 0..w by 0..h. */
-static int corners_beyond(const s64 *x, const s64 *y, int n, s64 w, s64 h)
+/* Twice the signed area, front faces negative. For a quad whose first
+   triangle is empty, cyclic 1 2 3 is 1 3 2 in the Z order. */
+static JBI_ALWAYS_INLINE s64 face_area(jbi_geom_placed *const *t, int n, int kind)
 {
-    int left = 1, right = 1, top = 1, bottom = 1, k;
+    s64 a = corner_area(t[0], t[1], t[2], kind);
+
+    return a != 0 || n == 3 ? a : corner_area(t[1], t[3], t[2], kind);
+}
+
+/* Stop as soon as no one side excludes all the vertices. */
+static JBI_ALWAYS_INLINE int corners_beyond(jbi_geom_placed *const *t, int n, int kind,
+                                            int w, int h)
+{
+    int sides = 15, k;
 
     for (k = 0; k < n; k++) {
-        left &= x[k] <= 0;
-        right &= x[k] >= w;
-        top &= y[k] <= 0;
-        bottom &= y[k] >= h;
+        corner p = placed_corner(t[k], kind);
+
+        sides &= (p.x <= 0) | (p.x >= w) << 1 | (p.y <= 0) << 2 | (p.y >= h) << 3;
+        if (!sides)
+            return 0;
     }
-    return left | right | top | bottom;
-}
-
-/* Why a polygon beyond the frame draws nothing in an output: off it, or
-   with no area in either GPU triangle, empty (jbi_split_polys_misses). */
-static unsigned beyond_note(const s64 *x, const s64 *y, int n)
-{
-    int area = corner_area(x, y, 0, 1, n - 1) != 0 ||
-               (n == 4 && corner_area(x, y, 1, 3, 2) != 0);
-
-    return area ? JBI_GEOM_NOTE_OUTSIDE : JBI_GEOM_NOTE_EMPTY;
+    return 1;
 }
 
 /*
@@ -1730,33 +1807,15 @@ static unsigned beyond_note(const s64 *x, const s64 *y, int n)
  * polygon past the GPU's extent limits, which goes there as two triangles,
  * is left to it).
  */
-static int face_outputs(const jbi_geom_draw *d, const jbi_geom_placed *const *t, int n,
+static int face_outputs(const jbi_geom_draw *d, jbi_geom_placed *const *t, int n,
                         int double_sided)
 {
-    const s64 one = JBI_GEOM_SUBPIXEL, slack = one + one / 8; /* precise_at's */
-    s64 x[4] = {0}, y[4] = {0}, sx[4] = {0}, sy[4] = {0}; /* n is 3 or 4 */
+    const int one = JBI_GEOM_SUBPIXEL;
     int k, passes = 0;
 
-    for (k = 0; k < n; k++) {
-        const jbi_geom_placed *q = t[zpos(n, k)];
-
-        x[k] = q->x;
-        y[k] = q->y;
-        sx[k] = q->sx;
-        sy[k] = q->sy;
-    }
     if (!double_sided) {
-        s64 px[4] = {0}, py[4] = {0};
-
-        for (k = 0; k < n; k++) {
-            s64 dx = sx[k] - x[k] * one, dy = sy[k] - y[k] * one;
-            int far = dx > slack || dx < -slack || dy > slack || dy < -slack;
-
-            px[k] = far ? x[k] * one : sx[k];
-            py[k] = far ? y[k] * one : sy[k];
-        }
-        passes = (corners_away(x, y, n) ? 0 : JBI_GEOM_PASS_1X) |
-                 (corners_away(px, py, n) ? 0 : JBI_GEOM_PASS_PRECISE);
+        passes = (face_area(t, n, CORNER_WHOLE) < 0 ? JBI_GEOM_PASS_1X : 0) |
+                 (face_area(t, n, CORNER_PRECISE) < 0 ? JBI_GEOM_PASS_PRECISE : 0);
         if (passes == 0) {
             note(d, JBI_GEOM_NOTE_BACK);
             return -1;
@@ -1764,52 +1823,89 @@ static int face_outputs(const jbi_geom_draw *d, const jbi_geom_placed *const *t,
         if (passes == (JBI_GEOM_PASS_1X | JBI_GEOM_PASS_PRECISE))
             passes = 0;
     }
-    if (d->frame_only && corners_beyond(x, y, n, d->width, d->height) &&
-        corners_beyond(sx, sy, n, d->width * one, d->height * one)) {
+    if (d->frame_only && corners_beyond(t, n, CORNER_WHOLE, d->width, d->height) &&
+        corners_beyond(t, n, CORNER_RAW, d->width * one, d->height * one)) {
         unsigned why = passes != 0 ? JBI_GEOM_NOTE_BACK : 0;
 
-        for (k = 0; k < n; k++)
-            if (x[k] - x[0] > 511 || x[0] - x[k] > 511 || y[k] - y[0] > 255 || y[0] - y[k] > 255)
+        for (k = 1; k < n; k++)
+            if (t[k]->x - t[0]->x > 511 || t[0]->x - t[k]->x > 511 ||
+                t[k]->y - t[0]->y > 255 || t[0]->y - t[k]->y > 255)
                 return passes;
         if (passes != JBI_GEOM_PASS_PRECISE)
-            why |= beyond_note(x, y, n);
+            why |= face_area(t, n, CORNER_WHOLE) ? JBI_GEOM_NOTE_OUTSIDE : JBI_GEOM_NOTE_EMPTY;
         if (passes != JBI_GEOM_PASS_1X)
-            why |= beyond_note(sx, sy, n);
+            why |= face_area(t, n, CORNER_RAW) ? JBI_GEOM_NOTE_OUTSIDE : JBI_GEOM_NOTE_EMPTY;
         note(d, why);
         return -1;
     }
     return passes;
 }
 
+/* Place a triangle (0, 1, 2) or quad (0, 1, 3, 2) in Z order.
+   Each call has a fixed number of earlier corners whose cache slots
+   it must preserve. Stop at the first non-finite vertex (-1). */
+static JBI_ALWAYS_INLINE int place_face(const jbi_geom_draw *d, const jb_mesh *m,
+                                         const jb_mesh_face *f, int n, jbi_geom_placed **t,
+                                         jbi_geom_placed *own)
+{
+    int exact;
+
+    t[0] = place_vertex(d, m, f->v[0], t, 0, &own[0]);
+    if (!t[0]->finite)
+        return -1;
+    t[1] = place_vertex(d, m, f->v[1], t, 1, &own[1]);
+    if (!t[1]->finite)
+        return -1;
+    t[2] = place_vertex(d, m, f->v[n - 1], t, 2, &own[2]);
+    if (!t[2]->finite)
+        return -1;
+    exact = t[0]->exact & t[1]->exact & t[2]->exact;
+    if (n == 4) {
+        t[3] = place_vertex(d, m, f->v[2], t, 3, &own[3]);
+        if (!t[3]->finite)
+            return -1;
+        exact &= t[3]->exact;
+    }
+    return exact;
+}
+
 /*
  * A polygon through d's path (jbi_geom_face): face f of mesh m, or with fv
  * n vertices of its own in the Z order (a piece's, with in; m and f
  * unused). A face's colours, normals and texel coordinates are gathered
- * only once it is known to be drawn.
+ * only once it is known to be drawn. At each call site fv and in
+ * are either known pointers or NULL. Specialise there so ordinary
+ * faces do not branch on the subdivision paths for every vertex.
  */
-static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *f,
-                const jb_material *mat, const fvert *fv, int n, const inherit *in,
-                jbi_geom_poly out[2])
+static JBI_ALWAYS_INLINE int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m,
+                                   const jb_mesh_face *f, const jb_material *mat, const fvert *fv,
+                                   int n, const inherit *in, jbi_geom_poly out[2])
 {
     int gte = d->mode == JB_GEOMETRY_GTE, exact = 1, k;
-    const jbi_geom_placed *t[4];
+    jbi_geom_placed *t[4] = {NULL}; /* n is 3 or 4 */
     jbi_geom_placed own[4];
     fvert mine[4];
     s64 sum = 0;
 
-    for (k = 0; k < n; k++) {
-        t[k] = &own[k];
-        if (fv == NULL)
-            t[k] = place_vertex(d, m, f->v[zpos(n, k)], t, k, &own[k]);
-        else if (gte)
-            place_gte(d, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2], &own[k]);
-        else
-            place_float(d, fv[k].fp[0], fv[k].fp[1], fv[k].fp[2], &own[k]);
-        if (!t[k]->finite) {
+    if (fv == NULL) {
+        exact = place_face(d, m, f, n, t, own);
+        if (exact < 0) {
             note(d, JBI_GEOM_NOTE_OUTSIDE);
             return 0;
         }
-        exact &= t[k]->exact;
+    } else {
+        for (k = 0; k < n; k++) {
+            t[k] = &own[k];
+            if (gte)
+                place_gte(d, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2], &own[k]);
+            else
+                place_float(d, fv[k].fp[0], fv[k].fp[1], fv[k].fp[2], &own[k]);
+            if (!t[k]->finite) {
+                note(d, JBI_GEOM_NOTE_OUTSIDE);
+                return 0;
+            }
+            exact &= t[k]->exact;
+        }
     }
     if (!exact) {
         double p[4][3];
@@ -1861,6 +1957,10 @@ static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_m
         out[0].bucket = bucket_otz(d, otz_of(d, sum, n), &out[0].otz);
     }
     if (fv == NULL) {
+        if (mat->unlit || m->normals != NULL) {
+            color_cached(d, mat, m, f, t, n, &out[0]);
+            return 1;
+        }
         gather_any(d, m, f, mat, mine, 1);
         fv = mine;
     }

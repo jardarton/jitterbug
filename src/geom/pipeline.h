@@ -154,17 +154,18 @@ typedef struct jbi_geom_draw {
     struct jbi_geom_cache *cache;
 } jbi_geom_draw;
 
-/* A vertex placed: transformed and projected, not yet lit. */
+/* A vertex placed: transformed and projected, lit on first use. */
 typedef struct jbi_geom_placed {
     double p[3];     /* its view position: the GTE path's sums (GTE units x
                         4096), the float path's GTE units */
     double zf;       /* jbi_geom_vertex's, as x, y, sx, sy and z are */
     int x, y;
     int32_t sx, sy, z;
-    int32_t ir0;     /* GTE path with fog: its depth cue */
-    int finite;      /* float path: every coordinate is */
-    int exact;       /* inside every plane, and nothing saturated on the
-                        GTE; else only p and finite are set */
+    int16_t ir0;     /* GTE path with fog: its depth cue, 0..4096 */
+    uint8_t finite;  /* float path: every coordinate is */
+    uint8_t exact;   /* inside every plane, and nothing saturated on the
+                        GTE; else only p and finite are used */
+    uint32_t color_key, color; /* exact mesh vertex, color_key 0 until lit */
 } jbi_geom_placed;
 
 /* Direct mapped by the vertex's index: a mesh's faces use neighbours. */

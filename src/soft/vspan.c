@@ -1,13 +1,14 @@
 /*
  * The vector rows of vspan.h.
  *
- * Drawing takes three steps, each in blocks of eight pixels:
- *   1. values: the attributes at each pixel. They step in 64 bits, two
- *      or eight pixels to a vector, keeping the integer parts in 16-bit
- *      lanes. The values are exactly the scalar loop's.
+ * Drawing takes three steps in blocks of eight pixels (up to 32 for
+ * shading on AVX-512):
+ *   1. values: the attributes at each pixel. They step in 32 or 64
+ *      bits, keeping the integer parts in 16-bit lanes. The values
+ *      are exactly the scalar loop's.
  *   2. texels: scalar loads or gathers, through the window;
  *   3. shading: modulation, dithering, blending, masking and the write, in
- *      16-bit lanes (shade_block).
+ *      16-bit lanes (shade_block or wide_put).
  * An affine row, often a few pixels long, takes a block through all three
  * at a time, in one function a variant (jbi_vspan.affine). Perspective-
  * correct rows and rectangles take a chunk of the row through each step in
@@ -154,6 +155,61 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 gather8(const jbi_vspan *c, jbi_v16 uv, in
     id = _mm256_srlv_epi32(t, _mm256_slli_epi32(_mm256_and_si256(id, _mm256_set1_epi32(1)), 4));
     return _mm256_cvtepi32_epi16(id);
 }
+
+/* Sixteen texture reads. Row is in 32-bit words, bit is relative to
+   the start of the page. The low four or eight bits of each result
+   are the palette index, or the low sixteen bits the direct texel. */
+static WIDE JBI_ALWAYS_INLINE __m512i gather_bits(const jbi_vspan *c, __m512i row, __m512i bit,
+                                                 __mmask16 active)
+{
+    __m512i index, tex;
+
+    bit = _mm512_add_epi32(bit, _mm512_set1_epi32((int)(c->tpx << 4)));
+    index =
+        _mm512_or_si512(row, _mm512_and_si512(_mm512_srli_epi32(bit, 5), _mm512_set1_epi32(511)));
+    tex = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, index, c->page, 4);
+    return _mm512_srlv_epi32(tex, _mm512_and_si512(bit, _mm512_set1_epi32(31)));
+}
+
+static WIDE JBI_ALWAYS_INLINE __m512i gather_index(const jbi_vspan *c, __m256i uv,
+                                                    __mmask16 active, int depth)
+{
+    __m256i xy = _mm256_or_si256(_mm256_and_si256(uv, _mm256_broadcastsi128_si256(c->and_uv)),
+                                 _mm256_broadcastsi128_si256(c->or_uv));
+    __m512i pos = _mm512_cvtepu16_epi32(xy);
+    __m512i u = _mm512_and_si512(pos, _mm512_set1_epi32(255));
+    __m512i row = _mm512_slli_epi32(_mm512_and_si512(pos, _mm512_set1_epi32(0xff00)), 1);
+    __m512i bit = _mm512_slli_epi32(u, depth == 4 ? 2 : depth == 8 ? 3 : 4);
+
+    return gather_bits(c, row, bit, active);
+}
+
+/* Take the low word of each lane, in order. */
+static WIDE JBI_ALWAYS_INLINE __m512i low_words(__m512i a, __m512i b)
+{
+    static const uint16_t even[32] = {0,  2,  4,  6,  8,  10, 12, 14, 16, 18, 20,
+                                      22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42,
+                                      44, 46, 48, 50, 52, 54, 56, 58, 60, 62};
+
+    return _mm512_permutex2var_epi16(a, _mm512_loadu_si512(even), b);
+}
+
+/* Each pair of palette registers holds 64 colours, indexed by
+   the low six bits. Bits 6 and 7 select between the four colours. */
+static WIDE JBI_ALWAYS_INLINE __m512i reg_palette(const jbi_vspan *c, __m512i id)
+{
+    const uint16_t *p = c->clut;
+    __m512i t[4];
+
+    for (int k = 0; k < 4; ++k)
+        t[k] = _mm512_permutex2var_epi16(_mm512_loadu_si512(p + k * 64), id,
+                                         _mm512_loadu_si512(p + k * 64 + 32));
+    __mmask32 lo = _mm512_test_epi16_mask(id, _mm512_set1_epi16(64));
+    __mmask32 hi = _mm512_test_epi16_mask(id, _mm512_set1_epi16(128));
+
+    return _mm512_mask_blend_epi16(hi, _mm512_mask_blend_epi16(lo, t[0], t[1]),
+                                   _mm512_mask_blend_epi16(lo, t[2], t[3]));
+}
 #endif
 
 /* The first n of a block's texels at coordinates uv (v in the high byte),
@@ -180,6 +236,63 @@ static JBI_ALWAYS_INLINE jbi_v16 texels8(const jbi_vspan *c, jbi_v16 uv, int n, 
     return jbi_v16_from64(texels4(c, jbi_v16_lo64(lo), jbi_v16_hi64(lo), jbi_v16_lo64(sub), depth),
                           texels4(c, jbi_v16_lo64(hi), jbi_v16_hi64(hi), jbi_v16_hi64(sub), depth));
 }
+
+#ifdef AVX2_ROWS
+/* The two bytes of each 4-bit palette entry in separate tables,
+   ready for two parallel byte shuffles. */
+typedef struct {
+    jbi_v16 lo, hi;
+} BytePalette;
+
+static AVX2_ROWS JBI_ALWAYS_INLINE BytePalette byte_palette(const jbi_vspan *c, int depth)
+{
+    BytePalette pal = {0};
+
+    if (depth == 4) {
+        jbi_v16 a = jbi_v16_load(c->clut), b = jbi_v16_load(c->clut + 8);
+        jbi_v16 mask = jbi_v16_set1(255);
+
+        pal.lo = _mm_packus_epi16(_mm_and_si128(a, mask), _mm_and_si128(b, mask));
+        pal.hi = _mm_packus_epi16(_mm_srli_epi16(a, 8), _mm_srli_epi16(b, 8));
+    }
+    return pal;
+}
+
+/* Shared by affine and perspective rows. The two bytes of a VRAM
+   word are in u order on x86. Wrap the byte column within the row
+   before indexing it. */
+static AVX2_ROWS JBI_ALWAYS_INLINE jbi_v16 byte_texels(const jbi_vspan *c, jbi_v16 uv, int n,
+                                                      int depth, BytePalette pal)
+{
+    const unsigned char *page = (const unsigned char *)c->page;
+    const jbi_v16 mask = jbi_v16_set1(255);
+    jbi_v16 p = window_uv(c, uv, n);
+    jbi_v16 u = jbi_v16_and(p, mask), v = jbi_v16_shr(p, 8);
+    jbi_v16 col, a, b, t;
+
+    if (depth == 4)
+        u = jbi_v16_shr(u, 1);
+    col = jbi_v16_and(jbi_v16_add(u, jbi_v16_shl(c->tpx_lanes, 1)),
+                      jbi_v16_set1(2 * JBI_VRAM_W - 1));
+    a = jbi_v16_offsets_lo(col, v, 2 * JBI_VRAM_W);
+    b = jbi_v16_offsets_hi(col, v, 2 * JBI_VRAM_W);
+#define BYTE_AT(i) page[_mm_extract_epi32((i) < 4 ? a : b, (i) & 3)]
+#define SAMPLE(i) (depth == 4 ? BYTE_AT(i) : c->clut[BYTE_AT(i)])
+    t = _mm_setr_epi16(SAMPLE(0), SAMPLE(1), SAMPLE(2), SAMPLE(3),
+                       SAMPLE(4), SAMPLE(5), SAMPLE(6), SAMPLE(7));
+#undef SAMPLE
+#undef BYTE_AT
+    if (depth == 4) {
+        /* Bit zero of u selects the high nibble for odd texels.
+           Only the low eight bytes of each shuffle are used. */
+        jbi_v16 k = _mm_blendv_epi8(t, jbi_v16_shr(t, 4), jbi_v16_shl(p, 7));
+
+        k = _mm_packus_epi16(jbi_v16_and(k, jbi_v16_set1(15)), k);
+        t = _mm_unpacklo_epi8(_mm_shuffle_epi8(pal.lo, k), _mm_shuffle_epi8(pal.hi, k));
+    }
+    return t;
+}
+#endif
 
 static JBI_ALWAYS_INLINE void fetch_all(const jbi_vspan *c, const uint16_t *uv, uint16_t *out,
                                         int n, const int depth)
@@ -252,51 +365,12 @@ static JBI_ALWAYS_INLINE jbi_v16 subtexels8(const jbi_vspan *c, jbi_v16 u, jbi_v
 /* ------------------------------------------------------------------------ */
 /* Shading */
 
-/* jbi_blend on eight pixels at once, the channels left in their places:
-   back and fore have bit 15 clear. */
-static JBI_ALWAYS_INLINE jbi_v16 vblend(jbi_v16 back, jbi_v16 fore, int mode)
-{
-    jbi_v16 x, sum, carry;
-
-    if (mode == 0) { /* (b + f) >> 1 = (b & f) + ((b ^ f) >> 1) in each */
-        x = jbi_v16_and(jbi_v16_xor(back, fore), jbi_v16_set1(0x7bde));
-        return jbi_v16_add(jbi_v16_and(back, fore), jbi_v16_shr(x, 1));
-    }
-    if (mode == 2) {
-        const jbi_v16 r = jbi_v16_set1(0x001f), g = jbi_v16_set1(0x03e0),
-                      b = jbi_v16_set1(0x7c00);
-
-        return jbi_v16_or(
-            jbi_v16_or(jbi_v16_subsat(jbi_v16_and(back, r), jbi_v16_and(fore, r)),
-                       jbi_v16_subsat(jbi_v16_and(back, g), jbi_v16_and(fore, g))),
-            jbi_v16_subsat(jbi_v16_and(back, b), jbi_v16_and(fore, b)));
-    }
-    if (mode != 1)
-        fore = jbi_v16_and(jbi_v16_shr(fore, 2), jbi_v16_set1(0x1ce7));
-    /* The bits carried out of each channel (5, 10 and 15) come off the sum
-       and fill the channel below them. */
-    sum = jbi_v16_add(back, fore);
-    x = jbi_v16_and(jbi_v16_xor(back, fore), jbi_v16_set1(0x0421));
-    carry = jbi_v16_and(jbi_v16_sub(sum, x), jbi_v16_set1(0x8420));
-    return jbi_v16_or(jbi_v16_sub(sum, carry), jbi_v16_sub(carry, jbi_v16_shr(carry, 5)));
-}
-
-/* One channel, 0..31: texel channel t (untextured: unused) and colour c
-   (0..255) modulated and dithered as the scalar loops do. */
-static JBI_ALWAYS_INLINE jbi_v16 channel(jbi_v16 t, jbi_v16 c, jbi_v16 dither,
-                                         const int textured, const int dithered)
-{
-    if (textured)
-        c = jbi_v16_mul(t, c);
-    if (dithered) {
-        if (textured)
-            c = jbi_v16_shr(c, 4);
-        c = jbi_v16_add(c, dither);
-        c = jbi_v16_max(jbi_v16_min(c, jbi_v16_set1(255)), jbi_v16_set1(0));
-        return jbi_v16_shr(c, 3);
-    }
-    return textured ? jbi_v16_min(jbi_v16_shr(c, 7), jbi_v16_set1(31)) : jbi_v16_shr(c, 3);
-}
+#include "soft/colour.h"
+#ifdef WIDE
+#define COLOUR_512
+#include "soft/colour.h"
+#undef COLOUR_512
+#endif
 
 /*
  * Shades and writes the block's first m pixels at dst (room of them left in
@@ -308,17 +382,10 @@ shade_block(const jbi_vspan *c, uint16_t *dst, int m, int room, uint32_t *zrow, 
             jbi_v16 t, jbi_v16 cr, jbi_v16 cg, jbi_v16 cb, jbi_v16 dither, const int textured,
             const int raw, const int semi, const int dithered)
 {
-    const jbi_v16 zero = jbi_v16_set1(0), m31 = jbi_v16_set1(31), low15 = jbi_v16_set1(0x7fff);
+    const jbi_v16 zero = jbi_v16_set1(0), low15 = jbi_v16_set1(0x7fff);
     jbi_v16 back = load_pixels(dst, room), out, keep = zero, blended = zero;
 
-    if (raw) {
-        out = jbi_v16_and(t, low15);
-    } else {
-        cr = channel(jbi_v16_and(t, m31), cr, dither, textured, dithered);
-        cg = channel(jbi_v16_and(jbi_v16_shr(t, 5), m31), cg, dither, textured, dithered);
-        cb = channel(jbi_v16_and(jbi_v16_shr(t, 10), m31), cb, dither, textured, dithered);
-        out = jbi_v16_or(cr, jbi_v16_or(jbi_v16_shl(cg, 5), jbi_v16_shl(cb, 10)));
-    }
+    out = colour(t, cr, cg, cb, dither, textured, raw, dithered);
     if (textured)
         keep = jbi_v16_eq(t, zero);
     if (c->check_mask)
@@ -447,14 +514,115 @@ static JBI_ALWAYS_INLINE void shade(const jbi_vspan *c, const jbi_vbuf *b, const
     X(1, 1, 0, 0, 0) X(1, 1, 0, 0, 1) X(1, 1, 0, 1, 0) X(1, 1, 0, 1, 1)
 #define SELECTOR(D, G, R, S, T) ((D) * 16 + (G) * 8 + (R) * 4 + (S) * 2 + (T))
 
-#define SHADE_FN(D, G, R, S, T)                                                         \
-    static void shade_##D##G##R##S##T(const jbi_vspan *c, const jbi_vbuf *b,             \
-                                      const uint16_t *t, uint16_t *row, uint32_t *zrow,  \
-                                      int y1x, int x, int n)                             \
+#define SHADE_ROW(F, ATTR, D, G, R, S, T)                                               \
+    static ATTR void F##_##D##G##R##S##T(                                               \
+        const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *t, uint16_t *row,        \
+        uint32_t *zrow, int y1x, int x, int n)                                          \
     {                                                                                   \
-        shade(c, b, t, row, zrow, y1x, x, n, D, G, R, S, T);                            \
+        F(c, b, t, row, zrow, y1x, x, n, D, G, R, S, T);                                \
     }
+#define SHADE_FN(D, G, R, S, T) SHADE_ROW(shade, , D, G, R, S, T)
 VARIANTS(SHADE_FN)
+
+#ifdef WIDE
+/* Above 1x use each scaled pixel's dither column as an index into the
+   four signed offsets. At 1x the same four offsets repeat throughout. */
+static WIDE JBI_ALWAYS_INLINE __m512i wide_dither(int y, int x, int scaled)
+{
+    if (scaled) {
+        const signed char *dm = jbi_dither_matrix[y & 3];
+        __m128i values = _mm_setr_epi16(dm[0], dm[1], dm[2], dm[3], 0, 0, 0, 0);
+
+        return _mm512_broadcast_i32x4(values);
+    }
+    Dither v;
+
+    dither_row(&v, y, x, 0);
+    return _mm512_broadcast_i32x4(v.k[0]);
+}
+
+static WIDE JBI_ALWAYS_INLINE __m512i wide_offsets(__m512i d, const uint8_t *cols, __mmask32 mask)
+{
+    __m256i col = _mm256_maskz_loadu_epi8(mask, cols);
+
+    return _mm512_permutexvar_epi16(_mm512_cvtepu8_epi16(col), d);
+}
+
+/* Mask the loads and stores, including the tail. A transparent texel
+   leaves both planes alone, a blended pixel leaves depth alone, and
+   the depth plane can end before the VRAM does. */
+static WIDE JBI_ALWAYS_INLINE void wide_put(const jbi_vspan *c, uint16_t *dst, __mmask32 active,
+                                            uint32_t *zrow, int x, __m512i t, __m512i cr,
+                                            __m512i cg, __m512i cb, __m512i dither,
+                                            const int textured, const int raw, const int semi,
+                                            const int dithered)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i low15 = _mm512_set1_epi16(0x7fff);
+    __m512i back = zero, out;
+    __mmask32 blend = 0;
+
+    if (semi || c->check_mask)
+        back = _mm512_maskz_loadu_epi16(active, dst);
+    out = wide_colour(t, cr, cg, cb, dither, textured, raw, dithered);
+    if (textured)
+        active &= _mm512_cmpneq_epi16_mask(t, zero);
+    if (c->check_mask)
+        active &= ~_mm512_movepi16_mask(back);
+    if (semi) {
+        __m512i mixed = wide_vblend(_mm512_and_si512(back, low15), out, c->semi_mode);
+
+        blend = textured ? _mm512_movepi16_mask(t) : active;
+        out = _mm512_mask_mov_epi16(out, blend, mixed);
+    }
+    if (textured)
+        out = _mm512_or_si512(out, _mm512_andnot_si512(low15, t));
+    out = _mm512_or_si512(out, _mm512_broadcast_i32x4(c->set_mask));
+    _mm512_mask_storeu_epi16(dst, active, out);
+    if (zrow != NULL && x < c->zw && (!semi || textured)) {
+        int n = c->zw - x;
+
+        active &= ~blend;
+        if (n < 32)
+            active &= (1u << n) - 1u;
+        _mm512_mask_storeu_epi32(zrow + x, (__mmask16)active, _mm512_set1_epi32((int)c->zval));
+        if (n > 16)
+            _mm512_mask_storeu_epi32(zrow + x + 16, (__mmask16)(active >> 16),
+                                     _mm512_set1_epi32((int)c->zval));
+    }
+}
+
+static WIDE JBI_ALWAYS_INLINE void wide_shade(const jbi_vspan *c, const jbi_vbuf *b,
+                                              const uint16_t *t, uint16_t *row, uint32_t *zrow,
+                                              int y1x, int x, int n, const int textured,
+                                              const int gouraud, const int raw, const int semi,
+                                              const int dithered)
+{
+    const int scaled = c->scale > 1;
+    __m512i none = _mm512_setzero_si512(), d = none;
+
+    if (dithered)
+        d = wide_dither(y1x, x, scaled);
+    for (int i = 0; i < n; i += 32, x += 32) {
+        __mmask32 mask = n - i >= 32 ? UINT32_MAX : (1u << (n - i)) - 1u;
+        __m512i di = d;
+
+        if (dithered && scaled)
+            di = wide_offsets(d, c->dither_col + x, mask);
+        wide_put(c, row + x, mask, zrow, x, textured ? _mm512_maskz_loadu_epi16(mask, t + i) : none,
+                 gouraud ? _mm512_maskz_loadu_epi16(mask, b->c[0] + i)
+                         : _mm512_broadcast_i32x4(c->flat[0]),
+                 gouraud ? _mm512_maskz_loadu_epi16(mask, b->c[1] + i)
+                         : _mm512_broadcast_i32x4(c->flat[1]),
+                 gouraud ? _mm512_maskz_loadu_epi16(mask, b->c[2] + i)
+                         : _mm512_broadcast_i32x4(c->flat[2]),
+                 di, textured, raw, semi, dithered);
+    }
+}
+
+#define WIDE_SHADE_FN(D, G, R, S, T) SHADE_ROW(wide_shade, WIDE, D, G, R, S, T)
+VARIANTS(WIDE_SHADE_FN)
+#endif
 
 static int selector(const jbi_rec_draw *d, int depth)
 {
@@ -466,6 +634,16 @@ static int selector(const jbi_rec_draw *d, int depth)
    data. */
 static jbi_vshade_fn shade_fn(const jbi_rec_draw *d)
 {
+#ifdef WIDE
+    if (have_wide()) {
+        switch (selector(d, d->depth != 0)) {
+#define WIDE_SHADE_CASE(D, G, R, S, T) \
+    case SELECTOR(D, G, R, S, T): return wide_shade_##D##G##R##S##T;
+            VARIANTS(WIDE_SHADE_CASE)
+#undef WIDE_SHADE_CASE
+        }
+    }
+#endif
     switch (selector(d, d->depth != 0)) {
 #define SHADE_CASE(D, G, R, S, T) \
     case SELECTOR(D, G, R, S, T): return shade_##D##G##R##S##T;
@@ -479,19 +657,13 @@ static jbi_vshade_fn shade_fn(const jbi_rec_draw *d)
 /* ------------------------------------------------------------------------ */
 /* Affine rows */
 
-/* The integer parts of attribute k at a block's pixels, from its values p
-   at the first two. Scaled, they are held to its range, which holds the
-   integer part of the value held to it, as the range is of whole units;
-   at 1x they are in 0..255 as they are: the gradients' truncation moves
-   them by under 3/8 from the vertices' range and the half added. */
-static JBI_ALWAYS_INLINE jbi_v16 affine_block(const jbi_vspan *c, int k, jbi_v64 p,
-                                              const int scaled)
+/* Scaled values outside the compact path. Clamp after taking
+   integer parts, since both ends of the range are whole units. */
+static JBI_ALWAYS_INLINE jbi_v16 affine_block(const jbi_vspan *c, int k, jbi_v64 p)
 {
     const jbi_vstep *s = &c->step[k];
     jbi_v64 q = jbi_v64_add(p, s->s2);
 
-    if (!scaled)
-        return jbi_v16_top32(p, q, jbi_v64_add(p, s->s4), jbi_v64_add(q, s->s4));
     return jbi_v16_max(jbi_v16_min(jbi_v16_top40(p, q, jbi_v64_add(p, s->s4),
                                                  jbi_v64_add(q, s->s4)),
                                    c->hi[k]),
@@ -505,6 +677,27 @@ static JBI_ALWAYS_INLINE jbi_v16 join_uv(jbi_v16 u, jbi_v16 v)
 }
 
 #include "soft/affine.h"
+
+/* As in raster/q16.h, the low 16 bits at 1x and the low 24 bits
+   at scales 2, 4 and 8 cannot change along a row. JBI_RM_Q16
+   bounds the signed integer part even before the scaled clamp. */
+static JBI_ALWAYS_INLINE jbi_v16 compact_block(const jbi_vspan *c, int k, jbi_v32 even, int scaled)
+{
+    jbi_v32 odd = jbi_v32_add(even, c->step[k].one);
+    jbi_v16 x = jbi_v32_high16(even, odd);
+
+    return scaled ? jbi_v16_max(jbi_v16_min(x, c->hi[k]), c->lo[k]) : x;
+}
+
+#define AFFINE_COMPACT
+#include "soft/affine.h"
+#ifdef AVX2_ROWS
+#define AFFINE_AVX2
+#include "soft/affine.h"
+#undef AFFINE_AVX2
+#endif
+#undef AFFINE_COMPACT
+
 #ifdef WIDE
 /* Same steps modulo 2^64, but keep all eight pixels from block
    to block. As for affine_block, saturating to signed 16 bits before
@@ -517,10 +710,8 @@ static WIDE JBI_ALWAYS_INLINE __m512i wide_start(int64_t first, jbi_v64 s01)
     return _mm512_add_epi64(_mm512_set1_epi64(first), _mm512_mullo_epi64(step, i));
 }
 
-static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m512i p, int scaled)
+static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m512i p)
 {
-    if (!scaled)
-        return _mm512_cvtepi64_epi16(_mm512_srli_epi64(p, 32));
     return jbi_v16_max(jbi_v16_min(_mm512_cvtsepi64_epi16(_mm512_srai_epi64(p, 40)), c->hi[k]),
                        c->lo[k]);
 }
@@ -528,7 +719,29 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m5
 #define AFFINE_512
 #include "soft/affine.h"
 #undef AFFINE_512
+#include "raster/edge.h"
+#include "raster/q16.h"
+#include "soft/affine_x86.h"
 #endif
+
+int jbi_vspan_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h,
+                       const jbi_rows *rows, uint32_t *zplane)
+{
+#ifdef WIDE
+    const jbi_rec_draw *d = h ? &h->d : &r->d;
+
+    if (have_wide() && c->gouraud && !(d->mode & (JBI_RM_RAW | JBI_RM_SEMI)) &&
+        (c->depth == 4 || c->depth == 8) && !(c->tpx & 1))
+        return q16_triangle(c, r, h, rows, zplane, (d->mode & JBI_RM_DITHER) != 0);
+#else
+    (void)c;
+    (void)r;
+    (void)h;
+    (void)rows;
+    (void)zplane;
+#endif
+    return 0;
+}
 
 #define GOURAUD(X, D, N)                                                        \
     X(D, 1, 0, 0, 0, N) X(D, 1, 0, 0, 1, N) X(D, 1, 0, 1, 0, N) X(D, 1, 0, 1, 1, N)
@@ -538,6 +751,8 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m5
     FLAT(X, D, N) X(D, 0, 1, 0, 0, N) X(D, 0, 1, 1, 0, N) GOURAUD(X, D, N)
 #define AFFINE_VARIANTS(X, N)                                                   \
     FLAT(X, 0, N) GOURAUD(X, 0, N) TEXTURED(X, 4, N) TEXTURED(X, 8, N) TEXTURED(X, 15, N)
+#define GOURAUD_VARIANTS(X, N) \
+    GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
 
 #define ROW_FN(F, ATTR, D, G, R, S, T, N)                                              \
     static ATTR void F##_##N##_##D##_##G##R##S##T(                                     \
@@ -546,37 +761,92 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m5
         F(c, y, x, x1, a, zrow, D, G, R, S, T, N);                                     \
     }
 #define AFFINE_FN(D, G, R, S, T, N) ROW_FN(affine, , D, G, R, S, T, N)
-AFFINE_VARIANTS(AFFINE_FN, 0)
+#define COMPACT_FN(D, G, R, S, T, N) ROW_FN(compact, , D, G, R, S, T, N)
+AFFINE_VARIANTS(COMPACT_FN, 0)
+GOURAUD_VARIANTS(COMPACT_FN, 1)
 AFFINE_VARIANTS(AFFINE_FN, 1)
-
-#ifdef WIDE
-/* Only the common Gouraud rows. */
-#define WIDE_VARIANTS(X, N) \
-    GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
-#define WIDE_FN(D, G, R, S, T, N) ROW_FN(wide_affine, WIDE, D, G, R, S, T, N)
-WIDE_VARIANTS(WIDE_FN, 0)
-WIDE_VARIANTS(WIDE_FN, 1)
+#ifdef AVX2_ROWS
+#define AVX2_VARIANTS(X, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
+#define AVX2_FN(D, G, R, S, T, N) ROW_FN(avx2_affine, AVX2_ROWS, D, G, R, S, T, N)
+AVX2_VARIANTS(AVX2_FN, 0)
+AVX2_VARIANTS(AVX2_FN, 1)
 #endif
 
-static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
+#ifdef WIDE
+/* Keep the full-width fallback for Gouraud rows. For flat colour
+   specialise only the common untextured and 4-bit Q16 rows. The
+   general affine loop handles the rare borrow on a rescaled row. */
+#define Q16_VARIANTS(X, N) \
+    FLAT(X, 0, N) GOURAUD(X, 0, N) TEXTURED(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
+#define WIDE_FN(D, G, R, S, T, N) ROW_FN(wide_affine, WIDE, D, G, R, S, T, N)
+GOURAUD_VARIANTS(WIDE_FN, 1)
+#define Q16_FALLBACK_0(D, M) affine_1_##D##_##M
+#define Q16_FALLBACK_1(D, M) wide_affine_1_##D##_##M
+#define Q16_FN(D, G, R, S, T, N)                                                       \
+    static WIDE void q16_affine_##N##_##D##_##G##R##S##T(                              \
+        const jbi_vspan *c, int y, int x, int x1, const int64_t *a, uint32_t *zrow)    \
+    {                                                                                  \
+        if (!q16_affine(c, y, x, x1, a, zrow, D, G, R, S, T, N))                       \
+            Q16_FALLBACK_##G(D, G##R##S##T)(c, y, x, x1, a, zrow);                     \
+    }
+Q16_VARIANTS(Q16_FN, 0)
+Q16_VARIANTS(Q16_FN, 1)
+Q16_VARIANTS(Q16_FN, 2)
+#endif
+
+static jbi_vaffine_fn affine_fn(jbi_vspan *c, const jbi_rec_draw *d, int n)
 {
     int key = 2 * selector(d, d->depth) + (n > 1);
 
+    c->compact = 0;
 #ifdef WIDE
-    if ((d->mode & JBI_RM_GOURAUD) && !(d->tpx & 1) && have_wide()) {
+    if (!(d->tpx & 1) && have_wide()) {
+        if (n == 1 || (d->mode & JBI_RM_Q16)) {
+            int pass = n == 1 ? Q16_1X : (n & (n - 1)) == 0 ? Q16_DIRECT : Q16_RESCALED;
+
+            switch (3 * selector(d, d->depth) + pass) {
+#define Q16_CASE(D, G, R, S, T, N) \
+    case 3 * SELECTOR(D, G, R, S, T) + N: return q16_affine_##N##_##D##_##G##R##S##T;
+                Q16_VARIANTS(Q16_CASE, 0)
+                Q16_VARIANTS(Q16_CASE, 1)
+                Q16_VARIANTS(Q16_CASE, 2)
+#undef Q16_CASE
+            }
+        }
         switch (key) {
 #define WIDE_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return wide_affine_##N##_##D##_##G##R##S##T;
-            WIDE_VARIANTS(WIDE_CASE, 0)
-            WIDE_VARIANTS(WIDE_CASE, 1)
+            GOURAUD_VARIANTS(WIDE_CASE, 1)
 #undef WIDE_CASE
         }
     }
 #endif
+    if (n == 1 || ((d->mode & JBI_RM_Q16) && !(n & (n - 1)) && (d->mode & JBI_RM_GOURAUD))) {
+        c->compact = 1;
+#ifdef AVX2_ROWS
+        if (__builtin_cpu_supports("avx2")) {
+            switch (key) {
+#define AVX2_CASE(D, G, R, S, T, N) \
+    case 2 * SELECTOR(D, G, R, S, T) + N: return avx2_affine_##N##_##D##_##G##R##S##T;
+                AVX2_VARIANTS(AVX2_CASE, 0)
+                AVX2_VARIANTS(AVX2_CASE, 1)
+#undef AVX2_CASE
+            }
+        }
+#endif
+        switch (key) {
+#define COMPACT_CASE(D, G, R, S, T, N) \
+    case 2 * SELECTOR(D, G, R, S, T) + N: return compact_##N##_##D##_##G##R##S##T;
+            AFFINE_VARIANTS(COMPACT_CASE, 0)
+            GOURAUD_VARIANTS(COMPACT_CASE, 1)
+#undef COMPACT_CASE
+        default:
+            return NULL;
+        }
+    }
     switch (key) {
 #define AFFINE_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return affine_##N##_##D##_##G##R##S##T;
-        AFFINE_VARIANTS(AFFINE_CASE, 0)
         AFFINE_VARIANTS(AFFINE_CASE, 1)
 #undef AFFINE_CASE
     default:
@@ -630,15 +900,23 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
     /* Above 1x only 15-bit texels come from the VRAM drawn to. */
     if (!vspan_ok(d) || ((n == 1 || d->depth == 15) && reads_itself(d, n)))
         return 0;
-    c->shade = shade_fn(d);
-    c->affine = affine_fn(d, n);
-    if (c->shade == NULL || c->affine == NULL)
-        return 0;
+    /* Affine triangles shade inside the row function. Rectangles
+       and perspective rows shade their completed chunks separately. */
+    if (d->kind == JBI_PRIM_RECT || (d->mode & JBI_RM_PERSP)) {
+        c->shade = shade_fn(d);
+        if (!c->shade)
+            return 0;
+    } else {
+        c->affine = affine_fn(c, d, n);
+        if (!c->affine)
+            return 0;
+    }
     c->flat[0] = jbi_v16_set1(d->r);
     c->flat[1] = jbi_v16_set1(d->g);
     c->flat[2] = jbi_v16_set1(d->b);
     c->set_mask = jbi_v16_set1(d->set_mask);
     c->dst = dst;
+    c->inv = jbi_v16_set1((0xffff + n) / n);
     c->width = JBI_VRAM_W * n;
     c->scale = n;
     c->depth = d->depth;
@@ -656,7 +934,6 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
         c->or_u = d->or_x & 0xff;
         c->and_v = d->and_y & 0xff;
         c->or_v = d->or_y & 0xff;
-        c->inv = jbi_v16_set1((0xffff + n) / n);
         c->and_uv = jbi_v16_set1(c->and_u | c->and_v << 8);
         c->or_uv = jbi_v16_set1(c->or_u | c->or_v << 8);
         c->page = vram + (size_t)d->tpy * JBI_VRAM_W;
@@ -680,6 +957,14 @@ void jbi_vspan_step(jbi_vspan *c, int k, int64_t step)
     jbi_v64 s;
 
     step = jbi_w_mulw64(step, times(c, k));
+    if (c->compact) {
+        uint32_t dx = (uint32_t)((uint64_t)step >> (c->scale > 1 ? 24 : 16));
+
+        v->even = jbi_v32_set4(0, 2 * dx, 4 * dx, 6 * dx);
+        v->one = jbi_v32_set1(dx);
+        v->eight = jbi_v32_set1(8 * dx);
+        return;
+    }
     s = jbi_v64_set1(step);
     v->s01 = jbi_v64_set2(0, step);
     v->s2 = s = jbi_v64_add(s, s);
@@ -1001,6 +1286,28 @@ static JBI_NOINLINE void wide_slow(const jbi_persp *pp, int x, int y, long long 
     jbi_persp_quot(pt, pp->count, pp->lo, pp->hi, QBITS, 64, q);
 }
 
+#ifdef WIDE
+#define WIDE_Z __attribute__((target("avx512f,avx512vl,avx512cd")))
+/* Positive fixed-point depths below 2^31. Move the leading bit to
+   bit 30, drop seven bits with ties to even and add the exponent.
+   Rounding may carry into the next exponent. */
+static WIDE_Z JBI_ALWAYS_INLINE __m512i wide_zbits(__m512i v, int frac)
+{
+    __m512i n = _mm512_lzcnt_epi32(v);
+    __m512i exponent = _mm512_set1_epi32(31 + 127 - 1 - frac);
+    __m512i one = _mm512_set1_epi32(1);
+    __m512i odd;
+
+    v = _mm512_sllv_epi32(v, _mm512_sub_epi32(n, one));
+    odd = _mm512_and_si512(_mm512_srli_epi32(v, 7), one);
+    v = _mm512_add_epi32(_mm512_add_epi32(v, _mm512_set1_epi32(63)), odd);
+    return _mm512_add_epi32(_mm512_srli_epi32(v, 7),
+                            _mm512_slli_epi32(_mm512_sub_epi32(exponent, n), 23));
+}
+
+static WIDE_Z void wide_zpoints(int zw, int frac, const int32_t *points, uint32_t *zrow,
+                                int xl, int xr, int n, int span);
+#endif
 #ifdef AVX2_ROWS
 #define FOUR_LANES
 #include "soft/persp_x86.h"
@@ -1028,24 +1335,280 @@ static void narrow_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, i
     }
 }
 
-jbi_vpersp_fn jbi_vspan_persp_select(const jbi_vspan *c, const jbi_persp *pp, int bits)
+#if defined(WIDE) || defined(AVX2_ROWS)
+/* The two vector widths use the same representation in the space
+   affine rows use for their steps. Synthetic rows in soft_spans can
+   include points outside any triangle and pass no record. */
+static int prepare64(jbi_vspan *c, jbi_persp *pp, const jbi_persp_rec *rec)
 {
-    if (pp->span == (c->scale > 1 ? 8 : 4)) {
+    jbi_persp_weights64 w;
+
+    if (rec == NULL)
+        return 0;
+    if (!jbi_persp_fits64(rec)) {
+        jbi_persp_planes(pp, rec);
+        return 0;
+    }
+    jbi_persp_info(pp, rec);
+    jbi_persp_weights(&w, rec, 0, 0);
+    c->plane.neutral = jbi_persp_neutral(rec);
+    for (int k = 0; k <= pp->count; ++k)
+        jbi_persp_plane64(&c->plane.a[k], &c->plane.gx[k], &c->plane.gy[k], &w, rec, k);
+    return 1;
+}
+#endif
+
+jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, jbi_persp *pp,
+                                      const jbi_persp_rec *rec, int bits)
+{
+    int span = rec ? rec->span : pp->span;
+
+    if (span == (c->scale > 1 ? 8 : 4)) {
 #ifdef WIDE
         if (bits >= 512 && have_wide())
-            return wide_run;
+            return prepare64(c, pp, rec) ? wide_run64 : wide_run;
 #endif
 #ifdef AVX2_ROWS
         if (bits >= 256 && __builtin_cpu_supports("avx2"))
-            return avx2_run;
+            return prepare64(c, pp, rec) ? avx2_run64 : avx2_run;
 #endif
     }
     (void)bits;
+    if (rec)
+        jbi_persp_planes(pp, rec);
     return narrow_run;
+}
+
+int jbi_vspan_persp_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
+                             const jbi_htri_rec *h, const jbi_rows *rows, uint32_t *zplane)
+{
+#ifdef WIDE
+    const jbi_rec_draw *d = h ? &h->d : &r->d;
+
+    /* A group stores depth with the colour mask. Keep horizontal
+       rows when depth needs clipping or a separate interpolation. */
+    if (zplane ? c->persp != wide_run_z || d->x1 >= c->zw : c->persp != wide_run64)
+        return 0;
+    /* Short rows leave many shading lanes empty. With just one
+       lighting plane the groups remain cheaper for wider triangles.
+       Keep horizontal endpoint reuse above the crossover. */
+    if (pp->count == 5 && !c->check_mask && !(c->tpx & 1) &&
+        __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma")) {
+        int segments = c->plane.neutral ? 32 : 16;
+
+        if ((c->shade == wide_shade_11000 || c->shade == wide_shade_11001) &&
+            (c->depth == 4 || c->depth == 8) && d->x1 - d->x0 < segments * pp->span) {
+            draw_groups(c, pp, r, h, rows, c->shade == wide_shade_11001, zplane);
+            return 1;
+        }
+        /* A blended row also reads its destination. Grouping
+           amortises that work over more pixels even on wider
+           triangles. Keep depth and larger palettes on the row path. */
+        if (!zplane && c->depth == 4 &&
+            (c->shade == wide_shade_11010 || c->shade == wide_shade_11011) &&
+            d->x1 - d->x0 < 64 * pp->span) {
+            blend_groups(c, pp, r, h, rows, c->shade == wide_shade_11011);
+            return 1;
+        }
+    }
+#else
+    (void)c;
+    (void)pp;
+    (void)r;
+    (void)h;
+    (void)rows;
+    (void)zplane;
+#endif
+    return 0;
+}
+
+/* With depth W exactly 2^k times perspective W, normalising the
+   two gives the same 31-bit denominator. The depth numerator's
+   shift is the compact planes' plus k, c and the eight bits those
+   planes dropped. Take those extra bits once, leaving the same
+   shift per endpoint as for u, v and the colour channels. */
+int jbi_vspan_share_depth(jbi_vspan *c, const jbi_depth_rec *z, const jbi_persp_rec *rec)
+{
+#ifdef WIDE
+    if (c->persp == wide_run64 && z->frac >= JBI_DEPTH_FAST_LO && z->frac <= JBI_DEPTH_FAST_HI &&
+        __builtin_cpu_supports("avx512cd")) {
+        int k = jbi_depth_share_shift(z, rec);
+        int shift = k + z->c + 8;
+        jbi_i128 num = jbi_w_value(z->n);
+
+        if (k < 0 || jbi_w_bitlen(num) > 64 + shift)
+            return 0;
+        c->plane.zn = jbi_w_shr_lo(num, shift);
+        c->plane.zlo = z->lo;
+        c->plane.zhi = z->hi;
+        c->plane.zfrac = z->frac;
+        c->persp = wide_run_z;
+        return 1;
+    }
+#else
+    (void)c;
+    (void)z;
+    (void)rec;
+#endif
+    return 0;
 }
 
 /* ------------------------------------------------------------------------ */
 /* Rectangles */
+
+#ifdef WIDE
+/* The four source words repeat in each 64-bit lane. Select both
+   the word and the nibble in registers. */
+static WIDE void wide_sprite4(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows,
+                              uint32_t *zplane, uint32_t u, const uint16_t *src)
+{
+    static const uint16_t lanes[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10,
+                                       11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+                                       22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+    const jbi_rec_draw *d = &r->d;
+    int n = r->n, len = d->x1 - d->x0 + 1;
+    int raw = (d->mode & JBI_RM_RAW) != 0, semi = (d->mode & JBI_RM_SEMI) != 0;
+    __m256i pal = _mm256_loadu_si256((const __m256i *)(const void *)c->clut);
+    __m512i table = _mm512_broadcast_i64x4(pal);
+    __m512i zero = _mm512_setzero_si512();
+
+    for (int i = 0; i < len; i += 32) {
+        int x = d->x0 + i, y = jbi_rows_next(rows, d->y0);
+        uint32_t v = (uint32_t)(r->v + (d->y0 - r->oy) / n * r->dv);
+        __mmask32 mask = len - i >= 32 ? UINT32_MAX : (1u << (len - i)) - 1u;
+        __m512i col = _mm512_add_epi16(_mm512_loadu_si512(lanes), _mm512_set1_epi16((short)i));
+
+        if (n > 1)
+            col = _mm512_mulhi_epu16(col, _mm512_broadcast_i32x4(c->inv));
+        if (r->du < 0)
+            col = _mm512_sub_epi16(zero, col);
+        col = _mm512_add_epi16(col, _mm512_set1_epi16((short)(u & 255)));
+        col = _mm512_and_si512(col, _mm512_set1_epi16((short)c->and_u));
+        col = _mm512_or_si512(col, _mm512_set1_epi16((short)c->or_u));
+        __m512i word = _mm512_srli_epi16(col, 2);
+        __m512i bit = _mm512_slli_epi16(_mm512_and_si512(col, _mm512_set1_epi16(3)), 2);
+
+        for (int top = d->y0; top <= d->y1; top += n, v += (uint32_t)r->dv) {
+            int end = top + n;
+            int64_t bits;
+
+            if (y >= end)
+                continue;
+            /* Both tables repeat. Only the low two bits of word
+               and low four of index affect their selections. */
+            memcpy(&bits, src + ((v & c->and_v) | c->or_v) * JBI_VRAM_W, sizeof bits);
+            __m512i packed = _mm512_permutexvar_epi16(word, _mm512_set1_epi64(bits));
+            __m512i index = _mm512_srlv_epi16(packed, bit);
+            __m512i t = _mm512_permutexvar_epi16(index, table);
+
+            do {
+                uint16_t *dst = c->dst + (size_t)y * (size_t)c->width + x;
+                uint32_t *zrow = zplane ? zplane + (size_t)y * (size_t)c->zw : NULL;
+
+                wide_put(c, dst, mask, zrow, x, t, _mm512_broadcast_i32x4(c->flat[0]),
+                         _mm512_broadcast_i32x4(c->flat[1]), _mm512_broadcast_i32x4(c->flat[2]),
+                         zero, 1, raw, semi, 0);
+                y = jbi_rows_next(rows, y + 1);
+            } while (y < end);
+        }
+    }
+}
+#endif
+
+#ifdef AVX2_ROWS
+static AVX2_ROWS JBI_ALWAYS_INLINE void sprite_block(const jbi_vspan *c, uint16_t *dst,
+                                                     uint32_t *zrow, int x, int m, jbi_v16 t,
+                                                     int raw, int semi)
+{
+    shade_block(c, dst, m, c->width - x, zrow && x < c->zw ? zrow + x : NULL, c->zw - x, t,
+                c->flat[0], c->flat[1], c->flat[2], jbi_v16_set1(0), 1, raw, semi, 0);
+}
+
+/* Byte shuffles can address all sixteen entries of a palette
+   split into two tables, one for each byte of the colour. */
+static AVX2_ROWS void avx2_sprite4(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows,
+                                   uint32_t *zplane, uint32_t u, const uint16_t *src)
+{
+    const jbi_rec_draw *d = &r->d;
+    int n = r->n, len = d->x1 - d->x0 + 1;
+    int raw = (d->mode & JBI_RM_RAW) != 0, semi = (d->mode & JBI_RM_SEMI) != 0;
+    BytePalette pal = byte_palette(c, 4);
+    __m128i start = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7);
+
+    for (int i = 0; i < len; i += 16) {
+        int x = d->x0 + i, y = jbi_rows_next(rows, d->y0);
+        int m = len - i < 16 ? len - i : 16;
+        uint32_t v = (uint32_t)(r->v + (d->y0 - r->oy) / n * r->dv);
+        __m128i left = start, right = _mm_add_epi16(start, _mm_set1_epi16(8));
+
+        start = _mm_add_epi16(start, _mm_set1_epi16(16));
+        if (n > 1) {
+            left = _mm_mulhi_epu16(left, c->inv);
+            right = _mm_mulhi_epu16(right, c->inv);
+        }
+        __m128i col = _mm_packus_epi16(left, right);
+        if (r->du < 0)
+            col = _mm_sub_epi8(_mm_setzero_si128(), col);
+        col = _mm_add_epi8(col, _mm_set1_epi8((char)(u & 15)));
+        col = _mm_and_si128(col, _mm_set1_epi8((char)(c->and_u & 15)));
+        col = _mm_or_si128(col, _mm_set1_epi8((char)(c->or_u & 15)));
+
+        for (int top = d->y0; top <= d->y1; top += n, v += (uint32_t)r->dv) {
+            int end = top + n;
+            int64_t bits;
+
+            if (y >= end)
+                continue;
+            memcpy(&bits, src + ((v & c->and_v) | c->or_v) * JBI_VRAM_W, sizeof bits);
+            __m128i q = _mm_cvtsi64_si128(bits);
+            __m128i ids = _mm_unpacklo_epi8(q, _mm_srli_epi16(q, 4));
+            __m128i idx = _mm_shuffle_epi8(_mm_and_si128(ids, _mm_set1_epi8(15)), col);
+            __m128i low = _mm_shuffle_epi8(pal.lo, idx), high = _mm_shuffle_epi8(pal.hi, idx);
+
+            do {
+                uint16_t *dst = c->dst + (size_t)y * (size_t)c->width + x;
+                uint32_t *zrow = zplane ? zplane + (size_t)y * (size_t)c->zw : NULL;
+
+                sprite_block(c, dst, zrow, x, m < 8 ? m : 8, _mm_unpacklo_epi8(low, high), raw,
+                             semi);
+                if (m > 8)
+                    sprite_block(c, dst + 8, zrow, x + 8, m - 8, _mm_unpackhi_epi8(low, high), raw,
+                                 semi);
+                y = jbi_rows_next(rows, y + 1);
+            } while (y < end);
+        }
+    }
+}
+#endif
+
+#if defined(AVX2_ROWS) || defined(WIDE)
+/* When the clipped u coordinates share their high nibble, the
+   texture window keeps it in common. Read that group's four VRAM
+   words at once, wholly within the page checked by jbi_vspan_setup. */
+static int sprite4(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows,
+                   uint32_t *zplane, uint32_t u, int texels)
+{
+    uint32_t last = u + (uint32_t)((texels - 1) * r->du);
+    uint32_t group = ((u & c->and_u) | c->or_u) & 0xf0;
+    uint32_t first = (c->tpx + group / 4) & (JBI_VRAM_W - 1);
+
+    if ((u ^ last) >= 16 || first > JBI_VRAM_W - 4)
+        return 0;
+#ifdef WIDE
+    if (have_wide()) {
+        wide_sprite4(c, r, rows, zplane, u, c->page + first);
+        return 1;
+    }
+#endif
+#ifdef AVX2_ROWS
+    if (__builtin_cpu_supports("avx2")) {
+        avx2_sprite4(c, r, rows, zplane, u, c->page + first);
+        return 1;
+    }
+#endif
+    return 0;
+}
+#endif
 
 /* The coordinates of n >= 1 texels of a row, u stepping by du. */
 static void rect_uv(uint16_t *uv, int n, uint32_t u, int du, uint32_t v)
@@ -1070,43 +1633,57 @@ static void rect_uv(uint16_t *uv, int n, uint32_t u, int du, uint32_t v)
  * scale's rows and columns that show each; scaled 15-bit ones are a row of
  * the scaled VRAM's sub-texels.
  */
-void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *line,
-                    int *line_ty, uint32_t *zrow)
+void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows, uint16_t *line,
+                    uint32_t *zplane)
 {
     const jbi_rec_draw *d = &r->d;
-    int n = r->n, tx0 = (d->x0 - r->ox) / n, sx0 = d->x0 - r->ox - tx0 * n;
-    int len = d->x1 - d->x0 + 1, texels = (sx0 + len + n - 1) / n;
-    int ty = (y - r->oy) / n, sy = y - r->oy - ty * n, i, j;
-    uint32_t u = (uint32_t)(r->u + tx0 * r->du), v = (uint32_t)(r->v + ty * r->dv);
+    int n = r->n, len = d->x1 - d->x0 + 1;
+    /* jbi_rec_rect scales both clip edges and the origin by n.
+       Horizontal clipping therefore keeps whole texels. A worker
+       can start on any sub-row, so derive ty and sy from y below. */
+    int tx0 = (d->x0 - r->ox) / n, texels = len / n;
+    uint32_t u0 = (uint32_t)(r->u + tx0 * r->du);
+    int line_ty = -1;
 
-    if (n > 1 && d->depth == 15) {
-        int row = (int)((c->tpy + ((v & c->and_v) | c->or_v)) & (JBI_VRAM_H - 1)) * n +
-                  (r->dv > 0 ? sy : n - 1 - sy);
-        const uint16_t *src = c->dst + (size_t)row * (size_t)c->width;
+#if defined(AVX2_ROWS) || defined(WIDE)
+    if (d->depth == 4 && sprite4(c, r, rows, zplane, u0, texels))
+        return;
+#endif
+    for (int y = jbi_rows_next(rows, d->y0); y <= d->y1; y = jbi_rows_next(rows, y + 1)) {
+        uint32_t *zrow = zplane ? zplane + (size_t)y * (size_t)c->zw : NULL;
+        int ty = (y - r->oy) / n, sy = y - r->oy - ty * n, i, j;
+        uint32_t u = u0, v = (uint32_t)(r->v + ty * r->dv);
 
-        for (i = 0; i < texels; ++i, u += (uint32_t)r->du) {
-            const uint16_t *p =
-                src + ((c->tpx + ((u & c->and_u) | c->or_u)) & (JBI_VRAM_W - 1)) * (uint32_t)n;
+        if (n > 1 && d->depth == 15) {
+            int row = (int)((c->tpy + ((v & c->and_v) | c->or_v)) & (JBI_VRAM_H - 1)) * n +
+                      (r->dv > 0 ? sy : n - 1 - sy);
+            const uint16_t *src = c->dst + (size_t)row * (size_t)c->width;
 
-            for (j = 0; j < n; ++j)
-                line[i * n + j] = p[r->du > 0 ? j : n - 1 - j];
+            for (i = 0; i < texels; ++i, u += (uint32_t)r->du) {
+                const uint16_t *p =
+                    src + ((c->tpx + ((u & c->and_u) | c->or_u)) & (JBI_VRAM_W - 1)) * (uint32_t)n;
+
+                for (j = 0; j < n; ++j)
+                    line[i * n + j] = p[r->du > 0 ? j : n - 1 - j];
+            }
+            jbi_v16_store(line + texels * n,
+                          jbi_v16_set1(0)); /* what a last block reads past them */
+        } else if (d->depth != 0 && ty != line_ty) {
+            uint16_t uv[JBI_VRAM_W + 8], one[JBI_VRAM_W + 8];
+
+            rect_uv(uv, texels, u, r->du, v);
+            if (n == 1) {
+                fetch(c, uv, line, texels);
+            } else {
+                fetch(c, uv, one, texels);
+                for (i = 0; i < texels; ++i) /* eight at once, n of them kept */
+                    jbi_v16_store(line + i * n, jbi_v16_set1(one[i]));
+                jbi_v16_store(line + texels * n, jbi_v16_set1(0));
+            }
+            line_ty = ty;
         }
-        jbi_v16_store(line + texels * n, jbi_v16_set1(0)); /* what a last block reads past them */
-    } else if (d->depth != 0 && ty != *line_ty) {
-        uint16_t uv[JBI_VRAM_W + 8], one[JBI_VRAM_W + 8];
-
-        rect_uv(uv, texels, u, r->du, v);
-        if (n == 1) {
-            fetch(c, uv, line, texels);
-        } else {
-            fetch(c, uv, one, texels);
-            for (i = 0; i < texels; ++i) /* eight at once, n of them kept */
-                jbi_v16_store(line + i * n, jbi_v16_set1(one[i]));
-            jbi_v16_store(line + texels * n, jbi_v16_set1(0));
-        }
-        *line_ty = ty;
+        c->shade(c, NULL, line, c->dst + (size_t)y * (size_t)c->width, zrow, 0, d->x0, len);
     }
-    c->shade(c, NULL, line + sx0, c->dst + (size_t)y * (size_t)c->width, zrow, 0, d->x0, len);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1131,10 +1708,25 @@ static JBI_ALWAYS_INLINE void depths4(uint32_t *z, jbi_v32 v, int l, int frac)
     jbi_v32_store(z, jbi_v32_select(marked, jbi_v32_add(v, jbi_v32_set1(base)), old));
 }
 
+void jbi_vspan_zprepare(jbi_vdepth *v, const jbi_depth_rec *z, const jbi_persp *p)
+{
+    int drop;
+
+    v->n = 0;
+    if (jbi_depth_plane64(z, p, v->plane, &drop)) {
+        jbi_i128 n = jbi_w_value(z->n);
+        int sh = jbi_w_bitlen(n) - 40;
+
+        v->n = sh >= 0 ? jbi_w_shr_lo(n, sh) : jbi_w_lo(n) << -sh;
+        v->shift = z->c - sh + drop;
+    }
+}
+
 /* W at this row's origin and the start of the segment. b holds
    the last endpoint if the previous segment wrote depth. */
 typedef struct {
-    jbi_i128 origin, w;
+    jbi_i128 origin, w; /* general plane */
+    uint64_t wc, dx;    /* compact plane at x, step per segment */
     uint64_t n;
     int shift;
     int32_t b;
@@ -1142,17 +1734,22 @@ typedef struct {
 } ZSteps;
 
 static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_depth_rec *zr, const jbi_persp *zp,
-                                     int y, int xl)
+                                     const jbi_vdepth *v, int y, int xl)
 {
-    jbi_i128 row[JBI_PERSP_ATTRS + 1], n = jbi_w_value(zr->n);
-    int sh = jbi_w_bitlen(n) - 40;
+    jbi_i128 n;
+    int sh;
 
+    if (v != NULL && v->n) {
+        s->wc = v->plane[0] + (unsigned)xl * v->plane[1] + (unsigned)y * v->plane[2];
+        s->dx = v->plane[1] * (unsigned)zp->span;
+        return;
+    }
+    n = jbi_w_value(zr->n);
+    sh = jbi_w_bitlen(n) - 40;
     s->n = !jbi_w_pos(n) ? 0 : sh >= 0 ? jbi_w_shr_lo(n, sh) : jbi_w_lo(n) << -sh;
     s->shift = zr->c - sh - 31;
-    jbi_persp_row(zp, y, row);
-    s->origin = row[0];
-    s->w = jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], xl - zp->xa));
-    s->b = s->have = 0;
+    s->origin = jbi_w_add(zp->a[0], jbi_w_mul32(zp->gy[0], y - zp->ya));
+    s->w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xl - zp->xa));
 }
 
 /* jbi_depth_quot with the leading 40 bits of Zc taken once per row.
@@ -1177,33 +1774,60 @@ static JBI_ALWAYS_INLINE int32_t zeval(const ZSteps *s, const jbi_depth_rec *zr,
     return q < (uint64_t)zr->lo ? zr->lo : q > (uint64_t)zr->hi ? zr->hi : (int32_t)q;
 }
 
+/* As in depth_quot_w (draw.comp), 2^15 <= Zc / 2^(s+c) < 2^40
+   before rounding. Its remaining right shift is in [0, 24].
+   jbi_depth_plane64 leaves at least 40 bits of W, so its high
+   word is nonzero and its top bit gives the normalising shift. */
+static JBI_ALWAYS_INLINE int32_t compact_eval(const jbi_vdepth *v, const jbi_depth_rec *zr,
+                                              uint64_t w)
+{
+    int s = 2 + jbi_w_msb32((uint32_t)(w >> 32));
+    uint64_t q = jbi_w_udiv64((v->n >> (s + v->shift)) << 22, w >> s);
+
+    return q < (uint64_t)zr->lo ? zr->lo : q > (uint64_t)zr->hi ? zr->hi : (int32_t)q;
+}
+
 /* The next segment's start, except at the right edge where the
    endpoint is the last pixel itself. Both values are positive and
    below 2^31 (depth.h), so their difference fits a signed int. */
 static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const jbi_persp *zp,
-                                      int x0, int x1, int xr, int marks, int32_t *a,
-                                      int32_t *step, int short_span)
+                                      const jbi_vdepth *v, int x0, int x1, int xr, int marks,
+                                      int32_t *a, int32_t *step, int short_span)
 {
+    int compact = v != NULL && v->n;
+
     if (marks && !s->have)
-        s->b = zeval(s, zr, s->w);
+        s->b = compact ? compact_eval(v, zr, s->wc) : zeval(s, zr, s->w);
     s->have = marks;
     *a = s->b;
     if (x1 < xr) {
         int len = x1 - x0;
 
-        s->w = jbi_w_add(s->w, zp->gs[0]);
+        if (compact)
+            s->wc += s->dx;
+        else
+            s->w = jbi_w_add(s->w, zp->gs[0]);
         if (!marks)
             return;
-        s->b = zeval(s, zr, s->w);
+        s->b = compact ? compact_eval(v, zr, s->wc) : zeval(s, zr, s->w);
         if (short_span)
             *step = len == 8 ? (s->b - *a) / 8 : (s->b - *a) / 4;
         else
             *step = (s->b - *a) / len;
     } else if (marks) {
         int len = xr - 1 - x0;
-        jbi_i128 w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xr - 1 - zp->xa));
 
-        *step = len ? (zeval(s, zr, w) - *a) / len : 0;
+        if (!len) {
+            *step = 0;
+        } else if (compact) {
+            uint64_t w = s->wc + (unsigned)len * v->plane[1];
+
+            *step = (compact_eval(v, zr, w) - *a) / len;
+        } else {
+            jbi_i128 w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xr - 1 - zp->xa));
+
+            *step = (zeval(s, zr, w) - *a) / len;
+        }
     }
 }
 
@@ -1212,50 +1836,134 @@ static JBI_ALWAYS_INLINE void zsegment(ZSteps *s, const jbi_depth_rec *zr, const
    leading zeros per lane. Shift each positive v until its leading bit
    is bit 30, then drop seven bits, rounding ties to even. The sum fits
    uint32_t even when rounding carries into the next exponent. */
-static __attribute__((target("avx512f,avx512vl,avx512cd"))) void
-wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int y, int xl, int xr,
-          int end)
+static WIDE_Z JBI_ALWAYS_INLINE void wide_zstore(uint32_t *dst, __mmask8 marks, int32_t a,
+                                                 int32_t step, __m256i base)
+{
+    const __m256i one = _mm256_set1_epi32(1);
+    __m256i v, n, odd;
+
+    v = _mm256_mullo_epi32(_mm256_set1_epi32(step), _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0));
+    v = _mm256_add_epi32(v, _mm256_set1_epi32(a));
+    n = _mm256_lzcnt_epi32(v);
+    v = _mm256_sllv_epi32(v, _mm256_sub_epi32(n, one));
+    odd = _mm256_and_si256(_mm256_srli_epi32(v, 7), one);
+    v = _mm256_add_epi32(_mm256_add_epi32(v, _mm256_set1_epi32(63)), odd);
+    v = _mm256_add_epi32(_mm256_srli_epi32(v, 7), _mm256_slli_epi32(_mm256_sub_epi32(base, n), 23));
+    _mm256_mask_storeu_epi32(dst, marks, v);
+}
+
+static WIDE_Z void wide_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, const jbi_vdepth *vdepth,
+                             uint32_t *zrow, int y, int xl, int xr, int end)
 {
     const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - zr->frac);
-    const __m256i one = _mm256_set1_epi32(1);
     const int len = zp->span;
-    ZSteps s;
+    ZSteps s = {0};
 
-    zstart(&s, zr, zp, y, xl);
+    zstart(&s, zr, zp, vdepth, y, xl);
     for (int x = xl; x < end; x += len) {
         int m = end - x < len ? end - x : len;
         __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);
         __mmask8 marks = _mm256_cmpeq_epi32_mask(old, _mm256_set1_epi32(JBI_ZMARK));
         int32_t a, step;
-        __m256i v, n, odd;
 
-        zsegment(&s, zr, zp, x, x + len, xr, marks, &a, &step, 1);
+        zsegment(&s, zr, zp, vdepth, x, x + len, xr, marks, &a, &step, 1);
         if (!marks)
             continue;
-        v = _mm256_mullo_epi32(_mm256_set1_epi32(step), _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0));
-        v = _mm256_add_epi32(v, _mm256_set1_epi32(a));
-        n = _mm256_lzcnt_epi32(v);
-        v = _mm256_sllv_epi32(v, _mm256_sub_epi32(n, one));
-        odd = _mm256_and_si256(_mm256_srli_epi32(v, 7), one);
-        v = _mm256_add_epi32(_mm256_add_epi32(v, _mm256_set1_epi32(63)), odd);
-        v = _mm256_add_epi32(_mm256_srli_epi32(v, 7),
-                             _mm256_slli_epi32(_mm256_sub_epi32(base, n), 23));
-        _mm256_mask_storeu_epi32(zrow + x, marks, v);
+        wide_zstore(zrow + x, marks, a, step, base);
+    }
+}
+
+/* Endpoints already evaluated in a chunk. Depth can end part
+   way through a chunk, but the step uses the uncut segment. */
+static WIDE_Z void wide_zpoints(int zw, int frac, const int32_t *points, uint32_t *zrow, int xl,
+                                int xr, int npts, int len)
+{
+    const __m256i base = _mm256_set1_epi32(31 + 127 - 1 - frac);
+    int end = zw < xl + npts ? zw : xl + npts;
+
+    const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m512i segment = _mm512_srli_epi32(lane, len == 8 ? 3 : 2);
+    const __m512i i = _mm512_and_si512(lane, _mm512_set1_epi32(len - 1));
+
+    /* Two or four complete segments, each ending at the next
+       segment's first pixel. Add len - 1 for negative deltas to
+       make the arithmetic shift truncate towards zero. */
+    for (; xl + 16 <= end && xl + 16 < xr; xl += 16, points += len == 8 ? 2 : 4) {
+        __m512i old = _mm512_loadu_si512(zrow + xl);
+        __mmask16 marks = _mm512_cmpeq_epi32_mask(old, _mm512_set1_epi32(JBI_ZMARK));
+        __m128i a, b, delta, step;
+        __m512i v, first, d;
+
+        if (!marks)
+            continue;
+        a = len == 8 ? _mm_loadl_epi64((const __m128i *)(const void *)points)
+                     : _mm_loadu_si128((const __m128i *)(const void *)points);
+        b = len == 8 ? _mm_loadl_epi64((const __m128i *)(const void *)(points + 1))
+                     : _mm_loadu_si128((const __m128i *)(const void *)(points + 1));
+        delta = _mm_sub_epi32(b, a);
+        step = _mm_add_epi32(delta, _mm_srli_epi32(_mm_srai_epi32(delta, 31), len == 8 ? 29 : 30));
+        step = _mm_srai_epi32(step, len == 8 ? 3 : 2);
+        first = _mm512_permutexvar_epi32(segment, _mm512_castsi128_si512(a));
+        d = _mm512_permutexvar_epi32(segment, _mm512_castsi128_si512(step));
+        v = _mm512_add_epi32(first, _mm512_mullo_epi32(d, i));
+        v = wide_zbits(v, frac);
+        _mm512_mask_storeu_epi32(zrow + xl, marks, v);
+    }
+    for (int x = xl; x < end; x += len, ++points) {
+        int m = end - x < len ? end - x : len;
+        __m256i old = _mm256_maskz_loadu_epi32((1u << m) - 1, zrow + x);
+        __mmask8 marks = _mm256_cmpeq_epi32_mask(old, _mm256_set1_epi32(JBI_ZMARK));
+        int32_t a, step;
+
+        if (!marks)
+            continue;
+        a = points[0];
+        if (x + len < xr)
+            step = len == 8 ? (points[1] - a) / 8 : (points[1] - a) / 4;
+        else
+            step = xr - 1 > x ? (points[1] - a) / (xr - 1 - x) : 0;
+        wide_zstore(zrow + x, marks, a, step, base);
+    }
+}
+
+/* Long rows with compact planes use the same sixteen-pixel
+   conversion as the shared perspective path. Compute the endpoints
+   ahead of the stores. Even a segment cut by the depth window
+   takes its second value at the original uncut endpoint. */
+static WIDE_Z void compact_zrow(const jbi_depth_rec *zr, const jbi_vdepth *v,
+                                uint32_t *zrow, int y, int xl, int xr, int end, int len)
+{
+    uint64_t w = v->plane[0] + (unsigned)y * v->plane[2] + (unsigned)xl * v->plane[1];
+    uint64_t dx = v->plane[1] * (unsigned)len;
+    int32_t points[1 + JBI_VCHUNK / 4];
+    int32_t b = compact_eval(v, zr, w);
+
+    while (xl < end) {
+        int n = end - xl < JBI_VCHUNK ? end - xl : JBI_VCHUNK;
+        int j = 1;
+
+        points[0] = b;
+        for (int x = xl; x < xl + n; x += len) {
+            w += x + len < xr ? dx : v->plane[1] * (unsigned)(xr - x - 1);
+            points[j++] = b = compact_eval(v, zr, w);
+        }
+        wide_zpoints(end, zr->frac, points, zrow, xl, xr, n, len);
+        xl += n;
     }
 }
 #endif
 
 /*
- * jbi_zrow_resolve, four pixels at a time where a segment's values all have
- * one bit length, as their ends tell; a segment without a marked pixel (all
- * transparent or blended) costs no quotient. Reads and rewrites pixels up
- * to three past the row's part of the triangle, which are not marked and
- * the worker's own.
+ * jbi_zrow_resolve. AVX-512 converts up to sixteen pixels at a time.
+ * The general loop below converts four at once where the endpoints
+ * have the same bit length and skips quotients on unmarked segments.
+ * It can read and rewrite up to three pixels past the triangle, all
+ * unmarked and owned by this worker.
  */
-void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow, int zw, int y,
-                    int xl, int xr)
+void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, const jbi_vdepth *vdepth,
+                    uint32_t *zrow, int zw, int y, int xl, int xr)
 {
-    ZSteps zs;
+    ZSteps zs = {0};
     int x0, x1, x, len = zp->span, end = xr < zw ? xr : zw;
 
     if (len % 4 != 0 || zr->frac < JBI_DEPTH_FAST_LO || zr->frac > JBI_DEPTH_FAST_HI) {
@@ -1267,11 +1975,14 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
 #ifdef WIDE
     if ((len == 8 || len == 4) && __builtin_cpu_supports("avx512f") &&
         __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512cd")) {
-        wide_zrow(zr, zp, zrow, y, xl, xr, end);
+        if (vdepth != NULL && vdepth->n && end - xl >= 32)
+            compact_zrow(zr, vdepth, zrow, y, xl, xr, end, len);
+        else
+            wide_zrow(zr, zp, vdepth, zrow, y, xl, xr, end);
         return;
     }
 #endif
-    zstart(&zs, zr, zp, y, xl);
+    zstart(&zs, zr, zp, vdepth, y, xl);
     for (x0 = xl; x0 < end; x0 = x1) {
         int stop, marks = 0;
         int32_t a, step, last;
@@ -1290,7 +2001,7 @@ void jbi_vspan_zrow(const jbi_depth_rec *zr, const jbi_persp *zp, uint32_t *zrow
             for (x = x0; x < stop; ++x)
                 marks |= zrow[x] == JBI_ZMARK;
         }
-        zsegment(&zs, zr, zp, x0, x1, xr, marks, &a, &step, 0);
+        zsegment(&zs, zr, zp, vdepth, x0, x1, xr, marks, &a, &step, 0);
         if (!marks)
             continue;
         last = a + (x1 - 1 - x0) * step;

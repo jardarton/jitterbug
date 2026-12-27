@@ -199,6 +199,7 @@ enum {
     JBI_RM_WIDE = 1 << 6,       /* scaled triangle: values need 128 bits */
     JBI_RM_ZCONST = 1 << 7,     /* writes depth zbits (depth.h) */
     JBI_RM_ZINTERP = 1 << 8,    /* writes its depth record's (depth.h) */
+    JBI_RM_Q16 = 1 << 9,        /* scaled affine gradients under 2^11 */
 };
 
 /* What every record but a fill's starts with. 88 bytes. */
@@ -217,16 +218,17 @@ typedef struct jbi_rec_draw {
     uint32_t zbits;         /* with JBI_RM_ZCONST, the depth written */
 } jbi_rec_draw;
 
-/* A triangle at 1x. 384 bytes. */
+/* A triangle at 1x. 384 bytes. Both passes keep the bounds and
+   edges first: Vulkan packs affine planes directly after them. */
 typedef struct jbi_tri_rec {
     jbi_rec_draw d;
+    int32_t tx, ty, mx, my, bx, by; /* vertices sorted by y: top, mid, bot */
+    int32_t cross;    /* -1: mid is left of the long edge top-bot */
+    int32_t pad;
     int64_t start[5]; /* r, g, b, u, v at vertex 0 plus half, FRAC bits */
     int64_t dx[5];    /* their gradients per pixel along x, FRAC bits */
     int64_t dy[5];    /* along y */
     int32_t ax, ay;   /* vertex 0 */
-    int32_t tx, ty, mx, my, bx, by; /* vertices sorted by y: top, mid, bot */
-    int32_t cross;    /* -1: mid is left of the long edge top-bot */
-    int32_t pad;
     jbi_persp_rec persp; /* with JBI_RM_PERSP */
 } jbi_tri_rec;
 
@@ -234,12 +236,12 @@ typedef struct jbi_tri_rec {
    pixels. */
 typedef struct jbi_htri_rec {
     jbi_rec_draw d;
-    jbi_w128 sx[5], sy[5]; /* steps of r, g, b, u, v per scaled pixel, HF */
-    int64_t lo[5], hi[5];  /* the ranges values are held to, HF */
-    int32_t ax, ay;
     int32_t tx, ty, mx, my, bx, by;
     int32_t cross;
     int32_t n;     /* the scale */
+    jbi_w128 sx[5], sy[5]; /* steps of r, g, b, u, v per scaled pixel, HF */
+    int64_t lo[5], hi[5];  /* the ranges values are held to, HF */
+    int32_t ax, ay;
     int32_t a0[5]; /* vertex 0's r, g, b, u, v */
     int32_t pad;
     jbi_persp_rec persp;
@@ -297,11 +299,26 @@ typedef struct jbi_pass {
     int dither;     /* dithering on in this pass */
     int persp;      /* JBI_F_PERSP drawn perspective-correct (always scaled) */
     int persp_span; /* pixels between exact perspective values */
-    const uint16_t *palettes; /* the palette pool jbi_tex_source.clut is in */
+    const uint16_t *palettes; /* pool containing clut, or NULL to ignore the pointer */
 } jbi_pass;
 
+static inline int jbi_too_far(const jbi_vertex *a, const jbi_vertex *b)
+{
+    int dx = a->x - b->x, dy = a->y - b->y;
+    return dx > 1023 || dx < -1023 || dy > 511 || dy < -511;
+}
+
 int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps);
+/* Only the scaled bounds and edges, for jbi_htri_span in edge.h.
+   Return the signed double area or zero if rejected. */
+int64_t jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n);
 int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps);
+/* As jbi_rec_htri for immediate drawing. Only the selected
+   interpolation fields are defined. Use jbi_rec_htri when storing
+   or comparing a complete record (soft/reuse.c). Pass zero for
+   area to build from scratch. A nonzero area from jbi_htri_shape
+   reuses its bounds and fields tx through n in r. */
+int jbi_rec_htri_draw(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps, int64_t area);
 int jbi_rec_rect(jbi_rect_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_line(jbi_line_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_hline(jbi_hline_rec *r, const jbi_prim *p, const jbi_pass *ps);

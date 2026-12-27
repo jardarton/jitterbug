@@ -4,7 +4,9 @@
 // columns at the plane's scale (pc.zw pixels a row, the shader's own push
 // constant) by all of its rows, a binary32's bits a pixel. Written only:
 // nothing reads it while drawing, so a dispatch's writes of it need no
-// order but each pixel's own (one owner, records in order). Another
+// order but each pixel's own. In draw.comp's shared rows the owner
+// can change between records. The workgroup keeps each pixel's last
+// written depth and stores it once at the end of the dispatch. Another
 // declaration of binding 1 beside texture.glsl's and scratch.glsl's, of
 // the same storage buffer, which Vulkan allows (the words they use never
 // meet).

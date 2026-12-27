@@ -19,6 +19,7 @@
  * options existed, so it draws exactly as then.
  */
 #include "api/api.h"
+#include "core/compiler.h"
 
 static int source_enabled(void *user)
 {
@@ -86,10 +87,8 @@ static int bad_register(jb_context *jb, const char *fn, int reg)
     return 1;
 }
 
-jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value)
+static JBI_NOINLINE jb_result write_other(jb_context *jb, int reg, uint32_t value)
 {
-    if (jb == NULL)
-        return JB_ERROR_INVALID_ARGUMENT;
     if (bad_register(jb, "jb_gte_write", reg))
         return JB_ERROR_INVALID_ARGUMENT;
     if (reg < 32)
@@ -99,13 +98,41 @@ jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value)
     return JB_OK;
 }
 
-uint32_t JB_CALL jb_gte_read(jb_context *jb, int reg)
+jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value)
 {
-    if (jb == NULL || bad_register(jb, "jb_gte_read", reg))
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    /* Below SXYP each write is a store with at most a change of
+       width. SZ0..3 all take the low half. Keep these ranges
+       separate so neither needs the full switch. */
+    if ((unsigned)reg < JBI_GTE_SXYP) {
+        jbi_gte_write_data(&jb->api->gte, reg, value);
+        return JB_OK;
+    }
+    if ((unsigned)reg - JBI_GTE_SZ0 <= JBI_GTE_SZ3 - JBI_GTE_SZ0) {
+        jbi_gte_write_data(&jb->api->gte, reg, value);
+        return JB_OK;
+    }
+    return write_other(jb, reg, value);
+}
+
+static JBI_NOINLINE uint32_t read_other(jb_context *jb, int reg)
+{
+    if (bad_register(jb, "jb_gte_read", reg))
         return 0;
     if (reg < 32)
         return jbi_gte_read_data(&jb->api->gte, reg);
     return jbi_gte_read_ctrl(&jb->api->gte, reg - 32);
+}
+
+uint32_t JB_CALL jb_gte_read(jb_context *jb, int reg)
+{
+    if (jb == NULL)
+        return 0;
+    /* Below IRGB only the SXYP alias needs handling. */
+    if ((unsigned)reg < JBI_GTE_IRGB)
+        return jbi_gte_read_data(&jb->api->gte, reg);
+    return read_other(jb, reg);
 }
 
 /* The command numbers (bits 0-5) psx-spx documents. */

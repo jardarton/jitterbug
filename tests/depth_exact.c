@@ -12,7 +12,9 @@
  *             scales 1 to 8) with depths log-uniform in 1..2^24 - 1 and
  *             (near, near, far) and (far, far, near): at covered points
  *             the record form (jbi_depth_rec_m, a shader's) and the planes
- *             (jbi_persp_planes, soft's) give the same M, and v 2^-(22 - c)
+ *             (jbi_depth_plane, soft's) give the same M, its compact
+ *             form (jbi_depth_plane64) keeps the normalised value
+ *             and shift, and v 2^-(22 - c)
  *             is within depth.h's bound of the exact Zc / M (evaluated in
  *             double, whose error is far smaller); equal depths whose
  *             depth / 2^c is whole give it exactly
@@ -183,6 +185,8 @@ static void triangle_test(long long points)
         jbi_depth_rec r;
         jbi_persp pp;
         double D, zc;
+        u64 plane[3];
+        int compact, drop;
 
         ++tries;
         for (i = 0; i < 3; ++i) {
@@ -205,7 +209,8 @@ static void triangle_test(long long points)
             zq[1] = zq[2] = zq[0];
         if (!jbi_depth_rec_setup(&r, X, Y, zq, 8, 8))
             continue;
-        jbi_persp_planes(&pp, &r.w);
+        jbi_depth_plane(&pp, &r);
+        compact = jbi_depth_plane64(&r, &pp, plane, &drop);
         zmin = zmax = zq[0];
         for (i = 1; i < 3; ++i) {
             zmin = zq[i] < zmin ? zq[i] : zmin;
@@ -238,6 +243,16 @@ static void triangle_test(long long points)
                 fail("triangle", detail);
                 continue;
             }
+            if (compact) {
+                u64 w = plane[0] + plane[1] * (u64)px + plane[2] * (u64)py;
+                int bits = jbi_depth_bitlen64(w);
+                int s = jbi_w_bitlen(m) - 31;
+                u64 mn = s >= 0 ? jbi_w_shr_lo(m, s) : jbi_w_lo(m) << -s;
+
+                ++checks;
+                if (bits < 40 || bits - 31 + drop != s || w >> (bits - 31) != mn)
+                    fail("triangle", "compact depth plane changed the normalisation");
+            }
             v = jbi_depth_eval(&r, m);
             {
                 jbi_w128 w = jbi_w_words(m);
@@ -266,6 +281,37 @@ static void triangle_test(long long points)
     }
     if (done < points)
         fail("triangle", "too few covered points");
+}
+
+/* Test both windings at every possible common W shift. A similar
+   magnitude is insufficient, as is matching only two of the weights. */
+static void share_test(void)
+{
+    for (int k = 0; k < 48; ++k) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            jbi_persp_rec p = {0};
+            jbi_depth_rec z = {0};
+
+            for (int i = 0; i < 3; ++i) {
+                p.zeta[i] = sign;
+                z.w.zeta[i] = sign * ((i64)1 << k);
+            }
+            ++checks;
+            if (jbi_depth_share_shift(&z, &p) != k)
+                fail("depth share", "missed an exact factor");
+            for (int i = 0; i < 3; ++i) {
+                ++checks;
+                z.w.zeta[i] += sign;
+                if (jbi_depth_share_shift(&z, &p) >= 0)
+                    fail("depth share", "accepted a different weight");
+                z.w.zeta[i] -= sign;
+            }
+            ++checks;
+            ++z.w.ddy[1];
+            if (jbi_depth_share_shift(&z, &p) >= 0)
+                fail("depth share", "accepted a different plane");
+        }
+    }
 }
 
 static void line_test(void)
@@ -308,6 +354,7 @@ int main(int argc, char **argv)
         seed = strtoull(argv[2], NULL, 0) | 1;
     bits_test();
     triangle_test(points);
+    share_test();
     line_test();
     printf("depth_exact: %lld checks, %lld failures\n", checks, failures);
     return failures != 0;

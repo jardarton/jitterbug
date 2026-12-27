@@ -741,6 +741,18 @@ static void range_ends(void)
         check("8-bit poly with that CLUT position", jb_prim_poly(a, &q),
               JB_ERROR_INVALID_ARGUMENT);
     }
+    /* Later failures in this call must leave the first diagnostic intact. */
+    {
+        jb_poly bad = {0};
+
+        bad.vertices = 3;
+        bad.v[0].x = -1025;
+        bad.v[0].y = 1024;
+        bad.v[1].x = 1024;
+        check("several invalid coordinates", jb_prim_poly(a, &bad), JB_ERROR_INVALID_ARGUMENT);
+        check("reports the first coordinate", strstr(jb_error_string(a), "v[0].x -1025") != NULL,
+              1);
+    }
     compare_vram(a, b, "range ends: VRAM");
     check("range ends: GPUSTAT", jb_gpustat(a), jb_gpustat(b));
     jb_destroy(a);

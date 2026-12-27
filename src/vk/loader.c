@@ -504,16 +504,16 @@ static int suitable(jbi_vk_device *d, const jbi_allocator *alloc, VkPhysicalDevi
        copy and replicate shaders dispatch a row of workgroups per row of
        a plane (up to 512 x 8), as does scanout.comp a row of the frame,
        average.comp a workgroup per 1x tile (512) in x, draw.comp one per
-       bin with records (up to JBI_VK_BINS, 32768) in x and up to 64 for
-       each in y, and snapshot.comp a workgroup per snapshot of a run (up
+       bin with records (up to JBI_VK_BINS, 32768) in y and up to 128 for
+       each in x, and snapshot.comp a workgroup per snapshot of a run (up
        to JBI_VK_SNAPS_MAX, 4096) in x. Vulkan
        guarantees all of it (65535 each way); a broken driver is told apart
        here. */
     if (props->limits.maxStorageBufferRange < (2u << 20) ||
         props->limits.maxPerStageDescriptorStorageBuffers < 4 ||
         props->limits.maxDescriptorSetStorageBuffers < 4 ||
-        props->limits.maxComputeWorkGroupCount[0] < 32768 ||
-        props->limits.maxComputeWorkGroupCount[1] < 512 * 8 ||
+        props->limits.maxComputeWorkGroupCount[0] < 4096 ||
+        props->limits.maxComputeWorkGroupCount[1] < 32768 ||
         props->limits.maxPushConstantsSize < 128) {
         *why = "the limits Vulkan guarantees";
         return 0;
@@ -1075,9 +1075,9 @@ static int memory_type(const jbi_vk_device *d, uint32_t bits, VkMemoryPropertyFl
     return -1;
 }
 
-int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
+static int buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
                          VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
-                         VkMemoryPropertyFlags preferred)
+                         VkMemoryPropertyFlags preferred, int scanout)
 {
     VkBufferCreateInfo info;
     VkMemoryRequirements req;
@@ -1097,7 +1097,19 @@ int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
         return jbi_vk_result(r);
     }
     d->vk.GetBufferMemoryRequirements(d->device, b->buf, &req);
-    type = memory_type(d, req.memoryTypeBits, required, preferred);
+    type = -1;
+    if (scanout && d->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+        /* A shared-memory GPU may put its cacheable heap outside
+           DEVICE_LOCAL even when both use the same physical RAM. */
+        VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                     VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+
+        type = memory_type(d, req.memoryTypeBits, host, preferred);
+    }
+    int direct = type >= 0;
+
+    if (!direct)
+        type = memory_type(d, req.memoryTypeBits, required, preferred);
     if (type < 0) {
         jbi_vk_log(d, "jitterbug: no Vulkan memory type for a buffer of %llu bytes",
                    (unsigned long long)size);
@@ -1115,10 +1127,14 @@ int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
         b->mem = VK_NULL_HANDLE;
     if (r == VK_SUCCESS)
         r = JBI_VK_TRY(d, BindBufferMemory, d->device, b->buf, b->mem, 0);
-    if (r == VK_SUCCESS && (required & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+    if (r == VK_SUCCESS && (direct || (required & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))) {
         r = JBI_VK_TRY(d, MapMemory, d->device, b->mem, 0, VK_WHOLE_SIZE, 0, &b->map);
         if (r != VK_SUCCESS)
             b->map = NULL;
+        /* A plane is usable through the ordinary scanout shader
+           even if its optional host mapping was refused. */
+        if (direct && r == VK_ERROR_MEMORY_MAP_FAILED)
+            r = VK_SUCCESS;
     }
     if (r != VK_SUCCESS) {
         jbi_vk_buffer_destroy(d, b);
@@ -1130,6 +1146,19 @@ int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
         !d->noncoherent &&
         (d->mem.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     return JBI_VK_OK;
+}
+
+int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
+                         VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
+                         VkMemoryPropertyFlags preferred)
+{
+    return buffer_create(d, b, size, usage, required, preferred, 0);
+}
+
+int jbi_vk_plane_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
+                        VkBufferUsageFlags usage, int scanout)
+{
+    return buffer_create(d, b, size, usage, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, scanout);
 }
 
 void jbi_vk_buffer_destroy(jbi_vk_device *d, jbi_vk_buffer *b)

@@ -8,8 +8,8 @@
 
 #include "vk/vk_state.h"
 
-/* draw.comp, a module for each of its pipelines, with that pipeline's code
-   alone (JB_SCALED, JB_PERSP, JB_DEPTH_EXPORT: draw.comp). */
+/* draw.comp's modules (JB_SCALED, JB_PERSP, JB_DEPTH_EXPORT).
+   The narrow pipelines specialise the ordinary perspective modules. */
 static const uint32_t spv_draw_1x[] = {
 #include "draw_1x.spv.inc"
 };
@@ -56,9 +56,9 @@ static const uint32_t spv_scanout[] = {
 #include "scanout.spv.inc"
 };
 
-/* draw.comp's specialisation constants (its constant_ids 0 to 2). */
+/* draw.comp's specialisation constants (its constant_ids 0 to 5). */
 typedef struct {
-    VkBool32 force_wide, px_shared, depth_share;
+    VkBool32 force_wide, px_shared, depth_share, word_texels, short_steps, narrow;
 } draw_spec;
 
 /*
@@ -71,16 +71,19 @@ typedef struct {
  * DEPTH_SHARE, whether a DEPTH pipeline may take a triangle's depths from
  * its W plane: always, but in the 1x pass on a CPU device, where
  * lavapipe's LLVM miscompiled that pipeline with it for some x86 CPUs
- * (draw.comp). A module that leaves a constant unused ignores it (Vulkan
- * ignores a map entry whose ID a module has not). *call: the Vulkan call
- * that failed, if one did.
+ * (draw.comp). WORD_TEXELS enables direct word addressing for texture
+ * fetches on GPUs (texture.glsl). SHORT_SPAN enables Q24 steps
+ * (persp.glsl). NARROW skips wide perspective math and serial draws
+ * in tiled passes which need neither. Vulkan ignores map entries for IDs
+ * absent from the module. On failure, *call names the failed Vulkan call.
  */
 static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint32_t *code,
                          size_t bytes, const draw_spec *spec, VkPipeline *out, const char **call)
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
-    VkSpecializationMapEntry entries[3];
+    enum { CONSTANTS = sizeof(draw_spec) / sizeof(VkBool32) };
+    VkSpecializationMapEntry entries[CONSTANTS];
     VkSpecializationInfo special;
     VkShaderModule m;
     VkResult r;
@@ -101,12 +104,12 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
     info.stage.module = m;
     info.stage.pName = "main";
     if (spec != NULL) {
-        for (uint32_t i = 0; i < 3; ++i) {
+        for (uint32_t i = 0; i < CONSTANTS; ++i) {
             entries[i].constantID = i;
             entries[i].offset = i * (uint32_t)sizeof(VkBool32);
             entries[i].size = sizeof(VkBool32);
         }
-        special.mapEntryCount = 3;
+        special.mapEntryCount = CONSTANTS;
         special.pMapEntries = entries;
         special.dataSize = sizeof *spec;
         special.pData = spec;
@@ -120,9 +123,16 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
     return r;
 }
 
+static int scaled_draw(int i)
+{
+    if (i >= JBI_VK_PIPE_DRAW_1X && i <= JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
+        return ((i - JBI_VK_PIPE_DRAW_1X) & 2) != 0;
+    return i == JBI_VK_PIPE_NARROW_SCALED;
+}
+
 /* Pipeline i, if it is not made yet: JBI_VK_OK or why not (logged). */
 static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, int px_shared,
-                   int i, VkPipeline *out)
+                   int short_steps, int i, VkPipeline *out)
 {
     /* On the stack: a static table of pointers (or a switch the compiler
        makes one of) would be relocated data, which the library keeps
@@ -140,6 +150,8 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         [JBI_VK_PIPE_DRAW_SCALED_Z] = {spv_draw_scaled_z, sizeof spv_draw_scaled_z},
         [JBI_VK_PIPE_DRAW_SCALED_PERSP_Z] = {spv_draw_scaled_persp_z,
                                              sizeof spv_draw_scaled_persp_z},
+        [JBI_VK_PIPE_NARROW_1X] = {spv_draw_1x_persp, sizeof spv_draw_1x_persp},
+        [JBI_VK_PIPE_NARROW_SCALED] = {spv_draw_scaled_persp, sizeof spv_draw_scaled_persp},
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
         [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
         [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},
@@ -148,45 +160,57 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         [JBI_VK_PIPE_SNAPSHOT] = {spv_snapshot, sizeof spv_snapshot},
         [JBI_VK_PIPE_SCANOUT] = {spv_scanout, sizeof spv_scanout},
     };
-    int draw = i - JBI_VK_PIPE_DRAW_1X, scaled = (draw & 2) != 0;
+    int draw = i - JBI_VK_PIPE_DRAW_1X;
     const char *call = "";
     draw_spec spec;
     VkResult r;
 
     if (*out != VK_NULL_HANDLE)
         return JBI_VK_OK;
+    spec.narrow = i == JBI_VK_PIPE_NARROW_1X || i == JBI_VK_PIPE_NARROW_SCALED;
+    spec.short_steps = short_steps ? VK_TRUE : VK_FALSE;
     spec.force_wide = force_wide ? VK_TRUE : VK_FALSE;
-    spec.px_shared =
-        px_shared || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
-    spec.depth_share =
-        scaled || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
+    spec.px_shared = jbi_vk_px_shared(dev, px_shared) ? VK_TRUE : VK_FALSE;
+    spec.depth_share = jbi_vk_can_share_depth(dev, scaled_draw(i)) ? VK_TRUE : VK_FALSE;
+    spec.word_texels = dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     r = pipeline(dev, layout, shaders[i].code, shaders[i].bytes,
-                 draw >= 0 && draw < 8 ? &spec : NULL, out, &call);
+                 draw >= 0 ? &spec : NULL, out, &call);
     if (r == VK_SUCCESS)
         return JBI_VK_OK;
     jbi_vk_log(dev, "jitterbug: %s failed for a Vulkan compute pipeline (%d)", call, (int)r);
     return jbi_vk_result(r);
 }
 
+static int short_span(const jbi_vk *s, int i)
+{
+    if (i == JBI_VK_PIPE_DRAW_SCALED_PERSP || i == JBI_VK_PIPE_DRAW_SCALED_PERSP_Z ||
+        i == JBI_VK_PIPE_NARROW_SCALED)
+        return s->persp_span <= 8;
+    return s->persp_span_1x <= 4 &&
+           (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_1X_PERSP_Z ||
+            i == JBI_VK_PIPE_NARROW_1X);
+}
+
 static int make(jbi_vk *s, int i)
 {
-    return make_on(&s->dev, s->layout, s->force_wide, s->px_shared, i, &s->pipes[i]);
+    return make_on(&s->dev, s->layout, s->force_wide, s->px_shared, short_span(s, i), i,
+                   &s->pipes[i]);
 }
 
 /*
  * When each pipeline is made. draw.comp's are large (50 to 135 KB of
  * SPIR-V each), and take a driver 0.02 to 0.3 s apiece on the integrated
  * Radeon (radv, its shader cache cold; a few milliseconds from the cache)
- * and on lavapipe. Each has a module of its own, not one module with
- * specialisation constants for its variant: a driver turns a whole module
- * into its own code before it drops what constants rule out, which took
- * twice as long. All the pipelines a scale can draw with are made before
+ * and on lavapipe. Separate modules for scale, perspective and depth
+ * halve compilation time as a driver translates the whole module before
+ * dropping what constants rule out. The narrow pipelines reuse the two
+ * perspective modules without depth. All a scale can draw with are made before
  * anything draws at it, so that no draw waits for one (a stall a game
  * would see mid-frame) and none can fail once a context is made at its
- * scale: creation makes the small shaders and the 1x pass's two, and above
- * 1x the scaled pass's two as well (jbi_vk_pipelines_create: a failure is
+ * scale: creation makes the small shaders and the 1x pipelines, and above
+ * 1x the scaled pass's pipelines too (jbi_vk_pipelines_create: a failure is
  * jb_create's, out of memory or unsupported, as for any of creation's
- * calls), and a change of scale makes the scaled pass's two if they are
+ * calls), and a change of scale makes the scaled pipelines if they are
  * not made yet, before it changes anything (jbi_vk_pipelines_scaled, from
  * scaled.c: a failure is a scale refused, the old scale and picture kept,
  * as for its plane). Each is kept until the backend goes (at 1x again
@@ -199,7 +223,9 @@ int jbi_vk_pipelines_create(jbi_vk *s, int scaled)
     for (int i = 0; i < JBI_VK_PIPES; ++i) {
         int r;
 
-        if (!scaled && (i == JBI_VK_PIPE_DRAW_SCALED || i == JBI_VK_PIPE_DRAW_SCALED_PERSP))
+        if (i >= JBI_VK_PIPE_NARROW_1X && !jbi_vk_specialized_draws(s))
+            continue;
+        if (!scaled && scaled_draw(i))
             continue; /* by a change of scale, if one comes */
         if (i >= JBI_VK_PIPE_DRAW_1X_Z && i <= JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
             continue; /* by depth export, if it is turned on */
@@ -218,6 +244,8 @@ int jbi_vk_pipelines_scaled(jbi_vk *s)
         return JBI_VK_OK;
     r = make(s, JBI_VK_PIPE_DRAW_SCALED);
     r = r == JBI_VK_OK ? make(s, JBI_VK_PIPE_DRAW_SCALED_PERSP) : r;
+    if (r == JBI_VK_OK && jbi_vk_specialized_draws(s))
+        r = make(s, JBI_VK_PIPE_NARROW_SCALED);
     /* with depth export on, its pipelines of the scaled pass too */
     return r == JBI_VK_OK && s->zwin > 0 ? jbi_vk_pipelines_depth(s, 1) : r;
 }
@@ -243,12 +271,12 @@ VkPipeline jbi_vk_pipeline_get(jbi_vk *s, int pipe)
         return s->pipes[pipe];
     if (s->shared == NULL)
         return VK_NULL_HANDLE;
-    variant = (s->force_wide ? 1 : 0) | (s->px_shared ? 2 : 0);
+    variant = (s->force_wide ? 1 : 0) | (s->px_shared ? 2 : 0) | (short_span(s, pipe) ? 4 : 0);
     jbi_vk_shared_lock(s->shared);
     slot = jbi_vk_shared_pipe_slot(s->shared, variant, pipe);
     if (*slot == VK_NULL_HANDLE)
         (void)make_on(jbi_vk_shared_device(s->shared), jbi_vk_shared_layout(s->shared),
-                      s->force_wide, s->px_shared, pipe, slot);
+                      s->force_wide, s->px_shared, short_span(s, pipe), pipe, slot);
     p = *slot;
     jbi_vk_shared_unlock(s->shared);
     if (p == VK_NULL_HANDLE)

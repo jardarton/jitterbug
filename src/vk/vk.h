@@ -109,7 +109,7 @@ typedef struct jbi_vk_options {
     /* Tests only: nonzero, every affine scaled triangle is drawn by the
        128-bit route, as if its record were JBI_RM_WIDE (draw.comp's
        FORCE_WIDE; raster_hires.c's JBI_HIRES_FORCE_WIDE in software), so
-       that the 64-bit route the rest take can be compared with it on the
+       that the compact route can be compared with it on the
        device (backend_select.h, vk-wide). A perspective-correct one
        (JBI_RM_PERSP) takes neither route, forced or not. */
     int force_wide;
@@ -196,6 +196,8 @@ jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
  */
 struct jb_backend_request;
 void jbi_vk_request(struct jb_backend_request *req, const jbi_vk_options *opt);
+/* The optional synchronous frame in cached device memory (config.h). */
+const uint8_t *jbi_vk_frame_view(jbi_backend *b, int x, int y, int w, int h, unsigned opaque);
 
 /*
  * jb_vulkan_devices (include/jitterbug_vk.h; entry.c) with options: opt's

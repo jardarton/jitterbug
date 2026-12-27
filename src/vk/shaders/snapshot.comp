@@ -19,7 +19,9 @@
 #include "vram.glsl"
 #include "bindings.glsl"
 
-layout(local_size_x = 128) in;
+// A 4-bit CLUT fills just eight words. Let a smaller group copy
+// the 128 words of an 8-bit CLUT in two iterations.
+layout(local_size_x = 64) in;
 
 layout(set = 0, binding = 1, std430) buffer Pool { uint pool[]; };
 
@@ -36,9 +38,15 @@ void main()
     uint e = pc.at + 4u * k;
     uint slot = staging[e], n = staging[e + 1u], xy = staging[e + 2u], first = staging[e + 3u];
     uint x = xy & 0xffffu, row = (xy >> 16) * WORDS_W;
+    // Aligned palettes replace both halves of every pool word. Wrap
+    // the source within the same row, including on an 8-bit CLUT.
+    if (((slot | n | x) & 1u) == 0u) {
+        for (uint i = gl_LocalInvocationID.x; i < (n >> 1); i += gl_WorkGroupSize.x)
+            pool[(slot >> 1) + i] = vram[row + (((x >> 1) + i) & (WORDS_W - 1u))];
+        return;
+    }
     uint w1 = (slot + n - 1u) >> 1;
-
-    for (uint w = (slot >> 1) + gl_LocalInvocationID.x; w <= w1; w += 128u) {
+    for (uint w = (slot >> 1) + gl_LocalInvocationID.x; w <= w1; w += gl_WorkGroupSize.x) {
         uint word = pool[w], out_word = word;
 
         for (uint hw = 0u; hw < 2u; ++hw) {

@@ -175,6 +175,19 @@ typedef struct jbi_subpixel {
     unsigned skip;
 } jbi_subpixel;
 
+/* A decoded polygon, from either GP0 words or a checked jb_poly.
+   Apply its page and blend changes to ctx->draw before drawing.
+   v includes the drawing offset, xyw retains each original position
+   word for the precise source. sp replaces the source as below. */
+typedef struct jbi_polygon {
+    int verts, flags;
+    int clut_x, clut_y;
+    uint32_t xyw[4];
+    jbi_vertex v[4];
+} jbi_polygon;
+
+void jbi_draw_polygon(jb_context *ctx, const jbi_polygon *poly, const jbi_subpixel *sp);
+
 /*
  * jbi_gp0 with sub-pixel data for the polygon or single line in words
  * (the precise source is not asked). words must be one such command

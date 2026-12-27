@@ -271,6 +271,7 @@ int main(void)
             ha.palettes = palette;
             ha.zplane = NULL;
             ha.zw = 0;
+            ha.top = ha.end = 0;
             hb = ha;
             hb.pix = pb;
             for (t = 0; t < PER_SET; ++t) {

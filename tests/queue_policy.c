@@ -933,6 +933,24 @@ static void test_draw_pool(void)
 static void test_wrap(void)
 {
     jbi_policy pol;
+    jbi_tiles tiles = {{0}};
+
+    jbi_tiles_mark(&tiles, -1, -1, 33, 33);
+    jbi_tiles_mark(&tiles, 64, 64, 0, 16);
+    jbi_tiles_mark(&tiles, 64, 64, 16, 0);
+    add_tiles("", &tiles);
+    expect("negative origin and empty marks", "{0,0 31,0 0,15 31,15}");
+
+    /* Both ends land in the starting tile after crossing each edge.
+       Every tile has at least one pixel inside the rectangle. */
+    memset(&tiles, 0, sizeof tiles);
+    jbi_tiles_mark(&tiles, 18, 18, JBI_VRAM_W - 2, JBI_VRAM_H - 2);
+    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
+        if (tiles.row[r] != UINT32_MAX) {
+            ++failures;
+            printf("FAIL wrapped rectangle missed tiles on row %d\n", r);
+        }
+    }
 
     init(&pol, QUEUE, 1, 0, 1, POOL);
     submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 960, 400));
@@ -943,6 +961,15 @@ static void test_wrap(void)
     submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 960, 401));
     expect("wrap: the wrapped part's tiles are read",
            "queue flush3 move256>0:16 snap960,401:256@16/64 queue@16");
+
+    /* A sprite writing over its wrapped palette only samples itself
+       if it uses the live entries while drawing. */
+    init(&pol, QUEUE, 1, 0, 1, POOL);
+    submit(&pol, sprite(0, 400, 16, 16, 8, 64, 0, 960, 400));
+    expect("snapshot before drawing over the CLUT", "snap960,400:256@0/64 queue@0");
+    jbi_policy_set_clut_cache(&pol, 0);
+    submit(&pol, sprite(0, 400, 16, 16, 8, 64, 0, 960, 400));
+    expect("live reads while drawing over the CLUT", "flush1 alone");
 }
 
 static void test_queue(void)

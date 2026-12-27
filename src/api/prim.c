@@ -2,13 +2,13 @@
  * jb_prim_* and the drawing-state calls (include/jitterbug.h, Drawing).
  *
  * Every call checks all of its arguments first (the range rule: each must
- * fit the field of the GP0 words that carries it), then builds those words
- * and hands each command to jbi_api_command, which is what jb_gp0 does with
- * a complete command. So a call draws exactly what its words draw through
- * jb_gp0, and a refused call sends nothing.
+ * fit the field of the GP0 words that carries it). A refused call sends
+ * nothing. Checked polygons go straight to the core's decoded polygon
+ * path. Other commands go through jbi_api_command or jbi_gp0_subpixel.
+ * Either way a call draws exactly what its words draw through jb_gp0.
  *
- * The checks and the words are separate functions (jbi_check_*,
- * jbi_emit_*, api.h), which the recorded primitives use too (record.c): a
+ * The checks and emitters are separate functions (jbi_check_*,
+ * jbi_emit_*, api.h), which recorded primitives use too (record.c). A
  * record is checked when it is recorded and drawn later by the same
  * emitter, so it draws what the call would have drawn then. An emitter may
  * be given sub-pixel data for its polygon or line, which takes the place
@@ -16,7 +16,7 @@
  *
  * The draw mode's word, GP0(E1h), is rebuilt from the context's drawing
  * state (draw_mode_word) where a call must change part of it: the blend
- * mode of an untextured primitive that blends, and the page, depth, blend
+ * mode of a blending line or untextured rectangle, and the page, depth, blend
  * mode and flips of a textured rectangle, all of which the console takes
  * from the draw mode. The state keeps every E1h bit that has an effect
  * (0-10, 12, 13), so the rebuilt word changes nothing else. Bit 11 is
@@ -25,8 +25,8 @@
  * word keeps the stored bit in every case. The rebuilt word has bit 11
  * clear and send_draw_mode puts the stored bit back after it: a
  * helper-only update, unlike the same word sent through jb_gp0, which
- * stores 0 (include/jitterbug.h, jb_gp1 09h). A textured jb_prim_poly's
- * page is sent as it is, bit 11 clear, so it stores 0 as through jb_gp0.
+ * stores 0 (include/jitterbug.h, jb_gp1 09h). jbi_emit_poly applies
+ * these changes directly, including bit 11 of a textured polygon.
  * jb_set_dither changes only the dither field and sends nothing.
  *
  * Nothing here allocates.
@@ -34,8 +34,7 @@
 #include <stdio.h>
 
 #include "api/api.h"
-
-enum { MAX_WORDS = 12 }; /* a textured Gouraud quad */
+#include "core/compiler.h"
 
 typedef struct {
     jb_context *jb;
@@ -43,12 +42,14 @@ typedef struct {
     jb_result r; /* JB_OK until a check fails; the first failure is kept */
 } checker;
 
-static void range(checker *c, const char *what, int index, long long v, long long lo,
-                  long long hi)
+/* Keep the vertex loop's range checks small. Only a failed check
+   needs the diagnostic buffer or the result of previous checks. */
+static JBI_NOINLINE void range_error(checker *c, const char *what, int index, long long v,
+                                     long long lo, long long hi)
 {
     char name[48];
 
-    if (c->r != JB_OK || (v >= lo && v <= hi))
+    if (c->r != JB_OK)
         return;
     if (index >= 0)
         snprintf(name, sizeof name, "v[%d].%s", index, what);
@@ -56,6 +57,13 @@ static void range(checker *c, const char *what, int index, long long v, long lon
         snprintf(name, sizeof name, "%s", what);
     c->r = jbi_api_fail(c->jb, JB_ERROR_INVALID_ARGUMENT, "%s: %s %lld is outside %lld..%lld",
                         c->fn, name, v, lo, hi);
+}
+
+static void range(checker *c, const char *what, int index, long long v, long long lo,
+                  long long hi)
+{
+    if (v < lo || v > hi)
+        range_error(c, what, index, v, lo, hi);
 }
 
 static void multiple(checker *c, const char *what, int v, int step)
@@ -158,9 +166,9 @@ static void send(jb_context *jb, const uint32_t *w, int n)
     jbi_api_command(jb, w, n);
 }
 
-/* A polygon or single line, with sub-pixel data or (sp NULL) the precise
+/* A single line, with sub-pixel data or (sp NULL) the precise
    table. Either way the words reach the core decoder as jbi_api_command
-   hands them on: these commands touch none of the stream's own state. */
+   hands them on. It touches none of the stream's own state. */
 static void send_sub(jb_context *jb, const uint32_t *w, int n, const jbi_subpixel *sp)
 {
     if (sp == NULL)
@@ -222,36 +230,46 @@ jb_result jbi_check_poly(jb_context *jb, const char *fn, const jb_poly *p, int p
 
 void jbi_emit_poly(jb_context *jb, const jb_poly *p, const jbi_subpixel *sp)
 {
-    uint32_t w[MAX_WORDS], op;
-    int i, n = 0, verts = p->vertices, gouraud = p->gouraud != 0;
-    int textured = p->texture != NULL, raw = textured && p->raw;
+    const jb_texture *t = p->texture;
+    jbi_draw_state *d = &jb->draw;
+    jbi_polygon poly;
+    int raw = t != NULL && p->raw;
+    int i;
 
-    if (!textured)
-        send_blend_mode(jb, p->blend);
-    op = 0x20u | (gouraud ? 0x10u : 0) | (verts == 4 ? 0x08u : 0) | (textured ? 0x04u : 0) |
-         (p->blend != JB_BLEND_NONE ? 0x02u : 0) | (raw ? 0x01u : 0);
-    w[n++] = op << 24 | (raw ? 0 : p->v[0].color);
-    for (i = 0; i < verts; ++i) {
-        if (gouraud && i > 0)
-            w[n++] = raw ? 0 : p->v[i].color;
-        w[n++] = pos_word(p->v[i].x, p->v[i].y);
-        if (textured) {
-            const jb_texture *t = p->texture;
-            uint32_t attr = 0;
-
-            if (i == 0) {
-                attr = clut_attr(t);
-            } else if (i == 1) {
-                uint32_t mode = p->blend != JB_BLEND_NONE ? semi_mode(p->blend)
-                                                          : (uint32_t)jb->draw.semi_mode;
-
-                attr = (uint32_t)(t->page_x / 64) | (uint32_t)(t->page_y / 256) << 4 |
-                       mode << 5 | depth_code(t->depth) << 7;
-            }
-            w[n++] = (uint32_t)p->v[i].u | (uint32_t)p->v[i].v << 8 | attr << 16;
+    /* An untextured polygon's rebuilt E1h changes only the blend
+       mode. A textured polygon also sets the page and depth, writing
+       bit 11 as zero. Neither command changes the stream latches. */
+    if (p->blend != JB_BLEND_NONE)
+        d->semi_mode = (int)semi_mode(p->blend);
+    poly.verts = p->vertices;
+    poly.flags = (p->gouraud ? JBI_F_GOURAUD : 0) | (t ? JBI_F_TEXTURED : 0) |
+                 (p->blend != JB_BLEND_NONE ? JBI_F_SEMI : 0) | (raw ? JBI_F_RAW : 0);
+    poly.clut_x = poly.clut_y = 0;
+    if (t != NULL) {
+        if (t->depth != JB_TEX_15BIT) {
+            poly.clut_x = t->clut_x;
+            poly.clut_y = t->clut_y;
         }
+        d->tpage_x = t->page_x;
+        d->tpage_y = t->page_y;
+        d->tex_depth = (int)depth_code(t->depth);
+        d->tex_disable = 0;
     }
-    send_sub(jb, w, n, sp);
+    for (i = 0; i < poly.verts; ++i) {
+        const jb_vertex *in = &p->v[i];
+        jbi_vertex *v = &poly.v[i];
+        uint32_t color = raw ? 0 : p->v[p->gouraud ? i : 0].color;
+
+        /* The signed 11-bit positions already fit. Keep the full 16
+           bits of each component in the lookup key. */
+        poly.xyw[i] = pos_word(in->x, in->y);
+        v->x = in->x + d->off_x;
+        v->y = in->y + d->off_y;
+        jbi_vertex_rgb(color, v);
+        v->u = t ? in->u : 0;
+        v->v = t ? in->v : 0;
+    }
+    jbi_draw_polygon(jb, &poly, sp);
 }
 
 jb_result JB_CALL jb_prim_poly(jb_context *jb, const jb_poly *p)

@@ -36,6 +36,8 @@ int jbi_soft_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_m
        VRAM is read: for 24-bit display above 1x (soft.c), and at 1x. */
     jbi_policy_scanout(&s->policy, x0, y0, w, h, rgb24, enabled);
 
+    if (enabled && rgb24)
+        jbi_soft_low_access(s, x0, y0, (w * 3 + 1) / 2, h, 0);
     if (!enabled) {
         int i;
         for (i = 0; i < stride * h * n; ++i)

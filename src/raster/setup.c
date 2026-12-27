@@ -5,6 +5,8 @@
  */
 #include "raster/setup.h"
 
+#include "core/compiler.h"
+
 #include <stddef.h>
 #include <string.h>
 
@@ -94,37 +96,37 @@ AT(jbi_depth_line, pad, 36);
 SIZE(jbi_depth_line, 40);
 
 AT(jbi_tri_rec, d, 0);
-AT(jbi_tri_rec, start, 88);
-AT(jbi_tri_rec, dx, 128);
-AT(jbi_tri_rec, dy, 168);
-AT(jbi_tri_rec, ax, 208);
-AT(jbi_tri_rec, ay, 212);
-AT(jbi_tri_rec, tx, 216);
-AT(jbi_tri_rec, ty, 220);
-AT(jbi_tri_rec, mx, 224);
-AT(jbi_tri_rec, my, 228);
-AT(jbi_tri_rec, bx, 232);
-AT(jbi_tri_rec, by, 236);
-AT(jbi_tri_rec, cross, 240);
-AT(jbi_tri_rec, pad, 244);
+AT(jbi_tri_rec, tx, 88);
+AT(jbi_tri_rec, ty, 92);
+AT(jbi_tri_rec, mx, 96);
+AT(jbi_tri_rec, my, 100);
+AT(jbi_tri_rec, bx, 104);
+AT(jbi_tri_rec, by, 108);
+AT(jbi_tri_rec, cross, 112);
+AT(jbi_tri_rec, pad, 116);
+AT(jbi_tri_rec, start, 120);
+AT(jbi_tri_rec, dx, 160);
+AT(jbi_tri_rec, dy, 200);
+AT(jbi_tri_rec, ax, 240);
+AT(jbi_tri_rec, ay, 244);
 AT(jbi_tri_rec, persp, 248);
 SIZE(jbi_tri_rec, 384);
 
 AT(jbi_htri_rec, d, 0);
-AT(jbi_htri_rec, sx, 88);
-AT(jbi_htri_rec, sy, 168);
-AT(jbi_htri_rec, lo, 248);
-AT(jbi_htri_rec, hi, 288);
-AT(jbi_htri_rec, ax, 328);
-AT(jbi_htri_rec, ay, 332);
-AT(jbi_htri_rec, tx, 336);
-AT(jbi_htri_rec, ty, 340);
-AT(jbi_htri_rec, mx, 344);
-AT(jbi_htri_rec, my, 348);
-AT(jbi_htri_rec, bx, 352);
-AT(jbi_htri_rec, by, 356);
-AT(jbi_htri_rec, cross, 360);
-AT(jbi_htri_rec, n, 364);
+AT(jbi_htri_rec, tx, 88);
+AT(jbi_htri_rec, ty, 92);
+AT(jbi_htri_rec, mx, 96);
+AT(jbi_htri_rec, my, 100);
+AT(jbi_htri_rec, bx, 104);
+AT(jbi_htri_rec, by, 108);
+AT(jbi_htri_rec, cross, 112);
+AT(jbi_htri_rec, n, 116);
+AT(jbi_htri_rec, sx, 120);
+AT(jbi_htri_rec, sy, 200);
+AT(jbi_htri_rec, lo, 280);
+AT(jbi_htri_rec, hi, 320);
+AT(jbi_htri_rec, ax, 360);
+AT(jbi_htri_rec, ay, 364);
 AT(jbi_htri_rec, a0, 368);
 AT(jbi_htri_rec, pad, 388);
 AT(jbi_htri_rec, persp, 392);
@@ -190,17 +192,6 @@ static inline i64 floor_div64(i64 n, i64 d) /* d > 0 */
     return (n % d != 0 && n < 0) ? q - 1 : q;
 }
 
-static inline i64 ceil_div64(i64 n, i64 d) /* d > 0 */
-{
-    return -floor_div64(-n, d);
-}
-
-static int too_far(const jbi_vertex *a, const jbi_vertex *b)
-{
-    int dx = a->x - b->x, dy = a->y - b->y;
-    return dx > 1023 || dx < -1023 || dy > 511 || dy < -511;
-}
-
 /* The draw state every record starts with. textured: the texture source
    and depth are the primitive's (else none). The bounds and mode are the
    builder's. */
@@ -222,7 +213,9 @@ static void draw_state(jbi_rec_draw *d, const jbi_prim *p, const jbi_pass *ps, i
         d->or_x = p->tex.or_x;
         d->and_y = p->tex.and_y;
         d->or_y = p->tex.or_y;
-        d->clut = p->tex.clut != NULL ? (int32_t)(p->tex.clut - ps->palettes) : JBI_REC_NO_CLUT;
+        /* Vulkan supplies its own slot after setup, with no CPU pool. */
+        d->clut =
+            ps->palettes && p->tex.clut ? (int32_t)(p->tex.clut - ps->palettes) : JBI_REC_NO_CLUT;
     } else {
         d->tpx = d->tpy = d->clut_x = d->clut_y = 0;
         d->and_x = d->or_x = d->and_y = d->or_y = 0;
@@ -324,22 +317,42 @@ static int vattr(const jbi_vertex *v, int k)
  * flooring the quotient, other start biases, another reference vertex:
  * docs/conformance.md, "`triangle` and `uv-interpolation`: polygon
  * attribute interpolation"). The numerators can be negative, so they are
- * scaled by multiplying (a left shift of a negative value is undefined);
- * |ax|, |ay| < 2^20, so the products fit.
+ * scaled by multiplying (a left shift of a negative value is undefined).
+ * too_far limits both coordinate differences to at most 1023. Thus
+ * |ax|, |ay| <= 2 * 255 * 1023 < 2^19 and even the scaled numerators
+ * fit in a signed 32-bit int. Widen only after the division.
  */
 static inline void gradient(int a0, int a1, int a2, const jbi_vertex *v0,
                             const jbi_vertex *v1, const jbi_vertex *v2, int area,
                             i64 *ddx, i64 *ddy)
 {
-    i64 ax = (i64)(a1 - a0) * (v2->y - v0->y) - (i64)(a2 - a0) * (v1->y - v0->y);
-    i64 ay = (i64)(a2 - a0) * (v1->x - v0->x) - (i64)(a1 - a0) * (v2->x - v0->x);
-    *ddx = ax * ((i64)1 << GFRAC) / area * GSCALE;
-    *ddy = ay * ((i64)1 << GFRAC) / area * GSCALE;
+    int ax = (a1 - a0) * (v2->y - v0->y) - (a2 - a0) * (v1->y - v0->y);
+    int ay = (a2 - a0) * (v1->x - v0->x) - (a1 - a0) * (v2->x - v0->x);
+    _Static_assert(GFRAC == 12, "32-bit gradient numerator");
+    *ddx = (ax * (1 << GFRAC) / area) * GSCALE;
+    *ddy = (ay * (1 << GFRAC) / area) * GSCALE;
+}
+
+/* Sort just the coordinates, keeping vertex attributes in input
+   order for interpolation. Equal heights need no swap. */
+typedef struct {
+    int x, y;
+} point;
+
+static inline void order_y(point *a, point *b)
+{
+    point lo = *a, hi = *b;
+    int swap = lo.y > hi.y;
+
+    a->x = swap ? hi.x : lo.x;
+    a->y = swap ? hi.y : lo.y;
+    b->x = swap ? lo.x : hi.x;
+    b->y = swap ? lo.y : hi.y;
 }
 
 int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
 {
-    const jbi_vertex *v = p->u.tri.v, *top, *mid, *bot, *tmp;
+    const jbi_vertex *v = p->u.tri.v;
     int flags = p->flags;
     int gouraud = (flags & JBI_F_GOURAUD) != 0;
     int textured = (flags & JBI_F_TEXTURED) != 0;
@@ -348,37 +361,28 @@ int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
 
     if (flags & JBI_F_NO_1X)
         return 0; /* drawn in the scaled pass only (prim.h) */
-    if (too_far(&v[0], &v[1]) || too_far(&v[1], &v[2]) || too_far(&v[2], &v[0]))
+
+    point top = {v[0].x, v[0].y}, mid = {v[1].x, v[1].y}, bot = {v[2].x, v[2].y};
+
+    order_y(&top, &mid);
+    order_y(&top, &bot);
+    order_y(&mid, &bot);
+    minx = v[0].x < v[1].x ? v[0].x : v[1].x;
+    minx = v[2].x < minx ? v[2].x : minx;
+    maxx = v[0].x > v[1].x ? v[0].x : v[1].x;
+    maxx = v[2].x > maxx ? v[2].x : maxx;
+    /* The largest distance between any pair on either axis is
+       already known from the bounds. */
+    if (maxx - minx > 1023 || bot.y - top.y > 511)
         return 0;
     area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
     if (area == 0)
         return 0;
 
-    /* Sort by y. */
-    top = &v[0];
-    mid = &v[1];
-    bot = &v[2];
-    if (mid->y < top->y) {
-        tmp = top; top = mid; mid = tmp;
-    }
-    if (bot->y < top->y) {
-        tmp = top; top = bot; bot = tmp;
-    }
-    if (bot->y < mid->y) {
-        tmp = mid; mid = bot; bot = tmp;
-    }
-    if (top->y == bot->y)
-        return 0;
-    /* The rows and columns it can cover: the vertices' least to greatest
-       less one (right and bottom edges are excluded), in the clip. Every
-       edge's column on a row lies between its ends', so these clip a row
-       exactly as the clip window does. */
-    minx = v[0].x < v[1].x ? v[0].x : v[1].x;
-    minx = v[2].x < minx ? v[2].x : minx;
-    maxx = v[0].x > v[1].x ? v[0].x : v[1].x;
-    maxx = v[2].x > maxx ? v[2].x : maxx;
-    y0 = top->y < p->clip_y0 ? p->clip_y0 : top->y;
-    y1 = bot->y > p->clip_y1 + 1 ? p->clip_y1 : bot->y - 1;
+    /* Exclude the bottom and right edges, then clip. Each column
+       of an edge lies between its endpoints. */
+    y0 = top.y < p->clip_y0 ? p->clip_y0 : top.y;
+    y1 = bot.y > p->clip_y1 + 1 ? p->clip_y1 : bot.y - 1;
     x0 = minx < p->clip_x0 ? p->clip_x0 : minx;
     x1 = maxx > p->clip_x1 + 1 ? p->clip_x1 : maxx - 1;
     if (y0 > y1 || x0 > x1)
@@ -440,14 +444,14 @@ int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
         depth_state(&r->d, p, 3);
     r->ax = v[0].x;
     r->ay = v[0].y;
-    r->tx = top->x;
-    r->ty = top->y;
-    r->mx = mid->x;
-    r->my = mid->y;
-    r->bx = bot->x;
-    r->by = bot->y;
+    r->tx = top.x;
+    r->ty = top.y;
+    r->mx = mid.x;
+    r->my = mid.y;
+    r->bx = bot.x;
+    r->by = bot.y;
     /* < 0: the middle vertex is left of the long edge top-bottom. */
-    k = (mid->x - top->x) * (bot->y - top->y) - (bot->x - top->x) * (mid->y - top->y);
+    k = (mid.x - top.x) * (bot.y - top.y) - (bot.x - top.x) * (mid.y - top.y);
     r->cross = k < 0 ? -1 : k > 0;
     r->pad = 0;
     return 1;
@@ -494,17 +498,29 @@ static void hgradient(int a0, int a1, int a2, const i64 *X, const i64 *Y, i64 ar
     *gy = ny * ((i64)1 << (GFRAC + 8)) * n / area;
 }
 
-/* A gradient per 1x pixel (under 2^46) as the step per scaled pixel, in
-   HF, rounded down: under 2^74 / n, so in 128 bits (CPU only). It is
-   floor(g 2^28 / n) without a 128-bit division (a library call where the
-   target has no such instruction, as WebAssembly): with g = q n + m,
-   0 <= m < n, that is q 2^28 + floor(m 2^28 / n), q 2^28 being whole. */
+/* Step per scaled pixel in HF, floor(g 2^28 / n), with |g| < 2^46.
+   For |g| < 2^31 use a reciprocal r = 2^62 / n rounded down for a
+   negative g, up (strictly) otherwise. Then g r / 2^34 differs from
+   g 2^28 / n by at least zero and less than 2^31 / 2^34 = 1/8.
+   Its floor is the same, since the original fractional part is at
+   most (n - 1) / n and n <= 8. */
 static jbi_w128 hstep(i64 g, int n)
 {
+    static const i64 recip[] = {
+        0, (i64)1 << 62, ((i64)1 << 62) / 2, ((i64)1 << 62) / 3, ((i64)1 << 62) / 4,
+        ((i64)1 << 62) / 5, ((i64)1 << 62) / 6, ((i64)1 << 62) / 7, ((i64)1 << 62) / 8};
     i64 q, m;
 
+    _Static_assert(JBI_MAX_SCALE == 8 && HF - GFRAC == 28, "hstep reciprocal");
     if (g == 0) /* as every attribute not interpolated */
         return jbi_w_words(jbi_w_from64(0));
+    if (g > -((i64)1 << 31) && g < ((i64)1 << 31)) {
+        i64 r = recip[n] + (g >= 0);
+
+        return jbi_w_words(jbi_w_sar(jbi_w_mul64(g, r), 34));
+    }
+    /* Steep precise triangles. Split g = q n + m, 0 <= m < n, to
+       avoid a 128-bit division. The step is under 2^74 / n. */
     q = jbi_w_floordiv64(g, n);
     m = g - q * n;
     return jbi_w_words(jbi_w_add(jbi_w_shl(jbi_w_from64(q), HF - GFRAC),
@@ -520,53 +536,61 @@ static jbi_w128 hstep(i64 g, int n)
  */
 #define NARROW_G ((i64)1 << 30)
 
-int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
-{
-    const jbi_vertex *v = p->u.tri.v;
-    int n = ps->scale, flags = p->flags;
-    int gouraud = (flags & JBI_F_GOURAUD) != 0;
-    int textured = (flags & JBI_F_TEXTURED) != 0;
-    int raw = textured && (flags & JBI_F_RAW);
-    int persp = 0, wide = 0, dither, top, mid, bot, i;
-    i64 X[3], Y[3], area, cross, minx, maxx, x0, x1, y0, y1;
+/* For scales 2, 4 and 8 the steps are multiples of 2^25 in Q40.
+   The low 24 bits of a starting value can never carry, so dropping
+   them gives exact integer parts throughout the row. Other scales
+   can use 16.16 with a row test (affine_x86.h). For both, require
+   gradients under 2^11 per 1x pixel. At covered points the unrounded
+   plane is in [0,255], truncation of both gradients costs under one
+   unit (1026 + 514 pixels at < 2^-12 each), and moving to the sample
+   centre adds under 2^11. Even with the half, bias and a factor of
+   eight for sub-texels the integer part fits a signed 16-bit lane
+   before clamping. See hvalue64 in raster_hires.c. */
+#define Q16_G ((i64)1 << (11 + GFRAC))
 
-    if (flags & JBI_F_NO_SCALED)
-        return 0; /* drawn in the 1x pass only (prim.h) */
-    if (too_far(&v[0], &v[1]) || too_far(&v[1], &v[2]) || too_far(&v[2], &v[0]))
-        return 0;
-    for (i = 0; i < 3; ++i) {
+static inline void scaled_vertices(const jbi_prim *p, int n, i64 X[3], i64 Y[3])
+{
+    for (int i = 0; i < 3; ++i) {
         X[i] = (i64)p->u.tri.qx[i] * n;
         Y[i] = (i64)p->u.tri.qy[i] * n;
     }
+}
+
+/* Set up just the coverage, shared with the scaled visibility
+   pass. Return the signed area, or zero for a rejected triangle. */
+static inline i64 htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n, i64 X[3], i64 Y[3])
+{
+    const jbi_vertex *v = p->u.tri.v;
+    int minx, maxx, x0, x1, y0, y1;
+    i64 area, cross;
+
+    if (p->flags & JBI_F_NO_SCALED)
+        return 0; /* drawn in the 1x pass only (prim.h) */
+    if (jbi_too_far(&v[0], &v[1]) || jbi_too_far(&v[1], &v[2]) || jbi_too_far(&v[2], &v[0]))
+        return 0;
+    scaled_vertices(p, n, X, Y);
     area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
     if (area == 0)
         return 0;
 
-    top = 0;
-    mid = 1;
-    bot = 2;
-    if (Y[mid] < Y[top]) {
-        i = top; top = mid; mid = i;
-    }
-    if (Y[bot] < Y[top]) {
-        i = top; top = bot; bot = i;
-    }
-    if (Y[bot] < Y[mid]) {
-        i = mid; mid = bot; bot = i;
-    }
-    if (Y[top] == Y[bot])
-        return 0;
-    /* Rows from the first at or below the top vertex to the last above the
-       bottom one, and columns likewise from the least X to the greatest,
-       in the clip: as at 1x these clip each row as the window does. */
-    minx = X[0] < X[1] ? X[0] : X[1];
-    minx = X[2] < minx ? X[2] : minx;
-    maxx = X[0] > X[1] ? X[0] : X[1];
-    maxx = X[2] > maxx ? X[2] : maxx;
-    y0 = ceil_div64(Y[top], 256);
-    y1 = ceil_div64(Y[bot], 256) - 1;
-    x0 = ceil_div64(minx, 256);
-    x1 = ceil_div64(maxx, 256) - 1;
+    /* Even at 8x the coordinates have magnitude below 2^23
+       (the bounds above). Their products still need 64 bits. */
+    point top = {(int)X[0], (int)Y[0]}, mid = {(int)X[1], (int)Y[1]};
+    point bot = {(int)X[2], (int)Y[2]};
+
+    minx = top.x < mid.x ? top.x : mid.x;
+    minx = bot.x < minx ? bot.x : minx;
+    maxx = top.x > mid.x ? top.x : mid.x;
+    maxx = bot.x > maxx ? bot.x : maxx;
+    order_y(&top, &mid);
+    order_y(&top, &bot);
+    order_y(&mid, &bot);
+    /* ceil(q / 256) = floor((q + 255) / 256) for both signs.
+       Exclude the bottom and right edges, then clip as at 1x. */
+    y0 = (int)jbi_w_sar64(top.y + 255, 8);
+    y1 = (int)jbi_w_sar64(bot.y + 255, 8) - 1;
+    x0 = (int)jbi_w_sar64(minx + 255, 8);
+    x1 = (int)jbi_w_sar64(maxx + 255, 8) - 1;
     if (y0 < p->clip_y0 * n)
         y0 = p->clip_y0 * n;
     if (y1 > (p->clip_y1 + 1) * n - 1)
@@ -578,14 +602,63 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     if (y0 > y1 || x0 > x1)
         return 0;
 
+    r->d.x0 = x0;
+    r->d.y0 = y0;
+    r->d.x1 = x1;
+    r->d.y1 = y1;
+
+    r->ax = (int32_t)X[0];
+    r->ay = (int32_t)Y[0];
+    r->tx = top.x;
+    r->ty = top.y;
+    r->mx = mid.x;
+    r->my = mid.y;
+    r->bx = bot.x;
+    r->by = bot.y;
+    cross = (i64)(mid.x - top.x) * (bot.y - top.y) - (i64)(bot.x - top.x) * (mid.y - top.y);
+    r->cross = cross < 0 ? -1 : cross > 0;
+    r->n = n;
+    r->pad = 0;
+    return area;
+}
+
+int64_t jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n)
+{
+    i64 X[3], Y[3];
+
+    return htri_shape(r, p, n, X, Y);
+}
+
+/* Only retained records need both sets of fields initialised. The
+   immediate consumers branch on JBI_RM_PERSP before reading either. */
+static JBI_ALWAYS_INLINE int build_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps,
+                                        int full, i64 area)
+{
+    const jbi_vertex *v = p->u.tri.v;
+    int n = ps->scale, flags = p->flags;
+    int gouraud = (flags & JBI_F_GOURAUD) != 0;
+    int textured = (flags & JBI_F_TEXTURED) != 0;
+    int raw = textured && (flags & JBI_F_RAW);
+    int persp = 0, wide = 0, dither, i;
+    int compact = 1;
+    i64 X[3], Y[3];
+
+    if (area) {
+        /* Visibility kept the sorted vertices. The planes need
+           the input order and the original anchor. */
+        scaled_vertices(p, n, X, Y);
+        r->ax = (int32_t)X[0];
+        r->ay = (int32_t)Y[0];
+        r->pad = 0;
+    } else {
+        area = htri_shape(r, p, n, X, Y);
+        if (!area)
+            return 0;
+    }
     if (raw)
         gouraud = 0;
     dither = ps->dither && p->dither && (gouraud || (textured && !raw));
     draw_state(&r->d, p, ps, textured);
-    r->d.x0 = (int32_t)x0;
-    r->d.y0 = (int32_t)y0;
-    r->d.x1 = (int32_t)x1;
-    r->d.y1 = (int32_t)y1;
 
     /* Perspective-correct: flat or not, and the flat colour, from the
        perspective attributes this pass draws with (prim.h), as at 1x; a
@@ -606,47 +679,51 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     }
     if (!persp && gouraud && same_colour(v))
         gouraud = 0;
-    if (!persp)
+    if (!persp && full)
         memset(&r->persp, 0, sizeof r->persp);
 
-    for (i = 0; i < 5; ++i) {
-        /* The range each value is held to: integer parts from the
-           vertices' least to their greatest. */
-        int a0 = vattr(&v[0], i), a1 = vattr(&v[1], i), a2 = vattr(&v[2], i);
-        int lo = a0 < a1 ? a0 : a1, hi = a0 > a1 ? a0 : a1;
-        int used = i < 3 ? gouraud && !persp : textured && !persp;
-        i64 gx = 0, gy = 0;
+    if (!persp || full) {
+        for (i = 0; i < 5; ++i) {
+            /* The range each value is held to: integer parts from the
+               vertices' least to their greatest. */
+            int a0 = vattr(&v[0], i), a1 = vattr(&v[1], i), a2 = vattr(&v[2], i);
+            int lo = a0 < a1 ? a0 : a1, hi = a0 > a1 ? a0 : a1;
+            int used = i < 3 ? gouraud && !persp : textured && !persp;
+            i64 gx = 0, gy = 0;
 
-        lo = a2 < lo ? a2 : lo;
-        hi = a2 > hi ? a2 : hi;
-        r->lo[i] = (i64)lo << HF;
-        r->hi[i] = ((i64)(hi + 1) << HF) - 1;
-        r->a0[i] = a0;
-        if (used) {
-            hgradient(a0, a1, a2, X, Y, area, n, &gx, &gy);
-            if (gx >= NARROW_G || gx <= -NARROW_G || gy >= NARROW_G || gy <= -NARROW_G)
-                wide = 1;
+            lo = a2 < lo ? a2 : lo;
+            hi = a2 > hi ? a2 : hi;
+            r->lo[i] = (i64)lo << HF;
+            r->hi[i] = ((i64)(hi + 1) << HF) - 1;
+            r->a0[i] = a0;
+            if (used) {
+                hgradient(a0, a1, a2, X, Y, area, n, &gx, &gy);
+                if (gx >= Q16_G || gx <= -Q16_G || gy >= Q16_G || gy <= -Q16_G)
+                    compact = 0;
+                if (gx >= NARROW_G || gx <= -NARROW_G || gy >= NARROW_G || gy <= -NARROW_G)
+                    wide = 1;
+            }
+            r->sx[i] = hstep(gx, n);
+            r->sy[i] = hstep(gy, n);
         }
-        r->sx[i] = hstep(gx, n);
-        r->sy[i] = hstep(gy, n);
     }
     r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | (raw ? JBI_RM_RAW : 0) |
                  ((flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) | (dither ? JBI_RM_DITHER : 0) |
                  (persp ? JBI_RM_PERSP : 0) | (wide ? JBI_RM_WIDE : 0);
+    if (compact && !persp)
+        r->d.mode |= JBI_RM_Q16;
     depth_state(&r->d, p, 3);
-    r->ax = (int32_t)X[0];
-    r->ay = (int32_t)Y[0];
-    r->tx = (int32_t)X[top];
-    r->ty = (int32_t)Y[top];
-    r->mx = (int32_t)X[mid];
-    r->my = (int32_t)Y[mid];
-    r->bx = (int32_t)X[bot];
-    r->by = (int32_t)Y[bot];
-    cross = (X[mid] - X[top]) * (Y[bot] - Y[top]) - (X[bot] - X[top]) * (Y[mid] - Y[top]);
-    r->cross = cross < 0 ? -1 : cross > 0;
-    r->n = n;
-    r->pad = 0;
     return 1;
+}
+
+int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    return build_htri(r, p, ps, 1, 0);
+}
+
+int jbi_rec_htri_draw(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps, int64_t area)
+{
+    return build_htri(r, p, ps, 0, area);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -884,14 +961,10 @@ int jbi_rec_htri_z(jbi_depth_rec *z, const jbi_htri_rec *r, const jbi_prim *p,
                    const jbi_pass *ps)
 {
     int64_t X[3], Y[3];
-    int i;
 
     if (!(r->d.mode & JBI_RM_ZINTERP))
         return 0;
-    for (i = 0; i < 3; ++i) {
-        X[i] = (int64_t)p->u.tri.qx[i] * ps->scale;
-        Y[i] = (int64_t)p->u.tri.qy[i] * ps->scale;
-    }
+    scaled_vertices(p, ps->scale, X, Y);
     return jbi_depth_rec_setup(z, X, Y, p->zq, p->zexp, ps->persp_span);
 }
 

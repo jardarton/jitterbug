@@ -13,8 +13,9 @@
 #include <stdint.h>
 
 #include "core/backend.h"
+#include "core/compiler.h"
 #include "core/config.h"
-#include "raster/policy.h"
+#include "raster/defer.h"
 #include "raster/setup.h"
 #include "vk/loader.h"
 #include "vk/vk.h"
@@ -86,6 +87,10 @@ enum {
     /* The readback buffer at its smallest: all of VRAM. It grows to hold
        a whole scaled frame where memory allows (transfer.c, "Scanout"). */
     JBI_VK_READBACK_BYTES = JBI_VK_VRAM_BYTES,
+    /* jb_frame's view is independent of both the readback buffer and
+       all frames in flight. Only the latter have timeline slots. */
+    JBI_VK_DISPLAY_SLOT = JBI_FRAME_SLOTS,
+    JBI_VK_OUTPUTS = JBI_FRAME_SLOTS + 1,
     /* Snapshots held in one run (vk.c, "Palettes"), at most: a run's
        slots never share a pool word, so the pool's 65536 entries hold no
        more than 4096 runs of 16, and one dispatch has a workgroup each,
@@ -110,7 +115,8 @@ enum {
     JBI_VK_FRAME_MARKS = JBI_VK_MARK_SLOT * (1 + JBI_VK_BATCHES),
     JBI_VK_MARKS_BYTES = JBI_VK_MARK_SLOT * (1 + JBI_VK_BATCHES + JBI_FRAME_SLOTS),
     /* Scratch (scratch.glsl): a store's averaged pixels, at most all of
-       the 1x VRAM, and the serial copy's row, at most a scaled one. It is
+       the 1x VRAM, or the serial copy's row (at most a scaled one)
+       alongside the retained palettes (draw.c, palette_at). It is
        the pool's buffer after its entries, from byte JBI_VK_SCRATCH_AT,
        so that the descriptor set has four storage buffers, the most every
        device has for a stage (maxPerStageDescriptorStorageBuffers). */
@@ -142,7 +148,8 @@ _Static_assert(JBI_VK_SNAPS_MAX <= 4096, "a run's dispatch: loader.c checks maxC
    ones, then draw.comp's eight, each a pass (the 1x one, or the scaled
    one) with or without the perspective-correct code (draw.comp, PERSP and
    SCALED), and without or with depth export's (DEPTH: made only while it
-   is on), in the order draw.c's draw_pipe counts them. */
+   is on), in the order draw.c's draw_pipe counts them. Specialised
+   tiled pipelines follow those eight. */
 enum {
     JBI_VK_PIPE_LOAD,
     JBI_VK_PIPE_COPY,
@@ -159,6 +166,8 @@ enum {
     JBI_VK_PIPE_DRAW_1X_PERSP_Z,
     JBI_VK_PIPE_DRAW_SCALED_Z,
     JBI_VK_PIPE_DRAW_SCALED_PERSP_Z,
+    JBI_VK_PIPE_NARROW_1X, /* all perspective planes fit in 64 bits */
+    JBI_VK_PIPE_NARROW_SCALED,
     JBI_VK_PIPES,
 };
 
@@ -223,18 +232,30 @@ typedef struct jbi_vk_snaps {
     uint32_t lo, hi;
 } jbi_vk_snaps;
 
+/* Above 1x the policy queue can be held as raw primitives with
+   palette slots, after the released commands in a ring (draw.c).
+   The saved palettes occupy seven banks of the pool's scratch. */
+enum { JBI_VK_LOW_RUNS = 7 };
+
+typedef struct {
+    jbi_low_history history;
+    jbi_draw_box box;
+    int queued, head, colours;
+    int clear; /* last retained fill still needed at the displayed scale */
+} jbi_vk_low;
+
 struct jbi_vk {
     jbi_backend base; /* first: the interface */
     jbi_allocator alloc;
     jbi_vk_device dev;
     jbi_vk_shared *shared; /* tests only (jbi_vk_options.shared); NULL when owned */
 
-    jbi_vk_buffer vram;     /* device-local, JBI_VK_VRAM_BYTES */
+    jbi_vk_buffer vram;     /* JBI_VK_VRAM_BYTES, optionally host mapped */
     jbi_vk_buffer pool;     /* device-local, JBI_VK_POOL_ENTRIES 16-bit entries, then scratch */
     jbi_vk_buffer readback; /* host-visible, JBI_VK_READBACK_BYTES or a frame's (transfer.c) */
     jbi_vk_buffer marks;    /* host-visible, JBI_VK_MARKS_BYTES */
     jbi_vk_buffer saved;    /* device-local, JBI_VK_VRAM_BYTES: a checkpoint's (vk.c) */
-    /* The scaled plane (scaled.c): device-local, jbi_vk_plane_bytes(scale)
+    /* The scaled plane (scaled.c), optionally mapped at 2x, jbi_vk_plane_bytes(scale)
        above 1x, else none; and a checkpoint's copy of it, made by the
        first checkpoint_begin at this scale. */
     jbi_vk_buffer hvram;
@@ -247,9 +268,10 @@ struct jbi_vk {
     /* The scanout's descriptor set: the batches' bindings with the
        readback buffer in the staging's place (transfer.c, "Scanout"). */
     VkDescriptorSet readback_set;
-    /* Frames in flight (transfer.c), one a slot; frames_taken counts
-       those taken so (jbi_vk_stats). */
-    jbi_vk_frame frames[JBI_FRAME_SLOTS];
+    /* Frames in flight and a synchronous view (transfer.c).
+       frames_taken counts only those in flight (jbi_vk_stats). */
+    jbi_vk_frame frames[JBI_VK_OUTPUTS];
+    VkDeviceSize view_refused; /* least refused size of the mapped view */
     uint32_t frame_marks;
     uint64_t frames_taken;
     VkPipeline pipes[JBI_VK_PIPES];
@@ -274,7 +296,7 @@ struct jbi_vk {
        whether it is drawn serially (draw.c, rec_flags), and the tiles all
        of them write and read (vk.c, "Textures"). released: they are
        released work (DRAW events), drawn before anything else is
-       recorded but a SNAPSHOT they allow ahead of them (vk.c, "Palettes
+       recorded except independent loads and snapshots (vk.c, "Palettes
        ahead"); else they are the policy's queue, drawn at its FLUSH.
        pool_lo..pool_hi - 1: the pool entries the records' palettes may
        take (none when equal). */
@@ -287,6 +309,12 @@ struct jbi_vk {
     int nrecs;
     int released;
     int pool_lo, pool_hi;
+    jbi_vk_low low;
+    struct {
+        uint64_t clut[JBI_VRAM_H]; /* one bit per 16 nonzero 1x entries */
+        jbi_tiles palettes; /* tiles that may contain such palettes */
+        int fresh, end; /* consecutive palette slots captured since the last write */
+    } opaque;
     /* A chunk's bins (draw.c, draw_run): for each pass (JBI_VK_BINS
        apiece, the 1x pass's first) the entries of each bin and the bins
        with any, in the order first used, bin_nused of them; each record's
@@ -326,12 +354,47 @@ struct jbi_vk {
     VkResult fail_result; /* the first failure's (jbi_vk_fail) */
 };
 
+/* Every possible write invalidates an upload's opacity proof.
+   A tile covers two 16-colour groups on each of its rows. */
+_Static_assert(JBI_TILE_SHIFT == 5 && JBI_VRAM_W == 1024, "palette groups");
+static inline void jbi_vk_forget_opacity(jbi_vk *s, const jbi_tiles *writes)
+{
+    s->opaque.fresh = s->opaque.end = 0;
+    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
+        uint32_t hit = writes->row[r] & s->opaque.palettes.row[r];
+
+        if (hit) {
+            enum { H = 1 << JBI_TILE_SHIFT };
+            uint64_t mask = 0;
+
+            s->opaque.palettes.row[r] &= ~hit;
+            for (; hit; hit &= hit - 1)
+                mask |= UINT64_C(3) << (2 * jbi_ctz32(hit));
+            for (int i = 0; i < H; ++i)
+                s->opaque.clut[r * H + i] &= ~mask;
+        }
+    }
+}
+
 /* The window's columns depth is written in now: 0 with depth export off
    or a checkpoint active (vk.c, "Depth"). */
 static inline int jbi_vk_zwin(const jbi_vk *s)
 {
     return s->zpaused ? 0 : s->zwin;
 }
+
+/* vk.c: save the queued primitives' palette slots in scratch. */
+void jbi_vk_low_palette(jbi_vk *s, int slot, int n);
+
+/* draw.c: the exact 1x pass above 1x. Keep the policy's primitives
+   until a flush, draw the displayed pass and retain 1x commands
+   where possible. Finish those before touching the pixels they
+   need or produce. */
+void jbi_vk_finish_clear(jbi_vk *s);
+void jbi_vk_finish_low(jbi_vk *s);
+void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot);
+void jbi_vk_release_high(jbi_vk *s);
+void jbi_vk_low_access(jbi_vk *s, int x, int y, int w, int h, int write);
 
 /* batch.c */
 
@@ -420,11 +483,30 @@ void jbi_vk_fail(jbi_vk *s, const char *what, VkResult r);
 void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset,
                        VkDeviceSize size);
 
-/* shaders.c: the pipelines, created on the backend's layout (shaders.c,
-   "When each pipeline is made"): at creation every one but the scaled
-   pass's two, and those too with scaled (JBI_VK_OK or why not, logged);
-   the scaled pass's two, those not made yet, before a change to a scale
-   above 1x (the same). Kept until jbi_vk_pipelines_destroy. */
+/* Keep the packed depth payload in step with draw.comp's DEPTH_SHARE.
+   Its 1x path on CPU devices needs an independent W plane (shaders.c). */
+static inline int jbi_vk_can_share_depth(const jbi_vk_device *dev, int scaled)
+{
+    return scaled || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
+
+/* draw.comp's PX_SHARED also determines how many pixels a tiled
+   dispatch assigns to each invocation. */
+static inline int jbi_vk_px_shared(const jbi_vk_device *dev, int force)
+{
+    return force || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
+
+/* Keep CPU devices on the general pass and respect the tests forcing
+   wide affine steps. Only GPUs need the extra tiled pipelines. */
+static inline int jbi_vk_specialized_draws(const jbi_vk *s)
+{
+    return !s->force_wide && s->dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
+
+/* shaders.c: create the non-depth pipelines for this scale at creation
+   and before a change to a scale above 1x. JBI_VK_OK or why not, logged.
+   Kept until jbi_vk_pipelines_destroy. */
 int jbi_vk_pipelines_create(jbi_vk *s, int scaled);
 int jbi_vk_pipelines_scaled(jbi_vk *s);
 /* Depth export's DEPTH pipelines (draw.comp): the 1x pass's two, and the
@@ -459,11 +541,6 @@ void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot);
 int jbi_vk_draws(const jbi_prim *p);
 /* Draws every record in the queue, in order, and empties it. */
 void jbi_vk_draw_queue(jbi_vk *s);
-/* Whether the records held must be drawn before a SNAPSHOT of the CLUT
-   of n entries at (x, y) into pool slots slot..slot + n - 1: one may
-   write a tile of the CLUT, or read one of those entries (vk.c, "Palettes
-   ahead"). */
-int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot);
 /* Empties the queue, released records too, drawing nothing (at a
    rollback, which puts back every pixel they could draw). */
 void jbi_vk_queue_drop(jbi_vk *s);

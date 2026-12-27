@@ -57,6 +57,13 @@ int jbi_pool_grow(jbi_pool *p, int count);
    thread, and returns when all have finished. */
 void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx);
 
+/* Independent integer jobs. Call fn(ctx, i) exactly once for each
+   i in [0, count), in any order, on the caller and up to workers - 1
+   helpers. Each takes the next index when free. No allocation, floating
+   point environment changes or wait for helpers that have yet to start.
+   A NULL pool or one worker runs the indices in order on the caller. */
+void jbi_pool_for(jbi_pool *p, int workers, int count, void (*fn)(void *ctx, int i), void *ctx);
+
 /*
  * An ordered job: items 0..count-1, handed out in chunks of chunk items
  * (at least 1) to the calling thread and to those of the pool's first
@@ -83,13 +90,5 @@ void jbi_pool_run(jbi_pool *p, void (*fn)(void *ctx, int index), void *ctx);
 int jbi_pool_ordered(jbi_pool *p, int workers, int count, int chunk,
                      void (*work)(void *ctx, int worker, int first, int n),
                      int (*merge)(void *ctx, int item), void *ctx);
-
-/* Room made now for the marks of ordered jobs of up to `chunks` chunks,
-   so that such a job allocates nothing (jb_frame_get's widening); 1, or
-   0 without memory (a job then runs serially, as above). And whether an
-   ordered job of count items in chunks of chunk runs without making room
-   (1), or would allocate (0: the caller then runs it serially). */
-int jbi_pool_reserve(jbi_pool *p, int chunks);
-int jbi_pool_has_room(const jbi_pool *p, int count, int chunk);
 
 #endif

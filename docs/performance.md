@@ -1,5 +1,7 @@
 # Performance
 
+[Current renderer comparison](#renderer-performance-after-0991) covers the changes since 0.99.1, including per-workload timings, example scenes and memory costs.
+
 Frame times of the software renderer (natively on Linux x86-64, macOS arm64, Windows x86-64 and as `wasm32` under Node and in headless Chromium, single-threaded and threaded) and the Vulkan backend (`jitterbug_vk`), by internal scale and thread count. Measurements come from `jb-bench` ([docs/tools.md](tools.md)) and `examples/demo` drivers (`demo-headless`, the web page driver, and a wrapped timing driver). They are observations from test machines, not pass/fail tests: nothing in `ctest` or `nix flake check` asserts a frame rate. The desktop software tables and demo scene frame times below were measured on version 0.1.0 (while the machine carried other background work); the laptop tables were measured on an earlier pre-0.1 build before the conformance fixes and have not been re-measured; [Automatic polygon subdivision](#automatic-polygon-subdivision) was measured on 0.5.0; [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) compares 0.5.0 against 0.5.1 (with and without SIMD, plus the native effect on `jb-bench` and the demo); [WebAssembly threads (0.5.3)](#webassembly-threads-053) compares single-threaded and threaded WebAssembly across 1–8 threads (`examples/demo` under Node and headless Chromium 157, and `jb-bench` under Node); the [Vulkan backend](#vulkan-backend) section reports 0.4.0 against 0.4.1 on AMD `radv`, alongside the earlier 0.3.1 against `main` (`e158784`, the 0.3.2 code) comparison on AMD `radv` and 0.3.1 (`2997ae0`) against 0.3.2 (`47e9c5a`) on a Windows 10 laptop with an NVIDIA GeForce GTX 1050 Ti (not yet re-measured for 0.4.1 or 0.6.2); [Depth export (0.6.0)](#depth-export-060) compares 0.5.3 against 0.6.0 with depth export off and on (software, Vulkan `radv` and lavapipe); [Vulkan performance (0.6.2)](#vulkan-performance-062) compares 0.6.1 against 0.6.2 on AMD `radv` and Mesa lavapipe with depth export off and on; [Mesh geometry and frame widening on worker threads (0.8.2)](#mesh-geometry-and-frame-widening-on-worker-threads-082) compares 0.8.1 against 0.8.2 on `examples/demo` (software and Vulkan `radv`) and `jb-bench` (software); [Frames in flight (0.9.0)](#frames-in-flight-090) compares synchronous `jb_frame` against the opt-in `jb_frame_submit` / `jb_frame_get` loop on `radv`, lavapipe and software; [Apple M4 (macOS, MoltenVK, 0.9.2)](#apple-m4-macos-moltenvk-092) reports the first arm64 and macOS figures (software and Vulkan via MoltenVK, with depth export off and on and frames in flight); [Tiled work weights (Apple M4, after 0.9.3)](#tiled-work-weights-apple-m4-after-093) compares 0.9.3 against the fix for its `heavy` 1x anomaly on MoltenVK; and [Vector rows (after 0.99.0)](#vector-rows-after-0990) compares 0.99.0 against the software renderer's vector rows on x86-64, and [Geometry and set-up (after 0.99.0)](#geometry-and-set-up-after-0990) the work before the pixels with the build before it. [Wider software rows](#wider-software-rows) measures the further gain on a CPU with AVX-512. [Perspective rows and scaled Vulkan drawing](#perspective-rows-and-scaled-vulkan-drawing) covers the later changes.
 
 > **Note (0.2.0 / 0.5.1 / 0.5.3):** the desktop tables below were measured on 0.1.0 (without WebAssembly SIMD or threads) and the laptop tables on a pre-0.1 build; neither has been re-measured as a full matrix since. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged. For the most recent WebAssembly figures (0.5.1 and 0.5.3 — SIMD, no-SIMD, threaded, and the 2.1–7.2% single-threaded native speedup with options on in 0.5.1; not yet re-measured for 0.8.2), see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) and [WebAssembly threads (0.5.3)](#webassembly-threads-053).
@@ -1183,3 +1185,76 @@ Two pairs for the first change, three for the others. Afterglow ran 24 frames at
 Across `jb-bench` with both options on at 1x through 4x, the revised SSE2 path saved 5% of cycles against `d9c1b1e` on SSE2, with or without depth. AVX2 saved another 25% without depth and 19% with depth. Geometric means of 12 ratios each, three runs per build in rotating order, 25 frames plus three warm-ups counted by `perf stat`. The AVX2 path adds 17 KiB of code to `vspan.o` in the full build. Define `JBI_NO_AVX512` to exercise AVX2, and both `JBI_NO_AVX512` and `JBI_NO_AVX2` for SSE2.
 
 On the Radeon 610M with Mesa 26.3 `radv`, the scaled perspective shader reads planes prepared by the CPU. Median GPU busy time from timestamps in three alternating rounds at 3x, after three warm-up frames, fell from 46.85 to 40.63 ms for Afterglow (29 frames at stride 66), and 14.34 to 12.70 ms for the demo with both options and depth (39 frames at stride 58). These are GPU times only. CPU submission took about 0.4 ms more per frame in those examples. Of 18 `jb-bench` cases at 2x through 4x with both options on, only first-light at 2x with depth looked slower in the short runs. Seven longer pairs of 220 frames gave 1.18 → 1.07 ms there.
+
+## Renderer performance after 0.99.1
+
+Compared `70f2f59` (0.99.1) with `c33df3b` on a Ryzen 7 7700X using its integrated Radeon 610M (RADV RAPHAEL_MENDOCINO). The two binaries ran the same three 320×240 workloads. Each row below gives the geometric mean of the speed-ups across both option settings and the three scales.
+
+| Workload | CPU, 1 worker | CPU, 4 workers | Vulkan, synchronous | Vulkan, in flight |
+|---|---:|---:|---:|---:|
+| All 18 | 2.33× | 2.11× | 2.73× | 2.73× |
+| First Light | 2.30× | 2.33× | 2.77× | 2.63× |
+| Heavy | 2.22× | 1.84× | 3.11× | 3.46× |
+| Fill | 2.47× | 2.20× | 2.36× | 2.24× |
+
+### Timing method
+
+Both builds used Clang 21.1.8, Release (`-O3 -DNDEBUG`), the project's normal instruction selection and the same Vulkan driver. The CPU supports AVX-512 including IFMA and VBMI. Each cell below is the median of three alternating run medians in milliseconds per frame, baseline → branch. The benchmark reports milliseconds to three decimal places. Each run used six warm-up frames and 97 measured frames. The order of builds reversed each round. CPU runs were pinned to logical CPU 6 or 2,3,5,6. Vulkan used one application worker with no affinity restriction.
+
+Options on selects precise vertices and perspective correction. Depth export was off in this matrix. In-flight figures measure throughput using `--inflight`, so compare each column with its own baseline. These results describe one machine and driver.
+
+| Workload | Scale | Options | CPU, 1 | CPU, 4 | Vulkan, sync | Vulkan, in flight |
+|---|---:|---|---:|---:|---:|---:|
+| First Light | 1× | off | 0.103 → 0.050 | 0.055 → 0.027 | 0.199 → 0.096 | 0.105 → 0.055 |
+| First Light | 1× | on | 0.224 → 0.095 | 0.096 → 0.039 | 0.378 → 0.138 | 0.278 → 0.096 |
+| First Light | 2× | off | 0.459 → 0.191 | 0.190 → 0.071 | 0.618 → 0.222 | 0.435 → 0.161 |
+| First Light | 2× | on | 0.675 → 0.275 | 0.249 → 0.094 | 0.916 → 0.296 | 0.747 → 0.230 |
+| First Light | 4× | off | 1.450 → 0.654 | 0.391 → 0.190 | 1.792 → 0.653 | 1.274 → 0.553 |
+| First Light | 4× | on | 2.244 → 0.955 | 0.592 → 0.268 | 3.005 → 0.901 | 2.371 → 0.801 |
+| Heavy | 1× | off | 0.724 → 0.466 | 0.536 → 0.382 | 1.347 → 0.708 | 0.646 → 0.414 |
+| Heavy | 1× | on | 1.449 → 0.675 | 0.847 → 0.523 | 3.145 → 1.047 | 2.156 → 0.532 |
+| Heavy | 2× | off | 2.090 → 0.948 | 1.020 → 0.529 | 3.451 → 1.068 | 1.952 → 0.573 |
+| Heavy | 2× | on | 3.254 → 1.190 | 1.396 → 0.669 | 6.030 → 1.438 | 3.854 → 0.703 |
+| Heavy | 4× | off | 4.304 → 1.975 | 1.585 → 0.825 | 6.012 → 1.960 | 3.711 → 1.168 |
+| Heavy | 4× | on | 7.171 → 2.658 | 2.393 → 1.085 | 10.962 → 2.888 | 8.544 → 1.870 |
+| Fill | 1× | off | 0.439 → 0.197 | 0.136 → 0.057 | 0.312 → 0.155 | 0.220 → 0.122 |
+| Fill | 1× | on | 1.219 → 0.432 | 0.349 → 0.146 | 1.166 → 0.380 | 1.069 → 0.341 |
+| Fill | 2× | off | 2.164 → 0.886 | 0.640 → 0.281 | 1.301 → 0.685 | 1.128 → 0.627 |
+| Fill | 2× | on | 3.602 → 1.332 | 1.030 → 0.444 | 3.106 → 1.058 | 2.881 → 0.998 |
+| Fill | 4× | off | 7.212 → 3.417 | 1.850 → 1.043 | 4.323 → 2.468 | 3.646 → 2.345 |
+| Fill | 4× | on | 12.676 → 4.918 | 3.233 → 1.522 | 11.041 → 3.847 | 10.366 → 3.723 |
+
+For example, run these commands in each checkout's pinned shell. Repeat for `first-light`, `heavy` and `fill`, scales 1, 2 and 4, options off and on. Use `--threads 4` with `taskset -c 2,3,5,6` for the four-worker run. Add `--inflight` to the Vulkan command for the last column.
+
+```sh
+cmake -S . -B build-perf -G Ninja -DCMAKE_BUILD_TYPE=Release -DJB_TOOLS=ON -DJB_VULKAN=ON
+cmake --build build-perf --target jb-bench
+bench=build-perf/tools/jb-bench/jb-bench
+taskset -c 6 "$bench" --workloads heavy --scales 4 --options on --threads 1 --warmup 6 --frames 97 --csv
+"$bench" --backend vk --workloads heavy --scales 4 --options on --threads 1 --warmup 6 --frames 97 --csv
+```
+
+### Moving scenes
+
+Alternating three rounds of the headless binaries (`demo-headless` / `demo-headless-vk` with `--step 31`, `afterglow-headless` / `afterglow-headless-vk` with `--step 25`), subtracting a 5-frame start-up run from an 85-frame run to obtain milliseconds per frame over 80 frames (including per-frame hashing). One worker per process. Both builds produced identical hashes in every case.
+
+| Scene | Scale | Settings | CPU | Vulkan |
+|---|---:|---|---:|---:|
+| Archipelago | 1× | off | 2.513 → 2.014 (1.25×) | 4.891 → 2.959 (1.65×) |
+| Archipelago | 1× | on | 3.375 → 2.323 (1.45×) | 7.786 → 3.790 (2.05×) |
+| Archipelago | 3× | on | 10.249 → 5.830 (1.76×) | 17.984 → 8.548 (2.10×) |
+| Archipelago | 3× | on + depth | 11.940 → 6.545 (1.82×) | 20.946 → 9.819 (2.13×) |
+| Afterglow | 1× | scene defaults | 5.023 → 3.040 (1.65×) | 11.890 → 7.890 (1.51×) |
+| Afterglow | 3× | scene defaults | 35.696 → 15.332 (2.33×) | 54.187 → 22.038 (2.46×) |
+
+### Where the time went
+
+- CPU cycle samples on this branch still put most of the scaled Heavy raster cost in vector shading. In a late profile before the neutral lighting changes, the affine triangle loop accounted for 50% of single-worker Heavy cycles at 4× with options off. The grouped perspective loop accounted for 41% at 3× with options on. Short rows now share vector work across several rows. Long ones reuse interpolation endpoints. Packed fixed-point steps use the wider fallback whenever a bound fails.
+- Vulkan timestamp comparisons isolated bin processing, perspective interpolation and frame transfer. The host now packs only the required planes, and the shader distributes short rows across lanes. On integrated devices, mapped reads and direct RGBA output avoid some host copies. Driver compilation and synchronisation still matter for short frames.
+- Both backends can defer the exact 1× pass while drawing at higher scales. Visibility and [the ordering rules](design.md#exact-work-that-can-wait) determine which work can be skipped. The tests compare colour and depth, later VRAM reads and the scalar reference. No timing threshold is a correctness test.
+
+### Memory costs
+
+On this 64-bit build each software primitive takes 216 bytes. The 8,192-entry queue takes 1,769,472 bytes when using multiple workers or scaling. Above 1× a further 1,944,016 bytes hold the second bank, saved palettes and tracking data. Visibility borrows unused space in the command ring. The scaled pixel plane itself takes scale squared MiB.
+
+The Vulkan host queue reserves 7,471,104 bytes for records (8,716,288 with depth) plus 2,183,192 bytes for binning and indexing. These figures exclude VRAM, staging, read-back, frame and driver allocations. Large synchronous frames on an integrated GPU can also retain a mapped RGBA buffer of four bytes per scaled pixel, rounded up to whole MiB. See [context memory](api.md#contexts-memory-and-threading).

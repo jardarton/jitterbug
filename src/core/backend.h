@@ -273,10 +273,9 @@ enum { JBI_BACKEND_SOFTWARE = 0, JBI_BACKEND_VULKAN = 1 };
  * be drawn (DRAW, FLUSH and ALONE events, with the SNAPSHOT, RESOLVE and
  * palette events between them) and every transfer (fill aside, which is
  * queued like a primitive), but not the primitives it holds queued (QUEUE
- * events since the last FLUSH). The software backend carries out each event
- * as it comes, so its planes always hold exactly the released work and
- * nothing else; a backend that records work and runs it later finishes
- * what it has recorded, and only that, before a raw read or write. With
+ * events since the last FLUSH). A backend that runs released work later
+ * (including either backend's exact 1x pass above 1x) finishes the
+ * released work for the plane before a raw read or write. With
  * the same queue mode (jbi_policy_set_mode) two backends then agree on
  * every raw read. A backend on the queue policy implements resolve,
  * lowres_resolve and lowres_mark with the policy calls named, acting on

@@ -46,6 +46,21 @@ static inline int jbi_rows_next(const jbi_rows *rs, int y)
     return (band + k) << rs->shift;
 }
 
+/* Does any of the rows [y0, y1] belong to rs? */
+static inline int jbi_rows_touch(const jbi_rows *rs, int y0, int y1)
+{
+    if (y0 < 0)
+        y0 = 0;
+    if (y0 > y1 || rs->count == 1)
+        return y0 <= y1;
+    /* Count bands back from the last to the nearest one we own.
+       This needs just one remainder and no conversion back to rows. */
+    unsigned last = (unsigned)y1 >> rs->shift;
+    unsigned back = (last + (unsigned)rs->count - (unsigned)rs->index) % (unsigned)rs->count;
+
+    return back <= last - ((unsigned)y0 >> rs->shift);
+}
+
 /* The 1x pass's target and options. */
 typedef struct jbi_target {
     uint16_t *vram;   /* 1024 x 512, row-major */
@@ -74,6 +89,9 @@ typedef struct jbi_hires {
     /* As jbi_target's: zw scaled pixels a row, 512N rows. */
     uint32_t *zplane;
     int zw;
+    /* This job's visible triangle rows [top, end) in scaled pixels.
+       Zero end keeps the original clip. */
+    int top, end;
 } jbi_hires;
 
 /* 1x pass (raster.c): exactly the console's rasterisation. */
@@ -140,7 +158,7 @@ static inline int64_t jbi_tdiv_steps(int64_t n, int d)
 
 /*
  * Row y's pixels [xl, xr) of a triangle's depth: its planes zp (the depth
- * record's W, jbi_persp_planes), and every marked pixel of zrow below zw
+ * record's W, jbi_depth_plane), and every marked pixel of zrow below zw
  * given v 2^-frac, the exact v every zp->span pixels from xl and steps
  * between (depth.h). The row is cut so whatever zw is: only the writes
  * stop at zw. Not inlined into each span variant (a copy a file).

@@ -9,14 +9,28 @@
  * finer squares of their planes they may write ("Bins"), or one
  * primitive alone, drawn serially.
  */
+#include <assert.h>
 #include <stddef.h>
 #include <string.h>
 
 #include "core/compiler.h"
+#include "raster/q16.h"
+#include "raster/visibility.h"
 #include "vk/vk_state.h"
 
 enum {
     TRI_WORDS = sizeof(jbi_tri_rec) / 4,
+    /* Up to the affine planes, then five origins, x and y steps
+       and, scaled, five pairs of limits. */
+    TRI_HEAD = offsetof(jbi_tri_rec, start) / 4,
+    AFFINE_WORDS = TRI_HEAD + 3 * 5,
+    HTRI_HEAD = 36, /* draw state, three 64-bit edge pairs, my and cross */
+    HAFFINE_WORDS = HTRI_HEAD + 5 * 5,
+    AFFINE_NEUTRAL = 1 << 10, /* packed mode, below the depth offset */
+    HWIDE_WORDS = HTRI_HEAD + (offsetof(jbi_htri_rec, persp) - offsetof(jbi_htri_rec, sx)) / 4,
+    /* count, span, five attributes and the narrow flag. */
+    PERSP_NARROW = 7,
+    PERSP_HEAD = 8,
     FILL_WORDS = sizeof(jbi_fill_rec) / 4,
     LINE_WORDS = sizeof(jbi_line_rec) / 4,
     RECT_WORDS = sizeof(jbi_rect_rec) / 4,
@@ -24,16 +38,23 @@ enum {
     HLINE_WORDS = sizeof(jbi_hline_rec) / 4,
     /* Depth export's parts after a record with JBI_RM_ZINTERP (setup.h):
        a triangle's, a line's. */
-    ZTRI_WORDS = sizeof(jbi_depth_rec) / 4,
+    ZD_SHIFT = 16, /* triangle depth offset in the high half of mode */
+    ZD_N = 0,
+    ZD_LO = 2,
+    ZD_HI = 3,
+    ZD_FRAC = 4,
+    ZD_C = 5,
+    ZD_SHARE = 6,
+    ZD_W = 7,
+    ZTRI_WORDS = ZD_W + 12, /* at most one wide plane */
     ZLINE_WORDS = sizeof(jbi_depth_line) / 4,
-    /* The most one record and its depth part take: a scaled triangle's. */
-    REC_WORDS = HTRI_WORDS + ZTRI_WORDS,
     /* A dispatch's bin headers: the bin, the first of its entries in
        the record lists, and how many. */
     HEAD_WORDS = 3,
     /* The most one primitive's records take: a triangle's in both passes,
        and with depth export on their depth parts too (the queue's room is
        made for those only while it is on: jbi_vk_queue_depth). */
+    PASS_WORDS = HTRI_HEAD + PERSP_HEAD + 6 * 12,
     PRIM_WORDS = TRI_WORDS + HTRI_WORDS,
     PRIM_WORDS_Z = PRIM_WORDS + 2 * ZTRI_WORDS,
     /* rec_flags: the record is the scaled pass's; it is drawn serially. */
@@ -43,20 +64,14 @@ enum {
 
 /* draw.comp reads the records by these word offsets and kinds; and its
    depth parts (depth.glsl, draw.comp's "Depth") after them. */
-_Static_assert(TRI_WORDS == 96 && HTRI_WORDS == 132 && LINE_WORDS == 42 && HLINE_WORDS == 42,
-               "draw.comp: TRI_Z, HTRI_Z, LINE_Z");
+_Static_assert(LINE_WORDS == 42 && HLINE_WORDS == 42, "draw.comp: LINE_Z");
 _Static_assert(offsetof(jbi_rec_draw, zbits) == 21 * 4, "draw.comp: REC_ZBITS");
-_Static_assert(offsetof(jbi_depth_rec, n) == 34 * 4 && offsetof(jbi_depth_rec, lo) == 38 * 4 &&
-                   offsetof(jbi_depth_rec, hi) == 39 * 4 &&
-                   offsetof(jbi_depth_rec, frac) == 40 * 4 && offsetof(jbi_depth_rec, c) == 41 * 4,
-               "draw.comp: ZD_*");
 _Static_assert(offsetof(jbi_depth_line, n) == 0 && offsetof(jbi_depth_line, za) == 2 * 4 &&
                    offsetof(jbi_depth_line, zb) == 3 * 4 && offsetof(jbi_depth_line, den) == 4 * 4 &&
                    offsetof(jbi_depth_line, lo) == 5 * 4 && offsetof(jbi_depth_line, hi) == 6 * 4 &&
                    offsetof(jbi_depth_line, frac) == 7 * 4 && offsetof(jbi_depth_line, c) == 8 * 4,
                "draw.comp: ZL_*");
 _Static_assert(JBI_RM_ZCONST == 128 && JBI_RM_ZINTERP == 256, "draw.comp: RM_ZCONST, RM_ZINTERP");
-_Static_assert(offsetof(jbi_depth_rec, w.pad) == 33 * 4, "draw.comp: ZD_SHARE");
 #define WORD(T, m, w) _Static_assert(offsetof(T, m) == (w) * 4, "draw.comp: " #T "." #m)
 WORD(jbi_fill_rec, kind, 0);
 WORD(jbi_fill_rec, x, 1);
@@ -86,18 +101,18 @@ WORD(jbi_tri_rec, d.or_x, 17);
 WORD(jbi_tri_rec, d.and_y, 18);
 WORD(jbi_tri_rec, d.or_y, 19);
 WORD(jbi_tri_rec, d.clut, 20);
-WORD(jbi_tri_rec, start, 22);
-WORD(jbi_tri_rec, dx, 32);
-WORD(jbi_tri_rec, dy, 42);
-WORD(jbi_tri_rec, ax, 52);
-WORD(jbi_tri_rec, ay, 53);
-WORD(jbi_tri_rec, tx, 54);
-WORD(jbi_tri_rec, ty, 55);
-WORD(jbi_tri_rec, mx, 56);
-WORD(jbi_tri_rec, my, 57);
-WORD(jbi_tri_rec, bx, 58);
-WORD(jbi_tri_rec, by, 59);
-WORD(jbi_tri_rec, cross, 60);
+WORD(jbi_tri_rec, tx, 22);
+WORD(jbi_tri_rec, ty, 23);
+WORD(jbi_tri_rec, mx, 24);
+WORD(jbi_tri_rec, my, 25);
+WORD(jbi_tri_rec, bx, 26);
+WORD(jbi_tri_rec, by, 27);
+WORD(jbi_tri_rec, cross, 28);
+WORD(jbi_tri_rec, start, 30);
+WORD(jbi_tri_rec, dx, 40);
+WORD(jbi_tri_rec, dy, 50);
+WORD(jbi_tri_rec, ax, 60);
+WORD(jbi_tri_rec, ay, 61);
 WORD(jbi_line_rec, c, 22);
 WORD(jbi_line_rec, cs, 28);
 WORD(jbi_line_rec, ax, 34);
@@ -116,7 +131,11 @@ WORD(jbi_rect_rec, u, 24);
 WORD(jbi_rect_rec, v, 25);
 WORD(jbi_rect_rec, du, 26);
 WORD(jbi_rect_rec, dv, 27);
-/* draw.comp's TRI_PERSP, and persp.glsl's PERSP_* from there */
+/* The perspective fields packed by store_planes and read by
+   draw.comp. The original field offsets also serve tests/vk_persp.comp. */
+_Static_assert(TRI_HEAD + PERSP_HEAD + 6 * 9 <= TRI_WORDS &&
+                   HTRI_HEAD + PERSP_HEAD + 6 * 12 <= HTRI_WORDS && HWIDE_WORDS <= HTRI_WORDS,
+               "packed planes fit the original records");
 WORD(jbi_tri_rec, persp, 62);
 WORD(jbi_persp_rec, zeta, 0);
 WORD(jbi_persp_rec, d0, 6);
@@ -127,11 +146,13 @@ WORD(jbi_persp_rec, ya, 25);
 WORD(jbi_persp_rec, count, 26);
 WORD(jbi_persp_rec, span, 27);
 WORD(jbi_persp_rec, attr, 28);
+WORD(jbi_persp_rec, pad, 33);
 _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,
                "draw.comp: the kinds");
 _Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_RAW == 2 && JBI_RM_SEMI == 4 && JBI_RM_DITHER == 8 &&
-                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32 && JBI_RM_WIDE == 64,
+                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32 && JBI_RM_Q16 == 512 &&
+                   AFFINE_NEUTRAL == 1024,
                "draw.comp: the mode bits");
 _Static_assert(JBI_REC_NO_CLUT < 0, "texture.glsl: no palette is a negative slot");
 _Static_assert(JBI_PERSP_ATTRS == 5, "persp.glsl: u, v, r, g, b");
@@ -139,21 +160,24 @@ _Static_assert(sizeof(jbi_tri_rec) % 4 == 0 && sizeof(jbi_fill_rec) % 4 == 0 &&
                    sizeof(jbi_line_rec) % 4 == 0 && sizeof(jbi_rect_rec) % 4 == 0,
                "whole words");
 /* scaled.glsl's (its draw state as the triangle's) */
-WORD(jbi_htri_rec, sx, 22);
-WORD(jbi_htri_rec, sy, 42);
-WORD(jbi_htri_rec, lo, 62);
-WORD(jbi_htri_rec, hi, 72);
-WORD(jbi_htri_rec, ax, 82);
-WORD(jbi_htri_rec, ay, 83);
-WORD(jbi_htri_rec, tx, 84);
-WORD(jbi_htri_rec, ty, 85);
-WORD(jbi_htri_rec, mx, 86);
-WORD(jbi_htri_rec, my, 87);
-WORD(jbi_htri_rec, bx, 88);
-WORD(jbi_htri_rec, by, 89);
-WORD(jbi_htri_rec, cross, 90);
-WORD(jbi_htri_rec, n, 91);
-WORD(jbi_htri_rec, a0, 92);
+WORD(jbi_htri_rec, tx, 22);
+WORD(jbi_htri_rec, ty, 23);
+WORD(jbi_htri_rec, mx, 24);
+WORD(jbi_htri_rec, my, 25);
+WORD(jbi_htri_rec, bx, 26);
+WORD(jbi_htri_rec, by, 27);
+WORD(jbi_htri_rec, cross, 28);
+WORD(jbi_htri_rec, n, 29);
+/* The wide affine fields move together after the packed edges. */
+#define HWORD(m, w) WORD(jbi_htri_rec, m, (w) + TRI_HEAD - HTRI_HEAD)
+HWORD(sx, 36);
+HWORD(sy, 56);
+HWORD(lo, 76);
+HWORD(hi, 86);
+HWORD(ax, 96);
+HWORD(ay, 97);
+HWORD(a0, 98);
+#undef HWORD
 WORD(jbi_htri_rec, persp, 98);
 WORD(jbi_rect_rec, n, 28);
 WORD(jbi_hline_rec, g12, 22);
@@ -180,6 +204,8 @@ _Static_assert(sizeof(jbi_hline_rec) <= sizeof(jbi_htri_rec) &&
                    sizeof(jbi_rect_rec) <= sizeof(jbi_htri_rec) &&
                    sizeof(jbi_fill_rec) <= sizeof(jbi_htri_rec),
                "a triangle's record is the largest scaled");
+_Static_assert(TRI_WORDS < 32768 && HTRI_WORDS < 32768, "the depth offset fits above mode");
+_Static_assert(ZLINE_WORDS <= ZTRI_WORDS, "a line's depth part fits the same bound");
 _Static_assert(JBI_VK_RECS == 2 * JBI_VK_QUEUE_MAX, "a record a pass");
 
 /* ------------------------------------------------------------------------ */
@@ -193,8 +219,8 @@ _Static_assert(JBI_VK_RECS == 2 * JBI_VK_QUEUE_MAX, "a record a pass");
  * about 38 times as often as pixels were covered). Each bin's
  * invocations evaluate only the records whose blocks hold it
  * (rec_blocks); everything hazard-related still counts tiles. A bin is a
- * few workgroups of 256 pixels (draw.comp: 32 invocations, eight pixels
- * each), 4, 16 or 64 of them: its shift is 5 to 7.
+ * few workgroups of 256 or 512 pixels (draw.comp, 32 invocations of
+ * eight or sixteen pixels each). Its shift is 5 to 7.
  *
  * Both passes have bins of 32 pixels of their plane at every scale: the
  * 1x pass the 1x tiles themselves, the scaled pass 32 x 32 scaled pixels
@@ -209,7 +235,7 @@ _Static_assert(JBI_VK_RECS == 2 * JBI_VK_QUEUE_MAX, "a record a pass");
  * tenth slower with them off.
  */
 enum {
-    GROUP_PIXELS_SHIFT = 8, /* a workgroup's pixels (draw.comp, GROUP) */
+    GROUP_PIXELS_SHIFT = 8, /* 32 invocations of eight pixels */
     BIN_SHIFT_1X = 5,
     BIN_SHIFT_SCALED = 5,
     /* The most bins of each pass's plane. */
@@ -222,19 +248,20 @@ enum {
 };
 _Static_assert(BIN_SHIFT_1X >= 5 && BIN_SHIFT_1X <= 7 && BIN_SHIFT_SCALED >= 5 &&
                    BIN_SHIFT_SCALED <= 7,
-               "draw.comp: a bin is 4, 16 or 64 workgroups");
+               "draw.comp: a bin holds whole workgroups");
 _Static_assert((JBI_VRAM_W >> BIN_SHIFT_1X) <= JBI_VK_BIN_COLS &&
                    (JBI_VRAM_W * JBI_MAX_SCALE >> BIN_SHIFT_SCALED) <= JBI_VK_BIN_COLS &&
                    (JBI_VRAM_H * JBI_MAX_SCALE >> BIN_SHIFT_SCALED) <= JBI_VK_BIN_ROWS,
                "a plane's bins fit jbi_vk_bins");
 _Static_assert(JBI_VK_BINS <= 32768,
                "a bin's id fits bin_used and bin_ents, and a pass's bins are a dispatch's "
-               "workgroups: loader.c checks maxComputeWorkGroupCount[0]");
+               "workgroups: loader.c checks maxComputeWorkGroupCount[1]");
 /* One primitive's records alone, on every bin of both passes, always fit
    a dispatch. */
 _Static_assert((PRIM_WORDS_Z + (BINS_1X + BINS_SCALED) * (HEAD_WORDS + 1)) * 4 <= JBI_VK_CHUNK,
                "a dispatch holds any one primitive");
 _Static_assert(JBI_VK_CHUNK <= JBI_VK_STAGING, "a dispatch fits a batch's staging");
+_Static_assert(JBI_VK_CHUNK <= 4u << 18, "draw.comp: a record offset fits 18 bits");
 
 void jbi_vk_bins_init(jbi_vk_bins *b, int n, int shift)
 {
@@ -347,7 +374,7 @@ static void bins_set(jbi_vk_bins *b, int bx0, int by0, int bx1, int by1)
         for (int w = bx0 >> 5; w <= bx1 >> 5; ++w) {
             int lo = w == bx0 >> 5 ? bx0 & 31 : 0, hi = w == bx1 >> 5 ? bx1 & 31 : 31;
 
-            b->row[r][w] |= (hi == 31 ? ~0u : (1u << (hi + 1)) - 1) & ~((1u << lo) - 1);
+            b->row[r][w] |= (~0u << lo) & (~0u >> (31 - hi));
         }
     b->y0 = by0 < b->y0 ? by0 : b->y0;
     b->y1 = by1 > b->y1 ? by1 : b->y1;
@@ -397,69 +424,175 @@ static int floor_div(int n, int d) /* d > 0 */
     return (n % d != 0 && n < 0) ? q - 1 : q;
 }
 
-/* The first column at or right of the edge a-b on row y, as the record's
-   rule (setup.h) and the software backend (src/soft/raster.c, edge_x) give
-   it: ay < by, ay <= y <= by. */
-static int edge_x(int ax, int ay, int bx, int by, int y)
-{
-    int dy = by - ay;
+/* The biased intercept at y = 0 and the slope in the pass's units
+   (raster/edge.h). At a row on this edge, start + step y gives
+   the same value as ax times the unit plus (y - ay) times the
+   step and the ceiling bias. Only that sum needs to fit. The
+   intercept and intermediate products wrap modulo 2^64. */
+typedef struct {
+    uint64_t start;
+    int64_t step;
+} edge;
 
-    return -floor_div(-(ax * dy + (y - ay) * (bx - ax)), dy);
+static inline edge make_edge(int ax, int ay, int64_t step, int scaled)
+{
+    edge e;
+    int bits = scaled ? JBI_HEDGE_BITS : JBI_EDGE_BITS;
+
+    e.step = step;
+    e.start = ((uint64_t)ax << bits) + ((uint64_t)1 << (bits + (scaled ? 8 : 0))) - 1 -
+              (uint64_t)e.step * (uint64_t)ay;
+    return e;
 }
 
-/* Row y's span [*l, *r) before the bounds, y in the record's rows. */
-static void row_span(const jbi_tri_rec *t, int y, int *l, int *r)
+/* A triangle's clipped span of blocks on one known row. Its tile
+   columns are in 0..31 and never wrap. Bins are powers of two. */
+static void mark_span(const blocks *o, int row, int lo, int hi, int scaled)
 {
-    int a = edge_x(t->tx, t->ty, t->bx, t->by, y);
-    int b = y < t->my ? edge_x(t->tx, t->ty, t->mx, t->my, y)
-                      : edge_x(t->mx, t->my, t->bx, t->by, y);
+    if (o->tiles != NULL) {
+        int first = scaled ? lo / o->side : lo >> JBI_TILE_SHIFT;
+        int last = scaled ? hi / o->side : hi >> JBI_TILE_SHIFT;
 
-    *l = t->cross < 0 ? b : a;
-    *r = t->cross < 0 ? a : b;
+        o->tiles->row[row] |= (~0u << first) & (~0u >> (31 - last));
+    } else {
+        int shift = o->bins->shift;
+
+        bins_set(o->bins, lo >> shift, row, hi >> shift, row);
+    }
+}
+
+/* The least (greatest for right) column of this edge on rows
+   first..last. Its column is the ceiling of a linear function of y,
+   so the sign of its slope tells which end to evaluate. */
+static JBI_ALWAYS_INLINE int extreme_x(edge e, int first, int last, int right, int scaled)
+{
+    int y = ((e.step >= 0) == right) ? last : first;
+    uint64_t v = e.start + (uint64_t)e.step * ((uint32_t)y << (scaled ? 8 : 0));
+
+    return (int)jbi_w_sar64(jbi_w_from_u64(v), scaled ? JBI_HEDGE_BITS + 8 : JBI_EDGE_BITS);
 }
 
 /*
- * The blocks of each block row that a triangle's spans can reach. On the
- * rows ya..yb a block row has of the record's, the spans' left ends are
- * one edge's columns and their right ends another's (the long edge, or
- * the short edge top-mid on rows above my and mid-bot from my on). An
- * edge's column, ceil of a linear function of y, is monotonic in y, so
- * over rows one edge serves it is least and greatest at their first and
- * last; those are among ya, yb, my - 1 and my. So the least left end and
- * the greatest right end over the four (those in ya..yb) bound every
- * span, whichever rows ya..yb are: no pixel the triangle covers lies
- * outside the blocks marked, which are those of [least left, greatest
- * right) within the bounds, on the block row (vk_backend checks it
- * against every row of many triangles, tiles and bins of every side).
+ * The blocks each block row of a triangle can reach, in either pass.
+ * Over rows ya..yb the least left end and greatest right end bound all
+ * the spans. The long edge serves the whole interval. The short edge
+ * top-mid serves rows strictly before ym (ceil(my / 256) in the scaled
+ * pass), mid-bot the rest. Only the block row straddling ym can need
+ * both short edges. vk_backend checks this against every row, both for
+ * tiles and for bins of every side. With out, list the scaled dispatch's
+ * bins instead of marking blocks. As each is listed at most once,
+ * JBI_VK_BINS entries suffice (draw_run).
  */
-static void tri_blocks(const jbi_tri_rec *t, const blocks *o)
+static JBI_ALWAYS_INLINE uint32_t tri_blocks(const jbi_rec_draw *d, edge tb, edge tm, edge mb,
+                                              int my, int cross, int scaled, const blocks *o,
+                                              uint16_t *out)
 {
-    int side = o->side;
+    int side = o->side, right = cross < 0;
+    int ym = scaled ? (int)jbi_w_ceildiv64(my, 256) : my;
+    int end = d->y1 / side;
+    uint32_t count = 0;
 
-    for (int row = t->d.y0 / side; row <= t->d.y1 / side; ++row) {
+    for (int row = d->y0 / side; row <= end; ++row) {
         int ya = row * side, yb = ya + side - 1;
-        int ys[4], lo = t->d.x1 + 1, hi = t->d.x0;
+        int a, b, lo, hi;
 
-        ya = ya < t->d.y0 ? t->d.y0 : ya;
-        yb = yb > t->d.y1 ? t->d.y1 : yb;
-        ys[0] = ya;
-        ys[1] = yb;
-        ys[2] = t->my - 1;
-        ys[3] = t->my;
-        for (int i = 0; i < 4; ++i) {
-            int l, r;
+        ya = ya < d->y0 ? d->y0 : ya;
+        yb = yb > d->y1 ? d->y1 : yb;
+        a = extreme_x(tb, ya, yb, right, scaled);
+        if (ya >= ym) {
+            b = extreme_x(mb, ya, yb, !right, scaled);
+        } else {
+            b = extreme_x(tm, ya, yb < ym ? yb : ym - 1, !right, scaled);
+            if (yb >= ym) {
+                int c = extreme_x(mb, ym, yb, !right, scaled);
 
-            if (ys[i] < ya || ys[i] > yb)
-                continue;
-            row_span(t, ys[i], &l, &r);
-            lo = l < lo ? l : lo;
-            hi = r > hi ? r : hi;
+                if (right ? c < b : c > b)
+                    b = c;
+            }
         }
-        lo = lo < t->d.x0 ? t->d.x0 : lo;
-        hi = hi > t->d.x1 + 1 ? t->d.x1 + 1 : hi;
-        if (lo < hi)
-            blocks_mark(o, lo, ya, hi - 1, yb);
+        lo = right ? b : a;
+        hi = right ? a : b;
+        lo = lo < d->x0 ? d->x0 : lo;
+        hi = hi > d->x1 + 1 ? d->x1 + 1 : hi;
+        if (lo >= hi)
+            continue;
+        if (out != NULL) {
+            /* One uninterrupted range of bins per row. Emit their ids
+               directly, in the same order as scanning the bitmap. */
+            int last = (hi - 1) >> BIN_SHIFT_SCALED;
+
+            for (int x = lo >> BIN_SHIFT_SCALED; x <= last; ++x)
+                out[count++] = (uint16_t)(row << 8 | x);
+        } else {
+            mark_span(o, row, lo, hi - 1, scaled);
+        }
     }
+    return count;
+}
+
+/* A 1x triangle's bins are the tiles found here. When queueing,
+   replace the vertices in place with the same edges used to find
+   those tiles. Only the sum start + y step at a covered row must
+   fit in signed 32 bits. Its high bits include the ceiling bias. */
+static void store_edge(uint32_t *out, edge e)
+{
+    out[0] = (uint32_t)e.start;
+    out[1] = (uint32_t)e.step;
+}
+
+static JBI_ALWAYS_INLINE void tri1_blocks(const uint32_t *rec, const blocks *o, uint32_t *packed)
+{
+    jbi_tri_rec t;
+    edge tb, tm, mb;
+
+    _Static_assert((int)BIN_SHIFT_1X == (int)JBI_TILE_SHIFT, "1x bins use the saved tiles");
+    _Static_assert(JBI_EDGE_BITS == 18, "draw.comp edge precision");
+    memcpy(&t, rec, TRI_HEAD * 4);
+    tb = make_edge(t.tx, t.ty, jbi_edge_step(t.bx - t.tx, t.by - t.ty), 0);
+    tm = make_edge(t.tx, t.ty, jbi_edge_step(t.mx - t.tx, t.my - t.ty), 0);
+    mb = make_edge(t.mx, t.my, jbi_edge_step(t.bx - t.mx, t.by - t.my), 0);
+    if (packed != NULL) {
+        store_edge(packed + 22, tb);
+        store_edge(packed + 24, tm);
+        store_edge(packed + 26, mb);
+        packed[29] = (uint32_t)t.my;
+    }
+    tri_blocks(&t.d, tb, tm, mb, t.my, t.cross, 0, o, NULL);
+}
+
+/* When marking tiles, calculate the edges once and save them for
+   the dispatch bin list (out) and the shader. The coverage tests
+   also mark tiles and bins directly from unpacked records. */
+static JBI_ALWAYS_INLINE uint32_t htri_blocks(const uint32_t *rec, const blocks *o,
+                                              uint16_t *out, uint32_t *packed,
+                                              const jbi_hedges *saved)
+{
+    jbi_htri_rec t;
+    edge edges[3];
+
+    _Static_assert(sizeof(edge) == 16 && HTRI_HEAD == 36, "scaled.glsl packed edges");
+    _Static_assert(JBI_HEDGE_BITS == 38, "scaled.glsl edge precision");
+    if (out != NULL) {
+        memcpy(&t.d, rec, sizeof t.d);
+        memcpy(edges, rec + 22, sizeof edges);
+        memcpy(&t.my, rec + 34, 4);
+        memcpy(&t.cross, rec + 35, 4);
+    } else {
+        memcpy(&t, rec, TRI_HEAD * 4);
+        jbi_hedges steps = saved ? *saved : jbi_htri_edges(&t);
+
+        edges[0] = make_edge(t.tx, t.ty, steps.tb, 1);
+        edges[1] = make_edge(t.tx, t.ty, steps.tm, 1);
+        edges[2] = make_edge(t.mx, t.my, steps.mb, 1);
+        if (packed != NULL) {
+            memcpy(packed + 22, edges, sizeof edges);
+            packed[34] = (uint32_t)t.my;
+            packed[35] = (uint32_t)t.cross;
+        }
+    }
+    if (o == NULL) /* only packing edges */
+        return 0;
+    return tri_blocks(&t.d, edges[0], edges[1], edges[2], t.my, t.cross, 1, o, out);
 }
 
 /* The minor offset at step i (num = i d), as setup.h and the software
@@ -525,70 +658,6 @@ static void line_blocks(const jbi_line_rec *l, const blocks *o)
  * those of the scaled pixels they may write, a 1x tile of it the 32 n by
  * 32 n scaled pixels of 32 x 32 1x ones.
  */
-
-/* The first scaled column at or right of the edge a-b on the row at yq
-   (1/256 scaled pixels), as setup.h's rule and raster_hires.c's hedge
-   give it: ya < yb, ya <= yq <= yb. The products are under 2^45. */
-static int hedge_x(int64_t xa, int64_t ya, int64_t xb, int64_t yb, int64_t yq)
-{
-    int64_t dy = yb - ya;
-
-    return (int)jbi_w_ceildiv64(xa * dy + (yq - ya) * (xb - xa), dy * 256);
-}
-
-/* Row y's span [*l, *r) before the bounds, y in the record's rows. */
-static void hrow_span(const jbi_htri_rec *t, int y, int *l, int *r)
-{
-    int64_t yq = (int64_t)y * 256;
-    int a = hedge_x(t->tx, t->ty, t->bx, t->by, yq);
-    int b = yq < t->my ? hedge_x(t->tx, t->ty, t->mx, t->my, yq)
-                       : hedge_x(t->mx, t->my, t->bx, t->by, yq);
-
-    *l = t->cross < 0 ? b : a;
-    *r = t->cross < 0 ? a : b;
-}
-
-/*
- * As tri_blocks, on scaled rows: on the scaled rows ya..yb a block row
- * has of the record's, each span end is one edge's column, ceil of a
- * linear function of the row, so monotonic over the rows one edge
- * serves; the short edge top-mid serves the rows with 256 y < my, below
- * ym = ceil(my / 256), and mid-bot the rest. So the least left end and
- * the greatest right end over ya, yb, ym - 1 and ym (those in ya..yb)
- * bound every span, and the blocks marked are those of [least left,
- * greatest right) within the bounds, on the block row (vk_backend checks
- * it against every row of many triangles at every scale, tiles and bins).
- */
-static void htri_blocks(const jbi_htri_rec *t, const blocks *o)
-{
-    int side = o->side;
-    int ym = (int)jbi_w_ceildiv64(t->my, 256);
-
-    for (int row = t->d.y0 / side; row <= t->d.y1 / side; ++row) {
-        int ya = row * side, yb = ya + side - 1;
-        int ys[4], lo = t->d.x1 + 1, hi = t->d.x0;
-
-        ya = ya < t->d.y0 ? t->d.y0 : ya;
-        yb = yb > t->d.y1 ? t->d.y1 : yb;
-        ys[0] = ya;
-        ys[1] = yb;
-        ys[2] = ym - 1;
-        ys[3] = ym;
-        for (int i = 0; i < 4; ++i) {
-            int l, r;
-
-            if (ys[i] < ya || ys[i] > yb)
-                continue;
-            hrow_span(t, ys[i], &l, &r);
-            lo = l < lo ? l : lo;
-            hi = r > hi ? r : hi;
-        }
-        lo = lo < t->d.x0 ? t->d.x0 : lo;
-        hi = hi > t->d.x1 + 1 ? t->d.x1 + 1 : hi;
-        if (lo < hi)
-            blocks_mark(o, lo, ya, hi - 1, yb);
-    }
-}
 
 /* A scaled line's first minor pixel at major pixel m (setup.h,
    jbi_hline_rec; raster_hires.c, draw_hline). */
@@ -666,15 +735,9 @@ static void rec_blocks(const uint32_t *rec, int n, const blocks *o)
         memcpy(&l, rec, sizeof l);
         hline_blocks(&l, o);
     } else if (n == 1) {
-        jbi_tri_rec t;
-
-        memcpy(&t, rec, sizeof t);
-        tri_blocks(&t, o);
+        tri1_blocks(rec, o, NULL);
     } else {
-        jbi_htri_rec t;
-
-        memcpy(&t, rec, sizeof t);
-        htri_blocks(&t, o);
+        htri_blocks(rec, o, NULL, NULL, NULL);
     }
 }
 
@@ -715,23 +778,13 @@ static uint32_t add_line(uint32_t *at, const jbi_prim *p, const jbi_pass *ps)
 static uint32_t add_rect(uint32_t *at, const jbi_prim *p, const jbi_pass *ps, int slot)
 {
     jbi_rect_rec r;
-    jbi_prim q = *p;
 
-    q.tex.clut = NULL; /* no pointer into a pool on the CPU */
-    if (!jbi_rec_rect(&r, &q, ps))
+    if (!jbi_rec_rect(&r, p, ps))
         return 0;
     if (r.d.depth != 0)
         r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
     memcpy(at, &r, sizeof r);
     return RECT_WORDS;
-}
-
-static int tiles_meet(const jbi_tiles *a, const jbi_tiles *b)
-{
-    for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        if (a->row[r] & b->row[r])
-            return 1;
-    return 0;
 }
 
 static void tiles_add(jbi_tiles *to, const jbi_tiles *t)
@@ -768,39 +821,114 @@ static void pass_scaled(const jbi_vk *s, jbi_pass *ps)
     ps->palettes = NULL;
 }
 
-/*
- * Depth export's W plane (depth.h: jbi_depth_rec.w) as draw.comp may take
- * it from a perspective-correct triangle's (persp.h: its record p), into
- * z->w.pad, a word the shader alone reads (ZD_SHARE; setup.h leaves it 0):
- * 1 + k where both have the same D_i planes (d0, ddx, ddy, the anchor xa,
- * ya) and span, and each zeta_i of the depth's is the triangle's times
- * 2^k exactly; else 0. Then M, the depth's W at any point, is 2^k times
- * the triangle's (draw.comp, depth_quot_w, has why its quotient then needs
- * only the triangle's normalised W). At the console's level of the API
- * the depths are 256 times the texture's (gp0.c, zq_of_sz), so k is 16
- * there; checked here, whatever made them, rather than assumed. Never
- * with jbi_vk_options.no_depth_share (tests).
- */
-static void depth_share(const jbi_vk *s, jbi_depth_rec *z, const jbi_persp_rec *p)
+/* Anchor at (0, 0) so both multipliers on the device are unsigned
+   coordinates. All terms fit (persp.h). At 1x the coordinates are
+   whole pixels. Every D_i and its steps contain a factor 256^2.
+   With it removed, at a covered pixel W < 2^20 * 2^62 (the doubled
+   area times the largest depth product), N <= 255 W. The low 96 bits
+   suffice. Depth export's W, with smaller products, fits too. */
+static JBI_ALWAYS_INLINE void store_plane(uint32_t *dst, const jbi_persp *pp, int k, int scaled)
 {
-    z->w.pad = 0;
-    if (s->no_depth_share || memcmp(z->w.d0, p->d0, sizeof p->d0) != 0 ||
-        memcmp(z->w.ddx, p->ddx, sizeof p->ddx) != 0 ||
-        memcmp(z->w.ddy, p->ddy, sizeof p->ddy) != 0 || z->w.xa != p->xa || z->w.ya != p->ya ||
-        z->w.span != p->span)
-        return;
-    /* |zeta_i| of the depth's is under 2^48 (depth.h) and the triangle's
-       at least 1, so k is at most 47; each product checked in range */
-    for (int k = 0; k < 48; ++k) {
-        int i = 0;
+    jbi_i128 a = jbi_w_sub(pp->a[k], jbi_w_mul32(pp->gx[k], pp->xa));
+    jbi_i128 c = jbi_w_sub(a, jbi_w_mul32(pp->gy[k], pp->ya));
+    jbi_w128 plane[3] = {jbi_w_words(c), jbi_w_words(pp->gx[k]), jbi_w_words(pp->gy[k])};
 
-        while (i < 3 && p->zeta[i] != 0 && p->zeta[i] <= (INT64_MAX >> k) &&
-               p->zeta[i] >= -(INT64_MAX >> k) && p->zeta[i] * ((int64_t)1 << k) == z->w.zeta[i])
-            ++i;
-        if (i == 3) {
-            z->w.pad = 1 + k;
-            return;
+    if (scaled) {
+        memcpy(dst, plane, sizeof plane);
+    } else {
+        for (int i = 0; i < 3; ++i) {
+            jbi_w128 v = jbi_w2_shr(plane[i], 16);
+            memcpy(dst + 3 * i, &v, 12);
         }
+    }
+}
+
+/* After the edges, keep the packed attribute count, span, vertex
+   attributes and a word for PERSP_NARROW. Pack W first, then the
+   two texture planes and zero, one or three lighting planes. */
+static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
+{
+    jbi_persp pp;
+    int count = jbi_persp_neutral(pr) ? 3 : pr->count;
+    int narrow = jbi_persp_fits64(pr);
+    uint32_t head = scaled ? HTRI_HEAD : TRI_HEAD;
+    uint32_t words = head + PERSP_HEAD;
+
+    rec[head] = (uint32_t)count;
+    rec[head + 1] = (uint32_t)pr->span;
+    memcpy(rec + head + 2, pr->attr, sizeof pr->attr);
+    rec[head + PERSP_NARROW] = (uint32_t)narrow;
+    if (narrow) {
+        jbi_persp_weights64 w;
+
+        jbi_persp_weights(&w, pr, -pr->xa, -pr->ya);
+        for (int k = 0; k <= count; ++k) {
+            uint64_t v[3];
+
+            jbi_persp_plane64(v, v + 1, v + 2, &w, pr, k);
+            memcpy(rec + words, v, sizeof v);
+            words += 6;
+        }
+        return words;
+    }
+    jbi_persp_planes(&pp, pr);
+    for (int k = 0; k <= count; ++k) {
+        store_plane(rec + words, &pp, k, scaled);
+        words += scaled ? 12 : 9;
+    }
+    return words;
+}
+
+/* At a covered pixel depth needs the leading 40 bits of its
+   constant numerator (depth.h), with its shift adjusted. When a
+   perspective record has the same edges and its W times 2^k is
+   depth's W, the shader can take both from one normalisation.
+   Store k + 1 then. Otherwise append depth's own plane, including
+   where the pipeline disables sharing. Tag it -1 for two words
+   per coefficient or zero for the general form. */
+static uint32_t store_depth(const jbi_vk *s, uint32_t *rec, uint32_t words,
+                            const jbi_depth_rec *z, const jbi_persp_rec *persp, int scaled)
+{
+    jbi_i128 n = jbi_w_value(z->n);
+    int shift = jbi_w_bitlen(n) - 40;
+    uint64_t top = shift >= 0 ? jbi_w_shr_lo(n, shift) : jbi_w_lo(n) << -shift;
+    uint32_t *dst = rec + words;
+    int share = 0, drop;
+    jbi_persp pp;
+    uint64_t plane[3];
+
+    rec[1] |= words << ZD_SHIFT;
+    if (persp != NULL && !s->no_depth_share && jbi_vk_can_share_depth(&s->dev, scaled))
+        share = 1 + jbi_depth_share_shift(z, persp);
+    memcpy(dst + ZD_N, &top, sizeof top);
+    dst[ZD_LO] = (uint32_t)z->lo;
+    dst[ZD_HI] = (uint32_t)z->hi;
+    dst[ZD_FRAC] = (uint32_t)z->frac;
+    dst[ZD_C] = (uint32_t)(z->c - shift);
+    dst[ZD_SHARE] = (uint32_t)share;
+    if (share)
+        return words + ZD_W;
+    jbi_depth_plane(&pp, z);
+    if (jbi_depth_plane64(z, &pp, plane, &drop)) {
+        memcpy(dst + ZD_W, plane, sizeof plane);
+        dst[ZD_SHARE] = UINT32_MAX;
+        dst[ZD_C] = (uint32_t)(z->c - shift + drop);
+        return words + ZD_W + 6;
+    }
+    store_plane(dst + ZD_W, &pp, 0, scaled);
+    return words + ZD_W + (scaled ? 12 : 9);
+}
+
+/* Append any depth part immediately after the packed planes. */
+static uint32_t store_tri(uint32_t *rec, const jbi_tri_rec *r)
+{
+    if (r->d.mode & JBI_RM_PERSP) {
+        memcpy(rec, r, TRI_HEAD * 4);
+        return store_planes(rec, &r->persp, 0);
+    } else {
+        memcpy(rec, r, TRI_HEAD * 4);
+        jbi_tri_q16(rec + TRI_HEAD, r);
+        return AFFINE_WORDS;
     }
 }
 
@@ -830,61 +958,90 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
         return add_rect(rec, p, &ps, slot);
     if (jbi_vk_draws(p)) {
         jbi_tri_rec r;
-        jbi_prim q = *p;
-
         jbi_depth_rec z;
 
-        q.tex.clut = NULL; /* no pointer into a pool on the CPU */
-        if (!jbi_rec_tri(&r, &q, &ps))
+        if (!jbi_rec_tri(&r, p, &ps))
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         /* no depth part, so no depths: the shader would read one past
          * the record (a set-up that failed above fails here first) */
-        if (!jbi_rec_tri_z(&z, &r, &q, &ps)) {
+        if (!jbi_rec_tri_z(&z, &r, p, &ps)) {
             r.d.mode &= ~JBI_RM_ZINTERP;
-            memcpy(rec, &r, sizeof r);
-            return TRI_WORDS;
+            return store_tri(rec, &r);
         }
-        memcpy(rec, &r, sizeof r);
-        if (r.d.mode & JBI_RM_PERSP)
-            depth_share(s, &z, &r.persp);
-        memcpy(rec + TRI_WORDS, &z, sizeof z);
-        return TRI_WORDS + ZTRI_WORDS;
+        return store_depth(s, rec, store_tri(rec, &r), &z,
+                           r.d.mode & JBI_RM_PERSP ? &r.persp : NULL, 0);
     }
     return 0;
 }
 
-/* A scaled perspective triangle has no affine attributes. In the
-   shader's copy, put the five N planes in sx through hi (words 22..81)
-   and W in place of the start of the perspective record (98..109).
-   Keep its count, span and vertex attributes, and the original record
-   for depth_share. No change to either record size or bin entries. */
-static void store_htri(uint32_t *rec, const jbi_htri_rec *r)
+/* Scaled units throughout. Clamping the high half-word to the
+   scaled integer limits gives floor(n times the clamped value),
+   including a 15-bit texture's sub-texel (scaled.glsl). */
+static int store_affine(uint32_t *out, const jbi_htri_rec *r)
 {
-    enum { N_WORD = offsetof(jbi_htri_rec, sx) / 4, W_WORD = offsetof(jbi_htri_rec, persp) / 4 };
-    jbi_persp pp;
+    uint32_t n = (uint32_t)r->n;
+    int first = r->d.mode & JBI_RM_GOURAUD ? 0 : 3;
+    int end = r->d.depth ? 5 : 3;
 
-    memcpy(rec, r, sizeof *r);
-    if (!(r->d.mode & JBI_RM_PERSP))
-        return;
-    jbi_persp_planes(&pp, &r->persp);
-    for (int k = 0; k <= pp.count; ++k) {
-        uint32_t *dst = rec + (k == 0 ? W_WORD : N_WORD + (k - 1) * 12);
-        jbi_i128 a = jbi_w_sub(pp.a[k], jbi_w_mul32(pp.gx[k], pp.xa));
-        jbi_w128 plane[3];
-
-        /* Anchor at (0, 0) so both multipliers on the device are
-           unsigned pixel coordinates. All terms fit (persp.h). */
-        plane[0] = jbi_w_words(jbi_w_sub(a, jbi_w_mul32(pp.gy[k], pp.ya)));
-        plane[1] = jbi_w_words(pp.gx[k]);
-        plane[2] = jbi_w_words(pp.gy[k]);
-        memcpy(dst, plane, sizeof plane);
+    /* The shader evaluates all five lanes before selecting flat
+       colours or discarding untextured coordinates. */
+    if (first != 0 || end != 5)
+        memset(out, 0, (HAFFINE_WORDS - HTRI_HEAD) * sizeof *out);
+    for (int k = first; k < end; ++k) {
+        if (!jbi_htri_q16(out, r, k, 1))
+            return 0;
+        out[k + 15] = (uint32_t)((uint64_t)r->lo[k] * n >> 40);
+        out[k + 20] = (uint32_t)((uint64_t)r->hi[k] * n >> 40);
     }
+    return 1;
 }
 
-/* The same in the scaled pass (REC_WORDS words at most), above 1x. */
-static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec)
+static uint32_t store_htri(uint32_t *rec, const jbi_htri_rec *r, int force_wide)
+{
+    memcpy(rec, r, TRI_HEAD * 4);
+    if (r->d.mode & JBI_RM_PERSP)
+        return store_planes(rec, &r->persp, 1);
+    if ((r->d.mode & JBI_RM_Q16) && !force_wide && store_affine(rec + HTRI_HEAD, r)) {
+        if ((r->d.mode & JBI_RM_GOURAUD) && (r->d.depth == 4 || r->d.depth == 8) &&
+            jbi_htri_q16_neutral(rec + HTRI_HEAD, r))
+            rec[1] |= AFFINE_NEUTRAL;
+        return HAFFINE_WORDS;
+    }
+    /* The steps through a0 and its pad, without the unused perspective record. */
+    memcpy(rec + HTRI_HEAD, (const uint8_t *)r + offsetof(jbi_htri_rec, sx),
+           (HWIDE_WORDS - HTRI_HEAD) * 4);
+    rec[1] &= ~(uint32_t)JBI_RM_Q16;
+    return HWIDE_WORDS;
+}
+
+/* In a scaled-only queue the two tile maps reserved per primitive
+   are unused. Borrow them as bytes between the backwards visibility
+   walk and forward packing. The checked record offsets above give
+   the four bounds at word 2 and the sorted vertices through n at 22. */
+enum {
+    SHAPE_BOUNDS = offsetof(jbi_rec_draw, x0),
+    SHAPE_VERTICES = offsetof(jbi_htri_rec, tx)
+};
+
+typedef struct {
+    jbi_hedges steps;
+    int64_t area;
+    int32_t bounds[4], vertices[8];
+} saved_shape;
+
+_Static_assert(JBI_VK_QUEUE_MAX * sizeof(saved_shape) <= JBI_VK_RECS * sizeof(jbi_tiles),
+               "the tile maps hold the scaled shapes");
+
+static inline unsigned char *shape_at(jbi_vk *s, int i)
+{
+    return (unsigned char *)s->rec_tiles + (size_t)i * sizeof(saved_shape);
+}
+
+/* The same in the scaled pass, above 1x. */
+static JBI_ALWAYS_INLINE uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot,
+                                                uint32_t *rec, const saved_shape *shape)
 {
     jbi_pass ps;
 
@@ -912,27 +1069,24 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         return add_rect(rec, p, &ps, slot);
     if (p->kind == JBI_PRIM_TRI) {
         jbi_htri_rec r;
-        jbi_prim q = *p;
-
         jbi_depth_rec z;
 
-        q.tex.clut = NULL;
-        if (!jbi_rec_htri(&r, &q, &ps))
+        if (shape) {
+            memcpy((unsigned char *)&r + SHAPE_BOUNDS, shape->bounds, sizeof shape->bounds);
+            memcpy((unsigned char *)&r + SHAPE_VERTICES, shape->vertices, sizeof shape->vertices);
+        }
+        if (!jbi_rec_htri_draw(&r, p, &ps, shape ? shape->area : 0))
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         /* no depth part, so no depths: the shader would read one past
          * the record (a set-up that failed above fails here first) */
-        if (!jbi_rec_htri_z(&z, &r, &q, &ps)) {
+        if (!jbi_rec_htri_z(&z, &r, p, &ps)) {
             r.d.mode &= ~JBI_RM_ZINTERP;
-            store_htri(rec, &r);
-            return HTRI_WORDS;
+            return store_htri(rec, &r, s->force_wide);
         }
-        store_htri(rec, &r);
-        if (r.d.mode & JBI_RM_PERSP)
-            depth_share(s, &z, &r.persp);
-        memcpy(rec + HTRI_WORDS, &z, sizeof z);
-        return HTRI_WORDS + ZTRI_WORDS;
+        return store_depth(s, rec, store_htri(rec, &r, s->force_wide), &z,
+                           r.d.mode & JBI_RM_PERSP ? &r.persp : NULL, 1);
     }
     return 0;
 }
@@ -940,29 +1094,48 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
 /*
  * p's records, those of the passes it is drawn in: at 1x its 1x one;
  * above 1x its 1x one (unless the 1x plane takes only fills: the policy's
- * stale tiles, policy.h) and its scaled one. Each into rec[i], words[i]
- * words (0: none) and the 1x tiles it may write, writes[i] (its blocks:
+ * stale tiles, policy.h) and its scaled one. Both packed at rec, words[i]
+ * words each (0: none) and the 1x tiles it may write, writes[i] (its blocks:
  * a scaled one's by the 1x pixels holding its scaled ones, a fill's in
  * either pass those of its 1x rectangle); the 1x one first. *reads: the
  * tiles p reads (its texels, and a CLUT it reads from VRAM, as the
  * policy counts them; the same tiles of the 1x VRAM hold both planes'
- * texels). Returns how many there are.
+ * texels). Only writes[0] is needed at scale 1 (passes == 1).
+ * Returns the number of records actually drawn.
  */
-static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t (*rec)[REC_WORDS],
-                   uint32_t *words, jbi_tiles *writes, jbi_tiles *reads)
+static JBI_ALWAYS_INLINE int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
+                                     uint32_t *words, jbi_tiles *writes, jbi_tiles *reads,
+                                     int passes)
 {
     int n = 0, paletted = (p->flags & JBI_F_TEXTURED) && (p->depth == 4 || p->depth == 8);
 
-    memset(writes, 0, 2 * sizeof *writes);
+    memset(writes, 0, (size_t)passes * sizeof *writes);
     memset(reads, 0, sizeof *reads);
     words[0] = words[1] = 0;
-    if (s->scale == 1 || p->kind == JBI_PRIM_FILL || !jbi_policy_skips_1x(&s->policy))
-        words[0] = record_1x(s, p, slot, rec[0]);
-    if (s->scale > 1)
-        words[1] = record_scaled(s, p, slot, rec[1]);
-    for (int i = 0; i < 2; ++i)
-        if (words[i] != 0)
-            jbi_vk_rec_tiles(rec[i], i ? s->scale : 1, &writes[i]);
+    if (passes == 1 || p->kind == JBI_PRIM_FILL || !jbi_policy_skips_1x(&s->policy))
+        words[0] = record_1x(s, p, slot, rec);
+    if (passes == 2)
+        words[1] = record_scaled(s, p, slot, rec + words[0], NULL);
+    if (words[0] != 0) {
+        if (p->kind == JBI_PRIM_TRI) {
+            blocks o = {1 << JBI_TILE_SHIFT, &writes[0], NULL};
+
+            tri1_blocks(rec, &o, rec);
+        } else {
+            jbi_vk_rec_tiles(rec, 1, &writes[0]);
+        }
+    }
+    if (words[1] != 0) {
+        uint32_t *scaled = rec + words[0];
+
+        if (p->kind == JBI_PRIM_TRI) {
+            blocks o = {s->scale << JBI_TILE_SHIFT, &writes[1], NULL};
+
+            htri_blocks(scaled, &o, NULL, scaled, NULL);
+        } else {
+            jbi_vk_rec_tiles(scaled, s->scale, &writes[1]);
+        }
+    }
     n = (words[0] != 0) + (words[1] != 0);
     /* Textured, its texels, and a 4- or 8-bit one without a slot its CLUT
        in VRAM. Lines and fills read nothing. */
@@ -1005,7 +1178,7 @@ static int rec_scale(const jbi_vk *s, int k)
  * 1x dispatch into several, each a strip of the screen, and on the Apple
  * M4's ten cores made heavy perspective-correct scenes slower at 1x than
  * at 2x (docs/performance.md). A depth sharing the triangle's W plane
- * (depth_share) adds a quarter; one evaluated on its own, its span's
+ * (store_depth) adds a quarter; one evaluated on its own, its span's
  * weight again.
  * Transfers count too, a unit a pixel moved (JBI_VK_WORK_MOVE: a copy of
  * all of an 8x plane, 33.5 million pixels, took 6 ms there, a quarter of
@@ -1070,22 +1243,15 @@ static uint64_t tiled_weight(const jbi_vk *s, const uint32_t *rec, int scaled)
     zinterp = (d.mode & JBI_RM_ZINTERP) != 0;
     if (!persp && !zinterp)
         return 1;
-    if (persp) {
-        size_t off = scaled ? offsetof(jbi_htri_rec, persp) : offsetof(jbi_tri_rec, persp);
-        jbi_persp_rec pr;
-
-        memcpy(&pr, (const uint8_t *)rec + off, sizeof pr);
-        w = tiled_span_weight(pr.span);
-    }
+    if (persp)
+        w = tiled_span_weight((int)rec[(scaled ? HTRI_HEAD : TRI_HEAD) + 1]);
     if (zinterp) {
-        jbi_depth_rec zr;
+        const uint32_t *z = rec + (rec[1] >> ZD_SHIFT);
 
-        memcpy(&zr, rec + (scaled ? HTRI_WORDS : TRI_WORDS), sizeof zr);
-        if (persp && zr.w.pad > 0 &&
-            (scaled || s->dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU))
+        if (persp && z[ZD_SHARE] && z[ZD_SHARE] != UINT32_MAX)
             w += (w + 3) / 4;
         else
-            w += tiled_span_weight(zr.w.span);
+            w += tiled_span_weight(scaled ? s->persp_span : s->persp_span_1x);
     }
     return w;
 }
@@ -1140,6 +1306,21 @@ static uint32_t depth_zw(const jbi_vk *s, int scaled)
                : 0;
 }
 
+/* All triangles in a pass use that pass's configured perspective
+   span for attributes and depth. The reciprocal ceil(2^19 / span)
+   finds the segment in draw.comp. */
+enum { DRAW_WORDS = 14 };
+_Static_assert(DRAW_WORDS * 4 <= JBI_VK_PUSH_BYTES, "draw.comp push constants");
+
+static void draw_params(const jbi_vk *s, int scaled, uint32_t *push)
+{
+    uint32_t span = (uint32_t)(scaled ? s->persp_span : s->persp_span_1x);
+
+    push[11] = depth_zw(s, scaled);
+    push[12] = span;
+    push[13] = ((1u << 19) - 1) / span + 1;
+}
+
 /* A dispatch that writes depths (depth_zw: the pass displayed, with depth
    export on and not paused) takes a DEPTH pipeline (draw.comp), so that
    fills too write their +INFINITY; every other takes one without, which a
@@ -1160,7 +1341,7 @@ static int draw_pipe(jbi_vk *s, int scaled, int persp, int serial)
 static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int scaled,
                             uint64_t work, int y0, int y1, int c0, int c1)
 {
-    uint32_t push[12], off;
+    uint32_t push[DRAW_WORDS], off;
 
     if (!jbi_vk_reserve_work(s, (size_t)words * 4, work, &off))
         return;
@@ -1176,7 +1357,7 @@ static void serial_dispatch(jbi_vk *s, const uint32_t *rec, uint32_t words, int 
     push[8] = (uint32_t)c0;
     push[9] = (uint32_t)c1;
     push[10] = 0;
-    push[11] = depth_zw(s, scaled);
+    draw_params(s, scaled, push);
     jbi_vk_dispatch(s, draw_pipe(s, scaled, rec_persp(rec), 1), push, sizeof push, 1, 1);
     ++s->serial_dispatches;
 }
@@ -1241,11 +1422,12 @@ static void draw_serial(jbi_vk *s, const uint32_t *rec, uint32_t words, int scal
    before its scaled pass, as one thread of the software backend draws
    them (soft.c, run_worker), whose 4- and 8-bit texels then come from
    the 1x plane as the 1x pass left it. */
-static void draw_serials(jbi_vk *s, uint32_t (*rec)[REC_WORDS], const uint32_t *words)
+static void draw_serials(jbi_vk *s, const uint32_t *rec, const uint32_t *words)
 {
-    for (int i = 0; i < 2; ++i)
-        if (words[i] != 0)
-            draw_serial(s, rec[i], words[i], i);
+    if (words[0] != 0)
+        draw_serial(s, rec, words[0], 0);
+    if (words[1] != 0)
+        draw_serial(s, rec + words[0], words[1], 1);
 }
 
 /*
@@ -1267,29 +1449,42 @@ static void draw_serials(jbi_vk *s, uint32_t (*rec)[REC_WORDS], const uint32_t *
  * queue before the policy's FLUSH would show in the raw planes, which
  * hold only released work (backend.h).
  */
-void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
+static JBI_ALWAYS_INLINE void queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released,
+                                        int passes)
 {
-    uint32_t rec[2][REC_WORDS], words[2];
+    uint32_t words[2], *rec;
     jbi_tiles writes[2], reads, all;
     int self;
 
-    if (records(s, p, slot, rec, words, writes, &reads) == 0)
+    /* The policy flushes at JBI_VK_QUEUE_MAX primitives and
+       vk.c draws a released run at the same number of records
+       (only at 1x). There is always room for this primitive. Build
+       directly after the last record, still outside the live queue. */
+    assert(s->nrecs + 2 <= JBI_VK_RECS);
+    assert(s->rec_at[s->nrecs] <=
+           (JBI_VK_QUEUE_MAX - 1) * (s->recs_z ? PRIM_WORDS_Z : PRIM_WORDS));
+    rec = s->recs + s->rec_at[s->nrecs];
+    if (records(s, p, slot, rec, words, writes, &reads, passes) == 0)
         return;
     all = writes[0];
-    tiles_add(&all, &writes[1]);
-    self = tiles_meet(&reads, &all);
-    if (s->nrecs + 2 > JBI_VK_RECS ||
-        (released && (tiles_meet(&reads, &s->queue_writes) || tiles_meet(&all, &s->queue_reads))))
-        jbi_vk_draw_queue(s); /* never a full queue: the policy's flushes at its count */
-    if (released && self) {
+    if (passes == 2)
+        tiles_add(&all, &writes[1]);
+    self = jbi_tiles_meet(&reads, &all);
+    if (released &&
+        (self || jbi_tiles_meet(&reads, &s->queue_writes) || jbi_tiles_meet(&all, &s->queue_reads))) {
+        /* Drawing the queue leaves the new records in place. They
+           overlap their destination if the old queue was shorter. */
         jbi_vk_draw_queue(s);
-        draw_serials(s, rec, words);
-        return;
+        if (self) {
+            draw_serials(s, rec, words);
+            jbi_vk_forget_opacity(s, &all);
+            return;
+        }
+        memmove(s->recs, rec, (size_t)(words[0] + words[1]) * 4);
     }
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < passes; ++i) {
         if (words[i] == 0)
             continue;
-        memcpy(s->recs + s->rec_at[s->nrecs], rec[i], (size_t)words[i] * 4);
         s->rec_tiles[s->nrecs] = writes[i];
         s->rec_flags[s->nrecs] = (uint8_t)((i ? REC_SCALED : 0) | (self ? REC_SERIAL : 0));
         s->rec_at[s->nrecs + 1] = s->rec_at[s->nrecs] + words[i];
@@ -1311,31 +1506,311 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
     }
 }
 
-/*
- * Whether the records held must be drawn before a SNAPSHOT of the n
- * entries of the CLUT at (x, y), wrapping at x = 1024, into pool slots
- * slot..slot + n - 1 (vk.c, "Palettes ahead"): one of them may write a
- * tile of the CLUT, which the copy must see drawn, or reads one of those
- * entries, which the copy would overwrite first.
- */
-int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot)
+void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
 {
-    jbi_tiles clut = {{0}};
-
-    if (slot < s->pool_hi && slot + n > s->pool_lo)
-        return 1;
-    jbi_tiles_mark(&clut, x, y, n, 1);
-    return tiles_meet(&clut, &s->queue_writes);
+    /* Specialise setup and tile tracking together. At scale 1 there
+       is just one record. Above it the policy always queues draws. */
+    if (s->scale == 1)
+        queue_add(s, p, slot, released, 1);
+    else {
+        assert(!released);
+        queue_add(s, p, slot, 0, 2);
+    }
 }
 
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
 {
-    uint32_t rec[2][REC_WORDS], words[2];
+    uint32_t words[2];
     jbi_tiles writes[2], reads;
 
     jbi_vk_draw_queue(s); /* released draws before a change of mode */
-    if (records(s, p, slot, rec, words, writes, &reads) > 0)
-        draw_serials(s, rec, words);
+    if (records(s, p, slot, s->recs, words, writes, &reads, s->scale == 1 ? 1 : 2) > 0)
+        draw_serials(s, s->recs, words);
+}
+
+/* ------------------------------------------------------------------------ */
+/*
+ * Exact 1x work above 1x (raster/defer.h)
+ *
+ * Keep the raw primitive and its palette slot at QUEUE. At FLUSH
+ * the policy's tiles tell us whether the whole queue can be drawn as
+ * independent passes. Build just the scaled records then. Often a
+ * fill covers the older frame before anything needs the 1x drawing,
+ * saving its setup, binning, staging and dispatch. An isolated fill
+ * can wait at the displayed scale too (jbi_vk_finish_clear).
+ *
+ * The queue allocation already has room for two maximal records per
+ * primitive. The largest packed single pass fits PASS_WORDS, plus a
+ * depth part if enabled. That leaves room at the end for twice the
+ * primitive count, one whole policy queue beside the kept commands.
+ * For a mixed queue that needs the ordinary serial and tiled paths,
+ * draw at most half a queue at once in the same record space.
+ */
+typedef struct {
+    jbi_prim p;
+    int slot;
+} Pending;
+
+enum { PENDING_MAX = 2 * JBI_VK_QUEUE_MAX };
+
+_Static_assert((int)JBI_VK_LOW_RUNS <= (int)JBI_LOW_RUNS, "palette banks");
+_Static_assert(2 * sizeof(Pending) + PASS_WORDS * 4 <= PRIM_WORDS * 4, "raw queue");
+_Static_assert((JBI_VK_QUEUE_MAX * 4) % _Alignof(Pending) == 0, "raw queue alignment");
+_Static_assert((PENDING_MAX & (PENDING_MAX - 1)) == 0, "power of two");
+_Static_assert(PASS_WORDS >= HWIDE_WORDS && PASS_WORDS >= HAFFINE_WORDS &&
+               PASS_WORDS >= TRI_WORDS && PASS_WORDS >= LINE_WORDS && PASS_WORDS >= HLINE_WORDS &&
+               PASS_WORDS >= RECT_WORDS && PASS_WORDS >= FILL_WORDS,
+               "packed pass");
+_Static_assert(2 * PASS_WORDS >= PRIM_WORDS, "half a mixed queue");
+_Static_assert((JBI_VK_LOW_RUNS + 1) * JBI_VK_POOL * 2 <= JBI_VK_SCRATCH_BYTES &&
+                   JBI_VRAM_W * JBI_MAX_SCALE * 4 <= JBI_VK_POOL * 2,
+               "palettes beyond the serial copy's row");
+
+static inline Pending *pending(jbi_vk *s)
+{
+    int words = PASS_WORDS + (s->recs_z ? 2 * ZTRI_WORDS : 0);
+
+    return (Pending *)(void *)(s->recs + JBI_VK_QUEUE_MAX * words);
+}
+
+/* Leave the first 128 KiB of scratch alone for a serial copy's
+   row. An averaged store can use all of scratch, so draws the
+   retained work first (transfer.c). Units are 16-bit entries. */
+static inline int palette_at(int i)
+{
+    return JBI_VK_POOL_ENTRIES + (i + 1) * JBI_VK_POOL;
+}
+
+void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot)
+{
+    jbi_vk_low *l = &s->low;
+    Pending *q;
+
+    if (l->history.kept + l->queued == PENDING_MAX)
+        jbi_vk_finish_low(s);
+    q = pending(s) + ((l->head + l->queued) & (PENDING_MAX - 1));
+    q->p = *p;
+    q->slot = slot;
+    jbi_box_include(&l->box, p, l->queued == 0);
+    if (slot >= 0) {
+        int end = slot + (p->depth == 4 ? 16 : 256);
+
+        l->colours = end > l->colours ? end : l->colours;
+    }
+    ++l->queued;
+}
+
+/* In a texture-independent scaled pass, a live palette is read
+   from 1x VRAM. A snapshot may only borrow that proof if captured
+   since the last write. Unknown palettes can still be hidden. */
+static int replaces_samples(const jbi_vk *s, const Pending *v)
+{
+    const jbi_prim *p = &v->p;
+    int x, y, n;
+    uint64_t mask;
+
+    if (p->check_mask || (p->flags & JBI_F_SEMI) ||
+        (s->zwin && (!(p->flags & JBI_F_DEPTH) || p->zmode < JBI_Z_FRONT ||
+                     p->zmode > JBI_Z_VERTS)))
+        return 0;
+    if (!(p->flags & JBI_F_TEXTURED))
+        return 1;
+    if (p->depth != 4 && p->depth != 8)
+        return 0;
+    n = 1 << p->depth;
+    if (v->slot >= 0 && (v->slot < s->opaque.fresh || v->slot + n > s->opaque.end))
+        return 0;
+    x = p->tex.clut_x;
+    y = p->tex.clut_y;
+    if ((unsigned)y >= JBI_VRAM_H || x < 0 || (x & 15) || x > JBI_VRAM_W - n)
+        return 0;
+    mask = n == 16 ? 1 : 0xffff;
+    return ((s->opaque.clut[y] >> (x / 16)) & mask) == mask;
+}
+
+/* The bin entries are scratch until all displayed records have
+   been packed. Check visibility before the more expensive setup of
+   each triangle's attribute and depth planes. Keep the original
+   commands intact for the independent 1x pass. */
+static const unsigned char *visible_rows(jbi_vk *s, int start, int count)
+{
+    const Pending *q = pending(s);
+    unsigned char *table = (unsigned char *)s->bin_ents;
+    jbi_visibility vis;
+
+    if (!jbi_visibility_init(&vis, &s->low.box, s->scale, count, table,
+                             BIN_ENTS * sizeof *s->bin_ents))
+        return NULL;
+    for (int i = count - 1; i >= 0; --i) {
+        const Pending *v = q + ((start + i) & (PENDING_MAX - 1));
+        jbi_htri_rec r;
+        jbi_visible_rows rows = {0, -1};
+        saved_shape shape;
+
+        if (v->p.kind != JBI_PRIM_TRI)
+            continue;
+        shape.area = jbi_htri_shape(&r, &v->p, s->scale);
+        if (shape.area) {
+            shape.steps = jbi_htri_edges(&r);
+            rows = jbi_visible_edges(&r, &vis, &shape.steps, replaces_samples(s, v));
+            if (rows.bottom >= 0) {
+                memcpy(shape.bounds, (const unsigned char *)&r + SHAPE_BOUNDS, sizeof shape.bounds);
+                memcpy(shape.vertices, (const unsigned char *)&r + SHAPE_VERTICES, sizeof shape.vertices);
+                memcpy(shape_at(s, i), &shape, sizeof shape);
+            }
+        }
+        memcpy(table + (size_t)i * sizeof rows, &rows, sizeof rows);
+    }
+    return table;
+}
+
+/* All hazard decisions have been made. The scaled pass needs its
+   packed edges but no tile map. At 1x the tile map is the bin list.
+   Neither pass needs to count the same primitive's reads again. */
+static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int scaled, int palette)
+{
+    const Pending *q = pending(s);
+
+    assert(!s->nrecs && !s->released && count <= JBI_VK_QUEUE_MAX);
+    if (scaled && s->low.clear)
+        s->low.clear = 0;
+    /* Reserve the CPU row walk for long queues. Small batches
+       seldom save enough setup and device work to pay for it. */
+    const unsigned char *visible = scaled && count >= 1024 ? visible_rows(s, start, count) : NULL;
+
+    for (int i = 0; i < count; ++i) {
+        const Pending *v = q + ((start + i) & (PENDING_MAX - 1));
+        int slot = v->slot < 0 ? -1 : v->slot + palette;
+        int k = s->nrecs;
+        uint32_t *rec = s->recs + s->rec_at[k];
+        jbi_visible_rows rows = {0, -1};
+        saved_shape shape;
+        const saved_shape *saved = NULL;
+
+        if (visible && v->p.kind == JBI_PRIM_TRI) {
+            memcpy(&rows, visible + (size_t)i * sizeof rows, sizeof rows);
+            if (rows.bottom < 0)
+                continue;
+            memcpy(&shape, shape_at(s, i), sizeof shape);
+            saved = &shape;
+        }
+        uint32_t words = scaled ? record_scaled(s, &v->p, slot, rec, saved)
+                                : record_1x(s, &v->p, slot, rec);
+
+        assert(words <= (uint32_t)(PASS_WORDS + (s->recs_z ? ZTRI_WORDS : 0)));
+        if (words == 0)
+            continue;
+        if (scaled) {
+            if (v->p.kind == JBI_PRIM_TRI) {
+                if (visible) {
+                    rec[3] = (uint32_t)rows.top;
+                    rec[5] = (uint32_t)rows.bottom;
+                }
+                htri_blocks(rec, NULL, NULL, rec, saved ? &saved->steps : NULL);
+            }
+        } else {
+            jbi_tiles *tiles = s->rec_tiles + k;
+
+            memset(tiles, 0, sizeof *tiles);
+            if (v->p.kind == JBI_PRIM_TRI) {
+                blocks o = {1 << JBI_TILE_SHIFT, tiles, NULL};
+
+                tri1_blocks(rec, &o, rec);
+            } else
+                jbi_vk_rec_tiles(rec, 1, tiles);
+        }
+        s->rec_flags[k] = (uint8_t)(scaled ? REC_SCALED : 0);
+        s->rec_at[k + 1] = s->rec_at[k] + words;
+        ++s->nrecs;
+    }
+    jbi_vk_draw_queue(s);
+}
+
+/* A solitary fill can wait over independent uploads (for example
+   a palette change after clearing the screen). The next scaled pass
+   can then initialise its bins directly from the clear. Its command
+   is always the last one kept for 1x, so all texture, palette and
+   transfer hazards are already checked by the 1x history. */
+void jbi_vk_finish_clear(jbi_vk *s)
+{
+    if (s->low.clear) {
+        int at = (s->low.head + PENDING_MAX - 1) & (PENDING_MAX - 1);
+
+        assert(s->low.history.kept && pending(s)[at].p.kind == JBI_PRIM_FILL);
+        single_pass(s, at, 1, 1, 0);
+    }
+}
+
+/* Released primitives alone, even in the middle of a policy queue.
+   Each run has its own bank of palette slots in the scratch area. */
+void jbi_vk_finish_low(jbi_vk *s)
+{
+    jbi_low_history *h = &s->low.history;
+    int start = s->low.head + PENDING_MAX - h->kept;
+
+    jbi_vk_finish_clear(s);
+    for (int i = 0; i < h->runs; ++i) {
+        const jbi_low_run *g = h->run + i;
+
+        single_pass(s, start, g->count, 0, palette_at(g->bank));
+        start += g->count;
+    }
+    h->kept = h->runs = 0;
+}
+
+void jbi_vk_low_access(jbi_vk *s, int x, int y, int w, int h, int write)
+{
+    if (s->low.history.kept && jbi_low_touches(&s->low.history, x, y, w, h, write))
+        jbi_vk_finish_low(s);
+}
+
+void jbi_vk_release_high(jbi_vk *s)
+{
+    jbi_vk_low *l = &s->low;
+    jbi_low_history *h = &l->history;
+    const Pending *q = pending(s);
+
+    if (h->kept) {
+        jbi_low_replace(h, &q[l->head].p);
+        if (!h->kept)
+            l->clear = 0; /* the incoming fill covers it in both passes */
+    }
+    if (!jbi_box_inside(&l->box) || jbi_tiles_meet(&s->policy.reads, &s->policy.dirty) ||
+        (uint64_t)l->colours * JBI_VK_WORK_MOVE > s->batch_work) {
+        /* This includes self-sampling on one thread. Preserve the
+           original per-primitive order of both passes, serial flags
+           and the limit on the work of a submission. */
+        jbi_vk_finish_low(s);
+        for (int k = 0; k < l->queued; ++k) {
+            const Pending *v = q + ((l->head + k) & (PENDING_MAX - 1));
+
+            if (k == JBI_VK_QUEUE_MAX / 2)
+                jbi_vk_draw_queue(s);
+            jbi_vk_queue_add(s, &v->p, v->slot, 0);
+        }
+        jbi_vk_draw_queue(s);
+    } else {
+        if (h->runs == JBI_VK_LOW_RUNS ||
+            jbi_low_conflicts(h, &s->policy.reads, &s->policy.dirty))
+            jbi_vk_finish_low(s);
+        /* Leave space for a full queue of new draws. A leading fill
+           lets the shader initialise covered bins without reading old colours. */
+        if (l->clear && l->queued == JBI_VK_QUEUE_MAX)
+            jbi_vk_finish_clear(s);
+        if (l->clear) {
+            int at = (l->head + PENDING_MAX - 1) & (PENDING_MAX - 1);
+
+            single_pass(s, at, l->queued + 1, 1, 0);
+        } else if (l->queued == 1 && q[l->head].p.kind == JBI_PRIM_FILL) {
+            l->clear = 1;
+        } else
+            single_pass(s, l->head, l->queued, 1, 0);
+        if (l->colours)
+            jbi_vk_low_palette(s, palette_at(h->next), l->colours);
+        jbi_low_append(h, &l->box, &s->policy, l->queued, JBI_VK_LOW_RUNS);
+        l->head = (l->head + l->queued) & (PENDING_MAX - 1);
+    }
+    l->queued = l->colours = 0;
 }
 
 /* Record k's bins (rec_blocks at its pass's shift), their ids into out,
@@ -1348,10 +1823,24 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
     b->n = rec_scale(s, k);
     b->shift = jbi_vk_bin_shift(b->n);
     if (b->n == 1 && b->shift == JBI_TILE_SHIFT) { /* the bins are its tiles, found */
-        for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        const uint32_t *rec = s->recs + s->rec_at[k];
+        int first = 0, last = JBI_TILE_ROWS - 1;
+
+        /* Only fills can wrap. Every other record starts with the
+           clipped jbi_rec_draw, including the first and last row. */
+        if (rec[0] != JBI_PRIM_FILL) {
+            first = (int)(rec[3] >> JBI_TILE_SHIFT);
+            last = (int)(rec[5] >> JBI_TILE_SHIFT);
+        }
+        for (int r = first; r <= last; ++r)
             for (uint32_t m32 = s->rec_tiles[k].row[r]; m32 != 0; m32 &= m32 - 1)
                 out[m++] = (uint16_t)(r << 8 | jbi_ctz32(m32));
         return m;
+    }
+    if (b->n > 1 && s->recs[s->rec_at[k]] == JBI_PRIM_TRI) {
+        blocks o = {1 << BIN_SHIFT_SCALED, NULL, b};
+
+        return htri_blocks(s->recs + s->rec_at[k], &o, out, NULL, NULL);
     }
     jbi_vk_rec_bins(s->recs + s->rec_at[k], b);
     for (int r = b->y0; r <= b->y1; ++r)
@@ -1369,15 +1858,15 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
  * A tiled dispatch of draw.comp in the pass (scaled or not) over the
  * nheads bin headers at word heads of the open batch's staging (each the
  * bin's id, row << 8 | column, and its entries' first and count), their
- * entries after them (each a record's word offset from recs), the records
+ * entries after them (bin_entry, below), the records
  * from word recs; with the perspective-correct code if persp. A
- * workgroup for each 256 pixels of each bin (draw.comp).
+ * workgroup for each 128, 256 or 512 pixels of each bin (draw.comp).
  */
 static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint32_t heads,
-                           uint32_t nheads)
+                           uint32_t nheads, int narrow)
 {
-    uint32_t push[12], n = scaled ? (uint32_t)s->scale : 1;
-    int shift = jbi_vk_bin_shift((int)n);
+    uint32_t push[DRAW_WORDS], n = scaled ? (uint32_t)s->scale : 1;
+    int shift = jbi_vk_bin_shift((int)n), pipe, adjust;
 
     push[0] = recs;
     push[1] = heads;
@@ -1390,9 +1879,18 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
     push[8] = 0;
     push[9] = 0;
     push[10] = (uint32_t)shift;
-    push[11] = depth_zw(s, scaled);
-    jbi_vk_dispatch(s, draw_pipe(s, scaled, persp, 0), push, sizeof push, nheads,
-                    1u << (2 * shift - GROUP_PIXELS_SHIFT));
+    draw_params(s, scaled, push);
+    /* Match PART_SHIFT in draw.comp. Depth export uses eight
+       pixels per invocation even with shared perspective rows. */
+    adjust = scaled && persp && jbi_vk_px_shared(&s->dev, s->px_shared) &&
+             depth_zw(s, scaled) == 0;
+    pipe = draw_pipe(s, scaled, persp, 0);
+    if (persp && narrow)
+        pipe = scaled ? JBI_VK_PIPE_NARROW_SCALED : JBI_VK_PIPE_NARROW_1X;
+    /* Groups adjacent in x share the bin's header, list and records.
+       No particular execution order is required. */
+    jbi_vk_dispatch(s, pipe, push, sizeof push, 1u << (2 * shift - GROUP_PIXELS_SHIFT - adjust),
+                    nheads);
 }
 
 /* A pass's bins with entries in the chunk forgotten, their counts 0. */
@@ -1406,15 +1904,23 @@ static void bins_drop(jbi_vk *s, int scaled)
     s->bin_nused[scaled] = 0;
 }
 
-/*
- * The dispatch of the records [first, end) of one pass whose bins' entry
- * counts are in its bin_count, the bins with any in its bin_used (draw_run;
- * each record's bins from bin_ents[bin_ent_at[k - first]]): their headers
- * at word *head_at of the open batch's staging, a bin each in the order
- * first used, then the entries (the records' word offsets from the staged
- * records, bin by bin in queue order), the records themselves from word
- * recs; *head_at moves past them. The counts are 0 again after it.
- */
+/* The low 18 bits are the record offset in words within this chunk.
+   In the spare bits, encode its inclusive row bounds in units of
+   eight pixels, so a workgroup can skip an entry before fetching
+   the record. Store the first unit modulo 128 and the complement of
+   the distance to the last one, saturated at 127. Zero high bits
+   therefore allow every row, including wrapped fills and the single
+   record in draw_bins_apart. See draw.comp for the overlap test. */
+static inline uint32_t bin_entry(const uint32_t *rec, uint32_t offset)
+{
+    if (rec[0] != JBI_PRIM_FILL) {
+        uint32_t first = rec[3] >> 3, distance = (rec[5] >> 3) - first;
+
+        offset |= ((first & 127u) << 18) | ((distance < 127u ? ~distance : 0u) << 25);
+    }
+    return offset;
+}
+
 static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t recs,
                           uint32_t *head_at)
 {
@@ -1423,6 +1929,7 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
     uint32_t nheads = s->bin_nused[scaled], pos = 0, base = s->rec_at[first];
     uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index = head + nheads * HEAD_WORDS;
     int persp = 0;
+    int narrow = jbi_vk_specialized_draws(s) && depth_zw(s, scaled) == 0;
 
     if (nheads == 0)
         return;
@@ -1436,14 +1943,24 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
         pos += c;
     }
     for (int k = first; k < end; ++k) {
+        const uint32_t *rec;
+        uint32_t entry;
+        int p;
+
         if (((s->rec_flags[k] & REC_SCALED) != 0) != scaled)
             continue;
-        persp |= rec_persp(s->recs + s->rec_at[k]);
+        rec = s->recs + s->rec_at[k];
+        p = rec_persp(rec);
+        /* A single wide perspective record needs the general pipeline. */
+        if (p && !rec[(scaled ? HTRI_HEAD : TRI_HEAD) + PERSP_NARROW])
+            narrow = 0;
+        persp |= p;
+        entry = bin_entry(rec, s->rec_at[k] - base);
         for (uint32_t e = s->bin_ent_at[k - first]; e < s->bin_ent_at[k - first + 1]; ++e)
-            index[count[s->bin_ents[e]]++] = s->rec_at[k] - base;
+            index[count[s->bin_ents[e]]++] = entry;
     }
     bins_drop(s, scaled);
-    tiled_dispatch(s, scaled, persp, recs, *head_at, nheads);
+    tiled_dispatch(s, scaled, persp, recs, *head_at, nheads, narrow);
     *head_at += nheads * HEAD_WORDS + pos;
 }
 
@@ -1488,7 +2005,7 @@ static void draw_bins_apart(jbi_vk *s, int k, uint32_t nb)
             head[HEAD_WORDS * j + 2] = 1;
             head[HEAD_WORDS * m + j] = 0; /* the record, at recs */
         }
-        tiled_dispatch(s, scaled, persp, off / 4, off / 4 + words, m);
+        tiled_dispatch(s, scaled, persp, off / 4, off / 4 + words, m, 0);
         i += m;
     }
 }
@@ -1522,15 +2039,25 @@ static void draw_run(jbi_vk *s, int first, int end)
             int p = (s->rec_flags[last] & REC_SCALED) != 0;
             uint32_t *count = s->bin_count + (p ? JBI_VK_BINS : 0);
             uint16_t *used = s->bin_used + (p ? JBI_VK_BINS : 0);
-            uint32_t nb = rec_bins(s, last, s->bin_ents + nents), heads = 0;
+            uint32_t nb = rec_bins(s, last, s->bin_ents + nents);
             uint64_t w = tiled_work(s, last, nb);
 
-            for (uint32_t i = nents; i < nents + nb; ++i) /* a record's bins are distinct */
-                heads += count[s->bin_ents[i]] == 0;
             words = (size_t)(s->rec_at[last + 1] - base) +
-                    (size_t)(s->bin_nused[0] + s->bin_nused[1] + heads) * HEAD_WORDS + nents + nb;
-            if (last > first && (words * 4 > JBI_VK_CHUNK || work + w > s->batch_work))
-                break;
+                    (size_t)(s->bin_nused[0] + s->bin_nused[1]) * HEAD_WORDS + nents + nb;
+            if (last > first) {
+                if (work + w > s->batch_work)
+                    break;
+                /* Count new headers only when reserving one for
+                   every bin would put this record over the limit. */
+                if (words + nb * HEAD_WORDS > JBI_VK_CHUNK / 4) {
+                    uint32_t heads = 0;
+
+                    for (uint32_t i = nents; i < nents + nb; ++i)
+                        heads += count[s->bin_ents[i]] == 0;
+                    if (words + heads * HEAD_WORDS > JBI_VK_CHUNK / 4)
+                        break;
+                }
+            }
             for (uint32_t i = nents; i < nents + nb; ++i)
                 if (count[s->bin_ents[i]]++ == 0)
                     used[s->bin_nused[p]++] = s->bin_ents[i];
@@ -1574,6 +2101,8 @@ void jbi_vk_draw_queue(jbi_vk *s)
 {
     int first = 0;
 
+    if (s->released)
+        jbi_vk_forget_opacity(s, &s->queue_writes);
     s->released = 0;
     while (first < s->nrecs && !s->failed) {
         int end = first;
@@ -1589,6 +2118,7 @@ void jbi_vk_draw_queue(jbi_vk *s)
         draw_run(s, first, end);
         first = end;
     }
+    s->opaque.fresh = s->opaque.end = 0;
     /* Drawn, or (the device failed) never to be. */
     jbi_vk_queue_drop(s);
 }

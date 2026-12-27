@@ -214,6 +214,46 @@ static void test_rtps(void)
     CC(JBI_GTE_FLAG, 0x81000000 | 0x4000);
 }
 
+static void test_projection_limits(void)
+{
+    /* H = 0 leaves the offsets as the exact screen positions.
+       Both ends of the signed IR range fit, as does the largest
+       non-negative IR3. Move each offset one 16.16 unit outside. */
+    setup_projection();
+    gte_ctc2(0, JBI_GTE_H);
+    gte_ctc2(0, JBI_GTE_DQB);
+    gte_ctc2(32767, JBI_GTE_TRZ);
+    gte_ctc2(-(1 << 26), JBI_GTE_OFX);
+    gte_ctc2((1 << 26) - 1, JBI_GTE_OFY);
+    gte_mtc2(xy(-32768, 32767), JBI_GTE_VXY0);
+    gte_cmd(JBI_GTE_CMD_RTPS);
+    CD(JBI_GTE_IR1, -32768);
+    CD(JBI_GTE_IR2, 32767);
+    CD(JBI_GTE_SZ3, 32767);
+    CD(JBI_GTE_SXY2, xy(-1024, 1023));
+    CC(JBI_GTE_FLAG, 0);
+    gte_ctc2(-(1 << 26) - 1, JBI_GTE_OFX);
+    gte_ctc2(1 << 26, JBI_GTE_OFY);
+    gte_cmd(JBI_GTE_CMD_RTPS);
+    CD(JBI_GTE_SXY2, xy(-1024, 1023));
+    CC(JBI_GTE_FLAG, JBI_GTE_FLAG_ERROR | JBI_GTE_FLAG_SX | JBI_GTE_FLAG_SY);
+
+    /* Adding one to the largest translation and subtracting one
+       from the smallest both wrap the 44-bit accumulator. */
+    gte_ctc2(0, JBI_GTE_OFX);
+    gte_ctc2(0, JBI_GTE_OFY);
+    gte_ctc2(0x7fffffff, JBI_GTE_TRX);
+    gte_ctc2(0x80000000u, JBI_GTE_TRY);
+    gte_mtc2(xy(1, -1), JBI_GTE_VXY0);
+    gte_cmd(JBI_GTE_CMD_RTPS);
+    CD(JBI_GTE_MAC1, 0x80000000u);
+    CD(JBI_GTE_MAC2, 0x7fffffff);
+    CD(JBI_GTE_IR1, -32768);
+    CD(JBI_GTE_IR2, 32767);
+    CC(JBI_GTE_FLAG, JBI_GTE_FLAG_ERROR | JBI_GTE_FLAG_MAC_POS(1) |
+                         JBI_GTE_FLAG_MAC_NEG(2) | JBI_GTE_FLAG_IR(1) | JBI_GTE_FLAG_IR(2));
+}
+
 static void test_rtpt(void)
 {
     /* Three vertices at depth 1000 + vz; each projects with H 500. The
@@ -609,6 +649,7 @@ int main(void)
     jbi_gte_init(&gte);
     test_registers();
     test_rtps();
+    test_projection_limits();
     test_rtpt();
     test_nclip_avsz();
     test_mvmva();

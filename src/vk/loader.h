@@ -258,6 +258,10 @@ typedef struct jbi_vk_buffer {
 int jbi_vk_buffer_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
                          VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
                          VkMemoryPropertyFlags preferred);
+/* An active colour plane. For small planes, scanout requests an
+   optional cacheable mapping on integrated devices. */
+int jbi_vk_plane_create(jbi_vk_device *d, jbi_vk_buffer *b, VkDeviceSize size,
+                        VkBufferUsageFlags usage, int scanout);
 void jbi_vk_buffer_destroy(jbi_vk_device *d, jbi_vk_buffer *b);
 /* Makes host writes to [offset, offset + size) visible to the device
    (vkFlushMappedMemoryRanges where the memory is not coherent), or device

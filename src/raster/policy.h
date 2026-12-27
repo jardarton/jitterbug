@@ -60,8 +60,7 @@
  *
  * The sink. The policy calls it once per event, in order, and the sink
  * must not call the policy. It may carry the event out before returning
- * (the software backend does) or record work and return (a GPU backend
- * may), provided that:
+ * or record work and return, provided that:
  *   - it copies what it keeps of the event: prim and the tile sets are
  *     valid only until it returns;
  *   - the work it records keeps the events' order wherever they touch the
@@ -144,6 +143,38 @@ typedef struct jbi_tiles {
     uint32_t row[JBI_TILE_ROWS];
 } jbi_tiles;
 
+static inline int jbi_tiles_meet(const jbi_tiles *a, const jbi_tiles *b)
+{
+    uint32_t hit = 0;
+
+    /* Most hazard checks find no overlap. Reduce all sixteen
+       rows together so the compiler can test several at a time. */
+    for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        hit |= a->row[r] & b->row[r];
+    return hit != 0;
+}
+
+/* Columns of w pixels from x, with 0 <= x < 1024 and 1 <= w <= 1024.
+   On a wrap the two ends of the row are both included. */
+static inline uint32_t jbi_tile_columns(int x, int w)
+{
+    int first = x >> JBI_TILE_SHIFT;
+    int last = (x + w - 1) >> JBI_TILE_SHIFT;
+    uint32_t lo = UINT32_MAX << first;
+    uint32_t hi = UINT32_MAX >> (JBI_TILE_COLS - 1 - (last & (JBI_TILE_COLS - 1)));
+
+    return last < JBI_TILE_COLS ? lo & hi : lo | hi;
+}
+
+/* The n entries of a palette all lie on the same row, including
+   those past the right edge. Both 16- and 256-entry palettes fit. */
+static inline int jbi_tiles_meet_row(const jbi_tiles *t, int x, int y, int n)
+{
+    int row = (y & (JBI_VRAM_H - 1)) >> JBI_TILE_SHIFT;
+
+    return (t->row[row] & jbi_tile_columns(x & (JBI_VRAM_W - 1), n)) != 0;
+}
+
 /* Adds the tiles of the 1x rectangle, which may wrap at the VRAM edges;
    nothing for an empty one. */
 void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h);
@@ -203,7 +234,8 @@ typedef struct jbi_policy {
     int queued;
     jbi_tiles dirty;    /* tiles queued primitives may write */
     jbi_tiles dirty_1x; /* ... of those, in the 1x VRAM */
-    jbi_tiles reads;    /* tiles queued primitives read */
+    jbi_tiles reads;    /* tiles queued primitives read, available through
+                           the FLUSH or ALONE event */
 
     /* Stale 1x tiles. stale_any may be set with none. */
     jbi_tiles stale;

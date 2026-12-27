@@ -849,6 +849,8 @@ jb_seed_test(queue_policy queue_policy.c)
 
 # soft_deferred: exact 1x dependencies and overwrites above 1x.
 jb_seed_test(soft_deferred soft_deferred.c)
+# soft_transfer: scaling and moving rows in the software backend.
+jb_seed_test(soft_transfer soft_transfer.c)
 # soft_reuse: shaded backgrounds, changed sources and command bank wraps.
 jb_seed_test(soft_reuse soft_reuse.c)
 # soft_visibility: hidden scaled rows, palette and depth conditions.

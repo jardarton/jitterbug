@@ -87,6 +87,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/compiler.h"
 #include "core/printf.h"
 #include "raster/visibility.h"
 #include "soft/soft_state.h"
@@ -328,17 +329,62 @@ void jbi_soft_zfar_1x(jbi_soft *s, int x, int y)
         s->zplane[(size_t)y * (size_t)s->zwin + (size_t)x] = JBI_DEPTH_FAR;
 }
 
+/* Keep the repetition count constant in the inner loop so the
+   compiler can expand several source pixels together. */
+static JBI_ALWAYS_INLINE void repeat_row(uint16_t *restrict dst, const uint16_t *restrict src,
+                                         int w, int n)
+{
+    for (int i = 0; i < w; ++i) {
+        uint16_t v = src[i];
+
+        for (int k = 0; k < n; ++k)
+            dst[n * i + k] = v;
+    }
+}
+
+static void expand_row(uint16_t *dst, const uint16_t *src, int w, int n)
+{
+    int stride = JBI_VRAM_W * n;
+
+    /* Each expanded row supplies all n rows, at VRAM stride. */
+    _Static_assert(JBI_MAX_SCALE == 8, "one case per scale");
+    switch (n) {
+    case 2:
+        repeat_row(dst, src, w, 2);
+        break;
+    case 3:
+        repeat_row(dst, src, w, 3);
+        break;
+    case 4:
+        repeat_row(dst, src, w, 4);
+        break;
+    case 5:
+        repeat_row(dst, src, w, 5);
+        break;
+    case 6:
+        repeat_row(dst, src, w, 6);
+        break;
+    case 7:
+        repeat_row(dst, src, w, 7);
+        break;
+    case 8:
+        repeat_row(dst, src, w, 8);
+        break;
+    }
+    for (int j = 1; j < n; ++j)
+        memcpy(dst + j * stride, dst, (size_t)w * n * 2);
+}
+
 void jbi_soft_replicate(jbi_soft *s)
 {
-    int x, y;
+    int n = s->scale;
 
     assert(!s->checkpoint.active);
     finish_low(s);
     if (s->hvram == NULL)
         return;
-    for (y = 0; y < JBI_VRAM_H; ++y)
-        for (x = 0; x < JBI_VRAM_W; ++x)
-            jbi_soft_hires_put(s, x, y, s->vram[(size_t)y * JBI_VRAM_W + x], 0, 0, 0);
+    for (int y = 0; y < JBI_VRAM_H; ++y)
+        expand_row(s->hvram + y * n * JBI_VRAM_W * n, s->vram + y * JBI_VRAM_W, JBI_VRAM_W, n);
 }
 
 /* ------------------------------------------------------------------------ */

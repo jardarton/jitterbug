@@ -42,6 +42,10 @@ int hf_int(int64_t a)
 
 int hf_sub(int64_t a, int n)
 {
+    // At 2x, 4x and 8x the sub-texel is the top one, two or
+    // three fractional bits. n is uniform for the dispatch.
+    if ((n & (n - 1)) == 0)
+        return int(a >> (HF - findLSB(n))) & (n - 1);
     uint64_t f = uint64_t(a) & 0xffffffffffUL;
 
     return int((f * uint64_t(n)) >> 40);

@@ -4922,6 +4922,51 @@ static void persp_div_pixel(int n, int x, int y, int u, const char *what)
     }
 }
 
+/* Put a different colour at every sub-texel of u = 20 on row 8
+   by drawing a steep red gradient. Sample it across one 1x pixel.
+   At equal depths each scaled pixel i hits boundary i/n plus the
+   bias. Raising the right depth moves each i > 0 into sub-texel
+   i - 1, even when the final segment is stepped. */
+static void persp_subtexels(int n)
+{
+    static const int src[6] = {531, 8, 533, 8, 531, 10};
+    static const int uv[6] = {20, 8, 21, 8, 20, 8};
+    uint16_t colours[8], samples[8];
+    jbi_prim p;
+
+    tex_prim(&p, src, uv, 15, 0, 0, 0, 0, 0);
+    p.flags = JBI_F_GOURAUD;
+    p.depth = 0;
+    p.u.tri.v[0].r = p.u.tri.v[2].r = 16;
+    p.u.tri.v[1].r = 240;
+    both_submit(&p);
+    soft->flush(soft);
+    soft->test->read_raw(soft, JBI_PLANE_SCALED, 532 * n, 8 * n, n, 1, colours);
+    for (int i = 1; i < n; ++i) {
+        ++checks;
+        if (colours[i] == colours[i - 1])
+            fail("perspective sub-texel gradient has repeated colours");
+    }
+    for (int c = -1; c <= 1; ++c) {
+        int x = 210 + c * 4, y = 190;
+        int dst[6] = {x, y, x + 1, y, x, y + 2};
+
+        tex_prim(&p, dst, uv, 15, 512, 0, 0, 0, JBI_F_RAW | JBI_F_PERSP);
+        p.u.tri.z[0] = p.u.tri.z[2] = 512;
+        p.u.tri.z[1] = 512 + 8 * c;
+        both_submit(&p);
+        soft->flush(soft);
+        soft->test->read_raw(soft, JBI_PLANE_SCALED, x * n, y * n, n, 1, samples);
+        for (int i = 0; i < n; ++i) {
+            int sub = c > 0 && i > 0 ? i - 1 : i;
+
+            ++checks;
+            if (samples[i] != colours[sub])
+                fail("perspective sub-texel on the wrong side of a boundary");
+        }
+    }
+}
+
 static void test_persp_divisions(void)
 {
     static const int spans[] = {1, 0, 64};
@@ -4977,6 +5022,8 @@ static void test_persp_divisions(void)
                     persp_div_pixel(n, n * x, n * y, 87, "compact denominator");
                 }
             }
+            if (n > 1)
+                persp_subtexels(n);
             /* u at k - 2^-16 (and just below and above), k = 100 */
             for (int c = 0; c < 6; ++c) {
                 static const int z1s[3] = {65535, 65534, 65536};

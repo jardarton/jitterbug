@@ -10,11 +10,11 @@
  * Interpolated depths share W with the other planes.
  * The segments cover disjoint pixels and all belong to this worker.
  */
-typedef struct {
-    uint16_t x[8], y[8], distance[8];
-    uint16_t *dst[8];
-    uint32_t *z[8];
-} SegmentGroup;
+/* Carry one packed word per segment in a vector. The scaled
+   surface is at most 8192 by 4096. That leaves seven bits for the
+   endpoint distance, 0..8. */
+_Static_assert(JBI_VRAM_W * JBI_MAX_SCALE <= 8192 && JBI_VRAM_H * JBI_MAX_SCALE <= 4096,
+               "packed segment positions");
 
 static BATCH JBI_ALWAYS_INLINE V group_plane(const jbi_vspan *c, int k, V x, V y)
 {
@@ -54,22 +54,22 @@ static BATCH JBI_ALWAYS_INLINE V group_dither(const jbi_vspan *c, __m128i x, __m
 
 /* Store only the active lanes, even when the row ends at the last
    word in VRAM. Each 128-bit piece is one or two independent spans. */
-static BATCH JBI_ALWAYS_INLINE void group_store(uint16_t *const *dst, unsigned mask, __m128i v,
-                                                int span)
+static BATCH JBI_ALWAYS_INLINE void group_store(uint16_t *base, const uint32_t *dst, unsigned mask,
+                                                __m128i v, int span)
 {
     if (span == 4) {
-        _mm_mask_storeu_epi16(dst[0], mask & 15, v);
-        _mm_mask_storeu_epi16(dst[1], (mask >> 4) & 15, _mm_srli_si128(v, 8));
+        _mm_mask_storeu_epi16(base + dst[0], mask & 15, v);
+        _mm_mask_storeu_epi16(base + dst[1], (mask >> 4) & 15, _mm_srli_si128(v, 8));
     } else {
-        _mm_mask_storeu_epi16(dst[0], (__mmask8)mask, v);
+        _mm_mask_storeu_epi16(base + dst[0], (__mmask8)mask, v);
     }
 }
 
 /* Replicate the left endpoint and step of each segment. The conversion
    to binary32 matches the horizontal batches, and only the pixels that
    wrote colour may write depth. */
-static BATCH JBI_ALWAYS_INLINE void group_depth(uint32_t *const *dst, unsigned mask, int span,
-                                                int first, V a, V d, int frac)
+static BATCH JBI_ALWAYS_INLINE void group_depth(uint32_t *base, const uint32_t *dst, unsigned mask,
+                                                int span, int first, V a, V d, int frac)
 {
     V index = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     V k = OP(and_si512)(index, _mm512_set1_epi32(span - 1));
@@ -80,19 +80,23 @@ static BATCH JBI_ALWAYS_INLINE void group_depth(uint32_t *const *dst, unsigned m
 
     v = wide_zbits(v, frac);
     if (span == 8) {
-        _mm256_mask_storeu_epi32(dst[0], (__mmask8)mask, _mm512_castsi512_si256(v));
-        _mm256_mask_storeu_epi32(dst[1], (__mmask8)(mask >> 8), _mm512_extracti64x4_epi64(v, 1));
+        _mm256_mask_storeu_epi32(base + dst[0], (__mmask8)mask, _mm512_castsi512_si256(v));
+        _mm256_mask_storeu_epi32(base + dst[1], (__mmask8)(mask >> 8),
+                                 _mm512_extracti64x4_epi64(v, 1));
     } else {
-        _mm_mask_storeu_epi32(dst[0], (__mmask8)mask, _mm512_castsi512_si128(v));
-        _mm_mask_storeu_epi32(dst[1], (__mmask8)(mask >> 4), _mm512_extracti32x4_epi32(v, 1));
-        _mm_mask_storeu_epi32(dst[2], (__mmask8)(mask >> 8), _mm512_extracti32x4_epi32(v, 2));
-        _mm_mask_storeu_epi32(dst[3], (__mmask8)(mask >> 12), _mm512_extracti32x4_epi32(v, 3));
+        _mm_mask_storeu_epi32(base + dst[0], (__mmask8)mask, _mm512_castsi512_si128(v));
+        _mm_mask_storeu_epi32(base + dst[1], (__mmask8)(mask >> 4),
+                              _mm512_extracti32x4_epi32(v, 1));
+        _mm_mask_storeu_epi32(base + dst[2], (__mmask8)(mask >> 8),
+                              _mm512_extracti32x4_epi32(v, 2));
+        _mm_mask_storeu_epi32(base + dst[3], (__mmask8)(mask >> 12),
+                              _mm512_extracti32x4_epi32(v, 3));
     }
 }
 
 static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_persp *pp,
-                                               const SegmentGroup *g, uint64_t mask, int span,
-                                               int depth, int dither, int z)
+                                               __m256i group, uint64_t mask, int span, int depth,
+                                               int dither, uint32_t *zplane)
 {
     /* Q32 gives the same floors as Q40 here, by the argument in
        persp_x86.h. No sub-texel bits are needed for paletted textures.
@@ -106,12 +110,14 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
         GROUP_INV(4), GROUP_INV(5), GROUP_INV(6), GROUP_INV(7),
     };
 #undef GROUP_INV
-    __m128i x = _mm_loadu_si128((const __m128i *)(const void *)g->x);
-    __m128i y = _mm_loadu_si128((const __m128i *)(const void *)g->y);
-    __m128i len = _mm_loadu_si128((const __m128i *)(const void *)g->distance);
-    V left = OP(sub_epi64)(_mm512_cvtepu16_epi64(x), SPLAT(pp->xa));
-    V row = OP(sub_epi64)(_mm512_cvtepu16_epi64(y), SPLAT(pp->ya));
-    V distance = _mm512_cvtepu16_epi64(len);
+    V packed = _mm512_cvtepu32_epi64(group);
+    V xx = OP(and_si512)(packed, SPLAT(8191));
+    V yy = OP(and_si512)(OP(srli_epi64)(packed, 13), SPLAT(4095));
+    __m128i x = _mm512_cvtepi64_epi16(xx);
+    __m128i y = _mm512_cvtepi64_epi16(yy);
+    V left = OP(sub_epi64)(xx, SPLAT(pp->xa));
+    V row = OP(sub_epi64)(yy, SPLAT(pp->ya));
+    V distance = OP(srli_epi64)(packed, 25);
     V right = OP(add_epi64)(left, distance);
     BatchDiv l = batch_divisor(group_plane(c, 0, left, row));
     BatchDiv r = batch_divisor(group_plane(c, 0, right, row));
@@ -119,10 +125,19 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
     V q[2][5];
     V za = ZERO, zd = ZERO;
 
-    /* Depth has no fractional step bits. For a delta below 2^31
-       the same reciprocal, multiplied by twice the magnitude, raises
-       the quotient by less than 2^-20. Truncate towards zero. */
-    if (z) {
+    /* Compute pixel offsets for the eight masked stores together.
+       A segment never crosses a row or the depth window. */
+    uint32_t colour[8], depths[8];
+    V at = OP(add_epi64)(xx, OP(mul_epu32)(yy, SPLAT(c->width)));
+
+    _mm256_storeu_si256((__m256i *)(void *)colour, _mm512_cvtepi64_epi32(at));
+    if (zplane) {
+        at = OP(add_epi64)(xx, OP(mul_epu32)(yy, SPLAT(c->zw)));
+        _mm256_storeu_si256((__m256i *)(void *)depths, _mm512_cvtepi64_epi32(at));
+
+        /* Depth has no fractional step bits. For a delta below 2^31
+           the same reciprocal, multiplied by twice the magnitude, raises
+           the quotient by less than 2^-20. Truncate towards zero. */
         V n = SPLAT(jbi_w_from_u64(c->plane.zn));
         V a = batch_quot(n, &l, c->plane.zlo, c->plane.zhi, 0);
         V b = batch_quot(n, &r, c->plane.zlo, c->plane.zhi, 0);
@@ -161,20 +176,20 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
         V t = q16_texels(c, q[j][0], q[j][1], active, depth, 0);
         V di = dither ? group_dither(c, x, y, span, j) : ZERO;
         V out = wide_colour(t, q[j][2], q[j][3], q[j][4], di, 1, 0, dither);
-        uint16_t *const *dst = g->dst + 4 * j;
+        const uint32_t *dst = colour + 4 * j;
         int step = 8 / span;
 
         out = OR(out, OR(OP(and_si512)(t, _mm512_set1_epi16(-32768)),
                          _mm512_broadcast_i32x4(c->set_mask)));
         active &= _mm512_cmpneq_epi16_mask(t, ZERO);
-        group_store(dst, active, _mm512_extracti32x4_epi32(out, 0), span);
-        group_store(dst + step, active >> 8, _mm512_extracti32x4_epi32(out, 1), span);
-        group_store(dst + 2 * step, active >> 16, _mm512_extracti32x4_epi32(out, 2), span);
-        group_store(dst + 3 * step, active >> 24, _mm512_extracti32x4_epi32(out, 3), span);
-        if (z) {
-            uint32_t *const *p = g->z + 4 * j;
-            group_depth(p, active, span, 4 * j, za, zd, c->plane.zfrac);
-            group_depth(p + 16 / span, active >> 16, span, 4 * j + 16 / span, za, zd,
+        group_store(c->dst, dst, active, _mm512_extracti32x4_epi32(out, 0), span);
+        group_store(c->dst, dst + step, active >> 8, _mm512_extracti32x4_epi32(out, 1), span);
+        group_store(c->dst, dst + 2 * step, active >> 16, _mm512_extracti32x4_epi32(out, 2), span);
+        group_store(c->dst, dst + 3 * step, active >> 24, _mm512_extracti32x4_epi32(out, 3), span);
+        if (zplane) {
+            const uint32_t *p = depths + 4 * j;
+            group_depth(zplane, p, active, span, 4 * j, za, zd, c->plane.zfrac);
+            group_depth(zplane, p + 16 / span, active >> 16, span, 4 * j + 16 / span, za, zd,
                         c->plane.zfrac);
         }
     }
@@ -188,7 +203,7 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
     const jbi_rec_draw *draw = h ? &h->d : &r->d;
     jbi_edges edges;
     jbi_hedges hedges;
-    SegmentGroup g;
+    __m256i group = _mm256_setzero_si256();
     uint64_t mask = 0;
     int m = 0;
 
@@ -210,33 +225,28 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
         for (int x = xl; x < xr; x += span) {
             int last = xr - x - 1;
             int n = last >= span ? span : last + 1;
+            int packed = x | (y << 13) | ((last >= span ? span : last) << 25);
 
-            g.x[m] = (uint16_t)x;
-            g.y[m] = (uint16_t)y;
-            g.distance[m] = (uint16_t)(last >= span ? span : last);
-            g.dst[m] = c->dst + (size_t)y * (size_t)c->width + x;
-            if (zplane)
-                g.z[m] = zplane + (size_t)y * (size_t)c->zw + x;
+            /* Shift the oldest segment towards lane zero. */
+            group = _mm256_alignr_epi32(_mm256_set1_epi32(packed), group, 1);
             mask |= ((UINT64_C(1) << n) - 1) << (span * m);
             if (++m == 8) {
-                group_draw(c, pp, &g, mask, span, depth, dither, zplane != NULL);
+                group_draw(c, pp, group, mask, span, depth, dither, zplane);
                 mask = 0;
                 m = 0;
             }
         }
     }
     if (m) {
-        /* The unused lanes repeat a covered sample, so even those
-           endpoints satisfy the bounds on W and N. No store is active. */
-        for (; m < 8; ++m) {
-            g.x[m] = g.x[0];
-            g.y[m] = g.y[0];
-            g.distance[m] = 0;
-            g.dst[m] = g.dst[0];
-            if (zplane)
-                g.z[m] = g.z[0];
-        }
-        group_draw(c, pp, &g, mask, span, depth, dither, zplane != NULL);
+        /* Move the final m segments to the low lanes, repeating
+           the last one for valid W and N in all inactive lanes. */
+        __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        __m256i last = _mm256_set1_epi32(m - 1);
+        __m256i start = _mm256_set1_epi32(8 - m);
+
+        group =
+            _mm256_permutexvar_epi32(_mm256_add_epi32(start, _mm256_min_epi32(lane, last)), group);
+        group_draw(c, pp, group, mask, span, depth, dither, zplane);
     }
 }
 

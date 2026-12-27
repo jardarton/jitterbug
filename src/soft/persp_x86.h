@@ -345,6 +345,18 @@ static WIDE JBI_NOINLINE void fetch_subtexels(const jbi_vspan *c, jbi_vbuf *b, i
     }
 }
 
+/* The last group, including a partial one, fits in the
+   32-aligned capacity of the texel buffer. */
+static WIDE JBI_NOINLINE void fetch_direct(const jbi_vspan *c, jbi_vbuf *b, int n)
+{
+    for (int i = 0; i < n; i += 32) {
+        __mmask32 mask = n - i >= 32 ? UINT32_MAX : (1u << (n - i)) - 1u;
+        __m512i uv = _mm512_maskz_loadu_epi16(mask, b->uv + i);
+
+        _mm512_storeu_si512(b->texel + i, texel_words(c, uv, mask, 15, n - i <= 16));
+    }
+}
+
 /* A long 8-bit row can reuse its entire palette. Leave the
    last partial block to the eight-pixel gather. */
 static WIDE JBI_NOINLINE void fetch_palette(const jbi_vspan *c, const uint16_t *uv,
@@ -755,8 +767,10 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
         if (gather) {
             fetch_subtexels(c, &b, n);
         } else if (!sub) {
-            if ((c->tpx & 1) || c->depth == 15)
+            if (c->tpx & 1)
                 fetch(c, b.uv, b.texel, n);
+            else if (c->depth == 15)
+                fetch_direct(c, &b, n);
             else if (c->depth == 4)
                 wide_fetch(c, b.uv, b.texel, n, 4);
             else

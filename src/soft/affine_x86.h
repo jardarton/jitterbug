@@ -101,22 +101,58 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i 
                      q16_gather(c, hi, (__mmask16)(mask >> 16)));
 }
 
+/* Each contiguous group of 32 direct texels on an aligned
+   page lies in a single 32x32 tile. Loading that group cannot
+   touch a tile outside the reads of a covered pixel. */
+static WIDE JBI_ALWAYS_INLINE __m512i texture_line(const jbi_vspan *c, __m512i line)
+{
+    unsigned uv = (uint16_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(line));
+    unsigned x = (c->tpx + (uv & 255u)) & (JBI_VRAM_W - 1);
+    unsigned y = uv >> 8;
+
+    return _mm512_loadu_si512(c->page + y * JBI_VRAM_W + x);
+}
+
+/* Direct 15-bit rows start in lane zero. Try its line and, if
+   needed, the first other line. For more scattered reads, or
+   paletted textures, gather one pair of words per active lane. */
+static WIDE JBI_ALWAYS_INLINE __m512i texel_words(const jbi_vspan *c, __m512i uv, __mmask32 active,
+                                                  int depth, int half)
+{
+    if (depth == 15 && !(c->tpx & 31u)) {
+        __m512i xy = _mm512_or_si512(_mm512_and_si512(uv, _mm512_broadcast_i32x4(c->and_uv)),
+                                     _mm512_broadcast_i32x4(c->or_uv));
+        __m512i lines = _mm512_and_si512(xy, _mm512_set1_epi16(-32));
+        __m512i a = _mm512_broadcastw_epi16(_mm512_castsi512_si128(lines));
+        __mmask32 other = _mm512_mask_cmpneq_epi16_mask(active, lines, a);
+
+        if (!other)
+            return _mm512_permutexvar_epi16(xy, texture_line(c, a));
+        __m512i at = _mm512_set1_epi16((short)__builtin_ctz(other));
+        __m512i b = _mm512_permutexvar_epi16(at, lines);
+
+        if (!_mm512_mask_cmpneq_epi16_mask(other, lines, b)) {
+            __m512i index = _mm512_and_si512(xy, _mm512_set1_epi16(31));
+
+            index = _mm512_mask_add_epi16(index, other, index, _mm512_set1_epi16(32));
+            return _mm512_permutex2var_epi16(texture_line(c, a), index, texture_line(c, b));
+        }
+    }
+    __m512i a = gather_index(c, _mm512_castsi512_si256(uv), (__mmask16)active, depth);
+
+    if (half)
+        return _mm512_zextsi256_si512(_mm512_cvtepi32_epi16(a));
+    __m512i b = gather_index(c, _mm512_extracti64x4_epi64(uv, 1), (__mmask16)(active >> 16), depth);
+
+    return low_words(a, b);
+}
+
 static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, __m512i v,
                                                  __mmask32 active, int depth, int half)
 {
     __m512i uv =
         _mm512_or_si512(_mm512_and_si512(u, _mm512_set1_epi16(255)), _mm512_slli_epi16(v, 8));
-    __m512i a = gather_index(c, _mm512_castsi512_si256(uv), (__mmask16)active, depth);
-    __m512i id;
-
-    if (half) {
-        id = _mm512_zextsi256_si512(_mm512_cvtepi32_epi16(a));
-    } else {
-        __m512i b =
-            gather_index(c, _mm512_extracti64x4_epi64(uv, 1), (__mmask16)(active >> 16), depth);
-
-        id = low_words(a, b);
-    }
+    __m512i id = texel_words(c, uv, active, depth, half);
 
     if (depth == 15)
         return id;

@@ -336,9 +336,26 @@ static inline void gradient(int a0, int a1, int a2, const jbi_vertex *v0,
     *ddy = (ay * (1 << GFRAC) / area) * GSCALE;
 }
 
+/* Sort just the coordinates, keeping vertex attributes in input
+   order for interpolation. Equal heights need no swap. */
+typedef struct {
+    int x, y;
+} point;
+
+static inline void order_y(point *a, point *b)
+{
+    point lo = *a, hi = *b;
+    int swap = lo.y > hi.y;
+
+    a->x = swap ? hi.x : lo.x;
+    a->y = swap ? hi.y : lo.y;
+    b->x = swap ? lo.x : hi.x;
+    b->y = swap ? lo.y : hi.y;
+}
+
 int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
 {
-    const jbi_vertex *v = p->u.tri.v, *top, *mid, *bot, *tmp;
+    const jbi_vertex *v = p->u.tri.v;
     int flags = p->flags;
     int gouraud = (flags & JBI_F_GOURAUD) != 0;
     int textured = (flags & JBI_F_TEXTURED) != 0;
@@ -347,37 +364,28 @@ int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
 
     if (flags & JBI_F_NO_1X)
         return 0; /* drawn in the scaled pass only (prim.h) */
-    if (jbi_too_far(&v[0], &v[1]) || jbi_too_far(&v[1], &v[2]) || jbi_too_far(&v[2], &v[0]))
+
+    point top = {v[0].x, v[0].y}, mid = {v[1].x, v[1].y}, bot = {v[2].x, v[2].y};
+
+    order_y(&top, &mid);
+    order_y(&top, &bot);
+    order_y(&mid, &bot);
+    minx = v[0].x < v[1].x ? v[0].x : v[1].x;
+    minx = v[2].x < minx ? v[2].x : minx;
+    maxx = v[0].x > v[1].x ? v[0].x : v[1].x;
+    maxx = v[2].x > maxx ? v[2].x : maxx;
+    /* The largest distance between any pair on either axis is
+       already known from the bounds. */
+    if (maxx - minx > 1023 || bot.y - top.y > 511)
         return 0;
     area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
     if (area == 0)
         return 0;
 
-    /* Sort by y. */
-    top = &v[0];
-    mid = &v[1];
-    bot = &v[2];
-    if (mid->y < top->y) {
-        tmp = top; top = mid; mid = tmp;
-    }
-    if (bot->y < top->y) {
-        tmp = top; top = bot; bot = tmp;
-    }
-    if (bot->y < mid->y) {
-        tmp = mid; mid = bot; bot = tmp;
-    }
-    if (top->y == bot->y)
-        return 0;
-    /* The rows and columns it can cover: the vertices' least to greatest
-       less one (right and bottom edges are excluded), in the clip. Every
-       edge's column on a row lies between its ends', so these clip a row
-       exactly as the clip window does. */
-    minx = v[0].x < v[1].x ? v[0].x : v[1].x;
-    minx = v[2].x < minx ? v[2].x : minx;
-    maxx = v[0].x > v[1].x ? v[0].x : v[1].x;
-    maxx = v[2].x > maxx ? v[2].x : maxx;
-    y0 = top->y < p->clip_y0 ? p->clip_y0 : top->y;
-    y1 = bot->y > p->clip_y1 + 1 ? p->clip_y1 : bot->y - 1;
+    /* Exclude the bottom and right edges, then clip. Each column
+       of an edge lies between its endpoints. */
+    y0 = top.y < p->clip_y0 ? p->clip_y0 : top.y;
+    y1 = bot.y > p->clip_y1 + 1 ? p->clip_y1 : bot.y - 1;
     x0 = minx < p->clip_x0 ? p->clip_x0 : minx;
     x1 = maxx > p->clip_x1 + 1 ? p->clip_x1 : maxx - 1;
     if (y0 > y1 || x0 > x1)
@@ -439,14 +447,14 @@ int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
         depth_state(&r->d, p, 3);
     r->ax = v[0].x;
     r->ay = v[0].y;
-    r->tx = top->x;
-    r->ty = top->y;
-    r->mx = mid->x;
-    r->my = mid->y;
-    r->bx = bot->x;
-    r->by = bot->y;
+    r->tx = top.x;
+    r->ty = top.y;
+    r->mx = mid.x;
+    r->my = mid.y;
+    r->bx = bot.x;
+    r->by = bot.y;
     /* < 0: the middle vertex is left of the long edge top-bottom. */
-    k = (mid->x - top->x) * (bot->y - top->y) - (bot->x - top->x) * (mid->y - top->y);
+    k = (mid.x - top.x) * (bot.y - top.y) - (bot.x - top.x) * (mid.y - top.y);
     r->cross = k < 0 ? -1 : k > 0;
     r->pad = 0;
     return 1;

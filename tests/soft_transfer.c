@@ -102,6 +102,33 @@ static int upload(jbi_backend *b, jbi_soft *s, int x, int w, jbi_mask mask, int 
     return 1;
 }
 
+static int readback(jbi_backend *b, jbi_soft *s)
+{
+    uint16_t data[3 * JBI_VRAM_W + 2];
+    const int widths[] = {1, 17, 253, JBI_VRAM_W};
+    const int start[] = {0, 7, 1017};
+    uint16_t *v = jbi_soft_vram(s);
+
+    for (int i = 0; i < 3 * JBI_VRAM_W; ++i)
+        v[(511 * JBI_VRAM_W + i) & (512 * JBI_VRAM_W - 1)] = (uint16_t)(i + 53);
+    for (int exact = s->scale > 1; exact <= 1; ++exact)
+        for (int a = 0; a < 3; ++a)
+            for (int k = 0; k < 4; ++k) {
+                int x = start[a], w = widths[k];
+
+                data[0] = data[3 * w + 1] = 0xabcd;
+                (exact ? b->store_1x : b->store)(b, x, 511, w, 3, data + 1);
+                if (data[0] != 0xabcd || data[3 * w + 1] != 0xabcd)
+                    return 0;
+                for (int y = 0; y < 3; ++y)
+                    for (int i = 0; i < w; ++i)
+                        if (data[1 + y * w + i] != 53 + y * JBI_VRAM_W + ((x + i) & 1023))
+                            return 0;
+            }
+    b->store_1x(b, 0, 0, 17, 1, v + 1);
+    return v[17] == 53 + JBI_VRAM_W;
+}
+
 static int transfers(jbi_backend *b, jbi_soft *s, int n)
 {
     if (b->configure(b, n, 0, 1) != n || b->depth(b, 67) != JBI_CREATE_OK)
@@ -131,7 +158,7 @@ static int transfers(jbi_backend *b, jbi_soft *s, int n)
         if (v[9] != 27)
             return 0;
     }
-    return b->depth(b, 0) == JBI_CREATE_OK;
+    return readback(b, s) && b->depth(b, 0) == JBI_CREATE_OK;
 }
 
 int main(void)

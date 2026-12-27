@@ -181,6 +181,46 @@ void jbi_soft_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *s
     }
 }
 
+/* Copy each 1x row in at most two runs, split at the right edge. */
+static JBI_ALWAYS_INLINE void store_rows(const jbi_soft *s, int x, int y, int w, int h,
+                                         uint16_t *dst)
+{
+    int start = x & (JBI_VRAM_W - 1);
+    int first = w < JBI_VRAM_W - start ? w : JBI_VRAM_W - start;
+
+    if (w == 1 && h == 1) {
+        *dst = s->vram[(y & (JBI_VRAM_H - 1)) * JBI_VRAM_W + start];
+        return;
+    }
+    if (w <= 1 || w > JBI_VRAM_W || in_plane(dst, s->vram, 1)) {
+        for (int j = 0; j < h; ++j) {
+            const uint16_t *row = s->vram + ((y + j) & (JBI_VRAM_H - 1)) * JBI_VRAM_W;
+
+            for (int i = 0; i < w; ++i)
+                *dst++ = row[(start + i) & (JBI_VRAM_W - 1)];
+        }
+        return;
+    }
+    /* Complete rows are a single run up to the bottom edge. */
+    if (start == 0 && w == JBI_VRAM_W && h > 0 && h <= JBI_VRAM_H) {
+        int top = y & (JBI_VRAM_H - 1);
+        int rows = h < JBI_VRAM_H - top ? h : JBI_VRAM_H - top;
+
+        memcpy(dst, s->vram + top * w, (size_t)rows * w * sizeof *dst);
+        if (rows < h)
+            memcpy(dst + rows * w, s->vram, (size_t)(h - rows) * w * sizeof *dst);
+        return;
+    }
+    for (int j = 0; j < h; ++j) {
+        const uint16_t *row = s->vram + ((y + j) & (JBI_VRAM_H - 1)) * JBI_VRAM_W;
+
+        memcpy(dst, row + start, (size_t)first * sizeof *dst);
+        if (first < w)
+            memcpy(dst + first, row, (size_t)(w - first) * sizeof *dst);
+        dst += w;
+    }
+}
+
 /* Above 1x, reads back the scaled VRAM (jbi_soft_hires_average), as
    emulators that render at a higher resolution do: what a program reads
    back of a frame it drew (say, as a backdrop) keeps some of its detail. */
@@ -197,11 +237,7 @@ void jbi_soft_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
                                                 (y + j) & (JBI_VRAM_H - 1));
         return;
     }
-    for (j = 0; j < h; ++j) {
-        const uint16_t *row = s->vram + (size_t)((y + j) & (JBI_VRAM_H - 1)) * JBI_VRAM_W;
-        for (i = 0; i < w; ++i)
-            *dst++ = row[(x + i) & (JBI_VRAM_W - 1)];
-    }
+    store_rows(s, x, y, w, h, dst);
 }
 
 /* The 1x VRAM as it is kept, after filling in stale tiles (soft.c), which
@@ -209,15 +245,10 @@ void jbi_soft_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
 void jbi_soft_store_1x(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
 {
     jbi_soft *s = (jbi_soft *)b;
-    int i, j;
 
     jbi_policy_store_1x(&s->policy, x, y, w, h);
     jbi_soft_low_access(s, x, y, w, h, 0);
-    for (j = 0; j < h; ++j) {
-        const uint16_t *row = s->vram + (size_t)((y + j) & (JBI_VRAM_H - 1)) * JBI_VRAM_W;
-        for (i = 0; i < w; ++i)
-            *dst++ = row[(x + i) & (JBI_VRAM_W - 1)];
-    }
+    store_rows(s, x, y, w, h, dst);
 }
 
 /*

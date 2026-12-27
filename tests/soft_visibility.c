@@ -178,7 +178,72 @@ static int run(int n, int depth)
     return failed;
 }
 
+/* Check both sides of the middle vertex, either winding, clipped
+   edges, nearly horizontal edges and spans crossing word boundaries.
+   Compare the whole bitmap against the ordinary rasteriser's edges. */
+static int walk(int n)
+{
+    static unsigned char space[64 * 8 * 37 + 16], ref[sizeof space];
+    const jbi_draw_box box = {X, Y, X + 64, END + 1};
+    jbi_visibility v;
+    uint32_t state = 57;
+
+    if (!jbi_visibility_init(&v, &box, n, 1, space, sizeof space))
+        return 1;
+    for (int k = 0; k < 256; ++k) {
+        jbi_prim p = triangle();
+        jbi_htri_rec r;
+        int top = -1, bottom = -1;
+
+        if ((k & 7) == 0) {
+            memset(space, 0, sizeof space);
+            memset(ref, 0, sizeof ref);
+        }
+        for (int i = 0; i < 3; ++i) {
+            state = state * 1664525u + 1013904223u;
+            p.u.tri.qx[i] = (int)(state % (140 * 256)) - 32 * 256;
+            p.u.tri.qy[i] = (int)((state >> 12) % (70 * 256)) - 9 * 256;
+            if ((k & 15) == 1 && i < 2)
+                p.u.tri.qy[i] = Y * 256 + i;
+            p.u.tri.v[i].x = jbi_q_pixel(p.u.tri.qx[i]);
+            p.u.tri.v[i].y = jbi_q_pixel(p.u.tri.qy[i]);
+        }
+        if (!jbi_htri_shape(&r, &p, n))
+            continue;
+        jbi_hedges edges = jbi_htri_edges(&r);
+
+        for (int y = r.d.y0; y <= r.d.y1; ++y) {
+            unsigned char *row = ref + (v.bits - space) + (y - v.y0) * v.stride;
+            int l, end;
+
+            jbi_htri_span(&r, &edges, y * 256, &l, &end);
+            for (int x = l - v.x0; x < end - v.x0; ++x) {
+                unsigned char bit = (unsigned char)(1u << (x & 7));
+
+                if (!(row[x >> 3] & bit)) {
+                    top = top < 0 ? y : top;
+                    bottom = y;
+                    row[x >> 3] |= bit;
+                }
+            }
+        }
+        for (int mark = 0; mark < 2; ++mark) {
+            jbi_visible_rows rows = jbi_visible_triangle(&r, &v, mark);
+
+            if (rows.bottom != bottom || (top >= 0 && rows.top != top) ||
+                (mark && memcmp(space, ref, sizeof space))) {
+                fprintf(stderr, "visibility mismatch at %dx, triangle %d, mark %d\n", n, k, mark);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
+    for (int n = 2; n <= JBI_MAX_SCALE; ++n)
+        if (walk(n))
+            return 1;
     return run(2, 0) || run(3, 1) || run(5, 0);
 }

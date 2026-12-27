@@ -74,41 +74,96 @@ static inline int jbi_visible_span(unsigned char *row, int l, int end, int mark)
     return any != 0;
 }
 
+/* The same ceiling as jbi_hedge_column, relative to column x0.
+   Step in unsigned arithmetic. The position at each sampled row
+   fits in a signed word, even when a full row's step along an
+   almost horizontal edge would overflow it. */
+static inline uint64_t jbi_visible_start(int ax, int ay, int64_t step, int y, int x0)
+{
+    uint64_t unit = UINT64_C(1) << JBI_HEDGE_BITS;
+
+    return (uint64_t)(ax - x0 * 256) * unit + (uint64_t)(y * 256 - ay) * (uint64_t)step +
+           unit * 256 - 1;
+}
+
+/* Mark every covered sample. Above and below the middle vertex
+   each edge advances by one constant increment per row. */
+static inline jbi_visible_rows jbi_visible_mark(const jbi_htri_rec *r, const jbi_visibility *v,
+                                                const jbi_hedges *edges)
+{
+    int top = r->d.y0, end = r->d.y1 + 1, first = end, last = -1;
+    int mid = r->my > 0 ? (r->my + 255) / 256 : 0;
+    int lo = r->d.x0 - v->x0, hi = r->d.x1 + 1 - v->x0;
+
+    mid = mid < top ? top : mid > end ? end : mid;
+    for (int part = 0; part < 2; ++part) {
+        int y = part ? mid : top, stop = part ? end : mid;
+        int x = part ? r->mx : r->tx, yq = part ? r->my : r->ty;
+        int64_t step = part ? edges->mb : edges->tm;
+
+        if (y >= stop)
+            continue;
+        uint64_t a = jbi_visible_start(r->tx, r->ty, edges->tb, y, v->x0);
+        uint64_t b = jbi_visible_start(x, yq, step, y, v->x0);
+        uint64_t da = (uint64_t)edges->tb * 256, db = (uint64_t)step * 256;
+        unsigned char *row = v->bits + (y - v->y0) * v->stride;
+
+        if (r->cross < 0) {
+            uint64_t temp = a;
+
+            a = b;
+            b = temp;
+            temp = da;
+            da = db;
+            db = temp;
+        }
+        for (; y < stop; ++y, row += v->stride, a += da, b += db) {
+            int l = (int)jbi_w_sar64(jbi_w_from_u64(a), JBI_HEDGE_BITS + 8);
+            int e = (int)jbi_w_sar64(jbi_w_from_u64(b), JBI_HEDGE_BITS + 8);
+
+            l = l < lo ? lo : l;
+            e = e > hi ? hi : e;
+            if (l < e && jbi_visible_span(row, l, e, 1)) {
+                first = y < first ? y : first;
+                last = y;
+            }
+        }
+    }
+    jbi_visible_rows rows = {(int16_t)(last < 0 ? 0 : first), (int16_t)last};
+
+    return rows;
+}
+
+static inline int jbi_visible_row(const jbi_htri_rec *r, const jbi_visibility *v,
+                                  const jbi_hedges *edges, int y)
+{
+    int l, end;
+
+    jbi_htri_span(r, edges, y * 256, &l, &end);
+    return l < end &&
+           jbi_visible_span(v->bits + (y - v->y0) * v->stride, l - v->x0, end - v->x0, 0);
+}
+
 static inline jbi_visible_rows jbi_visible_triangle(const jbi_htri_rec *r, const jbi_visibility *v,
                                                     int mark)
 {
-    unsigned char *bits = v->bits;
-    int x0 = v->x0, y0 = v->y0, stride = v->stride;
     jbi_hedges edges = jbi_htri_edges(r);
-    int first = r->d.y1 + 1, last = -1;
     jbi_visible_rows rows = {0, -1};
 
-    for (int y = r->d.y0; y <= r->d.y1; ++y) {
-        int l, end;
+    if (mark)
+        return jbi_visible_mark(r, v, &edges);
+    /* With no bits to set, stop at the first visible row from
+       either end. Interior rows will be drawn anyway. */
+    for (int y = r->d.y0; y <= r->d.y1; ++y)
+        if (jbi_visible_row(r, v, &edges, y)) {
+            int last = r->d.y1;
 
-        jbi_htri_span(r, &edges, y * 256, &l, &end);
-        if (l >= end || !jbi_visible_span(bits + (y - y0) * stride, l - x0, end - x0, mark))
-            continue;
-        if (y < first)
-            first = y;
-        last = y;
-        if (!mark) {
-            /* With no bits to set, stop at the first visible row
-               from either end. Interior rows will be drawn anyway. */
-            for (int j = r->d.y1; j > y; --j) {
-                jbi_htri_span(r, &edges, j * 256, &l, &end);
-                if (l < end && jbi_visible_span(bits + (j - y0) * stride, l - x0, end - x0, 0)) {
-                    last = j;
-                    break;
-                }
-            }
+            while (last > y && !jbi_visible_row(r, v, &edges, last))
+                --last;
+            rows.top = (int16_t)y;
+            rows.bottom = (int16_t)last;
             break;
         }
-    }
-    if (last >= first) {
-        rows.top = (int16_t)first;
-        rows.bottom = (int16_t)last;
-    }
     return rows;
 }
 

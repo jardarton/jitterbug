@@ -358,13 +358,23 @@ jbi_w128 read_plane(uint q, uint x, uint y)
 }
 
 // Two words per coefficient after scaling the plane on the host.
-// Only the low halves of x and y are nonzero.
+// Both forms evaluate modulo 2^64. Joined coefficients scheduled
+// better in the scaled loop on radv. At 1x keep the independent
+// high-word sum, since only the low halves of x and y are nonzero.
 uint64_t read_narrow(uint q, uint x, uint y)
 {
+#ifdef JB_SCALED
+    uint64_t a = uint64_t(rec_wide(q, 0u));
+    uint64_t dx = uint64_t(rec_wide(q, 2u));
+    uint64_t dy = uint64_t(rec_wide(q, 4u));
+
+    return a + dx * x + dy * y;
+#else
     uint hi = staging[q + 1u] + x * staging[q + 3u] + y * staging[q + 5u];
     uint64_t lo = staging[q] + uint64_t(x) * staging[q + 2u] + uint64_t(y) * staging[q + 4u];
 
     return lo + (uint64_t(hi) << 32);
+#endif
 }
 
 // ---------------------------------------------------------------------------

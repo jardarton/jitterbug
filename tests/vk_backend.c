@@ -5836,6 +5836,70 @@ static void scaled_checkpoints(int n, int threads)
     vk->set_exact_1x(vk, 1);
 }
 
+/* A palette upload between the clear and the scene. A disjoint upload
+   can run first. The same fill must also be available by itself on a
+   raw access, a transfer or a texture read, before any queued writes. */
+static void test_clear_upload(void)
+{
+    uint64_t kept = rng, before;
+    uint16_t v = 0x801f, got;
+    jbi_prim p;
+
+    if (!both_scale(2, 1)) {
+        fail("clear upload: configure");
+        return;
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    soft->clear_cache(soft);
+    vk->clear_cache(vk);
+    compare_flushed("clear upload: before");
+
+    before = dispatches();
+    both_fill(0, 0, 64, 48, 0x4400);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    rect_prim(&p, 3, 5, 31, 27, 0, 0, 63, 47);
+    p.flags = JBI_F_SEMI;
+    both_submit(&p);
+    soft->flush(soft);
+    vk->flush(vk);
+    ++checks;
+    if (dispatches() - before != 3)
+        fail("clear upload: expected two loads and one scaled draw");
+    compare_flushed("clear upload: blended rectangle over the clear");
+
+    both_fill(0, 0, 64, 48, 0x54);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    both_submit(&p);
+    vk->test->read_raw(vk, JBI_PLANE_SCALED, 9, 11, 1, 1, &got);
+    ++checks;
+    if (got != 0x54)
+        fail("clear upload: released fill without the rectangle");
+    compare_flushed("clear upload: after a raw read");
+
+    both_fill(0, 0, 64, 48, 0x271);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    both_poke(JBI_PLANE_SCALED, 1, 1, 3, 3);
+    both_submit(&p);
+    compare_flushed("clear upload: after a raw write");
+
+    both_fill(0, 0, 64, 48, 0x713);
+    both_load(15, 15, 1, 1, &v, mask_of(1, 0));
+    compare_flushed("clear upload: overlapping load");
+    both_fill(0, 0, 64, 48, 0x67);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    tex_rect(&p, 352, 48, 16, 16, 0, 0, 15, 0, 0, 0, 0, JBI_F_RAW, 0, 0);
+    both_submit(&p);
+    compare_flushed("clear upload: sample the cleared texture");
+
+    both_fill(0, 0, 64, 48, 0x4321);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    compare_scanout_rgba(1, 1, 34, 23, 0, "clear upload: display the fill alone");
+    compare_flushed("clear upload: after scanout");
+    both_scale(1, 1);
+    rng = kept;
+}
+
 /*
  * With exact 1x above 1x, count when each pass runs, and exercise
  * both rings in draw.c: the primitives held until a read, and the
@@ -8164,6 +8228,7 @@ int main(int argc, char **argv)
         PART(test_frames_in_flight_large());
         PART(test_held_self_sampling());
         PART(test_work_split());
+        PART(test_clear_upload());
         PART(test_deferred_1x());
         PART(test_bins_worst());
         PART(test_ran(expect));

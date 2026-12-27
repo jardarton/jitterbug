@@ -233,6 +233,7 @@ typedef struct {
     jbi_low_history history;
     jbi_draw_box box;
     int queued, head, colours, candidates;
+    int clear; /* last retained fill still needed at the displayed scale */
 } jbi_vk_low;
 
 struct jbi_vk {
@@ -362,6 +363,7 @@ void jbi_vk_low_palette(jbi_vk *s, int slot, int n);
    until a flush, draw the displayed pass and retain 1x commands
    where possible. Finish those before touching the pixels they
    need or produce. */
+void jbi_vk_finish_clear(jbi_vk *s);
 void jbi_vk_finish_low(jbi_vk *s);
 void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot);
 void jbi_vk_release_high(jbi_vk *s);

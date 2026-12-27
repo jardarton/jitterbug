@@ -889,6 +889,7 @@ static void vk_flush(jbi_backend *b)
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_flush(&s->policy);
+    jbi_vk_finish_clear(s);
     jbi_vk_submit(s);
 }
 
@@ -1185,6 +1186,7 @@ static void vk_destroy(jbi_backend *b)
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_flush(&s->policy);
+    jbi_vk_finish_clear(s);
     jbi_vk_finish(s);
     release(s);
 }

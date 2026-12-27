@@ -171,6 +171,8 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
 
     if (plane == JBI_PLANE_1X)
         jbi_vk_finish_low(s);
+    else
+        jbi_vk_finish_clear(s);
     none.check = 0;
     none.set = 0;
     for (int j = 0; j < h; j += band) {
@@ -337,6 +339,8 @@ void jbi_vk_read_raw(jbi_vk *s, int plane, int x, int y, int w, int h, uint16_t 
 
     if (plane == JBI_PLANE_1X)
         jbi_vk_finish_low(s);
+    else
+        jbi_vk_finish_clear(s);
     for (int j = 0; j < h; j += (int)band) {
         uint32_t rows = (uint32_t)(h - j) < band ? (uint32_t)(h - j) : band;
         const uint32_t *got = read_rows(s, plane, (uint32_t)(y + j), rows);
@@ -760,6 +764,8 @@ static int pack_record(jbi_vk *s, VkDescriptorSet set, int bytes, int plane, uin
 {
     uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n, push[10], off;
 
+    if (plane == JBI_PLANE_SCALED)
+        jbi_vk_finish_clear(s);
     push[0] = (uint32_t)bytes;
     push[1] = plane == JBI_PLANE_1X ? 0 : 1;
     push[2] = x;

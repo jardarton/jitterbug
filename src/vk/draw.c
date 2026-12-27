@@ -1553,8 +1553,8 @@ void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
  * the policy's tiles tell us whether the whole queue can be drawn as
  * independent passes. Build just the scaled records then. Often a
  * fill covers the older frame before anything needs the 1x drawing,
- * saving its setup, binning, staging and dispatch. The displayed pass
- * (including depth) runs at the ordinary time.
+ * saving its setup, binning, staging and dispatch. Only an isolated
+ * fill without depth may wait too at the displayed scale (finish_clear).
  *
  * The queue allocation already has room for two maximal records per
  * primitive. The largest packed single pass fits PASS_WORDS, plus a
@@ -1681,6 +1681,22 @@ static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int s
     jbi_vk_draw_queue(s);
 }
 
+/* A solitary fill can wait over independent uploads (for example
+   a palette change after clearing the screen). The next scaled pass
+   can then initialise its bins directly from the clear. Its command
+   is always the last one kept for 1x, so all texture, palette and
+   transfer hazards are already checked by the 1x history. */
+void jbi_vk_finish_clear(jbi_vk *s)
+{
+    if (s->low.clear) {
+        int at = (s->low.head + PENDING_MAX - 1) & (PENDING_MAX - 1);
+
+        assert(s->low.history.kept && pending(s)[at].p.kind == JBI_PRIM_FILL);
+        s->low.clear = 0;
+        single_pass(s, at, 1, 1, 0);
+    }
+}
+
 /* Released primitives alone, even in the middle of a policy queue.
    Each run has its own bank of palette slots in the scratch area. */
 void jbi_vk_finish_low(jbi_vk *s)
@@ -1688,6 +1704,7 @@ void jbi_vk_finish_low(jbi_vk *s)
     jbi_low_history *h = &s->low.history;
     int start = s->low.head + PENDING_MAX - h->kept;
 
+    jbi_vk_finish_clear(s);
     for (int i = 0; i < h->runs; ++i) {
         const jbi_low_run *g = h->run + i;
 
@@ -1752,8 +1769,11 @@ void jbi_vk_release_high(jbi_vk *s)
     jbi_low_history *h = &l->history;
     const Pending *q = pending(s);
 
-    if (h->kept)
+    if (h->kept) {
         jbi_low_replace(h, &q[l->head].p);
+        if (!h->kept)
+            l->clear = 0; /* the incoming fill covers it in both passes */
+    }
     if (!jbi_box_inside(&l->box) || jbi_tiles_meet(&s->policy.reads, &s->policy.dirty) ||
         (uint64_t)l->colours * JBI_VK_WORK_MOVE > s->batch_work) {
         /* This includes self-sampling on one thread. Preserve the
@@ -1775,7 +1795,20 @@ void jbi_vk_release_high(jbi_vk *s)
             jbi_low_conflicts(h, &s->policy.reads, &s->policy.dirty))
             jbi_vk_finish_low(s);
         skip = l->candidates > 1 ? hidden_prefix(s, l) : 0;
-        single_pass(s, l->head + skip, l->queued - skip, 1, 0);
+        /* Never skip an earlier clear on the strength of this run's
+           bounds alone. Leave space for a full queue of new draws. */
+        if (l->clear && (skip || l->queued == JBI_VK_QUEUE_MAX))
+            jbi_vk_finish_clear(s);
+        if (l->clear) {
+            int at = (l->head + PENDING_MAX - 1) & (PENDING_MAX - 1);
+
+            l->clear = 0;
+            single_pass(s, at, l->queued + 1, 1, 0);
+        } else if (l->queued == 1 && q[l->head].p.kind == JBI_PRIM_FILL && !s->zwin) {
+            /* With depth export a standalone clear measured faster. */
+            l->clear = 1;
+        } else
+            single_pass(s, l->head + skip, l->queued - skip, 1, 0);
         if (l->colours)
             jbi_vk_low_palette(s, palette_at(h->next), l->colours);
         jbi_low_append(h, &l->box, &s->policy, l->queued, JBI_VK_LOW_RUNS);

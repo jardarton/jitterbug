@@ -24,6 +24,7 @@ enum {
        and, scaled, five pairs of limits. */
     TRI_HEAD = offsetof(jbi_tri_rec, start) / 4,
     AFFINE_WORDS = TRI_HEAD + 3 * 5,
+    REPLICATED_15 = 16, /* REC_DEPTH for a 15-bit upload sampled at 1x */
     HTRI_HEAD = 36, /* draw state, three 64-bit edge pairs, my and cross */
     HAFFINE_WORDS = HTRI_HEAD + 5 * 5,
     HWIDE_WORDS = HTRI_HEAD + (offsetof(jbi_htri_rec, persp) - offsetof(jbi_htri_rec, sx)) / 4,
@@ -1596,6 +1597,23 @@ void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot)
     ++l->queued;
 }
 
+/* Every possible texel belongs to an opaque upload (transfer.c).
+   Neither plane has been written since, so every sub-texel is still
+   equal to its 1x pixel. */
+static int direct_upload(const jbi_vk *s, const jbi_tex_source *tex)
+{
+    jbi_tiles t = {{0}};
+    jbi_draw_box box;
+
+    if (!jbi_direct_box(&box, tex))
+        return 0;
+    jbi_tiles_mark(&t, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
+    for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        if (t.row[r] & ~s->opaque.direct.row[r])
+            return 0;
+    return 1;
+}
+
 /* In a texture-independent scaled pass, a live palette is read
    from 1x VRAM. A snapshot may only borrow that proof if captured
    since the last write. Unknown palettes can still be hidden. */
@@ -1695,6 +1713,11 @@ static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int s
             continue;
         if (scaled) {
             if (v->p.kind == JBI_PRIM_TRI) {
+                /* This pass has no texture feedback. At depth 16
+                   the shader can use tex_fetch and reuse a texel
+                   across adjacent samples with the same integer UV. */
+                if (rec[6] == 15 && direct_upload(s, &v->p.tex))
+                    rec[6] = REPLICATED_15;
                 if (visible) {
                     rec[3] = (uint32_t)rows.top;
                     rec[5] = (uint32_t)rows.bottom;
@@ -1761,18 +1784,7 @@ void jbi_vk_low_access(jbi_vk *s, int x, int y, int w, int h, int write)
    host's proof for directly addressed, uploaded texture tiles. */
 static int opaque_texels(const jbi_vk *s, const jbi_prim *p)
 {
-    jbi_tiles t = {{0}};
-    jbi_draw_box box;
-
-    if (!(p->flags & JBI_F_TEXTURED))
-        return 1;
-    if (p->depth != 15 || !jbi_direct_box(&box, &p->tex))
-        return 0;
-    jbi_tiles_mark(&t, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
-    for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        if (t.row[r] & ~s->opaque.direct.row[r])
-            return 0;
-    return 1;
+    return !(p->flags & JBI_F_TEXTURED) || (p->depth == 15 && direct_upload(s, &p->tex));
 }
 
 /* The run is free of texture dependencies. Its snapshots are

@@ -4947,6 +4947,43 @@ static void test_row_owners(int n, int persp)
     rng = kept;
 }
 
+/* An uploaded direct texture is replicated in the scaled plane.
+   A write to only one plane makes the 1x shortcut invalid, even if
+   every texel in both planes remains opaque. */
+static void test_direct_upload(void)
+{
+    static const int v[6] = {2, 3, 98, 3, 2, 99};
+    static const int uv[6] = {0, 0, 63, 0, 0, 63};
+    uint16_t tex[32 * 32], other[32 * 32];
+
+    if (!both_scale(3, 1)) {
+        fail("direct upload: scale");
+        return;
+    }
+    for (int i = 0; i < 32 * 32; ++i) {
+        tex[i] = (uint16_t)(i + 1);
+        other[i] = (uint16_t)(0x7fff - i);
+    }
+    for (int persp = 0; persp <= 1; ++persp) {
+        jbi_prim p;
+
+        tex_prim(&p, v, uv, 15, 768, 0, 0, 0, JBI_F_RAW | (persp ? JBI_F_PERSP : 0));
+        p.tex.and_x = p.tex.and_y = 31;
+        for (int i = 0; i < 3; ++i)
+            p.u.tri.z[i] = 17 + 11 * i;
+        both_load(768, 0, 32, 32, tex, mask_of(0, 0));
+        both_submit(&p);
+        compare_flushed("direct upload: identical planes");
+
+        soft->test->write_raw(soft, JBI_PLANE_1X, 768, 0, 32, 32, other);
+        vk->test->write_raw(vk, JBI_PLANE_1X, 768, 0, 32, 32, other);
+        both_fill(0, 0, 128, 128, 0);
+        both_submit(&p);
+        compare_flushed("direct upload: changed 1x plane");
+    }
+    both_scale(1, 1);
+}
+
 /* At 4x each 256 lines is a period of the packed bin entries.
    Cross the wrap in both short and long records, and cross the
    saturation point at 128 groups of eight. Include the pipeline
@@ -8623,6 +8660,7 @@ int main(int argc, char **argv)
         PART(test_row_owners(3, 0));
         PART(test_row_owners(3, 1));
         PART(test_entry_rows());
+        PART(test_direct_upload());
         PART(test_persp_divisions());
         PART(test_persp_pipelines());
     }

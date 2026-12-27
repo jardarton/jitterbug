@@ -37,7 +37,8 @@ uint vram_pixel(uint x, uint y)
 // then through the window): 4- and 8-bit indices into the palette in
 // force, the pool's slot (jbi_rec_draw.clut) or, with none
 // (JBI_REC_NO_CLUT, the cache off), the CLUT in VRAM; 15-bit texels as
-// they are.
+// they are. REC_DEPTH 16 (REPLICATED_15 in draw.c) is also 15-bit,
+// but scaled.glsl uses this 1x fetch instead of reading sub-texels.
 uint tex_fetch(uint base, uint u, uint v)
 {
     uint depth = staging[base + REC_DEPTH];
@@ -55,11 +56,11 @@ uint tex_fetch(uint base, uint u, uint v)
         uint bit = (tpx << 4) + (u << (depth == 4u ? 2u : depth == 8u ? 3u : 4u));
         uint word = vram[row * WORDS_W + ((bit >> 5) & (WORDS_W - 1u))] >> (bit & 31u);
 
-        if (depth == 15u)
+        if (depth >= 15u)
             return word & 0xffffu;
         index = word & (depth == 4u ? 0xfu : 0xffu);
     } else {
-        if (depth == 15u)
+        if (depth >= 15u)
             return vram_pixel((tpx + u) & (VRAM_W - 1u), row);
         if (depth == 4u)
             index = (vram_pixel((tpx + (u >> 2u)) & (VRAM_W - 1u), row) >> ((u & 3u) << 2u)) & 0xfu;

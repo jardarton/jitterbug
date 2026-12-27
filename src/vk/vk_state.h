@@ -317,7 +317,7 @@ struct jbi_vk {
     int pool_lo, pool_hi;
     jbi_vk_low low;
     struct {
-        jbi_tiles direct; /* opaque in both planes, even with blending */
+        jbi_tiles direct; /* unmodified opaque uploads, identical in both planes */
         uint64_t clut[JBI_VRAM_H]; /* one bit per 16 nonzero 1x entries */
         jbi_tiles palettes; /* tiles that may contain such palettes */
     } opaque;

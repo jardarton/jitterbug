@@ -11,7 +11,7 @@
 
 #include <string.h>
 
-#include "raster/cover.h"
+#include "raster/defer.h"
 #include "raster/edge.h"
 
 /* Inclusive, bottom < 0 for an entirely hidden triangle. */

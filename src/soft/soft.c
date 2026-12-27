@@ -502,7 +502,7 @@ void jbi_soft_low_access(jbi_soft *s, int x, int y, int w, int h, int write)
 
 /* Copy only the palettes needed to draw the kept commands.
    Match by value: even two loads at the same address can differ. */
-static int keep_low(jbi_soft *s, int *candidates)
+static int keep_low(jbi_soft *s)
 {
     jbi_soft_scaled *a = s->scaled;
     int slot = a->low.next;
@@ -514,8 +514,7 @@ static int keep_low(jbi_soft *s, int *candidates)
     for (int i = 0; i < s->queued; ++i) {
         const jbi_prim *p = jbi_soft_entry(s, s->head + i);
 
-        if (jbi_box_include(&box, p, i == 0))
-            *candidates = i + 1;
+        jbi_box_include(&box, p, i == 0);
         if (p->tex.clut) {
             /* A direct-mapped hint per size, indexed by the VRAM
                address. A collision can only cost an extra copy. */
@@ -541,98 +540,8 @@ static int keep_low(jbi_soft *s, int *candidates)
     return 1;
 }
 
-/* A textured primitive can only replace previous pixels if every
-   possible texel is opaque. Test the complete palette, or all the
-   direct colours its texture window can select. Bit 15 signals
-   blending only when the primitive requests it. */
-static int opaque_texels(const jbi_soft *s, const jbi_prim *p, int n, int *budget,
-                         const jbi_prim *checked)
-{
-    const jbi_tex_source *t = &p->tex;
-    int semi = p->flags & JBI_F_SEMI;
-    const uint16_t *pixels;
-    unsigned bad = 0;
-    jbi_draw_box tex;
-    int words;
-
-    if (!(p->flags & JBI_F_TEXTURED))
-        return 1;
-    if (p->depth == 4 || p->depth == 8) {
-        if (!t->clut)
-            return 0;
-        for (int i = 0; i < (1 << p->depth); ++i)
-            bad |= !t->clut[i] || (semi && (t->clut[i] & 0x8000));
-        return !bad;
-    }
-    if (p->depth != 15 || !jbi_direct_box(&tex, t))
-        return 0;
-    /* Usually both halves of a quad use the same window. */
-    if (checked && (checked->flags & JBI_F_TEXTURED) && checked->depth == 15 &&
-        (!semi || (checked->flags & JBI_F_SEMI))) {
-        jbi_draw_box other;
-
-        if (jbi_direct_box(&other, &checked->tex) && tex.x0 >= other.x0 && tex.y0 >= other.y0 &&
-            tex.x1 <= other.x1 && tex.y1 <= other.y1)
-            return 1;
-    }
-    words = (tex.x1 - tex.x0) * (tex.y1 - tex.y0);
-    if (words > *budget)
-        return 0;
-    *budget -= words;
-    if (n > 1 && replicated(s, &tex))
-        n = 1;
-    pixels = n == 1 ? s->vram : s->hvram;
-    for (int j = tex.y0 * n; j < tex.y1 * n; ++j) {
-        const uint16_t *row = pixels + (size_t)j * JBI_VRAM_W * n;
-        for (int i = tex.x0 * n; i < tex.x1 * n; ++i)
-            bad |= !row[i] || (semi && (row[i] & 0x8000));
-        if (bad)
-            return 0;
-    }
-    return 1;
-}
-
-/* Search backwards for an unconditional replacement of this
-   pass. The caller has excluded reads of any of the run's writes,
-   including feedback within a draw. A primitive's CLUT is already
-   saved, so skipping its pixels has no effect on palette state.
-   At most two boxfuls of direct colours are inspected.
-
-   An opaque replacement never blends. Drop that work for the
-   current pass only. The retained 1x pass can see other texels,
-   so give its caller the entries whose blend flags need restoring. */
-static int hidden_prefix(jbi_soft *s, const jbi_draw_box *box, int start, int count, int n,
-                         int depth, jbi_prim **restore)
-{
-    jbi_prim *linear = n == 1 ? (s->queue ? s->queue : s->layers) : NULL;
-    int budget = 2 * (box->x1 - box->x0) * (box->y1 - box->y0);
-
-    for (int i = count - 1; i > 0; --i) {
-        jbi_prim *q = linear ? linear + i : jbi_soft_entry(s, start + i);
-        jbi_prim *p = i > 1 ? (linear ? q - 1 : jbi_soft_entry(s, start + i - 1)) : NULL;
-        int covered = jbi_cover_count(p, q, box, n, depth);
-
-        if (covered && opaque_texels(s, q, n, &budget, NULL) &&
-            (covered == 1 || opaque_texels(s, p, n, &budget, q))) {
-            for (int k = 0; k < covered; ++k) {
-                jbi_prim *layer = k == 0 ? q : p;
-
-                if (layer->flags & JBI_F_SEMI) {
-                    layer->flags &= (uint8_t)~JBI_F_SEMI;
-                    if (restore)
-                        restore[k] = layer;
-                }
-            }
-            return i + 1 - covered;
-        }
-    }
-    return 0;
-}
-
 static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
 {
-    int skip = 0, candidates = 0;
-
     assert(s->queued == e->count);
     save_tiles(s, e->tiles, e->tiles_1x);
     if (s->scaled) {
@@ -652,33 +561,15 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
 
         if (h->runs == JBI_SOFT_RUNS || jbi_low_conflicts(h, &s->policy.reads, e->tiles))
             finish_low(s);
-        if (keep_low(s, &candidates)) {
-            const jbi_draw_box *box = &h->run[h->runs - 1].box;
-            jbi_prim *restore[2] = {NULL, NULL};
-
-            if (candidates > 1)
-                skip = hidden_prefix(s, box, s->head, candidates, s->scale, s->hires.zplane != NULL,
-                                     restore);
-            dispatch(s, s->head + skip, s->queued - skip, bands, HIGH);
-            for (int k = 0; k < 2; ++k)
-                if (restore[k])
-                    restore[k]->flags |= JBI_F_SEMI;
+        if (keep_low(s)) {
+            dispatch(s, s->head, s->queued, bands, HIGH);
             s->head = (s->head + s->queued) & (JBI_SOFT_RING - 1);
             s->queued = 0;
             return;
         }
     }
     finish_low(s);
-    if (!s->scaled && s->queued > 1 && !jbi_tiles_meet(&s->policy.reads, e->tiles)) {
-        jbi_draw_box box = {0};
-
-        for (int i = 0; i < s->queued; ++i)
-            if (jbi_box_include(&box, s->queue + i, i == 0))
-                candidates = i + 1;
-        if (candidates > 1 && jbi_box_inside(&box))
-            skip = hidden_prefix(s, &box, 0, candidates, 1, s->target.zplane != NULL, NULL);
-    }
-    dispatch(s, s->head + skip, s->queued - skip, bands, e->fills_only_1x ? FILLS : BOTH);
+    dispatch(s, s->head, s->queued, bands, e->fills_only_1x ? FILLS : BOTH);
     s->queued = 0;
 }
 
@@ -696,58 +587,13 @@ static void enqueue(jbi_soft *s, const jbi_policy_event *e)
     q->tex.clut = e->slot >= 0 ? s->palettes + e->slot : NULL;
 }
 
-/* No policy queue (one thread at 1x). A short run of large draws
-   can have hidden layers too. There is no policy hazard check in
-   this mode: require that no texture or live CLUT overlaps even
-   the bounding box before inspecting texels. Otherwise draw every
-   layer in order, including self-sampling in row order. */
-static void finish_draws(void *user)
-{
-    jbi_soft *s = user;
-    jbi_rows all = {BAND_SHIFT, 1, 0};
-    int skip = 0;
-
-    if (s->held > 1) {
-        jbi_draw_box box = {0};
-        jbi_tiles reads = {{0}}, writes = {{0}};
-
-        for (int i = 0; i < s->held; ++i) {
-            const jbi_prim *p = s->layers + i;
-
-            jbi_box_include(&box, p, i == 0);
-            jbi_policy_read_tiles(p, &reads, p->tex.clut == NULL);
-        }
-        if (jbi_box_inside(&box)) {
-            jbi_tiles_mark(&writes, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
-            if (!jbi_tiles_meet(&reads, &writes))
-                skip = hidden_prefix(s, &box, 0, s->held, 1, s->target.zplane != NULL, NULL);
-        }
-    }
-    for (int i = skip; i < s->held; ++i)
-        jbi_raster_prim(s->layers + i, &all, &s->target);
-    s->held = 0;
-}
-
 /* Released at once (no queue: one thread at 1x), every row on
-   this thread. Keep small draws on the direct path. */
+   this thread. */
 static void draw_now(jbi_soft *s, const jbi_prim *p, int slot)
 {
     jbi_rows all = {BAND_SHIFT, 1, 0};
     jbi_prim one;
 
-    if (p->row1 - p->row0 + 1 >= (1 << TILE_SHIFT) && p->kind != JBI_PRIM_LINE &&
-        (p->kind == JBI_PRIM_FILL || (p->row0 <= p->clip_y0 && p->row1 >= p->clip_y1)) &&
-        !s->raw && !s->checkpoint.active) {
-        jbi_prim *layer = s->layers + s->held++;
-
-        *layer = *p;
-        layer->tex.clut = slot >= 0 ? s->palettes + slot : NULL;
-        if (s->held == JBI_SOFT_LAYERS)
-            finish_draws(s);
-        return;
-    }
-    if (s->held)
-        finish_draws(s);
     if (s->checkpoint.active) {
         int x, y, w, h;
 
@@ -769,16 +615,6 @@ static void snapshot(jbi_soft *s, const jbi_policy_event *e)
     const uint16_t *row = s->vram + (size_t)e->y * JBI_VRAM_W;
     uint16_t *dst = s->palettes + e->slot;
 
-    /* A snapshot can read a held draw. In DRAW mode its slots
-       are fresh until the pool wraps back to zero (policy.h). */
-    for (int i = 0; i < s->held; ++i) {
-        const jbi_prim *p = s->layers + i;
-
-        if (e->slot == 0 || (e->y >= p->row0 && e->y <= p->row1)) {
-            finish_draws(s);
-            break;
-        }
-    }
     jbi_soft_low_access(s, e->x, e->y, e->n, 1, 0);
     assert(e->slot + e->n <= s->policy.pool_size);
     memcpy(dst, row + e->x, (size_t)e->first * sizeof *dst);
@@ -1118,8 +954,6 @@ static void soft_destroy(jbi_backend *b)
 
 static uint16_t *plane_pixels(jbi_soft *s, int plane, int *width)
 {
-    if (s->held)
-        finish_draws(s);
     if (plane == JBI_PLANE_1X)
         finish_low(s);
     *width = plane == JBI_PLANE_1X ? JBI_VRAM_W : JBI_VRAM_W * s->scale;
@@ -1198,8 +1032,6 @@ static void test_read_depth(jbi_backend *b, int x, int y, int w, int h, uint32_t
     jbi_soft *s = (jbi_soft *)b;
     size_t zw = (size_t)s->zwin * s->scale;
 
-    if (s->held)
-        finish_draws(s);
     assert(s->zplane != NULL);
     for (int r = 0; r < h; ++r)
         memcpy(dst + (size_t)r * w, s->zplane + (size_t)(y + r) * zw + x, (size_t)w * sizeof *dst);
@@ -1262,7 +1094,6 @@ jbi_backend *jbi_soft_create(const jbi_config *cfg, int *scale)
     s->log_user = cfg->log_user;
     /* Cannot fail: the pool is large enough (soft_state.h). */
     (void)jbi_policy_init(&s->policy, JBI_SOFT_PALETTE_POOL, cfg->exact_1x, soft_event, s);
-    s->policy.finish_draws = finish_draws;
     s->target.persp_span = span_or(cfg->persp_span_1x, JBI_PERSP_SPAN_1X);
     s->hires.persp_span = span_or(cfg->persp_span, JBI_PERSP_SPAN);
     /* Records name a primitive's palette by its place in the pool. */
@@ -1295,8 +1126,6 @@ jbi_soft *jbi_soft_from(jbi_backend *b)
 
 uint16_t *jbi_soft_vram_raw(jbi_soft *s)
 {
-    if (s->held)
-        finish_draws(s);
     finish_low(s);
     s->raw = 1;
     return s->vram;

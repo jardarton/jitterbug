@@ -18,8 +18,50 @@
 #include <assert.h>
 #include <string.h>
 
-#include "raster/cover.h"
 #include "raster/policy.h"
+#include "raster/setup.h"
+
+typedef struct {
+    int x0, y0, x1, y1; /* every write in [x0,x1) x [y0,y1) */
+} jbi_draw_box;
+
+static inline void jbi_box_include(jbi_draw_box *box, const jbi_prim *p, int first)
+{
+    int l = p->clip_x0, r = p->clip_x1 + 1, t = p->clip_y0, b = p->clip_y1 + 1;
+
+    if (p->kind == JBI_PRIM_FILL) {
+        l = p->u.fill.x;
+        t = p->u.fill.y;
+        r = l + p->u.fill.w;
+        b = t + p->u.fill.h;
+    }
+    if (first || l < box->x0)
+        box->x0 = l;
+    if (first || t < box->y0)
+        box->y0 = t;
+    if (first || r > box->x1)
+        box->x1 = r;
+    if (first || b > box->y1)
+        box->y1 = b;
+}
+
+static inline int jbi_box_inside(const jbi_draw_box *box)
+{
+    return box->x0 >= 0 && box->y0 >= 0 && box->x1 <= JBI_VRAM_W && box->y1 <= JBI_VRAM_H &&
+           box->x0 < box->x1 && box->y0 < box->y1;
+}
+
+static inline int jbi_direct_box(jbi_draw_box *box, const jbi_tex_source *t)
+{
+    if ((t->or_x | t->or_y) > 255 || (unsigned)t->tpx >= JBI_VRAM_W ||
+        (unsigned)t->tpy >= JBI_VRAM_H)
+        return 0;
+    box->x0 = t->tpx + (int)t->or_x;
+    box->y0 = t->tpy + (int)t->or_y;
+    box->x1 = t->tpx + (int)((t->and_x & 255) | t->or_x) + 1;
+    box->y1 = t->tpy + (int)((t->and_y & 255) | t->or_y) + 1;
+    return jbi_box_inside(box);
+}
 
 enum { JBI_LOW_RUNS = 16 };
 

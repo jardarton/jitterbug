@@ -191,8 +191,8 @@ static void pool_restart(jbi_policy *pol)
 }
 
 /* The queue just drawn: its tiles forgotten, and the pool restarted.
-   Without a queue the sink can still hold DRAWs unless it supplied
-   finish_draws and just finished them (jbi_policy_flush). */
+   Without a queue there is nothing to drain, and the pool goes on from
+   where it is (clut_use) until a queue begins (jbi_policy_set_mode). */
 static void drained(jbi_policy *pol)
 {
     pol->queued = 0;
@@ -213,12 +213,6 @@ void jbi_policy_flush(jbi_policy *pol)
         e.tiles = &pol->dirty;
         e.tiles_1x = &pol->dirty_1x;
         emit(pol, &e);
-    } else if (!pol->queue_max && pol->finish_draws) {
-        pol->finish_draws(pol->user);
-        /* No DRAW still needs an older palette. Making room now keeps
-           a wrap from splitting the next run of layers. */
-        if (pol->pool_used > pol->pool_size / 2)
-            pool_restart(pol);
     }
     drained(pol);
 }

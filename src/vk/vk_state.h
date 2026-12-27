@@ -242,7 +242,7 @@ enum { JBI_VK_LOW_RUNS = 7 };
 typedef struct {
     jbi_low_history history;
     jbi_draw_box box;
-    int queued, head, colours, candidates;
+    int queued, head, colours;
     int clear; /* last retained fill still needed at the displayed scale */
 } jbi_vk_low;
 

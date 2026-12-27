@@ -309,13 +309,16 @@ static inline int jbi_too_far(const jbi_vertex *a, const jbi_vertex *b)
 }
 
 int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps);
-/* Only the scaled bounds and edges, for jbi_htri_span in edge.h. */
-int jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n);
+/* Only the scaled bounds and edges, for jbi_htri_span in edge.h.
+   Return the signed double area or zero if rejected. */
+int64_t jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n);
 int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps);
 /* As jbi_rec_htri for immediate drawing. Only the selected
    interpolation fields are defined. Use jbi_rec_htri when storing
-   or comparing a complete record (soft/reuse.c). */
-int jbi_rec_htri_draw(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps);
+   or comparing a complete record (soft/reuse.c). Pass zero for
+   area to build from scratch. A nonzero area from jbi_htri_shape
+   reuses its bounds and fields tx through n in r. */
+int jbi_rec_htri_draw(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps, int64_t area);
 int jbi_rec_rect(jbi_rect_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_line(jbi_line_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_hline(jbi_hline_rec *r, const jbi_prim *p, const jbi_pass *ps);

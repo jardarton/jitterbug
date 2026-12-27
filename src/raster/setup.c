@@ -548,22 +548,27 @@ static jbi_w128 hstep(i64 g, int n)
    before clamping. See hvalue64 in raster_hires.c. */
 #define Q16_G ((i64)1 << (11 + GFRAC))
 
+static inline void scaled_vertices(const jbi_prim *p, int n, i64 X[3], i64 Y[3])
+{
+    for (int i = 0; i < 3; ++i) {
+        X[i] = (i64)p->u.tri.qx[i] * n;
+        Y[i] = (i64)p->u.tri.qy[i] * n;
+    }
+}
+
 /* Set up just the coverage, shared with the scaled visibility
    pass. Return the signed area, or zero for a rejected triangle. */
 static inline i64 htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n, i64 X[3], i64 Y[3])
 {
     const jbi_vertex *v = p->u.tri.v;
-    int i, minx, maxx, x0, x1, y0, y1;
+    int minx, maxx, x0, x1, y0, y1;
     i64 area, cross;
 
     if (p->flags & JBI_F_NO_SCALED)
         return 0; /* drawn in the 1x pass only (prim.h) */
     if (jbi_too_far(&v[0], &v[1]) || jbi_too_far(&v[1], &v[2]) || jbi_too_far(&v[2], &v[0]))
         return 0;
-    for (i = 0; i < 3; ++i) {
-        X[i] = (i64)p->u.tri.qx[i] * n;
-        Y[i] = (i64)p->u.tri.qy[i] * n;
-    }
+    scaled_vertices(p, n, X, Y);
     area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
     if (area == 0)
         return 0;
@@ -617,17 +622,17 @@ static inline i64 htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n, i64 X[3]
     return area;
 }
 
-int jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n)
+int64_t jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n)
 {
     i64 X[3], Y[3];
 
-    return htri_shape(r, p, n, X, Y) != 0;
+    return htri_shape(r, p, n, X, Y);
 }
 
 /* Only retained records need both sets of fields initialised. The
    immediate consumers branch on JBI_RM_PERSP before reading either. */
 static JBI_ALWAYS_INLINE int build_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps,
-                                        int full)
+                                        int full, i64 area)
 {
     const jbi_vertex *v = p->u.tri.v;
     int n = ps->scale, flags = p->flags;
@@ -636,10 +641,20 @@ static JBI_ALWAYS_INLINE int build_htri(jbi_htri_rec *r, const jbi_prim *p, cons
     int raw = textured && (flags & JBI_F_RAW);
     int persp = 0, wide = 0, dither, i;
     int compact = 1;
-    i64 X[3], Y[3], area = htri_shape(r, p, n, X, Y);
+    i64 X[3], Y[3];
 
-    if (!area)
-        return 0;
+    if (area) {
+        /* Visibility kept the sorted vertices. The planes need
+           the input order and the original anchor. */
+        scaled_vertices(p, n, X, Y);
+        r->ax = (int32_t)X[0];
+        r->ay = (int32_t)Y[0];
+        r->pad = 0;
+    } else {
+        area = htri_shape(r, p, n, X, Y);
+        if (!area)
+            return 0;
+    }
     if (raw)
         gouraud = 0;
     dither = ps->dither && p->dither && (gouraud || (textured && !raw));
@@ -703,12 +718,12 @@ static JBI_ALWAYS_INLINE int build_htri(jbi_htri_rec *r, const jbi_prim *p, cons
 
 int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
 {
-    return build_htri(r, p, ps, 1);
+    return build_htri(r, p, ps, 1, 0);
 }
 
-int jbi_rec_htri_draw(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+int jbi_rec_htri_draw(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps, int64_t area)
 {
-    return build_htri(r, p, ps, 0);
+    return build_htri(r, p, ps, 0, area);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -946,14 +961,10 @@ int jbi_rec_htri_z(jbi_depth_rec *z, const jbi_htri_rec *r, const jbi_prim *p,
                    const jbi_pass *ps)
 {
     int64_t X[3], Y[3];
-    int i;
 
     if (!(r->d.mode & JBI_RM_ZINTERP))
         return 0;
-    for (i = 0; i < 3; ++i) {
-        X[i] = (int64_t)p->u.tri.qx[i] * ps->scale;
-        Y[i] = (int64_t)p->u.tri.qy[i] * ps->scale;
-    }
+    scaled_vertices(p, ps->scale, X, Y);
     return jbi_depth_rec_setup(z, X, Y, p->zq, p->zexp, ps->persp_span);
 }
 

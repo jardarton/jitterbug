@@ -1,5 +1,6 @@
 /* Hidden scaled rows, including conditional colour and depth writes.
    A second backend with a writable 1x pointer draws the complete list. */
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -178,6 +179,27 @@ static int run(int n, int depth)
     return failed;
 }
 
+/* A visibility pass keeps only the bounds and the sorted coordinates
+   through n. Check the fields consumed by each interpolation path
+   against full setup, including the original anchor and signed area. */
+static int resume(jbi_htri_rec *r, jbi_prim p, int n, int64_t area, int perspective)
+{
+    jbi_pass ps = {n, 1, 1, 8, NULL};
+    jbi_htri_rec full;
+
+    p.flags |= JBI_F_TEXTURED | (perspective ? JBI_F_PERSP : 0);
+    p.depth = 4;
+    r->ax = r->ay = r->pad = -1234567;
+    if (!jbi_rec_htri(&full, &p, &ps) || !jbi_rec_htri_draw(r, &p, &ps, area))
+        return 0;
+    if (((full.d.mode & JBI_RM_PERSP) != 0) != perspective)
+        return 0;
+    if (!perspective)
+        return !memcmp(r, &full, offsetof(jbi_htri_rec, persp));
+    return !memcmp(r, &full, offsetof(jbi_htri_rec, sx)) && r->ax == full.ax &&
+           r->ay == full.ay && !memcmp(&r->persp, &full.persp, sizeof full.persp);
+}
+
 /* Check both sides of the middle vertex, either winding, clipped
    edges, nearly horizontal edges and spans crossing word boundaries.
    Compare the whole bitmap against the ordinary rasteriser's edges. */
@@ -208,8 +230,14 @@ static int walk(int n)
             p.u.tri.v[i].x = jbi_q_pixel(p.u.tri.qx[i]);
             p.u.tri.v[i].y = jbi_q_pixel(p.u.tri.qy[i]);
         }
-        if (!jbi_htri_shape(&r, &p, n))
+        int64_t area = jbi_htri_shape(&r, &p, n);
+
+        if (!area)
             continue;
+        if (!resume(&r, p, n, area, k & 1)) {
+            fprintf(stderr, "saved coverage mismatch at %dx, triangle %d\n", n, k);
+            return 1;
+        }
         jbi_hedges edges = jbi_htri_edges(&r);
 
         for (int y = r.d.y0; y <= r.d.y1; ++y) {
@@ -228,7 +256,7 @@ static int walk(int n)
             }
         }
         for (int mark = 0; mark < 2; ++mark) {
-            jbi_visible_rows rows = jbi_visible_triangle(&r, &v, mark);
+            jbi_visible_rows rows = jbi_visible_edges(&r, &v, &edges, mark);
 
             if (rows.bottom != bottom || (top >= 0 && rows.top != top) ||
                 (mark && memcmp(space, ref, sizeof space))) {

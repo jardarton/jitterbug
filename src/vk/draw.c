@@ -433,12 +433,12 @@ typedef struct {
     int64_t step;
 } edge;
 
-static inline edge make_edge(int ax, int ay, int bx, int by, int scaled)
+static inline edge make_edge(int ax, int ay, int64_t step, int scaled)
 {
     edge e;
     int bits = scaled ? JBI_HEDGE_BITS : JBI_EDGE_BITS;
 
-    e.step = scaled ? jbi_hedge_step(bx - ax, by - ay) : jbi_edge_step(bx - ax, by - ay);
+    e.step = step;
     e.start = ((uint64_t)ax << bits) + ((uint64_t)1 << (bits + (scaled ? 8 : 0))) - 1 -
               (uint64_t)e.step * (uint64_t)ay;
     return e;
@@ -547,9 +547,9 @@ static JBI_ALWAYS_INLINE void tri1_blocks(const uint32_t *rec, const blocks *o, 
     _Static_assert((int)BIN_SHIFT_1X == (int)JBI_TILE_SHIFT, "1x bins use the saved tiles");
     _Static_assert(JBI_EDGE_BITS == 18, "draw.comp edge precision");
     memcpy(&t, rec, TRI_HEAD * 4);
-    tb = make_edge(t.tx, t.ty, t.bx, t.by, 0);
-    tm = make_edge(t.tx, t.ty, t.mx, t.my, 0);
-    mb = make_edge(t.mx, t.my, t.bx, t.by, 0);
+    tb = make_edge(t.tx, t.ty, jbi_edge_step(t.bx - t.tx, t.by - t.ty), 0);
+    tm = make_edge(t.tx, t.ty, jbi_edge_step(t.mx - t.tx, t.my - t.ty), 0);
+    mb = make_edge(t.mx, t.my, jbi_edge_step(t.bx - t.mx, t.by - t.my), 0);
     if (packed != NULL) {
         store_edge(packed + 22, tb);
         store_edge(packed + 24, tm);
@@ -563,7 +563,8 @@ static JBI_ALWAYS_INLINE void tri1_blocks(const uint32_t *rec, const blocks *o, 
    the dispatch bin list (out) and the shader. The coverage tests
    also mark tiles and bins directly from unpacked records. */
 static JBI_ALWAYS_INLINE uint32_t htri_blocks(const uint32_t *rec, const blocks *o,
-                                              uint16_t *out, uint32_t *packed)
+                                              uint16_t *out, uint32_t *packed,
+                                              const jbi_hedges *saved)
 {
     jbi_htri_rec t;
     edge edges[3];
@@ -577,9 +578,11 @@ static JBI_ALWAYS_INLINE uint32_t htri_blocks(const uint32_t *rec, const blocks 
         memcpy(&t.cross, rec + 35, 4);
     } else {
         memcpy(&t, rec, TRI_HEAD * 4);
-        edges[0] = make_edge(t.tx, t.ty, t.bx, t.by, 1);
-        edges[1] = make_edge(t.tx, t.ty, t.mx, t.my, 1);
-        edges[2] = make_edge(t.mx, t.my, t.bx, t.by, 1);
+        jbi_hedges steps = saved ? *saved : jbi_htri_edges(&t);
+
+        edges[0] = make_edge(t.tx, t.ty, steps.tb, 1);
+        edges[1] = make_edge(t.tx, t.ty, steps.tm, 1);
+        edges[2] = make_edge(t.mx, t.my, steps.mb, 1);
         if (packed != NULL) {
             memcpy(packed + 22, edges, sizeof edges);
             packed[34] = (uint32_t)t.my;
@@ -733,7 +736,7 @@ static void rec_blocks(const uint32_t *rec, int n, const blocks *o)
     } else if (n == 1) {
         tri1_blocks(rec, o, NULL);
     } else {
-        htri_blocks(rec, o, NULL, NULL);
+        htri_blocks(rec, o, NULL, NULL, NULL);
     }
 }
 
@@ -1007,8 +1010,32 @@ static uint32_t store_htri(uint32_t *rec, const jbi_htri_rec *r, int force_wide)
     return HWIDE_WORDS;
 }
 
+/* In a scaled-only queue the two tile maps reserved per primitive
+   are unused. Borrow them as bytes between the backwards visibility
+   walk and forward packing. The checked record offsets above give
+   the four bounds at word 2 and the sorted vertices through n at 22. */
+enum {
+    SHAPE_BOUNDS = offsetof(jbi_rec_draw, x0),
+    SHAPE_VERTICES = offsetof(jbi_htri_rec, tx)
+};
+
+typedef struct {
+    jbi_hedges steps;
+    int64_t area;
+    int32_t bounds[4], vertices[8];
+} saved_shape;
+
+_Static_assert(JBI_VK_QUEUE_MAX * sizeof(saved_shape) <= JBI_VK_RECS * sizeof(jbi_tiles),
+               "the tile maps hold the scaled shapes");
+
+static inline unsigned char *shape_at(jbi_vk *s, int i)
+{
+    return (unsigned char *)s->rec_tiles + (size_t)i * sizeof(saved_shape);
+}
+
 /* The same in the scaled pass, above 1x. */
-static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec)
+static JBI_ALWAYS_INLINE uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot,
+                                                uint32_t *rec, const saved_shape *shape)
 {
     jbi_pass ps;
 
@@ -1038,7 +1065,11 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         jbi_htri_rec r;
         jbi_depth_rec z;
 
-        if (!jbi_rec_htri_draw(&r, p, &ps))
+        if (shape) {
+            memcpy((unsigned char *)&r + SHAPE_BOUNDS, shape->bounds, sizeof shape->bounds);
+            memcpy((unsigned char *)&r + SHAPE_VERTICES, shape->vertices, sizeof shape->vertices);
+        }
+        if (!jbi_rec_htri_draw(&r, p, &ps, shape ? shape->area : 0))
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
@@ -1076,7 +1107,7 @@ static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
     if (s->scale == 1 || p->kind == JBI_PRIM_FILL || !jbi_policy_skips_1x(&s->policy))
         words[0] = record_1x(s, p, slot, rec);
     if (s->scale > 1)
-        words[1] = record_scaled(s, p, slot, rec + words[0]);
+        words[1] = record_scaled(s, p, slot, rec + words[0], NULL);
     if (words[0] != 0) {
         if (p->kind == JBI_PRIM_TRI) {
             blocks o = {1 << JBI_TILE_SHIFT, &writes[0], NULL};
@@ -1092,7 +1123,7 @@ static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
         if (p->kind == JBI_PRIM_TRI) {
             blocks o = {s->scale << JBI_TILE_SHIFT, &writes[1], NULL};
 
-            htri_blocks(scaled, &o, NULL, scaled);
+            htri_blocks(scaled, &o, NULL, scaled, NULL);
         } else {
             jbi_vk_rec_tiles(scaled, s->scale, &writes[1]);
         }
@@ -1651,11 +1682,20 @@ static const unsigned char *visible_rows(jbi_vk *s, int start, int count)
         const Pending *v = q + ((start + i) & (PENDING_MAX - 1));
         jbi_htri_rec r;
         jbi_visible_rows rows = {0, -1};
+        saved_shape shape;
 
         if (v->p.kind != JBI_PRIM_TRI)
             continue;
-        if (jbi_htri_shape(&r, &v->p, s->scale))
-            rows = jbi_visible_triangle(&r, &vis, replaces_samples(s, v));
+        shape.area = jbi_htri_shape(&r, &v->p, s->scale);
+        if (shape.area) {
+            shape.steps = jbi_htri_edges(&r);
+            rows = jbi_visible_edges(&r, &vis, &shape.steps, replaces_samples(s, v));
+            if (rows.bottom >= 0) {
+                memcpy(shape.bounds, (const unsigned char *)&r + SHAPE_BOUNDS, sizeof shape.bounds);
+                memcpy(shape.vertices, (const unsigned char *)&r + SHAPE_VERTICES, sizeof shape.vertices);
+                memcpy(shape_at(s, i), &shape, sizeof shape);
+            }
+        }
         memcpy(table + (size_t)i * sizeof rows, &rows, sizeof rows);
     }
     return table;
@@ -1691,13 +1731,17 @@ static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int s
         int k = s->nrecs;
         uint32_t *rec = s->recs + s->rec_at[k];
         jbi_visible_rows rows = {0, -1};
+        saved_shape shape;
+        const saved_shape *saved = NULL;
 
         if (visible && v->p.kind == JBI_PRIM_TRI) {
             memcpy(&rows, visible + (size_t)i * sizeof rows, sizeof rows);
             if (rows.bottom < 0)
                 continue;
+            memcpy(&shape, shape_at(s, i), sizeof shape);
+            saved = &shape;
         }
-        uint32_t words = scaled ? record_scaled(s, &v->p, slot, rec)
+        uint32_t words = scaled ? record_scaled(s, &v->p, slot, rec, saved)
                                 : record_1x(s, &v->p, slot, rec);
 
         assert(words <= (uint32_t)(PASS_WORDS + (s->recs_z ? ZTRI_WORDS : 0)));
@@ -1714,7 +1758,7 @@ static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int s
                     rec[3] = (uint32_t)rows.top;
                     rec[5] = (uint32_t)rows.bottom;
                 }
-                htri_blocks(rec, NULL, NULL, rec);
+                htri_blocks(rec, NULL, NULL, rec, saved ? &saved->steps : NULL);
             }
         } else {
             jbi_tiles *tiles = s->rec_tiles + k;
@@ -1876,7 +1920,7 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
     if (b->n > 1 && s->recs[s->rec_at[k]] == JBI_PRIM_TRI) {
         blocks o = {1 << BIN_SHIFT_SCALED, NULL, b};
 
-        return htri_blocks(s->recs + s->rec_at[k], &o, out, NULL);
+        return htri_blocks(s->recs + s->rec_at[k], &o, out, NULL, NULL);
     }
     jbi_vk_rec_bins(s->recs + s->rec_at[k], b);
     for (int r = b->y0; r <= b->y1; ++r)

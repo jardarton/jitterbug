@@ -154,27 +154,34 @@ static inline int jbi_visible_row(const jbi_htri_rec *r, const jbi_visibility *v
            jbi_visible_span(v->bits + (y - v->y0) * v->stride, l - v->x0, end - v->x0, 0);
 }
 
-static inline jbi_visible_rows jbi_visible_triangle(const jbi_htri_rec *r, const jbi_visibility *v,
-                                                    int mark)
+static inline jbi_visible_rows jbi_visible_edges(const jbi_htri_rec *r, const jbi_visibility *v,
+                                                 const jbi_hedges *edges, int mark)
 {
-    jbi_hedges edges = jbi_htri_edges(r);
     jbi_visible_rows rows = {0, -1};
 
     if (mark)
-        return jbi_visible_mark(r, v, &edges);
+        return jbi_visible_mark(r, v, edges);
     /* With no bits to set, stop at the first visible row from
        either end. Interior rows will be drawn anyway. */
     for (int y = r->d.y0; y <= r->d.y1; ++y)
-        if (jbi_visible_row(r, v, &edges, y)) {
+        if (jbi_visible_row(r, v, edges, y)) {
             int last = r->d.y1;
 
-            while (last > y && !jbi_visible_row(r, v, &edges, last))
+            while (last > y && !jbi_visible_row(r, v, edges, last))
                 --last;
             rows.top = (int16_t)y;
             rows.bottom = (int16_t)last;
             break;
         }
     return rows;
+}
+
+static inline jbi_visible_rows jbi_visible_triangle(const jbi_htri_rec *r, const jbi_visibility *v,
+                                                    int mark)
+{
+    jbi_hedges edges = jbi_htri_edges(r);
+
+    return jbi_visible_edges(r, v, &edges, mark);
 }
 
 #endif

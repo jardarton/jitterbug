@@ -215,7 +215,8 @@ static int run(int n, int count, const uint16_t *vram1x)
     int short_rows = (n == 1 ? 17 : 33) * 32;
 
     int direct = count + extra + short_rows + 768;
-    for (t = 0; t < direct + (n > 1 ? 192 : 0) && failures < 10; ++t) {
+    int sprites = direct + (n > 1 ? 192 : 0);
+    for (t = 0; t < sprites + 512 && failures < 10; ++t) {
         int wide = next() % 16 == 0;
         int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
         int x = next() % 3 == 0   ? JBI_VRAM_W - w
@@ -231,7 +232,12 @@ static int run(int n, int count, const uint16_t *vram1x)
         int trial = t - count - extra;
         int groups = n > 1 && t >= count && trial < 0 && (t % 4 == 0);
 
-        if (t >= direct) {
+        if (t >= sprites) {
+            w = 1 + (t - sprites) % 17;
+            h = range(1, 12);
+            x = (t & 4) ? 517 - range(1, w) : JBI_VRAM_W - w;
+            y = range(1, 230);
+        } else if (t >= direct) {
             /* The last 64 by 32 words of the page, replicated at
                every scale, including the very last VRAM word. */
             if (t == direct)
@@ -280,7 +286,31 @@ static int run(int n, int count, const uint16_t *vram1x)
             rows.index = range(0, rows.count - 1);
         }
         random_state(&p, x, y, w, h);
-        if (t >= direct) {
+        if (t >= sprites) {
+            /* A clipped sprite in the last four VRAM words, or one
+               texel beyond the group. Include flipped origins wrapping
+               through zero, split worker bands and partial depth rows. */
+            int clip = range(0, 7);
+
+            random_rect(&p, x, y, w, h);
+            p.flags = JBI_F_TEXTURED | JBI_F_DEPTH | (t & 1 ? JBI_F_SEMI : 0) |
+                      (t & 2 ? JBI_F_RAW : 0);
+            p.zmode = JBI_Z_FAR;
+            p.depth = 4;
+            p.tex.tpx = (t & 32) ? 960 : 961;
+            p.tex.tpy = 256;
+            p.tex.clut = palettes + 512 - 16;
+            p.tex.and_x = (t & 8) ? 247 : 255;
+            p.tex.or_x = (t & 8) ? 8 : 0;
+            p.tex.and_y = 255;
+            p.tex.or_y = 0;
+            p.u.rect.x = x - clip;
+            p.u.rect.y = y;
+            p.u.rect.w = w + clip;
+            p.u.rect.h = h;
+            p.u.rect.u = p.flip_x ? (255 + clip) & 255 : 240 - clip;
+            p.u.rect.v = 255;
+        } else if (t >= direct) {
             span = 8;
             random_tri(&p, x, y, w, h, 1);
             p.depth = 15;
@@ -394,7 +424,7 @@ static int run(int n, int count, const uint16_t *vram1x)
                 g.palettes = palettes;
                 g.zplane = s.z[k];
                 g.zw = s.zw;
-                g.replicated = t >= direct && k == 0;
+                g.replicated = t >= direct && t < sprites && k == 0;
                 (k == 0 ? jbi_raster_prim_hires : jbi_raster_prim_hires_scalar)(&p, &rows, &g);
             }
         }

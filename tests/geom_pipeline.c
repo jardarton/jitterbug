@@ -2660,9 +2660,10 @@ static void cached_colors(int mode)
     jb_gte_vec normal[AT + 1] = {{0, 0, 4096}, {0, 4096, 0}, {0, 0, -4096}};
     uint32_t colors[AT + 1] = {0x2060c0, 0x90e070, 0xff9060};
     jb_mesh_face faces[] = {{{0, 1, 2}, 3, 0}, {{0, 1, 2}, 3, 1}, {{0, 1, 2}, 3, 2},
-                            {{0, 1, AT}, 3, 0}, {{AT, 1, 2}, 3, 0}, {{0, 1, 2}, 3, 0}};
+                            {{0, 1, AT}, 3, 0}, {{AT, 1, 2}, 3, 0}, {{0, 1, 2}, 3, 0},
+                            {{0, 1, 2, AT}, 4, 0}, {{1, 2, AT, 0}, 4, 1}};
     jb_material mat[3] = {0};
-    jb_mesh m = {AT + 1, pos, normal, NULL, NULL, 6, faces, 3, mat};
+    jb_mesh m = {AT + 1, pos, normal, NULL, NULL, 8, faces, 3, mat};
     jb_light l = {{0.0f, 0.0f, -1.0f}, 0xffd0c0, 0};
     jbi_scene s;
     jbi_geom_cache cache;
@@ -2697,7 +2698,11 @@ static void cached_colors(int mode)
 
             check("cached face", jbi_geom_face(&s.gte, &d, &m, f, a), 1);
             check("fresh face", jbi_geom_face(&s.gte, &fresh, &m, f, b), 1);
-            for (k = 0; k < 3; k++) {
+            check("cached vertex count", a->n, faces[f].vertices);
+            for (k = 0; k < faces[f].vertices; k++) {
+                check("cached x", a->v[k].sx, b->v[k].sx);
+                check("cached y", a->v[k].sy, b->v[k].sy);
+                check("cached depth", a->v[k].z, b->v[k].z);
                 check("cached colour", a->v[k].color, b->v[k].color);
                 check("cached precise colour", a->v[k].pcolor, b->v[k].pcolor);
             }

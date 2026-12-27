@@ -1588,8 +1588,9 @@ void jbi_geom_cache_clear(jbi_geom_cache *c)
 /* The mesh's vertex i placed, from the draw's cache or into it; into own
    without one, or where its place holds one of the face's vertices before
    it, t's first k. */
-static jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh *m, int i,
-                                     jbi_geom_placed *const *t, int k, jbi_geom_placed *own)
+static JBI_ALWAYS_INLINE jbi_geom_placed *place_vertex(const jbi_geom_draw *d, const jb_mesh *m,
+                                                         int i, jbi_geom_placed *const *t, int k,
+                                                         jbi_geom_placed *own)
 {
     const jb_gte_vec *p = &m->positions[i];
 
@@ -1840,6 +1841,34 @@ static int face_outputs(const jbi_geom_draw *d, jbi_geom_placed *const *t, int n
     return passes;
 }
 
+/* Place a triangle (0, 1, 2) or quad (0, 1, 3, 2) in Z order.
+   Each call has a fixed number of earlier corners whose cache slots
+   it must preserve. Stop at the first non-finite vertex (-1). */
+static JBI_ALWAYS_INLINE int place_face(const jbi_geom_draw *d, const jb_mesh *m,
+                                         const jb_mesh_face *f, int n, jbi_geom_placed **t,
+                                         jbi_geom_placed *own)
+{
+    int exact;
+
+    t[0] = place_vertex(d, m, f->v[0], t, 0, &own[0]);
+    if (!t[0]->finite)
+        return -1;
+    t[1] = place_vertex(d, m, f->v[1], t, 1, &own[1]);
+    if (!t[1]->finite)
+        return -1;
+    t[2] = place_vertex(d, m, f->v[n - 1], t, 2, &own[2]);
+    if (!t[2]->finite)
+        return -1;
+    exact = t[0]->exact & t[1]->exact & t[2]->exact;
+    if (n == 4) {
+        t[3] = place_vertex(d, m, f->v[2], t, 3, &own[3]);
+        if (!t[3]->finite)
+            return -1;
+        exact &= t[3]->exact;
+    }
+    return exact;
+}
+
 /*
  * A polygon through d's path (jbi_geom_face): face f of mesh m, or with fv
  * n vertices of its own in the Z order (a piece's, with in; m and f
@@ -1858,19 +1887,25 @@ static JBI_ALWAYS_INLINE int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_m
     fvert mine[4];
     s64 sum = 0;
 
-    for (k = 0; k < n; k++) {
-        t[k] = &own[k];
-        if (fv == NULL)
-            t[k] = place_vertex(d, m, f->v[zpos(n, k)], t, k, &own[k]);
-        else if (gte)
-            place_gte(d, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2], &own[k]);
-        else
-            place_float(d, fv[k].fp[0], fv[k].fp[1], fv[k].fp[2], &own[k]);
-        if (!t[k]->finite) {
+    if (fv == NULL) {
+        exact = place_face(d, m, f, n, t, own);
+        if (exact < 0) {
             note(d, JBI_GEOM_NOTE_OUTSIDE);
             return 0;
         }
-        exact &= t[k]->exact;
+    } else {
+        for (k = 0; k < n; k++) {
+            t[k] = &own[k];
+            if (gte)
+                place_gte(d, fv[k].gv[0], fv[k].gv[1], fv[k].gv[2], &own[k]);
+            else
+                place_float(d, fv[k].fp[0], fv[k].fp[1], fv[k].fp[2], &own[k]);
+            if (!t[k]->finite) {
+                note(d, JBI_GEOM_NOTE_OUTSIDE);
+                return 0;
+            }
+            exact &= t[k]->exact;
+        }
     }
     if (!exact) {
         double p[4][3];

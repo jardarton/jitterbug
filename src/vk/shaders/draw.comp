@@ -180,12 +180,13 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 // goes to that plane at once (above). DEPTH keeps the part's column
 // and row, and for deferred stores the depths written (zpx, zmask).
 //
-// PX_SHARED keeps the colours in workgroup memory (at most 2 KiB).
+// PX_SHARED keeps the colours and any exported depths in workgroup
+// memory (at most 2 KiB each).
 // A row is contiguous so that the boundaries between parts can move
 // for each record. Indexing by column costs one load or store here,
 // where indexing a lane's array on radv selects among its registers
-// with a run of conditional moves. Direct depth stores and barriers
-// between records (main) preserve the ordering. Without PX_SHARED
+// with a run of conditional moves. The same barrier between records
+// orders both colours and depths (main). Without PX_SHARED
 // (a CPU device: shaders.c), each lane uses its own px and zpx.
 //
 // With workgroup storage a scaled perspective invocation can hold
@@ -203,6 +204,7 @@ bool px_serial;
 int px_x, px_y;
 #ifdef JB_DEPTH_EXPORT
 uint zpx[PART];
+shared uint z_shared[PART * GROUP];
 #endif
 uint zmask;
 
@@ -404,10 +406,15 @@ uint tri_depth(uint base, uint mode)
 // Pixel i of px gets depth bits z (only where DEPTH: callers test it).
 void zput(uint i, uint z)
 {
-    // With shared rows, the next record may give the pixel to another
-    // lane. Store directly and order the stores between records (main).
-    if (PX_SHARED || px_serial) {
+    // Serial records write through. In a shared row the next
+    // record may assign this pixel to another invocation, so
+    // defer the store alongside the colour at the same index.
+    if (px_serial) {
         depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
+        return;
+    }
+    if (PX_SHARED) {
+        z_shared[px_index(i)] = z;
         return;
     }
     zpx[i] = z;
@@ -1142,13 +1149,20 @@ void main()
         filled = tx < fw && ty < fh && tx + size <= fw && ty + size <= fh;
         color = staging[rec + 5u] & 0xffffu;
     }
+#ifdef JB_DEPTH_EXPORT
+    // Depths are nonnegative binary32, including +0 (front) and
+    // +infinity (far). A set sign bit marks an untouched pixel.
+    if (PX_SHARED)
+        for (uint i = 0u; i < PART; ++i)
+            z_shared[i * GROUP + lid] = filled ? DEPTH_FAR : 0x80000000u;
+#endif
     if (filled) {
         // Keep words defined across the branch, including on lavapipe.
         for (uint i = 0u; i < PART / 2u; ++i)
             words[i] = 0u;
         for (uint i = 0u; i < PART; ++i) {
             px_set(i, color);
-            if (DEPTH)
+            if (DEPTH && !PX_SHARED)
                 zput(i, DEPTH_FAR);
         }
     } else {
@@ -1158,17 +1172,13 @@ void main()
             px_set(2u * i + 1u, half_of(words[i], 1u));
         }
     }
-    // Lanes can divide their row differently for each record. Make the
-    // preceding record's shared colours visible and order its depth
-    // stores before the next record. The loop bounds come from the bin
-    // and its first record, identical for the whole workgroup. After the
-    // last record only shared colours pass back to the original owners.
+    // Lanes can divide their row differently for each record. Make
+    // the shared colours and depths visible to the next owners. The
+    // loop bounds come from the bin and its first record, identical
+    // for the whole workgroup.
     for (uint n = uint(filled); n < count; ++n) {
-        if (PX_SHARED) {
-            if (DEPTH)
-                groupMemoryBarrier();
+        if (PX_SHARED)
             barrier();
-        }
         px_offset = lid * PART;
         px_y = y;
         row_shift = ROW_SHIFT;
@@ -1188,7 +1198,21 @@ void main()
         plane_put(i, w);
     }
 #ifdef JB_DEPTH_EXPORT
-    if (!PX_SHARED) {
+    if (PX_SHARED) {
+        // Each pixel has its final depth or the untouched marker.
+        // Adjacent lanes write adjacent samples. At the normal
+        // bin width this is exactly one row per iteration.
+        uint left = (b & 255u) << pc.shift;
+        uint top = uint(y) - (lid >> ps);
+        uint mask = (1u << pc.shift) - 1u;
+
+        for (uint i = 0u; i < PART; ++i) {
+            uint j = i * GROUP + lid;
+            uint z = z_shared[j];
+            if (int(z) >= 0)
+                depth_store(left + (j & mask), top + (j >> pc.shift), pc.zw, z);
+        }
+    } else {
         for (uint i = 0u; i < PART; ++i)
             if ((zmask & (1u << i)) != 0u)
                 depth_store(uint(x0) + i, uint(y), pc.zw, zpx[i]);

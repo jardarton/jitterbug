@@ -5,12 +5,12 @@
 // constant) by all of its rows, a binary32's bits a pixel. Written only:
 // nothing reads it while drawing, so a dispatch's writes of it need no
 // order but each pixel's own. In draw.comp's shared rows the owner
-// can change between records. Use coherent stores with a workgroup
-// memory and execution barrier between those records. Another
+// can change between records. The workgroup keeps each pixel's last
+// written depth and stores it once at the end of the dispatch. Another
 // declaration of binding 1 beside texture.glsl's and scratch.glsl's, of
 // the same storage buffer, which Vulkan allows (the words they use never
 // meet).
-layout(set = 0, binding = 1, std430) coherent buffer PoolDepth { uint pool_depth[]; };
+layout(set = 0, binding = 1, std430) buffer PoolDepth { uint pool_depth[]; };
 
 #define DEPTH_WORD 295168u
 // The bits of +INFINITY (depth.h, JBI_DEPTH_FAR).

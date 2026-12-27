@@ -143,9 +143,10 @@ const bool SCALED = false;
 // Where the pixels being drawn are kept (px_get, below): workgroup memory,
 // or the invocation's own arrays (shaders.c chooses).
 layout(constant_id = 1) const bool PX_SHARED = true;
-// The configured 1x perspective span is at most four. Specialise
-// the whole pipeline so the per-pixel loop can use single words.
-layout(constant_id = 4) const bool SHORT_1X = false;
+// The configured span is at most four at 1x, eight when scaled.
+// In these pipelines the pixel loop can step colours (and at
+// 1x, texture coordinates) in single words. See persp.glsl.
+layout(constant_id = 4) const bool SHORT_SPAN = false;
 // Whether a DEPTH pipeline may take a perspective-correct triangle's
 // depths from its W plane's normalisation (persp_segment, ZD_SHARE), or
 // always evaluates them on their own (depth_tri_at): the same values
@@ -829,9 +830,10 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         int j = k < 2 ? k + 3 : k - 2;
 
         int delta = int(b[k]) - int(a[k]);
-        if (SHORT_1X) {
+        if (SHORT_SPAN && (!SCALED || k >= 2)) {
             uint bias;
-            uint st = persp_step24(delta, len, bias);
+            uint st = SCALED ? persp_colour_step(delta, len, a[k], bias)
+                             : persp_step24(delta, len, bias);
 
             step[j] = int64_t(st);
             v[j] = int64_t((a[k] << 2) + bias + uint(x - s0) * st);
@@ -859,7 +861,7 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
 #ifdef JB_PERSP
 int tri_attr(int64_t v)
 {
-    return SHORT_1X ? int(uint(v) >> 24) : jbi_w_hi32(v);
+    return SHORT_SPAN ? int(uint(v) >> 24) : jbi_w_hi32(v);
 }
 #else
 int tri_attr(uint v)
@@ -896,13 +898,13 @@ void apply_tri(uint base, int y, int x0)
     zrun z = zrun(0u, 0u, 0);
 
     // Evaluate store_tri's affine planes at (lo, y) modulo 2^32.
-    // For SHORT_1X just move the integer part to the high byte.
+    // For SHORT_SPAN just move the integer part to the high byte.
     // Otherwise expand to Q32. Perspective sets its own values.
     for (uint k = 0u; k < 5u; ++k) {
         uint dx = staging[base + TRI_HEAD + 5u + k], dy = staging[base + TRI_HEAD + 10u + k];
         uint a = staging[base + TRI_HEAD + k] + dx * uint(lo) + dy * uint(y);
 #ifdef JB_PERSP
-        if (SHORT_1X) {
+        if (SHORT_SPAN) {
             v[k] = int64_t(a << 8);
             step[k] = int64_t(dx << 8);
         } else {
@@ -973,7 +975,7 @@ void apply_tri(uint base, int y, int x0)
             }
             for (uint k = 0u; k < 5u; ++k)
 #ifdef JB_PERSP
-                v[k] = SHORT_1X ? int64_t(uint(v[k]) + uint(step[k]))
+                v[k] = SHORT_SPAN ? int64_t(uint(v[k]) + uint(step[k]))
                                 : jbi_w_addw64(v[k], step[k]);
 #else
                 v[k] += step[k];

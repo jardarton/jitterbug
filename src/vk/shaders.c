@@ -58,7 +58,7 @@ static const uint32_t spv_scanout[] = {
 
 /* draw.comp's specialisation constants (its constant_ids 0 to 4). */
 typedef struct {
-    VkBool32 force_wide, px_shared, depth_share, word_texels, short_1x;
+    VkBool32 force_wide, px_shared, depth_share, word_texels, short_steps;
 } draw_spec;
 
 /*
@@ -72,8 +72,8 @@ typedef struct {
  * its W plane: always, but in the 1x pass on a CPU device, where
  * lavapipe's LLVM miscompiled that pipeline with it for some x86 CPUs
  * (draw.comp). WORD_TEXELS enables direct word addressing for texture
- * fetches on GPUs (texture.glsl). SHORT_1X uses Q24 for the short
- * 1x spans (persp.glsl). Vulkan ignores map entries for IDs
+ * fetches on GPUs (texture.glsl). SHORT_SPAN enables Q24 steps
+ * (persp.glsl). Vulkan ignores map entries for IDs
  * absent from the module. On failure, *call names the failed Vulkan call.
  */
 static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint32_t *code,
@@ -124,7 +124,7 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
 
 /* Pipeline i, if it is not made yet: JBI_VK_OK or why not (logged). */
 static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, int px_shared,
-                   int short_1x, int i, VkPipeline *out)
+                   int short_steps, int i, VkPipeline *out)
 {
     /* On the stack: a static table of pointers (or a switch the compiler
        makes one of) would be relocated data, which the library keeps
@@ -157,7 +157,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
 
     if (*out != VK_NULL_HANDLE)
         return JBI_VK_OK;
-    spec.short_1x = short_1x ? VK_TRUE : VK_FALSE;
+    spec.short_steps = short_steps ? VK_TRUE : VK_FALSE;
     spec.force_wide = force_wide ? VK_TRUE : VK_FALSE;
     spec.px_shared = jbi_vk_px_shared(dev, px_shared) ? VK_TRUE : VK_FALSE;
     spec.depth_share = jbi_vk_can_share_depth(dev, scaled) ? VK_TRUE : VK_FALSE;
@@ -172,6 +172,8 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
 
 static int short_span(const jbi_vk *s, int i)
 {
+    if (i == JBI_VK_PIPE_DRAW_SCALED_PERSP || i == JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
+        return s->persp_span <= 8;
     return s->persp_span_1x <= 4 &&
            (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_1X_PERSP_Z);
 }

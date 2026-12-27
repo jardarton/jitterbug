@@ -465,7 +465,7 @@
 #include "vk/vk_state.h"
 
 /* Test devices share each combination of force_wide, px_shared
-   and short 1x perspective spans. */
+   and short perspective spans. */
 enum { PIPE_VARIANTS = 8 };
 
 struct jbi_vk_shared {

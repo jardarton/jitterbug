@@ -199,17 +199,25 @@ void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u,
     }
 }
 
-// htri_pixel from 40-bit values e[] (r, g, b, u, v: each held to its range,
-// or perspective-correct), fc[] the flat colour.
+// Wide affine and perspective values e[] (r, g, b, u, v). Short
+// perspective segments keep their colour channels in Q24. All
+// other values use Q40, including both texture coordinates.
+int htri_colour(int64_t a, bool short_colour)
+{
+    return short_colour ? int(uint(a) >> 24) : hf_int(a);
+}
+
 void htri_pixel_hf(uint base, int x, int y, int x0, int64_t e[5], int fc[3], uint mode,
                    bool gouraud, uint tdepth, int semi_mode, uint set_mask, bool zon, uint zv,
-                   int zfrac, inout uint last_uv, inout uint last_texel)
+                   int zfrac, inout uint last_uv, inout uint last_texel, bool short_colour)
 {
     int n = int(pc.n);
     bool sub = tdepth == 15u;
 
-    htri_pixel(base, x, y, x0, gouraud ? hf_int(e[0]) : fc[0], gouraud ? hf_int(e[1]) : fc[1],
-               gouraud ? hf_int(e[2]) : fc[2], uint(hf_int(e[3])), uint(hf_int(e[4])),
+    htri_pixel(base, x, y, x0, gouraud ? htri_colour(e[0], short_colour) : fc[0],
+               gouraud ? htri_colour(e[1], short_colour) : fc[1],
+               gouraud ? htri_colour(e[2], short_colour) : fc[2],
+               uint(hf_int(e[3])), uint(hf_int(e[4])),
                sub ? hf_sub(e[3], n) : 0, sub ? hf_sub(e[4], n) : 0, mode, tdepth, semi_mode,
                set_mask, zon, zv, zfrac, last_uv, last_texel);
 }
@@ -261,7 +269,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
                 e[k] = jbi_w2_clamp64(v[k], rec_wide(base, HT_LO + 2u * k),
                                       rec_wide(base, HT_HI + 2u * k));
             htri_pixel_hf(base, x, y, x0, e, fc, mode, gouraud, tdepth, semi_mode, set_mask, zon,
-                          z.v, zfrac, last_uv, last_texel);
+                          z.v, zfrac, last_uv, last_texel, false);
             for (uint k = 0u; k < 5u; ++k)
                 v[k] = jbi_w2_add(v[k], st[k]);
             z.v += uint(z.st);
@@ -322,9 +330,10 @@ void apply_htri(uint base, int y, int x0)
                           tri_depth(base, mode), zon, z);
             for (int stop = min(next, hi); x < stop; ++x) {
                 htri_pixel_hf(base, x, y, x0, pv, fc, mode, gouraud, tdepth, semi_mode, set_mask,
-                              zon, z.v, zfrac, last_uv, last_texel);
+                              zon, z.v, zfrac, last_uv, last_texel, SHORT_SPAN);
                 for (uint k = 0u; k < 5u; ++k)
-                    pv[k] = jbi_w_addw64(pv[k], pst[k]);
+                    pv[k] = SHORT_SPAN && k < 3u ? int64_t(uint(pv[k]) + uint(pst[k]))
+                                                 : jbi_w_addw64(pv[k], pst[k]);
                 z.v += uint(z.st);
             }
         }

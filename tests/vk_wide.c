@@ -581,6 +581,7 @@ static void step_case(int delta, int d)
 
         c[0] = (uint32_t)(sign * delta);
         c[1] = (uint32_t)d;
+        c[2] = sign < 0 ? (uint32_t)delta : 0;
     }
 }
 
@@ -630,6 +631,18 @@ static void build_persp_divisions(int op)
         }
         return;
     }
+    /* Every entry of persp_colour_round. Vary the quotient's low
+       two bits and every signed remainder, and try all four starting
+       residues. Keep both endpoints positive. */
+    for (int d = 1; d <= 8; ++d)
+        for (int delta = 1 - 4 * d; delta < 4 * d; ++delta)
+            for (int a = 32; a < 36; ++a) {
+                uint32_t *c = add_pcase();
+
+                c[0] = (uint32_t)delta;
+                c[1] = (uint32_t)d;
+                c[2] = (uint32_t)a;
+            }
     for (int d = 1; d <= 64; ++d) {
         /* The largest rounding errors from the table are at the
            largest differences. Include every possible fractional
@@ -711,6 +724,15 @@ static void verify_persp_divisions(int op)
             pcheck(s64(get_u64(c + 38)) == delta * (1 << 10) / d, op, i, "1x");
             pcheck(s64(get_u64(c + 40)) == delta * (1 << 18) / d, op, i, "scaled");
             pcheck(c[42] == UINT32_MAX / c[1], op, i, "depth reciprocal");
+            if (d <= 8) {
+                /* At length eight the next segment owns k = 8. */
+                for (int k = 0; k <= d && k < 8; ++k) {
+                    uint32_t q = (c[2] << 2) + c[45] + (uint32_t)k * c[46];
+                    i64 want = (i64)c[2] * (1 << 18) + k * (delta * (1 << 18) / d);
+
+                    pcheck((q >> 4) == (uint32_t)(want >> 20), op, i, "Q24 scaled colour");
+                }
+            }
             if (d <= 4) {
                 /* Compare even the low Q22 units, starting at the
                    higher endpoint for a negative difference. */

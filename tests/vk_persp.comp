@@ -229,6 +229,12 @@ void main()
             c[b + 44u] = persp_step24(delta, d, bias);
             c[b + 43u] = bias;
         }
+        if (d <= 8) {
+            uint bias;
+
+            c[b + 46u] = persp_colour_step(delta, d, c[b + 2u], bias);
+            c[b + 45u] = bias;
+        }
     } else {
         int64_t r;
 

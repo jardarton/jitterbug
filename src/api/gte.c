@@ -116,13 +116,23 @@ jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value)
     return write_other(jb, reg, value);
 }
 
-uint32_t JB_CALL jb_gte_read(jb_context *jb, int reg)
+static JBI_NOINLINE uint32_t read_other(jb_context *jb, int reg)
 {
-    if (jb == NULL || bad_register(jb, "jb_gte_read", reg))
+    if (bad_register(jb, "jb_gte_read", reg))
         return 0;
     if (reg < 32)
         return jbi_gte_read_data(&jb->api->gte, reg);
     return jbi_gte_read_ctrl(&jb->api->gte, reg - 32);
+}
+
+uint32_t JB_CALL jb_gte_read(jb_context *jb, int reg)
+{
+    if (jb == NULL)
+        return 0;
+    /* Below IRGB only the SXYP alias needs handling. */
+    if ((unsigned)reg < JBI_GTE_IRGB)
+        return jbi_gte_read_data(&jb->api->gte, reg);
+    return read_other(jb, reg);
 }
 
 /* The command numbers (bits 0-5) psx-spx documents. */

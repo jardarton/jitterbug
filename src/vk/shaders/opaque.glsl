@@ -60,7 +60,12 @@ void opaque_affine(uint base, int y, int x0, int lo, int hi, bool power)
         high[k] = int(staging[a + 20u]);
 #endif
     }
-    for (int x = start; x < hi; x += 2) {
+    // Expose the fixed word budget to the compiler. A lane starts
+    // on an even column and owns four pixels at 1x, eight scaled.
+    for (int iword = 0; iword < (SCALED ? 4 : 2); ++iword) {
+        int x = start + iword * 2;
+        if (x >= hi)
+            break;
         uint word = 0u;
         for (int j = 0; j < 2; ++j) {
             int val[5];

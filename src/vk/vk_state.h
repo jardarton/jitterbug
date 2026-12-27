@@ -148,7 +148,8 @@ _Static_assert(JBI_VK_SNAPS_MAX <= 4096, "a run's dispatch: loader.c checks maxC
    ones, then draw.comp's eight, each a pass (the 1x one, or the scaled
    one) with or without the perspective-correct code (draw.comp, PERSP and
    SCALED), and without or with depth export's (DEPTH: made only while it
-   is on), in the order draw.c's draw_pipe counts them. */
+   is on), in the order draw.c's draw_pipe counts them. Specialised
+   tiled pipelines follow those eight. */
 enum {
     JBI_VK_PIPE_LOAD,
     JBI_VK_PIPE_COPY,
@@ -167,6 +168,8 @@ enum {
     JBI_VK_PIPE_DRAW_SCALED_PERSP_Z,
     JBI_VK_PIPE_OPAQUE, /* opaque.glsl, a scaled tiled pass */
     JBI_VK_PIPE_OPAQUE_1X, /* its dithered 1x counterpart */
+    JBI_VK_PIPE_NARROW_1X, /* all perspective planes fit in 64 bits */
+    JBI_VK_PIPE_NARROW_SCALED,
     JBI_VK_PIPES,
 };
 
@@ -528,9 +531,9 @@ static inline int jbi_vk_px_shared(const jbi_vk_device *dev, int force)
     return force || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
 }
 
-/* The opaque upload pipeline is useful on a GPU. Keep CPU devices on
-   the general pass and respect the tests forcing wide affine steps. */
-static inline int jbi_vk_use_opaque(const jbi_vk *s)
+/* Keep CPU devices on the general pass and respect the tests forcing
+   wide affine steps. Only GPUs need the extra tiled pipelines. */
+static inline int jbi_vk_specialized_draws(const jbi_vk *s)
 {
     return !s->force_wide && s->dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
 }

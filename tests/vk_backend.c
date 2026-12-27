@@ -2756,6 +2756,29 @@ static void test_persp_extremes(void)
                 both_submit(&p);
                 compare_flushed("1x perspective plane width cutoff");
             }
+            /* One wide record between two narrow ones must keep the
+               general shader for all three. Leave each strip visible. */
+            {
+                const int uv[6] = {255, 7, 33, 230, 104, 111};
+                const int v[6] = {21, 33, 277, 33, 21, 289};
+                jbi_vk_stats before, after;
+                jbi_prim p;
+
+                jbi_vk_stats_get(jbi_vk_from(vk), &before);
+                tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_GOURAUD | JBI_F_PERSP);
+                for (int i = 0; i < 3; ++i) {
+                    for (int k = 0; k < 3; ++k)
+                        p.u.tri.z[k] = (i == 1 ? 100000 : 100) * (k + 1);
+                    p.clip_y0 = 80 + 16 * i;
+                    p.clip_y1 = p.clip_y0 + 15;
+                    both_submit(&p);
+                }
+                compare_flushed("mixed perspective plane widths");
+                jbi_vk_stats_get(jbi_vk_from(vk), &after);
+                ++checks;
+                if (after.persp_dispatches - before.persp_dispatches != 1)
+                    fail("mixed plane widths did not share one perspective dispatch");
+            }
         }
         vk->destroy(vk);
         soft->destroy(soft);

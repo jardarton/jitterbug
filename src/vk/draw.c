@@ -29,6 +29,7 @@ enum {
     HAFFINE_WORDS = HTRI_HEAD + 5 * 5,
     HWIDE_WORDS = HTRI_HEAD + (offsetof(jbi_htri_rec, persp) - offsetof(jbi_htri_rec, sx)) / 4,
     /* count, span, five attributes and the narrow flag. */
+    PERSP_NARROW = 7,
     PERSP_HEAD = 8,
     FILL_WORDS = sizeof(jbi_fill_rec) / 4,
     LINE_WORDS = sizeof(jbi_line_rec) / 4,
@@ -855,7 +856,7 @@ static uint32_t store_planes(uint32_t *rec, const jbi_persp_rec *pr, int scaled)
     rec[head] = (uint32_t)pr->count;
     rec[head + 1] = (uint32_t)pr->span;
     memcpy(rec + head + 2, pr->attr, sizeof pr->attr);
-    rec[head + 7] = (uint32_t)narrow;
+    rec[head + PERSP_NARROW] = (uint32_t)narrow;
     if (narrow) {
         jbi_persp_weights64 w;
 
@@ -1943,7 +1944,7 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
  * workgroup for each 128, 256 or 512 pixels of each bin (draw.comp).
  */
 static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint32_t heads,
-                           uint32_t nheads, int opaque)
+                           uint32_t nheads, int opaque, int narrow)
 {
     uint32_t push[DRAW_WORDS], n = scaled ? (uint32_t)s->scale : 1;
     int shift = jbi_vk_bin_shift((int)n);
@@ -1976,7 +1977,11 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
                         1u << (2 * shift - GROUP_PIXELS_SHIFT - adjust));
         return;
     }
-    jbi_vk_dispatch(s, draw_pipe(s, scaled, persp, 0), push, sizeof push, nheads,
+    int pipe = draw_pipe(s, scaled, persp, 0);
+
+    if (persp && narrow)
+        pipe = scaled ? JBI_VK_PIPE_NARROW_SCALED : JBI_VK_PIPE_NARROW_1X;
+    jbi_vk_dispatch(s, pipe, push, sizeof push, nheads,
                     1u << (2 * shift - GROUP_PIXELS_SHIFT - longer));
 }
 
@@ -2051,7 +2056,9 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
     uint32_t nheads = s->bin_nused[scaled], pos = 0, base = s->rec_at[first];
     uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index = head + draw * HEAD_WORDS;
     int persp = 0;
-    int opaque = (scaled || s->scale == 1) && jbi_vk_use_opaque(s) && depth_zw(s, scaled) == 0;
+    int specialized = jbi_vk_specialized_draws(s) && depth_zw(s, scaled) == 0;
+    int narrow = specialized;
+    int opaque = (scaled || s->scale == 1) && specialized;
     int interpolation = -1;
 
     if (nheads == 0)
@@ -2076,6 +2083,10 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
             continue;
         rec = s->recs + s->rec_at[k];
         p = rec_persp(rec);
+        /* A single wide perspective record needs the general pipeline.
+           Opaque draws have their own test per record in planes_at_w. */
+        if (p && !rec[(scaled ? HTRI_HEAD : TRI_HEAD) + PERSP_NARROW])
+            narrow = 0;
         /* The opaque dispatch has one interpolation mode. */
         if (opaque) {
             opaque = (interpolation < 0 || p == interpolation) && opaque_record(s, rec, scaled, p);
@@ -2089,7 +2100,7 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
     bins_drop(s, scaled);
     if (opaque && !scaled && jbi_tiles_meet(&s->queue_reads, &s->queue_writes))
         opaque = 0;
-    tiled_dispatch(s, scaled, persp, recs, *head_at, draw, opaque);
+    tiled_dispatch(s, scaled, persp, recs, *head_at, draw, opaque, narrow);
     *head_at += draw * HEAD_WORDS + pos;
 }
 
@@ -2134,7 +2145,7 @@ static void draw_bins_apart(jbi_vk *s, int k, uint32_t nb)
             head[HEAD_WORDS * j + 2] = 1;
             head[HEAD_WORDS * m + j] = 0; /* the record, at recs */
         }
-        tiled_dispatch(s, scaled, persp, off / 4, off / 4 + words, m, 0);
+        tiled_dispatch(s, scaled, persp, off / 4, off / 4 + words, m, 0, 0);
         i += m;
     }
 }

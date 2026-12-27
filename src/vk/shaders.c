@@ -8,8 +8,8 @@
 
 #include "vk/vk_state.h"
 
-/* draw.comp, a module for each of its pipelines, with that pipeline's code
-   alone (JB_SCALED, JB_PERSP, JB_DEPTH_EXPORT: draw.comp). */
+/* draw.comp's modules (JB_SCALED, JB_PERSP, JB_DEPTH_EXPORT).
+   The narrow pipelines specialise the ordinary perspective modules. */
 static const uint32_t spv_draw_1x[] = {
 #include "draw_1x.spv.inc"
 };
@@ -62,9 +62,9 @@ static const uint32_t spv_scanout[] = {
 #include "scanout.spv.inc"
 };
 
-/* draw.comp's specialisation constants (its constant_ids 0 to 4). */
+/* draw.comp's specialisation constants (its constant_ids 0 to 5). */
 typedef struct {
-    VkBool32 force_wide, px_shared, depth_share, word_texels, short_steps;
+    VkBool32 force_wide, px_shared, depth_share, word_texels, short_steps, narrow;
 } draw_spec;
 
 /*
@@ -79,7 +79,8 @@ typedef struct {
  * lavapipe's LLVM miscompiled that pipeline with it for some x86 CPUs
  * (draw.comp). WORD_TEXELS enables direct word addressing for texture
  * fetches on GPUs (texture.glsl). SHORT_SPAN enables Q24 steps
- * (persp.glsl). Vulkan ignores map entries for IDs
+ * (persp.glsl). NARROW skips wide perspective math and serial draws
+ * in tiled passes which need neither. Vulkan ignores map entries for IDs
  * absent from the module. On failure, *call names the failed Vulkan call.
  */
 static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint32_t *code,
@@ -128,6 +129,13 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
     return r;
 }
 
+static int scaled_draw(int i)
+{
+    if (i >= JBI_VK_PIPE_DRAW_1X && i <= JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
+        return ((i - JBI_VK_PIPE_DRAW_1X) & 2) != 0;
+    return i == JBI_VK_PIPE_OPAQUE || i == JBI_VK_PIPE_NARROW_SCALED;
+}
+
 /* Pipeline i, if it is not made yet: JBI_VK_OK or why not (logged). */
 static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, int px_shared,
                    int short_steps, int i, VkPipeline *out)
@@ -150,6 +158,8 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
                                              sizeof spv_draw_scaled_persp_z},
         [JBI_VK_PIPE_OPAQUE] = {spv_draw_opaque, sizeof spv_draw_opaque},
         [JBI_VK_PIPE_OPAQUE_1X] = {spv_draw_opaque_1x, sizeof spv_draw_opaque_1x},
+        [JBI_VK_PIPE_NARROW_1X] = {spv_draw_1x_persp, sizeof spv_draw_1x_persp},
+        [JBI_VK_PIPE_NARROW_SCALED] = {spv_draw_scaled_persp, sizeof spv_draw_scaled_persp},
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
         [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
         [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},
@@ -159,17 +169,17 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         [JBI_VK_PIPE_SCANOUT] = {spv_scanout, sizeof spv_scanout},
     };
     int draw = i - JBI_VK_PIPE_DRAW_1X;
-    int scaled = (draw & 2) != 0 || i == JBI_VK_PIPE_OPAQUE;
     const char *call = "";
     draw_spec spec;
     VkResult r;
 
     if (*out != VK_NULL_HANDLE)
         return JBI_VK_OK;
+    spec.narrow = i == JBI_VK_PIPE_NARROW_1X || i == JBI_VK_PIPE_NARROW_SCALED;
     spec.short_steps = short_steps ? VK_TRUE : VK_FALSE;
     spec.force_wide = force_wide ? VK_TRUE : VK_FALSE;
     spec.px_shared = jbi_vk_px_shared(dev, px_shared) ? VK_TRUE : VK_FALSE;
-    spec.depth_share = jbi_vk_can_share_depth(dev, scaled) ? VK_TRUE : VK_FALSE;
+    spec.depth_share = jbi_vk_can_share_depth(dev, scaled_draw(i)) ? VK_TRUE : VK_FALSE;
     spec.word_texels = dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     r = pipeline(dev, layout, shaders[i].code, shaders[i].bytes,
                  draw >= 0 ? &spec : NULL, out, &call);
@@ -182,11 +192,11 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
 static int short_span(const jbi_vk *s, int i)
 {
     if (i == JBI_VK_PIPE_DRAW_SCALED_PERSP || i == JBI_VK_PIPE_DRAW_SCALED_PERSP_Z ||
-        i == JBI_VK_PIPE_OPAQUE)
+        i == JBI_VK_PIPE_OPAQUE || i == JBI_VK_PIPE_NARROW_SCALED)
         return s->persp_span <= 8;
     return s->persp_span_1x <= 4 &&
            (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_1X_PERSP_Z ||
-            i == JBI_VK_PIPE_OPAQUE_1X);
+            i == JBI_VK_PIPE_OPAQUE_1X || i == JBI_VK_PIPE_NARROW_1X);
 }
 
 static int make(jbi_vk *s, int i)
@@ -199,10 +209,10 @@ static int make(jbi_vk *s, int i)
  * When each pipeline is made. draw.comp's are large (50 to 135 KB of
  * SPIR-V each), and take a driver 0.02 to 0.3 s apiece on the integrated
  * Radeon (radv, its shader cache cold; a few milliseconds from the cache)
- * and on lavapipe. Each has a module of its own, not one module with
- * specialisation constants for its variant: a driver turns a whole module
- * into its own code before it drops what constants rule out, which took
- * twice as long. All the pipelines a scale can draw with are made before
+ * and on lavapipe. Separate modules for scale, perspective and depth
+ * halve compilation time as a driver translates the whole module before
+ * dropping what constants rule out. The narrow pipelines reuse the two
+ * perspective modules without depth. All a scale can draw with are made before
  * anything draws at it, so that no draw waits for one (a stall a game
  * would see mid-frame) and none can fail once a context is made at its
  * scale: creation makes the small shaders and the 1x pipelines, and above
@@ -221,11 +231,9 @@ int jbi_vk_pipelines_create(jbi_vk *s, int scaled)
     for (int i = 0; i < JBI_VK_PIPES; ++i) {
         int r;
 
-        if (i == JBI_VK_PIPE_OPAQUE && (!scaled || !jbi_vk_use_opaque(s)))
+        if (i >= JBI_VK_PIPE_OPAQUE && !jbi_vk_specialized_draws(s))
             continue;
-        if (i == JBI_VK_PIPE_OPAQUE_1X && !jbi_vk_use_opaque(s))
-            continue;
-        if (!scaled && (i == JBI_VK_PIPE_DRAW_SCALED || i == JBI_VK_PIPE_DRAW_SCALED_PERSP))
+        if (!scaled && scaled_draw(i))
             continue; /* by a change of scale, if one comes */
         if (i >= JBI_VK_PIPE_DRAW_1X_Z && i <= JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
             continue; /* by depth export, if it is turned on */
@@ -244,8 +252,11 @@ int jbi_vk_pipelines_scaled(jbi_vk *s)
         return JBI_VK_OK;
     r = make(s, JBI_VK_PIPE_DRAW_SCALED);
     r = r == JBI_VK_OK ? make(s, JBI_VK_PIPE_DRAW_SCALED_PERSP) : r;
-    if (r == JBI_VK_OK && jbi_vk_use_opaque(s))
+    if (r == JBI_VK_OK && jbi_vk_specialized_draws(s)) {
         r = make(s, JBI_VK_PIPE_OPAQUE);
+        if (r == JBI_VK_OK)
+            r = make(s, JBI_VK_PIPE_NARROW_SCALED);
+    }
     /* with depth export on, its pipelines of the scaled pass too */
     return r == JBI_VK_OK && s->zwin > 0 ? jbi_vk_pipelines_depth(s, 1) : r;
 }

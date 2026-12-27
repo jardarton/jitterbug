@@ -148,6 +148,9 @@ layout(constant_id = 1) const bool PX_SHARED = true;
 // In these pipelines the pixel loop can step colours (and at
 // 1x, texture coordinates) in single words. See persp.glsl.
 layout(constant_id = 4) const bool SHORT_SPAN = false;
+// A tiled dispatch whose perspective records all use two words per
+// coefficient. Affine records still select their own precision.
+layout(constant_id = 5) const bool NARROW = false;
 // Whether a DEPTH pipeline may take a perspective-correct triangle's
 // depths from its W plane's normalisation (persp_segment, ZD_SHARE), or
 // always evaluates them on their own (depth_tri_at): the same values
@@ -728,7 +731,7 @@ uint plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, bool nar
 void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
                  out uint r)
 {
-    bool narrow = staging[p + PERSP_NARROW] != 0u;
+    bool narrow = NARROW || staging[p + PERSP_NARROW] != 0u;
     uint off = p + PERSP_PLANES;
 
     if (narrow) {
@@ -1159,7 +1162,7 @@ void main()
     // draw_serial, which a driver inlines with apply again (over half of
     // their code, and spilled scalar registers).
 #ifdef JB_PERSP
-    if (pc.serial != 0u) {
+    if (!NARROW && pc.serial != 0u) {
         if (lid == 0u && gl_WorkGroupID.x == 0u)
             draw_serial();
         return;

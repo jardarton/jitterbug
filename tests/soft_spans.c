@@ -531,7 +531,7 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
     enum { GROUPS_START = 2640 + 640 + 320 };
-    for (int t = 0; t < GROUPS_START + 7 * 3 * 128; ++t) {
+    for (int t = 0; t < GROUPS_START + 2 * 7 * 3 * 128; ++t) {
         jbi_persp pp = {0};
         jbi_persp_rec rec;
         jbi_i128 row[JBI_PERSP_ATTRS + 1];
@@ -552,11 +552,12 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
             len = 12 + (t / 2) % 40;
         }
         if (t >= GROUPS_START) {
-            /* Every tail following two or eight 64-pixel groups. */
-            int trial = t - GROUPS_START;
+            /* Every tail following two or eight 64-pixel groups,
+               with both two and five perspective attributes. */
+            int trial = (t - GROUPS_START) % (7 * 3 * 128);
 
             c.scale = 2 + trial / 384;
-            c.gouraud = 1;
+            c.gouraud = t - GROUPS_START < 7 * 3 * 128;
             c.tpx = JBI_VRAM_W - 2;
             c.depth = (int[]){4, 8, 15}[trial / 128 % 3];
             len = (trial & 64 ? 2 * JBI_VCHUNK : 128) + 1 + trial % 64;

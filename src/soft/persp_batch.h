@@ -128,8 +128,9 @@ static BATCH JBI_ALWAYS_INLINE BatchPixels batch_attr(BatchPlanes *p, const jbi_
     return batch_linear(a, b, sh);
 }
 
-static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0,
-                                         int x1, uint32_t *zrow, int share)
+static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_persp *pp, int y,
+                                                 int x0, int x1, uint32_t *zrow, int share,
+                                                 int count)
 {
     const V relative = _mm512_setr_epi64(8, 16, 24, 32, 40, 48, 56, 64);
     /* A replicated page needs only floor(u) and floor(v). This
@@ -138,21 +139,21 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
     int sub = persp_sub(c);
     int sh = sub ? 8 - __builtin_ctz((unsigned)c->scale) : 8;
     wide_Planes64 base;
-    wide_Values lo = wide_limits(pp->lo, 5), hi = wide_limits(pp->hi, 5);
+    wide_Values lo = wide_limits(pp->lo, count), hi = wide_limits(pp->hi, count);
     BatchPlanes p;
     jbi_vbuf b;
     V first;
     int32_t points[1 + JBI_VCHUNK / 8], zlast = 0;
 
-    wide_start64(&base, c, x0 - pp->xa, y - pp->ya, 5);
+    wide_start64(&base, c, x0 - pp->xa, y - pp->ya, count);
     if (share)
         wide_share(c, &base, &lo, &hi);
-    first = wide_exact64(&base, 0, lo, hi, 5, !share).v[0];
+    first = wide_exact64(&base, 0, lo, hi, count, !share).v[0];
     if (share)
         zlast = depth_endpoint(first);
-    /* One vector for W, then one per attribute. All six planes
-       advance by eight complete segments after each group. */
-    for (int k = 0; k < 6; ++k) {
+    /* One vector for W, two for texture coordinates and, for Gouraud
+       shading, three for colour. Only advance the planes we set up. */
+    for (int k = 0; k <= count; ++k) {
         uint64_t dx = c->plane.gx[k];
         V a =
             k ? _mm512_permutexvar_epi64(SPLAT(k - 1), base.n.v[0]) : SPLAT(jbi_w_from_u64(base.w));
@@ -160,7 +161,7 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
         p.a[k] = OP(add_epi64)(a, OP(mullo_epi64)(SPLAT(jbi_w_from_u64(dx)), relative));
         p.dx[k] = SPLAT(jbi_w_from_u64(dx * 64));
     }
-    for (int k = 0; k < 5; ++k)
+    for (int k = 0; k < count; ++k)
         p.end[k] = _mm512_permutexvar_epi64(SPLAT(k), first);
 
     for (int n; x0 < x1; x0 += n) {
@@ -187,9 +188,11 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
                 u.hi = OR(u.hi, OP(slli_epi16)(v.hi, 8));
                 batch_store(b.uv + i, u);
             }
-            batch_store(b.c[0] + i, batch_attr(&p, pp, &d, 2, 8));
-            batch_store(b.c[1] + i, batch_attr(&p, pp, &d, 3, 8));
-            batch_store(b.c[2] + i, batch_attr(&p, pp, &d, 4, 8));
+            if (count > 2) {
+                batch_store(b.c[0] + i, batch_attr(&p, pp, &d, 2, 8));
+                batch_store(b.c[1] + i, batch_attr(&p, pp, &d, 3, 8));
+                batch_store(b.c[2] + i, batch_attr(&p, pp, &d, 4, 8));
+            }
         }
         if (sub)
             fetch_subtexels(c, &b, n);
@@ -208,13 +211,24 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
     }
 }
 
+/* Specialise the loops so flat shading never reads an unused
+   colour plane and Gouraud rows keep the unrolled steps. */
+static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0,
+                                         int x1, uint32_t *zrow, int share)
+{
+    if (pp->count == 2)
+        batch_values(c, pp, y, x0, x1, zrow, share, 2);
+    else
+        batch_values(c, pp, y, x0, x1, zrow, share, 5);
+}
+
 /* Amortise the broadcasts across at least two groups. The segment
    on the right always has one or more pixels left for the usual row,
    including the endpoint of the last complete group. */
 static WIDE JBI_ALWAYS_INLINE int batch_start(const jbi_vspan *c, const jbi_persp *pp, int y,
                                               int x0, int x1, uint32_t *zrow, int share)
 {
-    if (x1 - x0 > 128 && pp->span == 8 && pp->count == 5 && !(c->tpx & 1) &&
+    if (x1 - x0 > 128 && pp->span == 8 && !(c->tpx & 1) &&
         (!persp_sub(c) || !(c->scale & (c->scale - 1))) &&
         __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma")) {
         int end = x0 + ((x1 - 1 - x0) & ~63);

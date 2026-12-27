@@ -1877,10 +1877,9 @@ void jbi_vk_release_high(jbi_vk *s)
         skip = l->candidates > 1 ? hidden_prefix(s, l) : 0;
         /* Never skip an earlier clear on the strength of this run's
            bounds alone. Leave space for a full queue of new draws.
-           With depth export a separate clear can be faster for
-           long queues, where bin reuse is disabled. */
-        if (l->clear && (skip || l->queued == JBI_VK_QUEUE_MAX ||
-                         (s->zwin && l->queued >= REUSE_MAX)))
+           Even without bin reuse, a leading fill lets the shader
+           initialise covered bins without reading their old colours. */
+        if (l->clear && (skip || l->queued == JBI_VK_QUEUE_MAX))
             jbi_vk_finish_clear(s);
         if (l->clear) {
             int at = (l->head + PENDING_MAX - 1) & (PENDING_MAX - 1);

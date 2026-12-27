@@ -51,6 +51,7 @@ enum {
     /* The most one primitive's records take: a triangle's in both passes,
        and with depth export on their depth parts too (the queue's room is
        made for those only while it is on: jbi_vk_queue_depth). */
+    PASS_WORDS = HTRI_HEAD + PERSP_HEAD + 6 * 12,
     PRIM_WORDS = TRI_WORDS + HTRI_WORDS,
     PRIM_WORDS_Z = PRIM_WORDS + 2 * ZTRI_WORDS,
     /* rec_flags: the record is the scaled pass's; it is drawn serially. */
@@ -1568,10 +1569,7 @@ typedef struct {
     int slot;
 } Pending;
 
-enum {
-    PENDING_MAX = 2 * JBI_VK_QUEUE_MAX,
-    PASS_WORDS = HTRI_HEAD + PERSP_HEAD + 6 * 12
-};
+enum { PENDING_MAX = 2 * JBI_VK_QUEUE_MAX };
 
 _Static_assert((int)JBI_VK_LOW_RUNS <= (int)JBI_LOW_RUNS, "palette banks");
 _Static_assert(2 * sizeof(Pending) + PASS_WORDS * 4 <= PRIM_WORDS * 4, "raw queue");

@@ -117,6 +117,7 @@ void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_load(&s->policy);
+    jbi_vk_low_access(s, x, y, w, h, 1);
     stage_loads(s, JBI_VK_LOAD_PLANES, x, y, w, h, src, mask);
 }
 
@@ -131,6 +132,8 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
     int band = JBI_VK_STAGING / ((w + (w & 1)) * 2);
     jbi_mask none;
 
+    if (plane == JBI_PLANE_1X)
+        jbi_vk_finish_low(s);
     none.check = 0;
     none.set = 0;
     for (int j = 0; j < h; j += band) {
@@ -294,6 +297,8 @@ void jbi_vk_read_raw(jbi_vk *s, int plane, int x, int y, int w, int h, uint16_t 
 {
     uint32_t n = plane_scale(s, plane), band = rows_fit(n), wpr = JBI_VK_WORDS_W * n;
 
+    if (plane == JBI_PLANE_1X)
+        jbi_vk_finish_low(s);
     for (int j = 0; j < h; j += (int)band) {
         uint32_t rows = (uint32_t)(h - j) < band ? (uint32_t)(h - j) : band;
         const uint32_t *got = read_rows(s, plane, (uint32_t)(y + j), rows);
@@ -328,6 +333,7 @@ void jbi_vk_op_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_store(&s->policy);
+    jbi_vk_finish_low(s); /* the average can overwrite all of scratch */
     if (s->scale > 1)
         jbi_vk_scaled_store(s, x, y, w, h, dst);
     else
@@ -341,6 +347,7 @@ void jbi_vk_op_store_1x(jbi_backend *b, int x, int y, int w, int h, uint16_t *ds
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_store_1x(&s->policy, x, y, w, h);
+    jbi_vk_low_access(s, x, y, w, h, 0);
     store_1x_rows(s, x, y, w, h, dst);
 }
 
@@ -431,6 +438,8 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
     uint32_t n = (uint32_t)s->scale, off;
 
     jbi_policy_copy(&s->policy, sx, sy, dx, dy, w, h);
+    jbi_vk_low_access(s, sx, sy, w, h, 0);
+    jbi_vk_low_access(s, dx, dy, w, h, 1);
     if (!jbi_vk_reserve(s, 0, &off))
         return;
     if (n > 1)
@@ -839,6 +848,8 @@ int jbi_vk_op_scanout(jbi_backend *b, int x0, int y0, int w0, int h0, int rgb24_
     jbi_display_area(w0, h0, rgb24_mode, &w, &h, &rgb24);
     stride = (rgb24 ? w * 3 : w * 2) * n;
     jbi_policy_scanout(&s->policy, x0, y0, w, h, rgb24, enabled);
+    if (enabled && rgb24)
+        jbi_vk_low_access(s, x0, y0, (w * 3 + 1) / 2, h, 0);
     f.frame = pixels;
     f.stride = (size_t)stride;
     f.n = (uint32_t)n;
@@ -1041,6 +1052,8 @@ int jbi_vk_op_frame_submit(jbi_backend *b, int slot, int x0, int y0, int w0, int
     /* As scanout_rgba and scanout: the queue drawn, and for a 24-bit area
        its stale 1x tiles filled in. */
     jbi_policy_scanout(&s->policy, x0, y0, w, h, rgb24, 1);
+    if (rgb24)
+        jbi_vk_low_access(s, x0, y0, (w * 3 + 1) / 2, h, 0);
     if (rgb24)
         ok = pack_record(s, f->set, 1, JBI_PLANE_1X, x * 2, y, (uint32_t)w * 3, rows, f->pitch,
                          ((uint32_t)w * 3 + 1) / 2 * JBI_VK_WORK_MOVE);

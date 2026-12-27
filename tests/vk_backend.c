@@ -5757,6 +5757,83 @@ static void scaled_checkpoints(int n, int threads)
 }
 
 /*
+ * With exact 1x above 1x, count when each pass runs, and exercise
+ * both rings in draw.c: the primitives held until a read, and the
+ * seven palette banks in scratch. Read soft's released pixels between
+ * runs so that it always finishes its 1x work first.
+ */
+static void test_deferred_1x(void)
+{
+    uint16_t v = 0xffff;
+    uint64_t before;
+    jbi_prim p;
+
+    if (!both_scale(2, 1)) {
+        fail("deferred 1x: configure");
+        return;
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    soft->set_clut_cache(soft, 1);
+    vk->set_clut_cache(vk, 1);
+    compare_flushed("deferred 1x: before");
+    before = dispatches();
+    for (int i = 1; i <= 3; ++i) {
+        both_fill(16, 8, 16, 3, (uint16_t)i);
+        soft->flush(soft);
+        soft->test->resolve(soft);
+        vk->flush(vk);
+    }
+    ++checks;
+    if (dispatches() - before != 3)
+        fail("deferred 1x: the displayed passes alone before a read");
+    both_fill(16, 8, 16, 2, 4);
+    compare_raw(16, 8, 3, "deferred 1x: only the released fills");
+    ++checks;
+    if (dispatches() - before != 4)
+        fail("deferred 1x: only the last covered frame at 1x");
+    compare_flushed("deferred 1x: one uncovered row");
+
+    /* A full pool per run. Slot 65535 of the last bank is the last
+       half-word of scratch. A serial copy uses the start of scratch,
+       a store of the whole plane then uses every word. */
+    both_load(0, 0, 1, 1, &v, mask_of(0, 0));
+    for (int r = 0; r < 7; ++r) {
+        soft->clear_cache(soft);
+        vk->clear_cache(vk);
+        for (int i = 0; i < 256; ++i)
+            palette(pixels + i * 256, 256, i + 300 * r);
+        both_load(512, 0, 256, 256, pixels, mask_of(0, 0));
+        for (int i = 0; i < 256; ++i) {
+            tex_rect(&p, 300 + i, 300 + r, 1, 1, 0, 0, 8, 0, 0, 512, i, JBI_F_RAW, 0, 0);
+            both_submit(&p);
+        }
+        soft->test->resolve(soft);
+        vk->flush(vk);
+    }
+    both_copy(100, 400, 105, 400, 800, 1, mask_of(0, 0));
+    compare_store(0, 0, 1024, 512, "deferred 1x: scratch reused");
+    compare_raw(555, 306, pixels[65535], "deferred 1x: seven full banks");
+
+    /* More than two policy queues. Put a self-sampling rectangle
+       in the last one, beyond the split between its two halves. */
+    for (int i = 0; i < 3 * 8192; ++i) {
+        int x = 64 + (i & 511), y = 320 + (i >> 9);
+
+        if (i == 3 * 8192 - 2)
+            tex_rect(&p, 0, 64, 2, 1, 0, 64, 15, 0, 0, 0, 0, JBI_F_RAW, 0, 0);
+        else
+            tex_rect(&p, x, y, 1, 1, 0, 0, 15, 0, 0, 0, 0, JBI_F_RAW, 0, 0);
+        both_submit(&p);
+        if ((i & 8191) == 8191)
+            soft->test->resolve(soft);
+    }
+    compare_flushed("deferred 1x: ring wrap and a mixed queue");
+    compare_raw(575, 367, v, "deferred 1x: the end of the mixed queue");
+    both_scale(1, 1);
+}
+
+/*
  * The worst cases of a chunk's staging and of the work model, at 8x
  * against soft (src/vk/draw.c, draw_run and draw_bins_apart; the chunk's
  * static assertion that one primitive's records on every bin fit), with
@@ -5767,7 +5844,7 @@ static void scaled_checkpoints(int n, int threads)
  *     of all of VRAM but a row, each one record on every 1x tile and one
  *     on every one of the 8x plane's 32,768 bins (half a chunk's staging
  *     for the first, its headers most of it, an eighth for each after
- *     it): two of them alone in one chunk, each bin's header counted
+ *     it): two of them alone in one chunk per pass, each bin's header counted
  *     once; then six more queued before six semi-transparent triangles
  *     over half of VRAM each, all of which show, and small ones, in
  *     several chunks, every bin's list growing to the most a chunk
@@ -5825,8 +5902,8 @@ static void test_bins_worst(void)
 
             a = stats_now();
             if (k == 0 && step == 0) {
-                /* Two fills on every bin share one chunk, 650 KiB of
-                   staging: each bin's header is counted once (draw_run). */
+                /* Two fills on every bin share one chunk per pass.
+                   Count each bin's header once (draw_run). */
                 both_fill(0, 0, 1023, 511, 0x0421);
                 both_fill(0, 0, 1023, 511, 0x7c1f);
                 want = 2;
@@ -5870,6 +5947,10 @@ static void test_bins_worst(void)
                 want = 2; /* 2^25 units scaled */
                 snprintf(what, sizeof what, "worst bins: a fill of all of VRAM, bins apart");
             }
+            /* Request both planes before counting their dispatches.
+               A flush alone may leave the 1x pass deferred. */
+            soft->test->resolve(soft);
+            vk->test->resolve(vk);
             soft->flush(soft);
             vk->flush(vk);
             b = stats_now(); /* the drawing alone, before the comparison's readbacks */
@@ -7999,6 +8080,7 @@ int main(int argc, char **argv)
         PART(test_frames_in_flight_large());
         PART(test_held_self_sampling());
         PART(test_work_split());
+        PART(test_deferred_1x());
         PART(test_bins_worst());
         PART(test_ran(expect));
     }

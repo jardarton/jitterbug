@@ -274,7 +274,7 @@ enum { JBI_BACKEND_SOFTWARE = 0, JBI_BACKEND_VULKAN = 1 };
  * palette events between them) and every transfer (fill aside, which is
  * queued like a primitive), but not the primitives it holds queued (QUEUE
  * events since the last FLUSH). A backend that runs released work later
- * (including the software backend's exact 1x pass above 1x) finishes the
+ * (including either backend's exact 1x pass above 1x) finishes the
  * released work for the plane before a raw read or write. With
  * the same queue mode (jbi_policy_set_mode) two backends then agree on
  * every raw read. A backend on the queue policy implements resolve,

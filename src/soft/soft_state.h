@@ -10,7 +10,7 @@
 #include "core/backend.h"
 #include "core/config.h"
 #include "core/prim.h"
-#include "raster/policy.h"
+#include "raster/defer.h"
 #include "soft/raster.h"
 #include "soft/soft.h"
 #include "soft/workers.h"
@@ -47,21 +47,14 @@ typedef struct {
    primitives for the exact 1x plane. Both banks can hold either. */
 enum {
     JBI_SOFT_RING = 2 * JBI_SOFT_QUEUE_MAX,
-    JBI_SOFT_RUNS = 16,
+    JBI_SOFT_RUNS = JBI_LOW_RUNS,
     JBI_SOFT_COLOURS = 4096,
 };
 
 typedef struct {
-    jbi_tiles reads, writes;
-    int x0, y0, x1, y1; /* every write in [x0,x1) x [y0,y1) */
-    int count;
-} jbi_low_run;
-
-typedef struct {
     uint8_t dither_col[JBI_VRAM_W * JBI_MAX_SCALE];
     jbi_prim second[JBI_SOFT_QUEUE_MAX];
-    jbi_low_run run[JBI_SOFT_RUNS];
-    int oldest, runs;
+    jbi_low_history low;
     /* Fixed space for each run's distinct palettes. The live pool
        is reused by the policy after every flush. */
     uint16_t palette[JBI_SOFT_RUNS * JBI_SOFT_COLOURS];
@@ -90,10 +83,10 @@ struct jbi_soft {
     jbi_policy policy;
 
     /* The queue, NULL with one thread at 1x. In the ring above 1x,
-       queued starts at head. The preceding kept commands have been
+       queued starts at head. The preceding scaled->low.kept commands have been
        drawn into the scaled plane and await the exact 1x pass. */
     jbi_prim *queue;
-    int queued, head, kept;
+    int queued, head;
     int raw; /* a test or tool holds a writable pointer to the 1x VRAM */
 
     /* The palette pool, JBI_SOFT_PALETTE_POOL entries: the policy's slots,

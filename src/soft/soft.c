@@ -411,68 +411,29 @@ static void dispatch(jbi_soft *s, int start, int count, int bands, int mode)
    still the policy's and remains untouched, even for raw test reads. */
 static void finish_low(jbi_soft *s)
 {
-    if (s->kept) {
-        int start = (s->head + JBI_SOFT_RING - s->kept) & (JBI_SOFT_RING - 1);
+    if (s->scaled && s->scaled->low.kept) {
+        jbi_low_history *h = &s->scaled->low;
+        int start = (s->head + JBI_SOFT_RING - h->kept) & (JBI_SOFT_RING - 1);
 
         /* Only here do the primitives cease to name the live pool.
            All workers finish before the space can be reused. */
-        for (int i = 0; i < s->kept; ++i) {
+        for (int i = 0; i < h->kept; ++i) {
             jbi_prim *p = entry(s, start + i);
 
             if (p->tex.clut)
                 p->tex.clut =
                     s->scaled->palette + s->scaled->slot[(start + i) & (JBI_SOFT_RING - 1)];
         }
-        dispatch(s, start, s->kept, s->threads, LOW);
-        s->kept = s->scaled->runs = 0;
+        dispatch(s, start, h->kept, s->threads, LOW);
+        h->kept = h->runs = 0;
     }
-}
-
-static int conflicts(const jbi_soft *s, const jbi_tiles *reads, const jbi_tiles *writes)
-{
-    const jbi_soft_scaled *a = s->scaled;
-
-    for (int i = 0; i < a->runs; ++i) {
-        const jbi_low_run *g = &a->run[(a->oldest + i) % JBI_SOFT_RUNS];
-
-        if (jbi_tiles_meet(&g->writes, reads) || (writes && jbi_tiles_meet(&g->reads, writes)))
-            return 1;
-    }
-    return 0;
 }
 
 void jbi_soft_low_access(jbi_soft *s, int x, int y, int w, int h, int write)
 {
-    if (s->kept) {
-        jbi_tiles tiles = {{0}};
-
-        jbi_tiles_mark(&tiles, x, y, w, h);
-        if (conflicts(s, &tiles, write ? &tiles : NULL))
-            finish_low(s);
-    }
-}
-
-/* Only discard at a leading fill, before any new texture reads.
-   A fill is unconditional, including on masked pixels. Use pixel
-   bounds since a single untouched column could share a tile with
-   the replacement. Leave wrapping fills to the ordinary path. */
-static void overwritten(jbi_soft *s, const jbi_prim *p)
-{
-    jbi_soft_scaled *a = s->scaled;
-    int x = p->u.fill.x, y = p->u.fill.y;
-    int x1 = x + p->u.fill.w, y1 = y + p->u.fill.h;
-
-    if (x < 0 || y < 0 || x1 > JBI_VRAM_W || y1 > JBI_VRAM_H)
-        return;
-    while (a->runs) {
-        const jbi_low_run *g = a->run + a->oldest;
-
-        if (g->x0 < x || g->y0 < y || g->x1 > x1 || g->y1 > y1)
-            break;
-        s->kept -= g->count;
-        a->oldest = (a->oldest + 1) % JBI_SOFT_RUNS;
-        --a->runs;
-    }
+    if (s->scaled && s->scaled->low.kept &&
+        jbi_low_touches(&s->scaled->low, x, y, w, h, write))
+        finish_low(s);
 }
 
 /* Copy only the palettes needed to draw the kept commands.
@@ -480,35 +441,16 @@ static void overwritten(jbi_soft *s, const jbi_prim *p)
 static int keep_low(jbi_soft *s)
 {
     jbi_soft_scaled *a = s->scaled;
-    int slot = (a->oldest + a->runs) % JBI_SOFT_RUNS;
-    jbi_low_run *g = a->run + slot;
+    int slot = a->low.next;
+    jbi_low_box box = {0};
     uint16_t *colours = a->palette + slot * JBI_SOFT_COLOURS;
     const uint16_t *last[128] = {0};
     int used = 0;
 
-    g->x0 = JBI_VRAM_W;
-    g->y0 = JBI_VRAM_H;
-    g->x1 = g->y1 = 0;
     for (int i = 0; i < s->queued; ++i) {
         const jbi_prim *p = entry(s, s->head + i);
-        int l = p->clip_x0, r = p->clip_x1 + 1, t = p->clip_y0, b = p->clip_y1 + 1;
 
-        if (p->kind == JBI_PRIM_FILL) {
-            l = p->u.fill.x;
-            t = p->u.fill.y;
-            r = l + p->u.fill.w;
-            b = t + p->u.fill.h;
-            if (l < 0 || t < 0 || r > JBI_VRAM_W || b > JBI_VRAM_H)
-                return 0;
-        }
-        if (l < g->x0)
-            g->x0 = l;
-        if (t < g->y0)
-            g->y0 = t;
-        if (r > g->x1)
-            g->x1 = r;
-        if (b > g->y1)
-            g->y1 = b;
+        jbi_low_include(&box, p, i == 0);
         if (p->tex.clut) {
             /* A direct-mapped hint per size, indexed by the VRAM
                address. A collision can only cost an extra copy. */
@@ -529,11 +471,9 @@ static int keep_low(jbi_soft *s)
     }
     /* Commit only now. A failed reservation touched no live
        command, palette or run. */
-    g->reads = s->policy.reads;
-    g->writes = s->policy.dirty;
-    g->count = s->queued;
-    s->kept += s->queued;
-    ++a->runs;
+    if (!jbi_low_inside(&box))
+        return 0;
+    jbi_low_append(&a->low, &box, &s->policy, s->queued, JBI_SOFT_RUNS);
     return 1;
 }
 
@@ -541,14 +481,16 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
 {
     assert(s->queued == e->count);
     save_tiles(s, e->tiles, e->tiles_1x);
-    if (s->kept && entry(s, s->head)->kind == JBI_PRIM_FILL)
-        overwritten(s, entry(s, s->head));
+    if (s->scaled && s->scaled->low.kept)
+        jbi_low_replace(&s->scaled->low, entry(s, s->head));
     /* Read/write overlap includes self-sampling, even on one thread
        where the policy need not split such a primitive out. Never
        retain it or work done with a checkpoint or raw access. */
     if (s->scaled && !e->fills_only_1x && !s->checkpoint.active && !s->raw &&
         !jbi_tiles_meet(&s->policy.reads, e->tiles)) {
-        if (s->scaled->runs == JBI_SOFT_RUNS || conflicts(s, &s->policy.reads, e->tiles))
+        jbi_low_history *h = &s->scaled->low;
+
+        if (h->runs == JBI_SOFT_RUNS || jbi_low_conflicts(h, &s->policy.reads, e->tiles))
             finish_low(s);
         if (keep_low(s)) {
             dispatch(s, s->head, s->queued, bands, HIGH);
@@ -568,7 +510,7 @@ static void enqueue(jbi_soft *s, const jbi_policy_event *e)
 
     /* Room for the current policy queue always remains once the
        preceding 1x work is finished. */
-    if (s->queued + s->kept == JBI_SOFT_RING)
+    if (s->scaled && s->queued + s->scaled->low.kept == JBI_SOFT_RING)
         finish_low(s);
     q = entry(s, s->head + s->queued++);
 

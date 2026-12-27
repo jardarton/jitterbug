@@ -134,9 +134,10 @@
  *     held in, before any later command: "Palettes"), so after every
  *     dispatch recorded earlier that reads it, with the barrier between
  *     them ordering the write after those reads; a PALETTE_SAVE reads its
- *     slots before anything later writes them for the same reason. A primitive's record names the slot
- *     the policy gave it (jbi_rec_draw.clut), and its dispatch is recorded
- *     before any event that may write that slot again: a queued one's at
+ *     slots before anything later writes them for the same reason. A
+ *     primitive's record names its palette slot (jbi_rec_draw.clut).
+ *     Its dispatch or a copy for its deferred 1x pass is recorded before any
+ *     event that may write that slot again: a queued one's at
  *     the FLUSH that ends its queue, before the PALETTE_MOVE or SNAPSHOT
  *     after it; a released one (DRAW, whose palettes take slots in turn
  *     through the whole pool, policy.h, "The pool") before anything else
@@ -184,7 +185,15 @@
  * nothing but the pixels they write, never self-sample and are never
  * ALONE; textured triangles and rectangles are below ("Textures").
  *
- * The queue (draw.c). Each primitive drawn becomes its record
+ * At scales above 1x with exact_1x and no checkpoint, QUEUE holds
+ * primitives in the raw ring in draw.c until FLUSH. The displayed
+ * pass draws there. The 1x pass can stay in the ring, with its own
+ * copy of the used pool slots in scratch, until an access needs it
+ * or a clear replaces it (raster/defer.h). ALONE and self-sampling
+ * keep the order of both passes. The records below are built when
+ * drawn in this mode, always before a change in configuration.
+ *
+ * The ordinary queue (draw.c). Each primitive drawn becomes its record
  * (src/raster/setup.h: jbi_fill_rec, jbi_tri_rec, jbi_line_rec,
  * jbi_rect_rec, with the software backend's 1x pass options) when its
  * event comes, so that a later configuration (dithering) cannot change it,
@@ -682,6 +691,13 @@ static void snapshot(jbi_vk *s, const jbi_policy_event *e)
         s->released = s->nrecs > 0;
 }
 
+void jbi_vk_low_palette(jbi_vk *s, int slot, int n)
+{
+    /* Before the policy restarts the pool. The 1x records will
+       address the copy by the same offsets (draw.c, palette_at). */
+    pool_copy(s, 0, slot, n);
+}
+
 static void vk_event(void *user, const jbi_policy_event *e)
 {
     jbi_vk *s = user;
@@ -691,14 +707,21 @@ static void vk_event(void *user, const jbi_policy_event *e)
         /* Draws released before a change of mode come first. */
         if (s->released)
             jbi_vk_draw_queue(s);
-        jbi_vk_queue_add(s, e->prim, e->slot, 0);
+        if (s->scale > 1 && s->policy.exact_1x && !s->zpaused)
+            jbi_vk_hold(s, e->prim, e->slot);
+        else
+            jbi_vk_queue_add(s, e->prim, e->slot, 0);
         break;
     case JBI_POLICY_FLUSH:
-        jbi_vk_draw_queue(s);
+        if (s->low.queued)
+            jbi_vk_release_high(s);
+        else
+            jbi_vk_draw_queue(s);
         break;
     case JBI_POLICY_ALONE:
         /* Sampling its own pixels: drawn serially, after anything
            released (the policy's queue is empty). */
+        jbi_vk_finish_low(s);
         jbi_vk_draw_alone(s, e->prim, e->slot);
         break;
     case JBI_POLICY_DRAW:
@@ -712,6 +735,7 @@ static void vk_event(void *user, const jbi_policy_event *e)
             jbi_vk_draw_queue(s);
         break;
     case JBI_POLICY_SNAPSHOT:
+        jbi_vk_low_access(s, e->x, e->y, e->n, 1, 0);
         snapshot(s, e);
         break;
     case JBI_POLICY_PALETTE_MOVE:
@@ -785,6 +809,7 @@ static int vk_checkpoint_begin(jbi_backend *b)
         return 0;
     }
     jbi_policy_checkpoint_begin(&s->policy);
+    jbi_vk_finish_low(s);
     copy_plane(s, s->vram.buf, s->saved.buf, JBI_VK_VRAM_BYTES);
     if (s->scale > 1)
         copy_plane(s, s->hvram.buf, s->hsaved.buf, jbi_vk_plane_bytes(s->scale));
@@ -983,6 +1008,7 @@ static int vk_depth(jbi_backend *b, int width)
         return JBI_CREATE_UNSUPPORTED;
     /* Everything queued drawn as it was sent (without depth, or with). */
     jbi_policy_flush(&s->policy);
+    jbi_vk_finish_low(s);
     jbi_vk_draw_queue(s);
     if (s->failed) /* lost while drawing what was queued */
         return JBI_CREATE_UNSUPPORTED;
@@ -1017,6 +1043,7 @@ static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
     int old = s->scale, want = scale < 1 ? 1 : scale > JBI_MAX_SCALE ? JBI_MAX_SCALE : scale;
 
     jbi_policy_configure(&s->policy);
+    jbi_vk_finish_low(s);
     s->threads = threads_for(threads);
     s->dither = dither;
     if (s->zwin > 0 && want != old) {
@@ -1065,6 +1092,7 @@ static int vk_set_threads(jbi_backend *b, int threads)
 static void vk_set_exact_1x(jbi_backend *b, int exact)
 {
     jbi_policy_set_exact_1x(&((jbi_vk *)b)->policy, exact);
+    jbi_vk_finish_low((jbi_vk *)b);
 }
 
 static void vk_set_clut_cache(jbi_backend *b, int on)
@@ -1191,6 +1219,7 @@ static void test_resolve(jbi_backend *b)
 
     jbi_policy_flush(&s->policy);
     jbi_policy_resolve(&s->policy, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
+    jbi_vk_finish_low(s);
 }
 
 static void test_lowres_resolve(jbi_backend *b, int x, int y, int w, int h)
@@ -1208,6 +1237,7 @@ static void test_lowres_mark(jbi_backend *b, int x, int y, int w, int h)
    1x, as in soft. */
 static void test_replicate(jbi_backend *b)
 {
+    jbi_vk_finish_low((jbi_vk *)b);
     jbi_vk_scaled_replicate((jbi_vk *)b);
 }
 

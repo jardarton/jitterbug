@@ -14,7 +14,7 @@
 
 #include "core/backend.h"
 #include "core/config.h"
-#include "raster/policy.h"
+#include "raster/defer.h"
 #include "raster/setup.h"
 #include "vk/loader.h"
 #include "vk/vk.h"
@@ -110,7 +110,8 @@ enum {
     JBI_VK_FRAME_MARKS = JBI_VK_MARK_SLOT * (1 + JBI_VK_BATCHES),
     JBI_VK_MARKS_BYTES = JBI_VK_MARK_SLOT * (1 + JBI_VK_BATCHES + JBI_FRAME_SLOTS),
     /* Scratch (scratch.glsl): a store's averaged pixels, at most all of
-       the 1x VRAM, and the serial copy's row, at most a scaled one. It is
+       the 1x VRAM, or the serial copy's row (at most a scaled one)
+       alongside the retained palettes (draw.c, palette_at). It is
        the pool's buffer after its entries, from byte JBI_VK_SCRATCH_AT,
        so that the descriptor set has four storage buffers, the most every
        device has for a stage (maxPerStageDescriptorStorageBuffers). */
@@ -223,6 +224,17 @@ typedef struct jbi_vk_snaps {
     uint32_t lo, hi;
 } jbi_vk_snaps;
 
+/* Above 1x the policy queue can be held as raw primitives with
+   palette slots, after the released commands in a ring (draw.c).
+   The saved palettes occupy seven banks of the pool's scratch. */
+enum { JBI_VK_LOW_RUNS = 7 };
+
+typedef struct {
+    jbi_low_history history;
+    jbi_low_box box;
+    int queued, head, colours;
+} jbi_vk_low;
+
 struct jbi_vk {
     jbi_backend base; /* first: the interface */
     jbi_allocator alloc;
@@ -287,6 +299,7 @@ struct jbi_vk {
     int nrecs;
     int released;
     int pool_lo, pool_hi;
+    jbi_vk_low low;
     /* A chunk's bins (draw.c, draw_run): for each pass (JBI_VK_BINS
        apiece, the 1x pass's first) the entries of each bin and the bins
        with any, in the order first used, bin_nused of them; each record's
@@ -332,6 +345,18 @@ static inline int jbi_vk_zwin(const jbi_vk *s)
 {
     return s->zpaused ? 0 : s->zwin;
 }
+
+/* vk.c: save the queued primitives' palette slots in scratch. */
+void jbi_vk_low_palette(jbi_vk *s, int slot, int n);
+
+/* draw.c: the exact 1x pass above 1x. Keep the policy's primitives
+   until a flush, draw the displayed pass and retain 1x commands
+   where possible. Finish those before touching the pixels they
+   need or produce. */
+void jbi_vk_finish_low(jbi_vk *s);
+void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot);
+void jbi_vk_release_high(jbi_vk *s);
+void jbi_vk_low_access(jbi_vk *s, int x, int y, int w, int h, int write);
 
 /* batch.c */
 

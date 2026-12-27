@@ -581,6 +581,8 @@ static JBI_ALWAYS_INLINE uint32_t htri_blocks(const uint32_t *rec, const blocks 
             packed[35] = (uint32_t)t.cross;
         }
     }
+    if (o == NULL) /* only packing edges */
+        return 0;
     return tri_blocks(&t.d, edges[0], edges[1], edges[2], t.my, t.cross, 1, o, out);
 }
 
@@ -776,14 +778,6 @@ static uint32_t add_rect(uint32_t *at, const jbi_prim *p, const jbi_pass *ps, in
         r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
     memcpy(at, &r, sizeof r);
     return RECT_WORDS;
-}
-
-static int tiles_meet(const jbi_tiles *a, const jbi_tiles *b)
-{
-    for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        if (a->row[r] & b->row[r])
-            return 1;
-    return 0;
 }
 
 static void tiles_add(jbi_tiles *to, const jbi_tiles *t)
@@ -1482,9 +1476,9 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
         return;
     all = writes[0];
     tiles_add(&all, &writes[1]);
-    self = tiles_meet(&reads, &all);
+    self = jbi_tiles_meet(&reads, &all);
     if (released &&
-        (self || tiles_meet(&reads, &s->queue_writes) || tiles_meet(&all, &s->queue_reads))) {
+        (self || jbi_tiles_meet(&reads, &s->queue_writes) || jbi_tiles_meet(&all, &s->queue_reads))) {
         /* Drawing the queue leaves the new records in place. They
            overlap their destination if the old queue was shorter. */
         jbi_vk_draw_queue(s);
@@ -1532,7 +1526,7 @@ int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot)
     if (slot < s->pool_hi && slot + n > s->pool_lo)
         return 1;
     jbi_tiles_mark(&clut, x, y, n, 1);
-    return tiles_meet(&clut, &s->queue_writes);
+    return jbi_tiles_meet(&clut, &s->queue_writes);
 }
 
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
@@ -1543,6 +1537,178 @@ void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
     jbi_vk_draw_queue(s); /* released draws before a change of mode */
     if (records(s, p, slot, s->recs, words, writes, &reads) > 0)
         draw_serials(s, s->recs, words);
+}
+
+/* ------------------------------------------------------------------------ */
+/*
+ * Exact 1x work above 1x (raster/defer.h)
+ *
+ * Keep the raw primitive and its palette slot at QUEUE. At FLUSH
+ * the policy's tiles tell us whether the whole queue can be drawn as
+ * independent passes. Build just the scaled records then. Often a
+ * fill covers the older frame before anything needs the 1x drawing,
+ * saving its setup, binning, staging and dispatch. The displayed pass
+ * (including depth) runs at the ordinary time.
+ *
+ * The queue allocation already has room for two maximal records per
+ * primitive. The largest packed single pass fits PASS_WORDS, plus a
+ * depth part if enabled. That leaves room at the end for twice the
+ * primitive count, one whole policy queue beside the kept commands.
+ * For a mixed queue that needs the ordinary serial and tiled paths,
+ * draw at most half a queue at once in the same record space.
+ */
+typedef struct {
+    jbi_prim p;
+    int slot;
+} Pending;
+
+enum {
+    PENDING_MAX = 2 * JBI_VK_QUEUE_MAX,
+    PASS_WORDS = HTRI_HEAD + PERSP_HEAD + 6 * 12
+};
+
+_Static_assert((int)JBI_VK_LOW_RUNS <= (int)JBI_LOW_RUNS, "palette banks");
+_Static_assert(2 * sizeof(Pending) + PASS_WORDS * 4 <= PRIM_WORDS * 4, "raw queue");
+_Static_assert((JBI_VK_QUEUE_MAX * 4) % _Alignof(Pending) == 0, "raw queue alignment");
+_Static_assert((PENDING_MAX & (PENDING_MAX - 1)) == 0, "power of two");
+_Static_assert(PASS_WORDS >= HWIDE_WORDS && PASS_WORDS >= HAFFINE_WORDS &&
+               PASS_WORDS >= TRI_WORDS && PASS_WORDS >= LINE_WORDS && PASS_WORDS >= HLINE_WORDS &&
+               PASS_WORDS >= RECT_WORDS && PASS_WORDS >= FILL_WORDS,
+               "packed pass");
+_Static_assert(2 * PASS_WORDS >= PRIM_WORDS, "half a mixed queue");
+_Static_assert((JBI_VK_LOW_RUNS + 1) * JBI_VK_POOL * 2 <= JBI_VK_SCRATCH_BYTES &&
+                   JBI_VRAM_W * JBI_MAX_SCALE * 4 <= JBI_VK_POOL * 2,
+               "palettes beyond the serial copy's row");
+
+static inline Pending *pending(jbi_vk *s)
+{
+    int words = PASS_WORDS + (s->recs_z ? 2 * ZTRI_WORDS : 0);
+
+    return (Pending *)(void *)(s->recs + JBI_VK_QUEUE_MAX * words);
+}
+
+/* Leave the first 128 KiB of scratch alone for a serial copy's
+   row. An averaged store can use all of scratch, so draws the
+   retained work first (transfer.c). Units are 16-bit entries. */
+static inline int palette_at(int i)
+{
+    return JBI_VK_POOL_ENTRIES + (i + 1) * JBI_VK_POOL;
+}
+
+void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot)
+{
+    jbi_vk_low *l = &s->low;
+    Pending *q;
+
+    if (l->history.kept + l->queued == PENDING_MAX)
+        jbi_vk_finish_low(s);
+    q = pending(s) + ((l->head + l->queued) & (PENDING_MAX - 1));
+    q->p = *p;
+    q->slot = slot;
+    jbi_low_include(&l->box, p, l->queued == 0);
+    if (slot >= 0) {
+        int end = slot + (p->depth == 4 ? 16 : 256);
+
+        l->colours = end > l->colours ? end : l->colours;
+    }
+    ++l->queued;
+}
+
+/* All hazard decisions have been made. The scaled pass needs its
+   packed edges but no tile map. At 1x the tile map is the bin list.
+   Neither pass needs to count the same primitive's reads again. */
+static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int scaled, int palette)
+{
+    const Pending *q = pending(s);
+
+    assert(!s->nrecs && !s->released && count <= JBI_VK_QUEUE_MAX);
+    for (int i = 0; i < count; ++i) {
+        const Pending *v = q + ((start + i) & (PENDING_MAX - 1));
+        int slot = v->slot < 0 ? -1 : v->slot + palette;
+        int k = s->nrecs;
+        uint32_t *rec = s->recs + s->rec_at[k];
+        uint32_t words = scaled ? record_scaled(s, &v->p, slot, rec)
+                                : record_1x(s, &v->p, slot, rec);
+
+        assert(words <= (uint32_t)(PASS_WORDS + (s->recs_z ? ZTRI_WORDS : 0)));
+        if (words == 0)
+            continue;
+        if (scaled) {
+            if (v->p.kind == JBI_PRIM_TRI)
+                htri_blocks(rec, NULL, NULL, rec);
+        } else {
+            jbi_tiles *tiles = s->rec_tiles + k;
+
+            memset(tiles, 0, sizeof *tiles);
+            if (v->p.kind == JBI_PRIM_TRI) {
+                blocks o = {1 << JBI_TILE_SHIFT, tiles, NULL};
+
+                tri1_blocks(rec, &o, rec);
+            } else
+                jbi_vk_rec_tiles(rec, 1, tiles);
+        }
+        s->rec_flags[k] = (uint8_t)(scaled ? REC_SCALED : 0);
+        s->rec_at[k + 1] = s->rec_at[k] + words;
+        ++s->nrecs;
+    }
+    jbi_vk_draw_queue(s);
+}
+
+/* Released primitives alone, even in the middle of a policy queue.
+   Each run has its own bank of palette slots in the scratch area. */
+void jbi_vk_finish_low(jbi_vk *s)
+{
+    jbi_low_history *h = &s->low.history;
+    int start = s->low.head + PENDING_MAX - h->kept;
+
+    for (int i = 0; i < h->runs; ++i) {
+        const jbi_low_run *g = h->run + i;
+
+        single_pass(s, start, g->count, 0, palette_at(g->bank));
+        start += g->count;
+    }
+    h->kept = h->runs = 0;
+}
+
+void jbi_vk_low_access(jbi_vk *s, int x, int y, int w, int h, int write)
+{
+    if (s->low.history.kept && jbi_low_touches(&s->low.history, x, y, w, h, write))
+        jbi_vk_finish_low(s);
+}
+
+void jbi_vk_release_high(jbi_vk *s)
+{
+    jbi_vk_low *l = &s->low;
+    jbi_low_history *h = &l->history;
+    const Pending *q = pending(s);
+
+    if (h->kept)
+        jbi_low_replace(h, &q[l->head].p);
+    if (!jbi_low_inside(&l->box) || jbi_tiles_meet(&s->policy.reads, &s->policy.dirty) ||
+        (uint64_t)l->colours * JBI_VK_WORK_MOVE > s->batch_work) {
+        /* This includes self-sampling on one thread. Preserve the
+           original per-primitive order of both passes, serial flags
+           and the limit on the work of a submission. */
+        jbi_vk_finish_low(s);
+        for (int k = 0; k < l->queued; ++k) {
+            const Pending *v = q + ((l->head + k) & (PENDING_MAX - 1));
+
+            if (k == JBI_VK_QUEUE_MAX / 2)
+                jbi_vk_draw_queue(s);
+            jbi_vk_queue_add(s, &v->p, v->slot, 0);
+        }
+        jbi_vk_draw_queue(s);
+    } else {
+        if (h->runs == JBI_VK_LOW_RUNS ||
+            jbi_low_conflicts(h, &s->policy.reads, &s->policy.dirty))
+            jbi_vk_finish_low(s);
+        single_pass(s, l->head, l->queued, 1, 0);
+        if (l->colours)
+            jbi_vk_low_palette(s, palette_at(h->next), l->colours);
+        jbi_low_append(h, &l->box, &s->policy, l->queued, JBI_VK_LOW_RUNS);
+        l->head = (l->head + l->queued) & (PENDING_MAX - 1);
+    }
+    l->queued = l->colours = 0;
 }
 
 /* Record k's bins (rec_blocks at its pass's shift), their ids into out,

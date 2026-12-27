@@ -47,17 +47,17 @@ static void clears(jbi_backend *b, jbi_soft *s)
     b->submit(b, &p);
     b->flush(b);
     check("unrelated store", pixel(b, 200, 197), 0);
-    check("retained", s->kept, 2);
+    check("retained", s->scaled->low.kept, 2);
     b->test->read_raw(b, JBI_PLANE_SCALED, 62, 60, 1, 1, &v);
     check("scaled already drawn", v, 31);
     b->fill(b, 16, 27, 16, 4, 2);
     b->flush(b);
-    check("complete replacement", s->kept, 1);
+    check("complete replacement", s->scaled->low.kept, 1);
     b->submit(b, &p);
     b->flush(b);
     b->fill(b, 16, 27, 16, 3, 3);
     b->flush(b);
-    check("same tile, one row short", s->kept, 3);
+    check("same tile, one row short", s->scaled->low.kept, 3);
     b->fill(b, 16, 27, 16, 4, 4);
     b->test->read_raw(b, JBI_PLANE_1X, 31, 30, 1, 1, &v);
     check("raw sees released only", v, 31);
@@ -96,20 +96,20 @@ static void textures(jbi_backend *b, jbi_soft *s)
     b->fill(b, 16, 511, 16, 1, 123);
     b->flush(b);
     b->submit(b, &p);
-    check("snapshot reads released work", s->kept, 0);
+    check("snapshot reads released work", s->scaled->low.kept, 0);
     b->flush(b);
     v = 456;
     b->load(b, 16, 511, 1, 1, &v, mask);
-    check("cached CLUT is independent", s->kept, 1);
+    check("cached CLUT is independent", s->scaled->low.kept, 1);
     b->clear_cache(b);
     q = p;
     q.clip_x0 = q.clip_x1 = q.u.rect.x = 65;
     b->submit(b, &q);
     b->flush(b);
-    check("two palettes from one address", s->kept, 2);
+    check("two palettes from one address", s->scaled->low.kept, 2);
     v = 0;
     b->load(b, 640, 0, 1, 1, &v, mask);
-    check("write to earlier texture", s->kept, 0);
+    check("write to earlier texture", s->scaled->low.kept, 0);
     check("first palette", pixel(b, 64, 32), 123);
     check("second palette", pixel(b, 65, 32), 456);
 
@@ -141,7 +141,7 @@ static void textures(jbi_backend *b, jbi_soft *s)
         r.clip_x1 = 2;
         b->submit(b, &r);
         b->flush(b);
-        check("self-sampling is immediate", s->kept, 0);
+        check("self-sampling is immediate", s->scaled->low.kept, 0);
         check("reads its own write", pixel(b, 2, 80), 12);
     }
 
@@ -157,7 +157,7 @@ static void textures(jbi_backend *b, jbi_soft *s)
         b->submit(b, &p);
     }
     b->flush(b);
-    check("palette space exhausted", s->kept, 0);
+    check("palette space exhausted", s->scaled->low.kept, 0);
     for (int i = 0; i <= JBI_SOFT_COLOURS / 256; ++i)
         check("overflow palette", pixel(b, 128 + i, 32), 333 + i);
 }

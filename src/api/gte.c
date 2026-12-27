@@ -19,6 +19,7 @@
  * options existed, so it draws exactly as then.
  */
 #include "api/api.h"
+#include "core/compiler.h"
 
 static int source_enabled(void *user)
 {
@@ -86,10 +87,8 @@ static int bad_register(jb_context *jb, const char *fn, int reg)
     return 1;
 }
 
-jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value)
+static JBI_NOINLINE jb_result write_other(jb_context *jb, int reg, uint32_t value)
 {
-    if (jb == NULL)
-        return JB_ERROR_INVALID_ARGUMENT;
     if (bad_register(jb, "jb_gte_write", reg))
         return JB_ERROR_INVALID_ARGUMENT;
     if (reg < 32)
@@ -97,6 +96,24 @@ jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value)
     else
         jbi_gte_write_ctrl(&jb->api->gte, reg - 32, value);
     return JB_OK;
+}
+
+jb_result JB_CALL jb_gte_write(jb_context *jb, int reg, uint32_t value)
+{
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    /* Below SXYP each write is a store with at most a change of
+       width. SZ0..3 all take the low half. Keep these ranges
+       separate so neither needs the full switch. */
+    if ((unsigned)reg < JBI_GTE_SXYP) {
+        jbi_gte_write_data(&jb->api->gte, reg, value);
+        return JB_OK;
+    }
+    if ((unsigned)reg - JBI_GTE_SZ0 <= JBI_GTE_SZ3 - JBI_GTE_SZ0) {
+        jbi_gte_write_data(&jb->api->gte, reg, value);
+        return JB_OK;
+    }
+    return write_other(jb, reg, value);
 }
 
 uint32_t JB_CALL jb_gte_read(jb_context *jb, int reg)

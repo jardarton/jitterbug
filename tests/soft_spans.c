@@ -215,7 +215,7 @@ static int run(int n, int count, const uint16_t *vram1x)
     int short_rows = (n == 1 ? 17 : 33) * 32;
 
     int direct = count + extra + short_rows + 768;
-    int sprites = direct + (n > 1 ? 192 : 0);
+    int sprites = direct + (n > 1 ? 320 : 0);
     int affine = sprites + 512;
     int end = affine + (n == 1 ? 49 * 32 : 0);
     for (t = 0; t < end && failures < 10; ++t) {
@@ -338,7 +338,12 @@ static int run(int n, int count, const uint16_t *vram1x)
             p.u.rect.u = p.flip_x ? (255 + clip) & 255 : 240 - clip;
             p.u.rect.v = 255;
         } else if (t >= direct) {
-            span = 8;
+            /* Cover the regular eight-pixel row and the other segment
+               lengths in the portable perspective loop. */
+            static const int lengths[] = {2, 4, 16, 64};
+            int extra_span = t - direct - 192;
+
+            span = extra_span < 0 ? 8 : lengths[extra_span / 32];
             random_tri(&p, x, y, w, h, 1);
             p.depth = 15;
             p.flags = (uint8_t)(JBI_F_GOURAUD | JBI_F_TEXTURED | (t & 1 ? JBI_F_PERSP : 0) |

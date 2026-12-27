@@ -132,7 +132,7 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
     /* A replicated page needs only floor(u) and floor(v). This
        also permits scales whose sub-texels cannot be extracted
        by a shift. */
-    int sub = c->depth == 15 && !c->replicated;
+    int sub = persp_sub(c);
     int sh = sub ? 8 - __builtin_ctz((unsigned)c->scale) : 8;
     wide_Planes64 base;
     wide_Values lo = wide_limits(pp->lo, 5), hi = wide_limits(pp->hi, 5);
@@ -212,7 +212,7 @@ static WIDE JBI_ALWAYS_INLINE int batch_start(const jbi_vspan *c, const jbi_pers
                                               int x0, int x1, uint32_t *zrow, int share)
 {
     if (x1 - x0 > 128 && pp->span == 8 && pp->count == 5 && !(c->tpx & 1) &&
-        (c->depth != 15 || c->replicated || !(c->scale & (c->scale - 1))) &&
+        (!persp_sub(c) || !(c->scale & (c->scale - 1))) &&
         __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma")) {
         int end = x0 + ((x1 - 1 - x0) & ~63);
 

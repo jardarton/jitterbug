@@ -611,7 +611,7 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
 {
     jbi_i128 row[JBI_PERSP_ATTRS + 1], pt[JBI_PERSP_ATTRS + 1], w;
     jbi_vbuf b;
-    int n, sub = span == 8 && c->depth == 15;
+    int n, sub = span == 8 && persp_sub(c);
     NAME(Values) lo = NAME(limits)(pp->lo, count), hi = NAME(limits)(pp->hi, count), q;
     NAME(Planes) p, d;
     NAME(Planes64) small;

@@ -1099,6 +1099,14 @@ static JBI_ALWAYS_INLINE jbi_v16 values8(jbi_v64 p, jbi_v64 two, int eight, int 
     return frac == JBI_REC_HF ? jbi_v16_top40(p, q, r, t) : jbi_v16_top32(p, q, r, t);
 }
 
+/* Multiplication by the scale follows interpolation. On an unchanged
+   page floor(floor(n u) / n) is just floor(u), even in the last,
+   shortened segment. Use the ordinary 1x fetch there too. */
+static JBI_ALWAYS_INLINE int persp_sub(const jbi_vspan *c)
+{
+    return c->depth == 15 && !c->replicated;
+}
+
 /* Write each segment directly into the chunk. For spans of two
    or four, the next store replaces the spare lanes. A final store
    has room in jbi_vbuf. Only fetch texels for the pixels in hand. */
@@ -1106,7 +1114,7 @@ static JBI_ALWAYS_INLINE void persp_values(const jbi_vspan *c, jbi_vbuf *b, Segm
                                            const jbi_persp *pp, int x, int n, int x1,
                                            const int eight, const int frac, const int pairs)
 {
-    const int hires15 = frac == JBI_REC_HF && c->depth == 15;
+    const int hires15 = frac == JBI_REC_HF && persp_sub(c);
     const int len = eight ? 8 : pp->span;
     int i, k;
 
@@ -1168,7 +1176,7 @@ static JBI_ALWAYS_INLINE void persp_row(const jbi_vspan *c, const jbi_persp *pp,
             persp_values(c, &b, &s, pp, x0, n, x1, 1, frac, pairs);
         else
             persp_values(c, &b, &s, pp, x0, n, x1, 0, frac, pairs);
-        if (!(frac == JBI_REC_HF && c->depth == 15))
+        if (!(frac == JBI_REC_HF && persp_sub(c)))
             fetch(c, b.uv, b.texel, n);
         c->shade(c, &b, b.texel, row, zrow, y / c->scale, x0, n);
     }

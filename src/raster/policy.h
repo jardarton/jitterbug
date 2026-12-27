@@ -145,11 +145,13 @@ typedef struct jbi_tiles {
 
 static inline int jbi_tiles_meet(const jbi_tiles *a, const jbi_tiles *b)
 {
-    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
-        if (a->row[r] & b->row[r])
-            return 1;
-    }
-    return 0;
+    uint32_t hit = 0;
+
+    /* Most hazard checks find no overlap. Reduce all sixteen
+       rows together so the compiler can test several at a time. */
+    for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        hit |= a->row[r] & b->row[r];
+    return hit != 0;
 }
 
 /* Adds the tiles of the 1x rectangle, which may wrap at the VRAM edges;

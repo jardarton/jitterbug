@@ -4872,6 +4872,61 @@ static void test_persp_segments(void)
 }
 
 /*
+ * Slide short and long spans across the boundary between two parts
+ * of a scaled row. A different lane can own a pixel in successive
+ * records. Blends and mask tests read the preceding colour, and the
+ * last opaque writer determines the depth, even across that handoff.
+ */
+static void test_persp_owners(void)
+{
+    enum { W = 64, H = 24, N = 3 };
+    static uint32_t za[W * H * N * N], zb[W * H * N * N];
+    static const int uv[6] = {6, 0, 250, 0, 73, 0};
+    static const uint16_t texels[] = {0, 0x7c00, 0x801f, 0xf800, 0x1234, 0x83e0, 0x1f, 0x3e0};
+
+    if (!both_scale(N, 1) || soft->depth(soft, W - 7) != JBI_CREATE_OK ||
+        vk->depth(vk, W - 7) != JBI_CREATE_OK) {
+        fail("perspective owners: no depth plane");
+    } else {
+        int written = 0;
+
+        both_load(768, 256, 8, 1, texels, mask_of(0, 0));
+        both_fill(0, 0, W, H, 0x4210);
+        for (int i = 0; i < 96; ++i) {
+            int x = i * 13 % 37, w = 1 + i * 7 % 31;
+            int v[6] = {x, 0, x + w, 1, x + w / 2, 2 + i * 11 % (H - 1)};
+            jbi_prim p;
+
+            tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_PERSP | JBI_F_DEPTH);
+            p.tex.and_x = 7;
+            p.tex.and_y = 0;
+            p.clip_x1 = W - 1;
+            if (i % 3 == 1)
+                p.flags |= JBI_F_SEMI;
+            p.semi_mode = (uint8_t)(i & 3);
+            p.check_mask = i % 5 == 2;
+            p.zmode = JBI_Z_VERTS;
+            for (int k = 0; k < 3; ++k)
+                p.zq[k] = p.u.tri.z[k] = 50 + 13 * i + 79 * k;
+            both_submit(&p);
+        }
+        compare_flushed("perspective owners: colours");
+        soft->depth_scanout(soft, 0, 0, W, H, za);
+        vk->depth_scanout(vk, 0, 0, W, H, zb);
+        ++checks;
+        for (size_t i = 0; i < W * H * N * N; ++i)
+            written |= za[i] != JBI_DEPTH_FAR;
+        if (!written)
+            fail("perspective owners: no depths written");
+        if (memcmp(za, zb, sizeof za) != 0)
+            fail("perspective owners: depths differ");
+    }
+    soft->depth(soft, 0);
+    vk->depth(vk, 0);
+    both_scale(1, 1);
+}
+
+/*
  * The perspective-correct values' divisions (src/vk/shaders/persp.glsl:
  * estimates and exact corrections, with no 64-bit division) at the edges
  * a pixel can show, against soft, at 1x and every scale from 2x to 8x, at
@@ -8076,6 +8131,7 @@ int main(int argc, char **argv)
         PART(test_scaled_routes());
         PART(test_scaled_spans());
         PART(test_persp_segments());
+        PART(test_persp_owners());
         PART(test_persp_divisions());
         PART(test_persp_pipelines());
     }

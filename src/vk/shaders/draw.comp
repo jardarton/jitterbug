@@ -16,11 +16,12 @@
 // covers 32 * PART pixels, one part of a row per invocation. With p
 // parts a row (a power of two), invocation i of workgroup (x, y) owns
 // PART pixels from column PART (i & (p - 1)) of row y (32 / p) + i / p
-// in the bin at header x. It keeps the part's words while it applies the
-// bin's records to them in order, and writes back those that changed
-// (all words when a fill gave them their initial values). One owner
-// per word, so the records' order is the order of every pixel's
-// writes, its semi-transparency and its mask check, with no atomics.
+// in the bin at header x. It loads the part, and writes back the words
+// that changed (all words when a fill gave them their initial values).
+// For a scaled perspective triangle, pairs of adjacent invocations
+// can share the drawing of their two parts (PAIRED, apply_htri).
+// A single invocation draws each pixel of a record. Records are
+// applied in order, including semi-transparency and mask checks.
 // Texels and CLUTs come from tiles no record of the dispatch writes (the
 // queue policy's hazards, and draw.c's for released draws), so no
 // invocation reads a word another writes. (Only shifts and multiplies
@@ -179,19 +180,19 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 // not a constant, and a GPU's driver keeps a small array in registers and
 // reads one entry by selecting among all elements (radv: a run of
 // conditional moves for every read and write), where workgroup memory is
-// one load or store. Pixel i of invocation l is word i GROUP + l, so that
-// a wave's invocations, which index the same i, read consecutive words.
-// Up to 4 KiB, within the 16 KiB every Vulkan device gives a
-// workgroup (maxComputeSharedMemorySize). Each invocation reads only its
-// own words (a serial dispatch's invocation 0 alone), so no barrier is
-// needed. Without PX_SHARED (a CPU device: shaders.c), the arrays px and
+// one load or store. Usually pixel i of invocation l is word i GROUP + l
+// so a wave reads consecutive words. PAIRED keeps a row contiguous so
+// that the boundary between two parts can move for each triangle.
+// Up to 4 KiB within maxComputeSharedMemorySize. Only PAIRED needs
+// barriers (main). Without PX_SHARED (a CPU device: shaders.c), the arrays px and
 // zpx; either way the same values, and the other's storage is compiled
 // out.
 //
 // With workgroup storage a scaled perspective invocation can hold
 // sixteen pixels. It reuses more endpoints on a long run. Serial
 // dispatches are still cut in units of eight by draw.c.
-const uint PART_SHIFT = SCALED && PERSP && PX_SHARED ? 4u : 3u;
+const bool PAIRED = SCALED && PERSP && PX_SHARED;
+const uint PART_SHIFT = PAIRED ? 4u : 3u;
 const uint PART = 1u << PART_SHIFT;
 shared uint px_shared[PART * GROUP];
 uint px[PART];
@@ -209,15 +210,24 @@ int part_width()
     return px_serial ? 8 : int(PART);
 }
 
+// i is relative to the invocation's original x0. With PAIRED, adding a
+// negative offset as uint wraps back to a pixel in the preceding part.
+uint px_index(uint i)
+{
+    uint lane = gl_LocalInvocationID.x;
+
+    return PAIRED ? lane * PART + i : i * GROUP + lane;
+}
+
 uint px_get(uint i)
 {
-    return PX_SHARED ? px_shared[i * GROUP + gl_LocalInvocationID.x] : px[i];
+    return PX_SHARED ? px_shared[px_index(i)] : px[i];
 }
 
 void px_set(uint i, uint p)
 {
     if (PX_SHARED)
-        px_shared[i * GROUP + gl_LocalInvocationID.x] = p;
+        px_shared[px_index(i)] = p;
     else
         px[i] = p;
 }
@@ -395,10 +405,10 @@ uint tri_depth(uint base, uint mode)
 // Pixel i of px gets depth bits z (only where DEPTH: callers test it).
 void zput(uint i, uint z)
 {
-    // No other invocation writes this pixel. With sixteen pixels
-    // per lane, storing directly saves the registers needed to flush
-    // the larger depth array (128 down to 80 on radv).
-    if (PART == 16u || px_serial) {
+    // With sixteen pixels per lane, storing directly saves the registers
+    // needed to flush the larger depth array (128 down to 80 on radv).
+    // The next record may give the pixel to the other lane (main).
+    if (PAIRED || px_serial) {
         depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
         return;
     }
@@ -1066,8 +1076,21 @@ void main()
             px_set(2u * i + 1u, half_of(words[i], 1u));
         }
     }
-    for (uint n = uint(filled); n < count; ++n)
+    // A pair can divide its row differently for each triangle. Make the
+    // preceding record's shared colours visible and order its depth
+    // stores before the next record. The loop bounds come from the bin
+    // and its first record, identical for the whole workgroup. After the
+    // last record only shared colours pass back to the original owners.
+    for (uint n = uint(filled); n < count; ++n) {
+        if (PAIRED) {
+            if (DEPTH)
+                groupMemoryBarrier();
+            barrier();
+        }
         apply(pc.recs + staging[pc.index + first + n], y, x0);
+    }
+    if (PAIRED)
+        barrier();
     for (uint i = 0u; i < PART / 2u; ++i) {
         uint w = px_get(2u * i) | px_get(2u * i + 1u) << 16;
 

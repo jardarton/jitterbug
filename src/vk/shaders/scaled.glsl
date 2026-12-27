@@ -269,7 +269,8 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
     }
 }
 
-// The scaled triangle at word base on row y, over the part starting at x0.
+// The scaled triangle at word base on row y, over the part starting at x0
+// or a share of a pair of parts.
 // Affine: store_affine (draw.c) leaves RM_Q16 set where the scaled
 // values, including sub-texels, can be stepped exactly in 32 bits.
 // Otherwise use the original 128-bit planes, also used for FORCE_WIDE.
@@ -278,15 +279,35 @@ void apply_htri(uint base, int y, int x0)
 {
     int xl, xr;
 
-    // The whole part outside the record's columns, which hold every
-    // span: nothing to draw, and no span to find.
-    if (x0 > rec_int(base, 4u) || x0 + part_width() <= rec_int(base, 2u))
+    // Two adjacent sixteen-pixel parts in a bin always belong to
+    // the same workgroup. Share their covered interval, preserving
+    // the original xl and xr that anchor the perspective segments.
+    bool pair = PAIRED && !px_serial && (staging[base + 1u] & RM_PERSP) != 0u;
+    int origin = pair ? x0 & ~31 : x0;
+    int end = origin + (pair ? 32 : part_width());
+
+    if (origin > rec_int(base, 4u) || end <= rec_int(base, 2u))
         return;
     if (!htri_span(base, y, xl, xr))
         return;
-    int lo = max(xl, x0), hi = min(xr, x0 + part_width());
+    int lo = max(xl, origin), hi = min(xr, end);
     if (lo >= hi)
         return;
+    if (pair) {
+        // Split between whole segments to avoid evaluating the same
+        // segment twice. When just one intersects, share its pixels.
+        // Both lanes find the same cut, even at a clipped edge.
+        int first = int((uint(lo - xl) * pc.span_rcp) >> 19);
+        int last = int((uint(hi - 1 - xl) * pc.span_rcp) >> 19);
+        int cut = first == last ? (lo + hi) >> 1 : xl + ((first + last + 1) >> 1) * pc.span;
+
+        if (x0 == origin)
+            hi = cut;
+        else
+            lo = cut;
+        if (lo >= hi)
+            return;
+    }
 
     int n = int(pc.n);
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];

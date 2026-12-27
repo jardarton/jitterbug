@@ -357,11 +357,22 @@ static void widen_band(void *ctx, int worker, int first, int count)
             widen555_mask(src, dst, rows);
         return;
     }
-    for (k = 0; k < rows; ++k, src += j->src_pitch, dst += j->dst_pitch) {
+    for (k = 0; k < rows; ++k) {
+        const uint8_t *from = src + k * j->src_pitch;
+        uint8_t *to = dst + k * j->dst_pitch;
+
+#ifdef WIDEN_X86
+        /* At VRAM stride each row starts a new stream. Bring in the
+           displayed part two rows ahead, especially useful just after
+           the integrated GPU has written it. Stay inside this band. */
+        if (k + 2 < rows)
+            for (size_t x = 0; x < j->n; x += 32)
+                __builtin_prefetch(from + 2 * j->src_pitch + 2 * x);
+#endif
         if (j->opaque)
-            widen555_opaque(src, dst, j->n);
+            widen555_opaque(from, to, j->n);
         else
-            widen555_mask(src, dst, j->n);
+            widen555_mask(from, to, j->n);
     }
 }
 

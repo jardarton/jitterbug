@@ -19,7 +19,9 @@
 #include "vram.glsl"
 #include "bindings.glsl"
 
-layout(local_size_x = 128) in;
+// A 4-bit CLUT fills just eight words. Let a smaller group copy
+// the 128 words of an 8-bit CLUT in two iterations.
+layout(local_size_x = 64) in;
 
 layout(set = 0, binding = 1, std430) buffer Pool { uint pool[]; };
 

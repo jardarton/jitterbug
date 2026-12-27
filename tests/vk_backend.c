@@ -2368,6 +2368,15 @@ static void snapshot_runs(int n, int threads)
                  (unsigned long long)(st1.snapshot_dispatches - st0.snapshot_dispatches));
         fail(what);
     }
+    /* The decoder normally supplies aligned CLUTs. An odd source
+       exercises both iterations of the half-word copy across a wrap. */
+    palette(pal, 256, 39);
+    both_load(1023, 313, 256, 1, pal, mask_of(0, 0));
+    if (!pool_from_start("snapshot runs: an odd CLUT"))
+        return;
+    clut_nothing(8, 1023, 313);
+    check_pool(0, pal, 256, "the full 8-bit CLUT beginning at the last pixel");
+
     if (!pool_from_start("snapshot runs: a load"))
         return;
     clut_nothing(8, 512, 320); /* slot 0, held */

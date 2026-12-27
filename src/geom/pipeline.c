@@ -1844,11 +1844,13 @@ static int face_outputs(const jbi_geom_draw *d, jbi_geom_placed *const *t, int n
  * A polygon through d's path (jbi_geom_face): face f of mesh m, or with fv
  * n vertices of its own in the Z order (a piece's, with in; m and f
  * unused). A face's colours, normals and texel coordinates are gathered
- * only once it is known to be drawn.
+ * only once it is known to be drawn. At each call site fv and in
+ * are either known pointers or NULL. Specialise there so ordinary
+ * faces do not branch on the subdivision paths for every vertex.
  */
-static int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m, const jb_mesh_face *f,
-                const jb_material *mat, const fvert *fv, int n, const inherit *in,
-                jbi_geom_poly out[2])
+static JBI_ALWAYS_INLINE int poly(jbi_gte *g, const jbi_geom_draw *d, const jb_mesh *m,
+                                   const jb_mesh_face *f, const jb_material *mat, const fvert *fv,
+                                   int n, const inherit *in, jbi_geom_poly out[2])
 {
     int gte = d->mode == JB_GEOMETRY_GTE, exact = 1, k;
     jbi_geom_placed *t[4] = {NULL}; /* n is 3 or 4 */

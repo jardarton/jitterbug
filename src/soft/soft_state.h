@@ -25,15 +25,12 @@ enum {
     /* Entries of the palette pool (soft.c, "The CLUT cache"): 256 8-bit
        or 4096 4-bit palettes, 128 KB. */
     JBI_SOFT_PALETTE_POOL = 65536,
-    /* With no queue the back of this allocation can hold shaded spans. */
-    JBI_SOFT_DRAW_PALETTES = 4096,
     /* Primitives the queue holds before it is drawn. */
     JBI_SOFT_QUEUE_MAX = 8192,
     JBI_SOFT_LAYERS = 64,
 };
 
 _Static_assert((int)JBI_SOFT_PALETTE_POOL >= (int)JBI_POLICY_POOL_MIN, "the policy's smallest pool");
-_Static_assert((int)JBI_SOFT_DRAW_PALETTES >= (int)JBI_POLICY_POOL_MIN, "DRAW palette capacity");
 
 typedef struct {
     uint16_t *pixels;
@@ -45,28 +42,6 @@ typedef struct {
     int active, scale;
     uint16_t palette[256]; /* the cached palette (the policy keeps the rest) */
 } jbi_soft_checkpoint;
-
-/* Large, repeated triangles (reuse.c). Pixel rows borrow unused
-   storage from the queue or the palette pool. A worker only
-   receives the spans to save after drawing or to copy back in place. */
-enum { JBI_SOFT_REPEATS = 4 };
-typedef struct {
-    jbi_prim key;
-    int seen, saved;
-    int offset, bytes;
-    int y, rows, partial, depth;
-} jbi_repeat;
-
-typedef struct {
-    jbi_repeat entry[JBI_SOFT_REPEATS];
-    int bank;
-    int recent, victim; /* DRAW mode: next key and next image to replace */
-} jbi_repeat_cache;
-
-typedef struct {
-    unsigned char *data;
-    int index, y, rows, partial, depth, save;
-} jbi_repeat_job;
 
 /* Above 1x a second bank makes the queue a ring. One bank can
    still take a full policy queue while the other holds earlier
@@ -123,7 +98,6 @@ struct jbi_soft {
     /* The palette pool, JBI_SOFT_PALETTE_POOL entries: the policy's slots,
        into which queued primitives point (jbi_tex_source.clut). */
     uint16_t *palettes;
-    jbi_repeat_cache cache;
 
     /* Rasterising workers beyond the caller, created on demand. */
     jbi_pool *pool;
@@ -181,12 +155,6 @@ void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h);
 uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y);
 /* A consecutive run of such pixels into a separate buffer. */
 void jbi_soft_average_row(const jbi_soft *s, int x, int y, int w, uint16_t *dst);
-
-/* reuse.c: selected draws at 1x or in an independent scaled pass. */
-int jbi_soft_repeat_1x(jbi_soft *s, const jbi_rows *rows, const jbi_prim *p);
-int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs);
-void jbi_soft_repeat(const jbi_soft *s, const jbi_rows *rows, const jbi_prim *p,
-                     const jbi_repeat_job *job);
 
 /* transfer.c: expand a consecutive run into n scaled VRAM rows. */
 void jbi_soft_expand_row(uint16_t *dst, const uint16_t *src, int w, int n);

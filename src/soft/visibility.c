@@ -9,19 +9,15 @@ static unsigned char *scratch(const jbi_soft *s, size_t *space)
 {
     int left = JBI_SOFT_RING - s->scaled->low.kept;
     int pos = (s->head + s->queued) & (JBI_SOFT_RING - 1);
-    int reserved = -1;
     unsigned char *best = NULL;
 
-    for (int i = 0; i < JBI_SOFT_REPEATS; ++i)
-        if (s->cache.entry[i].saved)
-            reserved = s->cache.bank;
     *space = 0;
     while (left) {
         int count = JBI_SOFT_QUEUE_MAX - pos % JBI_SOFT_QUEUE_MAX;
 
         if (count > left)
             count = left;
-        if (pos / JBI_SOFT_QUEUE_MAX != reserved && (size_t)count * sizeof(jbi_prim) > *space) {
+        if ((size_t)count * sizeof(jbi_prim) > *space) {
             *space = (size_t)count * sizeof(jbi_prim);
             best = (unsigned char *)jbi_soft_entry(s, pos);
         }

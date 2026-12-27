@@ -128,10 +128,10 @@ static void forget_area(jbi_vk *s, int x, int y, int w, int h)
         uint64_t right = UINT64_MAX >> (63 - (x + w - 1) / 16);
 
         s->opaque.clut[y] &= ~(left & right);
+        s->opaque.fresh = s->opaque.end = 0;
         jbi_vk_forget_direct(s, &t);
     } else
         jbi_vk_forget_opacity(s, &t);
-    jbi_vk_reuse_changed(s, &t, h == 1 ? y : -1);
 }
 
 static void loaded_tiles(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src, jbi_mask mask)
@@ -224,7 +224,6 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
         stage_loads(s, target, x, y + j, w, rows, src + (size_t)j * w, none);
     }
     memset(&s->opaque, 0, sizeof s->opaque);
-    memset(&s->reuse, 0, sizeof s->reuse);
 }
 
 /* ------------------------------------------------------------------------ */

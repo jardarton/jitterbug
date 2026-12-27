@@ -391,8 +391,6 @@ typedef struct {
     int start, count;
     int mode;
     int bands; /* workers sharing the rows: s->threads, or 1 */
-    int repeats;
-    const jbi_repeat_job *repeat;
 } FlushJob;
 
 /* A direct texture whose whole window is still replicated. Only
@@ -417,7 +415,7 @@ static void run_worker(void *ctx, int index)
     jbi_rows lo = {BAND_SHIFT, job->bands, index};
     jbi_rows hi = {BAND_SHIFT, job->bands, index};
     jbi_hires target = s->hires;
-    int n = s->scale, i, next = 0;
+    int n = s->scale, i;
     const unsigned char *visible = NULL;
 
     /* Each job can identify hidden rows in its own bands without
@@ -427,10 +425,6 @@ static void run_worker(void *ctx, int index)
     for (i = 0; i < job->count; ++i) {
         const jbi_prim *p = jbi_soft_entry(s, job->start + i);
 
-        if (next < job->repeats && job->repeat[next].index == i) {
-            jbi_soft_repeat(s, &hi, p, job->repeat + next++);
-            continue;
-        }
         if ((job->mode == LOW || job->mode == BOTH ||
              (job->mode == FILLS && p->kind == JBI_PRIM_FILL)) &&
             jbi_rows_touch(&lo, p->row0, p->row1))
@@ -463,13 +457,7 @@ static void run_worker(void *ctx, int index)
 static void dispatch(jbi_soft *s, int start, int count, int bands, int mode)
 {
     jbi_target target;
-    jbi_repeat_job repeat[JBI_SOFT_REPEATS];
-    FlushJob job = {s, &s->target, start, count, mode, bands, 0, repeat};
-
-    /* The policy releases feedback separately, with one band.
-       A 1x pass shared between workers has disjoint reads and writes. */
-    if (mode == HIGH || (!s->scaled && bands > 1 && !s->raw && !s->checkpoint.active))
-        job.repeats = jbi_soft_repeats(s, start, count, repeat);
+    FlushJob job = {s, &s->target, start, count, mode, bands};
 
     if (mode == LOW) {
         target = s->target;
@@ -702,27 +690,10 @@ static void enqueue(jbi_soft *s, const jbi_policy_event *e)
        preceding 1x work is finished. */
     if (s->scaled && s->queued + s->scaled->low.kept == JBI_SOFT_RING)
         finish_low(s);
-    /* Invalidate saved spans before writing a command over them. */
-    if (s->scaled) {
-        int index = (s->head + s->queued) & (JBI_SOFT_RING - 1);
-        if (index / JBI_SOFT_QUEUE_MAX == s->cache.bank)
-            s->cache.bank = -1;
-    } else if (s->queued == JBI_SOFT_QUEUE_MAX / 2)
-        s->cache.bank = -1;
     q = jbi_soft_entry(s, s->head + s->queued++);
 
     *q = *e->prim;
     q->tex.clut = e->slot >= 0 ? s->palettes + e->slot : NULL;
-}
-
-/* A DRAW with its palette already bound. A live palette can change
-   during the draw, so only consider snapshots for reuse. */
-static void draw_bound(jbi_soft *s, const jbi_rows *rows, const jbi_prim *p)
-{
-    if (p->kind == JBI_PRIM_TRI && p->row1 - p->row0 >= 63 && p->tex.clut &&
-        jbi_soft_repeat_1x(s, rows, p))
-        return;
-    jbi_raster_prim(p, rows, &s->target);
 }
 
 /* No policy queue (one thread at 1x). A short run of large draws
@@ -753,7 +724,7 @@ static void finish_draws(void *user)
         }
     }
     for (int i = skip; i < s->held; ++i)
-        draw_bound(s, &all, s->layers + i);
+        jbi_raster_prim(s->layers + i, &all, &s->target);
     s->held = 0;
 }
 
@@ -789,7 +760,7 @@ static void draw_now(jbi_soft *s, const jbi_prim *p, int slot)
     }
     one = *p;
     one.tex.clut = s->palettes + slot;
-    draw_bound(s, &all, &one);
+    jbi_raster_prim(&one, &all, &s->target);
 }
 
 /* The CLUT's entries as the 1x VRAM holds them now, wrapping at x = 1024. */
@@ -889,23 +860,11 @@ static void soft_clear_cache(jbi_backend *b)
     jbi_policy_clear_cache(&((jbi_soft *)b)->policy);
 }
 
-static void reset_repeats(jbi_soft *s)
-{
-    memset(&s->cache, 0, sizeof s->cache);
-    s->cache.bank = -1;
-}
-
 /* The policy's mode for this configuration (src/raster/policy.h): a queue
    unless one thread draws at 1x, and self-sampling primitives drawn alone
    when the queue's rows are shared between threads. */
 static void set_mode(jbi_soft *s)
 {
-    /* A queue has just been flushed, leaving only the current palette
-       at slot zero. On returning to a queue, set_mode moves it back
-       there from anywhere in the smaller DRAW pool. */
-    reset_repeats(s);
-    s->policy.pool_size = s->queue ? JBI_SOFT_PALETTE_POOL : JBI_SOFT_DRAW_PALETTES;
-    assert(s->policy.pool_used <= s->policy.pool_size);
     jbi_policy_set_mode(&s->policy, s->queue != NULL ? JBI_SOFT_QUEUE_MAX : 0, s->threads > 1,
                         s->hvram != NULL);
 }
@@ -1017,7 +976,6 @@ static int soft_depth(jbi_backend *b, int width)
     }
     jbi_free(&s->alloc, s->zplane);
     s->zplane = z;
-    reset_repeats(s);
     s->zwin = width > 0 ? width : 0;
     s->zscale = s->scale;
     zbind(s);

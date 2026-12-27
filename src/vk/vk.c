@@ -748,7 +748,7 @@ static void vk_event(void *user, const jbi_policy_event *e)
            released (the policy's queue is empty). */
         jbi_vk_finish_low(s);
         jbi_vk_draw_alone(s, e->prim, e->slot);
-        jbi_vk_forget(s, e->tiles);
+        jbi_vk_forget_opacity(s, e->tiles);
         break;
     case JBI_POLICY_DRAW:
         /* Released at once, drawn before anything else is recorded
@@ -765,12 +765,12 @@ static void vk_event(void *user, const jbi_policy_event *e)
         snapshot(s, e);
         /* Captured after any preceding draws. A later write may
            leave the captured palette different from VRAM. */
-        if (e->slot != s->reuse.end)
-            s->reuse.fresh = e->slot;
-        s->reuse.end = e->slot + e->n;
+        if (e->slot != s->opaque.end)
+            s->opaque.fresh = e->slot;
+        s->opaque.end = e->slot + e->n;
         break;
     case JBI_POLICY_PALETTE_MOVE:
-        s->reuse.fresh = s->reuse.end = 0;
+        s->opaque.fresh = s->opaque.end = 0;
         pool_copy(s, e->from, JBI_VK_POOL_SCRATCH, e->n);
         pool_copy(s, JBI_VK_POOL_SCRATCH, e->slot, e->n);
         break;
@@ -778,13 +778,13 @@ static void vk_event(void *user, const jbi_policy_event *e)
         pool_copy(s, e->slot, JBI_VK_POOL_SAVED, e->n);
         break;
     case JBI_POLICY_PALETTE_RESTORE:
-        s->reuse.fresh = s->reuse.end = 0;
+        s->opaque.fresh = s->opaque.end = 0;
         pool_copy(s, JBI_VK_POOL_SAVED, e->slot, e->n);
         break;
     case JBI_POLICY_RESOLVE:
         /* After the queue is drawn (the policy flushes first). */
         jbi_vk_scaled_resolve(s, e->tiles);
-        jbi_vk_forget(s, e->tiles);
+        jbi_vk_forget_opacity(s, e->tiles);
         break;
     default: /* STALE: only the policy keeps stale tiles */
         break;
@@ -877,7 +877,6 @@ static void vk_checkpoint_rollback(jbi_backend *b)
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; the checkpoint was not "
                             "rolled back");
     memset(&s->opaque, 0, sizeof s->opaque);
-    memset(&s->reuse, 0, sizeof s->reuse);
     s->zpaused = 0;
 }
 
@@ -1059,7 +1058,6 @@ static int vk_depth(jbi_backend *b, int width)
         if (jbi_vk_queue_depth(s, 1) != JBI_VK_OK)
             return JBI_CREATE_NO_MEMORY;
     }
-    memset(&s->reuse, 0, sizeof s->reuse);
     r = pool_resize(s, width > 0 ? width : 0, s->scale);
     /* The room as depth export now is (nothing is queued): without depth
        parts once it is off, or was refused. */
@@ -1082,7 +1080,6 @@ static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
 
     jbi_policy_configure(&s->policy);
     memset(&s->opaque, 0, sizeof s->opaque);
-    memset(&s->reuse, 0, sizeof s->reuse);
     jbi_vk_finish_low(s);
     s->threads = threads_for(threads);
     s->dither = dither;
@@ -1283,7 +1280,6 @@ static void test_replicate(jbi_backend *b)
     jbi_vk_finish_low(s);
     jbi_vk_scaled_replicate(s);
     memset(&s->opaque, 0, sizeof s->opaque);
-    memset(&s->reuse, 0, sizeof s->reuse);
 }
 
 static void test_depth_size(const jbi_backend *b, int *width, int *height)

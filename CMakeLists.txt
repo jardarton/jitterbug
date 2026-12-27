@@ -253,7 +253,6 @@ add_library(jb_internal OBJECT
   src/raster/setup.c
   src/soft/raster.c
   src/soft/raster_hires.c
-  src/soft/reuse.c
   src/soft/scanout.c
   src/soft/soft.c
   src/soft/transfer.c
@@ -479,7 +478,6 @@ if(JB_HAVE_VULKAN)
     src/vk/dynlib.c
     src/vk/entry.c
     src/vk/loader.c
-    src/vk/reuse.c
     src/vk/scaled.c
     src/vk/shaders.c
     src/vk/transfer.c

@@ -847,8 +847,6 @@ jb_seed_test(queue_policy queue_policy.c)
 jb_seed_test(soft_deferred soft_deferred.c)
 # soft_transfer: scaling and moving rows in the software backend.
 jb_seed_test(soft_transfer soft_transfer.c)
-# soft_reuse: shaded backgrounds, changed sources and command bank wraps.
-jb_seed_test(soft_reuse soft_reuse.c)
 # soft_visibility: hidden scaled rows, palette and depth conditions.
 jb_seed_test(soft_visibility soft_visibility.c)
 

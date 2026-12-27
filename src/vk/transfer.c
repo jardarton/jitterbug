@@ -326,7 +326,7 @@ static uint32_t rows_fit(uint32_t n)
  * run, whole rows from the readback buffer's start; NULL once the device
  * failed. Waits.
  */
-static const uint32_t *read_rows(jbi_vk *s, int plane, uint32_t y, uint32_t h)
+static const uint8_t *read_rows(jbi_vk *s, int plane, uint32_t y, uint32_t h)
 {
     uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n;
     VkDeviceSize row = (VkDeviceSize)JBI_VRAM_W * 2 * n;
@@ -347,8 +347,6 @@ static const uint32_t *read_rows(jbi_vk *s, int plane, uint32_t y, uint32_t h)
                : NULL;
 }
 
-static uint16_t pixel(const uint32_t *row, uint32_t x);
-
 /* Tests (vk.h): n palette-pool entries from entry `at`, after the
    recorded work; the queue stays queued. */
 int jbi_vk_read_pool(jbi_vk *s, int at, int n, uint16_t *dst)
@@ -362,17 +360,29 @@ int jbi_vk_read_pool(jbi_vk *s, int at, int n, uint16_t *dst)
     region.size = (VkDeviceSize)n * 2;
     if (!jbi_vk_readback(s, s->pool.buf, 1, &region, region.size))
         return 0;
-    /* Entry at + i was copied to byte 2i: the half i & 1 of word i / 2, as
-       the device wrote it. */
-    for (int i = 0; i < n; ++i)
-        dst[i] = pixel(s->readback.map, (uint32_t)i);
+    memcpy(dst, s->readback.map, (size_t)n * sizeof *dst);
     return 1;
 }
 
-/* Pixel x of a row of words. */
-static uint16_t pixel(const uint32_t *row, uint32_t x)
+/* The low half of each packed word comes first on a little-endian
+   host (core/assumptions.c). Read the bytes directly, including at
+   odd columns. Split a row once if it crosses the right edge. */
+static void unpack_rows(const uint8_t *rows, int stride, int x, int w, int h, uint16_t *dst)
 {
-    return (uint16_t)(row[x >> 1] >> ((x & 1) * 16));
+    int first = stride - x < w ? stride - x : w;
+
+    if (w == stride && x == 0) {
+        memcpy(dst, rows, (size_t)w * h * sizeof *dst);
+        return;
+    }
+    for (int j = 0; j < h; ++j) {
+        const uint8_t *row = rows + (size_t)j * stride * 2;
+
+        memcpy(dst, row + x * 2, (size_t)first * sizeof *dst);
+        if (first < w)
+            memcpy(dst + first, row, (size_t)(w - first) * sizeof *dst);
+        dst += w;
+    }
 }
 
 /* CAPTURE (backend.h, read_raw): the rectangle (inside the plane) as the
@@ -380,7 +390,7 @@ static uint16_t pixel(const uint32_t *row, uint32_t x)
    queued. In bands of rows the readback buffer holds. */
 void jbi_vk_read_raw(jbi_vk *s, int plane, int x, int y, int w, int h, uint16_t *dst)
 {
-    uint32_t n = plane_scale(s, plane), band = rows_fit(n), wpr = JBI_VK_WORDS_W * n;
+    uint32_t n = plane_scale(s, plane), band = rows_fit(n);
 
     if (plane == JBI_PLANE_1X)
         jbi_vk_finish_low(s);
@@ -388,30 +398,27 @@ void jbi_vk_read_raw(jbi_vk *s, int plane, int x, int y, int w, int h, uint16_t 
         jbi_vk_finish_clear(s);
     for (int j = 0; j < h; j += (int)band) {
         uint32_t rows = (uint32_t)(h - j) < band ? (uint32_t)(h - j) : band;
-        const uint32_t *got = read_rows(s, plane, (uint32_t)(y + j), rows);
+        const uint8_t *got = read_rows(s, plane, (uint32_t)(y + j), rows);
 
         if (got == NULL) {
             memset(dst, 0, (size_t)w * (h - j) * sizeof *dst);
             return;
         }
-        for (uint32_t r = 0; r < rows; ++r, got += wpr)
-            for (int i = 0; i < w; ++i)
-                *dst++ = pixel(got, (uint32_t)(x + i));
+        unpack_rows(got, JBI_VRAM_W * (int)n, x, w, (int)rows, dst);
+        dst += (size_t)rows * w;
     }
 }
 
 /* The 1x plane's w x h pixels from (x, y), wrapping, into dst. */
 static void store_1x_rows(jbi_vk *s, int x, int y, int w, int h, uint16_t *dst)
 {
-    const uint32_t *rows = read_rows(s, JBI_PLANE_1X, (uint32_t)y, (uint32_t)h);
+    const uint8_t *rows = read_rows(s, JBI_PLANE_1X, (uint32_t)y, (uint32_t)h);
 
     if (rows == NULL) {
         memset(dst, 0, (size_t)w * h * sizeof *dst);
         return;
     }
-    for (int j = 0; j < h; ++j, rows += JBI_VK_WORDS_W)
-        for (int i = 0; i < w; ++i)
-            *dst++ = pixel(rows, (uint32_t)(x + i) & (JBI_VRAM_W - 1));
+    unpack_rows(rows, JBI_VRAM_W, x, w, h, dst);
 }
 
 /* Above 1x, the scaled plane averaged (scaled.c), as soft's store. */

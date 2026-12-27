@@ -74,8 +74,8 @@ struct jbi_vspan {
     jbi_v16 set_mask;
     jbi_v16 tpx_lanes;     /* tpx */
     jbi_v16 inv;           /* scaled: 2^16 over the scale, rounded up */
-    jbi_vshade_fn shade;
-    jbi_vaffine_fn affine;
+    jbi_vshade_fn shade;   /* rectangles and perspective triangles */
+    jbi_vaffine_fn affine; /* affine triangles */
     jbi_vpersp_fn persp;
     uint16_t *dst;         /* the VRAM drawn to, */
     int width, scale;      /* its width, and scaled pixels to one of 1x */

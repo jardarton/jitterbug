@@ -792,10 +792,17 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
     /* Above 1x only 15-bit texels come from the VRAM drawn to. */
     if (!vspan_ok(d) || ((n == 1 || d->depth == 15) && reads_itself(d, n)))
         return 0;
-    c->shade = shade_fn(d);
-    c->affine = affine_fn(d, n);
-    if (c->shade == NULL || c->affine == NULL)
-        return 0;
+    /* Affine triangles shade inside the row function. Rectangles
+       and perspective rows shade their completed chunks separately. */
+    if (d->kind == JBI_PRIM_RECT || (d->mode & JBI_RM_PERSP)) {
+        c->shade = shade_fn(d);
+        if (!c->shade)
+            return 0;
+    } else {
+        c->affine = affine_fn(d, n);
+        if (!c->affine)
+            return 0;
+    }
     c->flat[0] = jbi_v16_set1(d->r);
     c->flat[1] = jbi_v16_set1(d->g);
     c->flat[2] = jbi_v16_set1(d->b);

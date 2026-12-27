@@ -1649,6 +1649,18 @@ static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int s
     const Pending *q = pending(s);
 
     assert(!s->nrecs && !s->released && count <= JBI_VK_QUEUE_MAX);
+    if (scaled) {
+        /* Invalidate previous pictures when the displayed pixels
+           actually change. Include the pending clear, if any. The
+           same tiles cover the matching 1x pass when drawn later. */
+        s->queue_writes = s->policy.dirty;
+        if (s->low.clear) {
+            const jbi_low_history *h = &s->low.history;
+
+            tiles_add(&s->queue_writes, &h->run[h->runs - 1].writes);
+            s->low.clear = 0;
+        }
+    }
     for (int i = 0; i < count; ++i) {
         const Pending *v = q + ((start + i) & (PENDING_MAX - 1));
         int slot = v->slot < 0 ? -1 : v->slot + palette;
@@ -1692,7 +1704,6 @@ void jbi_vk_finish_clear(jbi_vk *s)
         int at = (s->low.head + PENDING_MAX - 1) & (PENDING_MAX - 1);
 
         assert(s->low.history.kept && pending(s)[at].p.kind == JBI_PRIM_FILL);
-        s->low.clear = 0;
         single_pass(s, at, 1, 1, 0);
     }
 }
@@ -1802,7 +1813,6 @@ void jbi_vk_release_high(jbi_vk *s)
         if (l->clear) {
             int at = (l->head + PENDING_MAX - 1) & (PENDING_MAX - 1);
 
-            l->clear = 0;
             single_pass(s, at, l->queued + 1, 1, 0);
         } else if (l->queued == 1 && q[l->head].p.kind == JBI_PRIM_FILL && !s->zwin) {
             /* With depth export a standalone clear measured faster. */
@@ -1897,18 +1907,19 @@ static void bins_drop(jbi_vk *s, int scaled)
  * The dispatch of the records [first, end) of one pass whose bins' entry
  * counts are in its bin_count, the bins with any in its bin_used (draw_run;
  * each record's bins from bin_ents[bin_ent_at[k - first]]): their headers
- * at word *head_at of the open batch's staging, a bin each in the order
- * first used, then the entries (the records' word offsets from the staged
- * records, bin by bin in queue order), the records themselves from word
- * recs; *head_at moves past them. The counts are 0 again after it.
+ * at word *head_at of the open batch's staging, one for each of the
+ * first draw bins (any already drawn bins come last). Then the entries
+ * (the staged records' word offsets, bin by bin in queue order), the
+ * records themselves from word recs. Advance *head_at past the entries.
+ * The counts are 0 again afterwards.
  */
 static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t recs,
-                          uint32_t *head_at)
+                          uint32_t *head_at, uint32_t draw)
 {
     uint32_t *count = s->bin_count + (scaled ? JBI_VK_BINS : 0);
     const uint16_t *used = s->bin_used + (scaled ? JBI_VK_BINS : 0);
     uint32_t nheads = s->bin_nused[scaled], pos = 0, base = s->rec_at[first];
-    uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index = head + nheads * HEAD_WORDS;
+    uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index = head + draw * HEAD_WORDS;
     int persp = 0;
 
     if (nheads == 0)
@@ -1916,9 +1927,11 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
     for (uint32_t i = 0; i < nheads; ++i) {
         uint32_t c = count[used[i]];
 
-        *head++ = used[i];
-        *head++ = pos;
-        *head++ = c;
+        if (i < draw) {
+            *head++ = used[i];
+            *head++ = pos;
+            *head++ = c;
+        }
         count[used[i]] = pos; /* now where its next entry goes */
         pos += c;
     }
@@ -1930,8 +1943,8 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
             index[count[s->bin_ents[e]]++] = s->rec_at[k] - base;
     }
     bins_drop(s, scaled);
-    tiled_dispatch(s, scaled, persp, recs, *head_at, nheads);
-    *head_at += nheads * HEAD_WORDS + pos;
+    tiled_dispatch(s, scaled, persp, recs, *head_at, draw);
+    *head_at += draw * HEAD_WORDS + pos;
 }
 
 /*
@@ -2037,8 +2050,26 @@ static void draw_run(jbi_vk *s, int first, int end)
             first = last;
             continue;
         }
+        uint32_t draw[2] = {s->bin_nused[0], s->bin_nused[1]};
+        int scaled = s->scale > 1;
+
+        /* Only compare complete queues of the displayed pass. Do
+           this before reserving staging and work, since the entire
+           dispatch may disappear. Bound the cost for long lists. */
+        if (!first && last == s->nrecs && !s->zpaused && draw[scaled] && !draw[!scaled] &&
+            last > 1 && last <= 256 && s->recs[0] == JBI_PRIM_FILL &&
+            jbi_vk_bin_shift(s->scale) == 5) {
+            int offset = scaled ? JBI_VK_BINS : 0;
+
+            draw[scaled] = jbi_vk_reuse_bins(s, s->bin_count + offset, s->bin_used + offset,
+                                              draw[scaled]);
+            if (!draw[scaled]) {
+                bins_drop(s, scaled);
+                return;
+            }
+        }
         words = (size_t)(s->rec_at[last] - base) +
-                (size_t)(s->bin_nused[0] + s->bin_nused[1]) * HEAD_WORDS + nents;
+                (size_t)(draw[0] + draw[1]) * HEAD_WORDS + nents;
         if (!jbi_vk_reserve_work(s, words * 4, work, &off)) {
             bins_drop(s, 0);
             bins_drop(s, 1);
@@ -2046,8 +2077,8 @@ static void draw_run(jbi_vk *s, int first, int end)
         }
         memcpy(jbi_vk_staged(s, off), s->recs + base, (size_t)(s->rec_at[last] - base) * 4);
         head = off / 4 + (s->rec_at[last] - base);
-        dispatch_pass(s, first, last, 0, off / 4, &head);
-        dispatch_pass(s, first, last, 1, off / 4, &head);
+        dispatch_pass(s, first, last, 0, off / 4, &head, draw[0]);
+        dispatch_pass(s, first, last, 1, off / 4, &head, draw[1]);
         first = last;
     }
 }
@@ -2065,7 +2096,7 @@ void jbi_vk_draw_queue(jbi_vk *s)
         jbi_box_inside(&s->low.box) && !jbi_tiles_meet(&s->queue_reads, &s->queue_writes))
         first = hidden_prefix(s, &s->low);
     if (s->released)
-        jbi_vk_forget(s, &s->queue_writes);
+        jbi_vk_forget_opacity(s, &s->queue_writes);
     s->released = 0;
     while (first < s->nrecs && !s->failed) {
         int end = first;
@@ -2081,6 +2112,7 @@ void jbi_vk_draw_queue(jbi_vk *s)
         draw_run(s, first, end);
         first = end;
     }
+    jbi_vk_reuse_changed(s, &s->queue_writes);
     /* Drawn, or (the device failed) never to be. */
     jbi_vk_queue_drop(s);
 }

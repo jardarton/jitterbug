@@ -198,6 +198,7 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
         stage_loads(s, target, x, y + j, w, rows, src + (size_t)j * w, none);
     }
     memset(&s->opaque, 0, sizeof s->opaque);
+    memset(&s->reuse, 0, sizeof s->reuse);
 }
 
 /* ------------------------------------------------------------------------ */

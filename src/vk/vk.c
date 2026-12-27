@@ -722,7 +722,7 @@ static void vk_event(void *user, const jbi_policy_event *e)
             jbi_vk_release_high(s);
         else
             jbi_vk_draw_queue(s);
-        jbi_vk_forget(s, e->tiles);
+        jbi_vk_forget_opacity(s, e->tiles);
         break;
     case JBI_POLICY_ALONE:
         /* Sampling its own pixels: drawn serially, after anything
@@ -851,6 +851,7 @@ static void vk_checkpoint_rollback(jbi_backend *b)
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; the checkpoint was not "
                             "rolled back");
     memset(&s->opaque, 0, sizeof s->opaque);
+    memset(&s->reuse, 0, sizeof s->reuse);
     s->zpaused = 0;
 }
 
@@ -1032,6 +1033,7 @@ static int vk_depth(jbi_backend *b, int width)
         if (jbi_vk_queue_depth(s, 1) != JBI_VK_OK)
             return JBI_CREATE_NO_MEMORY;
     }
+    memset(&s->reuse, 0, sizeof s->reuse);
     r = pool_resize(s, width > 0 ? width : 0, s->scale);
     /* The room as depth export now is (nothing is queued): without depth
        parts once it is off, or was refused. */
@@ -1054,6 +1056,7 @@ static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
 
     jbi_policy_configure(&s->policy);
     memset(&s->opaque, 0, sizeof s->opaque);
+    memset(&s->reuse, 0, sizeof s->reuse);
     jbi_vk_finish_low(s);
     s->threads = threads_for(threads);
     s->dither = dither;
@@ -1254,6 +1257,7 @@ static void test_replicate(jbi_backend *b)
     jbi_vk_finish_low(s);
     jbi_vk_scaled_replicate(s);
     memset(&s->opaque, 0, sizeof s->opaque);
+    memset(&s->reuse, 0, sizeof s->reuse);
 }
 
 static void test_depth_size(const jbi_backend *b, int *width, int *height)

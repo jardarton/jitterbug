@@ -5952,6 +5952,97 @@ static void test_clear_upload(void)
     rng = kept;
 }
 
+/* Repeating a cleared area may cost no displayed dispatch. The
+   separate 1x pass is still needed when a test reads both planes. */
+static void test_repeat_bins(int n)
+{
+    uint64_t kept = rng, before;
+    uint16_t v = 0xffff;
+    jbi_prim p, q;
+
+    if (!both_scale(n, 1)) {
+        fail("repeat bins: configure");
+        return;
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    soft->clear_cache(soft);
+    vk->clear_cache(vk);
+    compare_flushed("repeat bins: before");
+    rect_prim(&p, 3, 3, 15, 13, 0, 0, 63, 63);
+    p.flags = JBI_F_SEMI;
+    p.check_mask = 0;
+    rect_prim(&q, 36, 37, 20, 19, 0, 0, 63, 63);
+    q.flags = 0;
+    q.check_mask = 0;
+    q.u.rect.r = 255;
+
+    both_fill(0, 0, 64, 64, 0x54);
+    both_submit(&p);
+    both_submit(&q);
+    compare_flushed("repeat bins: first frame");
+    before = dispatches();
+    for (int i = 0; i < 1024; ++i) {
+        both_fill(0, 0, 64, 64, 0x54);
+        both_submit(&p);
+        both_submit(&q);
+        soft->flush(soft);
+        vk->flush(vk);
+    }
+    ++checks;
+    if (dispatches() != before)
+        fail("repeat bins: redrew identical pixels");
+    compare_flushed("repeat bins: same draws");
+
+    both_fill(0, 0, 64, 64, 0x54);
+    both_submit(&p);
+    compare_flushed("repeat bins: last draw removed");
+    both_fill(0, 0, 64, 64, 0x54);
+    both_submit(&p);
+    both_submit(&q);
+    compare_flushed("repeat bins: last draw restored");
+    q.u.rect.x -= 30;
+    both_fill(0, 0, 64, 64, 0x54);
+    both_submit(&p);
+    both_submit(&q);
+    compare_flushed("repeat bins: moved between bins");
+    p.u.rect.r ^= 255;
+    both_fill(0, 0, 64, 64, 0x54);
+    both_submit(&p);
+    both_submit(&q);
+    compare_flushed("repeat bins: one colour changed");
+    both_fill(0, 0, 64, 64, 0x42);
+    both_submit(&p);
+    both_submit(&q);
+    compare_flushed("repeat bins: clear changed");
+
+    for (int i = 0; i < 4; ++i) {
+        if (i == 0)
+            both_load(24, 24, 1, 1, &v, mask_of(0, 0));
+        if (i == 1)
+            both_copy(10, 42, 54, 54, 2, 2, mask_of(0, 1));
+        if (i == 2)
+            both_poke(n > 1 ? JBI_PLANE_SCALED : JBI_PLANE_1X, 3, 3, 1, 1);
+        if (i == 3)
+            both_fill(32, 2, 16, 16, 0x7c00);
+        compare_flushed("repeat bins: intervening write");
+        both_fill(0, 0, 64, 64, 0x42);
+        both_submit(&p);
+        both_submit(&q);
+        compare_flushed("repeat bins: restore after a write");
+    }
+
+    /* A blend in the partial bin accumulates outside the fill. */
+    p.u.rect.x = 45;
+    for (int i = 0; i < 3; ++i) {
+        both_fill(0, 0, 48, 61, 0x42);
+        both_submit(&p);
+        compare_flushed("repeat bins: partial clear");
+    }
+    both_scale(1, 1);
+    rng = kept;
+}
+
 /*
  * With exact 1x above 1x, count when each pass runs, and exercise
  * both rings in draw.c: the primitives held until a read, and the
@@ -8282,6 +8373,8 @@ int main(int argc, char **argv)
         PART(test_work_split());
         PART(test_released_upload());
         PART(test_clear_upload());
+        PART(test_repeat_bins(1));
+        PART(test_repeat_bins(3));
         PART(test_deferred_1x());
         PART(test_bins_worst());
         PART(test_ran(expect));

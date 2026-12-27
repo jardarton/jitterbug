@@ -236,6 +236,18 @@ typedef struct {
     int clear; /* last retained fill still needed at the displayed scale */
 } jbi_vk_low;
 
+/* Repeated bins (reuse.c). Each tracked rectangle starts with a
+   clear. Track all later writes until that rectangle is seen again. */
+typedef struct {
+    jbi_tiles changed;
+    int valid, x, y;
+} jbi_vk_picture;
+
+typedef struct {
+    jbi_vk_picture picture[2];
+    int victim, recording; /* next to replace, current index + 1 or 0 */
+} jbi_vk_reuse;
+
 struct jbi_vk {
     jbi_backend base; /* first: the interface */
     jbi_allocator alloc;
@@ -303,6 +315,7 @@ struct jbi_vk {
     jbi_vk_low low;
     /* Whole uploaded tiles known opaque in both planes. */
     jbi_tiles opaque;
+    jbi_vk_reuse reuse;
     /* A chunk's bins (draw.c, draw_run): for each pass (JBI_VK_BINS
        apiece, the 1x pass's first) the entries of each bin and the bins
        with any, in the order first used, bin_nused of them; each record's
@@ -343,10 +356,21 @@ struct jbi_vk {
 };
 
 /* Every possible write invalidates an upload's opacity proof. */
-static inline void jbi_vk_forget(jbi_vk *s, const jbi_tiles *writes)
+static inline void jbi_vk_forget_opacity(jbi_vk *s, const jbi_tiles *writes)
 {
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
         s->opaque.row[r] &= ~writes->row[r];
+}
+
+/* reuse.c. Ordinary queues account for their writes as they are
+   drawn. Transfers and draws outside the queue invalidate both. */
+void jbi_vk_reuse_changed(jbi_vk *s, const jbi_tiles *writes);
+uint32_t jbi_vk_reuse_bins(jbi_vk *s, uint32_t *count, uint16_t *used, uint32_t nheads);
+
+static inline void jbi_vk_forget(jbi_vk *s, const jbi_tiles *writes)
+{
+    jbi_vk_forget_opacity(s, writes);
+    jbi_vk_reuse_changed(s, writes);
 }
 
 /* The window's columns depth is written in now: 0 with depth export off

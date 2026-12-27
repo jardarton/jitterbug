@@ -125,7 +125,7 @@ static BATCH JBI_ALWAYS_INLINE void group_depth(uint32_t *base, const uint32_t *
 
 static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_persp *pp,
                                                __m256i group, uint64_t mask, int span, int depth,
-                                               int dither, int semi, uint32_t *zplane)
+                                               int dither, int semi, uint32_t *zplane, int neutral)
 {
     /* Q32 gives the same floors as Q40 here, by the argument in
        persp_x86.h. No sub-texel bits are needed for paletted textures.
@@ -178,12 +178,13 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
         zd = _mm512_castsi256_si512(_mm512_cvtepi64_epi32(d));
     }
 
-    /* Keep the five independent results in registers through shading.
-       Clang otherwise spills q to index the planes in a loop. */
+    /* Interpolate one or three lighting values alongside u and v.
+       Unroll to keep q in registers through shading. The texel
+       contributes its own colour in either case. */
 #if defined(__clang__)
 #pragma clang loop unroll(full)
 #endif
-    for (int k = 0; k < 5; ++k) {
+    for (int k = 0; k < (neutral ? 3 : 5); ++k) {
         int hi = pp->hi[k] << QBITS;
         V a = batch_quot(group_plane(c, k + 1, left, row), &l, 0, hi, 64);
         V b = batch_quot(group_plane(c, k + 1, right, row), &r, 0, hi, 64);
@@ -207,7 +208,8 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
         unsigned active = (uint32_t)(mask >> (32 * j));
         V t = q16_texels(c, q[j][0], q[j][1], active, depth, 0);
         V di = dither ? group_dither(c, x, y, span, j) : ZERO;
-        V out = wide_colour(t, q[j][2], q[j][3], q[j][4], di, 1, 0, dither);
+        V out = wide_colour(t, q[j][2], q[j][neutral ? 2 : 3], q[j][neutral ? 2 : 4], di, 1, 0,
+                            dither);
         const uint32_t *dst = colour + 4 * j;
         int step = 8 / span;
 
@@ -287,7 +289,10 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
             lane = _mm256_add_epi32(start, _mm256_min_epi32(lane, last));
             group = _mm256_permutexvar_epi32(lane, group);
         }
-        group_draw(c, pp, group, mask, span, depth, dither, semi, zplane);
+        if (c->plane.neutral)
+            group_draw(c, pp, group, mask, span, depth, dither, semi, zplane, 1);
+        else
+            group_draw(c, pp, group, mask, span, depth, dither, semi, zplane, 0);
         if (m < 8)
             break;
         mask = 0;

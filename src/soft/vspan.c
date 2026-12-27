@@ -1368,6 +1368,7 @@ static int prepare64(jbi_vspan *c, jbi_persp *pp, const jbi_persp_rec *rec)
     }
     jbi_persp_info(pp, rec);
     jbi_persp_weights(&w, rec, 0, 0);
+    c->plane.neutral = jbi_persp_neutral(rec);
     for (int k = 0; k <= pp->count; ++k)
         jbi_persp_plane64(&c->plane.a[k], &c->plane.gx[k], &c->plane.gy[k], &w, rec, k);
     return 1;

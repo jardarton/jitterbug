@@ -72,6 +72,7 @@ struct jbi_vspan {
             uint64_t a[JBI_PERSP_ATTRS + 1], gx[JBI_PERSP_ATTRS + 1], gy[JBI_PERSP_ATTRS + 1];
             uint64_t zn; /* constant depth numerator, if shared */
             int32_t zlo, zhi, zfrac;
+            int neutral; /* one lighting value per pixel for all three channels */
         } plane;           /* perspective: W, u, v, r, g, b */
     };
     jbi_v16 lo[5], hi[5];  /* affine, scaled: the ranges their integer parts are held to */

@@ -141,6 +141,14 @@ typedef struct jbi_persp_rec {
     int32_t pad;
 } jbi_persp_rec;
 
+/* Equal packed triples give identical colour planes and limits. Use
+   the perspective attributes here. After clipping they can differ
+   from the colours used for affine interpolation. */
+static inline int jbi_persp_neutral(const jbi_persp_rec *r)
+{
+    return r->count == 5 && r->attr[2] == r->attr[3] && r->attr[2] == r->attr[4];
+}
+
 /* The planes soft evaluates (the file's top). */
 typedef struct jbi_persp {
     jbi_i128 a[JBI_PERSP_ATTRS + 1];  /* A_k at the anchor; k = 0 is W */

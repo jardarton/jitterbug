@@ -214,7 +214,8 @@ static int run(int n, int count, const uint16_t *vram1x)
 
     int short_rows = (n == 1 ? 17 : 33) * 32;
 
-    int blended = count + extra + short_rows + 768;
+    int neutral = count + extra + short_rows + 768;
+    int blended = neutral + 512;
     int direct = blended + 512;
     int sprites = direct + (n > 1 ? 320 : 0);
     int affine = sprites + 512;
@@ -234,6 +235,7 @@ static int run(int n, int count, const uint16_t *vram1x)
            the middle of a group by the right edge of the depth plane. */
         int trial = t - count - extra;
         int groups = t >= count && trial < 0 && (t % 4 == 0);
+        int lighting = t >= neutral && t < blended;
 
         if (t >= affine) {
             /* Every length through six runs of eight and one beyond.
@@ -262,6 +264,13 @@ static int run(int n, int count, const uint16_t *vram1x)
             h = range(1, 5);
             x = range(0, 300);
             y = range(1, 205);
+        } else if (lighting) {
+            /* Short groups, longer rows and both sides of the
+               depth window, with a coloured palette. */
+            w = range(1, (t & 16) ? 400 : 40);
+            h = range(1, 8);
+            x = (t & 32) ? 517 - range(1, w) : 517 - w;
+            y = range(1, 239);
         } else if (trial >= short_rows) {
             /* Several rows of short perspective segments in one
                vector, with a partial last group. Include the last
@@ -375,6 +384,7 @@ static int run(int n, int count, const uint16_t *vram1x)
         } else if (trial >= 0) {
             int grouped = trial >= short_rows;
             int len = grouped ? w * n : 1 + trial / 32;
+            int blend = t >= blended || (lighting && (t & 8));
 
             span = n == 1 ? 4 : 8;
             if (!grouped)
@@ -384,10 +394,12 @@ static int run(int n, int count, const uint16_t *vram1x)
             p.depth = (trial & 1) ? 4 : 8;
             p.dither = (trial >> 1) & 1;
             p.check_mask = grouped ? 0 : (trial >> 2) & 1;
-            if (t >= blended) {
+            if (blend) {
+                int mode = t - (lighting ? neutral : blended);
+
                 p.flags = JBI_F_GOURAUD | JBI_F_TEXTURED | JBI_F_PERSP | JBI_F_SEMI;
-                p.semi_mode = (t - blended) & 3;
-                p.dither = ((t - blended) >> 2) & 1;
+                p.semi_mode = mode & 3;
+                p.dither = (mode >> 2) & 1;
                 p.depth = 4;
             }
             p.tex.tpx = 960;
@@ -395,9 +407,11 @@ static int run(int n, int count, const uint16_t *vram1x)
             p.tex.clut = palettes + 512 - (1 << p.depth);
             p.tex.and_x = p.tex.and_y = 255;
             p.tex.or_x = p.tex.or_y = 0;
-            p.zmode = (grouped ? trial >= short_rows + 256 && t < blended : trial & 8)
+            p.zmode = (grouped ? trial >= short_rows + 256 && !blend : trial & 8)
                           ? JBI_Z_VERTS
                           : JBI_Z_NONE;
+            if (lighting && (t & 4))
+                p.flags &= (uint8_t)~JBI_F_DEPTH;
             p.zexp = 8;
             for (int j = 0; j < 3; ++j) {
                 jbi_vertex *v = &p.u.tri.v[j];
@@ -411,6 +425,18 @@ static int run(int n, int count, const uint16_t *vram1x)
                     p.zq[j] <<= 8;
                 for (k = 0; k < 5; ++k)
                     p.u.tri.pattr[j][k] = (uint8_t)attr();
+                if (lighting) {
+                    /* The affine and perspective colours can disagree
+                       after clipping. Perturb just one channel at one
+                       vertex in some of the perspective records. */
+                    uint8_t *a = p.u.tri.pattr[j];
+
+                    a[3] = a[4] = a[2];
+                    if ((t & 64) && j == t % 3)
+                        a[2 + t / 3 % 3] ^= 127;
+                    else if (!(t & 64))
+                        v->g = 255;
+                }
             }
         } else if (t >= count) {
             /* Same W, and ratios 2^2 and 2^16 between the W planes.

@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "core/backend.h"
+#include "core/compiler.h"
 #include "core/config.h"
 #include "raster/defer.h"
 #include "raster/setup.h"
@@ -315,8 +316,11 @@ struct jbi_vk {
     int released;
     int pool_lo, pool_hi;
     jbi_vk_low low;
-    /* Whole uploaded tiles known opaque in both planes. */
-    jbi_tiles opaque;
+    struct {
+        jbi_tiles direct; /* opaque in both planes, even with blending */
+        uint64_t clut[JBI_VRAM_H]; /* one bit per 16 nonzero 1x entries */
+        jbi_tiles palettes; /* tiles that may contain such palettes */
+    } opaque;
     jbi_vk_reuse reuse;
     /* A chunk's bins (draw.c, draw_run): for each pass (JBI_VK_BINS
        apiece, the 1x pass's first) the entries of each bin and the bins
@@ -357,11 +361,32 @@ struct jbi_vk {
     VkResult fail_result; /* the first failure's (jbi_vk_fail) */
 };
 
-/* Every possible write invalidates an upload's opacity proof. */
-static inline void jbi_vk_forget_opacity(jbi_vk *s, const jbi_tiles *writes)
+/* Every possible write invalidates an upload's opacity proof.
+   A tile covers two 16-colour groups on each of its rows. */
+_Static_assert(JBI_TILE_SHIFT == 5 && JBI_VRAM_W == 1024, "palette groups");
+static inline void jbi_vk_forget_direct(jbi_vk *s, const jbi_tiles *writes)
 {
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        s->opaque.row[r] &= ~writes->row[r];
+        s->opaque.direct.row[r] &= ~writes->row[r];
+}
+
+static inline void jbi_vk_forget_opacity(jbi_vk *s, const jbi_tiles *writes)
+{
+    jbi_vk_forget_direct(s, writes);
+    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
+        uint32_t hit = writes->row[r] & s->opaque.palettes.row[r];
+
+        if (hit) {
+            enum { H = 1 << JBI_TILE_SHIFT };
+            uint64_t mask = 0;
+
+            s->opaque.palettes.row[r] &= ~hit;
+            for (; hit; hit &= hit - 1)
+                mask |= UINT64_C(3) << (2 * jbi_ctz32(hit));
+            for (int i = 0; i < H; ++i)
+                s->opaque.clut[r * H + i] &= ~mask;
+        }
+    }
 }
 
 /* reuse.c. Ordinary queues account for their writes as they are

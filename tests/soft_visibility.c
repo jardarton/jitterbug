@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "raster/visibility.h"
 #include "soft/soft_state.h"
 
 enum { PREFIX = 101, X = 3, Y = 7, END = 43 };

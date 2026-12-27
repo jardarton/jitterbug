@@ -1,14 +1,5 @@
-/*
- * Omit hidden rows of triangles in a scaled pass with no texture
- * dependencies. Walk the commands backwards, marking one bit per
- * sample that a later draw replaces unconditionally. Colour, mask
- * and any exported depth must all be replaced. The forward pass
- * keeps its draw order and its original horizontal span endpoints,
- * including the anchors of perspective and depth interpolation.
- */
-#include <string.h>
-
-#include "raster/edge.h"
+/* The scaled pass's visibility table in the unused command ring. */
+#include "raster/visibility.h"
 #include "soft/soft_state.h"
 
 /* keep_low has already saved the entire pass, including a possible
@@ -69,87 +60,18 @@ static int replaces(const jbi_soft *s, const jbi_prim *p, int index, uint8_t *cl
     return classes[slot] == SOLID || (!semi && classes[slot] == MASKED);
 }
 
-/* Access the borrowed storage only as bytes. A nonzero return means
-   at least one of the tested samples could still be visible. */
-static inline uint64_t test_word(unsigned char *p, uint64_t mask, int mark)
-{
-    uint64_t old;
-
-    memcpy(&old, p, sizeof old);
-    if (mark) {
-        uint64_t all = old | mask;
-
-        memcpy(p, &all, sizeof all);
-    }
-    return mask & ~old;
-}
-
-static inline int test_span(unsigned char *row, int l, int end, int mark)
-{
-    int first = l >> 6, last = (end - 1) >> 6;
-    uint64_t a = UINT64_MAX << (l & 63);
-    uint64_t b = UINT64_MAX >> (63 - ((end - 1) & 63));
-
-    if (first == last)
-        return test_word(row + first * 8, a & b, mark) != 0;
-    uint64_t any = test_word(row + first * 8, a, mark) | test_word(row + last * 8, b, mark);
-
-    for (int i = first + 1; i < last; ++i)
-        any |= test_word(row + i * 8, UINT64_MAX, mark);
-    return any != 0;
-}
-
-static jbi_visible_rows visible(const jbi_htri_rec *r, unsigned char *bits, int stride, int x0,
-                                int y0, int mark)
-{
-    jbi_hedges edges = jbi_htri_edges(r);
-    int first = r->d.y1 + 1, last = -1;
-    jbi_visible_rows rows = {0, -1};
-
-    for (int y = r->d.y0; y <= r->d.y1; ++y) {
-        int l, end;
-
-        jbi_htri_span(r, &edges, y * 256, &l, &end);
-        if (l >= end || !test_span(bits + (y - y0) * stride, l - x0, end - x0, mark))
-            continue;
-        if (y < first)
-            first = y;
-        last = y;
-        if (!mark) {
-            /* With no bits to set, stop at the first visible row
-               from either end. Interior rows will be drawn anyway. */
-            for (int j = r->d.y1; j > y; --j) {
-                jbi_htri_span(r, &edges, j * 256, &l, &end);
-                if (l < end && test_span(bits + (j - y0) * stride, l - x0, end - x0, 0)) {
-                    last = j;
-                    break;
-                }
-            }
-            break;
-        }
-    }
-    if (last >= first) {
-        rows.top = (int16_t)(first / r->n);
-        rows.bottom = (int16_t)(last / r->n);
-    }
-    return rows;
-}
-
 const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count)
 {
     const jbi_low_history *h = &s->scaled->low;
     const jbi_draw_box *box = &h->run[h->runs - 1].box;
-    int n = s->scale, x0 = box->x0 * n, y0 = box->y0 * n;
-    int stride = ((box->x1 * n - x0 + 63) >> 6) * 8;
-    size_t bytes = (size_t)stride * (box->y1 * n - y0);
-    size_t header = (size_t)count * sizeof(jbi_visible_rows), space;
-    unsigned char *table = scratch(s, &space), *bits;
+    int n = s->scale;
+    jbi_visibility vis;
+    size_t space;
+    unsigned char *table = scratch(s, &space);
     uint8_t classes[JBI_SOFT_COLOURS / 16] = {0};
 
-    if (header + bytes > space)
+    if (!jbi_visibility_init(&vis, box, n, count, table, space))
         return NULL;
-    bits = table + header;
-    memset(bits, 0, bytes);
     for (int i = count - 1; i >= 0; --i) {
         const jbi_prim *p = jbi_soft_entry(s, start + i);
         jbi_htri_rec r;
@@ -157,8 +79,14 @@ const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count
 
         if (p->kind != JBI_PRIM_TRI)
             continue;
-        if (jbi_htri_shape(&r, p, n))
-            rows = visible(&r, bits, stride, x0, y0, replaces(s, p, start + i, classes));
+        if (jbi_htri_shape(&r, p, n)) {
+            rows = jbi_visible_triangle(&r, &vis, replaces(s, p, start + i, classes));
+            /* The software rasteriser takes a clip in 1x rows. */
+            if (rows.bottom >= 0) {
+                rows.top = (int16_t)(rows.top / n);
+                rows.bottom = (int16_t)(rows.bottom / n);
+            }
+        }
         memcpy(table + (size_t)i * sizeof rows, &rows, sizeof rows);
     }
     return table;

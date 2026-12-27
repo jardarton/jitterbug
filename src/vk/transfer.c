@@ -121,7 +121,16 @@ static void forget_area(jbi_vk *s, int x, int y, int w, int h)
     jbi_tiles t = {{0}};
 
     jbi_tiles_mark(&t, x, y, w, h);
-    jbi_vk_forget_opacity(s, &t);
+    if (h == 1 && (unsigned)y < JBI_VRAM_H && x >= 0 && w > 0 && x <= JBI_VRAM_W - w) {
+        /* A palette animation often rewrites half a tile row.
+           Preserve proofs for its neighbours, even in the same tile. */
+        uint64_t left = UINT64_MAX << (x / 16);
+        uint64_t right = UINT64_MAX >> (63 - (x + w - 1) / 16);
+
+        s->opaque.clut[y] &= ~(left & right);
+        jbi_vk_forget_direct(s, &t);
+    } else
+        jbi_vk_forget_opacity(s, &t);
     jbi_vk_reuse_changed(s, &t, h == 1 ? y : -1);
 }
 
@@ -130,8 +139,24 @@ static void loaded_tiles(jbi_vk *s, int x, int y, int w, int h, const uint16_t *
     enum { TILE = 1 << JBI_TILE_SHIFT };
 
     forget_area(s, x, y, w, h);
-    if (mask.check || mask.set || w < TILE || h < TILE || x < 0 || y < 0 ||
-        x > JBI_VRAM_W - w || y > JBI_VRAM_H - h || s->failed)
+    if (mask.check || mask.set || x < 0 || y < 0 || x > JBI_VRAM_W - w ||
+        y > JBI_VRAM_H - h || s->failed)
+        return;
+    if (h == 1 && w >= 16) {
+        /* For paletted draws with blending off only zero matters.
+           A group is proved only by a complete upload. */
+        for (int i = (x + 15) / 16; i < (x + w) / 16; ++i) {
+            int bad = 0;
+
+            for (int k = 0; k < 16; ++k)
+                bad |= src[i * 16 - x + k] == 0;
+            if (!bad) {
+                s->opaque.clut[y] |= UINT64_C(1) << i;
+                s->opaque.palettes.row[y >> JBI_TILE_SHIFT] |= 1u << (i / 2);
+            }
+        }
+    }
+    if (w < TILE || h < TILE)
         return;
     for (int j = (y + TILE - 1) / TILE; j < (y + h) / TILE; ++j) {
         for (int i = (x + TILE - 1) / TILE; i < (x + w) / TILE; ++i) {
@@ -142,7 +167,7 @@ static void loaded_tiles(jbi_vk *s, int x, int y, int w, int h, const uint16_t *
                 for (int k = 0; k < TILE; ++k)
                     bad |= (unsigned)p[r * w + k] - 1u >= 0x7fffu;
             if (!bad)
-                s->opaque.row[j] |= 1u << i;
+                s->opaque.direct.row[j] |= 1u << i;
         }
     }
 }

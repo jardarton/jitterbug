@@ -1,0 +1,115 @@
+/*
+ * Omit hidden rows of triangles in a scaled pass with no texture
+ * dependencies. Walk the commands backwards, marking one bit per
+ * sample that a later draw replaces unconditionally. Colour, mask
+ * and any exported depth must all be replaced. The forward pass
+ * keeps its draw order and its original horizontal span endpoints,
+ * including the anchors of perspective and depth interpolation.
+ */
+#ifndef JBI_RASTER_VISIBILITY_H
+#define JBI_RASTER_VISIBILITY_H
+
+#include <string.h>
+
+#include "raster/cover.h"
+#include "raster/edge.h"
+
+/* Inclusive, bottom < 0 for an entirely hidden triangle. */
+typedef struct {
+    int16_t top, bottom;
+} jbi_visible_rows;
+
+typedef struct {
+    unsigned char *bits;
+    int x0, y0, stride;
+} jbi_visibility;
+
+/* Use the caller's spare storage. The row table precedes a bitmap
+   of the scaled clip window, rounded up to whole words per row. */
+static inline int jbi_visibility_init(jbi_visibility *v, const jbi_draw_box *box, int n, int count,
+                                      unsigned char *table, size_t space)
+{
+    int stride = (((box->x1 - box->x0) * n + 63) >> 6) * 8;
+    size_t bytes = (size_t)stride * ((box->y1 - box->y0) * n);
+    size_t header = (size_t)count * sizeof(jbi_visible_rows);
+
+    if (header + bytes > space)
+        return 0;
+    v->bits = table + header;
+    v->x0 = box->x0 * n;
+    v->y0 = box->y0 * n;
+    v->stride = stride;
+    memset(v->bits, 0, bytes);
+    return 1;
+}
+
+/* Access the borrowed storage only as bytes. A nonzero return means
+   at least one of the tested samples could still be visible. */
+static inline uint64_t jbi_visible_word(unsigned char *p, uint64_t mask, int mark)
+{
+    uint64_t old;
+
+    memcpy(&old, p, sizeof old);
+    if (mark) {
+        uint64_t all = old | mask;
+
+        memcpy(p, &all, sizeof all);
+    }
+    return mask & ~old;
+}
+
+static inline int jbi_visible_span(unsigned char *row, int l, int end, int mark)
+{
+    int first = l >> 6, last = (end - 1) >> 6;
+    uint64_t a = UINT64_MAX << (l & 63);
+    uint64_t b = UINT64_MAX >> (63 - ((end - 1) & 63));
+
+    if (first == last)
+        return jbi_visible_word(row + first * 8, a & b, mark) != 0;
+    uint64_t any =
+        jbi_visible_word(row + first * 8, a, mark) | jbi_visible_word(row + last * 8, b, mark);
+
+    for (int i = first + 1; i < last; ++i)
+        any |= jbi_visible_word(row + i * 8, UINT64_MAX, mark);
+    return any != 0;
+}
+
+static inline jbi_visible_rows jbi_visible_triangle(const jbi_htri_rec *r, const jbi_visibility *v,
+                                                    int mark)
+{
+    unsigned char *bits = v->bits;
+    int x0 = v->x0, y0 = v->y0, stride = v->stride;
+    jbi_hedges edges = jbi_htri_edges(r);
+    int first = r->d.y1 + 1, last = -1;
+    jbi_visible_rows rows = {0, -1};
+
+    for (int y = r->d.y0; y <= r->d.y1; ++y) {
+        int l, end;
+
+        jbi_htri_span(r, &edges, y * 256, &l, &end);
+        if (l >= end || !jbi_visible_span(bits + (y - y0) * stride, l - x0, end - x0, mark))
+            continue;
+        if (y < first)
+            first = y;
+        last = y;
+        if (!mark) {
+            /* With no bits to set, stop at the first visible row
+               from either end. Interior rows will be drawn anyway. */
+            for (int j = r->d.y1; j > y; --j) {
+                jbi_htri_span(r, &edges, j * 256, &l, &end);
+                if (l < end && jbi_visible_span(bits + (j - y0) * stride, l - x0, end - x0, 0)) {
+                    last = j;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    if (last >= first) {
+        rows.top = (int16_t)first;
+        rows.bottom = (int16_t)last;
+    }
+    return rows;
+}
+
+#endif

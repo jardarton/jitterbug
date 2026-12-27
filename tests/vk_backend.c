@@ -6125,6 +6125,94 @@ static void test_repeat_sources(int n)
     both_scale(1, 1);
 }
 
+/* A long queue of overlapping blended triangles. Only the last
+   textured draw can hide any of them. Check both the reduction in
+   staging and the cases where the earlier samples still matter. */
+static void test_visible_rows(void)
+{
+    enum { W = 64, N = 2, X = 768, Y = 480 };
+    const int v[] = {5, 4, 15, 5, 6, 16}, uv[] = {0, 0, 0, 0, 0, 0};
+    static uint32_t a[W * N * W * N], b[W * N * W * N];
+    uint16_t texel = 0x9999, zero = 0, pal[256];
+    jbi_prim p, behind;
+    jbi_vk_stats before, after;
+
+    if (!both_scale(N, 1) || soft->depth(soft, W) != JBI_CREATE_OK ||
+        vk->depth(vk, W) != JBI_CREATE_OK) {
+        fail("visible rows: configure");
+        goto done;
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    both_load(640, 256, 1, 1, &texel, mask_of(0, 0));
+    both_load(X, Y + 1, 1, 1, &zero, mask_of(0, 0));
+    for (int i = 0; i < 256; ++i)
+        pal[i] = (uint16_t)(0x8300 + i);
+    tex_prim(&behind, v, uv, 4, 640, 256, X, Y, 0);
+    behind.clip_x1 = behind.clip_y1 = W - 1;
+    behind.flags = JBI_F_SEMI | JBI_F_DEPTH;
+    behind.depth = 0;
+    behind.set_mask = 0x8000;
+    behind.zmode = JBI_Z_FRONT;
+    for (int k = 0; k < 10; ++k) {
+        int depth = k == 1 || k == 4 ? 8 : 4;
+        int entry = X + (depth == 8 ? 153 : 9);
+
+        tex_prim(&p, v, uv, depth, 640, 256, X, Y, JBI_F_RAW | JBI_F_DEPTH);
+        p.clip_x1 = p.clip_y1 = W - 1;
+        p.zmode = JBI_Z_FAR;
+        soft->set_clut_cache(soft, k != 4);
+        vk->set_clut_cache(vk, k != 4);
+        soft->clear_cache(soft);
+        vk->clear_cache(vk);
+        both_load(X, Y, 1 << depth, 1, pal, mask_of(0, 0));
+        if (k == 2 || k == 3)
+            both_load(entry, Y, 1, 1, &zero, mask_of(0, 0));
+        if (k == 3) {
+            /* The cached palette still has a hole after re-upload. */
+            both_submit(&p);
+            both_load(X, Y, 16, 1, pal, mask_of(0, 0));
+        }
+        if (k == 4)
+            both_copy(X, Y + 1, entry, Y, 1, 1, mask_of(0, 0));
+        if (k == 5) {
+            soft->test->write_raw(soft, JBI_PLANE_1X, entry, Y, 1, 1, &zero);
+            vk->test->write_raw(vk, JBI_PLANE_1X, entry, Y, 1, 1, &zero);
+        }
+        if (k == 6)
+            p.check_mask = 1;
+        if (k == 7)
+            p.flags |= JBI_F_SEMI;
+        if (k == 8)
+            p.flags = JBI_F_TEXTURED | JBI_F_RAW; /* preserves earlier depth */
+        if (k == 9)
+            p.u.tri.qy[0] += 163; /* partial coverage of the first row */
+        jbi_vk_stats_get(jbi_vk_from(vk), &before);
+        both_fill(0, 0, W, W, 0x30);
+        for (int i = 0; i < 1152; ++i)
+            both_submit(&behind);
+        both_submit(&p);
+        soft->flush(soft);
+        vk->flush(vk);
+        jbi_vk_stats_get(jbi_vk_from(vk), &after);
+        ++checks;
+        if (k < 2 && after.staged - before.staged > 32768)
+            fail("visible rows: staged hidden triangles");
+        soft->depth_scanout(soft, 0, 0, W, W, a);
+        vk->depth_scanout(vk, 0, 0, W, W, b);
+        ++checks;
+        if (memcmp(a, b, sizeof a))
+            fail("visible rows: difference in depth");
+        compare_flushed("visible rows: both colour planes");
+    }
+done:
+    soft->depth(soft, 0);
+    vk->depth(vk, 0);
+    soft->set_clut_cache(soft, 1);
+    vk->set_clut_cache(vk, 1);
+    both_scale(1, 1);
+}
+
 /* Depth must be observable separately, including a clear held over
    an unrelated upload, before the following primitives are released. */
 static void test_repeat_depth(void)
@@ -8511,6 +8599,7 @@ int main(int argc, char **argv)
         PART(test_repeat_sources(1));
         PART(test_repeat_sources(2));
         PART(test_repeat_depth());
+        PART(test_visible_rows());
         PART(test_deferred_1x());
         PART(test_bins_worst());
         PART(test_ran(expect));

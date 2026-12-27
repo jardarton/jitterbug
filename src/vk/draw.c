@@ -14,7 +14,7 @@
 #include <string.h>
 
 #include "core/compiler.h"
-#include "raster/edge.h"
+#include "raster/visibility.h"
 #include "vk/vk_state.h"
 
 enum {
@@ -1554,8 +1554,8 @@ void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
  * the policy's tiles tell us whether the whole queue can be drawn as
  * independent passes. Build just the scaled records then. Often a
  * fill covers the older frame before anything needs the 1x drawing,
- * saving its setup, binning, staging and dispatch. Only an isolated
- * fill without depth may wait too at the displayed scale (finish_clear).
+ * saving its setup, binning, staging and dispatch. An isolated fill
+ * can wait at the displayed scale too (jbi_vk_finish_clear).
  *
  * The queue allocation already has room for two maximal records per
  * primitive. The largest packed single pass fits PASS_WORDS, plus a
@@ -1639,6 +1639,61 @@ void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot)
     ++l->queued;
 }
 
+/* In a texture-independent scaled pass, a live palette is read
+   from 1x VRAM. A snapshot may only borrow that proof if captured
+   since the last write. Unknown palettes can still be hidden. */
+static int replaces_samples(const jbi_vk *s, const Pending *v)
+{
+    const jbi_prim *p = &v->p;
+    int x, y, n;
+    uint64_t mask;
+
+    if (p->check_mask || (p->flags & JBI_F_SEMI) ||
+        (s->zwin && (!(p->flags & JBI_F_DEPTH) || p->zmode < JBI_Z_FRONT ||
+                     p->zmode > JBI_Z_VERTS)))
+        return 0;
+    if (!(p->flags & JBI_F_TEXTURED))
+        return 1;
+    if (p->depth != 4 && p->depth != 8)
+        return 0;
+    n = 1 << p->depth;
+    if (v->slot >= 0 && (v->slot < s->reuse.fresh || v->slot + n > s->reuse.end))
+        return 0;
+    x = p->tex.clut_x;
+    y = p->tex.clut_y;
+    if ((unsigned)y >= JBI_VRAM_H || x < 0 || (x & 15) || x > JBI_VRAM_W - n)
+        return 0;
+    mask = n == 16 ? 1 : 0xffff;
+    return ((s->opaque.clut[y] >> (x / 16)) & mask) == mask;
+}
+
+/* The bin entries are scratch until all displayed records have
+   been packed. Check visibility before the more expensive setup of
+   each triangle's attribute and depth planes. Keep the original
+   commands intact for the independent 1x pass. */
+static const unsigned char *visible_rows(jbi_vk *s, int start, int count)
+{
+    const Pending *q = pending(s);
+    unsigned char *table = (unsigned char *)s->bin_ents;
+    jbi_visibility vis;
+
+    if (!jbi_visibility_init(&vis, &s->low.box, s->scale, count, table,
+                             BIN_ENTS * sizeof *s->bin_ents))
+        return NULL;
+    for (int i = count - 1; i >= 0; --i) {
+        const Pending *v = q + ((start + i) & (PENDING_MAX - 1));
+        jbi_htri_rec r;
+        jbi_visible_rows rows = {0, -1};
+
+        if (v->p.kind != JBI_PRIM_TRI)
+            continue;
+        if (jbi_htri_shape(&r, &v->p, s->scale))
+            rows = jbi_visible_triangle(&r, &vis, replaces_samples(s, v));
+        memcpy(table + (size_t)i * sizeof rows, &rows, sizeof rows);
+    }
+    return table;
+}
+
 /* All hazard decisions have been made. The scaled pass needs its
    packed edges but no tile map. At 1x the tile map is the bin list.
    Neither pass needs to count the same primitive's reads again. */
@@ -1659,11 +1714,22 @@ static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int s
             s->low.clear = 0;
         }
     }
+    /* Reserve the CPU row walk for long queues. Small batches
+       seldom save enough setup and device work to pay for it. */
+    const unsigned char *visible = scaled && count >= 1024 ? visible_rows(s, start, count) : NULL;
+
     for (int i = 0; i < count; ++i) {
         const Pending *v = q + ((start + i) & (PENDING_MAX - 1));
         int slot = v->slot < 0 ? -1 : v->slot + palette;
         int k = s->nrecs;
         uint32_t *rec = s->recs + s->rec_at[k];
+        jbi_visible_rows rows = {0, -1};
+
+        if (visible && v->p.kind == JBI_PRIM_TRI) {
+            memcpy(&rows, visible + (size_t)i * sizeof rows, sizeof rows);
+            if (rows.bottom < 0)
+                continue;
+        }
         uint32_t words = scaled ? record_scaled(s, &v->p, slot, rec)
                                 : record_1x(s, &v->p, slot, rec);
 
@@ -1671,8 +1737,13 @@ static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int s
         if (words == 0)
             continue;
         if (scaled) {
-            if (v->p.kind == JBI_PRIM_TRI)
+            if (v->p.kind == JBI_PRIM_TRI) {
+                if (visible) {
+                    rec[3] = (uint32_t)rows.top;
+                    rec[5] = (uint32_t)rows.bottom;
+                }
                 htri_blocks(rec, NULL, NULL, rec);
+            }
         } else {
             jbi_tiles *tiles = s->rec_tiles + k;
 
@@ -1742,7 +1813,7 @@ static int opaque_texels(const jbi_vk *s, const jbi_prim *p)
         return 0;
     jbi_tiles_mark(&t, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        if (t.row[r] & ~s->opaque.row[r])
+        if (t.row[r] & ~s->opaque.direct.row[r])
             return 0;
     return 1;
 }

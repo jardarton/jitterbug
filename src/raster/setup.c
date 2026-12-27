@@ -541,7 +541,7 @@ static jbi_w128 hstep(i64 g, int n)
    before clamping. See hvalue64 in raster_hires.c. */
 #define Q16_G ((i64)1 << (11 + GFRAC))
 
-/* Set up just the coverage, shared with the software visibility
+/* Set up just the coverage, shared with the scaled visibility
    pass. Return the signed area, or zero for a rejected triangle. */
 static inline i64 htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n, i64 X[3], i64 Y[3])
 {

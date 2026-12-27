@@ -157,10 +157,6 @@ static inline jbi_prim *jbi_soft_entry(const jbi_soft *s, int i)
 
 /* visibility.c: inclusive 1x rows that can still be seen in the
    scaled pass. The table occupies unused bytes in the command ring. */
-typedef struct {
-    int16_t top, bottom;
-} jbi_visible_rows;
-
 const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count);
 
 /* soft.c */

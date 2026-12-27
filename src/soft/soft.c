@@ -88,6 +88,7 @@
 #include <string.h>
 
 #include "core/printf.h"
+#include "raster/visibility.h"
 #include "soft/soft_state.h"
 
 enum {

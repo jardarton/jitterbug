@@ -60,8 +60,7 @@
  *
  * The sink. The policy calls it once per event, in order, and the sink
  * must not call the policy. It may carry the event out before returning
- * (the software backend does) or record work and return (a GPU backend
- * may), provided that:
+ * or record work and return, provided that:
  *   - it copies what it keeps of the event: prim and the tile sets are
  *     valid only until it returns;
  *   - the work it records keeps the events' order wherever they touch the
@@ -144,6 +143,15 @@ typedef struct jbi_tiles {
     uint32_t row[JBI_TILE_ROWS];
 } jbi_tiles;
 
+static inline int jbi_tiles_meet(const jbi_tiles *a, const jbi_tiles *b)
+{
+    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
+        if (a->row[r] & b->row[r])
+            return 1;
+    }
+    return 0;
+}
+
 /* Adds the tiles of the 1x rectangle, which may wrap at the VRAM edges;
    nothing for an empty one. */
 void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h);
@@ -203,7 +211,8 @@ typedef struct jbi_policy {
     int queued;
     jbi_tiles dirty;    /* tiles queued primitives may write */
     jbi_tiles dirty_1x; /* ... of those, in the 1x VRAM */
-    jbi_tiles reads;    /* tiles queued primitives read */
+    jbi_tiles reads;    /* tiles queued primitives read, available through
+                           the FLUSH or ALONE event */
 
     /* Stale 1x tiles. stale_any may be set with none. */
     jbi_tiles stale;

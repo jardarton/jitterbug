@@ -25,6 +25,7 @@ void jbi_soft_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *s
     int i, j;
 
     jbi_policy_load(&s->policy);
+    jbi_soft_low_access(s, x, y, w, h, 1);
     jbi_soft_checkpoint_touch(s, x, y, w, h);
     for (j = 0; j < h; ++j) {
         int yy = (y + j) & (JBI_VRAM_H - 1);
@@ -74,6 +75,7 @@ void jbi_soft_store_1x(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst
     int i, j;
 
     jbi_policy_store_1x(&s->policy, x, y, w, h);
+    jbi_soft_low_access(s, x, y, w, h, 0);
     for (j = 0; j < h; ++j) {
         const uint16_t *row = s->vram + (size_t)((y + j) & (JBI_VRAM_H - 1)) * JBI_VRAM_W;
         for (i = 0; i < w; ++i)
@@ -95,6 +97,8 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
     /* Queued drawing finished; stale 1x source pixels make the
        destination's stale too (soft.c). */
     jbi_policy_copy(&s->policy, sx, sy, dx, dy, w, h);
+    jbi_soft_low_access(s, sx, sy, w, h, 0);
+    jbi_soft_low_access(s, dx, dy, w, h, 1);
     jbi_soft_checkpoint_touch(s, dx, dy, w, h);
     for (j = 0; j < h; ++j) {
         int syy = (sy + j) & (JBI_VRAM_H - 1), dyy = (dy + j) & (JBI_VRAM_H - 1);

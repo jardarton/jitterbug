@@ -24,11 +24,22 @@
  * see other workers' rows half done, so it is rasterised alone on the
  * calling thread, every row in order, as one thread would draw it.
  *
- * Stale 1x tiles. Above 1x nothing shows the 1x VRAM, so by default
- * (unless exact_1x, jbi_config) primitives other than fills are drawn into
+ * Exact 1x above 1x. The displayed pass and depth always run at the
+ * flush. Keep the released 1x commands in front of the queue until a
+ * read of their pixels or a write to their texels, including live CLUTs.
+ * The kept commands have no such dependencies on one another, so a
+ * subsequent fill can discard a complete prefix whose writes it covers.
+ * Blending and the destination mask read only the pixel being written.
+ * The scaled pass never needs that pixel from 1x for either operation.
+ * See run_queue and finish_low. There is a separate bounded copy of
+ * each kept run's cached palettes. If any space runs out, draw the
+ * commands in order as usual.
+ *
+ * Stale 1x tiles. With exact_1x off (internal jbi_config only)
+ * primitives other than fills above 1x are drawn into
  * the scaled VRAM only, and the 1x tiles they cover are marked stale. The
  * 1x VRAM is read above 1x only for 4- and 8-bit texels and CLUT entries,
- * by VRAM-to-VRAM copies, for 24-bit display, and by tools
+ * by VRAM-to-VRAM copies and store_1x, for 24-bit display, and by tools
  * (jbi_soft_vram). Before such a read, stale tiles are filled from the
  * scaled VRAM (jbi_soft_hires_average), which gives uploaded, filled and
  * copied pixels exactly and drawn ones smoothed, as a store above 1x always
@@ -103,6 +114,7 @@ static void log_msg(const jbi_soft *s, const char *fmt, ...)
 /* Checkpoints */
 
 static void zbind(jbi_soft *s);
+static void finish_low(jbi_soft *s);
 
 /* Tile buffers share VRAM's layout. Only the marked tiles are copied. */
 static void copy_tiles(uint16_t *dst, const uint16_t *src, int scale, int y, uint32_t cols)
@@ -171,6 +183,7 @@ static int soft_checkpoint_begin(jbi_backend *b)
     /* The policy keeps the stale tiles and the cache's key; the palette
        comes here (soft_event, PALETTE_SAVE). */
     jbi_policy_checkpoint_begin(&s->policy);
+    finish_low(s);
     cp->active = 1;
     zbind(s);
     return 1;
@@ -260,13 +273,23 @@ void jbi_soft_lowres_mark(jbi_soft *s, int x, int y, int w, int h)
 
 static void soft_set_exact_1x(jbi_backend *b, int exact)
 {
-    jbi_policy_set_exact_1x(&((jbi_soft *)b)->policy, exact);
+    jbi_soft *s = (jbi_soft *)b;
+
+    jbi_policy_set_exact_1x(&s->policy, exact);
+    finish_low(s);
+}
+
+static void resolve_all(jbi_soft *s)
+{
+    jbi_policy_flush(&s->policy);
+    jbi_policy_resolve(&s->policy, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
+    finish_low(s);
 }
 
 uint16_t *jbi_soft_vram(jbi_soft *s)
 {
-    jbi_policy_flush(&s->policy);
-    jbi_policy_resolve(&s->policy, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
+    resolve_all(s);
+    s->raw = 1;
     return s->vram;
 }
 
@@ -306,6 +329,7 @@ void jbi_soft_replicate(jbi_soft *s)
     int x, y;
 
     assert(!s->checkpoint.active);
+    finish_low(s);
     if (s->hvram == NULL)
         return;
     for (y = 0; y < JBI_VRAM_H; ++y)
@@ -316,11 +340,25 @@ void jbi_soft_replicate(jbi_soft *s)
 /* ------------------------------------------------------------------------ */
 /* Running primitives */
 
+enum { BOTH, LOW, HIGH, FILLS };
+
+_Static_assert((JBI_SOFT_RING & (JBI_SOFT_RING - 1)) == 0, "ring size");
+_Static_assert(JBI_SOFT_RUNS * JBI_SOFT_COLOURS <= UINT16_MAX + 1u, "saved palette slots");
+
+/* With no scaled storage head is always zero and only the first
+   bank is used. */
+static inline jbi_prim *entry(const jbi_soft *s, int i)
+{
+    i &= JBI_SOFT_RING - 1;
+    return i < JBI_SOFT_QUEUE_MAX ? s->queue + i : s->scaled->second + (i - JBI_SOFT_QUEUE_MAX);
+}
+
 typedef struct {
     const jbi_soft *s;
-    int count;
-    int skip_1x; /* only fills go to the 1x VRAM */
-    int bands;   /* workers sharing the rows: s->threads, or 1 */
+    const jbi_target *target;
+    int start, count;
+    int mode;
+    int bands; /* workers sharing the rows: s->threads, or 1 */
 } FlushJob;
 
 /* Does any of the rows [y0, y1] belong to rs? */
@@ -340,38 +378,199 @@ static void run_worker(void *ctx, int index)
     int n = s->scale, i;
 
     for (i = 0; i < job->count; ++i) {
-        const jbi_prim *p = &s->queue[i];
+        const jbi_prim *p = entry(s, job->start + i);
 
-        if ((!job->skip_1x || p->kind == JBI_PRIM_FILL) && rows_touch(&lo, p->row0, p->row1))
-            jbi_raster_prim(p, &lo, &s->target);
-        if (s->hvram != NULL &&
+        if ((job->mode == LOW || job->mode == BOTH ||
+             (job->mode == FILLS && p->kind == JBI_PRIM_FILL)) &&
+            rows_touch(&lo, p->row0, p->row1))
+            jbi_raster_prim(p, &lo, job->target);
+        if (job->mode != LOW && s->hvram != NULL &&
             rows_touch(&hi, p->row0 * n, p->row1 * n + n - 1))
             jbi_raster_prim_hires(p, &hi, &s->hires);
     }
 }
 
-/* Draws the queue (the policy's FLUSH or ALONE) on `bands` workers
-   (s->threads, or 1 for the caller alone). */
-static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
+static void dispatch(jbi_soft *s, int start, int count, int bands, int mode)
 {
-    FlushJob job;
+    jbi_target target;
+    FlushJob job = {s, &s->target, start, count, mode, bands};
 
-    assert(s->queued == e->count);
-    save_tiles(s, e->tiles, e->tiles_1x);
-    job.s = s;
-    job.count = s->queued;
-    job.skip_1x = e->fills_only_1x;
-    job.bands = bands;
+    if (mode == LOW) {
+        target = s->target;
+        target.palettes = s->scaled->palette;
+        job.target = &target;
+    }
+
     if (bands > 1)
-        jbi_pool_for(s->pool, bands, job.bands, run_worker, &job);
+        jbi_pool_for(s->pool, bands, bands, run_worker, &job);
     else
         run_worker(&job, 0);
+}
+
+/* Finish the released 1x work alone. The live queue at head is
+   still the policy's and remains untouched, even for raw test reads. */
+static void finish_low(jbi_soft *s)
+{
+    if (s->kept) {
+        int start = (s->head + JBI_SOFT_RING - s->kept) & (JBI_SOFT_RING - 1);
+
+        /* Only here do the primitives cease to name the live pool.
+           All workers finish before the space can be reused. */
+        for (int i = 0; i < s->kept; ++i) {
+            jbi_prim *p = entry(s, start + i);
+
+            if (p->tex.clut)
+                p->tex.clut =
+                    s->scaled->palette + s->scaled->slot[(start + i) & (JBI_SOFT_RING - 1)];
+        }
+        dispatch(s, start, s->kept, s->threads, LOW);
+        s->kept = s->scaled->runs = 0;
+    }
+}
+
+static int conflicts(const jbi_soft *s, const jbi_tiles *reads, const jbi_tiles *writes)
+{
+    const jbi_soft_scaled *a = s->scaled;
+
+    for (int i = 0; i < a->runs; ++i) {
+        const jbi_low_run *g = &a->run[(a->oldest + i) % JBI_SOFT_RUNS];
+
+        if (jbi_tiles_meet(&g->writes, reads) || (writes && jbi_tiles_meet(&g->reads, writes)))
+            return 1;
+    }
+    return 0;
+}
+
+void jbi_soft_low_access(jbi_soft *s, int x, int y, int w, int h, int write)
+{
+    if (s->kept) {
+        jbi_tiles tiles = {{0}};
+
+        jbi_tiles_mark(&tiles, x, y, w, h);
+        if (conflicts(s, &tiles, write ? &tiles : NULL))
+            finish_low(s);
+    }
+}
+
+/* Only discard at a leading fill, before any new texture reads.
+   A fill is unconditional, including on masked pixels. Use pixel
+   bounds since a single untouched column could share a tile with
+   the replacement. Leave wrapping fills to the ordinary path. */
+static void overwritten(jbi_soft *s, const jbi_prim *p)
+{
+    jbi_soft_scaled *a = s->scaled;
+    int x = p->u.fill.x, y = p->u.fill.y;
+    int x1 = x + p->u.fill.w, y1 = y + p->u.fill.h;
+
+    if (x < 0 || y < 0 || x1 > JBI_VRAM_W || y1 > JBI_VRAM_H)
+        return;
+    while (a->runs) {
+        const jbi_low_run *g = a->run + a->oldest;
+
+        if (g->x0 < x || g->y0 < y || g->x1 > x1 || g->y1 > y1)
+            break;
+        s->kept -= g->count;
+        a->oldest = (a->oldest + 1) % JBI_SOFT_RUNS;
+        --a->runs;
+    }
+}
+
+/* Copy only the palettes needed to draw the kept commands.
+   Match by value: even two loads at the same address can differ. */
+static int keep_low(jbi_soft *s)
+{
+    jbi_soft_scaled *a = s->scaled;
+    int slot = (a->oldest + a->runs) % JBI_SOFT_RUNS;
+    jbi_low_run *g = a->run + slot;
+    uint16_t *colours = a->palette + slot * JBI_SOFT_COLOURS;
+    const uint16_t *last[128] = {0};
+    int used = 0;
+
+    g->x0 = JBI_VRAM_W;
+    g->y0 = JBI_VRAM_H;
+    g->x1 = g->y1 = 0;
+    for (int i = 0; i < s->queued; ++i) {
+        const jbi_prim *p = entry(s, s->head + i);
+        int l = p->clip_x0, r = p->clip_x1 + 1, t = p->clip_y0, b = p->clip_y1 + 1;
+
+        if (p->kind == JBI_PRIM_FILL) {
+            l = p->u.fill.x;
+            t = p->u.fill.y;
+            r = l + p->u.fill.w;
+            b = t + p->u.fill.h;
+            if (l < 0 || t < 0 || r > JBI_VRAM_W || b > JBI_VRAM_H)
+                return 0;
+        }
+        if (l < g->x0)
+            g->x0 = l;
+        if (t < g->y0)
+            g->y0 = t;
+        if (r > g->x1)
+            g->x1 = r;
+        if (b > g->y1)
+            g->y1 = b;
+        if (p->tex.clut) {
+            /* A direct-mapped hint per size, indexed by the VRAM
+               address. A collision can only cost an extra copy. */
+            unsigned id = ((unsigned)p->tex.clut_x / 16 + 13u * (unsigned)p->tex.clut_y) % 64;
+            int n = p->depth == 4 ? 16 : 256;
+
+            id += p->depth == 4 ? 0 : 64;
+            if (!last[id] || memcmp(last[id], p->tex.clut, n * sizeof *colours)) {
+                if (used + n > JBI_SOFT_COLOURS)
+                    return 0;
+                memcpy(colours + used, p->tex.clut, n * sizeof *colours);
+                last[id] = colours + used;
+                used += n;
+            }
+            a->slot[(s->head + i) & (JBI_SOFT_RING - 1)] =
+                (uint16_t)(last[id] - a->palette);
+        }
+    }
+    /* Commit only now. A failed reservation touched no live
+       command, palette or run. */
+    g->reads = s->policy.reads;
+    g->writes = s->policy.dirty;
+    g->count = s->queued;
+    s->kept += s->queued;
+    ++a->runs;
+    return 1;
+}
+
+static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
+{
+    assert(s->queued == e->count);
+    save_tiles(s, e->tiles, e->tiles_1x);
+    if (s->kept && entry(s, s->head)->kind == JBI_PRIM_FILL)
+        overwritten(s, entry(s, s->head));
+    /* Read/write overlap includes self-sampling, even on one thread
+       where the policy need not split such a primitive out. Never
+       retain it or work done with a checkpoint or raw access. */
+    if (s->scaled && !e->fills_only_1x && !s->checkpoint.active && !s->raw &&
+        !jbi_tiles_meet(&s->policy.reads, e->tiles)) {
+        if (s->scaled->runs == JBI_SOFT_RUNS || conflicts(s, &s->policy.reads, e->tiles))
+            finish_low(s);
+        if (keep_low(s)) {
+            dispatch(s, s->head, s->queued, bands, HIGH);
+            s->head = (s->head + s->queued) & (JBI_SOFT_RING - 1);
+            s->queued = 0;
+            return;
+        }
+    }
+    finish_low(s);
+    dispatch(s, s->head, s->queued, bands, e->fills_only_1x ? FILLS : BOTH);
     s->queued = 0;
 }
 
 static void enqueue(jbi_soft *s, const jbi_policy_event *e)
 {
-    jbi_prim *q = &s->queue[s->queued++];
+    jbi_prim *q;
+
+    /* Room for the current policy queue always remains once the
+       preceding 1x work is finished. */
+    if (s->queued + s->kept == JBI_SOFT_RING)
+        finish_low(s);
+    q = entry(s, s->head + s->queued++);
 
     *q = *e->prim;
     q->tex.clut = e->slot >= 0 ? s->palettes + e->slot : NULL;
@@ -404,6 +603,7 @@ static void snapshot(jbi_soft *s, const jbi_policy_event *e)
     const uint16_t *row = s->vram + (size_t)e->y * JBI_VRAM_W;
     uint16_t *dst = s->palettes + e->slot;
 
+    jbi_soft_low_access(s, e->x, e->y, e->n, 1, 0);
     assert(e->slot + e->n <= JBI_SOFT_PALETTE_POOL);
     memcpy(dst, row + e->x, (size_t)e->first * sizeof *dst);
     memcpy(dst + e->first, row, (size_t)(e->n - e->first) * sizeof *dst);
@@ -497,10 +697,10 @@ static void set_mode(jbi_soft *s)
 static void drop_scaled(jbi_soft *s)
 {
     jbi_free(&s->alloc, s->hvram);
-    jbi_free(&s->alloc, s->dither_col);
+    jbi_free(&s->alloc, s->scaled);
     jbi_free(&s->alloc, s->queue);
     s->hvram = NULL;
-    s->dither_col = NULL;
+    s->scaled = NULL;
     s->queue = NULL;
 }
 
@@ -612,6 +812,7 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     int i, fresh = 1; /* fresh: the scaled VRAM is a new one, to be filled */
 
     jbi_policy_configure(&s->policy);
+    finish_low(s);
     if (scale < 1)
         scale = 1;
     if (scale > JBI_MAX_SCALE)
@@ -625,7 +826,7 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
        jb_set_scale). */
     {
         uint16_t *hvram = NULL;
-        uint8_t *dither_col = NULL;
+        jbi_soft_scaled *scaled = NULL;
         uint32_t *zplane = NULL; /* the depth plane at a new scale */
         jbi_prim *queue = NULL;
         int ok = 1;
@@ -633,8 +834,9 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
         if (scale > 1) {
             hvram = jbi_calloc(&s->alloc, (size_t)JBI_VRAM_W * scale * JBI_VRAM_H * scale,
                                sizeof(uint16_t));
-            dither_col = jbi_calloc(&s->alloc, (size_t)JBI_VRAM_W * scale, 1);
-            ok = hvram != NULL && dither_col != NULL;
+            /* The extra queue bank is independent of the scale. */
+            scaled = s->scaled ? s->scaled : jbi_calloc(&s->alloc, 1, sizeof *scaled);
+            ok = hvram != NULL && scaled != NULL;
         }
         if (ok && s->zplane != NULL && scale != s->zscale) {
             zplane = zplane_new(s, s->zwin, scale);
@@ -650,16 +852,19 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
             log_msg(s, "jitterbug: no memory for %dx internal resolution; drawing at %dx", scale,
                     old);
             jbi_free(&s->alloc, hvram);
-            jbi_free(&s->alloc, dither_col);
+            if (scaled != s->scaled)
+                jbi_free(&s->alloc, scaled);
             jbi_free(&s->alloc, zplane);
             jbi_free(&s->alloc, queue);
             scale = old;
             fresh = 0;
         } else {
             jbi_free(&s->alloc, s->hvram);
-            jbi_free(&s->alloc, s->dither_col);
+            if (scaled != s->scaled)
+                jbi_free(&s->alloc, s->scaled);
             s->hvram = hvram;
-            s->dither_col = dither_col;
+            s->scaled = scaled;
+            s->head = 0;
             if (zplane != NULL) {
                 jbi_free(&s->alloc, s->zplane);
                 s->zplane = zplane;
@@ -688,7 +893,7 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     s->dither = dither;
     if (s->hvram != NULL && fresh) {
         for (i = 0; i < JBI_VRAM_W * scale; ++i)
-            s->dither_col[i] = (uint8_t)((i / scale) & 3);
+            s->scaled->dither_col[i] = (uint8_t)((i / scale) & 3);
         jbi_soft_replicate(s);
     }
     s->target.vram = s->vram;
@@ -698,7 +903,7 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     s->hires.scale = scale;
     s->hires.width = JBI_VRAM_W * scale;
     s->hires.dither = dither > 0;
-    s->hires.dither_col = s->dither_col;
+    s->hires.dither_col = s->scaled ? s->scaled->dither_col : NULL;
     s->hires.vram = s->vram;
     zbind(s);
     set_mode(s);
@@ -733,6 +938,8 @@ static void soft_destroy(jbi_backend *b)
 
 static uint16_t *plane_pixels(jbi_soft *s, int plane, int *width)
 {
+    if (plane == JBI_PLANE_1X)
+        finish_low(s);
     *width = plane == JBI_PLANE_1X ? JBI_VRAM_W : JBI_VRAM_W * s->scale;
     return plane == JBI_PLANE_1X ? s->vram : s->hvram;
 }
@@ -771,7 +978,7 @@ static void test_write_raw(jbi_backend *b, int plane, int x, int y, int w, int h
 
 static void test_resolve(jbi_backend *b)
 {
-    (void)jbi_soft_vram((jbi_soft *)b);
+    resolve_all((jbi_soft *)b);
 }
 
 static void test_lowres_resolve(jbi_backend *b, int x, int y, int w, int h)
@@ -901,6 +1108,8 @@ jbi_soft *jbi_soft_from(jbi_backend *b)
 
 uint16_t *jbi_soft_vram_raw(jbi_soft *s)
 {
+    finish_low(s);
+    s->raw = 1;
     return s->vram;
 }
 
@@ -914,7 +1123,7 @@ uint16_t *jbi_soft_hires_vram(jbi_soft *s, int *width, int *height)
     jbi_soft_flush(s);
     *width = JBI_VRAM_W * s->scale;
     *height = JBI_VRAM_H * s->scale;
-    return s->hvram != NULL ? s->hvram : s->vram;
+    return s->hvram != NULL ? s->hvram : jbi_soft_vram_raw(s);
 }
 
 void jbi_soft_vram_changed(jbi_soft *s)

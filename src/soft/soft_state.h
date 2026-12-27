@@ -42,6 +42,32 @@ typedef struct {
     uint16_t palette[256]; /* the cached palette (the policy keeps the rest) */
 } jbi_soft_checkpoint;
 
+/* Above 1x a second bank makes the queue a ring. One bank can
+   still take a full policy queue while the other holds earlier
+   primitives for the exact 1x plane. Both banks can hold either. */
+enum {
+    JBI_SOFT_RING = 2 * JBI_SOFT_QUEUE_MAX,
+    JBI_SOFT_RUNS = 16,
+    JBI_SOFT_COLOURS = 4096,
+};
+
+typedef struct {
+    jbi_tiles reads, writes;
+    int x0, y0, x1, y1; /* every write in [x0,x1) x [y0,y1) */
+    int count;
+} jbi_low_run;
+
+typedef struct {
+    uint8_t dither_col[JBI_VRAM_W * JBI_MAX_SCALE];
+    jbi_prim second[JBI_SOFT_QUEUE_MAX];
+    jbi_low_run run[JBI_SOFT_RUNS];
+    int oldest, runs;
+    /* Fixed space for each run's distinct palettes. The live pool
+       is reused by the policy after every flush. */
+    uint16_t palette[JBI_SOFT_RUNS * JBI_SOFT_COLOURS];
+    uint16_t slot[JBI_SOFT_RING];
+} jbi_soft_scaled;
+
 struct jbi_soft {
     jbi_backend base; /* first: the interface */
 
@@ -53,7 +79,7 @@ struct jbi_soft {
     int dither;       /* -1: default for the scale */
     jbi_target target; /* the 1x pass's */
     jbi_hires hires;   /* the scaled pass's */
-    uint8_t *dither_col;
+    jbi_soft_scaled *scaled; /* extra storage above 1x */
     jbi_log_fn log;
     void *log_user;
     jbi_allocator alloc; /* everything below and the backend itself */
@@ -63,9 +89,12 @@ struct jbi_soft {
        to fill in. */
     jbi_policy policy;
 
-    /* The queue, NULL with one thread at 1x. Empty after a flush. */
+    /* The queue, NULL with one thread at 1x. In the ring above 1x,
+       queued starts at head. The preceding kept commands have been
+       drawn into the scaled plane and await the exact 1x pass. */
     jbi_prim *queue;
-    int queued;
+    int queued, head, kept;
+    int raw; /* a test or tool holds a writable pointer to the 1x VRAM */
 
     /* The palette pool, JBI_SOFT_PALETTE_POOL entries: the policy's slots,
        into which queued primitives point (jbi_tex_source.clut). */
@@ -92,6 +121,8 @@ struct jbi_soft {
 /* soft.c */
 void jbi_soft_submit(jbi_soft *s, const jbi_prim *p);
 void jbi_soft_flush(jbi_soft *s);
+/* Before accessing the exact 1x plane, including as transfer source. */
+void jbi_soft_low_access(jbi_soft *s, int x, int y, int w, int h, int write);
 /* Before a transfer writes a rectangle in both VRAMs. */
 void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h);
 /* Writes a 1x pixel block of the scaled VRAM, honouring the mask bits;

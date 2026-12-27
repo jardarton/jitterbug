@@ -47,21 +47,12 @@ void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h)
         t->row[r] |= m;
 }
 
-static int tiles_meet(const jbi_tiles *a, const jbi_tiles *b)
-{
-    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
-        if (a->row[r] & b->row[r])
-            return 1;
-    }
-    return 0;
-}
-
 static int rect_meets(const jbi_tiles *t, int x, int y, int w, int h)
 {
     jbi_tiles probe = {{0}};
 
     jbi_tiles_mark(&probe, x, y, w, h);
-    return tiles_meet(&probe, t);
+    return jbi_tiles_meet(&probe, t);
 }
 
 void jbi_policy_prim_bounds(const jbi_prim *p, int *x, int *y, int *w, int *h)
@@ -181,7 +172,7 @@ static int reads_tiles(const jbi_prim *p, const jbi_tiles *t, int clut)
     jbi_tiles probe = {{0}};
 
     jbi_policy_read_tiles(p, &probe, clut);
-    return tiles_meet(&probe, t);
+    return jbi_tiles_meet(&probe, t);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -403,7 +394,7 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
             jbi_tiles t = {{0}};
 
             jbi_tiles_mark(&t, p->tex.clut_x, p->tex.clut_y, clut_entries(p), 1);
-            if (pol->queued > 0 && tiles_meet(&t, &pol->dirty))
+            if (pol->queued > 0 && jbi_tiles_meet(&t, &pol->dirty))
                 jbi_policy_flush(pol);
             if (jbi_policy_skips_1x(pol) && pol->stale_any)
                 resolve_tiles(pol, &t);
@@ -417,7 +408,7 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
        queued one writes (RAW), or writes what a queued one reads (WAR),
        waits for the queue to be drawn. A cache load reads the CLUT now. */
     if (pol->queued > 0 &&
-        (reads_tiles(p, &pol->dirty, live || load) || tiles_meet(&own, &pol->reads)))
+        (reads_tiles(p, &pol->dirty, live || load) || jbi_tiles_meet(&own, &pol->reads)))
         jbi_policy_flush(pol);
     if (pol->split && (p->flags & JBI_F_TEXTURED) && reads_tiles(p, &own, live)) {
         /* Reading its own pixels: drawn alone, in row order. */

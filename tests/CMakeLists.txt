@@ -842,6 +842,9 @@ jb_seed_test(pool_ordered pool_ordered.c)
 # the sequences every backend acting on it is held to.
 jb_seed_test(queue_policy queue_policy.c)
 
+# soft_deferred: exact 1x dependencies and overwrites above 1x.
+jb_seed_test(soft_deferred soft_deferred.c)
+
 # seed_rtt: a drawn 15-bit texture sampled above 1x, which the recorded
 # scenes never do (the scaled rasteriser's sub-texel sampling).
 jb_seed_test(seed_rtt seed_rtt.c precise_stub.c)

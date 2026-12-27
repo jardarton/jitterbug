@@ -1,9 +1,9 @@
 /*
  * The workers of the friendly level's own parallel work (api.h,
  * jbi_api_pool): a mesh draw's faces (draw3d.c) and jb_frame's widening
- * (display.c), run as ordered jobs (src/soft/workers.h,
- * jbi_pool_ordered), which give the same results with any number of
- * workers, one included.
+ * (display.c). Faces are merged in order (jbi_pool_ordered), bands of
+ * pixels are independent (jbi_pool_for). Both give the same results
+ * with any number of workers, one included.
  *
  * A backend with workers of its own (backend.h, pool: the software one)
  * lends them: they are idle between the backend's calls, and the work here

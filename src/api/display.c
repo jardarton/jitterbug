@@ -355,22 +355,23 @@ static void widen555_mask(const uint8_t *restrict src, uint8_t *restrict dst, si
 typedef struct widen_job {
     const uint8_t *src;
     uint8_t *dst;
-    size_t src_pitch, dst_pitch, n;
+    size_t src_pitch, dst_pitch, n, rows, step;
     unsigned opaque;
 } widen_job;
 
 enum { WIDEN_SHARED = 1 << 20 };
 
-/* Rows first..first+count-1 (jbi_pool_ordered's work: each row is its own,
-   whoever widens it). */
-static void widen_band(void *ctx, int worker, int first, int count)
+/* Independent bands write disjoint rows, including the short last band. */
+static void widen_band(void *ctx, int index)
 {
     const widen_job *j = (const widen_job *)ctx;
-    const uint8_t *src = j->src + (size_t)first * j->src_pitch;
-    uint8_t *dst = j->dst + (size_t)first * j->dst_pitch;
-    size_t rows = (size_t)count, k;
+    size_t first = (size_t)index * j->step;
+    const uint8_t *src = j->src + first * j->src_pitch;
+    uint8_t *dst = j->dst + first * j->dst_pitch;
+    size_t rows = j->rows - first, k;
 
-    (void)worker;
+    if (rows > j->step)
+        rows = j->step;
     if (j->src_pitch == 2 * j->n && j->dst_pitch == 4 * j->n) {
         /* Rows end to end: one run. */
         rows *= j->n;
@@ -418,30 +419,29 @@ static void widen_on(jb_context *jb, int made, const uint8_t *src, size_t src_pi
     j.dst_pitch = dst_pitch;
     j.n = n;
     j.opaque = opaque;
+    j.rows = rows;
+    j.step = rows;
     if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED) {
         jbi_pool *pool = made ? jbi_api_pool_made(jb, &workers) : jbi_api_pool(jb, &workers);
-        int chunk = (int)(rows / (4 * (size_t)workers));
 
-        if (chunk < 1)
-            chunk = 1;
-        /* Without growing anything (made): on the pool only where its job
-           needs no room it lacks, else serially, the same bytes. */
-        if (pool != NULL && (!made || jbi_pool_has_room(pool, (int)rows, chunk))) {
-            jbi_pool_ordered(pool, workers, (int)rows, chunk, widen_band, NULL, &j);
+        if (pool != NULL) {
+            /* Roughly two bands per worker. No merge, chunk marks,
+               allocation or floating-point environment to copy. */
+            j.step = 1 + (rows - 1) / (2 * (size_t)workers);
+            jbi_pool_for(pool, workers, 1 + (int)((rows - 1) / j.step), widen_band, &j);
             return;
         }
     }
-    widen_band(&j, 0, 0, (int)rows);
+    widen_band(&j, 0);
 }
 
 void jbi_widen_prepare(jb_context *jb, size_t rows, size_t n)
 {
     int workers;
 
-    /* Room for 8 chunks a worker (widen_on: a quarter-worker's rows each,
-       rounded down), for up to 127 workers. */
+    /* Only the workers themselves can need memory. */
     if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED)
-        (void)jbi_pool_reserve(jbi_api_pool(jb, &workers), 1024);
+        (void)jbi_api_pool(jb, &workers);
 }
 
 void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,

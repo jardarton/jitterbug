@@ -186,10 +186,8 @@ jb_result JB_CALL jb_frame_submit(jb_context *jb, unsigned flags)
            (in front of everything); the backend reads no plane for it. */
         if (kind != PLANE_NONE && rgb24)
             memset(f->plane, 0, (size_t)w * jbi_scale(jb) * (size_t)h * jbi_scale(jb) * 4);
-        /* The workers that widen a 15-bit frame at the get, and their
-           room, made now where they are to be, so that jb_frame_get
-           allocates nothing (it widens on what there is then, serially
-           where that is not enough: jbi_widen_rows_made). */
+        /* Start any workers now. jb_frame_get allocates nothing and
+           widens on the workers available then (jbi_widen_rows_made). */
         if (!rgb24)
             jbi_widen_prepare(jb, (size_t)h * jbi_scale(jb), (size_t)w * jbi_scale(jb));
     } else {

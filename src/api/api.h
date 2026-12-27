@@ -302,11 +302,9 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
    user is the context, whose workers share a large frame's rows. */
 void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
                     size_t dst_pitch, size_t rows, size_t n, unsigned opaque);
-/* The same on the workers there are (jbi_api_pool_made), allocating
-   nothing (serially where the pool lacks room for the job): jb_frame_get's,
-   whose submit made the pool and its room where it could
-   (jbi_widen_prepare: for rows of n 15-bit pixels, only where they are
-   widened on workers at all). */
+/* jb_frame_get widens without allocating, on the workers available
+   (jbi_api_pool_made). Its submit starts them where it can, for rows
+   of n 15-bit pixels large enough to share. */
 void jbi_widen_prepare(jb_context *jb, size_t rows, size_t n);
 void jbi_widen_rows_made(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
                          size_t dst_pitch, size_t rows, size_t n, unsigned opaque);

@@ -77,8 +77,7 @@
  *     before the failure; and jb_frame_get allocating nothing through the
  *     configuration's allocator on a fresh large frame (widened on four
  *     workers), also after the thread count went up between the submit
- *     and the get, and where the submit could not make the widening's
- *     room;
+ *     and the get, and where the submit could not start the workers;
  *   - the loader: JB_VULKAN_LOADER naming one that is not there is
  *     unsupported, and an option naming one overrides it;
  *   - jb_vulkan_devices (jbi_vk_list with the faults): host memory running
@@ -106,8 +105,10 @@
 #include <jitterbug.h>
 #include <jitterbug_vk.h>
 
+#include "api/api.h"
 #include "core/config.h"
 #include "core/context.h"
+#include "soft/workers.h"
 #include "vk/vk.h"
 
 enum {
@@ -159,7 +160,8 @@ static void *count_alloc(void *user, size_t size)
 {
     void *p;
 
-    (void)user;
+    if (user != NULL)
+        *(size_t *)user = size;
     ++allocs;
     if (refuse_size != 0 && size == refuse_size) {
         refuse_size = 0;
@@ -1181,14 +1183,17 @@ static void inflight_fallback(void)
     check("fallback: every allocation freed", live, 0);
 }
 
-/* jb_frame_get allocates nothing through the configuration's allocator: a
-   fresh 4x frame widened on four workers, again with the thread count
-   raised between the submit and the get, and on a fresh context whose
-   submit could not make room for the widening's chunks (the pool's chunk
-   marks refused once, 1024 of 32 bits: src/api/display.c,
-   jbi_widen_prepare), which the get then widens serially. */
+/* jb_frame_get allocates nothing through the configuration's allocator.
+   Try a fresh 4x frame, the thread count raised between submit and get,
+   and a fresh context whose submit cannot make the pool. Measure its
+   allocation through the same callback, independent of platform. */
 static void inflight_no_alloc(void)
 {
+    size_t pool_bytes = 0;
+    jbi_allocator alloc = {count_alloc, count_free, &pool_bytes};
+
+    jbi_pool_destroy(jbi_pool_create(&alloc));
+    check("get without allocating: measured pool", pool_bytes != 0, 1);
     for (int fresh = 0; fresh < 2; ++fresh) {
         jb_result r = JB_OK;
         jb_context *jb;
@@ -1208,20 +1213,23 @@ static void inflight_no_alloc(void)
         for (int k = 0; k < 2 - fresh; ++k) {
             if (fresh) {
                 refused = 0;
-                refuse_size = 1024 * sizeof(uint32_t);
+                refuse_size = pool_bytes;
             }
             check("get without allocating: submit", jb_frame_submit(jb, 0), JB_OK);
             refuse_size = 0;
-#ifndef JBI_NO_THREADS /* without workers there are no marks to make room for */
-            if (fresh)
-                check("get without allocating: the chunks' room refused at the submit", refused,
-                      1);
-#endif
+            if (fresh) {
+                int workers;
+
+                check("get without allocating: pool refused at the submit", refused,
+                      jbi_pool_can_grow());
+                check("get without allocating: no pool after refusal",
+                      jbi_api_pool_made(jb, &workers) == NULL, 1);
+            }
             if (k == 1)
                 check("get without allocating: more threads", jb_set_threads(jb, 8), JB_OK);
             allocs = 0;
             check("get without allocating: get", jb_frame_get(jb, &f), JB_OK);
-            check(fresh    ? "get without allocating: no room made at the submit"
+            check(fresh    ? "get without allocating: no pool made at the submit"
                   : k == 0 ? "get without allocating: fresh, 4 workers"
                            : "get without allocating: threads raised since the submit",
                   allocs, 0);

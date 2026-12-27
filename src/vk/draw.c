@@ -774,10 +774,8 @@ static uint32_t add_line(uint32_t *at, const jbi_prim *p, const jbi_pass *ps)
 static uint32_t add_rect(uint32_t *at, const jbi_prim *p, const jbi_pass *ps, int slot)
 {
     jbi_rect_rec r;
-    jbi_prim q = *p;
 
-    q.tex.clut = NULL; /* no pointer into a pool on the CPU */
-    if (!jbi_rec_rect(&r, &q, ps))
+    if (!jbi_rec_rect(&r, p, ps))
         return 0;
     if (r.d.depth != 0)
         r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
@@ -955,18 +953,15 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
         return add_rect(rec, p, &ps, slot);
     if (jbi_vk_draws(p)) {
         jbi_tri_rec r;
-        jbi_prim q = *p;
-
         jbi_depth_rec z;
 
-        q.tex.clut = NULL; /* no pointer into a pool on the CPU */
-        if (!jbi_rec_tri(&r, &q, &ps))
+        if (!jbi_rec_tri(&r, p, &ps))
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         /* no depth part, so no depths: the shader would read one past
          * the record (a set-up that failed above fails here first) */
-        if (!jbi_rec_tri_z(&z, &r, &q, &ps)) {
+        if (!jbi_rec_tri_z(&z, &r, p, &ps)) {
             r.d.mode &= ~JBI_RM_ZINTERP;
             return store_tri(rec, &r);
         }
@@ -1041,18 +1036,15 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         return add_rect(rec, p, &ps, slot);
     if (p->kind == JBI_PRIM_TRI) {
         jbi_htri_rec r;
-        jbi_prim q = *p;
-
         jbi_depth_rec z;
 
-        q.tex.clut = NULL;
-        if (!jbi_rec_htri(&r, &q, &ps))
+        if (!jbi_rec_htri(&r, p, &ps))
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;
         /* no depth part, so no depths: the shader would read one past
          * the record (a set-up that failed above fails here first) */
-        if (!jbi_rec_htri_z(&z, &r, &q, &ps)) {
+        if (!jbi_rec_htri_z(&z, &r, p, &ps)) {
             r.d.mode &= ~JBI_RM_ZINTERP;
             return store_htri(rec, &r, s->force_wide);
         }

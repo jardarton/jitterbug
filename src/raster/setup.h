@@ -299,7 +299,7 @@ typedef struct jbi_pass {
     int dither;     /* dithering on in this pass */
     int persp;      /* JBI_F_PERSP drawn perspective-correct (always scaled) */
     int persp_span; /* pixels between exact perspective values */
-    const uint16_t *palettes; /* the palette pool jbi_tex_source.clut is in */
+    const uint16_t *palettes; /* pool containing clut, or NULL to ignore the pointer */
 } jbi_pass;
 
 static inline int jbi_too_far(const jbi_vertex *a, const jbi_vertex *b)

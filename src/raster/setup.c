@@ -216,7 +216,9 @@ static void draw_state(jbi_rec_draw *d, const jbi_prim *p, const jbi_pass *ps, i
         d->or_x = p->tex.or_x;
         d->and_y = p->tex.and_y;
         d->or_y = p->tex.or_y;
-        d->clut = p->tex.clut != NULL ? (int32_t)(p->tex.clut - ps->palettes) : JBI_REC_NO_CLUT;
+        /* Vulkan supplies its own slot after setup, with no CPU pool. */
+        d->clut =
+            ps->palettes && p->tex.clut ? (int32_t)(p->tex.clut - ps->palettes) : JBI_REC_NO_CLUT;
     } else {
         d->tpx = d->tpy = d->clut_x = d->clut_y = 0;
         d->and_x = d->or_x = d->and_y = d->or_y = 0;

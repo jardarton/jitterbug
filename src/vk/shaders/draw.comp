@@ -941,6 +941,39 @@ void apply_tri(uint base, int y, int x0)
 #endif
         if (zon)
             depth_segment(tri_depth(base, mode), y, xl, xr, x, next, held, z);
+#if !defined(JB_DEPTH_EXPORT) && !defined(JB_SCALED)
+        // Dithered Gouraud without a destination mask test. An untextured
+        // sample uses a neutral 16 in each channel (0x4210). Move dither
+        // into the product: floor((floor(t*c/16) + d) / 8) is exactly
+        // floor((t*c + 16*d) / 128), including negative values.
+        const uint flags = RM_GOURAUD | RM_DITHER | RM_RAW | RM_CHECK_MASK;
+
+        if (WORD_TEXELS && !px_serial && (mode & flags) == (RM_GOURAUD | RM_DITHER)) {
+            for (int stop = persp ? min(next, hi) : hi; x < stop; ++x) {
+                uint t = textured ? tex_fetch(base, uint(tri_attr(v[3])), uint(tri_attr(v[4])))
+                                  : 0x4210u;
+                if (t != 0u) {
+                    int d = dither_matrix[(y & 3) * 4 + (x & 3)] * 16;
+                    int r = clamp((int(t & 31u) * tri_attr(v[0]) + d) >> 7, 0, 31);
+                    int g = clamp((int((t >> 5) & 31u) * tri_attr(v[1]) + d) >> 7, 0, 31);
+                    int b = clamp((int((t >> 10) & 31u) * tri_attr(v[2]) + d) >> 7, 0, 31);
+                    uint q = uint(r | g << 5 | b << 10) | set_mask | (t & 0x8000u);
+
+                    if ((mode & RM_SEMI) != 0u && (!textured || (t & 0x8000u) != 0u))
+                        q = blend(px_get(uint(x - x0)), r, g, b, semi_mode) | (q & 0x8000u);
+                    px_set(uint(x - x0), q);
+                }
+                for (uint k = 0u; k < 5u; ++k)
+#ifdef JB_PERSP
+                    v[k] = SHORT_SPAN ? int64_t(uint(v[k]) + uint(step[k]))
+                                      : jbi_w_addw64(v[k], step[k]);
+#else
+                    v[k] += step[k];
+#endif
+            }
+            continue;
+        }
+#endif
         for (int stop = persp || zon ? min(next, hi) : hi; x < stop; ++x) {
             uint i = uint(x - x0);
 

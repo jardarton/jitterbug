@@ -961,6 +961,15 @@ static void test_wrap(void)
     submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 960, 401));
     expect("wrap: the wrapped part's tiles are read",
            "queue flush3 move256>0:16 snap960,401:256@16/64 queue@16");
+
+    /* A sprite writing over its wrapped palette only samples itself
+       if it uses the live entries while drawing. */
+    init(&pol, QUEUE, 1, 0, 1, POOL);
+    submit(&pol, sprite(0, 400, 16, 16, 8, 64, 0, 960, 400));
+    expect("snapshot before drawing over the CLUT", "snap960,400:256@0/64 queue@0");
+    jbi_policy_set_clut_cache(&pol, 0);
+    submit(&pol, sprite(0, 400, 16, 16, 8, 64, 0, 960, 400));
+    expect("live reads while drawing over the CLUT", "flush1 alone");
 }
 
 static void test_queue(void)

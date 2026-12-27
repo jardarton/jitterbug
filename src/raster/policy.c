@@ -163,14 +163,6 @@ void jbi_policy_read_tiles(const jbi_prim *p, jbi_tiles *out, int clut)
         jbi_tiles_mark(out, p->tex.clut_x, p->tex.clut_y, cols, 1);
 }
 
-static int reads_tiles(const jbi_prim *p, const jbi_tiles *t, int clut)
-{
-    jbi_tiles probe = {{0}};
-
-    jbi_policy_read_tiles(p, &probe, clut);
-    return jbi_tiles_meet(&probe, t);
-}
-
 /* ------------------------------------------------------------------------ */
 /* Events */
 
@@ -316,6 +308,15 @@ static int clut_misses(const jbi_policy *pol, const jbi_prim *p)
            clut_entries(p) > pol->clut_n;
 }
 
+/* A snapshot reads just one row, possibly across the right edge. */
+static int clut_dirty(const jbi_policy *pol, const jbi_prim *p)
+{
+    int row = (p->tex.clut_y & (JBI_VRAM_H - 1)) >> JBI_TILE_SHIFT;
+    int x = p->tex.clut_x & (JBI_VRAM_W - 1);
+
+    return (pol->dirty.row[row] & columns(x, clut_entries(p))) != 0;
+}
+
 /*
  * The pool slot of the palette p draws with, copied out of the 1x VRAM
  * first when load is set: VRAM there must be as the commands before p
@@ -393,26 +394,29 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
     if (p->row0 > p->row1) {
         /* Nothing to draw; the cache still sees the primitive. */
         if (load) {
-            jbi_tiles t = {{0}};
-
-            jbi_tiles_mark(&t, p->tex.clut_x, p->tex.clut_y, clut_entries(p), 1);
-            if (pol->queued > 0 && jbi_tiles_meet(&t, &pol->dirty))
+            if (pol->queued > 0 && clut_dirty(pol, p))
                 jbi_policy_flush(pol);
             if (jbi_policy_skips_1x(pol) && pol->stale_any)
-                resolve_tiles(pol, &t);
+                jbi_policy_resolve(pol, p->tex.clut_x, p->tex.clut_y, clut_entries(p), 1);
             clut_use(pol, p, 1);
         }
         return;
     }
+    /* Compute the texture footprint once. Only a live palette belongs
+       to the draw's reads. A snapshot is finished before drawing starts. */
+    jbi_tiles reads = {{0}};
+
+    jbi_policy_read_tiles(p, &reads, live);
     jbi_policy_prim_bounds(p, &x, &y, &w, &h);
     jbi_tiles_mark(&own, x, y, w, h);
     /* Queued primitives are drawn together, so one that reads what a
        queued one writes (RAW), or writes what a queued one reads (WAR),
        waits for the queue to be drawn. A cache load reads the CLUT now. */
     if (pol->queued > 0 &&
-        (reads_tiles(p, &pol->dirty, live || load) || jbi_tiles_meet(&own, &pol->reads)))
+        (jbi_tiles_meet(&reads, &pol->dirty) || (load && clut_dirty(pol, p)) ||
+         jbi_tiles_meet(&own, &pol->reads)))
         jbi_policy_flush(pol);
-    if (pol->split && (p->flags & JBI_F_TEXTURED) && reads_tiles(p, &own, live)) {
+    if (pol->split && (p->flags & JBI_F_TEXTURED) && jbi_tiles_meet(&reads, &own)) {
         /* Reading its own pixels: drawn alone, in row order. */
         alone = 1;
         jbi_policy_flush(pol);
@@ -420,9 +424,10 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
     /* The scaled pass reads 4- and 8-bit texels and CLUTs at 1x, and a
        cache load reads the CLUT. */
     if (jbi_policy_skips_1x(pol) && pol->stale_any && paletted) {
-        jbi_tiles t = {{0}};
+        jbi_tiles t = reads;
 
-        jbi_policy_read_tiles(p, &t, live || load);
+        if (load)
+            jbi_tiles_mark(&t, p->tex.clut_x, p->tex.clut_y, clut_entries(p), 1);
         resolve_tiles(pol, &t);
     }
     if (paletted && !live)
@@ -434,7 +439,9 @@ void jbi_policy_submit(jbi_policy *pol, const jbi_prim *p)
             pol->dirty_1x.row[r] |= own.row[r];
     for (int r = 0; r < JBI_TILE_ROWS; ++r)
         pol->dirty.row[r] |= own.row[r];
-    jbi_policy_read_tiles(p, &pol->reads, live);
+    if (p->flags & JBI_F_TEXTURED)
+        for (int r = 0; r < JBI_TILE_ROWS; ++r)
+            pol->reads.row[r] |= reads.row[r];
     e = event(alone ? JBI_POLICY_ALONE : JBI_POLICY_QUEUE);
     e.prim = p;
     e.slot = slot;

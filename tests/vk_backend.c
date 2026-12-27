@@ -4801,6 +4801,7 @@ static void opaque_pairs(int persp)
         tex_prim(&p, v, uv, 15, 768, 256, 0, 0,
                  JBI_F_GOURAUD | (persp ? JBI_F_PERSP : 0) | (k & 1 ? JBI_F_SEMI : 0));
         p.tex.and_x = p.tex.and_y = 31;
+        p.dither = 1; /* enabled only in the 1x pass by default */
         p.clip_x0 = 3;
         p.clip_x1 = 113;
         p.semi_mode = (uint8_t)(k % 4);
@@ -4895,7 +4896,7 @@ static void test_persp_segments(void)
                 snprintf(what, sizeof what, "perspective segments, span %d, %dx, precise %d", span,
                          n, precise);
                 compare_flushed(what);
-                if (n == 3 && precise) {
+                if (n == 1 || (n == 3 && precise)) {
                     opaque_pairs(1);
                     if (span == 8)
                         opaque_pairs(0);
@@ -5023,6 +5024,25 @@ static void test_direct_upload(void)
         both_fill(0, 0, 128, 128, 0);
         both_submit(&p);
         compare_flushed("direct upload: changed 1x plane");
+    }
+    /* Queued 1x triangles see raw writes made after record setup.
+       Both transparency and STP invalidate the opaque shader. */
+    both_scale(1, 4);
+    for (int stp = 0; stp <= 1; ++stp) {
+        jbi_prim p;
+        uint16_t px = stp ? 0x801f : 0;
+
+        tex_prim(&p, v, uv, 15, 768, 0, 0, 0, JBI_F_GOURAUD | JBI_F_SEMI);
+        p.u.tri.v[1].r = 199;
+        p.dither = 1;
+        p.tex.and_x = p.tex.and_y = 0;
+        both_fill(0, 0, 128, 128, 0x3e0);
+        both_load(768, 0, 32, 32, tex, mask_of(0, 0));
+        compare_flushed("direct upload: before 1x draw");
+        both_submit(&p);
+        soft->test->write_raw(soft, JBI_PLANE_1X, 768, 0, 1, 1, &px);
+        vk->test->write_raw(vk, JBI_PLANE_1X, 768, 0, 1, 1, &px);
+        compare_flushed("direct upload: texture changed while queued");
     }
     both_scale(1, 1);
 }

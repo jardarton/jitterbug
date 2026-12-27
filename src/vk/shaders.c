@@ -37,6 +37,9 @@ static const uint32_t spv_draw_scaled_persp_z[] = {
 static const uint32_t spv_draw_opaque[] = {
 #include "draw_opaque.spv.inc"
 };
+static const uint32_t spv_draw_opaque_1x[] = {
+#include "draw_opaque_1x.spv.inc"
+};
 static const uint32_t spv_load[] = {
 #include "load.spv.inc"
 };
@@ -146,6 +149,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         [JBI_VK_PIPE_DRAW_SCALED_PERSP_Z] = {spv_draw_scaled_persp_z,
                                              sizeof spv_draw_scaled_persp_z},
         [JBI_VK_PIPE_OPAQUE] = {spv_draw_opaque, sizeof spv_draw_opaque},
+        [JBI_VK_PIPE_OPAQUE_1X] = {spv_draw_opaque_1x, sizeof spv_draw_opaque_1x},
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
         [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
         [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},
@@ -181,7 +185,8 @@ static int short_span(const jbi_vk *s, int i)
         i == JBI_VK_PIPE_OPAQUE)
         return s->persp_span <= 8;
     return s->persp_span_1x <= 4 &&
-           (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_1X_PERSP_Z);
+           (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_1X_PERSP_Z ||
+            i == JBI_VK_PIPE_OPAQUE_1X);
 }
 
 static int make(jbi_vk *s, int i)
@@ -200,7 +205,7 @@ static int make(jbi_vk *s, int i)
  * twice as long. All the pipelines a scale can draw with are made before
  * anything draws at it, so that no draw waits for one (a stall a game
  * would see mid-frame) and none can fail once a context is made at its
- * scale: creation makes the small shaders and the 1x pass's two, and above
+ * scale: creation makes the small shaders and the 1x pipelines, and above
  * 1x the scaled pass's pipelines too (jbi_vk_pipelines_create: a failure is
  * jb_create's, out of memory or unsupported, as for any of creation's
  * calls), and a change of scale makes the scaled pipelines if they are
@@ -217,6 +222,8 @@ int jbi_vk_pipelines_create(jbi_vk *s, int scaled)
         int r;
 
         if (i == JBI_VK_PIPE_OPAQUE && (!scaled || !jbi_vk_use_opaque(s)))
+            continue;
+        if (i == JBI_VK_PIPE_OPAQUE_1X && !jbi_vk_use_opaque(s))
             continue;
         if (!scaled && (i == JBI_VK_PIPE_DRAW_SCALED || i == JBI_VK_PIPE_DRAW_SCALED_PERSP))
             continue; /* by a change of scale, if one comes */

@@ -1896,7 +1896,7 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
  * bin's id, row << 8 | column, and its entries' first and count), their
  * entries after them (bin_entry, below), the records
  * from word recs; with the perspective-correct code if persp. A
- * workgroup for each 256 or 512 pixels of each bin (draw.comp).
+ * workgroup for each 128, 256 or 512 pixels of each bin (draw.comp).
  */
 static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint32_t heads,
                            uint32_t nheads, int opaque)
@@ -1921,12 +1921,15 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
     push[10] = (uint32_t)shift;
     draw_params(s, scaled, push);
     if (opaque) {
-        /* The opaque pipeline uses the same eight or sixteen pixels
-           per lane, with no shared pixel array or depth plane. */
+        /* opaque.glsl: four dithered or eight scaled affine pixels,
+           sixteen for either perspective loop. */
+        int pipe = scaled ? JBI_VK_PIPE_OPAQUE : JBI_VK_PIPE_OPAQUE_1X;
+        int adjust = persp ? 1 : scaled ? 0 : -1;
+
         s->persp_dispatches += persp != 0;
         push[6] = (uint32_t)persp;
-        jbi_vk_dispatch(s, JBI_VK_PIPE_OPAQUE, push, sizeof push, nheads,
-                        1u << (2 * shift - GROUP_PIXELS_SHIFT - persp));
+        jbi_vk_dispatch(s, pipe, push, sizeof push, nheads,
+                        1u << (2 * shift - GROUP_PIXELS_SHIFT - adjust));
         return;
     }
     jbi_vk_dispatch(s, draw_pipe(s, scaled, persp, 0), push, sizeof push, nheads,
@@ -1961,6 +1964,31 @@ static inline uint32_t bin_entry(const uint32_t *rec, uint32_t offset)
     return offset;
 }
 
+/* Both paths need opaque 15-bit textures with no STP, so even
+   semi-transparent commands replace each covered pixel. Scaled
+   records already have this proof. At 1x a raw write may change
+   the texture between setup and dispatch. Check its window now. */
+static int opaque_record(const jbi_vk *s, const uint32_t *rec, int scaled, int persp)
+{
+    unsigned flags = JBI_RM_GOURAUD | JBI_RM_DITHER | JBI_RM_RAW | JBI_RM_CHECK_MASK;
+    unsigned want = JBI_RM_GOURAUD | (scaled ? 0 : JBI_RM_DITHER);
+
+    if (rec[0] != JBI_PRIM_TRI || (rec[1] & flags) != want)
+        return 0;
+    if (scaled)
+        return rec[6] == REPLICATED_15 && (persp || (rec[1] & JBI_RM_Q16));
+    if (rec[6] != 15)
+        return 0;
+    jbi_tex_source t = {.tpx = (int)rec[12],
+                        .tpy = (int)rec[13],
+                        .and_x = rec[16],
+                        .or_x = rec[17],
+                        .and_y = rec[18],
+                        .or_y = rec[19]};
+
+    return direct_upload(s, &t);
+}
+
 /*
  * The dispatch of the records [first, end) of one pass whose bins' entry
  * counts are in its bin_count, the bins with any in its bin_used (draw_run;
@@ -1979,7 +2007,7 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
     uint32_t nheads = s->bin_nused[scaled], pos = 0, base = s->rec_at[first];
     uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index = head + draw * HEAD_WORDS;
     int persp = 0;
-    int opaque = scaled && jbi_vk_use_opaque(s) && depth_zw(s, scaled) == 0;
+    int opaque = (scaled || s->scale == 1) && jbi_vk_use_opaque(s) && depth_zw(s, scaled) == 0;
     int interpolation = -1;
 
     if (nheads == 0)
@@ -2004,17 +2032,9 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
             continue;
         rec = s->recs + s->rec_at[k];
         p = rec_persp(rec);
-        /* The whole dispatch must use one interpolation mode. The
-           upload proof excludes transparent texels and STP, so even
-           a semi-transparent draw replaces its destination. */
+        /* The opaque dispatch has one interpolation mode. */
         if (opaque) {
-            const unsigned flags = JBI_RM_GOURAUD | JBI_RM_DITHER | JBI_RM_RAW |
-                                   JBI_RM_CHECK_MASK;
-
-            if (rec[0] != JBI_PRIM_TRI || rec[6] != REPLICATED_15 ||
-                (rec[1] & flags) != JBI_RM_GOURAUD || (!p && !(rec[1] & JBI_RM_Q16)) ||
-                (interpolation >= 0 && p != interpolation))
-                opaque = 0;
+            opaque = (interpolation < 0 || p == interpolation) && opaque_record(s, rec, scaled, p);
             interpolation = p;
         }
         persp |= p;
@@ -2023,6 +2043,8 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
             index[count[s->bin_ents[e]]++] = entry;
     }
     bins_drop(s, scaled);
+    if (opaque && !scaled && jbi_tiles_meet(&s->queue_reads, &s->queue_writes))
+        opaque = 0;
     tiled_dispatch(s, scaled, persp, recs, *head_at, draw, opaque);
     *head_at += draw * HEAD_WORDS + pos;
 }

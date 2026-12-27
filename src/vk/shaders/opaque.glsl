@@ -1,26 +1,50 @@
 // A tiled dispatch made entirely of opaque, modulated 15-bit uploads.
-// The 1x source is immutable throughout this scaled pass. No destination
+// The 1x source is immutable throughout this dispatch. No destination
 // colour can affect a covered pixel. Each invocation owns the same words
 // for every record in its bin, so it can store the pairs directly, reading
 // the other half of a word only at a triangle boundary.
 
-// Choose the scale conversion once for the entire span (plain_affine).
-// Start at the first touched word. Both samples are clamped to the
-// vertex bounds even when the outer half will be discarded.
+#ifdef JB_SCALED
+#define OPAQUE_HEAD HTRI_HEAD
+#define OPAQUE_FRAC HF
+#define opaque_span htri_span
+#else
+#define OPAQUE_HEAD TRI_HEAD
+#define OPAQUE_FRAC 32
+#define opaque_span tri_span
+#endif
+
+uint opaque_pixel(uint t, int r, int g, int b, int x, int y)
+{
+#ifdef JB_SCALED
+    return modulate(t, r, g, b);
+#else
+    ivec3 c = modulate_dither(t, r, g, b, x, y);
+
+    return uint(c.r | c.g << 5 | c.b << 10);
+#endif
+}
+
+// Start at the first touched word. A discarded outer half can
+// only fetch within the same proven texture window.
 void opaque_affine(uint base, int y, int x0, int lo, int hi, bool power)
 {
     int start = lo & ~1;
     uint q[5], step[5];
+#ifdef JB_SCALED
     int low[5], high[5];
     int shift = findLSB(pc.n);
+#endif
     uint set_mask = staging[base + 8u];
 
     for (uint k = 0u; k < 5u; ++k) {
-        uint a = base + HTRI_HEAD + k;
+        uint a = base + OPAQUE_HEAD + k;
         step[k] = staging[a + 5u];
         q[k] = staging[a] + step[k] * uint(start) + staging[a + 10u] * uint(y);
+#ifdef JB_SCALED
         low[k] = int(staging[a + 15u]);
         high[k] = int(staging[a + 20u]);
+#endif
     }
     for (int x = start; x < hi; x += 2) {
         uint word = 0u;
@@ -28,12 +52,16 @@ void opaque_affine(uint base, int y, int x0, int lo, int hi, bool power)
             int val[5];
 
             for (uint k = 0u; k < 5u; ++k) {
+#ifdef JB_SCALED
                 int c = clamp(int(q[k]) >> 16, low[k], high[k]);
                 val[k] = power ? c >> shift : div_n(c);
+#else
+                val[k] = int(q[k] >> 16);
+#endif
                 q[k] += step[k];
             }
             uint t = tex_fetch_depth(base, uint(val[3]), uint(val[4]), 16u);
-            uint p = modulate(t, val[0], val[1], val[2]) | set_mask;
+            uint p = opaque_pixel(t, val[0], val[1], val[2], x + j, y) | set_mask;
             word |= p << (16 * j);
         }
         uint i = uint(x - x0) >> 1;
@@ -43,6 +71,11 @@ void opaque_affine(uint base, int y, int x0, int lo, int hi, bool power)
             word = (word & 0xffffu) | (plane_word(i) & 0xffff0000u);
         plane_put(i, word);
     }
+}
+
+int opaque_attr(int64_t a)
+{
+    return SHORT_SPAN ? int(uint(a) >> 24) : int(jbi_w_sar64(a, OPAQUE_FRAC));
 }
 
 // Keep one low half across segment boundaries. Segment origins and
@@ -64,19 +97,19 @@ void opaque_persp(uint base, int y, int x0, int xl, int xr, int lo, int hi)
     if ((lo & 1) != 0)
         first = plane_word(uint(lo - x0) >> 1) & 0xffffu;
     for (int x = lo; x < hi;) {
-        persp_segment(base + HTRI_HEAD, HF, y, xl, xr, x, v, step, next, held, ends,
+        persp_segment(base + OPAQUE_HEAD, OPAQUE_FRAC, y, xl, xr, x, v, step, next, held, ends,
                       0u, false, z, true);
         for (int stop = min(next, hi); x < stop; ++x) {
-            uint u = uint(htri_attr(v[3], SHORT_SPAN)) & 255u;
-            uint w = uint(htri_attr(v[4], SHORT_SPAN)) & 255u;
+            uint u = uint(opaque_attr(v[3])) & 255u;
+            uint w = uint(opaque_attr(v[4])) & 255u;
             uint uv = u | (w << 8u);
 
-            if (uv != last_uv) {
+            if (!SCALED || uv != last_uv) {
                 t = tex_fetch_depth(base, u, w, 16u);
                 last_uv = uv;
             }
-            uint p = modulate(t, htri_attr(v[0], SHORT_SPAN), htri_attr(v[1], SHORT_SPAN),
-                              htri_attr(v[2], SHORT_SPAN)) | set_mask;
+            uint p = opaque_pixel(t, opaque_attr(v[0]), opaque_attr(v[1]), opaque_attr(v[2]),
+                                  x, y) | set_mask;
             if ((x & 1) != 0)
                 plane_put(uint(x - x0) >> 1, first | (p << 16));
             else
@@ -96,9 +129,9 @@ void main()
 {
     uint head = pc.bins + gl_WorkGroupID.x * 3u;
     uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
-    // As in tiled_dispatch: eight affine or sixteen perspective pixels.
+    // As in tiled_dispatch: four or eight affine pixels, sixteen perspective.
     bool persp = pc.row0 != 0u;
-    int part = persp ? 16 : 8;
+    int part = persp ? 16 : SCALED ? 8 : 4;
     uint at = (gl_WorkGroupID.y * GROUP + gl_LocalInvocationID.x) * uint(part);
     int y = int(((b >> 8u) << pc.shift) + (at >> pc.shift));
     int x0 = int(((b & 255u) << pc.shift) + (at & ((1u << pc.shift) - 1u)));
@@ -108,14 +141,14 @@ void main()
         uint base = pc.recs + (staging[pc.index + first + k] & ENTRY_OFFSET);
         int xl, xr;
 
-        if (!htri_span(base, y, xl, xr))
+        if (!opaque_span(base, y, xl, xr))
             continue;
         int lo = max(x0, xl), hi = min(x0 + part, xr);
         if (lo >= hi)
             continue;
         if (persp)
             opaque_persp(base, y, x0, xl, xr, lo, hi);
-        else if ((pc.n & (pc.n - 1u)) == 0u)
+        else if (!SCALED || (pc.n & (pc.n - 1u)) == 0u)
             opaque_affine(base, y, x0, lo, hi, true);
         else
             opaque_affine(base, y, x0, lo, hi, false);

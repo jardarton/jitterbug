@@ -166,6 +166,7 @@ enum {
     JBI_VK_PIPE_DRAW_SCALED_Z,
     JBI_VK_PIPE_DRAW_SCALED_PERSP_Z,
     JBI_VK_PIPE_OPAQUE, /* opaque.glsl, a scaled tiled pass */
+    JBI_VK_PIPE_OPAQUE_1X, /* its dithered 1x counterpart */
     JBI_VK_PIPES,
 };
 

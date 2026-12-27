@@ -1238,6 +1238,32 @@ jbi_vpersp_fn jbi_vspan_persp_select(jbi_vspan *c, jbi_persp *pp,
     return narrow_run;
 }
 
+int jbi_vspan_persp_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
+                             const jbi_htri_rec *h, const jbi_rows *rows)
+{
+#ifdef WIDE
+    const jbi_rec_draw *d = h ? &h->d : &r->d;
+
+    /* Short rows leave many shading lanes empty. For long ones
+       keep the endpoint reuse of the horizontal batches. */
+    if (c->persp == wide_run64 && pp->count == 5 && !c->check_mask &&
+        (c->depth == 4 || c->depth == 8) && !(c->tpx & 1) &&
+        (c->shade == wide_shade_11000 || c->shade == wide_shade_11001) &&
+        d->x1 - d->x0 < 16 * pp->span && __builtin_cpu_supports("avx512cd") &&
+        __builtin_cpu_supports("avx512ifma")) {
+        group_triangle(c, pp, r, h, rows, c->shade == wide_shade_11001);
+        return 1;
+    }
+#else
+    (void)c;
+    (void)pp;
+    (void)r;
+    (void)h;
+    (void)rows;
+#endif
+    return 0;
+}
+
 /* With depth W exactly 2^k times perspective W, normalising the
    two gives the same 31-bit denominator. The depth numerator's
    shift is the compact planes' plus k, c and the eight bits those

@@ -41,6 +41,18 @@ typedef struct {
     V shift, inv, neg_m;
 } BatchDiv;
 
+static BATCH JBI_ALWAYS_INLINE BatchDiv batch_divisor(V w)
+{
+    BatchDiv d;
+    V m;
+
+    d.shift = OP(sub_epi64)(SPLAT(33), _mm512_lzcnt_epi64(w));
+    m = OP(srlv_epi64)(w, d.shift);
+    d.inv = OP(slli_epi64)(batch_recip(m), 12);
+    d.neg_m = OP(sub_epi64)(ZERO, m);
+    return d;
+}
+
 /* With n < 2^40, 1 + floor(n r / 2^40) is exact or one high
    (QUOTIENT_ESTIMATE). The remainder is in [-m, m), so its low
    word's sign says which. Only the low 52 bits of either factor
@@ -144,15 +156,10 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
         n = x1 - x0 < JBI_VCHUNK ? x1 - x0 : JBI_VCHUNK;
         points[0] = zlast;
         for (int i = 0; i < n; i += 64) {
-            BatchDiv d;
-            V w = p.a[0], m;
+            BatchDiv d = batch_divisor(p.a[0]);
             BatchPixels u, v;
 
-            p.a[0] = OP(add_epi64)(w, p.dx[0]);
-            d.shift = OP(sub_epi64)(SPLAT(33), _mm512_lzcnt_epi64(w));
-            m = OP(srlv_epi64)(w, d.shift);
-            d.inv = OP(slli_epi64)(batch_recip(m), 12);
-            d.neg_m = OP(sub_epi64)(ZERO, m);
+            p.a[0] = OP(add_epi64)(p.a[0], p.dx[0]);
             if (share) {
                 V z = batch_quot(SPLAT(jbi_w_from_u64(c->plane.zn)), &d, c->plane.zlo, c->plane.zhi,
                                  0);
@@ -204,4 +211,5 @@ static WIDE JBI_ALWAYS_INLINE int batch_start(const jbi_vspan *c, const jbi_pers
     }
     return x0;
 }
+#include "soft/persp_groups.h"
 #undef BATCH

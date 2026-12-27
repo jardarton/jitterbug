@@ -214,7 +214,7 @@ static int run(int n, int count, const uint16_t *vram1x)
 
     int short_rows = (n == 1 ? 17 : 33) * 32;
 
-    for (t = 0; t < count + extra + short_rows && failures < 10; ++t) {
+    for (t = 0; t < count + extra + short_rows + 256 && failures < 10; ++t) {
         int wide = next() % 16 == 0;
         int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
         int x = next() % 3 == 0   ? JBI_VRAM_W - w
@@ -230,7 +230,16 @@ static int run(int n, int count, const uint16_t *vram1x)
         int trial = t - count - extra;
         int groups = n > 1 && t >= count && trial < 0 && (t % 4 == 0);
 
-        if (trial >= 0) {
+        if (trial >= short_rows) {
+            /* Several rows of short perspective segments in one
+               vector, with a partial last group. Include the last
+               possible destination word, varying dither phases and
+               rows from disjoint worker bands. */
+            w = (1 + (trial & 31) + n - 1) / n;
+            h = 1 + (trial / 32) % 8;
+            x = JBI_VRAM_W - w;
+            y = (trial & 8) ? JBI_VRAM_H - h : range(1, 240);
+        } else if (trial >= 0) {
             /* Every length through four segments, then the first
                length outside. The right edge is vertical, just
                inside the last covered pixel at fractional scales. */
@@ -251,27 +260,29 @@ static int run(int n, int count, const uint16_t *vram1x)
         }
         random_state(&p, x, y, w, h);
         if (trial >= 0) {
-            int len = 1 + trial / 32;
+            int grouped = trial >= short_rows;
+            int len = grouped ? w * n : 1 + trial / 32;
 
             span = n == 1 ? 4 : 8;
-            rows = (jbi_rows){4, 1, 0};
+            if (!grouped)
+                rows = (jbi_rows){4, 1, 0};
             p.kind = JBI_PRIM_TRI;
             p.flags = JBI_F_GOURAUD | JBI_F_TEXTURED | JBI_F_PERSP | JBI_F_DEPTH;
             p.depth = (trial & 1) ? 4 : 8;
             p.dither = (trial >> 1) & 1;
-            p.check_mask = (trial >> 2) & 1;
+            p.check_mask = grouped ? 0 : (trial >> 2) & 1;
             p.tex.tpx = 960;
-            p.tex.tpy = 256;
+            p.tex.tpy = y < 256 ? 256 : 0;
             p.tex.clut = palettes + 512 - (1 << p.depth);
             p.tex.and_x = p.tex.and_y = 255;
             p.tex.or_x = p.tex.or_y = 0;
-            p.zmode = (trial & 8) ? JBI_Z_VERTS : JBI_Z_NONE;
+            p.zmode = (trial & 8) && !grouped ? JBI_Z_VERTS : JBI_Z_NONE;
             p.zexp = 8;
             for (int j = 0; j < 3; ++j) {
                 jbi_vertex *v = &p.u.tri.v[j];
 
                 v->x = j ? x + w : x - 64;
-                v->y = j == 2 ? y + 2 : y - 1;
+                v->y = j == 2 ? y + h + 1 : y - 1;
                 p.u.tri.qx[j] = j ? x * 256 + len * 256 / n : v->x * 256;
                 p.u.tri.qy[j] = v->y * 256;
                 p.zq[j] = p.u.tri.z[j] = range(512, 8191);

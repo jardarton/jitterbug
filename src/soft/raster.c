@@ -532,6 +532,8 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
             jbi_vspan_step(&vec, k, r->dx[k]);
         if (t.persp) {
             vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
+            if (!t.zplane && jbi_vspan_persp_triangle(&vec, &t.pp, r, NULL, rows))
+                return;
             if (t.zr && jbi_vspan_share_depth(&vec, t.zr, &r->persp))
                 t.zr = NULL;
         }

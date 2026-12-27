@@ -923,6 +923,8 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
         }
         if (t.persp) {
             vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
+            if (!t.zplane && jbi_vspan_persp_triangle(&vec, &t.pp, NULL, r, rows))
+                return;
             if (t.zr && jbi_vspan_share_depth(&vec, t.zr, &r->persp))
                 t.zr = NULL;
         }

@@ -313,8 +313,12 @@ static TARGET JBI_ALWAYS_INLINE V avx2_scale(V a, int scale)
    the pairs into one 64-bit lane per attribute in pixel order. */
 static WIDE JBI_ALWAYS_INLINE V four_pixels(V a, V d)
 {
-    static const uint16_t pairs[32] = {2, 34, 6, 38, 10, 42, 14, 46, 18, 50};
-    static const uint32_t groups[16] = {0, 16, 1, 17, 2, 18, 3, 19, 4, 20};
+    static const uint16_t pairs[32] = {
+        2, 34, 6, 38, 10, 42, 14, 46, 18, 50, 22, 54, 26, 58, 30, 62,
+    };
+    static const uint32_t groups[16] = {
+        0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23,
+    };
     V two = OP(add_epi64)(d, d), b = OP(add_epi64)(a, d);
     V c = OP(add_epi64)(a, two), e = OP(add_epi64)(b, two);
     V ix = _mm512_loadu_si512(pairs);

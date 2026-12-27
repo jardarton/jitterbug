@@ -1,0 +1,203 @@
+/*
+ * Eight independent perspective segments per vector. Short rows can
+ * share a vector across row boundaries. Each lane has two exact
+ * endpoints, with the last one in each row at xr - 1, and contributes
+ * four or eight pixels to shading. The masks exclude partial segments,
+ * transparent texels and unused lanes in the final group.
+ *
+ * Included by persp_batch.h for the same AVX-512 feature set. The
+ * caller has ruled out self-sampling, blending, mask tests and depth.
+ * The segments cover disjoint pixels and all belong to this worker.
+ */
+typedef struct {
+    uint16_t x[8], y[8], distance[8];
+    uint16_t *dst[8];
+} SegmentGroup;
+
+static BATCH JBI_ALWAYS_INLINE V group_plane(const jbi_vspan *c, int k, V x, V y)
+{
+    V a = SPLAT(jbi_w_from_u64(c->plane.a[k]));
+    V gx = SPLAT(jbi_w_from_u64(c->plane.gx[k]));
+    V gy = SPLAT(jbi_w_from_u64(c->plane.gy[k]));
+
+    return OP(add_epi64)(a, OP(add_epi64)(OP(mullo_epi64)(gx, x), OP(mullo_epi64)(gy, y)));
+}
+
+/* A segment's first pixel is at (x, y). Make a dither index for
+   each pixel in this block of 32. For 0 <= x,y < 8192 the reciprocal
+   rounded up to 16 bits is exact after flooring: its error is below
+   1/8, and the fractional part of the quotient is at most 7/8. */
+static BATCH JBI_ALWAYS_INLINE V group_dither(const jbi_vspan *c, __m128i x, __m128i y, int span,
+                                              int block)
+{
+    static const uint16_t pixels[32] = {
+        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    };
+    V i = _mm512_loadu_si512(pixels);
+    V lane = OP(add_epi16)(OP(srli_epi16)(i, span == 4 ? 2 : 3), _mm512_set1_epi16(4 * block));
+    V col = _mm512_permutexvar_epi16(lane, _mm512_castsi128_si512(x));
+    V row, ix;
+    __m128i dm = _mm_loadu_si128((const __m128i *)(const void *)jbi_dither_matrix);
+
+    col = OP(add_epi16)(col, OP(and_si512)(i, _mm512_set1_epi16(span - 1)));
+    if (span == 8) {
+        col = OP(mulhi_epu16)(col, _mm512_broadcast_i32x4(c->inv));
+        y = _mm_mulhi_epu16(y, c->inv);
+    }
+    row = _mm512_permutexvar_epi16(lane, _mm512_castsi128_si512(y));
+    ix = OR(OP(and_si512)(col, _mm512_set1_epi16(3)), OP(slli_epi16)(row, 2));
+    return _mm512_permutexvar_epi16(ix, _mm512_broadcast_i64x4(_mm256_cvtepi8_epi16(dm)));
+}
+
+/* Store only the active lanes, even when the row ends at the last
+   word in VRAM. Each 128-bit piece is one or two independent spans. */
+static BATCH JBI_ALWAYS_INLINE void group_store(uint16_t *const *dst, unsigned mask, __m128i v,
+                                                int span)
+{
+    if (span == 4) {
+        _mm_mask_storeu_epi16(dst[0], mask & 15, v);
+        _mm_mask_storeu_epi16(dst[1], (mask >> 4) & 15, _mm_srli_si128(v, 8));
+    } else {
+        _mm_mask_storeu_epi16(dst[0], (__mmask8)mask, v);
+    }
+}
+
+static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_persp *pp,
+                                               const SegmentGroup *g, uint64_t mask, int span,
+                                               int depth, int dither)
+{
+    /* Q32 gives the same floors as Q40 here, by the argument in
+       persp_x86.h. No sub-texel bits are needed for paletted textures.
+       For length d, floor(|delta| 2^10 / d) is the high 52 bits of
+       (|delta| << 11) ceil(2^51 / d). The upward error is below
+       2^-11, less than 1/d. Both operands fit 52 bits. Slot zero
+       serves eight and also zero, where delta is zero. */
+#define GROUP_INV(d) (((UINT64_C(1) << 51) - 1) / (d) + 1)
+    static const uint64_t inv[8] = {
+        GROUP_INV(8), GROUP_INV(1), GROUP_INV(2), GROUP_INV(3),
+        GROUP_INV(4), GROUP_INV(5), GROUP_INV(6), GROUP_INV(7),
+    };
+#undef GROUP_INV
+    __m128i x = _mm_loadu_si128((const __m128i *)(const void *)g->x);
+    __m128i y = _mm_loadu_si128((const __m128i *)(const void *)g->y);
+    __m128i len = _mm_loadu_si128((const __m128i *)(const void *)g->distance);
+    V left = OP(sub_epi64)(_mm512_cvtepu16_epi64(x), SPLAT(pp->xa));
+    V row = OP(sub_epi64)(_mm512_cvtepu16_epi64(y), SPLAT(pp->ya));
+    V distance = _mm512_cvtepu16_epi64(len);
+    V right = OP(add_epi64)(left, distance);
+    BatchDiv l = batch_divisor(group_plane(c, 0, left, row));
+    BatchDiv r = batch_divisor(group_plane(c, 0, right, row));
+    V recip = _mm512_permutexvar_epi64(distance, _mm512_loadu_si512(inv));
+    V q[2][5];
+
+    for (int k = 0; k < 5; ++k) {
+        int lo = pp->lo[k] << QBITS, hi = pp->hi[k] << QBITS;
+        V a = batch_quot(group_plane(c, k + 1, left, row), &l, lo, hi, 64);
+        V b = batch_quot(group_plane(c, k + 1, right, row), &r, lo, hi, 64);
+        V delta = OP(sub_epi64)(b, a);
+        V d = _mm512_madd52hi_epu64(ZERO, OP(slli_epi64)(_mm512_abs_epi64(delta), 11), recip);
+        V first;
+
+        d = _mm512_mask_sub_epi64(d, _mm512_movepi64_mask(delta), ZERO, d);
+        a = OP(slli_epi64)(a, 32 - QBITS);
+        first = four_pixels(a, d);
+        if (span == 8) {
+            V last = four_pixels(OP(add_epi64)(a, OP(slli_epi64)(d, 2)), d);
+
+            q[0][k] =
+                _mm512_permutex2var_epi64(first, _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), last);
+            q[1][k] = _mm512_permutex2var_epi64(
+                first, _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15), last);
+        } else {
+            q[0][k] = first;
+        }
+    }
+    for (int j = 0; j < span / 4; ++j) {
+        unsigned active = (uint32_t)(mask >> (32 * j));
+        V t = q16_texels(c, q[j][0], q[j][1], active, depth, 0);
+        V di = dither ? group_dither(c, x, y, span, j) : ZERO;
+        V out = wide_colour(t, q[j][2], q[j][3], q[j][4], di, 1, 0, dither);
+        uint16_t *const *dst = g->dst + 4 * j;
+        int step = 8 / span;
+
+        out = OR(out, OR(OP(and_si512)(t, _mm512_set1_epi16(-32768)),
+                         _mm512_broadcast_i32x4(c->set_mask)));
+        active &= _mm512_cmpneq_epi16_mask(t, ZERO);
+        group_store(dst, active, _mm512_extracti32x4_epi32(out, 0), span);
+        group_store(dst + step, active >> 8, _mm512_extracti32x4_epi32(out, 1), span);
+        group_store(dst + 2 * step, active >> 16, _mm512_extracti32x4_epi32(out, 2), span);
+        group_store(dst + 3 * step, active >> 24, _mm512_extracti32x4_epi32(out, 3), span);
+    }
+}
+
+static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_persp *pp,
+                                               const jbi_tri_rec *r, const jbi_htri_rec *h,
+                                               const jbi_rows *rows, int span, int depth,
+                                               int dither)
+{
+    const jbi_rec_draw *draw = h ? &h->d : &r->d;
+    jbi_edges edges;
+    jbi_hedges hedges;
+    SegmentGroup g;
+    uint64_t mask = 0;
+    int m = 0;
+
+    if (h)
+        hedges = jbi_htri_edges(h);
+    else
+        edges = jbi_tri_edges(r);
+    for (int y = draw->y0; y <= draw->y1; ++y) {
+        int xl, xr;
+
+        if (!jbi_rows_owns(rows, y)) {
+            y = jbi_rows_next(rows, y) - 1;
+            continue;
+        }
+        if (h)
+            jbi_htri_span(h, &hedges, (int64_t)y * 256, &xl, &xr);
+        else
+            jbi_tri_span(r, &edges, y, &xl, &xr);
+        for (int x = xl; x < xr; x += span) {
+            int last = xr - x - 1;
+            int n = last >= span ? span : last + 1;
+
+            g.x[m] = (uint16_t)x;
+            g.y[m] = (uint16_t)y;
+            g.distance[m] = (uint16_t)(last >= span ? span : last);
+            g.dst[m] = c->dst + (size_t)y * (size_t)c->width + x;
+            mask |= ((UINT64_C(1) << n) - 1) << (span * m);
+            if (++m == 8) {
+                group_draw(c, pp, &g, mask, span, depth, dither);
+                mask = 0;
+                m = 0;
+            }
+        }
+    }
+    if (m) {
+        /* The unused lanes repeat a covered sample, so even those
+           endpoints satisfy the bounds on W and N. No store is active. */
+        for (; m < 8; ++m) {
+            g.x[m] = g.x[0];
+            g.y[m] = g.y[0];
+            g.distance[m] = 0;
+            g.dst[m] = g.dst[0];
+        }
+        group_draw(c, pp, &g, mask, span, depth, dither);
+    }
+}
+
+static BATCH void group_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
+                                 const jbi_htri_rec *h, const jbi_rows *rows, int dither)
+{
+    if (h) {
+        if (c->depth == 4)
+            group_rows(c, pp, NULL, h, rows, 8, 4, dither);
+        else
+            group_rows(c, pp, NULL, h, rows, 8, 8, dither);
+    } else if (c->depth == 4) {
+        group_rows(c, pp, r, NULL, rows, 4, 4, dither);
+    } else {
+        group_rows(c, pp, r, NULL, rows, 4, 8, dither);
+    }
+}

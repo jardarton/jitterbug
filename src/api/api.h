@@ -250,14 +250,14 @@ void jbi_api_command(jb_context *jb, const uint32_t *w, int n);
 void jbi_api_apply_options(jb_context *jb);
 
 /*
- * The structured commands (prim.c), as the range rule and the words apart.
+ * The structured commands (prim.c), with separate checks and emitters.
  * A check fails through jbi_api_fail with fn's name, as the jb_prim_* call
  * of that kind does; with positions 0 it checks everything but the
  * positions (and a rectangle's size only for being >= 0), for the friendly
- * draws, which clip instead. An emitter sends the words of an argument
- * that passed its check with positions, exactly as the jb_prim_* call
- * does, with sp (NULL for none) as the sub-pixel data of a polygon or line
- * (jbi_gp0_subpixel). jbi_polyline_segment is segment i (from v[i] to
+ * draws, which clip instead. An emitter draws a checked argument whose
+ * positions fit, exactly as the jb_prim_* call does. sp supplies optional
+ * sub-pixel data for a polygon or line (core/context.h).
+ * jbi_polyline_segment is segment i (from v[i] to
  * v[i + 1]) of a checked polyline as a line: sending each segment so,
  * each with its own blend mode word, draws what jb_prim_polyline draws.
  */

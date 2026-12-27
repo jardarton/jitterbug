@@ -146,13 +146,6 @@ static void line_xy(const jb_context *ctx, const jbi_subpixel *sp, int k, uint32
                         qy);
 }
 
-static void decode_rgb(uint32_t w, jbi_vertex *v)
-{
-    v->r = (int)(w & 0xff);
-    v->g = (int)((w >> 8) & 0xff);
-    v->b = (int)((w >> 16) & 0xff);
-}
-
 static int tex_depth_bits(const jbi_draw_state *d)
 {
     switch (d->tex_depth) {
@@ -364,22 +357,63 @@ static int polygon_words(uint32_t cmd)
     return verts * per + ((cmd & 0x10) ? 0 : 1);
 }
 
-static void draw_polygon(jb_context *ctx, const uint32_t *w, uint32_t cmd,
-                         const jbi_subpixel *sp)
+static void decode_polygon(jb_context *ctx, const uint32_t *w, uint32_t cmd, const jbi_subpixel *sp)
 {
     jbi_draw_state *d = &ctx->draw;
-    jbi_vertex v[4];
+    jbi_polygon poly;
+    int verts = (cmd & 0x08) ? 4 : 3;
+    int gouraud = (cmd & 0x10) != 0, textured = (cmd & 0x04) != 0;
+    int flags = 0, i;
+    const uint32_t *p = w;
+
+    poly.clut_x = poly.clut_y = 0;
+    if (gouraud)
+        flags |= JBI_F_GOURAUD;
+    if (textured)
+        flags |= JBI_F_TEXTURED | ((cmd & 0x01) ? JBI_F_RAW : 0);
+    if (cmd & 0x02)
+        flags |= JBI_F_SEMI;
+
+    for (i = 0; i < verts; ++i) {
+        uint32_t xy;
+
+        if (i == 0 || gouraud)
+            jbi_vertex_rgb(*p++, &poly.v[i]);
+        else
+            jbi_vertex_rgb(w[0], &poly.v[i]);
+        xy = *p++;
+        poly.xyw[i] = xy;
+        decode_xy(d, xy, &poly.v[i]);
+        poly.v[i].u = poly.v[i].v = 0;
+        if (textured) {
+            uint32_t uv = *p++;
+            poly.v[i].u = (int)(uv & 0xff);
+            poly.v[i].v = (int)((uv >> 8) & 0xff);
+            if (i == 0) {
+                poly.clut_x = (int)((uv >> 16) & 0x3f) * 16;
+                poly.clut_y = (int)((uv >> 22) & 0x1ff);
+            } else if (i == 1) {
+                set_tpage_attr(d, uv >> 16);
+            }
+        }
+    }
+    poly.verts = verts;
+    poly.flags = flags;
+    jbi_draw_polygon(ctx, &poly, sp);
+}
+
+void jbi_draw_polygon(jb_context *ctx, const jbi_polygon *poly, const jbi_subpixel *sp)
+{
+    const jbi_vertex *v = poly->v;
     int qx[4], qy[4];
-    uint32_t xyw[4]; /* vertex words, for the precise lookup */
     jbi_precise_vertex pv[4] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
     unsigned hits = 0;
     int use;
     int z[4];
     uint8_t pa[4][5];
     jbi_prim prim;
-    int verts = (cmd & 0x08) ? 4 : 3;
-    int gouraud = (cmd & 0x10) != 0, textured = (cmd & 0x04) != 0;
-    int flags = 0, clut_x = 0, clut_y = 0, i;
+    int verts = poly->verts;
+    int flags = poly->flags, textured = flags & JBI_F_TEXTURED, i;
     /* Depth export by the console's rule (context.h): the vertices'
        depths from the lookup or given data. */
     int zconsole = ctx->depth_width > 0 && ctx->zclass == JBI_ZC_CONSOLE;
@@ -387,40 +421,9 @@ static void draw_polygon(jb_context *ctx, const uint32_t *w, uint32_t cmd,
     int zconst = ctx->depth_width > 0 && ctx->zclass == JBI_ZC_CONST;
     int32_t zq[4] = {0, 0, 0, 0};
     int zexp = 8;
-    const uint32_t *p = w;
 
-    if (gouraud)
-        flags |= JBI_F_GOURAUD;
-    if (textured)
-        flags |= JBI_F_TEXTURED | ((cmd & 0x01) ? JBI_F_RAW : 0);
-    if (cmd & 0x02)
-        flags |= JBI_F_SEMI;
     if (sp != NULL)
         flags |= (int)(sp->skip & (JBI_F_NO_1X | JBI_F_NO_SCALED));
-
-    for (i = 0; i < verts; ++i) {
-        uint32_t xy;
-
-        if (i == 0 || gouraud)
-            decode_rgb(*p++, &v[i]);
-        else
-            decode_rgb(w[0], &v[i]);
-        xy = *p++;
-        xyw[i] = xy;
-        decode_xy(d, xy, &v[i]);
-        v[i].u = v[i].v = 0;
-        if (textured) {
-            uint32_t uv = *p++;
-            v[i].u = (int)(uv & 0xff);
-            v[i].v = (int)((uv >> 8) & 0xff);
-            if (i == 0) {
-                clut_x = (int)((uv >> 16) & 0x3f) * 16;
-                clut_y = (int)((uv >> 22) & 0x1ff);
-            } else if (i == 1) {
-                set_tpage_attr(d, uv >> 16);
-            }
-        }
-    }
     /* Positions and depths from the same records: the polygon's vertices
        looked up together (lookup_poly), so that a key another object also
        projected to gives this polygon's own vertex. Given data
@@ -434,11 +437,11 @@ static void draw_polygon(jb_context *ctx, const uint32_t *w, uint32_t cmd,
     } else {
         use = precise_positions(ctx);
         if (ctx->has_precise && (use || (textured && ctx->texture_perspective) || zconsole))
-            hits = ctx->precise.lookup_poly(ctx->precise.user, xyw, verts, pv);
+            hits = ctx->precise.lookup_poly(ctx->precise.user, poly->xyw, verts, pv);
     }
     for (i = 0; i < verts; ++i)
         precise_xy_from(ctx, pv[i], (hits >> i) & 1, use, &v[i], &qx[i], &qy[i]);
-    prim_state(d, &prim, JBI_PRIM_TRI, flags, clut_x, clut_y);
+    prim_state(&ctx->draw, &prim, JBI_PRIM_TRI, flags, poly->clut_x, poly->clut_y);
     if (textured && ctx->texture_perspective) {
         for (i = 0; i < verts; ++i)
             z[i] = persp_depth(&pv[i], sp != NULL || ((hits >> i) & 1));
@@ -550,7 +553,7 @@ static void draw_lines(jb_context *ctx, const uint32_t *w, int nwords, uint32_t 
     uint32_t xy;
     int verts = 1;
 
-    decode_rgb(w[0], &a);
+    jbi_vertex_rgb(w[0], &a);
     xy = *p++;
     decode_xy(&ctx->draw, xy, &a);
     /* Given data is for a single line's two vertices; a polyline's are
@@ -564,11 +567,11 @@ static void draw_lines(jb_context *ctx, const uint32_t *w, int nwords, uint32_t 
         if (p >= end || ((cmd & 0x08) && verts >= 2 && is_polyline_end(*p)))
             break;
         if (gouraud) {
-            decode_rgb(*p++, &b);
+            jbi_vertex_rgb(*p++, &b);
             if (p >= end)
                 break;
         } else {
-            decode_rgb(w[0], &b);
+            jbi_vertex_rgb(w[0], &b);
         }
         xy = *p++;
         decode_xy(&ctx->draw, xy, &b);
@@ -763,7 +766,7 @@ static int run(jb_context *ctx, const uint32_t *words, int count, const jbi_subp
             n = polygon_words(cmd);
             if (pos + n > count)
                 return count;
-            draw_polygon(ctx, w, cmd, sp);
+            decode_polygon(ctx, w, cmd, sp);
             break;
         case 2: /* 40h-5Fh line */
             n = line_words(w, count - pos);

@@ -711,6 +711,18 @@ static void verify_persp_divisions(int op)
             pcheck(s64(get_u64(c + 38)) == delta * (1 << 10) / d, op, i, "1x");
             pcheck(s64(get_u64(c + 40)) == delta * (1 << 18) / d, op, i, "scaled");
             pcheck(c[42] == UINT32_MAX / c[1], op, i, "depth reciprocal");
+            if (d <= 4) {
+                /* Compare even the low Q22 units, starting at the
+                   higher endpoint for a negative difference. */
+                i64 a = delta < 0 ? -delta : 0;
+
+                for (int k = 0; k <= d; ++k) {
+                    uint32_t q = ((uint32_t)a << 2) + c[43] + (uint32_t)k * c[44];
+                    i64 want = a * 1024 + k * (delta * 1024 / d);
+
+                    pcheck((q >> 2) == (uint32_t)(want >> 10), op, i, "Q24 segment");
+                }
+            }
         }
     }
 }

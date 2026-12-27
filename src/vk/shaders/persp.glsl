@@ -171,3 +171,36 @@ int64_t persp_step(int delta, uint64_t r, int frac)
 
     return delta < 0 ? -int64_t(q) : int64_t(q);
 }
+
+// Segment lengths 1..4 at 1x. Encode the position and step in Q24
+// modulo 2^32. Only the integer byte is consumed. Lengths 1, 2
+// and 4 divide the four Q24 units per Q22 unit exactly.
+//
+// For length 3 write delta = 3m + r, truncating towards zero.
+// In Q22 the exact step is m + trunc(1024 r / 3) / 1024.
+// The following Q24 biases and steps give the same floor in Q22
+// for all four positions, hence also after adding any Q22 start
+// and shifting to the integer byte. Column k omits the term km.
+//    r   bias  step-4m    k=0  1  2  3
+//   -2     1     -3          0 -1 -2 -2
+//   -1     0     -1          0 -1 -1 -1
+//    0     0      0          0  0  0  0
+//    1     0      1          0  0  0  0
+//    2     0      2          0  0  1  1
+// h = floor(2 |delta| / 3). Rounding the multiplier up adds
+// less than 1/4 to the product since |delta| < 2^30. Its low
+// bit distinguishes |r| = 2, and h >> 1 is |m|.
+uint persp_step24(int delta, int len, out uint bias)
+{
+    bias = 0u;
+    if (len == 3) {
+        uint h, unused;
+
+        umulExtended(uint(abs(delta)), 0xaaaaaaabu, h, unused);
+        bias = delta < 0 ? h & 1u : 0u;
+        int m = delta < 0 ? -int(h >> 1) : int(h >> 1);
+
+        return uint(delta) + uint(m) - bias;
+    }
+    return uint(delta) << (2 - findLSB(len));
+}

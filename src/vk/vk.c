@@ -464,11 +464,15 @@
 #include "soft/workers.h"
 #include "vk/vk_state.h"
 
+/* Test devices share each combination of force_wide, px_shared
+   and short 1x perspective spans. */
+enum { PIPE_VARIANTS = 8 };
+
 struct jbi_vk_shared {
     jbi_vk_device dev;
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout layout;
-    VkPipeline pipes[4][JBI_VK_PIPES];
+    VkPipeline pipes[PIPE_VARIANTS][JBI_VK_PIPES];
     int active;
 #ifndef JBI_NO_THREADS
 #ifdef _WIN32
@@ -522,7 +526,7 @@ VkPipelineLayout jbi_vk_shared_layout(const jbi_vk_shared *sh)
 
 VkPipeline *jbi_vk_shared_pipe_slot(jbi_vk_shared *sh, int variant, int pipe)
 {
-    return &sh->pipes[variant & 3][pipe];
+    return &sh->pipes[variant][pipe];
 }
 
 jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, jbi_log_fn log, void *log_user,
@@ -592,7 +596,7 @@ void jbi_vk_shared_destroy(jbi_vk_shared *sh)
             const jbi_vk_fns *vk = &sh->dev.vk;
             VkDevice dev = sh->dev.device;
 
-            for (int v = 0; v < 4; ++v)
+            for (int v = 0; v < PIPE_VARIANTS; ++v)
                 for (int i = 0; i < JBI_VK_PIPES; ++i)
                     vk->DestroyPipeline(dev, sh->pipes[v][i], NULL);
             vk->DestroyPipelineLayout(dev, sh->layout, NULL);

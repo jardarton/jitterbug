@@ -56,9 +56,9 @@ static const uint32_t spv_scanout[] = {
 #include "scanout.spv.inc"
 };
 
-/* draw.comp's specialisation constants (its constant_ids 0 to 3). */
+/* draw.comp's specialisation constants (its constant_ids 0 to 4). */
 typedef struct {
-    VkBool32 force_wide, px_shared, depth_share, word_texels;
+    VkBool32 force_wide, px_shared, depth_share, word_texels, short_1x;
 } draw_spec;
 
 /*
@@ -72,7 +72,8 @@ typedef struct {
  * its W plane: always, but in the 1x pass on a CPU device, where
  * lavapipe's LLVM miscompiled that pipeline with it for some x86 CPUs
  * (draw.comp). WORD_TEXELS enables direct word addressing for texture
- * fetches on GPUs (texture.glsl). Vulkan ignores map entries for IDs
+ * fetches on GPUs (texture.glsl). SHORT_1X uses Q24 for the short
+ * 1x spans (persp.glsl). Vulkan ignores map entries for IDs
  * absent from the module. On failure, *call names the failed Vulkan call.
  */
 static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint32_t *code,
@@ -80,7 +81,8 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
-    VkSpecializationMapEntry entries[4];
+    enum { CONSTANTS = sizeof(draw_spec) / sizeof(VkBool32) };
+    VkSpecializationMapEntry entries[CONSTANTS];
     VkSpecializationInfo special;
     VkShaderModule m;
     VkResult r;
@@ -101,12 +103,12 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
     info.stage.module = m;
     info.stage.pName = "main";
     if (spec != NULL) {
-        for (uint32_t i = 0; i < 4; ++i) {
+        for (uint32_t i = 0; i < CONSTANTS; ++i) {
             entries[i].constantID = i;
             entries[i].offset = i * (uint32_t)sizeof(VkBool32);
             entries[i].size = sizeof(VkBool32);
         }
-        special.mapEntryCount = 4;
+        special.mapEntryCount = CONSTANTS;
         special.pMapEntries = entries;
         special.dataSize = sizeof *spec;
         special.pData = spec;
@@ -122,7 +124,7 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
 
 /* Pipeline i, if it is not made yet: JBI_VK_OK or why not (logged). */
 static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, int px_shared,
-                   int i, VkPipeline *out)
+                   int short_1x, int i, VkPipeline *out)
 {
     /* On the stack: a static table of pointers (or a switch the compiler
        makes one of) would be relocated data, which the library keeps
@@ -155,6 +157,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
 
     if (*out != VK_NULL_HANDLE)
         return JBI_VK_OK;
+    spec.short_1x = short_1x ? VK_TRUE : VK_FALSE;
     spec.force_wide = force_wide ? VK_TRUE : VK_FALSE;
     spec.px_shared = jbi_vk_px_shared(dev, px_shared) ? VK_TRUE : VK_FALSE;
     spec.depth_share = jbi_vk_can_share_depth(dev, scaled) ? VK_TRUE : VK_FALSE;
@@ -167,9 +170,16 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
     return jbi_vk_result(r);
 }
 
+static int short_span(const jbi_vk *s, int i)
+{
+    return s->persp_span_1x <= 4 &&
+           (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_1X_PERSP_Z);
+}
+
 static int make(jbi_vk *s, int i)
 {
-    return make_on(&s->dev, s->layout, s->force_wide, s->px_shared, i, &s->pipes[i]);
+    return make_on(&s->dev, s->layout, s->force_wide, s->px_shared, short_span(s, i), i,
+                   &s->pipes[i]);
 }
 
 /*
@@ -242,12 +252,12 @@ VkPipeline jbi_vk_pipeline_get(jbi_vk *s, int pipe)
         return s->pipes[pipe];
     if (s->shared == NULL)
         return VK_NULL_HANDLE;
-    variant = (s->force_wide ? 1 : 0) | (s->px_shared ? 2 : 0);
+    variant = (s->force_wide ? 1 : 0) | (s->px_shared ? 2 : 0) | (short_span(s, pipe) ? 4 : 0);
     jbi_vk_shared_lock(s->shared);
     slot = jbi_vk_shared_pipe_slot(s->shared, variant, pipe);
     if (*slot == VK_NULL_HANDLE)
         (void)make_on(jbi_vk_shared_device(s->shared), jbi_vk_shared_layout(s->shared),
-                      s->force_wide, s->px_shared, pipe, slot);
+                      s->force_wide, s->px_shared, short_span(s, pipe), pipe, slot);
     p = *slot;
     jbi_vk_shared_unlock(s->shared);
     if (p == VK_NULL_HANDLE)

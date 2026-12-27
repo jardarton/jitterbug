@@ -143,6 +143,9 @@ const bool SCALED = false;
 // Where the pixels being drawn are kept (px_get, below): workgroup memory,
 // or the invocation's own arrays (shaders.c chooses).
 layout(constant_id = 1) const bool PX_SHARED = true;
+// The configured 1x perspective span is at most four. Specialise
+// the whole pipeline so the per-pixel loop can use single words.
+layout(constant_id = 4) const bool SHORT_1X = false;
 // Whether a DEPTH pipeline may take a perspective-correct triangle's
 // depths from its W plane's normalisation (persp_segment, ZD_SHARE), or
 // always evaluates them on their own (depth_tri_at): the same values
@@ -826,14 +829,22 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         int j = k < 2 ? k + 3 : k - 2;
 
         int delta = int(b[k]) - int(a[k]);
-        int64_t start = int64_t(a[k]) << (frac - 22);
+        if (SHORT_1X) {
+            uint bias;
+            uint st = persp_step24(delta, len, bias);
 
-        // Sign-extend before shifting. The shift is in [4, 18]
-        // and the result fits in 49 signed bits. Writing the shift
-        // directly also avoids a variable 64-bit multiply on radv.
-        step[j] = exact ? jbi_w_from_u64(jbi_w_shl64(int64_t(delta), frac - 22 - sh))
-                        : persp_step(delta, inv, frac);
-        v[j] = jbi_w_addw64(start, jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
+            step[j] = int64_t(st);
+            v[j] = int64_t((a[k] << 2) + bias + uint(x - s0) * st);
+        } else {
+            int64_t start = int64_t(a[k]) << (frac - 22);
+
+            // Sign-extend before shifting. The shift is in [4, 18]
+            // and the result fits in 49 signed bits. Writing the shift
+            // directly also avoids a variable 64-bit multiply on radv.
+            step[j] = exact ? jbi_w_from_u64(jbi_w_shl64(int64_t(delta), frac - 22 - sh))
+                            : persp_step(delta, inv, frac);
+            v[j] = jbi_w_addw64(start, jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
+        }
     }
     if (DEPTH && zon)
         zrun_set(z, za, zb, len, persp_step_rcp(len), x - s0);
@@ -843,11 +854,12 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
 }
 
 // At 1x, affine pipelines step Q16 in one word. Mixed pipelines
-// keep Q32 so that perspective segments can use the same pixel loop.
+// use Q24 or Q32 to share the pixel loop with perspective segments.
+// The affine values are in [0,256) at covered samples (store_tri).
 #ifdef JB_PERSP
 int tri_attr(int64_t v)
 {
-    return jbi_w_hi32(v);
+    return SHORT_1X ? int(uint(v) >> 24) : jbi_w_hi32(v);
 }
 #else
 int tri_attr(uint v)
@@ -884,14 +896,19 @@ void apply_tri(uint base, int y, int x0)
     zrun z = zrun(0u, 0u, 0);
 
     // Evaluate store_tri's affine planes at (lo, y) modulo 2^32.
-    // Expanding the signed step to Q32 is exact wherever another
-    // pixel follows. Perspective segments set their own values.
+    // For SHORT_1X just move the integer part to the high byte.
+    // Otherwise expand to Q32. Perspective sets its own values.
     for (uint k = 0u; k < 5u; ++k) {
         uint dx = staging[base + TRI_HEAD + 5u + k], dy = staging[base + TRI_HEAD + 10u + k];
         uint a = staging[base + TRI_HEAD + k] + dx * uint(lo) + dy * uint(y);
 #ifdef JB_PERSP
-        v[k] = persp ? jbi_w_from32(0) : int64_t(int(a)) * (1L << 16);
-        step[k] = persp ? jbi_w_from32(0) : int64_t(int(dx)) * (1L << 16);
+        if (SHORT_1X) {
+            v[k] = int64_t(a << 8);
+            step[k] = int64_t(dx << 8);
+        } else {
+            v[k] = persp ? jbi_w_from32(0) : int64_t(int(a)) * (1L << 16);
+            step[k] = persp ? jbi_w_from32(0) : int64_t(int(dx)) * (1L << 16);
+        }
 #else
         v[k] = a;
         step[k] = dx;
@@ -956,7 +973,8 @@ void apply_tri(uint base, int y, int x0)
             }
             for (uint k = 0u; k < 5u; ++k)
 #ifdef JB_PERSP
-                v[k] = jbi_w_addw64(v[k], step[k]);
+                v[k] = SHORT_1X ? int64_t(uint(v[k]) + uint(step[k]))
+                                : jbi_w_addw64(v[k], step[k]);
 #else
                 v[k] += step[k];
 #endif

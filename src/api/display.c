@@ -503,6 +503,7 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
 {
     struct jbi_api *a = jb->api;
     int fw = 0, fh = 0, stride = 0, format;
+    unsigned opaque = a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u;
     uint8_t *f;
 
     if (width != NULL)
@@ -511,6 +512,21 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
         *height = 0;
     if (!jbi_frame_room(jb, fn, buf, bytes))
         return NULL;
+    /* The synchronous frame alone may borrow a backend view. Keep our
+       own buffer ready even then: a wait can fail while the device may
+       still be writing that view. A pending frame always owns its bytes. */
+    if (buf == &a->frame && a->frame_view != NULL && !a->display_off && !a->rgb24) {
+        const uint8_t *view = a->frame_view(jb->backend, a->disp_x, a->disp_y, a->disp_w,
+                                            a->disp_h, opaque);
+
+        if (view != NULL) {
+            if (width != NULL)
+                *width = a->disp_w * jbi_scale(jb);
+            if (height != NULL)
+                *height = a->disp_h * jbi_scale(jb);
+            return view;
+        }
+    }
     /* The backend writes 2 (15-bit) or 3 (24-bit) bytes a pixel into the
        start of the buffer (backend.h, scanout), widened here in place
        (jbi_frame_rgba), with A by the frame alpha mode; or, shown and
@@ -519,8 +535,7 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
     f = *buf;
     if (a->display_off ||
         !jbi_scanout_rgba(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
-                          jbi_widen_rows, jb, a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u,
-                          f, &fw, &fh)) {
+                          jbi_widen_rows, jb, opaque, f, &fw, &fh)) {
         format = jbi_scanout(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
                              !a->display_off, f, &fw, &fh, &stride);
         jbi_frame_rgba(f, (size_t)fw * (size_t)fh, format, !a->display_off, a->frame_alpha);

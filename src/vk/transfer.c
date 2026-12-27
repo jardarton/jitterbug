@@ -251,7 +251,8 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
  * (batch.c, jbi_vk_finish): the readback buffer's pixels for the bytes
  * read, the mark for its own slot.
  */
-static int readback_wait(jbi_vk *s, VkCommandBuffer c, VkDeviceSize bytes)
+static int readback_wait(jbi_vk *s, VkCommandBuffer c, const jbi_vk_buffer *out,
+                         VkDeviceSize bytes)
 {
     VkMemoryBarrier host;
     uint32_t mark = ++s->readbacks;
@@ -274,7 +275,7 @@ static int readback_wait(jbi_vk *s, VkCommandBuffer c, VkDeviceSize bytes)
         return 0;
     r = jbi_vk_buffer_invalidate(&s->dev, &s->marks, JBI_VK_READBACK_MARK, 4);
     if (r == VK_SUCCESS)
-        r = jbi_vk_buffer_invalidate(&s->dev, &s->readback, 0, bytes);
+        r = jbi_vk_buffer_invalidate(&s->dev, out, 0, bytes);
     if (r != VK_SUCCESS)
         jbi_vk_fail(s, "vkInvalidateMappedMemoryRanges", r);
     else if (((const uint32_t *)s->marks.map)[JBI_VK_READBACK_MARK / 4] != mark)
@@ -298,7 +299,7 @@ int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *re
     if (!s->drop_readbacks)
         s->dev.vk.CmdCopyBuffer(c, from, s->readback.buf, n, regions);
     ++s->copies;
-    return readback_wait(s, c, bytes);
+    return readback_wait(s, c, &s->readback, bytes);
 }
 
 /* A plane's scale (1 for the 1x plane) and buffer. */
@@ -620,6 +621,7 @@ void jbi_vk_readback_rescale(jbi_vk *s, int down)
     jbi_vk_buffer fresh;
 
     s->readback_refused = 0;
+    s->view_refused = 0;
     if (!down || s->readback.size <= JBI_VK_READBACK_BYTES)
         return;
     memset(&fresh, 0, sizeof fresh);
@@ -780,7 +782,7 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
         VkCommandBuffer c = VK_NULL_HANDLE;
 
         if (!depth_record(s, s->readback.buf, x, (y + r) % ph, w, count, 0, &c) ||
-            !readback_wait(s, c, row * count))
+            !readback_wait(s, c, &s->readback, row * count))
             return 0;
         depth_out((uint32_t)s->scale, (uint32_t)s->zwin, x, w, count, s->readback.map,
                   dst + (size_t)r * w);
@@ -798,6 +800,10 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
    buffer holds; 0 once the device failed. Waits. */
 typedef void (*rows_out)(void *user, uint32_t r, uint32_t count, const uint8_t *from);
 
+/* scanout.comp modes 0 and 1 give packed 15-bit pixels and 24-bit bytes.
+   The RGBA modes widen a pair of pixels per invocation. */
+enum { PACK_MASK = 2, PACK_OPAQUE = 3 };
+
 /* Rows y..y + count - 1 (wrapping) of a frame's packed rows (pack), of
    width pixels or bytes from column x of the plane, recorded into the
    buffer at binding 2 of set from its start, `pitch` words apart, in
@@ -808,6 +814,7 @@ static int pack_record(jbi_vk *s, VkDescriptorSet set, int bytes, int plane, uin
                        uint64_t work)
 {
     uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n, push[10], off;
+    uint32_t lanes = bytes >= PACK_MASK ? pitch / 2 : pitch;
 
     if (plane == JBI_PLANE_SCALED)
         jbi_vk_finish_clear(s);
@@ -826,7 +833,7 @@ static int pack_record(jbi_vk *s, VkDescriptorSet set, int bytes, int plane, uin
         push[3] = (y + j) % ph;
         push[5] = k;
         push[6] = j * pitch;
-        scanout_dispatch(s, set, push, sizeof push, (pitch + 63) / 64, k);
+        scanout_dispatch(s, set, push, sizeof push, (lanes + 63) / 64, k);
         j += k;
     }
     return !s->failed;
@@ -847,7 +854,7 @@ static int pack(jbi_vk *s, int bytes, int plane, uint32_t x, uint32_t y, uint32_
 
         if (!pack_record(s, s->readback_set, bytes, plane, x, (y + r) % ph, width, count, pitch,
                          work) ||
-            !readback_wait(s, s->batches[s->open].cmd, row * count))
+            !readback_wait(s, s->batches[s->open].cmd, &s->readback, row * count))
             return 0;
         out(user, r, count, s->readback.map);
     }
@@ -1108,23 +1115,56 @@ void jbi_vk_read_depth(jbi_vk *s, int x, int y, int w, int h, uint32_t *dst)
 static int frame_hold(jbi_vk *s, jbi_vk_frame *f, VkDeviceSize bytes)
 {
     VkDeviceSize size = (bytes + JBI_VK_VRAM_BYTES - 1) / JBI_VK_VRAM_BYTES * JBI_VK_VRAM_BYTES;
+    int view = f == &s->frames[JBI_VK_DISPLAY_SLOT];
+    VkDeviceSize *refused = view ? &s->view_refused : &s->readback_refused;
+    VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     jbi_vk_buffer fresh;
 
     if (bytes <= f->buf.size)
         return 1;
-    if (s->failed || s->readback_fixed ||
-        (s->readback_refused != 0 && size >= s->readback_refused))
+    if (s->failed || s->readback_fixed || (*refused != 0 && size >= *refused))
         return 0;
+    if (view)
+        host |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     memset(&fresh, 0, sizeof fresh);
-    if (jbi_vk_buffer_create(&s->dev, &fresh, size, READBACK_USAGE,
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    if (jbi_vk_buffer_create(&s->dev, &fresh, size, READBACK_USAGE, host,
                              VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != JBI_VK_OK) {
-        s->readback_refused = size;
+        *refused = size;
         return 0;
     }
     jbi_vk_buffer_destroy(&s->dev, &f->buf);
     f->buf = fresh;
     return 1;
+}
+
+/* Large jb_frame images on a shared-memory GPU. Write straight into
+   cached host-visible memory, one whole word of the scaled plane per
+   invocation. As for a frame in flight, bind after growth and after any
+   change of scale or depth plane. Unlike those frames we wait here,
+   checking every mark before the caller may see this mapping. Nothing
+   else writes or frees it, even when the scale changes. */
+const uint8_t *jbi_vk_frame_view(jbi_backend *b, int x, int y, int w, int h, unsigned opaque)
+{
+    jbi_vk *s = (jbi_vk *)b;
+    jbi_vk_frame *f = &s->frames[JBI_VK_DISPLAY_SLOT];
+    uint32_t n = (uint32_t)s->scale, pitch = (uint32_t)w * n, rows = (uint32_t)h * n;
+    VkDeviceSize bytes = (VkDeviceSize)pitch * rows * 4;
+
+    if (s->dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
+        n <= 1 || s->failed || s->drop_readbacks || s->readback_fixed ||
+        (pitch & 1) || bytes <= 2 * JBI_VK_READBACK_BYTES ||
+        bytes > s->dev.props.limits.maxStorageBufferRange || !frame_hold(s, f, bytes))
+        return NULL;
+    f->zat = bytes;
+    jbi_vk_frame_bind(s, f);
+    jbi_policy_scanout(&s->policy, x, y, w, h, 0, 1);
+    if (!pack_record(s, f->set, opaque ? PACK_OPAQUE : PACK_MASK, JBI_PLANE_SCALED,
+                     ((uint32_t)x & (JBI_VRAM_W - 1)) * n,
+                     ((uint32_t)y & (JBI_VRAM_H - 1)) * n, pitch, rows, pitch,
+                     2 * pitch * JBI_VK_WORK_MOVE) ||
+        !readback_wait(s, s->batches[s->open].cmd, &f->buf, bytes))
+        return NULL;
+    return f->buf.map;
 }
 
 int jbi_vk_op_frame_submit(jbi_backend *b, int slot, int x0, int y0, int w0, int h0,

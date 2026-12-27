@@ -46,6 +46,13 @@ struct jbi_config;
 typedef struct jbi_backend *(*jbi_backend_factory)(const struct jbi_config *cfg, void *user,
                                                    int *scale, jbi_create_status *status);
 
+/* Optional jb_frame fast path for a shown 15-bit display. Returns the
+   same RGBA bytes as scanout_rgba in memory owned by the backend, valid
+   until the next call to this operation or destruction. NULL asks the
+   caller to use its own buffer (also on device loss). */
+typedef const uint8_t *(*jbi_frame_view_fn)(struct jbi_backend *b, int x, int y, int w, int h,
+                                            unsigned opaque);
+
 /*
  * jb_config.backend's request (include/jitterbug.h, jb_backend_fn): what
  * jb_create asks of a backend library's entry point (such as jb_vulkan,
@@ -65,11 +72,14 @@ struct jb_backend_request {
     /* The same in every release. */
     unsigned version;         /* in: the core's JB_VERSION */
     unsigned backend_version; /* out: the backend library's JB_VERSION */
-    int status;               /* out: jbi_create_status */
+    int status;               /* in: negative request size, out: jbi_create_status */
     /* This release's. */
     const struct jbi_config *config; /* in */
     struct jbi_backend *backend;     /* out: NULL on failure */
     int scale;                       /* out: as jbi_backend_factory's *scale */
+    /* Optional tail. Earlier cores of the same version pass a nonnegative
+       status and provide no tail. Earlier backends leave it NULL. */
+    jbi_frame_view_fn frame_view; /* out */
 };
 
 typedef struct jbi_config {

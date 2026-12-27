@@ -196,6 +196,8 @@ jbi_backend *jbi_vk_factory(const jbi_config *cfg, void *user, int *scale,
  */
 struct jb_backend_request;
 void jbi_vk_request(struct jb_backend_request *req, const jbi_vk_options *opt);
+/* The optional synchronous frame in cached device memory (config.h). */
+const uint8_t *jbi_vk_frame_view(jbi_backend *b, int x, int y, int w, int h, unsigned opaque);
 
 /*
  * jb_vulkan_devices (include/jitterbug_vk.h; entry.c) with options: opt's

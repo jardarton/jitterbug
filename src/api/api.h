@@ -98,6 +98,7 @@ struct jbi_api {
     int cfg_w, cfg_h;          /* jb_config's display size */
     uint8_t *frame;            /* jb_frame's pixels */
     size_t frame_bytes;
+    jbi_frame_view_fn frame_view; /* optional backend-owned pixels */
     int frame_alpha;           /* JB_FRAME_ALPHA_* (jb_set_frame_alpha) */
     /* Depth export (jb_set_depth_export, display.c): on, and
        jb_frame_depth's floats. */

@@ -87,6 +87,10 @@ enum {
     /* The readback buffer at its smallest: all of VRAM. It grows to hold
        a whole scaled frame where memory allows (transfer.c, "Scanout"). */
     JBI_VK_READBACK_BYTES = JBI_VK_VRAM_BYTES,
+    /* jb_frame's view is independent of both the readback buffer and
+       all frames in flight. Only the latter have timeline slots. */
+    JBI_VK_DISPLAY_SLOT = JBI_FRAME_SLOTS,
+    JBI_VK_OUTPUTS = JBI_FRAME_SLOTS + 1,
     /* Snapshots held in one run (vk.c, "Palettes"), at most: a run's
        slots never share a pool word, so the pool's 65536 entries hold no
        more than 4096 runs of 16, and one dispatch has a workgroup each,
@@ -275,9 +279,10 @@ struct jbi_vk {
     /* The scanout's descriptor set: the batches' bindings with the
        readback buffer in the staging's place (transfer.c, "Scanout"). */
     VkDescriptorSet readback_set;
-    /* Frames in flight (transfer.c), one a slot; frames_taken counts
-       those taken so (jbi_vk_stats). */
-    jbi_vk_frame frames[JBI_FRAME_SLOTS];
+    /* Frames in flight and a synchronous view (transfer.c).
+       frames_taken counts only those in flight (jbi_vk_stats). */
+    jbi_vk_frame frames[JBI_VK_OUTPUTS];
+    VkDeviceSize view_refused; /* least refused size of the mapped view */
     uint32_t frame_marks;
     uint64_t frames_taken;
     VkPipeline pipes[JBI_VK_PIPES];

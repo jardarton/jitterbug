@@ -246,6 +246,26 @@ static void test_requests(void)
     check("another release: says its own", req.backend_version, JB_VERSION);
     check("another release: backend untouched", req.backend == poison, 1);
     check("another release: scale untouched", req.scale, -5);
+
+    /* A core of this version with the shorter request supplies no tail.
+       Guard the first field it would not have. */
+    {
+        jbi_config cfg;
+        jbi_vk_options options = {0};
+
+        jbi_config_default(&cfg);
+        options.shared = shared;
+        req.version = JB_VERSION;
+        req.config = &cfg;
+        req.status = JBI_CREATE_UNSUPPORTED;
+        req.backend = NULL;
+        req.frame_view = NULL;
+        jbi_vk_request(&req, &options);
+        check("short request: created", req.backend != NULL, 1);
+        check("short request: tail untouched", req.frame_view == NULL, 1);
+        if (req.backend)
+            req.backend->destroy(req.backend);
+    }
 }
 
 /* Creation with a call failing after each number of good ones in turn,
@@ -836,6 +856,113 @@ static int all_black(const jb_frame_result *f)
     return 1;
 }
 
+/* At 3x, this displayed rectangle is large enough for jb_frame's
+   optional mapped view, starts on an odd half-word, wraps in both
+   directions and splits into several dispatches. The 321-column case
+   takes the packed path. Hold the pointer across all other readbacks. */
+static void test_frame_view(void)
+{
+    enum { X = 981, Y = 437, W = 321, H = 240, N = 3 };
+    static uint16_t src[W * H];
+    int waits = 0, allocations = 0;
+
+    for (unsigned i = 0; i < W * H; ++i)
+        src[i] = (uint16_t)(i * 29123u + 37u);
+    for (int pass = 0; pass < 4; ++pass) {
+        jb_config c = {0};
+        jb_context *jb, *ref;
+        jb_frame_result frame;
+        jbi_vk_stats st;
+        const uint8_t *pixels = NULL, *want = NULL;
+        size_t bytes;
+        uint16_t word = 0;
+        int w = 0, h = 0;
+
+        c.scale = N;
+        c.width = W - (pass != 1);
+        c.height = H;
+        bytes = (size_t)c.width * H * N * N * 4;
+        ref = jb_create(&c, NULL);
+        c.backend = faulty_vulkan;
+        c.log = log_fn;
+        set_fault("vkWaitSemaphores", pass == 3 ? waits : 1 << 30, VK_LOST);
+        add_fault("vkAllocateMemory", pass == 2 ? allocations : 1 << 30, VK_OOM_DEVICE);
+        opt.batch_work = 256 * 1024;
+        opt.check_sync = 1;
+        share_device();
+        jb = jb_create(&c, NULL);
+        check("frame view: contexts", jb != NULL && ref != NULL, 1);
+        if (!jb || !ref) {
+            jb_destroy(jb);
+            jb_destroy(ref);
+            return;
+        }
+        for (int i = 0; i < 2; ++i) {
+            jb_context *ctx = i ? jb : ref;
+
+            jb_gp1(ctx, 0x03000000u);
+            jb_gp1(ctx, 0x05000000u | X | (Y << 10));
+            check("frame view: upload", jb_vram_load(ctx, X, Y, W, H, src), JB_OK);
+        }
+        if (pass == 0) {
+            waits = fault_calls(jb, 0);
+            allocations = fault_calls(jb, 1);
+        }
+        if (pass == 3) {
+            jb_frame_result black = {0};
+
+            black.rgba = jb_frame(jb, &black.width, &black.height);
+            check("frame view: failed wait", jb_check(jb, NULL), JB_ERROR_DEVICE_LOST);
+            check("frame view: failed frame",
+                  black.rgba != NULL && black.width == c.width * N && black.height == H * N &&
+                      all_black(&black),
+                  1);
+            jb_destroy(jb);
+            jb_destroy(ref);
+            break;
+        }
+        for (int mask = 0; mask <= 1; ++mask) {
+            jb_set_frame_alpha(ref, mask);
+            jb_set_frame_alpha(jb, mask);
+            want = jb_frame(ref, NULL, NULL);
+            pixels = jb_frame(jb, &w, &h);
+            check("frame view: bytes",
+                  pixels && want && w == c.width * N && h == H * N &&
+                      memcmp(pixels, want, bytes) == 0,
+                  1);
+        }
+        if (pass == 2) {
+            /* Refused growth of either buffer: both alpha modes still work,
+               with no further allocation attempted for that size. */
+            check("frame view: healthy after refused growth", jb_check(jb, NULL), JB_OK);
+            check("frame view: bounded retries", fault_calls(jb, 1) <= allocations + 2, 1);
+            jb_destroy(jb);
+            jb_destroy(ref);
+            continue;
+        }
+        check("frame view: depth enabled", jb_set_depth_export(jb, 1), JB_OK);
+        check("frame view: submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH), JB_OK);
+        jb_vram_fill(jb, 0, 0, 1023, 511, 0);
+        check("frame view: VRAM", jb_vram_read(jb, X, Y, 1, 1, &word), JB_OK);
+        check("frame view: later pixel", word, 0);
+        check("frame view: depth read", jb_frame_depth(jb, NULL, NULL) != NULL, 1);
+        check("frame view: change scale", jb_set_scale(jb, 1), JB_OK);
+        check("frame view: get", jb_frame_get(jb, &frame), JB_OK);
+        check("frame view: snapshot",
+              frame.rgba && frame.depth && !frame.device_lost && frame.width == w &&
+                  frame.height == h && want && memcmp(frame.rgba, want, bytes) == 0,
+              1);
+        check("frame view: retained",
+              pixels && want && w == c.width * N && h == H * N && memcmp(pixels, want, bytes) == 0,
+              1);
+        jbi_vk_stats_get(jbi_vk_from(jbi_context_backend(jb)), &st);
+        check("frame view: range checks", st.sync_checks > 0 && !st.sync_faults, 1);
+        jb_destroy(jb);
+        jb_destroy(ref);
+    }
+    logged[0] = '\0';
+}
+
 enum { FAIL_NONE, FAIL_LOST, FAIL_OOM };
 
 /*
@@ -1114,6 +1241,7 @@ int main(int argc, char **argv)
     test_readback_lost(1);
     test_scale_lost();
     test_depth_lost();
+    test_frame_view();
     inflight_after(1, FAIL_NONE, 0, "in flight, waited for, healthy");
     inflight_after(0, FAIL_NONE, 0, "in flight, not waited for, healthy");
     inflight_after(1, FAIL_LOST, 1, "in flight, waited for, then lost");

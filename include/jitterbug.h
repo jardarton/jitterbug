@@ -487,7 +487,10 @@ enum { JB_SUBDIVISION_OFF = -1 };
  * succeeds; a scale drop attempts to replace a grown buffer with a 1 MB
  * one and keeps the grown buffer if that allocation fails; a failed
  * device leaves the buffer alone) and 12 MiB of buffers that commands are
- * staged in.
+ * staged in. An integrated GPU can also keep a cached, mapped RGBA
+ * buffer for large jb_frame images (4 bytes per scaled pixel, rounded up
+ * to whole MiB, at most 128 MiB). It grows on demand and stays until
+ * destruction. The ordinary host frame remains available if a read fails.
  */
 JB_API jb_context *JB_CALL jb_create(const jb_config *config, jb_result *result);
 

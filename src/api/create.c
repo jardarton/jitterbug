@@ -172,8 +172,9 @@ static jbi_backend *entry_factory(const jbi_config *cfg, void *user, int *scale,
 
     req->version = JB_VERSION;
     req->backend_version = 0;
-    /* An entry point that says nothing has made nothing. */
-    req->status = JBI_CREATE_UNSUPPORTED;
+    /* Offer the optional tail. A silent entry still gives unsupported. */
+    req->status = -(int)sizeof *req;
+    req->frame_view = NULL;
     req->config = cfg;
     req->backend = NULL;
     req->scale = cfg->scale;
@@ -328,6 +329,8 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     jb->api = a;
     b = jbi_context_backend(jb);
     a->backend_kind = b->kind;
+    if (ic.backend == entry_factory)
+        a->frame_view = entry.req.frame_view;
     if (b->kind == JBI_BACKEND_VULKAN)
         snprintf(a->backend_name, sizeof a->backend_name, "Vulkan: %s",
                  b->device != NULL ? b->device : "");

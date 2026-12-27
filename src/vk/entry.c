@@ -31,6 +31,8 @@ void jbi_vk_request(jb_backend_request *req, const jbi_vk_options *opt)
     /* o.loader NULL: JB_VULKAN_LOADER, read where the loader is opened
        (loader.c, in UTF-16 on Windows), or the platform's. */
     req->backend = jbi_vk_factory(req->config, &o, &req->scale, &status);
+    if (req->backend != NULL && req->status == -(int)sizeof *req)
+        req->frame_view = jbi_vk_frame_view;
     req->status = status;
 }
 

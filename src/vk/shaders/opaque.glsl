@@ -14,6 +14,20 @@
 #define opaque_span tri_span
 #endif
 
+// direct_upload proved the whole window lies inside VRAM. Pack u
+// and v at their final bit positions in the 1024-pixel row. Mask and
+// set both coordinates together, then add the page in one operation.
+// Even at column 1023 there is no carry into the row.
+uint upload_texel(uint base, uint uv)
+{
+    uint page = staging[base + REC_TPX] | (staging[base + REC_TPY] << 10);
+    uint keep = (staging[base + REC_AND_X] & 255u) | ((staging[base + REC_AND_Y] & 255u) << 10);
+    uint set_bits = staging[base + REC_OR_X] | (staging[base + REC_OR_Y] << 10);
+    uint addr = page + ((uv & keep) | set_bits);
+
+    return half_of(vram[addr >> 1], addr & 1u);
+}
+
 uint opaque_pixel(uint t, int r, int g, int b, int x, int y)
 {
 #ifdef JB_SCALED
@@ -60,7 +74,8 @@ void opaque_affine(uint base, int y, int x0, int lo, int hi, bool power)
 #endif
                 q[k] += step[k];
             }
-            uint t = tex_fetch_depth(base, uint(val[3]), uint(val[4]), 16u);
+            uint uv = (uint(val[3]) & 255u) | (uint(val[4]) << 10);
+            uint t = upload_texel(base, uv);
             uint p = opaque_pixel(t, val[0], val[1], val[2], x + j, y) | set_mask;
             word |= p << (16 * j);
         }
@@ -102,10 +117,10 @@ void opaque_persp(uint base, int y, int x0, int xl, int xr, int lo, int hi)
         for (int stop = min(next, hi); x < stop; ++x) {
             uint u = uint(opaque_attr(v[3])) & 255u;
             uint w = uint(opaque_attr(v[4])) & 255u;
-            uint uv = u | (w << 8u);
+            uint uv = u | (w << 10);
 
             if (!SCALED || uv != last_uv) {
-                t = tex_fetch_depth(base, u, w, 16u);
+                t = upload_texel(base, uv);
                 last_uv = uv;
             }
             uint p = opaque_pixel(t, opaque_attr(v[0]), opaque_attr(v[1]), opaque_attr(v[2]),

@@ -95,6 +95,8 @@ enum {
     NONE_Z,
     ZERO,
     BLEND,
+    SCALED_COPY,
+    SCALED_DRAW,
     BLEND_1X,
     PARTIAL_LOAD,
     MASKED_LOAD,
@@ -142,6 +144,31 @@ static void run(jbi_backend *b, int which, int n, int separate)
     b->load(b, 0, 0, SIDE, SIDE, clear, mask);
     b->load(b, PAGE, 0, SIDE, SIDE, tex, mask);
     switch (which) {
+    case SCALED_COPY:
+    case SCALED_DRAW: {
+        /* Punch a hole only in the scaled texture. Also reach the
+           sampled page by copying the different planes separately. */
+        int x = which == SCALED_COPY ? PAGE + 128 : PAGE + 256;
+        jbi_prim hole = triangle(0, 0);
+
+        b->load(b, x, 0, SIDE, SIDE, tex, mask);
+        hole.flags = JBI_F_NO_1X;
+        hole.depth = 0;
+        hole.clip_x0 = (int16_t)x;
+        hole.clip_x1 = (int16_t)(x + SIDE - 1);
+        for (int k = 0; k < 3; ++k) {
+            hole.u.tri.v[k].x += x;
+            hole.u.tri.qx[k] += x * 256;
+            hole.u.tri.v[k].r = hole.u.tri.v[k].g = hole.u.tri.v[k].b = 0;
+        }
+        b->submit(b, &hole);
+        b->flush(b);
+        if (which == SCALED_COPY)
+            b->copy(b, x, 0, PAGE, 0, SIDE, SIDE, mask);
+        else
+            a.tex.tpx = d.tex.tpx = x;
+        break;
+    }
     case BLEND_1X:
         /* The scaled texture is opaque. Its 1x counterpart still
            blends when a deferred pass is forced by compare(). */

@@ -506,6 +506,21 @@ static int keep_low(jbi_soft *s, int *candidates)
     return 1;
 }
 
+/* A direct texture whose whole window is still replicated. Only
+   used in a scaled pass with no feedback and no writable 1x view. */
+static int replicated(const jbi_soft *s, const jbi_draw_box *box)
+{
+    const jbi_tiles *different = &s->scaled->different;
+    int y0 = box->y0 >> JBI_TILE_SHIFT, y1 = (box->y1 - 1) >> JBI_TILE_SHIFT;
+    uint32_t left = UINT32_MAX << (box->x0 >> JBI_TILE_SHIFT);
+    uint32_t right = UINT32_MAX >> (31 - ((box->x1 - 1) >> JBI_TILE_SHIFT));
+
+    for (int y = y0; y <= y1; ++y)
+        if (different->row[y] & left & right)
+            return 0;
+    return 1;
+}
+
 /* A textured primitive can only replace previous pixels if every
    possible texel is opaque. Test the complete palette, or all the
    direct colours its texture window can select. Bit 15 signals
@@ -515,7 +530,7 @@ static int opaque_texels(const jbi_soft *s, const jbi_prim *p, int n, int *budge
 {
     const jbi_tex_source *t = &p->tex;
     int semi = p->flags & JBI_F_SEMI;
-    const uint16_t *pixels = n == 1 ? s->vram : s->hvram;
+    const uint16_t *pixels;
     unsigned bad = 0;
     jbi_draw_box tex;
     int words;
@@ -544,6 +559,9 @@ static int opaque_texels(const jbi_soft *s, const jbi_prim *p, int n, int *budge
     if (words > *budget)
         return 0;
     *budget -= words;
+    if (n > 1 && replicated(s, &tex))
+        n = 1;
+    pixels = n == 1 ? s->vram : s->hvram;
     for (int j = tex.y0 * n; j < tex.y1 * n; ++j) {
         const uint16_t *row = pixels + (size_t)j * JBI_VRAM_W * n;
         for (int i = tex.x0 * n; i < tex.x1 * n; ++i)
@@ -597,6 +615,12 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
 
     assert(s->queued == e->count);
     save_tiles(s, e->tiles, e->tiles_1x);
+    if (s->scaled) {
+        /* Include both passes before either runs. A deferred 1x
+           write must already be accounted for in the scaled pass. */
+        for (int r = 0; r < JBI_TILE_ROWS; ++r)
+            s->scaled->different.row[r] |= e->tiles->row[r];
+    }
     if (s->scaled && s->scaled->low.kept)
         jbi_low_replace(&s->scaled->low, jbi_soft_entry(s, s->head));
     /* Read/write overlap includes self-sampling, even on one thread
@@ -1136,6 +1160,8 @@ static void test_write_raw(jbi_backend *b, int plane, int x, int y, int w, int h
     uint16_t *dst = plane_pixels(s, plane, &width);
 
     assert(dst != NULL && !s->checkpoint.active);
+    if (s->scaled)
+        memset(&s->scaled->different, 0xff, sizeof s->scaled->different);
     for (int r = 0; r < h; ++r)
         memcpy(dst + (size_t)(y + r) * width + x, src + (size_t)r * w, (size_t)w * sizeof *dst);
 }
@@ -1284,6 +1310,8 @@ uint16_t *jbi_soft_vram_raw(jbi_soft *s)
 
 uint16_t *jbi_soft_scaled_raw(jbi_soft *s)
 {
+    if (s->scaled)
+        memset(&s->scaled->different, 0xff, sizeof s->scaled->different);
     return s->hvram;
 }
 
@@ -1292,7 +1320,7 @@ uint16_t *jbi_soft_hires_vram(jbi_soft *s, int *width, int *height)
     jbi_soft_flush(s);
     *width = JBI_VRAM_W * s->scale;
     *height = JBI_VRAM_H * s->scale;
-    return s->hvram != NULL ? s->hvram : jbi_soft_vram_raw(s);
+    return s->hvram != NULL ? jbi_soft_scaled_raw(s) : jbi_soft_vram_raw(s);
 }
 
 void jbi_soft_vram_changed(jbi_soft *s)

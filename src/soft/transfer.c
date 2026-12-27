@@ -100,6 +100,8 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
     jbi_soft_low_access(s, sx, sy, w, h, 0);
     jbi_soft_low_access(s, dx, dy, w, h, 1);
     jbi_soft_checkpoint_touch(s, dx, dy, w, h);
+    if (s->scaled)
+        jbi_tiles_mark(&s->scaled->different, dx, dy, w, h);
     for (j = 0; j < h; ++j) {
         int syy = (sy + j) & (JBI_VRAM_H - 1), dyy = (dy + j) & (JBI_VRAM_H - 1);
         const uint16_t *src = s->vram + (size_t)syy * JBI_VRAM_W;

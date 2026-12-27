@@ -526,7 +526,7 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     if ((!t.persp || jbi_vspan_persp_ok(r->persp.span)) &&
         jbi_vspan_setup(&vec, &r->d, target->vram, 1, target->vram, target->palettes, NULL,
                         target->zw, s.zval)) {
-        if (!t.persp && !t.zplane && jbi_vspan_triangle(&vec, r, NULL, rows))
+        if (!t.persp && !t.zplane && jbi_vspan_triangle(&vec, r, NULL, rows, NULL))
             return;
         for (k = t.gouraud ? 0 : 3; k < (t.textured ? 5 : 3) && !t.persp; ++k)
             jbi_vspan_step(&vec, k, r->dx[k]);

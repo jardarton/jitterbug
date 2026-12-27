@@ -794,6 +794,32 @@ static void hi_variant(int sel, const HTri *t, HSpan *s, const jbi_rows *rows,
 }
 #endif
 
+#if JBI_VSPANS
+/* The whole triangle colour loop marks the samples it wrote. Resolve
+   them together afterwards so the colour ramps can stay in registers
+   across rows. Use the same clipped endpoints, even when the depth
+   window ends in the middle of a span. */
+static void resolve_htri(HTri *t, const jbi_rows *rows)
+{
+    const jbi_htri_rec *r = t->r;
+    jbi_hedges edges = jbi_htri_edges(r);
+
+    jbi_depth_plane(&t->zp, t->zr);
+    jbi_vspan_zprepare(&t->vz, t->zr, &t->zp);
+    for (int y = r->d.y0; y <= r->d.y1; ++y) {
+        int xl, xr;
+
+        if (!jbi_rows_owns(rows, y)) {
+            y = jbi_rows_next(rows, y) - 1;
+            continue;
+        }
+        jbi_htri_span(r, &edges, (i64)y * 256, &xl, &xr);
+        if (xl < xr)
+            JBI_ZROW_RESOLVE(t, t->zplane + (size_t)y * (size_t)t->zw, t->zw, y, xl, xr);
+    }
+}
+#endif
+
 static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_rows *rows,
                       const jbi_hires *h)
 {
@@ -879,9 +905,12 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
     if ((!t.persp || jbi_vspan_persp_ok(r->persp.span)) &&
         jbi_vspan_setup(&vec, &r->d, h->pix, h->scale, h->vram, h->palettes, h->dither_col, h->zw,
                         s.zval)) {
-        if (!t.persp && !t.wide && !t.zplane && (mode & JBI_RM_Q16) &&
-            jbi_vspan_triangle(&vec, NULL, r, rows))
+        if (!t.persp && !t.wide && (mode & JBI_RM_Q16) &&
+            jbi_vspan_triangle(&vec, NULL, r, rows, t.zplane)) {
+            if (t.zr)
+                resolve_htri(&t, rows);
             return;
+        }
         for (i = t.first; i < t.first + t.count && !t.persp; ++i) {
             jbi_vspan_range(&vec, i, (int)(s.lo[i] >> HF), (int)(s.hi[i] >> HF));
             if (!t.wide) {

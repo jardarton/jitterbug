@@ -648,19 +648,20 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m5
 #endif
 
 int jbi_vspan_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h,
-                       const jbi_rows *rows)
+                       const jbi_rows *rows, uint32_t *zplane)
 {
 #ifdef WIDE
     const jbi_rec_draw *d = h ? &h->d : &r->d;
 
     if (have_wide() && c->gouraud && !(d->mode & (JBI_RM_RAW | JBI_RM_SEMI)) &&
         (c->depth == 4 || c->depth == 8) && !(c->tpx & 1))
-        return q16_triangle(c, r, h, rows, (d->mode & JBI_RM_DITHER) != 0);
+        return q16_triangle(c, r, h, rows, zplane, (d->mode & JBI_RM_DITHER) != 0);
 #else
     (void)c;
     (void)r;
     (void)h;
     (void)rows;
+    (void)zplane;
 #endif
     return 0;
 }

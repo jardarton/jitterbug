@@ -212,7 +212,8 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
    The ordinary span path does this work afresh for every row. */
 static WIDE JBI_ALWAYS_INLINE void q16_rows(const jbi_vspan *c, const jbi_tri_rec *r,
                                            const jbi_htri_rec *h, const jbi_rows *rows,
-                                           const uint32_t a[15], int depth, int dither, int pass)
+                                           const uint32_t a[15], uint32_t *zplane, int depth,
+                                           int dither, int pass)
 {
     const jbi_rec_draw *draw = pass ? &h->d : &r->d;
     jbi_edges edges;
@@ -233,6 +234,7 @@ static WIDE JBI_ALWAYS_INLINE void q16_rows(const jbi_vspan *c, const jbi_tri_re
         __m256i pos;
         __m512i d = _mm512_setzero_si512();
         uint16_t *row;
+        uint32_t *zrow = NULL;
 
         if (!jbi_rows_owns(rows, y)) {
             y = jbi_rows_next(rows, y) - 1;
@@ -245,6 +247,8 @@ static WIDE JBI_ALWAYS_INLINE void q16_rows(const jbi_vspan *c, const jbi_tri_re
         if (xl >= xr)
             continue;
         row = c->dst + (size_t)y * (size_t)c->width;
+        if (zplane)
+            zrow = zplane + (size_t)y * (size_t)c->zw;
         if (dither)
             d = wide_dither(pass ? y / c->scale : y, xl, pass);
         pos = _mm256_add_epi32(_mm256_mullo_epi32(dx, _mm256_set1_epi32(xl)),
@@ -257,32 +261,33 @@ static WIDE JBI_ALWAYS_INLINE void q16_rows(const jbi_vspan *c, const jbi_tri_re
             q[k].step = base[k].step;
         }
         if (xr - xl <= 16) {
-            q16_put(c, row, xl, q, NULL, d, (1u << (xr - xl)) - 1u, 1, depth, 1, 0, 0,
+            q16_put(c, row, xl, q, zrow, d, (1u << (xr - xl)) - 1u, 1, depth, 1, 0, 0,
                     dither, pass);
             continue;
         }
         for (int x = xl; x < xr; x += 32) {
             __mmask32 mask = xr - x >= 32 ? UINT32_MAX : (1u << (xr - x)) - 1u;
 
-            q16_put(c, row, x, q, NULL, d, mask, 0, depth, 1, 0, 0, dither, pass);
+            q16_put(c, row, x, q, zrow, d, mask, 0, depth, 1, 0, 0, dither, pass);
         }
     }
 }
 
 static WIDE JBI_ALWAYS_INLINE void q16_paletted(const jbi_vspan *c, const jbi_tri_rec *r,
                                                const jbi_htri_rec *h, const jbi_rows *rows,
-                                               const uint32_t a[15], int depth, int dither)
+                                               const uint32_t a[15], uint32_t *zplane, int depth,
+                                               int dither)
 {
     if (!h)
-        q16_rows(c, r, NULL, rows, a, depth, dither, Q16_1X);
+        q16_rows(c, r, NULL, rows, a, NULL, depth, dither, Q16_1X);
     else if ((h->n & (h->n - 1)) == 0)
-        q16_rows(c, NULL, h, rows, a, depth, dither, Q16_DIRECT);
+        q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_DIRECT);
     else
-        q16_rows(c, NULL, h, rows, a, depth, dither, Q16_RESCALED);
+        q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_RESCALED);
 }
 
 static WIDE int q16_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h,
-                             const jbi_rows *rows, int dither)
+                             const jbi_rows *rows, uint32_t *zplane, int dither)
 {
     uint32_t a[15];
 
@@ -299,13 +304,13 @@ static WIDE int q16_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_
     }
     if (c->depth == 4) {
         if (dither)
-            q16_paletted(c, r, h, rows, a, 4, 1);
+            q16_paletted(c, r, h, rows, a, zplane, 4, 1);
         else
-            q16_paletted(c, r, h, rows, a, 4, 0);
+            q16_paletted(c, r, h, rows, a, zplane, 4, 0);
     } else if (dither) {
-        q16_paletted(c, r, h, rows, a, 8, 1);
+        q16_paletted(c, r, h, rows, a, zplane, 8, 1);
     } else {
-        q16_paletted(c, r, h, rows, a, 8, 0);
+        q16_paletted(c, r, h, rows, a, zplane, 8, 0);
     }
     return 1;
 }

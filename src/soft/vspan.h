@@ -99,12 +99,13 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
                     const uint16_t *vram, const uint16_t *palettes, const uint8_t *dither_col,
                     int zw, uint32_t zval);
 
-/* After vector setup, try drawing an entire affine triangle without
-   depth. Pass exactly one record, scaled only for JBI_RM_Q16. A zero
-   return leaves the ordinary row path to draw the whole triangle. */
+/* After vector setup, try drawing an entire affine triangle.
+   Pass exactly one record, scaled only for JBI_RM_Q16. Pass a depth
+   plane only when scaled. The caller resolves interpolated depths.
+   On zero the ordinary row path must still draw the whole triangle. */
 struct jbi_rows;
 int jbi_vspan_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h,
-                       const struct jbi_rows *rows);
+                       const struct jbi_rows *rows, uint32_t *zplane);
 
 /* Attribute k's (r, g, b, u, v) step a pixel. */
 void jbi_vspan_step(jbi_vspan *c, int k, int64_t step);

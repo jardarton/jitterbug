@@ -990,11 +990,8 @@ static void draw_hrect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_h
     if (jbi_vspan_setup(&vec, &rc->d, h->pix, n, vram, h->palettes, h->dither_col, h->zw,
                         rc->d.zbits)) {
         uint16_t line[JBI_VLINE];
-        int line_ty = -1;
 
-        for (py = jbi_rows_next(rows, y0); py < y1; py = jbi_rows_next(rows, py + 1))
-            jbi_vspan_rect(&vec, rc, py, line, &line_ty,
-                           zx1 > 0 ? h->zplane + (size_t)py * (size_t)h->zw : NULL);
+        jbi_vspan_rect(&vec, rc, rows, line, zx1 > 0 ? h->zplane : NULL);
         return;
     }
 #endif

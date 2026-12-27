@@ -584,11 +584,8 @@ static void draw_rect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_ta
     if (jbi_vspan_setup(&vec, &rc->d, vram, 1, vram, target->palettes, NULL, target->zw,
                         rc->d.zbits)) {
         uint16_t line[JBI_VRAM_W + 8];
-        int line_ty = -1;
 
-        for (py = jbi_rows_next(rows, y0); py < y1; py = jbi_rows_next(rows, py + 1))
-            jbi_vspan_rect(&vec, rc, py, line, &line_ty,
-                           zx1 > 0 ? target->zplane + (size_t)py * (size_t)target->zw : NULL);
+        jbi_vspan_rect(&vec, rc, rows, line, zx1 > 0 ? target->zplane : NULL);
         return;
     }
 #endif

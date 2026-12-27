@@ -136,12 +136,11 @@ static inline int jbi_vspan_persp_ok(int span)
     return span >= 2 && (span & (span - 1)) == 0;
 }
 
-/* Row y of rectangle r. line holds JBI_VLINE pixels (at 1x 1024 + 8 do)
-   and *line_ty, -1 at first, the row of texels in it: both are kept from
-   row to row. */
+/* Draw the owned rows of rectangle r. line holds JBI_VLINE
+   pixels when scaled, JBI_VRAM_W + 8 at 1x. */
 enum { JBI_VLINE = JBI_VRAM_W * JBI_MAX_SCALE + 4 * JBI_MAX_SCALE };
-void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *line,
-                    int *line_ty, uint32_t *zrow);
+void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, const struct jbi_rows *rows,
+                    uint16_t *line, uint32_t *zplane);
 
 /* Denominator at (0, 0), its x/y steps and the leading 40 bits
    of the depth numerator. A zero numerator selects the wide plane. */

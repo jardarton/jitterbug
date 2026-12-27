@@ -1350,43 +1350,53 @@ static void rect_uv(uint16_t *uv, int n, uint32_t u, int du, uint32_t v)
  * scale's rows and columns that show each; scaled 15-bit ones are a row of
  * the scaled VRAM's sub-texels.
  */
-void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, int y, uint16_t *line,
-                    int *line_ty, uint32_t *zrow)
+void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows, uint16_t *line,
+                    uint32_t *zplane)
 {
     const jbi_rec_draw *d = &r->d;
-    int n = r->n, tx0 = (d->x0 - r->ox) / n, sx0 = d->x0 - r->ox - tx0 * n;
-    int len = d->x1 - d->x0 + 1, texels = (sx0 + len + n - 1) / n;
-    int ty = (y - r->oy) / n, sy = y - r->oy - ty * n, i, j;
-    uint32_t u = (uint32_t)(r->u + tx0 * r->du), v = (uint32_t)(r->v + ty * r->dv);
+    int n = r->n, len = d->x1 - d->x0 + 1;
+    /* jbi_rec_rect scales both clip edges and the origin by n.
+       Horizontal clipping therefore keeps whole texels. A worker
+       can start on any sub-row, so derive ty and sy from y below. */
+    int tx0 = (d->x0 - r->ox) / n, texels = len / n;
+    uint32_t u0 = (uint32_t)(r->u + tx0 * r->du);
+    int line_ty = -1;
 
-    if (n > 1 && d->depth == 15) {
-        int row = (int)((c->tpy + ((v & c->and_v) | c->or_v)) & (JBI_VRAM_H - 1)) * n +
-                  (r->dv > 0 ? sy : n - 1 - sy);
-        const uint16_t *src = c->dst + (size_t)row * (size_t)c->width;
+    for (int y = jbi_rows_next(rows, d->y0); y <= d->y1; y = jbi_rows_next(rows, y + 1)) {
+        uint32_t *zrow = zplane ? zplane + (size_t)y * (size_t)c->zw : NULL;
+        int ty = (y - r->oy) / n, sy = y - r->oy - ty * n, i, j;
+        uint32_t u = u0, v = (uint32_t)(r->v + ty * r->dv);
 
-        for (i = 0; i < texels; ++i, u += (uint32_t)r->du) {
-            const uint16_t *p =
-                src + ((c->tpx + ((u & c->and_u) | c->or_u)) & (JBI_VRAM_W - 1)) * (uint32_t)n;
+        if (n > 1 && d->depth == 15) {
+            int row = (int)((c->tpy + ((v & c->and_v) | c->or_v)) & (JBI_VRAM_H - 1)) * n +
+                      (r->dv > 0 ? sy : n - 1 - sy);
+            const uint16_t *src = c->dst + (size_t)row * (size_t)c->width;
 
-            for (j = 0; j < n; ++j)
-                line[i * n + j] = p[r->du > 0 ? j : n - 1 - j];
+            for (i = 0; i < texels; ++i, u += (uint32_t)r->du) {
+                const uint16_t *p =
+                    src + ((c->tpx + ((u & c->and_u) | c->or_u)) & (JBI_VRAM_W - 1)) * (uint32_t)n;
+
+                for (j = 0; j < n; ++j)
+                    line[i * n + j] = p[r->du > 0 ? j : n - 1 - j];
+            }
+            jbi_v16_store(line + texels * n,
+                          jbi_v16_set1(0)); /* what a last block reads past them */
+        } else if (d->depth != 0 && ty != line_ty) {
+            uint16_t uv[JBI_VRAM_W + 8], one[JBI_VRAM_W + 8];
+
+            rect_uv(uv, texels, u, r->du, v);
+            if (n == 1) {
+                fetch(c, uv, line, texels);
+            } else {
+                fetch(c, uv, one, texels);
+                for (i = 0; i < texels; ++i) /* eight at once, n of them kept */
+                    jbi_v16_store(line + i * n, jbi_v16_set1(one[i]));
+                jbi_v16_store(line + texels * n, jbi_v16_set1(0));
+            }
+            line_ty = ty;
         }
-        jbi_v16_store(line + texels * n, jbi_v16_set1(0)); /* what a last block reads past them */
-    } else if (d->depth != 0 && ty != *line_ty) {
-        uint16_t uv[JBI_VRAM_W + 8], one[JBI_VRAM_W + 8];
-
-        rect_uv(uv, texels, u, r->du, v);
-        if (n == 1) {
-            fetch(c, uv, line, texels);
-        } else {
-            fetch(c, uv, one, texels);
-            for (i = 0; i < texels; ++i) /* eight at once, n of them kept */
-                jbi_v16_store(line + i * n, jbi_v16_set1(one[i]));
-            jbi_v16_store(line + texels * n, jbi_v16_set1(0));
-        }
-        *line_ty = ty;
+        c->shade(c, NULL, line, c->dst + (size_t)y * (size_t)c->width, zrow, 0, d->x0, len);
     }
-    c->shade(c, NULL, line + sx0, c->dst + (size_t)y * (size_t)c->width, zrow, 0, d->x0, len);
 }
 
 /* ------------------------------------------------------------------------ */

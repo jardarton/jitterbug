@@ -53,9 +53,15 @@ typedef void (*jbi_vaffine_fn)(const jbi_vspan *c, int y, int x, int x1, const i
    planes, pp->span a power of two from 2 (jbi_vspan_persp_ok). */
 typedef void (*jbi_vpersp_fn)(const jbi_vspan *, const jbi_persp *, int, int, int, uint32_t *);
 
-/* An attribute's steps: 0 and 1, then 2, 4 and 8 pixels. */
-typedef struct jbi_vstep {
-    jbi_v64 s01, s2, s4, s8;
+/* Steps from the first pixel of a block. The 16.16 rows hold four
+   even offsets and the increments to the odd pixels and next block. */
+typedef union jbi_vstep {
+    struct {
+        jbi_v64 s01, s2, s4, s8;
+    };
+    struct {
+        jbi_v32 even, one, eight;
+    };
 } jbi_vstep;
 
 /* What a primitive's rows share. */
@@ -87,6 +93,7 @@ struct jbi_vspan {
     int zw;                    /* the depth plane's width */
     uint32_t zval;
     int replicated; /* 15-bit texture can be read from page at 1x */
+    int compact;    /* prepare 16.16 steps for eight-pixel affine rows */
 };
 
 /*

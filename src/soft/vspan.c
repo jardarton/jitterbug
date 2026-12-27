@@ -3,9 +3,9 @@
  *
  * Drawing takes three steps in blocks of eight pixels (up to 32 for
  * shading on AVX-512):
- *   1. values: the attributes at each pixel. They step in 64 bits, two
- *      or eight pixels to a vector, keeping the integer parts in 16-bit
- *      lanes. The values are exactly the scalar loop's.
+ *   1. values: the attributes at each pixel. They step in 32 or 64
+ *      bits, keeping the integer parts in 16-bit lanes. The values
+ *      are exactly the scalar loop's.
  *   2. texels: scalar loads or gathers, through the window;
  *   3. shading: modulation, dithering, blending, masking and the write, in
  *      16-bit lanes (shade_block or wide_put).
@@ -608,19 +608,13 @@ static jbi_vshade_fn shade_fn(const jbi_rec_draw *d)
 /* ------------------------------------------------------------------------ */
 /* Affine rows */
 
-/* The integer parts of attribute k at a block's pixels, from its values p
-   at the first two. Scaled, they are held to its range, which holds the
-   integer part of the value held to it, as the range is of whole units;
-   at 1x they are in 0..255 as they are: the gradients' truncation moves
-   them by under 3/8 from the vertices' range and the half added. */
-static JBI_ALWAYS_INLINE jbi_v16 affine_block(const jbi_vspan *c, int k, jbi_v64 p,
-                                              const int scaled)
+/* Scaled values outside the compact path. Clamp after taking
+   integer parts, since both ends of the range are whole units. */
+static JBI_ALWAYS_INLINE jbi_v16 affine_block(const jbi_vspan *c, int k, jbi_v64 p)
 {
     const jbi_vstep *s = &c->step[k];
     jbi_v64 q = jbi_v64_add(p, s->s2);
 
-    if (!scaled)
-        return jbi_v16_top32(p, q, jbi_v64_add(p, s->s4), jbi_v64_add(q, s->s4));
     return jbi_v16_max(jbi_v16_min(jbi_v16_top40(p, q, jbi_v64_add(p, s->s4),
                                                  jbi_v64_add(q, s->s4)),
                                    c->hi[k]),
@@ -634,6 +628,22 @@ static JBI_ALWAYS_INLINE jbi_v16 join_uv(jbi_v16 u, jbi_v16 v)
 }
 
 #include "soft/affine.h"
+
+/* As in raster/q16.h, the low 16 bits at 1x and the low 24 bits
+   at scales 2, 4 and 8 cannot change along a row. JBI_RM_Q16
+   bounds the signed integer part even before the scaled clamp. */
+static JBI_ALWAYS_INLINE jbi_v16 compact_block(const jbi_vspan *c, int k, jbi_v32 even, int scaled)
+{
+    jbi_v32 odd = jbi_v32_add(even, c->step[k].one);
+    jbi_v16 x = jbi_v32_high16(even, odd);
+
+    return scaled ? jbi_v16_max(jbi_v16_min(x, c->hi[k]), c->lo[k]) : x;
+}
+
+#define AFFINE_COMPACT
+#include "soft/affine.h"
+#undef AFFINE_COMPACT
+
 #ifdef WIDE
 /* Same steps modulo 2^64, but keep all eight pixels from block
    to block. As for affine_block, saturating to signed 16 bits before
@@ -646,10 +656,8 @@ static WIDE JBI_ALWAYS_INLINE __m512i wide_start(int64_t first, jbi_v64 s01)
     return _mm512_add_epi64(_mm512_set1_epi64(first), _mm512_mullo_epi64(step, i));
 }
 
-static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m512i p, int scaled)
+static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m512i p)
 {
-    if (!scaled)
-        return _mm512_cvtepi64_epi16(_mm512_srli_epi64(p, 32));
     return jbi_v16_max(jbi_v16_min(_mm512_cvtsepi64_epi16(_mm512_srai_epi64(p, 40)), c->hi[k]),
                        c->lo[k]);
 }
@@ -689,6 +697,8 @@ int jbi_vspan_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h
     FLAT(X, D, N) X(D, 0, 1, 0, 0, N) X(D, 0, 1, 1, 0, N) GOURAUD(X, D, N)
 #define AFFINE_VARIANTS(X, N)                                                   \
     FLAT(X, 0, N) GOURAUD(X, 0, N) TEXTURED(X, 4, N) TEXTURED(X, 8, N) TEXTURED(X, 15, N)
+#define GOURAUD_VARIANTS(X, N) \
+    GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
 
 #define ROW_FN(F, ATTR, D, G, R, S, T, N)                                              \
     static ATTR void F##_##N##_##D##_##G##R##S##T(                                     \
@@ -697,19 +707,19 @@ int jbi_vspan_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h
         F(c, y, x, x1, a, zrow, D, G, R, S, T, N);                                     \
     }
 #define AFFINE_FN(D, G, R, S, T, N) ROW_FN(affine, , D, G, R, S, T, N)
-AFFINE_VARIANTS(AFFINE_FN, 0)
+#define COMPACT_FN(D, G, R, S, T, N) ROW_FN(compact, , D, G, R, S, T, N)
+AFFINE_VARIANTS(COMPACT_FN, 0)
+GOURAUD_VARIANTS(COMPACT_FN, 1)
 AFFINE_VARIANTS(AFFINE_FN, 1)
 
 #ifdef WIDE
 /* Keep the full-width fallback for Gouraud rows. For flat colour
    specialise only the common untextured and 4-bit Q16 rows. The
    general affine loop handles the rare borrow on a rescaled row. */
-#define WIDE_VARIANTS(X, N) \
-    GOURAUD(X, 0, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
 #define Q16_VARIANTS(X, N) \
     FLAT(X, 0, N) GOURAUD(X, 0, N) TEXTURED(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
 #define WIDE_FN(D, G, R, S, T, N) ROW_FN(wide_affine, WIDE, D, G, R, S, T, N)
-WIDE_VARIANTS(WIDE_FN, 1)
+GOURAUD_VARIANTS(WIDE_FN, 1)
 #define Q16_FALLBACK_0(D, M) affine_1_##D##_##M
 #define Q16_FALLBACK_1(D, M) wide_affine_1_##D##_##M
 #define Q16_FN(D, G, R, S, T, N)                                                       \
@@ -724,10 +734,11 @@ Q16_VARIANTS(Q16_FN, 1)
 Q16_VARIANTS(Q16_FN, 2)
 #endif
 
-static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
+static jbi_vaffine_fn affine_fn(jbi_vspan *c, const jbi_rec_draw *d, int n)
 {
     int key = 2 * selector(d, d->depth) + (n > 1);
 
+    c->compact = 0;
 #ifdef WIDE
     if (!(d->tpx & 1) && have_wide()) {
         if (n == 1 || (d->mode & JBI_RM_Q16)) {
@@ -745,15 +756,26 @@ static jbi_vaffine_fn affine_fn(const jbi_rec_draw *d, int n)
         switch (key) {
 #define WIDE_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return wide_affine_##N##_##D##_##G##R##S##T;
-            WIDE_VARIANTS(WIDE_CASE, 1)
+            GOURAUD_VARIANTS(WIDE_CASE, 1)
 #undef WIDE_CASE
         }
     }
 #endif
+    if (n == 1 || ((d->mode & JBI_RM_Q16) && !(n & (n - 1)) && (d->mode & JBI_RM_GOURAUD))) {
+        c->compact = 1;
+        switch (key) {
+#define COMPACT_CASE(D, G, R, S, T, N) \
+    case 2 * SELECTOR(D, G, R, S, T) + N: return compact_##N##_##D##_##G##R##S##T;
+            AFFINE_VARIANTS(COMPACT_CASE, 0)
+            GOURAUD_VARIANTS(COMPACT_CASE, 1)
+#undef COMPACT_CASE
+        default:
+            return NULL;
+        }
+    }
     switch (key) {
 #define AFFINE_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return affine_##N##_##D##_##G##R##S##T;
-        AFFINE_VARIANTS(AFFINE_CASE, 0)
         AFFINE_VARIANTS(AFFINE_CASE, 1)
 #undef AFFINE_CASE
     default:
@@ -814,7 +836,7 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
         if (!c->shade)
             return 0;
     } else {
-        c->affine = affine_fn(d, n);
+        c->affine = affine_fn(c, d, n);
         if (!c->affine)
             return 0;
     }
@@ -865,6 +887,14 @@ void jbi_vspan_step(jbi_vspan *c, int k, int64_t step)
     jbi_v64 s;
 
     step = jbi_w_mulw64(step, times(c, k));
+    if (c->compact) {
+        uint32_t dx = (uint32_t)((uint64_t)step >> (c->scale > 1 ? 24 : 16));
+
+        v->even = jbi_v32_set4(0, 2 * dx, 4 * dx, 6 * dx);
+        v->one = jbi_v32_set1(dx);
+        v->eight = jbi_v32_set1(8 * dx);
+        return;
+    }
     s = jbi_v64_set1(step);
     v->s01 = jbi_v64_set2(0, step);
     v->s2 = s = jbi_v64_add(s, s);

@@ -1,5 +1,5 @@
-/* One affine row for both widths of attribute arithmetic. Included
-   twice by vspan.c where the second width is available. */
+/* One affine row for the different widths of attribute arithmetic.
+   Included once per width by vspan.c. */
 #ifdef AFFINE_512
 #define TARGET WIDE
 #define ROW wide_affine
@@ -7,8 +7,18 @@
 #define ZERO _mm512_setzero_si512()
 #define START(a, s) wide_start(a, (s).s01)
 #define NEXT(p, s) _mm512_add_epi64(p, _mm512_broadcastq_epi64((s).s8))
-#define BLOCK wide_block
+#define BLOCK(c, k, p, scaled) wide_block(c, k, p)
 #define TEXELS(c, uv, n, d) ((d) == 15 ? texels8(c, uv, n, 15) : gather8(c, uv, n, d))
+#elif defined(AFFINE_COMPACT)
+#define TARGET
+#define ROW compact
+#define LANES jbi_v32
+#define ZERO jbi_v32_set1(0)
+#define START(a, s) \
+    jbi_v32_add(jbi_v32_set1((uint32_t)((uint64_t)(a) >> (scaled ? 24 : 16))), (s).even)
+#define NEXT(p, s) jbi_v32_add(p, (s).eight)
+#define BLOCK compact_block
+#define TEXELS texels8
 #else
 #define TARGET
 #define ROW affine
@@ -16,7 +26,7 @@
 #define ZERO jbi_v64_set1(0)
 #define START(a, s) jbi_v64_add(jbi_v64_set1(a), (s).s01)
 #define NEXT(p, s) jbi_v64_add(p, (s).s8)
-#define BLOCK affine_block
+#define BLOCK(c, k, p, scaled) affine_block(c, k, p)
 #define TEXELS texels8
 #endif
 

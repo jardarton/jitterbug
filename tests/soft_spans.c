@@ -525,6 +525,7 @@ static int run(int n, int count, const uint16_t *vram1x)
                 g.zplane = s.z[k];
                 g.zw = s.zw;
                 g.replicated = t >= direct && t < sprites && k == 0;
+                g.top = g.end = 0;
                 (k == 0 ? jbi_raster_prim_hires : jbi_raster_prim_hires_scalar)(&p, &rows, &g);
             }
         }

@@ -426,35 +426,32 @@ static void run_worker(void *ctx, int index)
         visible = jbi_soft_visibility(s, job->start, job->count, &hi);
     for (i = 0; i < job->count; ++i) {
         const jbi_prim *p = jbi_soft_entry(s, job->start + i);
-        jbi_prim clipped;
 
         if (next < job->repeats && job->repeat[next].index == i) {
             jbi_soft_repeat(s, &hi, p, job->repeat + next++);
             continue;
         }
-        /* Always capture complete repeat images above, even when a
-           later draw will hide part of the image in this pass. */
-        if (visible && p->kind == JBI_PRIM_TRI) {
-            jbi_visible_rows r;
-
-            memcpy(&r, visible + (size_t)i * sizeof r, sizeof r);
-            if (r.bottom < 0)
-                continue;
-            if (r.top > p->clip_y0 || r.bottom < p->clip_y1) {
-                clipped = *p;
-                clipped.clip_y0 = r.top;
-                clipped.clip_y1 = r.bottom;
-                p = &clipped;
-            }
-        }
         if ((job->mode == LOW || job->mode == BOTH ||
              (job->mode == FILLS && p->kind == JBI_PRIM_FILL)) &&
             jbi_rows_touch(&lo, p->row0, p->row1))
             jbi_raster_prim(p, &lo, job->target);
-        if (job->mode != LOW && s->hvram != NULL &&
-            jbi_rows_touch(&hi, p->row0 * n, p->row1 * n + n - 1)) {
+        if (job->mode != LOW && s->hvram != NULL) {
             jbi_draw_box tex;
 
+            /* The visibility walk already checked ownership and clipped
+               each triangle to this job's bands. Repeat images above
+               still need the complete draw. */
+            if (visible && p->kind == JBI_PRIM_TRI) {
+                jbi_visible_rows r;
+
+                memcpy(&r, visible + (size_t)i * sizeof r, sizeof r);
+                if (r.bottom < 0)
+                    continue;
+                target.top = r.top;
+                target.end = r.bottom + 1;
+            } else if (!jbi_rows_touch(&hi, p->row0 * n, p->row1 * n + n - 1)) {
+                continue;
+            }
             target.replicated = job->mode == HIGH && p->kind == JBI_PRIM_TRI && p->depth == 15 &&
                                 (p->flags & JBI_F_TEXTURED) && jbi_direct_box(&tex, &p->tex) &&
                                 replicated(s, &tex);

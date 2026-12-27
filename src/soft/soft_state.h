@@ -160,7 +160,7 @@ static inline jbi_prim *jbi_soft_entry(const jbi_soft *s, int i)
     return i < JBI_SOFT_QUEUE_MAX ? s->queue + i : s->scaled->second + (i - JBI_SOFT_QUEUE_MAX);
 }
 
-/* visibility.c: inclusive 1x rows that can still be seen in the
+/* visibility.c: inclusive scaled rows that can still be seen in the
    job's scaled bands. Each job uses separate bytes of the unused ring. */
 const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count,
                                          const jbi_rows *rs);

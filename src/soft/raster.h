@@ -92,6 +92,9 @@ typedef struct jbi_hires {
     /* This triangle's direct texture is replicated in the scaled
        plane. Its 1x pixels are available and identical. */
     int replicated;
+    /* This job's visible triangle rows [top, end) in scaled pixels.
+       Zero end keeps the original clip. */
+    int top, end;
 } jbi_hires;
 
 /* 1x pass (raster.c): exactly the console's rasterisation. */

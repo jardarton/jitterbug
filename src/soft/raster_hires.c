@@ -1218,9 +1218,14 @@ void jbi_raster_prim_hires(const jbi_prim *p, const jbi_rows *rows, const jbi_hi
     case JBI_PRIM_TRI: {
         jbi_htri_rec r;
         jbi_depth_rec z;
-        if (jbi_rec_htri_draw(&r, p, &ps, 0))
+        if (jbi_rec_htri_draw(&r, p, &ps, 0)) {
+            if (h->end) {
+                r.d.y0 = h->top;
+                r.d.y1 = h->end - 1;
+            }
             draw_htri(&r, h->zplane != NULL && jbi_rec_htri_z(&z, &r, p, &ps) ? &z : NULL, rows,
                       h);
+        }
         break;
     }
     case JBI_PRIM_RECT: {

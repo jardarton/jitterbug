@@ -139,8 +139,8 @@ static int proof(jbi_soft *s, int mode, int depth)
             for (int y = top * s->scale; !hidden && y < (bottom + 1) * s->scale; ++y)
                 if (jbi_rows_owns(&job, y)) {
                     if (lo < 0)
-                        lo = y / s->scale;
-                    hi = y / s->scale;
+                        lo = y;
+                    hi = y;
                 }
             if (rows.bottom != hi || (hi >= 0 && rows.top != lo))
                 return 1;
@@ -371,5 +371,5 @@ int main(void)
     for (int n = 2; n <= JBI_MAX_SCALE; ++n)
         if (walk(n))
             return 1;
-    return run(2, 0, 1) || run(3, 1, 3) || run(5, 0, 4);
+    return run(2, 0, 1) || run(3, 1, 3) || run(5, 0, 4) || run(7, 1, 5);
 }

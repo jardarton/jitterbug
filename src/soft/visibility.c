@@ -133,11 +133,6 @@ const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count
 
             rows = rs->count == 1 ? jbi_visible_triangle(&r, &vis, mark)
                                   : visible_bands(&r, &vis, rs, first, mark);
-            /* The software rasteriser takes a clip in 1x rows. */
-            if (rows.bottom >= 0) {
-                rows.top = (int16_t)(rows.top / n);
-                rows.bottom = (int16_t)(rows.bottom / n);
-            }
         }
         memcpy(table + (size_t)i * sizeof rows, &rows, sizeof rows);
     }

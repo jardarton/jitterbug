@@ -230,14 +230,28 @@ void jbi_soft_store(jbi_backend *b, int x, int y, int w, int h, uint16_t *dst)
     int i, j;
 
     jbi_policy_store(&s->policy);
-    if (s->hvram != NULL) {
+    if (s->hvram == NULL) {
+        store_rows(s, x, y, w, h, dst);
+        return;
+    }
+    if (w <= 1 || w > JBI_VRAM_W || in_plane(dst, s->hvram, s->scale)) {
         for (j = 0; j < h; ++j)
             for (i = 0; i < w; ++i)
                 *dst++ = jbi_soft_hires_average(s, (x + i) & (JBI_VRAM_W - 1),
                                                 (y + j) & (JBI_VRAM_H - 1));
         return;
     }
-    store_rows(s, x, y, w, h, dst);
+    int start = x & (JBI_VRAM_W - 1);
+    int first = w < JBI_VRAM_W - start ? w : JBI_VRAM_W - start;
+
+    for (j = 0; j < h; ++j) {
+        int yy = (y + j) & (JBI_VRAM_H - 1);
+
+        jbi_soft_average_row(s, start, yy, first, dst);
+        if (first < w)
+            jbi_soft_average_row(s, 0, yy, w - first, dst + first);
+        dst += w;
+    }
 }
 
 /* The 1x VRAM as it is kept, after filling in stale tiles (soft.c), which

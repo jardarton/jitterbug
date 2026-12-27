@@ -178,6 +178,8 @@ void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h);
  * smoothed from the high-resolution image.
  */
 uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y);
+/* A consecutive run of such pixels into a separate buffer. */
+void jbi_soft_average_row(const jbi_soft *s, int x, int y, int w, uint16_t *dst);
 
 /* reuse.c: selected draws at 1x or in an independent scaled pass. */
 int jbi_soft_repeat_1x(jbi_soft *s, const jbi_rows *rows, const jbi_prim *p);

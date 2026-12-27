@@ -188,6 +188,49 @@ static int copy_depth(jbi_backend *b, jbi_soft *s, int checkpoint)
     return 1;
 }
 
+/* Independent per-component sums. Use different samples inside
+   each block, including the mask bit, and cross both edges. */
+static int averages(jbi_backend *b, jbi_soft *s)
+{
+    enum { W = 257, H = 3 };
+    int n = s->scale, area = n * n;
+    uint16_t *hi = jbi_soft_scaled_raw(s);
+    uint16_t expected[W * H], out[W * H];
+
+    for (int j = 0; j < H; ++j)
+        for (int i = 0; i < W; ++i) {
+            int x = (895 + i) & 1023, y = (511 + j) & 511;
+            uint16_t *p = hi + (y * n * JBI_VRAM_W + x) * n;
+            int sum[3] = {0};
+
+            for (int k = 0; k < area; ++k) {
+                unsigned v = 12347u * (unsigned)(k + 31 * i + j) + 197u * (unsigned)(i * k);
+                uint16_t c = (uint16_t)(i % 5 ? v : (k & 1) ? 0xffff : 0x7fff);
+
+                p[(k / n) * JBI_VRAM_W * n + k % n] = c;
+                for (int ch = 0; ch < 3; ++ch)
+                    sum[ch] += (c >> (5 * ch)) & 31;
+            }
+            int pix = p[0] & 0x8000;
+
+            for (int ch = 0; ch < 3; ++ch)
+                pix |= ((sum[ch] + area / 2) / area) << (5 * ch);
+            expected[j * W + i] = (uint16_t)pix;
+        }
+    b->store(b, 895, 511, W, H, out);
+    for (int i = 0; i < W * H; ++i)
+        if (out[i] != expected[i])
+            return 0;
+    b->set_exact_1x(b, 0);
+    jbi_soft_lowres_mark(s, 895, 511, W, H);
+    b->store_1x(b, 895, 511, W, H, out);
+    b->set_exact_1x(b, 1);
+    for (int i = 0; i < W * H; ++i)
+        if (out[i] != expected[i])
+            return 0;
+    return 1;
+}
+
 static int transfers(jbi_backend *b, jbi_soft *s, int n)
 {
     if (b->configure(b, n, 0, 1) != n || b->depth(b, 67) != JBI_CREATE_OK)
@@ -218,7 +261,7 @@ static int transfers(jbi_backend *b, jbi_soft *s, int n)
             return 0;
     }
     return copy_depth(b, s, 0) && copy_depth(b, s, 1) && readback(b, s) &&
-           b->depth(b, 0) == JBI_CREATE_OK;
+           (n == 1 || averages(b, s)) && b->depth(b, 0) == JBI_CREATE_OK;
 }
 
 int main(void)

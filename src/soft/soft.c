@@ -87,6 +87,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/compiler.h"
 #include "core/printf.h"
 #include "raster/visibility.h"
 #include "soft/soft_state.h"
@@ -225,30 +226,92 @@ void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h)
 /* ------------------------------------------------------------------------ */
 /* Stale 1x tiles */
 
-uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y)
+static JBI_ALWAYS_INLINE uint16_t average_pixel(const uint16_t *p, int n)
 {
-    int n = s->scale, hw = JBI_VRAM_W * n, nn = n * n, i, j;
-    const uint16_t *p = s->hvram + (size_t)y * n * hw + (size_t)x * n;
-    int r = 0, g = 0, b = 0;
+    unsigned area = (unsigned)n * n;
+    int stride = JBI_VRAM_W * n;
 
-    for (j = 0; j < n; ++j)
-        for (i = 0; i < n; ++i) {
-            uint16_t c = p[(size_t)j * hw + i];
+    /* At 2x and 4x each rounded sum fits in nine bits
+       (31 * 16 + 8 = 504). Keep red and blue ten bits apart.
+       Division by the area is a shift, so masking afterwards
+       also discards the remainder of the upper component. */
+    if (n == 2 || n == 4) {
+        unsigned rb = (area / 2) * 0x401, g = (area / 2) << 5;
+
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                unsigned c = p[j * stride + i];
+
+                rb += c & 0x7c1f;
+                g += c & 0x3e0;
+            }
+        return (uint16_t)((p[0] & 0x8000) | ((rb / area) & 0x7c1f) | ((g / area) & 0x3e0));
+    }
+    unsigned r = area / 2, g = area / 2, b = area / 2;
+
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            unsigned c = p[j * stride + i];
+
             r += c & 31;
             g += (c >> 5) & 31;
             b += (c >> 10) & 31;
         }
-    r = (r + nn / 2) / nn;
-    g = (g + nn / 2) / nn;
-    b = (b + nn / 2) / nn;
-    return (uint16_t)(r | g << 5 | b << 10 | (p[0] & 0x8000));
+    return (uint16_t)((p[0] & 0x8000) | (r / area) | (g / area) << 5 | (b / area) << 10);
+}
+
+uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y)
+{
+    int n = s->scale;
+
+    return average_pixel(s->hvram + (y * n * JBI_VRAM_W + x) * n, n);
+}
+
+/* Fixed sizes let the compiler divide by constants and combine
+   adjacent pixels in a readback or a stale tile. */
+static JBI_ALWAYS_INLINE void average_run(uint16_t *restrict dst, const uint16_t *restrict src,
+                                          int w, int n)
+{
+    for (int x = 0; x < w; ++x)
+        dst[x] = average_pixel(src + x * n, n);
+}
+
+void jbi_soft_average_row(const jbi_soft *s, int x, int y, int w, uint16_t *dst)
+{
+    int n = s->scale;
+    const uint16_t *src = s->hvram + (y * n * JBI_VRAM_W + x) * n;
+
+    _Static_assert(JBI_MAX_SCALE == 8, "one case per scale");
+    switch (n) {
+    case 2:
+        average_run(dst, src, w, 2);
+        break;
+    case 3:
+        average_run(dst, src, w, 3);
+        break;
+    case 4:
+        average_run(dst, src, w, 4);
+        break;
+    case 5:
+        average_run(dst, src, w, 5);
+        break;
+    case 6:
+        average_run(dst, src, w, 6);
+        break;
+    case 7:
+        average_run(dst, src, w, 7);
+        break;
+    case 8:
+        average_run(dst, src, w, 8);
+        break;
+    }
 }
 
 /* Fills the tiles, all stale, from the scaled VRAM (the policy's RESOLVE,
    after the queue is drawn). */
 static void resolve_tiles(jbi_soft *s, const jbi_tiles *tiles)
 {
-    int t, c, x, y;
+    int t, c, y;
 
     for (t = 0; t < TILE_ROWS; ++t) {
         uint32_t todo = tiles->row[t];
@@ -258,9 +321,10 @@ static void resolve_tiles(jbi_soft *s, const jbi_tiles *tiles)
         for (c = 0; todo != 0 && c < TILE_COLS; ++c) {
             if (!(todo & (1u << c)))
                 continue;
+            int x = c << TILE_SHIFT;
+
             for (y = t << TILE_SHIFT; y < (t + 1) << TILE_SHIFT; ++y)
-                for (x = c << TILE_SHIFT; x < (c + 1) << TILE_SHIFT; ++x)
-                    s->vram[(size_t)y * JBI_VRAM_W + x] = jbi_soft_hires_average(s, x, y);
+                jbi_soft_average_row(s, x, y, 1 << TILE_SHIFT, s->vram + y * JBI_VRAM_W + x);
         }
     }
 }

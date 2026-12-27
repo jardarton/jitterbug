@@ -199,6 +199,38 @@ void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u,
     }
 }
 
+#if !defined(JB_DEPTH_EXPORT) && !defined(JB_PERSP)
+// The no-blend Gouraud loops can use integer UVs and write a
+// nonzero texel's result directly. A replicated 15-bit upload
+// (depth 16) has no STP bits, even with RM_SEMI set. A normal
+// 15-bit texture needs sub-texels. Serial drawing needs put().
+bool plain_gouraud(uint mode, uint tdepth)
+{
+    const uint flags = RM_GOURAUD | RM_RAW | RM_DITHER | RM_CHECK_MASK;
+
+    return WORD_TEXELS && !px_serial && (mode & flags) == RM_GOURAUD &&
+           (tdepth == 16u || (tdepth != 15u && (mode & RM_SEMI) == 0u));
+}
+
+void plain_pixel(uint base, uint i, int r, int g, int b, uint u, uint v, uint tdepth, uint set_mask)
+{
+    uint p;
+
+    if (tdepth == 0u) {
+        p = uint(r >> 3) | uint(g >> 3) << 5 | uint(b >> 3) << 10;
+    } else {
+        uint t = tex_fetch(base, u, v);
+
+        if (t == 0u)
+            return;
+        p = min(((t & 31u) * uint(r)) >> 7, 31u) |
+            min((((t >> 5) & 31u) * uint(g)) >> 7, 31u) << 5 |
+            min((((t >> 10) & 31u) * uint(b)) >> 7, 31u) << 10 | (t & 0x8000u);
+    }
+    px_set(i, p | set_mask);
+}
+#endif
+
 // Wide affine and perspective values e[] (r, g, b, u, v). Short
 // perspective segments keep their colour channels in Q24. All
 // other values use Q40, including both texture coordinates.
@@ -359,6 +391,21 @@ void apply_htri(uint base, int y, int x0)
         low[k] = int(staging[a + 15u]);
         high[k] = int(staging[a + 20u]);
     }
+#if !defined(JB_DEPTH_EXPORT) && !defined(JB_PERSP)
+    if (plain_gouraud(mode, tdepth)) {
+        for (int x = lo; x < hi; ++x) {
+            int val[5];
+
+            for (uint k = 0u; k < 5u; ++k) {
+                val[k] = div_n(clamp(int(q[k]) >> 16, low[k], high[k]));
+                q[k] += step[k];
+            }
+            plain_pixel(base, uint(x - x0), val[0], val[1], val[2], uint(val[3]), uint(val[4]),
+                        tdepth, set_mask);
+        }
+        return;
+    }
+#endif
     for (int x = lo; x < hi;) {
         if (zon)
             depth_segment(tri_depth(base, mode), y, xl, xr, x, next, held, z);

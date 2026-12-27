@@ -87,7 +87,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/compiler.h"
 #include "core/printf.h"
 #include "raster/visibility.h"
 #include "soft/soft_state.h"
@@ -301,80 +300,6 @@ uint16_t *jbi_soft_vram(jbi_soft *s)
 /* ------------------------------------------------------------------------ */
 /* Scaled VRAM helpers */
 
-void jbi_soft_hires_put(jbi_soft *s, int x, int y, uint16_t pix, int check_mask,
-                        uint16_t set_mask, int zfar)
-{
-    int n = s->scale, hw = JBI_VRAM_W * n, i, j;
-    uint16_t *d = s->hvram + (size_t)y * n * hw + (size_t)x * n;
-    uint32_t *z = NULL;
-
-    if (zfar && s->zplane != NULL && !s->checkpoint.active && x < s->zwin)
-        z = s->zplane + (size_t)y * n * (size_t)(s->zwin * n) + (size_t)x * n;
-    for (j = 0; j < n; ++j, d += hw) {
-        for (i = 0; i < n; ++i) {
-            if (check_mask && (d[i] & 0x8000))
-                continue;
-            d[i] = (uint16_t)(pix | set_mask);
-            if (z != NULL)
-                z[i] = JBI_DEPTH_FAR;
-        }
-        if (z != NULL)
-            z += (size_t)s->zwin * n;
-    }
-}
-
-void jbi_soft_zfar_1x(jbi_soft *s, int x, int y)
-{
-    if (s->zplane != NULL && !s->checkpoint.active && s->hvram == NULL && x < s->zwin)
-        s->zplane[(size_t)y * (size_t)s->zwin + (size_t)x] = JBI_DEPTH_FAR;
-}
-
-/* Keep the repetition count constant in the inner loop so the
-   compiler can expand several source pixels together. */
-static JBI_ALWAYS_INLINE void repeat_row(uint16_t *restrict dst, const uint16_t *restrict src,
-                                         int w, int n)
-{
-    for (int i = 0; i < w; ++i) {
-        uint16_t v = src[i];
-
-        for (int k = 0; k < n; ++k)
-            dst[n * i + k] = v;
-    }
-}
-
-static void expand_row(uint16_t *dst, const uint16_t *src, int w, int n)
-{
-    int stride = JBI_VRAM_W * n;
-
-    /* Each expanded row supplies all n rows, at VRAM stride. */
-    _Static_assert(JBI_MAX_SCALE == 8, "one case per scale");
-    switch (n) {
-    case 2:
-        repeat_row(dst, src, w, 2);
-        break;
-    case 3:
-        repeat_row(dst, src, w, 3);
-        break;
-    case 4:
-        repeat_row(dst, src, w, 4);
-        break;
-    case 5:
-        repeat_row(dst, src, w, 5);
-        break;
-    case 6:
-        repeat_row(dst, src, w, 6);
-        break;
-    case 7:
-        repeat_row(dst, src, w, 7);
-        break;
-    case 8:
-        repeat_row(dst, src, w, 8);
-        break;
-    }
-    for (int j = 1; j < n; ++j)
-        memcpy(dst + j * stride, dst, (size_t)w * n * 2);
-}
-
 void jbi_soft_replicate(jbi_soft *s)
 {
     int n = s->scale;
@@ -384,7 +309,8 @@ void jbi_soft_replicate(jbi_soft *s)
     if (s->hvram == NULL)
         return;
     for (int y = 0; y < JBI_VRAM_H; ++y)
-        expand_row(s->hvram + y * n * JBI_VRAM_W * n, s->vram + y * JBI_VRAM_W, JBI_VRAM_W, n);
+        jbi_soft_expand_row(s->hvram + y * n * JBI_VRAM_W * n, s->vram + y * JBI_VRAM_W, JBI_VRAM_W,
+                            n);
 }
 
 /* ------------------------------------------------------------------------ */

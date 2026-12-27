@@ -171,14 +171,6 @@ void jbi_soft_flush(jbi_soft *s);
 void jbi_soft_low_access(jbi_soft *s, int x, int y, int w, int h, int write);
 /* Before a transfer writes a rectangle in both VRAMs. */
 void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h);
-/* Writes a 1x pixel block of the scaled VRAM, honouring the mask bits;
-   with zfar, every scaled pixel written in the depth window gets depth
-   +INFINITY too (a transfer, at a scale above 1). */
-void jbi_soft_hires_put(jbi_soft *s, int x, int y, uint16_t pix, int check_mask,
-                        uint16_t set_mask, int zfar);
-/* The depth at 1x pixel (x, y) +INFINITY, at 1x, if it is in the window
-   (a transfer wrote it). */
-void jbi_soft_zfar_1x(jbi_soft *s, int x, int y);
 /*
  * The scaled VRAM's N x N block for a 1x pixel, averaged per component
  * (rounded), with the block's first mask bit. Uploaded pixels are
@@ -193,7 +185,10 @@ int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs);
 void jbi_soft_repeat(const jbi_soft *s, const jbi_rows *rows, const jbi_prim *p,
                      const jbi_repeat_job *job);
 
-/* transfer.c: the backend operations. */
+/* transfer.c: expand a consecutive run into n scaled VRAM rows. */
+void jbi_soft_expand_row(uint16_t *dst, const uint16_t *src, int w, int n);
+
+/* The backend operations. */
 void jbi_soft_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color);
 void jbi_soft_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
                    jbi_mask mask);

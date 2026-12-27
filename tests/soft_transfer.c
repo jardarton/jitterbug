@@ -40,6 +40,100 @@ static int scale_rows(jbi_backend *b, jbi_soft *s, int n)
     return expanded(s, 255) && b->configure(b, 1, 0, 1) == 1;
 }
 
+/* Include samples that disagree with the corresponding 1x mask bit.
+   Check the entire destination rows, the neighbours, and the narrow
+   depth window. The first row is at the bottom edge of VRAM. */
+static int upload(jbi_backend *b, jbi_soft *s, int x, int w, jbi_mask mask, int checkpoint)
+{
+    uint16_t data[3 * JBI_VRAM_W + 1], *src = data + 1;
+    int n = s->scale;
+
+    for (int i = 0; i < 3 * w; ++i)
+        src[i] = (uint16_t)(3437 * i + n);
+    for (int row = -1; row < 4; ++row) {
+        int y = (511 + row) & 511;
+
+        for (int i = 0; i < JBI_VRAM_W; ++i)
+            s->vram[y * JBI_VRAM_W + i] = (i & 1) ? 0x8001 : 1;
+        for (int j = 0; j < n; ++j) {
+            int r = y * n + j;
+
+            if (s->hvram)
+                for (int i = 0; i < JBI_VRAM_W * n; ++i)
+                    s->hvram[r * JBI_VRAM_W * n + i] = ((j + i) & 1) ? 1 : 0x8001;
+            for (int i = 0; i < s->zwin * n; ++i)
+                s->zplane[r * s->zwin * n + i] = 42;
+        }
+    }
+    if (checkpoint && !b->checkpoint_begin(b))
+        return 0;
+    b->load(b, x, 511, w, 3, src, mask);
+    if (checkpoint)
+        b->checkpoint_rollback(b);
+
+    for (int row = -1; row < 4; ++row) {
+        int y = (511 + row) & 511;
+
+        for (int i = 0; i < JBI_VRAM_W; ++i) {
+            int u = (i - x) & 1023;
+            int hit = !checkpoint && row >= 0 && row < 3 && u < w;
+            uint16_t pix = hit ? (uint16_t)(src[row * w + u] | mask.set) : 0;
+            uint16_t old = (i & 1) ? 0x8001 : 1;
+            int write = hit && !(mask.check && (old & 0x8000));
+
+            if (s->vram[y * JBI_VRAM_W + i] != (write ? pix : old))
+                return 0;
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k) {
+                    int r = y * n + j, c = i * n + k;
+
+                    if (s->hvram) {
+                        old = ((j + c) & 1) ? 1 : 0x8001;
+                        write = hit && !(mask.check && (old & 0x8000));
+                        if (s->hvram[r * JBI_VRAM_W * n + c] != (write ? pix : old))
+                            return 0;
+                    }
+                    if (i < s->zwin &&
+                        s->zplane[r * s->zwin * n + c] != (write ? JBI_DEPTH_FAR : 42))
+                        return 0;
+                }
+        }
+    }
+    return 1;
+}
+
+static int transfers(jbi_backend *b, jbi_soft *s, int n)
+{
+    if (b->configure(b, n, 0, 1) != n || b->depth(b, 67) != JBI_CREATE_OK)
+        return 0;
+    if (!upload(b, s, 3, 1, (jbi_mask){0}, 0) || !upload(b, s, 65, 3, (jbi_mask){0}, 0) ||
+        !upload(b, s, 997, 253, (jbi_mask){0, 0x8000}, 0) ||
+        !upload(b, s, 17, 1024, (jbi_mask){0}, 0) ||
+        !upload(b, s, 13, 89, (jbi_mask){1, 0x8000}, 0) ||
+        !upload(b, s, 1021, 97, (jbi_mask){0}, 1))
+        return 0;
+
+    /* A tool may upload from either plane. The first pixel written
+       overlaps the next source pixel, and so on along the row. */
+    uint16_t *v = jbi_soft_vram(s);
+
+    for (int i = 0; i < 11; ++i)
+        v[i] = (uint16_t)(17 + i);
+    b->load(b, 1, 0, 10, 1, v, (jbi_mask){0});
+    if (v[10] != 17)
+        return 0;
+    if (s->hvram) {
+        uint16_t *hi = jbi_soft_scaled_raw(s);
+
+        for (int i = 0; i < 11; ++i)
+            hi[i] = (uint16_t)(27 + i);
+        b->load(b, 0, 0, 10, 1, hi, (jbi_mask){0});
+        if (v[9] != 27)
+            return 0;
+    }
+    return b->depth(b, 0) == JBI_CREATE_OK;
+}
+
 int main(void)
 {
     jbi_config cfg = {0};
@@ -54,6 +148,11 @@ int main(void)
         return 2;
     for (int n = 2; n <= JBI_MAX_SCALE && ok; ++n)
         ok = scale_rows(b, jbi_soft_from(b), n);
+    for (int n = 1; n <= JBI_MAX_SCALE && ok; ++n) {
+        ok = transfers(b, jbi_soft_from(b), n);
+        if (!ok)
+            fprintf(stderr, "%dx: VRAM transfer differs\n", n);
+    }
     b->destroy(b);
     return !ok;
 }

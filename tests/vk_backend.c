@@ -6121,6 +6121,57 @@ static void test_repeat_sources(int n)
     both_scale(1, 1);
 }
 
+/* Depth must be observable separately, including a clear held over
+   an unrelated upload, before the following primitives are released. */
+static void test_repeat_depth(void)
+{
+    enum { W = 64, H = 64, N = 2 };
+    static uint32_t a[W * N * H * N], b[W * N * H * N];
+    uint64_t kept = rng;
+    uint16_t v = 0x281;
+    jbi_prim p;
+
+    if (!both_scale(N, 1) || soft->depth(soft, W) != JBI_CREATE_OK ||
+        vk->depth(vk, W) != JBI_CREATE_OK) {
+        fail("repeat depth: configure");
+    } else {
+        soft->set_exact_1x(soft, 1);
+        vk->set_exact_1x(vk, 1);
+        rect_prim(&p, 3, 3, 48, 48, 0, 0, W - 1, H - 1);
+        p.flags = JBI_F_DEPTH;
+        p.zmode = JBI_Z_VERTS;
+        p.check_mask = 0;
+        for (int i = 0; i < 4; ++i) {
+            p.zq[0] = i == 2 ? 72 : 42;
+            both_fill(0, 0, W, H, 0x454);
+            both_load(640, 0, 1, 1, &v, mask_of(0, 0));
+            both_submit(&p);
+            if (i == 3) {
+                vk->test->read_depth(vk, 7, 7, 1, 1, b);
+                ++checks;
+                if (b[0] != JBI_DEPTH_FAR)
+                    fail("repeat depth: raw read did not see just the released clear");
+            }
+            soft->depth_scanout(soft, 0, 0, W, H, a);
+            vk->depth_scanout(vk, 0, 0, W, H, b);
+            ++checks;
+            if (a[7 * W * N + 7] == JBI_DEPTH_FAR || memcmp(a, b, sizeof a))
+                fail("repeat depth: repeated or changed depth");
+        }
+        both_fill(0, 0, W, H, 0x454);
+        soft->depth_scanout(soft, 0, 0, W, H, a);
+        vk->depth_scanout(vk, 0, 0, W, H, b);
+        ++checks;
+        if (b[7 * W * N + 7] != JBI_DEPTH_FAR || memcmp(a, b, sizeof a))
+            fail("repeat depth: cleared depth");
+        compare_flushed("repeat depth: both colour planes");
+    }
+    soft->depth(soft, 0);
+    vk->depth(vk, 0);
+    both_scale(1, 1);
+    rng = kept;
+}
+
 /*
  * With exact 1x above 1x, count when each pass runs, and exercise
  * both rings in draw.c: the primitives held until a read, and the
@@ -8455,6 +8506,7 @@ int main(int argc, char **argv)
         PART(test_repeat_bins(3));
         PART(test_repeat_sources(1));
         PART(test_repeat_sources(2));
+        PART(test_repeat_depth());
         PART(test_deferred_1x());
         PART(test_bins_worst());
         PART(test_ran(expect));

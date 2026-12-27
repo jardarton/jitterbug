@@ -1569,7 +1569,7 @@ typedef struct {
     int slot;
 } Pending;
 
-enum { PENDING_MAX = 2 * JBI_VK_QUEUE_MAX };
+enum { PENDING_MAX = 2 * JBI_VK_QUEUE_MAX, REUSE_MAX = 256 };
 
 _Static_assert((int)JBI_VK_LOW_RUNS <= (int)JBI_LOW_RUNS, "palette banks");
 _Static_assert(2 * sizeof(Pending) + PASS_WORDS * 4 <= PRIM_WORDS * 4, "raw queue");
@@ -1805,15 +1805,17 @@ void jbi_vk_release_high(jbi_vk *s)
             jbi_vk_finish_low(s);
         skip = l->candidates > 1 ? hidden_prefix(s, l) : 0;
         /* Never skip an earlier clear on the strength of this run's
-           bounds alone. Leave space for a full queue of new draws. */
-        if (l->clear && (skip || l->queued == JBI_VK_QUEUE_MAX))
+           bounds alone. Leave space for a full queue of new draws.
+           With depth export a separate clear can be faster for
+           long queues, where bin reuse is disabled. */
+        if (l->clear && (skip || l->queued == JBI_VK_QUEUE_MAX ||
+                         (s->zwin && l->queued >= REUSE_MAX)))
             jbi_vk_finish_clear(s);
         if (l->clear) {
             int at = (l->head + PENDING_MAX - 1) & (PENDING_MAX - 1);
 
             single_pass(s, at, l->queued + 1, 1, 0);
-        } else if (l->queued == 1 && q[l->head].p.kind == JBI_PRIM_FILL && !s->zwin) {
-            /* With depth export a standalone clear measured faster. */
+        } else if (l->queued == 1 && q[l->head].p.kind == JBI_PRIM_FILL) {
             l->clear = 1;
         } else
             single_pass(s, l->head + skip, l->queued - skip, 1, 0);
@@ -2055,7 +2057,7 @@ static void draw_run(jbi_vk *s, int first, int end)
            this before reserving staging and work, since the entire
            dispatch may disappear. Bound the cost for long lists. */
         if (!first && last == s->nrecs && !s->zpaused && draw[scaled] && !draw[!scaled] &&
-            last > 1 && last <= 256 && s->recs[0] == JBI_PRIM_FILL &&
+            last > 1 && last <= REUSE_MAX && s->recs[0] == JBI_PRIM_FILL &&
             jbi_vk_bin_shift(s->scale) == 5) {
             int offset = scaled ? JBI_VK_BINS : 0;
 

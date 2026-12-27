@@ -747,6 +747,7 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
     uint32_t ph = JBI_VRAM_H * (uint32_t)s->scale, band;
     VkDeviceSize row = (VkDeviceSize)w * 4;
 
+    jbi_vk_finish_clear(s);
     (void)readback_hold(s, row * rows);
     band = (uint32_t)(s->readback.size / row);
     for (uint32_t r = 0; r < rows; r += band) {

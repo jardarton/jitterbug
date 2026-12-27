@@ -801,7 +801,7 @@ static int pack_record(jbi_vk *s, VkDescriptorSet set, int bytes, int plane, uin
         push[3] = (y + j) % ph;
         push[5] = k;
         push[6] = j * pitch;
-        scanout_dispatch(s, set, push, sizeof push, (pitch + 127) / 128, k);
+        scanout_dispatch(s, set, push, sizeof push, (pitch + 63) / 64, k);
         j += k;
     }
     return !s->failed;

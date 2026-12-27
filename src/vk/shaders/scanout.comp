@@ -16,7 +16,7 @@
 
 #include "vram.glsl"
 
-layout(local_size_x = 128) in;
+layout(local_size_x = 64) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer Vram { uint vram[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Readback { uint readback[]; };

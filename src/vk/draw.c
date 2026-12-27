@@ -1913,7 +1913,16 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
     b->n = rec_scale(s, k);
     b->shift = jbi_vk_bin_shift(b->n);
     if (b->n == 1 && b->shift == JBI_TILE_SHIFT) { /* the bins are its tiles, found */
-        for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        const uint32_t *rec = s->recs + s->rec_at[k];
+        int first = 0, last = JBI_TILE_ROWS - 1;
+
+        /* Only fills can wrap. Every other record starts with the
+           clipped jbi_rec_draw, including the first and last row. */
+        if (rec[0] != JBI_PRIM_FILL) {
+            first = (int)(rec[3] >> JBI_TILE_SHIFT);
+            last = (int)(rec[5] >> JBI_TILE_SHIFT);
+        }
+        for (int r = first; r <= last; ++r)
             for (uint32_t m32 = s->rec_tiles[k].row[r]; m32 != 0; m32 &= m32 - 1)
                 out[m++] = (uint16_t)(r << 8 | jbi_ctz32(m32));
         return m;

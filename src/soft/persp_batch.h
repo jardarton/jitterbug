@@ -176,7 +176,7 @@ static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_p
     if (share)
         zlast = depth_endpoint(first);
     /* One vector for W, two for texture coordinates and, for Gouraud
-       shading, three for colour. Only advance the planes we set up. */
+       shading, one or three for colour. Advance just those planes. */
     for (int k = 0; k <= count; ++k) {
         uint64_t dx = c->plane.gx[k];
         V a =
@@ -213,9 +213,11 @@ static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_p
                 batch_store(b.uv + i, u, span);
             }
             if (count > 2) {
-                batch_store(b.c[0] + i, batch_attr(&p, pp, &d, 2, 8, span), span);
-                batch_store(b.c[1] + i, batch_attr(&p, pp, &d, 3, 8, span), span);
-                batch_store(b.c[2] + i, batch_attr(&p, pp, &d, 4, 8, span), span);
+                BatchPixels r = batch_attr(&p, pp, &d, 2, 8, span);
+
+                batch_store(b.c[0] + i, r, span);
+                batch_store(b.c[1] + i, count == 3 ? r : batch_attr(&p, pp, &d, 3, 8, span), span);
+                batch_store(b.c[2] + i, count == 3 ? r : batch_attr(&p, pp, &d, 4, 8, span), span);
             }
         }
         if (sub)
@@ -243,10 +245,14 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
     if (pp->span == 4) {
         if (pp->count == 2)
             batch_values(c, pp, y, x0, x1, zrow, share, 2, 4);
+        else if (c->plane.neutral)
+            batch_values(c, pp, y, x0, x1, zrow, share, 3, 4);
         else
             batch_values(c, pp, y, x0, x1, zrow, share, 5, 4);
     } else if (pp->count == 2)
         batch_values(c, pp, y, x0, x1, zrow, share, 2, 8);
+    else if (c->plane.neutral)
+        batch_values(c, pp, y, x0, x1, zrow, share, 3, 8);
     else
         batch_values(c, pp, y, x0, x1, zrow, share, 5, 8);
 }

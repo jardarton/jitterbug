@@ -597,7 +597,7 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
     enum { GROUPS_START = 2640 + 640 + 320, PER_SCALE = 3 * 128, PER_COUNT = 8 * PER_SCALE };
-    for (int t = 0; t < GROUPS_START + 2 * PER_COUNT; ++t) {
+    for (int t = 0; t < GROUPS_START + 3 * PER_COUNT; ++t) {
         jbi_persp pp = {0};
         jbi_persp_rec rec;
         jbi_i128 row[JBI_PERSP_ATTRS + 1];
@@ -619,11 +619,11 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
         }
         if (t >= GROUPS_START) {
             /* Every tail after two groups and after two complete
-               chunks, with both two and five perspective attributes. */
+               chunks, with coloured, flat and neutral lighting. */
             int trial = (t - GROUPS_START) % PER_COUNT;
 
             c.scale = 1 + trial / PER_SCALE;
-            c.gouraud = t - GROUPS_START < PER_COUNT;
+            c.gouraud = (t - GROUPS_START) / PER_COUNT != 1;
             c.tpx = JBI_VRAM_W - 2;
             c.depth = (int[]){4, 8, 15}[trial / 128 % 3];
             len = (trial & 64 ? 2 * JBI_VCHUNK : c.scale == 1 ? 64 : 128) + 1 + trial % 64;
@@ -664,6 +664,11 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
                 p.u.tri.z[k] = t & 8 ? 65000 - 3 * k : range(32, 65000);
                 for (int v = 0; v < 5; ++v)
                     p.u.tri.pattr[k][v] = (uint8_t)attr();
+                if (t >= GROUPS_START + 2 * PER_COUNT) {
+                    uint8_t *a = p.u.tri.pattr[k];
+
+                    a[3] = a[4] = a[2];
+                }
             }
             if (!jbi_persp_rec_setup(&rec, &p, X, Y, c.gouraud, pp.span) ||
                 !jbi_persp_fits64(&rec)) {

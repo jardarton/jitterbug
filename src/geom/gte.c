@@ -52,9 +52,8 @@ static const unsigned char unr_table[0x101] = {
 
 static inline s32 lo16(u32 v) { return (short)v; }
 static inline s32 hi16(u32 v) { return (short)(v >> 16); }
-static inline u32 sext16(u32 v) { return (u32)(s32)(short)v; }
 
-static u32 count_leading(u32 v)
+u32 jbi_gte_leading(u32 v)
 {
     if (v & 0x80000000u)
         v = ~v;
@@ -747,7 +746,7 @@ void jbi_gte_command(jbi_gte *g, u32 cmd)
 /* ------------------------------------------------------------------------ */
 /* Register access. */
 
-static u32 orgb(const jbi_gte *g)
+u32 jbi_gte_orgb(const jbi_gte *g)
 {
     u32 out = 0;
     int i;
@@ -783,60 +782,3 @@ void jbi_gte_reset(jbi_gte *g)
         C[i] = 0;
     }
 }
-
-void jbi_gte_write_data(jbi_gte *g, int reg, u32 v)
-{
-    switch (reg & 31) {
-    case JBI_GTE_VZ0:
-    case JBI_GTE_VZ1:
-    case JBI_GTE_VZ2:
-    case JBI_GTE_IR0:
-    case JBI_GTE_IR1:
-    case JBI_GTE_IR2:
-    case JBI_GTE_IR3:
-        D[reg] = sext16(v);
-        break;
-    case JBI_GTE_OTZ:
-    case JBI_GTE_SZ0:
-    case JBI_GTE_SZ1:
-    case JBI_GTE_SZ2:
-    case JBI_GTE_SZ3:
-        D[reg] = v & 0xffff;
-        break;
-    case JBI_GTE_SXYP:
-        D[JBI_GTE_SXY0] = D[JBI_GTE_SXY1];
-        D[JBI_GTE_SXY1] = D[JBI_GTE_SXY2];
-        D[JBI_GTE_SXY2] = v;
-        break;
-    case JBI_GTE_IRGB:
-        D[JBI_GTE_IR1] = (v & 0x1f) << 7;
-        D[JBI_GTE_IR2] = ((v >> 5) & 0x1f) << 7;
-        D[JBI_GTE_IR3] = ((v >> 10) & 0x1f) << 7;
-        break;
-    case JBI_GTE_ORGB:
-    case JBI_GTE_LZCR:
-        break;
-    case JBI_GTE_LZCS:
-        D[JBI_GTE_LZCS] = v;
-        D[JBI_GTE_LZCR] = count_leading(v);
-        break;
-    default:
-        D[reg & 31] = v;
-        break;
-    }
-}
-
-u32 jbi_gte_read_data(const jbi_gte *g, int reg)
-{
-    switch (reg & 31) {
-    case JBI_GTE_SXYP:
-        return D[JBI_GTE_SXY2];
-    case JBI_GTE_IRGB:
-    case JBI_GTE_ORGB:
-        return orgb(g);
-    default:
-        return D[reg & 31];
-    }
-}
-
-u32 jbi_gte_read_ctrl(const jbi_gte *g, int reg) { return C[reg & 31]; }

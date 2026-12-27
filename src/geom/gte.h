@@ -133,10 +133,67 @@ void jbi_gte_reset(jbi_gte *g);
 /* The table RTPS/RTPT record into, or NULL. It must outlive its use. */
 void jbi_gte_set_precise(jbi_gte *g, jbi_precise *t);
 
-/* mtc2/lwc2, mfc2/swc2, ctc2, cfc2. `reg` is 0..31. */
-void jbi_gte_write_data(jbi_gte *g, int reg, uint32_t value);
-uint32_t jbi_gte_read_data(const jbi_gte *g, int reg);
-uint32_t jbi_gte_read_ctrl(const jbi_gte *g, int reg);
+/* Computed register values (gte.c). */
+uint32_t jbi_gte_leading(uint32_t v);
+uint32_t jbi_gte_orgb(const jbi_gte *g);
+
+/* mtc2/lwc2, mfc2/swc2, ctc2, cfc2. `reg` is 0..31. Keep the
+   moves inline: most helpers and the geometry pipeline name constant
+   registers, and a single public move needs no second call. */
+static inline void jbi_gte_write_data(jbi_gte *g, int reg, uint32_t v)
+{
+    switch (reg & 31) {
+    case JBI_GTE_VZ0:
+    case JBI_GTE_VZ1:
+    case JBI_GTE_VZ2:
+    case JBI_GTE_IR0:
+    case JBI_GTE_IR1:
+    case JBI_GTE_IR2:
+    case JBI_GTE_IR3:
+        g->data[reg] = (uint32_t)(int32_t)(int16_t)v;
+        break;
+    case JBI_GTE_OTZ:
+    case JBI_GTE_SZ0:
+    case JBI_GTE_SZ1:
+    case JBI_GTE_SZ2:
+    case JBI_GTE_SZ3:
+        g->data[reg] = v & 0xffff;
+        break;
+    case JBI_GTE_SXYP:
+        g->data[JBI_GTE_SXY0] = g->data[JBI_GTE_SXY1];
+        g->data[JBI_GTE_SXY1] = g->data[JBI_GTE_SXY2];
+        g->data[JBI_GTE_SXY2] = v;
+        break;
+    case JBI_GTE_IRGB:
+        g->data[JBI_GTE_IR1] = (v & 0x1f) << 7;
+        g->data[JBI_GTE_IR2] = ((v >> 5) & 0x1f) << 7;
+        g->data[JBI_GTE_IR3] = ((v >> 10) & 0x1f) << 7;
+        break;
+    case JBI_GTE_ORGB:
+    case JBI_GTE_LZCR:
+        break;
+    case JBI_GTE_LZCS:
+        g->data[JBI_GTE_LZCS] = v;
+        g->data[JBI_GTE_LZCR] = jbi_gte_leading(v);
+        break;
+    default:
+        g->data[reg & 31] = v;
+        break;
+    }
+}
+
+static inline uint32_t jbi_gte_read_data(const jbi_gte *g, int reg)
+{
+    switch (reg & 31) {
+    case JBI_GTE_SXYP:
+        return g->data[JBI_GTE_SXY2];
+    case JBI_GTE_IRGB:
+    case JBI_GTE_ORGB:
+        return jbi_gte_orgb(g);
+    default:
+        return g->data[reg & 31];
+    }
+}
 
 /* Inline ctc2 so that loading a draw's 31 known control registers
    (jbi_geom_load) resolves these cases at compile time. */
@@ -162,6 +219,11 @@ static inline void jbi_gte_write_ctrl(jbi_gte *g, int reg, uint32_t v)
         g->ctrl[reg & 31] = v;
         break;
     }
+}
+
+static inline uint32_t jbi_gte_read_ctrl(const jbi_gte *g, int reg)
+{
+    return g->ctrl[reg & 31];
 }
 
 /* Executes a cop2 command (the instruction's low 25 bits). */

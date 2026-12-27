@@ -1328,26 +1328,16 @@ int jbi_vspan_share_depth(jbi_vspan *c, const jbi_depth_rec *z, const jbi_persp_
 /* Rectangles */
 
 #ifdef WIDE
-/* A 4-bit sprite whose clipped u coordinates all lie in the same
-   aligned group of sixteen. Applying the window keeps their high
-   nibble in common. Read the group's four VRAM words once per texel
-   row and select both the word and its nibble in registers. The
-   whole load stays within the page checked by jbi_vspan_setup. */
-static WIDE int sprite4(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows,
-                        uint32_t *zplane, uint32_t u, int texels)
+/* The four source words repeat in each 64-bit lane. Select both
+   the word and the nibble in registers. */
+static WIDE void wide_sprite4(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows,
+                              uint32_t *zplane, uint32_t u, const uint16_t *src)
 {
     static const uint16_t lanes[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10,
                                        11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
                                        22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
     const jbi_rec_draw *d = &r->d;
     int n = r->n, len = d->x1 - d->x0 + 1;
-    uint32_t last = u + (uint32_t)((texels - 1) * r->du);
-    uint32_t group = ((u & c->and_u) | c->or_u) & 0xf0;
-    uint32_t first = (c->tpx + group / 4) & (JBI_VRAM_W - 1);
-
-    if ((u ^ last) >= 16 || first > JBI_VRAM_W - 4)
-        return 0;
-    const uint16_t *src = c->page + first;
     int raw = (d->mode & JBI_RM_RAW) != 0, semi = (d->mode & JBI_RM_SEMI) != 0;
     __m256i pal = _mm256_loadu_si256((const __m256i *)(const void *)c->clut);
     __m512i table = _mm512_broadcast_i64x4(pal);
@@ -1393,7 +1383,104 @@ static WIDE int sprite4(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_row
             } while (y < end);
         }
     }
-    return 1;
+}
+#endif
+
+#ifdef AVX2_ROWS
+static AVX2_ROWS JBI_ALWAYS_INLINE void sprite_block(const jbi_vspan *c, uint16_t *dst,
+                                                     uint32_t *zrow, int x, int m, jbi_v16 t,
+                                                     int raw, int semi)
+{
+    shade_block(c, dst, m, c->width - x, zrow && x < c->zw ? zrow + x : NULL, c->zw - x, t,
+                c->flat[0], c->flat[1], c->flat[2], jbi_v16_set1(0), 1, raw, semi, 0);
+}
+
+/* Byte shuffles can address all sixteen entries of a palette
+   split into two tables, one for each byte of the colour. */
+static AVX2_ROWS void avx2_sprite4(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows,
+                                   uint32_t *zplane, uint32_t u, const uint16_t *src)
+{
+    const jbi_rec_draw *d = &r->d;
+    int n = r->n, len = d->x1 - d->x0 + 1;
+    int raw = (d->mode & JBI_RM_RAW) != 0, semi = (d->mode & JBI_RM_SEMI) != 0;
+    __m128i a = jbi_v16_load(c->clut), b = jbi_v16_load(c->clut + 8);
+    __m128i mask = _mm_set1_epi16(255);
+    __m128i lo = _mm_packus_epi16(_mm_and_si128(a, mask), _mm_and_si128(b, mask));
+    __m128i hi = _mm_packus_epi16(_mm_srli_epi16(a, 8), _mm_srli_epi16(b, 8));
+    __m128i start = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7);
+
+    for (int i = 0; i < len; i += 16) {
+        int x = d->x0 + i, y = jbi_rows_next(rows, d->y0);
+        int m = len - i < 16 ? len - i : 16;
+        uint32_t v = (uint32_t)(r->v + (d->y0 - r->oy) / n * r->dv);
+        __m128i left = start, right = _mm_add_epi16(start, _mm_set1_epi16(8));
+
+        start = _mm_add_epi16(start, _mm_set1_epi16(16));
+        if (n > 1) {
+            left = _mm_mulhi_epu16(left, c->inv);
+            right = _mm_mulhi_epu16(right, c->inv);
+        }
+        __m128i col = _mm_packus_epi16(left, right);
+        if (r->du < 0)
+            col = _mm_sub_epi8(_mm_setzero_si128(), col);
+        col = _mm_add_epi8(col, _mm_set1_epi8((char)(u & 15)));
+        col = _mm_and_si128(col, _mm_set1_epi8((char)(c->and_u & 15)));
+        col = _mm_or_si128(col, _mm_set1_epi8((char)(c->or_u & 15)));
+
+        for (int top = d->y0; top <= d->y1; top += n, v += (uint32_t)r->dv) {
+            int end = top + n;
+            int64_t bits;
+
+            if (y >= end)
+                continue;
+            memcpy(&bits, src + ((v & c->and_v) | c->or_v) * JBI_VRAM_W, sizeof bits);
+            __m128i q = _mm_cvtsi64_si128(bits);
+            __m128i ids = _mm_unpacklo_epi8(q, _mm_srli_epi16(q, 4));
+            __m128i idx = _mm_shuffle_epi8(_mm_and_si128(ids, _mm_set1_epi8(15)), col);
+            __m128i low = _mm_shuffle_epi8(lo, idx), high = _mm_shuffle_epi8(hi, idx);
+
+            do {
+                uint16_t *dst = c->dst + (size_t)y * (size_t)c->width + x;
+                uint32_t *zrow = zplane ? zplane + (size_t)y * (size_t)c->zw : NULL;
+
+                sprite_block(c, dst, zrow, x, m < 8 ? m : 8, _mm_unpacklo_epi8(low, high), raw,
+                             semi);
+                if (m > 8)
+                    sprite_block(c, dst + 8, zrow, x + 8, m - 8, _mm_unpackhi_epi8(low, high), raw,
+                                 semi);
+                y = jbi_rows_next(rows, y + 1);
+            } while (y < end);
+        }
+    }
+}
+#endif
+
+#if defined(AVX2_ROWS) || defined(WIDE)
+/* When the clipped u coordinates share their high nibble, the
+   texture window keeps it in common. Read that group's four VRAM
+   words at once, wholly within the page checked by jbi_vspan_setup. */
+static int sprite4(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *rows,
+                   uint32_t *zplane, uint32_t u, int texels)
+{
+    uint32_t last = u + (uint32_t)((texels - 1) * r->du);
+    uint32_t group = ((u & c->and_u) | c->or_u) & 0xf0;
+    uint32_t first = (c->tpx + group / 4) & (JBI_VRAM_W - 1);
+
+    if ((u ^ last) >= 16 || first > JBI_VRAM_W - 4)
+        return 0;
+#ifdef WIDE
+    if (have_wide()) {
+        wide_sprite4(c, r, rows, zplane, u, c->page + first);
+        return 1;
+    }
+#endif
+#ifdef AVX2_ROWS
+    if (__builtin_cpu_supports("avx2")) {
+        avx2_sprite4(c, r, rows, zplane, u, c->page + first);
+        return 1;
+    }
+#endif
+    return 0;
 }
 #endif
 
@@ -1432,8 +1519,8 @@ void jbi_vspan_rect(const jbi_vspan *c, const jbi_rect_rec *r, const jbi_rows *r
     uint32_t u0 = (uint32_t)(r->u + tx0 * r->du);
     int line_ty = -1;
 
-#ifdef WIDE
-    if (d->depth == 4 && have_wide() && sprite4(c, r, rows, zplane, u0, texels))
+#if defined(AVX2_ROWS) || defined(WIDE)
+    if (d->depth == 4 && sprite4(c, r, rows, zplane, u0, texels))
         return;
 #endif
     for (int y = jbi_rows_next(rows, d->y0); y <= d->y1; y = jbi_rows_next(rows, y + 1)) {

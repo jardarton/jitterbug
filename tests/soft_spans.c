@@ -219,7 +219,7 @@ static int run(int n, int count, const uint16_t *vram1x)
     int direct = blended + 512;
     int sprites = direct + (n > 1 ? 320 : 0);
     int affine = sprites + 512;
-    int end = affine + (n == 1 ? 49 * 32 : 0);
+    int end = affine + (n == 1 ? 49 * 32 : 640);
     for (t = 0; t < end && failures < 10; ++t) {
         int wide = next() % 16 == 0;
         int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
@@ -237,7 +237,14 @@ static int run(int n, int count, const uint16_t *vram1x)
         int groups = t >= count && trial < 0 && (t % 4 == 0);
         int lighting = t >= neutral && t < blended;
 
-        if (t >= affine) {
+        if (t >= affine && n > 1) {
+            /* Neutral and tinted affine ramps on both sides of
+               the half-vector cutoff and across the depth edge. */
+            w = range(1, (t & 1) ? 128 : 16);
+            h = range(1, 10);
+            x = 517 - range(1, w);
+            y = range(260, 480);
+        } else if (t >= affine) {
             /* Every length through six runs of eight and one beyond.
                Include groups that span non-adjacent rows and end at
                the last word of VRAM. */
@@ -327,6 +334,27 @@ static int run(int n, int count, const uint16_t *vram1x)
             for (int j = 0; j < 3; ++j) {
                 p.u.tri.v[j].x = j ? x + w : x - 64;
                 p.u.tri.v[j].y = j == 2 ? y + h : y;
+            }
+            if (n > 1) {
+                p.dither = (t >> 1) & 1;
+                p.check_mask = (t >> 2) & 1;
+                if (t & 8) {
+                    p.flags |= JBI_F_DEPTH;
+                    p.zmode = JBI_Z_VERTS;
+                    p.zexp = 8;
+                }
+                for (int j = 0; j < 3; ++j) {
+                    jbi_vertex *v = &p.u.tri.v[j];
+
+                    p.u.tri.qx[j] = v->x * 256 + range(-64, 64);
+                    p.u.tri.qy[j] = v->y * 256 + range(-64, 64);
+                    p.zq[j] = 64 + 31 * j;
+                    v->r = v->g = v->b = j == 1 ? 255 : j == 2 ? 0 : range(1, 254);
+                    if ((t & 32) && j == t % 3)
+                        v->b ^= 63;
+                    if (t & 64)
+                        v->g = 255 - v->g;
+                }
             }
         } else if (t >= sprites) {
             /* A clipped sprite in the last four VRAM words, or one

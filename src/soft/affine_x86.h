@@ -218,14 +218,15 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i 
 
 /* At most sixteen pixels in a short row. Only one set of
    attributes and one gather are needed, and the lower sixteen lanes
-   alone take part in the masked shading and stores. */
+   alone take part in the masked shading and stores. Colours use
+   zero, one or three ramps for flat, neutral or full lighting. */
 static WIDE JBI_ALWAYS_INLINE void q16_put(const jbi_vspan *c, uint16_t *row, int x, Q16 q[5],
                                            uint32_t *zrow, __m512i d, __mmask32 mask, int half,
-                                           int depth, int gouraud, int raw, int semi, int dithered,
+                                           int depth, int ramps, int raw, int semi, int dithered,
                                            int pass)
 {
     int sub = depth == 15 && pass;
-    __m512i t = _mm512_setzero_si512(), di = d;
+    __m512i t = _mm512_setzero_si512(), di = d, r, g, b;
 
     if (depth == 4 || depth == 8) {
         __m512i a = q16_indices(c, q + 3, q + 4, (__mmask16)mask, depth, pass);
@@ -242,11 +243,16 @@ static WIDE JBI_ALWAYS_INLINE void q16_put(const jbi_vspan *c, uint16_t *row, in
     }
     if (dithered && pass)
         di = wide_offsets(d, c->dither_col + x, mask);
-    wide_put(c, row + x, mask, zrow, x, t,
-             gouraud ? q16_block(q, c, 0, pass, half) : _mm512_broadcast_i32x4(c->flat[0]),
-             gouraud ? q16_block(q + 1, c, 1, pass, half) : _mm512_broadcast_i32x4(c->flat[1]),
-             gouraud ? q16_block(q + 2, c, 2, pass, half) : _mm512_broadcast_i32x4(c->flat[2]),
-             di, depth != 0, raw, semi, dithered);
+    if (ramps) {
+        r = q16_block(q, c, 0, pass, half);
+        g = ramps == 1 ? r : q16_block(q + 1, c, 1, pass, half);
+        b = ramps == 1 ? r : q16_block(q + 2, c, 2, pass, half);
+    } else {
+        r = _mm512_broadcast_i32x4(c->flat[0]);
+        g = _mm512_broadcast_i32x4(c->flat[1]);
+        b = _mm512_broadcast_i32x4(c->flat[2]);
+    }
+    wide_put(c, row + x, mask, zrow, x, t, r, g, b, di, depth != 0, raw, semi, dithered);
 }
 
 /* For a scale n that does not divide 2^28, step every attribute
@@ -266,6 +272,7 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
     Q16 q[5];
     int count = depth ? 5 : 3;
     int sub = depth == 15 && pass;
+    int ramps = gouraud ? 3 : 0;
 
     for (int k = gouraud ? 0 : 3; k < count; ++k) {
         uint64_t first = (uint64_t)a[k], dx = jbi_v16_hi64(c->step[k].s01);
@@ -289,14 +296,14 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
     if (dithered)
         d = wide_dither(pass ? y / c->scale : y, x, pass);
     if (depth && !sub && x1 - x <= 16) {
-        q16_put(c, row, x, q, zrow, d, (1u << (x1 - x)) - 1u, 1, depth, gouraud,
+        q16_put(c, row, x, q, zrow, d, (1u << (x1 - x)) - 1u, 1, depth, ramps,
                 raw, semi, dithered, pass);
         return 1;
     }
     for (; x < x1; x += 32) {
         __mmask32 mask = x1 - x >= 32 ? UINT32_MAX : (1u << (x1 - x)) - 1u;
 
-        q16_put(c, row, x, q, zrow, d, mask, 0, depth, gouraud, raw, semi, dithered, pass);
+        q16_put(c, row, x, q, zrow, d, mask, 0, depth, ramps, raw, semi, dithered, pass);
     }
     return 1;
 }
@@ -402,7 +409,7 @@ static WIDE JBI_ALWAYS_INLINE void q16_short_rows(const jbi_vspan *c, const jbi_
 static WIDE JBI_ALWAYS_INLINE void q16_rows(const jbi_vspan *c, const jbi_tri_rec *r,
                                            const jbi_htri_rec *h, const jbi_rows *rows,
                                            const uint32_t a[15], uint32_t *zplane, int depth,
-                                           int dither, int pass)
+                                           int dither, int pass, int ramps)
 {
     const jbi_rec_draw *draw = pass ? &h->d : &r->d;
     jbi_edges edges;
@@ -450,16 +457,27 @@ static WIDE JBI_ALWAYS_INLINE void q16_rows(const jbi_vspan *c, const jbi_tri_re
             q[k].step = base[k].step;
         }
         if (xr - xl <= 16) {
-            q16_put(c, row, xl, q, zrow, d, (1u << (xr - xl)) - 1u, 1, depth, 1, 0, 0,
+            q16_put(c, row, xl, q, zrow, d, (1u << (xr - xl)) - 1u, 1, depth, ramps, 0, 0,
                     dither, pass);
             continue;
         }
         for (int x = xl; x < xr; x += 32) {
             __mmask32 mask = xr - x >= 32 ? UINT32_MAX : (1u << (xr - x)) - 1u;
 
-            q16_put(c, row, x, q, zrow, d, mask, 0, depth, 1, 0, 0, dither, pass);
+            q16_put(c, row, x, q, zrow, d, mask, 0, depth, ramps, 0, 0, dither, pass);
         }
     }
+}
+
+/* A scaled colour plane is its origin, two steps and two limits.
+   Equal steps alone would miss a constant tint or a different clamp. */
+static inline int q16_neutral(const uint32_t a[15], const jbi_htri_rec *h)
+{
+    for (int i = 0; i < 15; i += 5)
+        if (a[i] != a[i + 1] || a[i] != a[i + 2])
+            return 0;
+    return h->lo[0] == h->lo[1] && h->lo[0] == h->lo[2] &&
+           h->hi[0] == h->hi[1] && h->hi[0] == h->hi[2];
 }
 
 static WIDE JBI_ALWAYS_INLINE void q16_paletted(const jbi_vspan *c, const jbi_tri_rec *r,
@@ -467,12 +485,18 @@ static WIDE JBI_ALWAYS_INLINE void q16_paletted(const jbi_vspan *c, const jbi_tr
                                                const uint32_t a[15], uint32_t *zplane, int depth,
                                                int dither)
 {
-    if (!h)
-        q16_rows(c, r, NULL, rows, a, NULL, depth, dither, Q16_1X);
-    else if ((h->n & (h->n - 1)) == 0)
-        q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_DIRECT);
-    else
-        q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_RESCALED);
+    if (!h) {
+        q16_rows(c, r, NULL, rows, a, NULL, depth, dither, Q16_1X, 3);
+    } else if (q16_neutral(a, h)) {
+        if ((h->n & (h->n - 1)) == 0)
+            q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_DIRECT, 1);
+        else
+            q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_RESCALED, 1);
+    } else if ((h->n & (h->n - 1)) == 0) {
+        q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_DIRECT, 3);
+    } else {
+        q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_RESCALED, 3);
+    }
 }
 
 static WIDE int q16_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h,

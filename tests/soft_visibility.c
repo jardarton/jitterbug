@@ -229,6 +229,13 @@ static int spans(void)
     unsigned char row[32], full[sizeof row];
 
     for (int l = 0; l < 64; ++l) {
+        uint64_t mask = 0;
+
+        for (int e = l; e < 64; ++e) {
+            if (jbi_visible_mask(l, e) != mask)
+                return 1;
+            mask |= UINT64_C(1) << e;
+        }
         memset(full, 0, sizeof full);
         for (int x = l; x < 192; ++x) {
             unsigned char bit = (unsigned char)(1u << (x & 7));
@@ -258,7 +265,7 @@ static int walk(int n)
 
     if (!jbi_visibility_init(&v, &box, n, 1, space, sizeof space))
         return 1;
-    for (int k = 0; k < 256; ++k) {
+    for (int k = 0; k < 512; ++k) {
         jbi_prim p = triangle();
         jbi_htri_rec r;
         int top = -1, bottom = -1;
@@ -267,10 +274,24 @@ static int walk(int n)
             memset(space, 0, sizeof space);
             memset(ref, 0, sizeof ref);
         }
+        if (k >= 256) {
+            if (k & 16)
+                ++p.clip_x0;
+            if (k & 32)
+                p.clip_x1 = X + 53 / n;
+        }
         for (int i = 0; i < 3; ++i) {
             state = state * 1664525u + 1013904223u;
             p.u.tri.qx[i] = (int)(state % (140 * 256)) - 32 * 256;
             p.u.tri.qy[i] = (int)((state >> 12) % (70 * 256)) - 9 * 256;
+            if (k >= 256) {
+                /* Straddle both limits of the single-word walk,
+                   with and without horizontal clipping. */
+                int left = X * 256 - 256 / n + (k & 3) - 1;
+                int right = X * 256 + 63 * 256 / n + ((k >> 2) & 3) - 1;
+
+                p.u.tri.qx[i] = i == 0 ? left : i == 1 ? right : X * 256 + (k % 60) * 256 / n;
+            }
             if ((k & 15) == 1 && i < 2)
                 p.u.tri.qy[i] = Y * 256 + i;
             p.u.tri.v[i].x = jbi_q_pixel(p.u.tri.qx[i]);

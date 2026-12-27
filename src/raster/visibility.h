@@ -94,6 +94,21 @@ static inline uint64_t jbi_visible_start(int ax, int ay, int64_t step, int y, in
            unit * 256 - 1;
 }
 
+/* The bits in [l, e), including the empty span. With both ends
+   in 0..63 two table reads replace two variable shifts per row. */
+static inline uint64_t jbi_visible_mask(int l, int e)
+{
+#define BITS(x)                                                                                    \
+    UINT64_C(1) << (x), UINT64_C(2) << (x), UINT64_C(4) << (x), UINT64_C(8) << (x),               \
+        UINT64_C(16) << (x), UINT64_C(32) << (x), UINT64_C(64) << (x), UINT64_C(128) << (x)
+    static const uint64_t bit[64] = {
+        BITS(0), BITS(8), BITS(16), BITS(24), BITS(32), BITS(40), BITS(48), BITS(56),
+    };
+#undef BITS
+
+    return bit[e] - bit[l];
+}
+
 /* Mark every covered sample. Above and below the middle vertex
    each edge advances by one constant increment per row. */
 static inline jbi_visible_rows jbi_visible_mark(const jbi_htri_rec *r, const jbi_visibility *v,
@@ -102,6 +117,14 @@ static inline jbi_visible_rows jbi_visible_mark(const jbi_htri_rec *r, const jbi
     int top = r->d.y0, end = r->d.y1 + 1, first = end, last = -1;
     int mid = r->my > 0 ? (r->my + 255) / 256 : 0;
     int lo = r->d.x0 - v->x0, hi = r->d.x1 + 1 - v->x0;
+    /* Can one word hold both edge columns before clipping? Test
+       ceil(x / 256) at the three vertices relative to its start.
+       Every edge lies between its endpoints, and the clipped bounds
+       lo and hi are inside the same interval (htri_shape). */
+    int offset = lo & ~7;
+    int origin = (v->x0 + offset) * 256 - 255;
+    int narrow = (unsigned)((r->tx - origin) | (r->mx - origin) | (r->bx - origin)) < 64 * 256;
+    int x0 = v->x0 + (narrow ? offset : 0);
 
     mid = mid < top ? top : mid > end ? end : mid;
     for (int part = 0; part < 2; ++part) {
@@ -111,8 +134,8 @@ static inline jbi_visible_rows jbi_visible_mark(const jbi_htri_rec *r, const jbi
 
         if (y >= stop)
             continue;
-        uint64_t a = jbi_visible_start(r->tx, r->ty, edges->tb, y, v->x0);
-        uint64_t b = jbi_visible_start(x, yq, step, y, v->x0);
+        uint64_t a = jbi_visible_start(r->tx, r->ty, edges->tb, y, x0);
+        uint64_t b = jbi_visible_start(x, yq, step, y, x0);
         uint64_t da = (uint64_t)edges->tb * 256, db = (uint64_t)step * 256;
         unsigned char *row = v->bits + (y - v->y0) * v->stride;
 
@@ -124,6 +147,21 @@ static inline jbi_visible_rows jbi_visible_mark(const jbi_htri_rec *r, const jbi
             temp = da;
             da = db;
             db = temp;
+        }
+        if (narrow) {
+            uint64_t clip = jbi_visible_mask(lo - offset, hi - offset);
+
+            for (; y < stop; ++y, row += v->stride, a += da, b += db) {
+                int l = (int)(a >> (JBI_HEDGE_BITS + 8));
+                int e = (int)(b >> (JBI_HEDGE_BITS + 8));
+                uint64_t mask = jbi_visible_mask(l, e) & clip;
+
+                if (jbi_visible_word(row + (offset >> 3), mask, 1)) {
+                    first = y < first ? y : first;
+                    last = y;
+                }
+            }
+            continue;
         }
         for (; y < stop; ++y, row += v->stride, a += da, b += db) {
             int l = (int)jbi_w_sar64(jbi_w_from_u64(a), JBI_HEDGE_BITS + 8);

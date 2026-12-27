@@ -199,7 +199,7 @@ void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u,
     }
 }
 
-#if !defined(JB_DEPTH_EXPORT) && !defined(JB_PERSP)
+#ifndef JB_DEPTH_EXPORT
 // The no-blend Gouraud loops can use integer UVs and write a
 // nonzero texel's result directly. A replicated 15-bit upload
 // (depth 16) has no STP bits, even with RM_SEMI set. A normal
@@ -360,6 +360,19 @@ void apply_htri(uint base, int y, int x0)
         for (int x = lo; x < hi;) {
             persp_segment(base + HTRI_HEAD, HF, y, xl, xr, x, pv, pst, next, held, ends,
                           tri_depth(base, mode), zon, z);
+#ifndef JB_DEPTH_EXPORT
+            if (plain_gouraud(mode, tdepth)) {
+                for (int stop = min(next, hi); x < stop; ++x) {
+                    plain_pixel(base, uint(x - x0), htri_colour(pv[0], SHORT_SPAN),
+                                htri_colour(pv[1], SHORT_SPAN), htri_colour(pv[2], SHORT_SPAN),
+                                uint(hf_int(pv[3])), uint(hf_int(pv[4])), tdepth, set_mask);
+                    for (uint k = 0u; k < 5u; ++k)
+                        pv[k] = SHORT_SPAN && k < 3u ? int64_t(uint(pv[k]) + uint(pst[k]))
+                                                     : jbi_w_addw64(pv[k], pst[k]);
+                }
+                continue;
+            }
+#endif
             for (int stop = min(next, hi); x < stop; ++x) {
                 htri_pixel_hf(base, x, y, x0, pv, fc, mode, gouraud, tdepth, semi_mode, set_mask,
                               zon, z.v, zfrac, last_uv, last_texel, SHORT_SPAN);
@@ -391,7 +404,7 @@ void apply_htri(uint base, int y, int x0)
         low[k] = int(staging[a + 15u]);
         high[k] = int(staging[a + 20u]);
     }
-#if !defined(JB_DEPTH_EXPORT) && !defined(JB_PERSP)
+#ifndef JB_DEPTH_EXPORT
     if (plain_gouraud(mode, tdepth)) {
         for (int x = lo; x < hi; ++x) {
             int val[5];

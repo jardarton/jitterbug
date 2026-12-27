@@ -17,8 +17,9 @@
 // parts a row (a power of two), invocation i of workgroup (x, y) owns
 // PART pixels from column PART (i & (p - 1)) of row y (32 / p) + i / p
 // in the bin at header x. It keeps the part's words while it applies the
-// bin's records to them in order, and writes back those that changed:
-// one owner a word, so the records' order is the order of every pixel's
+// bin's records to them in order, and writes back those that changed
+// (all words when a fill gave them their initial values). One owner
+// per word, so the records' order is the order of every pixel's
 // writes, its semi-transparency and its mask check, with no atomics.
 // Texels and CLUTs come from tiles no record of the dispatch writes (the
 // queue policy's hazards, and draw.c's for released draws), so no
@@ -1028,17 +1029,52 @@ void main()
     px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
     px_x = x0;
     px_y = y;
-    for (uint i = 0u; i < PART / 2u; ++i) {
-        words[i] = plane_word(i);
-        px_set(2u * i, half_of(words[i], 0u));
-        px_set(2u * i + 1u, half_of(words[i], 1u));
+
+    // An occupied bin always has a first record. If it clears the
+    // entire bin, neither the old colour nor the per-pixel coverage
+    // tests of apply_fill / apply_hfill are needed. Use the straight
+    // part of the fill only. Negative offsets wrap to large unsigned
+    // values and fail the first two comparisons, even if adding size
+    // would wrap back. Handle the wrapped part in the ordinary loop.
+    uint rec = pc.recs + staging[pc.index + first];
+    bool filled = false;
+    uint color = 0u;
+
+    if (staging[rec] == KIND_FILL) {
+        uint size = 1u << pc.shift;
+        uint tx = (b & 255u) * size - staging[rec + 1u] * pc.n;
+        uint ty = (b >> 8u) * size - staging[rec + 2u] * pc.n;
+        uint fw = staging[rec + 3u] * pc.n;
+        uint fh = staging[rec + 4u] * pc.n;
+
+        filled = tx < fw && ty < fh && tx + size <= fw && ty + size <= fh;
+        color = staging[rec + 5u] & 0xffffu;
     }
-    for (uint n = 0u; n < count; ++n)
+    if (filled) {
+        // Keep words defined across the branch, including on lavapipe.
+        for (uint i = 0u; i < PART / 2u; ++i)
+            words[i] = 0u;
+        for (uint i = 0u; i < PART; ++i) {
+            px_set(i, color);
+            if (DEPTH)
+                zput(i, DEPTH_FAR);
+        }
+    } else {
+        for (uint i = 0u; i < PART / 2u; ++i) {
+            words[i] = plane_word(i);
+            px_set(2u * i, half_of(words[i], 0u));
+            px_set(2u * i + 1u, half_of(words[i], 1u));
+        }
+    }
+    for (uint n = uint(filled); n < count; ++n)
         apply(pc.recs + staging[pc.index + first + n], y, x0);
     for (uint i = 0u; i < PART / 2u; ++i) {
         uint w = px_get(2u * i) | px_get(2u * i + 1u) << 16;
 
-        if (w == words[i])
+        // Without a full clear an untouched word may be a texture
+        // read by another invocation. With one we never read its old
+        // value and have to store it even when the result is zero.
+        if (!filled && w == words[i])
             continue;
         plane_put(i, w);
     }

@@ -367,6 +367,14 @@ static void random_pixels(int n)
 static void test_fills(void)
 {
     scramble();
+    /* A bin initialised from a fill must also store zero words.
+       Include exact bin edges, a later overwriting fill, partially
+       covered bins and a fill wrapping at both edges. */
+    both_fill(32, 32, 96, 64, 0x8001);
+    both_fill(48, 46, 32, 4, 0);
+    both_fill(145, 31, 94, 66, 0);
+    both_fill(991, 479, 64, 64, 0x801f);
+    compare_vram("full and partial bins cleared before drawing");
     /* Wrapping at the right and bottom edges, both, the whole VRAM, and
        one pixel row. */
     both_fill(1008, 100, 48, 20, 0x001f);

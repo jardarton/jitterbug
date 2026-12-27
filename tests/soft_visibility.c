@@ -314,9 +314,38 @@ static int walk(int n)
     return 0;
 }
 
+/* Check the band distance used to reject a whole primitive against
+   the first owned row. Include empty and partly off-screen ranges,
+   the edges of bands and intervals just short of a full cycle. */
+static int bands(void)
+{
+    jbi_rows rs = {JBI_SOFT_BAND_SHIFT, 1, 0};
+    int size = 1 << rs.shift;
+
+    for (rs.count = 1; rs.count <= JBI_THREADS_MAX; ++rs.count) {
+        for (rs.index = 0; rs.index < rs.count; ++rs.index) {
+            for (int i = -1; i <= rs.count; ++i) {
+                int first = i * size;
+                for (int offset = -1; offset <= 1; ++offset) {
+                    int lo = first + offset;
+                    int next = jbi_rows_next(&rs, lo < 0 ? 0 : lo);
+
+                    if (jbi_rows_touch(&rs, lo, next - 1) || !jbi_rows_touch(&rs, lo, next) ||
+                        !jbi_rows_touch(&rs, lo, next + size)) {
+                        fprintf(stderr, "band mismatch at %d, job %d of %d\n", lo, rs.index,
+                                rs.count);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
-    if (spans())
+    if (bands() || spans())
         return 1;
     for (int n = 2; n <= JBI_MAX_SCALE; ++n)
         if (walk(n))

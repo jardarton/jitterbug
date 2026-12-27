@@ -51,7 +51,14 @@ static inline int jbi_rows_touch(const jbi_rows *rs, int y0, int y1)
 {
     if (y0 < 0)
         y0 = 0;
-    return y0 <= y1 && jbi_rows_next(rs, y0) <= y1;
+    if (y0 > y1 || rs->count == 1)
+        return y0 <= y1;
+    /* Count bands back from the last to the nearest one we own.
+       This needs just one remainder and no conversion back to rows. */
+    unsigned last = (unsigned)y1 >> rs->shift;
+    unsigned back = (last + (unsigned)rs->count - (unsigned)rs->index) % (unsigned)rs->count;
+
+    return back <= last - ((unsigned)y0 >> rs->shift);
 }
 
 /* The 1x pass's target and options. */

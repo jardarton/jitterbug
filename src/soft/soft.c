@@ -1087,7 +1087,11 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     if (s->hvram != NULL && fresh) {
         for (i = 0; i < JBI_VRAM_W * scale; ++i)
             s->scaled->dither_col[i] = (uint8_t)((i / scale) & 3);
-        jbi_soft_replicate(s);
+        /* Before the first configuration binds the target, both
+           planes are freshly zeroed by jbi_calloc. Later scale
+           changes must expand the existing 1x picture. */
+        if (s->target.vram != NULL)
+            jbi_soft_replicate(s);
     }
     s->target.vram = s->vram;
     s->target.dither_off = scale == 1 && dither == 0;

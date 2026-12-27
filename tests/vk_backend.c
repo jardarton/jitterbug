@@ -4896,7 +4896,8 @@ static void test_row_owners(int n, int persp)
         both_fill(0, 0, W, H, 0x4210);
         for (int i = 0; i < 96; ++i) {
             int x = i * 13 % 37, w = 1 + i * 7 % 31;
-            int v[6] = {x, 0, x + w, 1, x + w / 2, 2 + i * 11 % (H - 1)};
+            int y = i % 2 ? i % (H - 1) : 0;
+            int v[6] = {x, y, x + w, y + 1, x + w / 2, y + 2 + i * 11 % (H - 1 - y)};
             jbi_prim p;
 
             tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_DEPTH | (persp ? JBI_F_PERSP : 0));

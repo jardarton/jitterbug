@@ -19,7 +19,8 @@
 // in the bin at header x. It loads the part, and writes back the words
 // that changed (all words when a fill gave them their initial values).
 // Adjacent invocations share a 32-pixel interval of the row for
-// triangles, rectangles and lines (PX_SHARED, row_part).
+// triangles, rectangles and lines (PX_SHARED, row_part). At 1x, lanes
+// from rows outside the draw can also help with the remaining rows.
 // A single invocation draws each pixel of a record. Records are
 // applied in order, including semi-transparency and mask checks.
 // Texels and CLUTs come from tiles no record of the dispatch writes (the
@@ -191,6 +192,9 @@ const uint PART = 1u << PART_SHIFT;
 shared uint px_shared[PART * GROUP];
 uint px[PART];
 uint px_at;
+uint px_offset;
+const int ROW_SHIFT = 5 - int(PART_SHIFT); // log2 of the initial lanes per 32 pixels
+int row_shift;
 bool px_serial;
 int px_x, px_y;
 #ifdef JB_DEPTH_EXPORT
@@ -203,11 +207,11 @@ int part_width()
     return px_serial ? 8 : int(PART);
 }
 
-// i is relative to the invocation's original x0. When sharing rows,
-// adding a negative offset as uint wraps back to a pixel in an earlier part.
+// px_offset is the shared index of the original x0 in the row being
+// drawn. Adding a negative offset as uint wraps into an earlier part.
 uint px_index(uint i)
 {
-    return gl_LocalInvocationID.x * PART + i;
+    return px_offset + i;
 }
 
 uint px_get(uint i)
@@ -604,8 +608,8 @@ void depth_store(uint x, uint y, uint zw, uint z) {}
 #endif
 
 // The covered part of this lane's row. Every 32-pixel interval aligned
-// to 32 fits in one bin and one workgroup. Share it among its four
-// (eight pixels each) or two (sixteen each) lanes. All find the same
+// to 32 fits in one bin and one workgroup. Divide it between the
+// 2^row_shift lanes drawing that row (apply). All find the same
 // [l, h), even when only one of the original parts was covered.
 // Preserve xl and xr, which anchor both perspective and depth.
 bool row_part(bool persp, int x0, int xl, int xr, out int lo, out int hi)
@@ -622,8 +626,8 @@ bool row_part(bool persp, int x0, int xl, int xr, out int lo, out int hi)
 
     // Divide the pixels evenly for affine runs and single segments.
     // Otherwise prefer whole segments to reuse their endpoints.
-    const int lg = 5 - int(PART_SHIFT);
-    int lane = (x0 & 31) >> PART_SHIFT;
+    int lg = row_shift;
+    int lane = int(gl_LocalInvocationID.x) & ((1 << lg) - 1);
     uint a = uint(l - xl) * pc.span_rcp;
     uint b = uint(h - 1 - xl) * pc.span_rcp;
     int first = int(a >> 19), last = int(b >> 19);
@@ -989,6 +993,26 @@ void apply(uint base, int y, int x0)
 #ifdef JB_SCALED
     apply_scaled(base, kind, y, x0);
 #else
+    // In a 32-wide bin this workgroup holds eight consecutive rows.
+    // Divide its lanes between just the rows in the record, up to
+    // sixteen per row. For h rows, findMSB(h - 1) + 1 is ceil(log2 h),
+    // including h = 1. Thus (32 >> row_shift) >= h. Fills can wrap
+    // and have no such bounds.
+    if (PX_SHARED && !px_serial && pc.shift == 5u && kind != KIND_FILL) {
+        int id = int(gl_LocalInvocationID.x);
+        int top = y - (id >> ROW_SHIFT);
+        int first = max(top, rec_int(base, 3u));
+        int last = min(top + int(PART) - 1, rec_int(base, 5u));
+
+        if (first > last)
+            return;
+        row_shift = min(4, 4 - findMSB(last - first));
+        y = first + (id >> row_shift);
+        if (y > last)
+            return;
+        px_y = y;
+        px_offset = uint((y - top) * 32 + (x0 & 31));
+    }
     if (kind == KIND_FILL)
         apply_fill(base, y, x0);
     else if (kind == KIND_RECT)
@@ -1046,6 +1070,9 @@ void draw_serial()
 void main()
 {
     uint lid = gl_LocalInvocationID.x;
+
+    px_offset = lid * PART;
+    row_shift = ROW_SHIFT;
 
     // Depths to store after the last record, where deferred (zput).
     zmask = 0u;
@@ -1120,10 +1147,14 @@ void main()
                 groupMemoryBarrier();
             barrier();
         }
+        px_offset = lid * PART;
+        px_y = y;
+        row_shift = ROW_SHIFT;
         apply(pc.recs + staging[pc.index + first + n], y, x0);
     }
     if (PX_SHARED)
         barrier();
+    px_offset = lid * PART; // the original owners write back
     for (uint i = 0u; i < PART / 2u; ++i) {
         uint w = px_get(2u * i) | px_get(2u * i + 1u) << 16;
 

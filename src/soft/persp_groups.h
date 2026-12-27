@@ -178,6 +178,11 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
         zd = _mm512_castsi256_si512(_mm512_cvtepi64_epi32(d));
     }
 
+    /* Keep the five independent results in registers through shading.
+       Clang otherwise spills q to index the planes in a loop. */
+#if defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
     for (int k = 0; k < 5; ++k) {
         int hi = pp->hi[k] << QBITS;
         V a = batch_quot(group_plane(c, k + 1, left, row), &l, 0, hi, 64);
@@ -241,24 +246,27 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
     jbi_hedges hedges;
     __m256i group = _mm256_setzero_si256();
     uint64_t mask = 0;
-    int m = 0;
+    int m = 0, y = draw->y0 - 1, x = 0, xr = 0;
 
     if (h)
         hedges = jbi_htri_edges(h);
     else
         edges = jbi_tri_edges(r);
-    for (int y = draw->y0; y <= draw->y1; ++y) {
-        int xl, xr;
-
-        if (!jbi_rows_owns(rows, y)) {
-            y = jbi_rows_next(rows, y) - 1;
-            continue;
+    /* Keep the next segment across groups so the final partial group
+       goes through the same inlined shader as the full groups. */
+    for (;;) {
+        while (x >= xr) {
+            ++y;
+            if (!jbi_rows_owns(rows, y))
+                y = jbi_rows_next(rows, y);
+            if (y > draw->y1)
+                break;
+            if (h)
+                jbi_htri_span(h, &hedges, (int64_t)y * 256, &x, &xr);
+            else
+                jbi_tri_span(r, &edges, y, &x, &xr);
         }
-        if (h)
-            jbi_htri_span(h, &hedges, (int64_t)y * 256, &xl, &xr);
-        else
-            jbi_tri_span(r, &edges, y, &xl, &xr);
-        for (int x = xl; x < xr; x += span) {
+        if (x < xr) {
             int last = xr - x - 1;
             int n = last >= span ? span : last + 1;
             int packed = x | (y << 13) | ((last >= span ? span : last) << 25);
@@ -266,23 +274,26 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
             /* Shift the oldest segment towards lane zero. */
             group = _mm256_alignr_epi32(_mm256_set1_epi32(packed), group, 1);
             mask |= ((UINT64_C(1) << n) - 1) << (span * m);
-            if (++m == 8) {
-                group_draw(c, pp, group, mask, span, depth, dither, semi, zplane);
-                mask = 0;
-                m = 0;
-            }
-        }
-    }
-    if (m) {
-        /* Move the final m segments to the low lanes, repeating
-           the last one for valid W and N in all inactive lanes. */
-        __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-        __m256i last = _mm256_set1_epi32(m - 1);
-        __m256i start = _mm256_set1_epi32(8 - m);
+            x += span;
+            if (++m < 8)
+                continue;
+        } else {
+            if (!m)
+                break;
+            /* Move the final m segments to the low lanes, repeating
+               the last one for valid W and N in all inactive lanes. */
+            __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+            __m256i last = _mm256_set1_epi32(m - 1);
+            __m256i start = _mm256_set1_epi32(8 - m);
 
-        group =
-            _mm256_permutexvar_epi32(_mm256_add_epi32(start, _mm256_min_epi32(lane, last)), group);
+            lane = _mm256_add_epi32(start, _mm256_min_epi32(lane, last));
+            group = _mm256_permutexvar_epi32(lane, group);
+        }
         group_draw(c, pp, group, mask, span, depth, dither, semi, zplane);
+        if (m < 8)
+            break;
+        mask = 0;
+        m = 0;
     }
 }
 

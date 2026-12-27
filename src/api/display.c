@@ -256,12 +256,14 @@ widen_lookup(const uint8_t *restrict src, uint8_t *restrict dst, size_t n, unsig
     for (size_t k = 0; k < rows; ++k) {
         const uint8_t *from = src + k * src_pitch;
         uint8_t *to = dst + k * dst_pitch;
+        /* Spread the prefetches over the row. On the last two rows
+           target our current loads so the address stays in the band. */
+        const uint8_t *ahead = k + 2 < rows ? from + 2 * src_pitch : from;
 
-        if (k + 1 < rows)
-            prefetch_row(from + src_pitch, n);
         for (size_t i = 0; i < whole; i += 16) {
             __m256i v;
 
+            __builtin_prefetch(ahead + 2 * i);
             memcpy(&v, from + 2 * i, sizeof v);
             __m512i p = _mm512_cvtepi16_epi32(v);
             __m512i idx = _mm512_multishift_epi64_epi8(shifts, p);

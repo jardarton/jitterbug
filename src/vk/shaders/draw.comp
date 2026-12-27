@@ -658,9 +658,10 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
     if (narrow) {
         uint64_t m = read_narrow(off, x, y);
 
-        // Report the original shift for depth_quot_w. The planes
-        // themselves have already had eight bits removed.
-        s = 64 - jbi_w_clz64(m) - 31 + 8;
+        // 2^30 <= m < 2^56 after dropping eight bits on the host.
+        // m >> 30 is nonzero and fits one word. Restore those eight
+        // bits in the shift reported to depth_quot_w.
+        s = findMSB(uint(m >> 30)) + 8;
         mn = uint(m >> (s - 8));
     } else {
         jbi_w128 m = read_plane(off, x, y);

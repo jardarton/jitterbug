@@ -4961,6 +4961,22 @@ static void test_persp_divisions(void)
             }
             route_clear();
             both_load(512, 0, 256, 1, texels, mask_of(0, 0));
+            /* The top left vertex has W = 2^38 or 2^64 - 2^33.
+               The doubled area is 64 * 32 * 256^2 in this pass.
+               Swapping two depths exercises both extremes of the
+               compact denominator at an exact endpoint. */
+            if ((n & (n - 1)) == 0) {
+                for (int c = 0; c < 2; ++c) {
+                    int x = 200 + c * 80, y = 130;
+                    int v[6] = {x, y, x + 64 / n, y, x, y + 32 / n};
+                    int z[3] = {c ? 32 : 0x7fffffff, c ? 0x7fffffff : 32, 64};
+
+                    persp_div_tri(&p, v, 87, 0, 255, z);
+                    both_submit(&p);
+                    soft->flush(soft);
+                    persp_div_pixel(n, n * x, n * y, 87, "compact denominator");
+                }
+            }
             /* u at k - 2^-16 (and just below and above), k = 100 */
             for (int c = 0; c < 6; ++c) {
                 static const int z1s[3] = {65535, 65534, 65536};

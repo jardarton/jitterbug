@@ -149,9 +149,9 @@ void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u,
                 int sv, uint mode, uint tdepth, int semi_mode, uint set_mask, bool zon, uint zv,
                 int zfrac, inout uint last_uv, inout uint last_texel)
 {
-    uint i = uint(x - x0), dst = px_get(i);
+    uint i = uint(x - x0);
 
-    if ((mode & RM_CHECK_MASK) != 0u && (dst & 0x8000u) != 0u)
+    if ((mode & RM_CHECK_MASK) != 0u && (px_get(i) & 0x8000u) != 0u)
         return;
     int ch[3] = int[3](c0, c1, c2);
     uint texel = 0u, stp = 0u;
@@ -188,7 +188,7 @@ void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u,
     }
     if (!keep) {
         bool blends = (mode & RM_SEMI) != 0u && (tdepth == 0u || stp != 0u);
-        uint out_px = blends ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+        uint out_px = blends ? blend(px_get(i), ch[0], ch[1], ch[2], semi_mode)
                              : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
 
         put(i, (out_px | stp | set_mask) & 0xffffu);

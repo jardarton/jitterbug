@@ -942,9 +942,9 @@ void apply_tri(uint base, int y, int x0)
         if (zon)
             depth_segment(tri_depth(base, mode), y, xl, xr, x, next, held, z);
         for (int stop = persp || zon ? min(next, hi) : hi; x < stop; ++x) {
-            uint i = uint(x - x0), dst = px_get(i);
+            uint i = uint(x - x0);
 
-            if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
+            if ((mode & RM_CHECK_MASK) == 0u || (px_get(i) & 0x8000u) == 0u) {
                 int ch[3];
                 uint texel = 0u, stp = 0u;
                 bool keep = false;
@@ -972,7 +972,7 @@ void apply_tri(uint base, int y, int x0)
                 }
                 if (!keep) {
                     bool blends = (mode & RM_SEMI) != 0u && (!textured || stp != 0u);
-                    uint out_px = blends ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+                    uint out_px = blends ? blend(px_get(i), ch[0], ch[1], ch[2], semi_mode)
                                          : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
 
                     put(i, (out_px | stp | set_mask) & 0xffffu);

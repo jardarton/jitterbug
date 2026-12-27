@@ -41,7 +41,7 @@ enum { PLANE_NONE = 0, PLANE_DEPTH = 1, PLANE_IDS = 2 };
 typedef char jbi_slots_fit[(int)JB_FRAMES_IN_FLIGHT == (int)JBI_FRAME_SLOTS ? 1 : -1];
 
 typedef struct inflight_set {
-    uint8_t *rgba;
+    uint8_t *allocation, *rgba;
     size_t rgba_bytes;
     void *plane; /* depths (floats) or IDs, as bits until made */
     size_t plane_bytes;
@@ -73,7 +73,7 @@ void jbi_inflight_free(jb_context *jb)
     if (q == NULL)
         return;
     for (i = 0; i < SETS; ++i) {
-        jbi_free(&jb->alloc, q->set[i].rgba);
+        jbi_free(&jb->alloc, q->set[i].allocation);
         jbi_free(&jb->alloc, q->set[i].plane);
     }
     jbi_free(&jb->alloc, q);
@@ -157,7 +157,8 @@ jb_result JB_CALL jb_frame_submit(jb_context *jb, unsigned flags)
     else if ((flags & JB_SUBMIT_IDS) && a->debug_ids)
         kind = PLANE_IDS;
     /* All the memory first, so that a failure takes nothing. */
-    if (!jbi_frame_room(jb, "jb_frame_submit", &f->rgba, &f->rgba_bytes))
+    f->rgba = jbi_frame_room(jb, "jb_frame_submit", &f->allocation, &f->rgba_bytes);
+    if (f->rgba == NULL)
         return JB_ERROR_OUT_OF_MEMORY;
     if (kind != PLANE_NONE &&
         !jbi_plane_room(jb, "jb_frame_submit", kind == PLANE_DEPTH ? "depth" : "ID", &f->plane,
@@ -194,7 +195,7 @@ jb_result JB_CALL jb_frame_submit(jb_context *jb, unsigned flags)
     } else {
         /* Taken now, as jb_frame (and jb_frame_depth or jb_frame_ids) would
            take it: no memory is needed any more. */
-        (void)jbi_frame_into(jb, "jb_frame_submit", &f->rgba, &f->rgba_bytes, &f->width,
+        (void)jbi_frame_into(jb, "jb_frame_submit", &f->allocation, &f->rgba_bytes, &f->width,
                              &f->height);
         if (kind != PLANE_NONE) {
             int pw, ph;

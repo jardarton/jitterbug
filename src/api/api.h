@@ -96,7 +96,7 @@ struct jbi_api {
     int disp_w, disp_h, rgb24; /* what jb_frame shows */
     int mode_explicit;         /* GP1(08h) sent since GP1(00h) */
     int cfg_w, cfg_h;          /* jb_config's display size */
-    uint8_t *frame;            /* jb_frame's pixels */
+    uint8_t *frame;            /* allocation containing jb_frame's pixels */
     size_t frame_bytes;
     jbi_frame_view_fn frame_view; /* optional backend-owned pixels */
     int frame_alpha;           /* JB_FRAME_ALPHA_* (jb_set_frame_alpha) */
@@ -287,14 +287,14 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode);
 const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int *height);
 
 /*
- * The same into any buffer (display.c): *buf, *bytes its size, grown as
- * jb_frame's is (jbi_frame_room: only for a frame larger than any it has
- * held, or than the reserved size at the scale, failing through
- * jbi_api_fail with fn's name, the old buffer kept). jbi_frame_pixels is
+ * The same into any frame allocation (display.c). Keep *buf for the
+ * allocator and *bytes as the capacity from the aligned pointer returned
+ * by jbi_frame_room. Grow only for a larger frame or reservation, returning
+ * NULL with fn's name on failure, the old buffer kept. jbi_frame_pixels is
  * jbi_frame_into with jb_frame's own buffer; frames in flight (inflight.c)
  * take theirs into their own.
  */
-int jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes);
+uint8_t *jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes);
 const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes,
                               int *width, int *height);
 

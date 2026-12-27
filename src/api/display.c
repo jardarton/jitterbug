@@ -476,8 +476,9 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
     }
 }
 
-int jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes)
+uint8_t *jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes)
 {
+    enum { PAD = 63 };
     struct jbi_api *a = jb->api;
     size_t need, reserved;
     int scale = jbi_scale(jb);
@@ -495,18 +496,21 @@ int jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes)
            both widths when widescreen is reserved), so that switching
            widescreen does not allocate again. */
         size_t size = need > reserved ? need : reserved;
-        uint8_t *bigger = jbi_calloc(&jb->alloc, size, 1);
+        /* Align the output for full cache-line stores when widening.
+           Even the largest 8192 by 4096 frame leaves room for padding
+           in a 32-bit size_t. Keep the allocator's pointer in *buf. */
+        uint8_t *bigger = jbi_calloc(&jb->alloc, size + PAD, 1);
 
         if (bigger == NULL) {
             jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY, "%s: no memory for a %d x %d frame", fn,
                          a->disp_w * scale, a->disp_h * scale);
-            return 0;
+            return NULL;
         }
         jbi_free(&jb->alloc, *buf);
         *buf = bigger;
         *bytes = size;
     }
-    return 1;
+    return *buf + ((0u - (uintptr_t)*buf) & PAD);
 }
 
 const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes,
@@ -521,7 +525,8 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
         *width = 0;
     if (height != NULL)
         *height = 0;
-    if (!jbi_frame_room(jb, fn, buf, bytes))
+    f = jbi_frame_room(jb, fn, buf, bytes);
+    if (f == NULL)
         return NULL;
     /* The synchronous frame alone may borrow a backend view. Keep our
        own buffer ready even then: a wait can fail while the device may
@@ -543,7 +548,6 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
        (jbi_frame_rgba), with A by the frame alpha mode; or, shown and
        15-bit, widens them itself as it reads them out where it can
        (scanout_rgba: no copy of the 15-bit frame first). */
-    f = *buf;
     if (a->display_off ||
         !jbi_scanout_rgba(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
                           jbi_widen_rows, jb, opaque, f, &fw, &fh)) {

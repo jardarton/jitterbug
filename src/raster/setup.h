@@ -312,6 +312,10 @@ int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps);
 /* Only the scaled bounds and edges, for jbi_htri_span in edge.h. */
 int jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n);
 int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps);
+/* As jbi_rec_htri for immediate drawing. Only the selected
+   interpolation fields are defined. Use jbi_rec_htri when storing
+   or comparing a complete record (soft/reuse.c). */
+int jbi_rec_htri_draw(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_rect(jbi_rect_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_line(jbi_line_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_hline(jbi_hline_rec *r, const jbi_prim *p, const jbi_pass *ps);

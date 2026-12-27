@@ -1038,7 +1038,7 @@ static uint32_t record_scaled(const jbi_vk *s, const jbi_prim *p, int slot, uint
         jbi_htri_rec r;
         jbi_depth_rec z;
 
-        if (!jbi_rec_htri(&r, p, &ps))
+        if (!jbi_rec_htri_draw(&r, p, &ps))
             return 0;
         if (r.d.depth != 0)
             r.d.clut = slot >= 0 ? slot : JBI_REC_NO_CLUT;

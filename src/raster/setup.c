@@ -5,6 +5,8 @@
  */
 #include "raster/setup.h"
 
+#include "core/compiler.h"
+
 #include <stddef.h>
 #include <string.h>
 
@@ -622,7 +624,10 @@ int jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n)
     return htri_shape(r, p, n, X, Y) != 0;
 }
 
-int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+/* Only retained records need both sets of fields initialised. The
+   immediate consumers branch on JBI_RM_PERSP before reading either. */
+static JBI_ALWAYS_INLINE int build_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps,
+                                        int full)
 {
     const jbi_vertex *v = p->u.tri.v;
     int n = ps->scale, flags = p->flags;
@@ -659,31 +664,33 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     }
     if (!persp && gouraud && same_colour(v))
         gouraud = 0;
-    if (!persp)
+    if (!persp && full)
         memset(&r->persp, 0, sizeof r->persp);
 
-    for (i = 0; i < 5; ++i) {
-        /* The range each value is held to: integer parts from the
-           vertices' least to their greatest. */
-        int a0 = vattr(&v[0], i), a1 = vattr(&v[1], i), a2 = vattr(&v[2], i);
-        int lo = a0 < a1 ? a0 : a1, hi = a0 > a1 ? a0 : a1;
-        int used = i < 3 ? gouraud && !persp : textured && !persp;
-        i64 gx = 0, gy = 0;
+    if (!persp || full) {
+        for (i = 0; i < 5; ++i) {
+            /* The range each value is held to: integer parts from the
+               vertices' least to their greatest. */
+            int a0 = vattr(&v[0], i), a1 = vattr(&v[1], i), a2 = vattr(&v[2], i);
+            int lo = a0 < a1 ? a0 : a1, hi = a0 > a1 ? a0 : a1;
+            int used = i < 3 ? gouraud && !persp : textured && !persp;
+            i64 gx = 0, gy = 0;
 
-        lo = a2 < lo ? a2 : lo;
-        hi = a2 > hi ? a2 : hi;
-        r->lo[i] = (i64)lo << HF;
-        r->hi[i] = ((i64)(hi + 1) << HF) - 1;
-        r->a0[i] = a0;
-        if (used) {
-            hgradient(a0, a1, a2, X, Y, area, n, &gx, &gy);
-            if (gx >= Q16_G || gx <= -Q16_G || gy >= Q16_G || gy <= -Q16_G)
-                compact = 0;
-            if (gx >= NARROW_G || gx <= -NARROW_G || gy >= NARROW_G || gy <= -NARROW_G)
-                wide = 1;
+            lo = a2 < lo ? a2 : lo;
+            hi = a2 > hi ? a2 : hi;
+            r->lo[i] = (i64)lo << HF;
+            r->hi[i] = ((i64)(hi + 1) << HF) - 1;
+            r->a0[i] = a0;
+            if (used) {
+                hgradient(a0, a1, a2, X, Y, area, n, &gx, &gy);
+                if (gx >= Q16_G || gx <= -Q16_G || gy >= Q16_G || gy <= -Q16_G)
+                    compact = 0;
+                if (gx >= NARROW_G || gx <= -NARROW_G || gy >= NARROW_G || gy <= -NARROW_G)
+                    wide = 1;
+            }
+            r->sx[i] = hstep(gx, n);
+            r->sy[i] = hstep(gy, n);
         }
-        r->sx[i] = hstep(gx, n);
-        r->sy[i] = hstep(gy, n);
     }
     r->d.mode |= (gouraud ? JBI_RM_GOURAUD : 0) | (raw ? JBI_RM_RAW : 0) |
                  ((flags & JBI_F_SEMI) ? JBI_RM_SEMI : 0) | (dither ? JBI_RM_DITHER : 0) |
@@ -692,6 +699,16 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
         r->d.mode |= JBI_RM_Q16;
     depth_state(&r->d, p, 3);
     return 1;
+}
+
+int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    return build_htri(r, p, ps, 1);
+}
+
+int jbi_rec_htri_draw(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    return build_htri(r, p, ps, 0);
 }
 
 /* ------------------------------------------------------------------------ */

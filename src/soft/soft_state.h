@@ -51,7 +51,7 @@ typedef struct {
     jbi_prim key;
     int seen, saved;
     int offset, bytes;
-    int y, rows, partial;
+    int y, rows, partial, depth;
 } jbi_repeat;
 
 typedef struct {
@@ -61,7 +61,7 @@ typedef struct {
 
 typedef struct {
     unsigned char *data;
-    int index, y, rows, partial, save;
+    int index, y, rows, partial, depth, save;
 } jbi_repeat_job;
 
 /* Above 1x a second bank makes the queue a ring. One bank can

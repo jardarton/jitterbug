@@ -404,7 +404,7 @@ static void dispatch(jbi_soft *s, int start, int count, int bands, int mode)
     jbi_repeat_job repeat[JBI_SOFT_REPEATS];
     FlushJob job = {s, &s->target, start, count, mode, bands, 0, repeat};
 
-    if (mode == HIGH && !s->hires.zplane)
+    if (mode == HIGH)
         job.repeats = jbi_soft_repeats(s, start, count, repeat);
 
     if (mode == LOW) {
@@ -902,6 +902,8 @@ static int soft_depth(jbi_backend *b, int width)
     }
     jbi_free(&s->alloc, s->zplane);
     s->zplane = z;
+    if (s->scaled)
+        s->scaled->cache.bank = -1;
     s->zwin = width > 0 ? width : 0;
     s->zscale = s->scale;
     zbind(s);

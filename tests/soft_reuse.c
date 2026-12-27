@@ -69,13 +69,27 @@ static void cross_bank(jbi_backend *b, int count)
     b->flush(b);
 }
 
-static void draw(jbi_backend *b, int top, int bits, int persp, int frame)
+static void draw(jbi_backend *b, int top, int bits, int persp, int frame, int depth)
 {
     jbi_prim p = triangle(top, bits, persp);
     jbi_prim q = p;
     int index = bits == 4 ? 1 : 17;
     uint16_t v = 0x8421;
 
+    if (depth) {
+        p.flags |= JBI_F_DEPTH;
+        p.zmode = JBI_Z_VERTS;
+        p.zq[0] = 151;
+        p.zq[1] = 410;
+        p.zq[2] = frame == 4 ? 307 : 304;
+        p.zexp = frame == 5 ? 2 : 1;
+        if (frame >= 19) {
+            /* Sloping in y only. All endpoints on a row agree. */
+            p.u.tri.v[1].y = p.u.tri.v[0].y;
+            p.u.tri.qy[1] = p.u.tri.qy[0];
+            p.zq[1] = p.zq[0];
+        }
+    }
     if (frame == 3)
         b->load(b, 642, 9, 1, 1, &v, (jbi_mask){0, 0});
     if (frame == 5 || frame == 8 || frame == 10) {
@@ -105,7 +119,8 @@ static void draw(jbi_backend *b, int top, int bits, int persp, int frame)
 
     /* Later commands must neither leak into the saved pixels nor
        change the order in which a worker restores them. */
-    q.flags = JBI_F_GOURAUD;
+    q.flags = JBI_F_GOURAUD | (depth ? JBI_F_DEPTH : 0);
+    q.zmode = JBI_Z_FRONT;
     q.depth = 0;
     q.u.tri.qx[0] += 71 * 256;
     q.u.tri.v[0].x += 71;
@@ -119,7 +134,7 @@ static void draw(jbi_backend *b, int top, int bits, int persp, int frame)
     b->flush(b);
 }
 
-static int run(int n, int threads, int bits, int persp)
+static int run(int n, int threads, int bits, int persp, int depth)
 {
     jbi_config cfg = {0};
     jbi_backend *b, *ref;
@@ -147,14 +162,22 @@ static int run(int n, int threads, int bits, int persp)
     setup(ref);
     for (int frame = 0; frame < 30; ++frame) {
         int top = (frame & 1) * 240 + (frame == 23);
+        if (depth && (frame == 0 || frame == 9 || frame == 13 || frame == 17)) {
+            int width = frame == 0 ? 191 : frame == 9 ? 31 : frame == 13 ? 0 : 282;
+
+            if (b->depth(b, width) != JBI_CREATE_OK || ref->depth(ref, width) != JBI_CREATE_OK) {
+                failed = 1;
+                break;
+            }
+        }
         if (frame == 20 || frame == 26) {
             int count = JBI_SOFT_QUEUE_MAX - s->head % JBI_SOFT_QUEUE_MAX + 4;
 
             cross_bank(b, count);
             cross_bank(ref, count);
         }
-        draw(b, top, bits, persp, frame);
-        draw(ref, top, bits, persp, frame);
+        draw(b, top, bits, persp, frame, depth);
+        draw(ref, top, bits, persp, frame, depth);
         if (frame == 2) {
             jbi_repeat *slot = s->scaled->cache.entry;
             if (!slot->saved || slot->partial != (n == 8)) {
@@ -163,7 +186,9 @@ static int run(int n, int threads, int bits, int persp)
             }
         }
         b->test->resolve(b);
-        if (memcmp(s->vram, r->vram, plane) || memcmp(s->hvram, r->hvram, plane * n * n)) {
+        if (memcmp(s->vram, r->vram, plane) || memcmp(s->hvram, r->hvram, plane * n * n) ||
+            (s->zplane && memcmp(s->zplane, r->zplane,
+                                 (size_t)s->zwin * n * JBI_VRAM_H * n * sizeof(uint32_t)))) {
             fprintf(stderr, "mismatch at %dx, %d threads, %d-bit, perspective %d, frame %d\n", n,
                     threads, bits, persp, frame);
             failed = 1;
@@ -177,5 +202,6 @@ static int run(int n, int threads, int bits, int persp)
 
 int main(void)
 {
-    return run(2, 1, 4, 0) || run(3, 4, 8, 1) || run(8, 4, 4, 1);
+    return run(2, 1, 4, 0, 0) || run(3, 4, 8, 1, 0) || run(8, 4, 4, 1, 0) || run(2, 1, 8, 0, 1) ||
+           run(3, 4, 4, 1, 1);
 }

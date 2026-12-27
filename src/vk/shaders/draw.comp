@@ -19,7 +19,7 @@
 // in the bin at header x. It loads the part, and writes back the words
 // that changed (all words when a fill gave them their initial values).
 // For triangles adjacent invocations can share the drawing of a
-// 32-pixel interval of the row (SHARE_ROWS, tri_part).
+// 32-pixel interval of the row (PX_SHARED, tri_part).
 // A single invocation draws each pixel of a record. Records are
 // applied in order, including semi-transparency and mask checks.
 // Texels and CLUTs come from tiles no record of the dispatch writes (the
@@ -175,23 +175,17 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 // goes to that plane at once (above). DEPTH keeps the part's column
 // and row, and for deferred stores the depths written (zpx, zmask).
 //
-// With PX_SHARED, both in workgroup memory, not in arrays of the
-// invocation's own: the drawing functions index them by a pixel's column,
-// not a constant, and a GPU's driver keeps a small array in registers and
-// reads one entry by selecting among all elements (radv: a run of
-// conditional moves for every read and write), where workgroup memory is
-// one load or store. Usually pixel i of invocation l is word i GROUP + l
-// so a wave reads consecutive words. SHARE_ROWS keeps a row contiguous
-// so the boundaries between parts can move for each triangle. Up to
-// 4 KiB within maxComputeSharedMemorySize. Only SHARE_ROWS needs barriers
-// (main). Without PX_SHARED (a CPU device: shaders.c), the arrays px and
-// zpx; either way the same values, and the other's storage is compiled
-// out.
+// PX_SHARED keeps the colours in workgroup memory (at most 2 KiB).
+// A row is contiguous so that the boundaries between parts can move
+// for each triangle. Indexing by column costs one load or store here,
+// where indexing a lane's array on radv selects among its registers
+// with a run of conditional moves. Direct depth stores and barriers
+// between records (main) preserve the ordering. Without PX_SHARED
+// (a CPU device: shaders.c), each lane uses its own px and zpx.
 //
 // With workgroup storage a scaled perspective invocation can hold
 // sixteen pixels. It reuses more endpoints on a long run. Serial
 // dispatches are still cut in units of eight by draw.c.
-const bool SHARE_ROWS = PX_SHARED && (!SCALED || PERSP);
 const uint PART_SHIFT = SCALED && PERSP && PX_SHARED ? 4u : 3u;
 const uint PART = 1u << PART_SHIFT;
 shared uint px_shared[PART * GROUP];
@@ -200,7 +194,6 @@ uint px_at;
 bool px_serial;
 int px_x, px_y;
 #ifdef JB_DEPTH_EXPORT
-shared uint zpx_shared[PART * GROUP];
 uint zpx[PART];
 #endif
 uint zmask;
@@ -214,9 +207,7 @@ int part_width()
 // adding a negative offset as uint wraps back to a pixel in an earlier part.
 uint px_index(uint i)
 {
-    uint lane = gl_LocalInvocationID.x;
-
-    return SHARE_ROWS ? lane * PART + i : i * GROUP + lane;
+    return gl_LocalInvocationID.x * PART + i;
 }
 
 uint px_get(uint i)
@@ -407,14 +398,11 @@ void zput(uint i, uint z)
 {
     // With shared rows, the next record may give the pixel to another
     // lane. Store directly and order the stores between records (main).
-    if (SHARE_ROWS || px_serial) {
+    if (PX_SHARED || px_serial) {
         depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
         return;
     }
-    if (PX_SHARED)
-        zpx_shared[i * GROUP + gl_LocalInvocationID.x] = z;
-    else
-        zpx[i] = z;
+    zpx[i] = z;
     zmask |= 1u << i;
 }
 
@@ -638,14 +626,14 @@ bool tri_span(uint base, int y, out int xl, out int xr)
 
 // The covered part of this lane's row. Every 32-pixel interval aligned
 // to 32 fits in one bin and one workgroup. Share it among its four
-// (1x) or two (scaled perspective) lanes. All lanes find the same
+// (eight pixels each) or two (sixteen each) lanes. All find the same
 // [l, h), even when only one of the original parts was covered.
 // Preserve xl and xr, which anchor both perspective and depth.
 bool tri_part(uint mode, int x0, int xl, int xr, out int lo, out int hi)
 {
     bool persp = PERSP && (mode & RM_PERSP) != 0u;
 
-    if (!SHARE_ROWS || px_serial || (SCALED && !persp)) {
+    if (!PX_SHARED || px_serial) {
         lo = max(xl, x0);
         hi = min(xr, x0 + part_width());
         return lo < hi;
@@ -754,9 +742,8 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
 // read. The caller starts each row's group of pixels
 // with held false, so the first segment it meets, which x may enter
 // partway, has its A evaluated; every later one is entered at its start
-// (x == next == s0), and only its B is new: a group of eight pixels at a
-// span of 4 (the 1x default) evaluates at most four values, not six, and
-// a group of sixteen at a span of 8 (scaled) at most four too.
+// (x == next == s0), and only its B is new. For example, evaluating
+// three full segments takes four endpoints.
 //
 // With zon (DEPTH, the triangle's depth part at word zp) its depths too,
 // z (zrun_set), from exact values at the same points: its depth part's
@@ -1120,14 +1107,14 @@ void main()
     // and its first record, identical for the whole workgroup. After the
     // last record only shared colours pass back to the original owners.
     for (uint n = uint(filled); n < count; ++n) {
-        if (SHARE_ROWS) {
+        if (PX_SHARED) {
             if (DEPTH)
                 groupMemoryBarrier();
             barrier();
         }
         apply(pc.recs + staging[pc.index + first + n], y, x0);
     }
-    if (SHARE_ROWS)
+    if (PX_SHARED)
         barrier();
     for (uint i = 0u; i < PART / 2u; ++i) {
         uint w = px_get(2u * i) | px_get(2u * i + 1u) << 16;
@@ -1140,11 +1127,10 @@ void main()
         plane_put(i, w);
     }
 #ifdef JB_DEPTH_EXPORT
-    if (!SHARE_ROWS) {
+    if (!PX_SHARED) {
         for (uint i = 0u; i < PART; ++i)
             if ((zmask & (1u << i)) != 0u)
-                depth_store(uint(x0) + i, uint(y), pc.zw,
-                            PX_SHARED ? zpx_shared[i * GROUP + lid] : zpx[i]);
+                depth_store(uint(x0) + i, uint(y), pc.zw, zpx[i]);
     }
 #endif
 }

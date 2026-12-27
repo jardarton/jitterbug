@@ -8134,6 +8134,7 @@ int main(int argc, char **argv)
         PART(test_persp_segments());
         PART(test_row_owners(1, 0));
         PART(test_row_owners(1, 1));
+        PART(test_row_owners(3, 0));
         PART(test_row_owners(3, 1));
         PART(test_persp_divisions());
         PART(test_persp_pipelines());

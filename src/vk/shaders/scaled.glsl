@@ -269,8 +269,7 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
     }
 }
 
-// The scaled triangle at word base on row y, over the part starting at x0
-// or a share of a pair of parts.
+// This lane's share of the scaled triangle at word base on row y.
 // Affine: store_affine (draw.c) leaves RM_Q16 set where the scaled
 // values, including sub-texels, can be stepped exactly in 32 bits.
 // Otherwise use the original 128-bit planes, also used for FORCE_WIDE.
@@ -278,9 +277,9 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
 void apply_htri(uint base, int y, int x0)
 {
     int xl, xr, lo, hi;
-    bool pair = SHARE_ROWS && !px_serial && (staging[base + 1u] & RM_PERSP) != 0u;
-    int origin = pair ? x0 & ~31 : x0;
-    int end = origin + (pair ? 32 : part_width());
+    bool share = PX_SHARED && !px_serial;
+    int origin = share ? x0 & ~31 : x0;
+    int end = origin + (share ? 32 : part_width());
 
     if (origin > rec_int(base, 4u) || end <= rec_int(base, 2u))
         return;

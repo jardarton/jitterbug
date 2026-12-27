@@ -1168,10 +1168,9 @@ add_test(NAME api_frame COMMAND test_api_frame)
 jb_api_test(api_frame_alpha)
 add_test(NAME api_frame_alpha COMMAND test_api_frame_alpha)
 # frame_rows: jb_frame's bytes against a reference worked out from the VRAM
-# uploaded, for frames of 1 Mpx and more (whose widening is shared between
-# worker threads) and smaller ones: display areas wrapping at the right and
-# bottom edges, an odd width (427), 24-bit, both alpha modes, 1x to 8x, 1, 4
-# and 16 threads (also on Vulkan: frame_rows_vk).
+# uploaded, for both serial and parallel widening. Display areas wrapping
+# at the right and bottom edges, an odd width (427), 24-bit, both alpha
+# modes, 1x to 8x, 1, 4 and 16 threads (also on Vulkan: frame_rows_vk).
 jb_api_test(frame_rows)
 add_test(NAME frame_rows COMMAND test_frame_rows)
 jb_api_test(api_depth)

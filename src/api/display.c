@@ -359,7 +359,15 @@ typedef struct widen_job {
     unsigned opaque;
 } widen_job;
 
-enum { WIDEN_SHARED = 1 << 20 };
+/* Software rasterisation already has its workers, often still spinning
+   after the flush. Leave small readbacks on the caller when the backend
+   would instead need a separate pool (and wake it after a GPU wait). */
+static int share_rows(const jb_context *jb, size_t rows, size_t n)
+{
+    size_t threshold = jb->backend->pool != NULL ? 1u << 16 : 1u << 20;
+
+    return rows >= 2 && rows <= INT_MAX && rows * n >= threshold;
+}
 
 /* Independent bands write disjoint rows, including the short last band. */
 static void widen_band(void *ctx, int index)
@@ -405,8 +413,8 @@ static void widen_band(void *ctx, int index)
 
 /* backend.h's jbi_widen_fn, for a backend that widens as it reads a frame
    out (scanout_rgba): the same bytes as jbi_frame_rgba's, the rows shared
-   between the context's workers (src/api/pool.c) for a frame of
-   WIDEN_SHARED pixels or more. user: the context. */
+   between the context's workers (src/api/pool.c) for a large enough
+   run. user: the context. */
 static void widen_on(jb_context *jb, int made, const uint8_t *src, size_t src_pitch,
                      uint8_t *dst, size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
 {
@@ -421,7 +429,7 @@ static void widen_on(jb_context *jb, int made, const uint8_t *src, size_t src_pi
     j.opaque = opaque;
     j.rows = rows;
     j.step = rows;
-    if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED) {
+    if (share_rows(jb, rows, n)) {
         jbi_pool *pool = made ? jbi_api_pool_made(jb, &workers) : jbi_api_pool(jb, &workers);
 
         if (pool != NULL) {
@@ -440,7 +448,7 @@ void jbi_widen_prepare(jb_context *jb, size_t rows, size_t n)
     int workers;
 
     /* Only the workers themselves can need memory. */
-    if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED)
+    if (share_rows(jb, rows, n))
         (void)jbi_api_pool(jb, &workers);
 }
 

@@ -1,9 +1,9 @@
 /*
  * frame_rows: jb_frame's RGBA8 bytes against a reference worked out here
- * from the VRAM uploaded, for frames large enough (1 Mpx and more) that
- * their widening is shared between worker threads (src/api/display.c),
- * and some smaller ones. The public API only, so that the same program
- * runs forced onto Vulkan (frame_rows_vk, jb_vk_force).
+ * from the VRAM uploaded, for runs on either side of each backend's
+ * threshold for sharing rows between workers (src/api/display.c).
+ * Uses the public API so the same program can run forced onto Vulkan
+ * (frame_rows_vk, jb_vk_force).
  *
  * All of VRAM is uploaded with random pixels (mask bits included), which
  * a backend keeps exactly at every scale (each 1x pixel N x N in the
@@ -113,6 +113,10 @@ static void run(const frame_case *c, int threads)
 int main(void)
 {
     static const frame_case cases[] = {
+        {"below 65536 pixels", 256, 255, 1, 32, 0, 0},
+        {"65536 pixels", 256, 256, 1, 32, 0, 0},
+        {"odd row count, short final band", 320, 241, 1, 6, 0, 0},
+        {"1048576 pixels at 4x", 256, 256, 4, 32, 0, 0},
         {"320x240 4x wrapping right and bottom", 320, 240, 4, 900, 400, 0},
         {"427x240 4x wrapping right and bottom", 427, 240, 4, 1001, 333, 0},
         {"427x240 5x wrapping right and bottom (odd scaled width)", 427, 240, 5, 1001, 333, 0},

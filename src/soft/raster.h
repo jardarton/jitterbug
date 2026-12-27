@@ -140,7 +140,7 @@ static inline int64_t jbi_tdiv_steps(int64_t n, int d)
 
 /*
  * Row y's pixels [xl, xr) of a triangle's depth: its planes zp (the depth
- * record's W, jbi_persp_planes), and every marked pixel of zrow below zw
+ * record's W, jbi_depth_plane), and every marked pixel of zrow below zw
  * given v 2^-frac, the exact v every zp->span pixels from xl and steps
  * between (depth.h). The row is cut so whatever zw is: only the writes
  * stop at zw. Not inlined into each span variant (a copy a file).

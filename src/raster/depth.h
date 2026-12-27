@@ -105,6 +105,28 @@ static inline int jbi_depth_bitlen64(uint64_t v)
     return v == 0 ? 0 : 64 - jbi_w_clz64(v);
 }
 
+/* The one plane needed for depth. This is jbi_persp_planes with
+   count zero: each vertex contributes just its weight. */
+static inline void jbi_depth_plane(jbi_persp *p, const jbi_depth_rec *z)
+{
+    const jbi_persp_rec *w = &z->w;
+    jbi_i128 a = jbi_w_from64(0), x = a, y = a;
+
+    for (int i = 0; i < 3; ++i) {
+        a = jbi_w_add(a, jbi_w_mul64(w->zeta[i], w->d0[i]));
+        x = jbi_w_add(x, jbi_w_mul64(w->zeta[i], w->ddx[i]));
+        y = jbi_w_add(y, jbi_w_mul64(w->zeta[i], w->ddy[i]));
+    }
+    p->a[0] = a;
+    p->gx[0] = x;
+    p->gy[0] = y;
+    p->gs[0] = jbi_w_mul32(x, w->span);
+    p->xa = w->xa;
+    p->ya = w->ya;
+    p->span = w->span;
+    p->count = 0;
+}
+
 /*
  * Pack the depth denominator M as an intercept at (0, 0) and two
  * steps, for evaluation modulo 2^64 at covered pixels. Let B be

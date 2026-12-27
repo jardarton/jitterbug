@@ -349,10 +349,10 @@ typedef struct {
     int gouraud, textured, persp;
     jbi_persp pp;
     /* Depth: the plane (NULL for none), and for an interpolated one its
-       record and planes (zinterp). */
+       record (zr) and plane. */
     uint32_t *zplane;
-    int zw, zinterp;
-    jbi_depth_rec zr;
+    int zw;
+    const jbi_depth_rec *zr;
     jbi_persp zp;
 #if JBI_VSPANS
     jbi_vdepth vz;
@@ -405,7 +405,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             else
 #endif
                 persp_span(s, fn, &t->pp, y, xl, xr);
-            if (t->zinterp)
+            if (t->zr)
                 JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
@@ -420,7 +420,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             for (k = 0; k < 5; ++k) /* 0 where not interpolated */
                 a[k] = r->start[k] + r->dx[k] * dx + r->dy[k] * dy;
             t->vec->affine(t->vec, y, xl, xr, a, s->zrow);
-            if (t->zinterp)
+            if (t->zr)
                 JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
@@ -435,7 +435,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             s->v = r->start[4] + s->dvdx * dx + r->dy[4] * dy;
         }
         fn(s, y, xl, xr);
-        if (t->zinterp)
+        if (t->zr)
             JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
     }
 }
@@ -525,14 +525,12 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     s.zval = r->d.zbits;
     t.zplane = NULL;
     t.zw = target->zw;
-    t.zinterp = 0;
+    t.zr = NULL;
     if (target->zplane != NULL &&
         ((r->d.mode & JBI_RM_ZCONST) || ((r->d.mode & JBI_RM_ZINTERP) && zr != NULL))) {
         t.zplane = target->zplane;
         if (r->d.mode & JBI_RM_ZINTERP) {
-            t.zinterp = 1;
-            t.zr = *zr;
-            jbi_persp_planes(&t.zp, &t.zr.w);
+            t.zr = zr;
             s.zval = JBI_ZMARK;
         }
     }
@@ -545,17 +543,21 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
             jbi_vspan_step(&vec, k, r->dx[k]);
         if (t.persp) {
             vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
-            if (t.zinterp && jbi_vspan_share_depth(&vec, &t.zr, &r->persp))
-                t.zinterp = 0;
+            if (t.zr && jbi_vspan_share_depth(&vec, t.zr, &r->persp))
+                t.zr = NULL;
         }
         t.vec = &vec;
     } else if (t.persp) {
         jbi_persp_planes(&t.pp, &r->persp);
     }
-    if (t.zinterp)
-        jbi_vspan_zprepare(&t.vz, &t.zr, &t.zp);
+    if (t.zr) {
+        jbi_depth_plane(&t.zp, t.zr);
+        jbi_vspan_zprepare(&t.vz, t.zr, &t.zp);
+    }
     tri_rows(&t, &s, rows, span_fn(r->d.depth));
 #else
+    if (t.zr)
+        jbi_depth_plane(&t.zp, t.zr);
     if (t.persp)
         jbi_persp_planes(&t.pp, &r->persp);
     tri_variant(variant(&r->d), &t, &s, rows);

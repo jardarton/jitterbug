@@ -906,7 +906,7 @@ static uint32_t store_depth(const jbi_vk *s, uint32_t *rec, uint32_t words,
     dst[ZD_SHARE] = (uint32_t)share;
     if (share)
         return words + ZD_W;
-    jbi_persp_planes(&pp, &z->w);
+    jbi_depth_plane(&pp, z);
     if (jbi_depth_plane64(z, &pp, plane, &drop)) {
         memcpy(dst + ZD_W, plane, sizeof plane);
         dst[ZD_SHARE] = UINT32_MAX;

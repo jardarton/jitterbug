@@ -12,7 +12,7 @@
  *             scales 1 to 8) with depths log-uniform in 1..2^24 - 1 and
  *             (near, near, far) and (far, far, near): at covered points
  *             the record form (jbi_depth_rec_m, a shader's) and the planes
- *             (jbi_persp_planes, soft's) give the same M, its compact
+ *             (jbi_depth_plane, soft's) give the same M, its compact
  *             form (jbi_depth_plane64) keeps the normalised value
  *             and shift, and v 2^-(22 - c)
  *             is within depth.h's bound of the exact Zc / M (evaluated in
@@ -209,7 +209,7 @@ static void triangle_test(long long points)
             zq[1] = zq[2] = zq[0];
         if (!jbi_depth_rec_setup(&r, X, Y, zq, 8, 8))
             continue;
-        jbi_persp_planes(&pp, &r.w);
+        jbi_depth_plane(&pp, &r);
         compact = jbi_depth_plane64(&r, &pp, plane, &drop);
         zmin = zmax = zq[0];
         for (i = 1; i < 3; ++i) {

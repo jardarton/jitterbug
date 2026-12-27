@@ -511,8 +511,8 @@ typedef struct {
     jbi_persp pp;
     /* Depth, as raster.c's Tri. */
     uint32_t *zplane;
-    int zw, zinterp;
-    jbi_depth_rec zr;
+    int zw;
+    const jbi_depth_rec *zr;
     jbi_persp zp;
 #if JBI_VSPANS
     jbi_vdepth vz;
@@ -709,7 +709,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
             else
 #endif
                 hpersp_span(s, fn, h, &t->pp, y, xl, xr);
-            if (t->zinterp)
+            if (t->zr)
                 JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
@@ -719,7 +719,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
         dyq = yq + 128 - 128 * (i64)t->n - r->ay;
         if (t->wide) {
             hwide_row(t, s, fn, h, y, xl, xr, dxq, dyq);
-            if (t->zinterp)
+            if (t->zr)
                 JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
@@ -737,7 +737,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
                 a[k] = jbi_w_addw64(t->at0[k], along);
             }
             s->vec->affine(s->vec, y, xl, xr, a, s->zrow);
-            if (t->zinterp)
+            if (t->zr)
                 JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
@@ -767,7 +767,7 @@ hi_rows(const HTri *t, HSpan *s, const jbi_rows *rows, const jbi_hires *h, HSpan
             s->dvdx = clamp ? t->sx64[4] : t->step[4];
         }
         fn(s, h, y, xl, xr);
-        if (t->zinterp)
+        if (t->zr)
             JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
     }
 }
@@ -877,14 +877,12 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
     s.zval = r->d.zbits;
     t.zplane = NULL;
     t.zw = h->zw;
-    t.zinterp = 0;
+    t.zr = NULL;
     if (h->zplane != NULL &&
         ((mode & JBI_RM_ZCONST) || ((mode & JBI_RM_ZINTERP) && zr != NULL))) {
         t.zplane = h->zplane;
         if (mode & JBI_RM_ZINTERP) {
-            t.zinterp = 1;
-            t.zr = *zr;
-            jbi_persp_planes(&t.zp, &t.zr.w);
+            t.zr = zr;
             s.zval = JBI_ZMARK;
         }
     }
@@ -906,17 +904,21 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
         }
         if (t.persp) {
             vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
-            if (t.zinterp && jbi_vspan_share_depth(&vec, &t.zr, &r->persp))
-                t.zinterp = 0;
+            if (t.zr && jbi_vspan_share_depth(&vec, t.zr, &r->persp))
+                t.zr = NULL;
         }
         s.vec = &vec;
     } else if (t.persp) {
         jbi_persp_planes(&t.pp, &r->persp);
     }
-    if (t.zinterp)
-        jbi_vspan_zprepare(&t.vz, &t.zr, &t.zp);
+    if (t.zr) {
+        jbi_depth_plane(&t.zp, t.zr);
+        jbi_vspan_zprepare(&t.vz, t.zr, &t.zp);
+    }
     hi_rows(&t, &s, rows, h, s.vec != NULL ? hspan_vec : hspan_fn(r->d.depth));
 #else
+    if (t.zr)
+        jbi_depth_plane(&t.zp, t.zr);
     if (t.persp)
         jbi_persp_planes(&t.pp, &r->persp);
     depth_index = !textured ? 0 : r->d.depth == 4 ? 1 : r->d.depth == 8 ? 2 : 3;

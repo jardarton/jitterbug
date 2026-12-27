@@ -1363,7 +1363,7 @@ typedef struct {
 static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_depth_rec *zr, const jbi_persp *zp,
                                      const jbi_vdepth *v, int y, int xl)
 {
-    jbi_i128 row[JBI_PERSP_ATTRS + 1], n;
+    jbi_i128 n;
     int sh;
 
     if (v != NULL && v->n) {
@@ -1375,9 +1375,8 @@ static JBI_ALWAYS_INLINE void zstart(ZSteps *s, const jbi_depth_rec *zr, const j
     sh = jbi_w_bitlen(n) - 40;
     s->n = !jbi_w_pos(n) ? 0 : sh >= 0 ? jbi_w_shr_lo(n, sh) : jbi_w_lo(n) << -sh;
     s->shift = zr->c - sh - 31;
-    jbi_persp_row(zp, y, row);
-    s->origin = row[0];
-    s->w = jbi_w_add(row[0], jbi_w_mul32(zp->gx[0], xl - zp->xa));
+    s->origin = jbi_w_add(zp->a[0], jbi_w_mul32(zp->gy[0], y - zp->ya));
+    s->w = jbi_w_add(s->origin, jbi_w_mul32(zp->gx[0], xl - zp->xa));
 }
 
 /* jbi_depth_quot with the leading 40 bits of Zc taken once per row.

@@ -20,9 +20,9 @@
 #endif
 
 #if JBI_VSPANS
-#define JBI_ZROW_RESOLVE(t, ...) jbi_vspan_zrow(&(t)->zr, &(t)->zp, &(t)->vz, __VA_ARGS__)
+#define JBI_ZROW_RESOLVE(t, ...) jbi_vspan_zrow((t)->zr, &(t)->zp, &(t)->vz, __VA_ARGS__)
 #else
-#define JBI_ZROW_RESOLVE(t, ...) jbi_zrow_resolve(&(t)->zr, &(t)->zp, __VA_ARGS__)
+#define JBI_ZROW_RESOLVE(t, ...) jbi_zrow_resolve((t)->zr, &(t)->zp, __VA_ARGS__)
 #endif
 
 #if JBI_SIMD

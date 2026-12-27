@@ -695,10 +695,10 @@ void apply_hfill(uint base, int y, int x0)
 // The scaled record at word base on row y, over px.
 void apply_scaled(uint base, uint kind, int y, int x0)
 {
-    if (kind == KIND_FILL)
-        apply_hfill(base, y, x0);
-    else if (kind == KIND_TRI)
+    if (kind == KIND_TRI)
         apply_htri(base, y, x0);
+    else if (kind == KIND_FILL)
+        apply_hfill(base, y, x0);
     else if (kind == KIND_RECT)
         draw_hrect(base, y, x0);
     else if (kind == KIND_LINE)

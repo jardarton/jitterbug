@@ -1104,14 +1104,14 @@ void apply(uint base, int y, int x0)
 #ifdef JB_SCALED
     apply_scaled(base, kind, y, x0);
 #else
-    if (kind == KIND_FILL)
+    if (kind == KIND_TRI)
+        apply_tri(base, y, x0);
+    else if (kind == KIND_FILL)
         apply_fill(base, y, x0);
     else if (kind == KIND_RECT)
         draw_rect(base, y, x0);
     else if (kind == KIND_LINE)
         draw_line(base, y, x0);
-    else
-        apply_tri(base, y, x0);
 #endif
 }
 

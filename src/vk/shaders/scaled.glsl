@@ -229,6 +229,26 @@ void plain_pixel(uint base, uint i, int r, int g, int b, uint u, uint v, uint td
     }
     px_set(i, p | set_mask);
 }
+
+// Two calls with a constant choice keep the scale test outside
+// the loop. The clamped value is nonnegative and below 256 * n.
+void plain_affine(uint base, int x0, int lo, int hi, uint q[5], uint step[5],
+                  int low[5], int high[5], uint tdepth, uint set_mask, bool power)
+{
+    int shift = findLSB(pc.n);
+
+    for (int x = lo; x < hi; ++x) {
+        int val[5];
+
+        for (uint k = 0u; k < 5u; ++k) {
+            int c = clamp(int(q[k]) >> 16, low[k], high[k]);
+            val[k] = power ? c >> shift : div_n(c);
+            q[k] += step[k];
+        }
+        plain_pixel(base, uint(x - x0), val[0], val[1], val[2], uint(val[3]), uint(val[4]),
+                    tdepth, set_mask);
+    }
+}
 #endif
 
 // Wide affine and perspective values e[] (r, g, b, u, v). Short
@@ -406,16 +426,10 @@ void apply_htri(uint base, int y, int x0)
     }
 #ifndef JB_DEPTH_EXPORT
     if (plain_gouraud(mode, tdepth)) {
-        for (int x = lo; x < hi; ++x) {
-            int val[5];
-
-            for (uint k = 0u; k < 5u; ++k) {
-                val[k] = div_n(clamp(int(q[k]) >> 16, low[k], high[k]));
-                q[k] += step[k];
-            }
-            plain_pixel(base, uint(x - x0), val[0], val[1], val[2], uint(val[3]), uint(val[4]),
-                        tdepth, set_mask);
-        }
+        if ((n & (n - 1)) == 0)
+            plain_affine(base, x0, lo, hi, q, step, low, high, tdepth, set_mask, true);
+        else
+            plain_affine(base, x0, lo, hi, q, step, low, high, tdepth, set_mask, false);
         return;
     }
 #endif

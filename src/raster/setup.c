@@ -190,11 +190,6 @@ static inline i64 floor_div64(i64 n, i64 d) /* d > 0 */
     return (n % d != 0 && n < 0) ? q - 1 : q;
 }
 
-static inline i64 ceil_div64(i64 n, i64 d) /* d > 0 */
-{
-    return -floor_div64(-n, d);
-}
-
 /* The draw state every record starts with. textured: the texture source
    and depth are the primitive's (else none). The bounds and mode are the
    builder's. */
@@ -556,8 +551,8 @@ static jbi_w128 hstep(i64 g, int n)
 static inline i64 htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n, i64 X[3], i64 Y[3])
 {
     const jbi_vertex *v = p->u.tri.v;
-    int top, mid, bot, i;
-    i64 area, cross, minx, maxx, x0, x1, y0, y1;
+    int i, minx, maxx, x0, x1, y0, y1;
+    i64 area, cross;
 
     if (p->flags & JBI_F_NO_SCALED)
         return 0; /* drawn in the 1x pass only (prim.h) */
@@ -571,31 +566,24 @@ static inline i64 htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n, i64 X[3]
     if (area == 0)
         return 0;
 
-    top = 0;
-    mid = 1;
-    bot = 2;
-    if (Y[mid] < Y[top]) {
-        i = top; top = mid; mid = i;
-    }
-    if (Y[bot] < Y[top]) {
-        i = top; top = bot; bot = i;
-    }
-    if (Y[bot] < Y[mid]) {
-        i = mid; mid = bot; bot = i;
-    }
-    if (Y[top] == Y[bot])
-        return 0;
-    /* Rows from the first at or below the top vertex to the last above the
-       bottom one, and columns likewise from the least X to the greatest,
-       in the clip: as at 1x these clip each row as the window does. */
-    minx = X[0] < X[1] ? X[0] : X[1];
-    minx = X[2] < minx ? X[2] : minx;
-    maxx = X[0] > X[1] ? X[0] : X[1];
-    maxx = X[2] > maxx ? X[2] : maxx;
-    y0 = ceil_div64(Y[top], 256);
-    y1 = ceil_div64(Y[bot], 256) - 1;
-    x0 = ceil_div64(minx, 256);
-    x1 = ceil_div64(maxx, 256) - 1;
+    /* Even at 8x the coordinates have magnitude below 2^23
+       (the bounds above). Their products still need 64 bits. */
+    point top = {(int)X[0], (int)Y[0]}, mid = {(int)X[1], (int)Y[1]};
+    point bot = {(int)X[2], (int)Y[2]};
+
+    minx = top.x < mid.x ? top.x : mid.x;
+    minx = bot.x < minx ? bot.x : minx;
+    maxx = top.x > mid.x ? top.x : mid.x;
+    maxx = bot.x > maxx ? bot.x : maxx;
+    order_y(&top, &mid);
+    order_y(&top, &bot);
+    order_y(&mid, &bot);
+    /* ceil(q / 256) = floor((q + 255) / 256) for both signs.
+       Exclude the bottom and right edges, then clip as at 1x. */
+    y0 = (int)jbi_w_sar64(top.y + 255, 8);
+    y1 = (int)jbi_w_sar64(bot.y + 255, 8) - 1;
+    x0 = (int)jbi_w_sar64(minx + 255, 8);
+    x1 = (int)jbi_w_sar64(maxx + 255, 8) - 1;
     if (y0 < p->clip_y0 * n)
         y0 = p->clip_y0 * n;
     if (y1 > (p->clip_y1 + 1) * n - 1)
@@ -607,20 +595,20 @@ static inline i64 htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n, i64 X[3]
     if (y0 > y1 || x0 > x1)
         return 0;
 
-    r->d.x0 = (int32_t)x0;
-    r->d.y0 = (int32_t)y0;
-    r->d.x1 = (int32_t)x1;
-    r->d.y1 = (int32_t)y1;
+    r->d.x0 = x0;
+    r->d.y0 = y0;
+    r->d.x1 = x1;
+    r->d.y1 = y1;
 
     r->ax = (int32_t)X[0];
     r->ay = (int32_t)Y[0];
-    r->tx = (int32_t)X[top];
-    r->ty = (int32_t)Y[top];
-    r->mx = (int32_t)X[mid];
-    r->my = (int32_t)Y[mid];
-    r->bx = (int32_t)X[bot];
-    r->by = (int32_t)Y[bot];
-    cross = (X[mid] - X[top]) * (Y[bot] - Y[top]) - (X[bot] - X[top]) * (Y[mid] - Y[top]);
+    r->tx = top.x;
+    r->ty = top.y;
+    r->mx = mid.x;
+    r->my = mid.y;
+    r->bx = bot.x;
+    r->by = bot.y;
+    cross = (i64)(mid.x - top.x) * (bot.y - top.y) - (i64)(bot.x - top.x) * (mid.y - top.y);
     r->cross = cross < 0 ? -1 : cross > 0;
     r->n = n;
     r->pad = 0;

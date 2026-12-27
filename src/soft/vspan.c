@@ -1406,12 +1406,15 @@ int jbi_vspan_persp_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_
        rows when depth needs clipping or a separate interpolation. */
     if (zplane ? c->persp != wide_run_z || d->x1 >= c->zw : c->persp != wide_run64)
         return 0;
-    /* Short rows leave many shading lanes empty. For long ones
-       keep the endpoint reuse of the horizontal batches. */
+    /* Short rows leave many shading lanes empty. With just one
+       lighting plane the groups remain cheaper for wider triangles.
+       Keep horizontal endpoint reuse above the crossover. */
     if (pp->count == 5 && !c->check_mask && !(c->tpx & 1) &&
         __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma")) {
+        int segments = c->plane.neutral ? 32 : 16;
+
         if ((c->shade == wide_shade_11000 || c->shade == wide_shade_11001) &&
-            (c->depth == 4 || c->depth == 8) && d->x1 - d->x0 < 16 * pp->span) {
+            (c->depth == 4 || c->depth == 8) && d->x1 - d->x0 < segments * pp->span) {
             draw_groups(c, pp, r, h, rows, c->shade == wide_shade_11001, zplane);
             return 1;
         }

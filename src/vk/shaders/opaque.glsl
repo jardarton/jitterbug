@@ -143,12 +143,12 @@ void opaque_persp(uint base, int y, int x0, int xl, int xr, int lo, int hi)
 
 void main()
 {
-    uint head = pc.bins + gl_WorkGroupID.x * 3u;
+    uint head = pc.bins + gl_WorkGroupID.y * 3u;
     uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
     // As in tiled_dispatch: four or eight affine pixels, sixteen perspective.
     bool persp = pc.row0 != 0u;
     int part = persp ? 16 : SCALED ? 8 : 4;
-    uint at = (gl_WorkGroupID.y * GROUP + gl_LocalInvocationID.x) * uint(part);
+    uint at = (gl_WorkGroupID.x * GROUP + gl_LocalInvocationID.x) * uint(part);
     int y = int(((b >> 8u) << pc.shift) + (at >> pc.shift));
     int x0 = int(((b & 255u) << pc.shift) + (at & ((1u << pc.shift) - 1u)));
     px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);

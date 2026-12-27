@@ -255,7 +255,7 @@ _Static_assert((JBI_VRAM_W >> BIN_SHIFT_1X) <= JBI_VK_BIN_COLS &&
                "a plane's bins fit jbi_vk_bins");
 _Static_assert(JBI_VK_BINS <= 32768,
                "a bin's id fits bin_used and bin_ents, and a pass's bins are a dispatch's "
-               "workgroups: loader.c checks maxComputeWorkGroupCount[0]");
+               "workgroups: loader.c checks maxComputeWorkGroupCount[1]");
 /* One primitive's records alone, on every bin of both passes, always fit
    a dispatch. */
 _Static_assert((PRIM_WORDS_Z + (BINS_1X + BINS_SCALED) * (HEAD_WORDS + 1)) * 4 <= JBI_VK_CHUNK,
@@ -1955,11 +1955,7 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
                            uint32_t nheads, int opaque, int narrow)
 {
     uint32_t push[DRAW_WORDS], n = scaled ? (uint32_t)s->scale : 1;
-    int shift = jbi_vk_bin_shift((int)n);
-    /* Match PART_SHIFT in draw.comp. Depth export uses eight
-       pixels per invocation even with shared perspective rows. */
-    int longer = scaled && persp && jbi_vk_px_shared(&s->dev, s->px_shared) &&
-                 depth_zw(s, scaled) == 0;
+    int shift = jbi_vk_bin_shift((int)n), pipe, adjust;
 
     push[0] = recs;
     push[1] = heads;
@@ -1976,21 +1972,23 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
     if (opaque) {
         /* opaque.glsl: four dithered or eight scaled affine pixels,
            sixteen for either perspective loop. */
-        int pipe = scaled ? JBI_VK_PIPE_OPAQUE : JBI_VK_PIPE_OPAQUE_1X;
-        int adjust = persp ? 1 : scaled ? 0 : -1;
-
+        pipe = scaled ? JBI_VK_PIPE_OPAQUE : JBI_VK_PIPE_OPAQUE_1X;
+        adjust = persp ? 1 : scaled ? 0 : -1;
         s->persp_dispatches += persp != 0;
         push[6] = (uint32_t)persp;
-        jbi_vk_dispatch(s, pipe, push, sizeof push, nheads,
-                        1u << (2 * shift - GROUP_PIXELS_SHIFT - adjust));
-        return;
+    } else {
+        /* Match PART_SHIFT in draw.comp. Depth export uses eight
+           pixels per invocation even with shared perspective rows. */
+        adjust = scaled && persp && jbi_vk_px_shared(&s->dev, s->px_shared) &&
+                 depth_zw(s, scaled) == 0;
+        pipe = draw_pipe(s, scaled, persp, 0);
+        if (persp && narrow)
+            pipe = scaled ? JBI_VK_PIPE_NARROW_SCALED : JBI_VK_PIPE_NARROW_1X;
     }
-    int pipe = draw_pipe(s, scaled, persp, 0);
-
-    if (persp && narrow)
-        pipe = scaled ? JBI_VK_PIPE_NARROW_SCALED : JBI_VK_PIPE_NARROW_1X;
-    jbi_vk_dispatch(s, pipe, push, sizeof push, nheads,
-                    1u << (2 * shift - GROUP_PIXELS_SHIFT - longer));
+    /* Groups adjacent in x share the bin's header, list and records.
+       No particular execution order is required. */
+    jbi_vk_dispatch(s, pipe, push, sizeof push, 1u << (2 * shift - GROUP_PIXELS_SHIFT - adjust),
+                    nheads);
 }
 
 /* A pass's bins with entries in the chunk forgotten, their counts 0. */

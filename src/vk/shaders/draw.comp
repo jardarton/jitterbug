@@ -15,8 +15,8 @@
 // of its pixels a side (32 to 128). Each workgroup of 32 invocations
 // covers 32 * PART pixels, one part of a row per invocation. With p
 // parts a row (a power of two), invocation i of workgroup (x, y) owns
-// PART pixels from column PART (i & (p - 1)) of row y (32 / p) + i / p
-// in the bin at header x. It loads the part, and writes back the words
+// PART pixels from column PART (i & (p - 1)) of row x (32 / p) + i / p
+// in the bin at header y. It loads the part, and writes back the words
 // that changed (all words when a fill gave them their initial values).
 // Adjacent invocations share a 32-pixel interval of the row for
 // triangles, rectangles and lines (PX_SHARED, row_part). In 32-wide
@@ -1182,11 +1182,11 @@ void main()
     }
 #endif
 
-    uint head = pc.bins + gl_WorkGroupID.x * 3u;
+    uint head = pc.bins + gl_WorkGroupID.y * 3u;
     uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
     uint ps = pc.shift - PART_SHIFT; // a bin's row is 1 << ps parts
     uint group_rows = 1u << (GROUP_SHIFT - ps);
-    uint top = ((b >> 8u) << pc.shift) + gl_WorkGroupID.y * group_rows;
+    uint top = ((b >> 8u) << pc.shift) + gl_WorkGroupID.x * group_rows;
     int y = int(top + (lid >> ps));
     int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << PART_SHIFT));
     uint words[PART / 2u];

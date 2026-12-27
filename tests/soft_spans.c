@@ -214,7 +214,8 @@ static int run(int n, int count, const uint16_t *vram1x)
 
     int short_rows = (n == 1 ? 17 : 33) * 32;
 
-    for (t = 0; t < count + extra + short_rows + 768 && failures < 10; ++t) {
+    int direct = count + extra + short_rows + 768;
+    for (t = 0; t < direct + (n > 1 ? 192 : 0) && failures < 10; ++t) {
         int wide = next() % 16 == 0;
         int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
         int x = next() % 3 == 0   ? JBI_VRAM_W - w
@@ -230,7 +231,21 @@ static int run(int n, int count, const uint16_t *vram1x)
         int trial = t - count - extra;
         int groups = n > 1 && t >= count && trial < 0 && (t % 4 == 0);
 
-        if (trial >= short_rows) {
+        if (t >= direct) {
+            /* The last 64 by 32 words of the page, replicated at
+               every scale, including the very last VRAM word. */
+            if (t == direct)
+                for (int j = 480 * n; j < 512 * n; ++j)
+                    for (int a = 960 * n; a < s.width; ++a) {
+                        size_t dst = (size_t)j * s.width + a;
+
+                        s.pix[0][dst] = s.pix[1][dst] = vram1x[j / n * JBI_VRAM_W + a / n];
+                    }
+            w = (t & 2) ? range(1, 32) : range(130, 330);
+            h = range(1, 5);
+            x = range(0, 300);
+            y = range(1, 205);
+        } else if (trial >= short_rows) {
             /* Several rows of short perspective segments in one
                vector, with a partial last group. Include the last
                possible destination word, varying dither phases and
@@ -265,7 +280,31 @@ static int run(int n, int count, const uint16_t *vram1x)
             rows.index = range(0, rows.count - 1);
         }
         random_state(&p, x, y, w, h);
-        if (trial >= 0) {
+        if (t >= direct) {
+            span = 8;
+            random_tri(&p, x, y, w, h, 1);
+            p.depth = 15;
+            p.flags = (uint8_t)(JBI_F_GOURAUD | JBI_F_TEXTURED | (t & 1 ? JBI_F_PERSP : 0) |
+                                (t & 4 ? JBI_F_SEMI : 0) | (p.flags & JBI_F_DEPTH));
+            p.tex.tpx = 960;
+            p.tex.tpy = 256;
+            p.tex.and_x = 63;
+            p.tex.and_y = 31;
+            p.tex.or_x = 0;
+            p.tex.or_y = 224;
+            p.tex.clut = NULL;
+            for (int a = 0; a < 3; ++a) {
+                jbi_vertex *v = &p.u.tri.v[a];
+
+                v->x = a == 1 ? x + w + 10 : x - 10;
+                v->y = a == 2 ? y + h + 10 : y - 2;
+                p.u.tri.qx[a] = v->x * 256;
+                p.u.tri.qy[a] = v->y * 256;
+                p.u.tri.z[a] = range(512, 8191);
+                if (t & 8)
+                    p.u.tri.pattr[a][1] = (uint8_t)(v->v = 255);
+            }
+        } else if (trial >= 0) {
             int grouped = trial >= short_rows;
             int len = grouped ? w * n : 1 + trial / 32;
 
@@ -355,6 +394,7 @@ static int run(int n, int count, const uint16_t *vram1x)
                 g.palettes = palettes;
                 g.zplane = s.z[k];
                 g.zw = s.zw;
+                g.replicated = t >= direct && k == 0;
                 (k == 0 ? jbi_raster_prim_hires : jbi_raster_prim_hires_scalar)(&p, &rows, &g);
             }
         }

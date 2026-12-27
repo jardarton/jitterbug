@@ -84,23 +84,6 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_gather(const jbi_vspan *c, __m512i xy,
     return _mm512_mask_srli_epi32(tex, odd, tex, 16);
 }
 
-static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i u, __m512i v,
-                                                    __mmask32 mask, int pass)
-{
-    static const uint16_t pairs[32] = {0,  32, 1,  33, 2,  34, 3,  35, 4,  36, 5,
-                                       37, 6,  38, 7,  39, 8,  40, 9,  41, 10, 42,
-                                       11, 43, 12, 44, 13, 45, 14, 46, 15, 47};
-    unsigned n = (unsigned)c->scale;
-    __m512i x = q16_coord(u, n, c->and_u, c->or_u, c->tpx, JBI_VRAM_W, pass, c->inv);
-    __m512i y = q16_coord(v, n, c->and_v, c->or_v, c->tpy, JBI_VRAM_H, pass, c->inv);
-    __m512i pos = _mm512_loadu_si512(pairs);
-    __m512i lo = _mm512_permutex2var_epi16(x, pos, y);
-    __m512i hi = _mm512_permutex2var_epi16(x, _mm512_add_epi16(pos, _mm512_set1_epi16(16)), y);
-
-    return low_words(q16_gather(c, lo, (__mmask16)mask),
-                     q16_gather(c, hi, (__mmask16)(mask >> 16)));
-}
-
 /* Each contiguous group of 32 direct texels on an aligned
    page lies in a single 32x32 tile. Loading that group cannot
    touch a tile outside the reads of a covered pixel. */
@@ -162,6 +145,31 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, 
         return _mm512_permutexvar_epi16(id, _mm512_broadcast_i64x4(palette));
     }
     return reg_palette(c, id);
+}
+
+static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i u, __m512i v,
+                                                    __mmask32 mask, int pass)
+{
+    static const uint16_t pairs[32] = {0,  32, 1,  33, 2,  34, 3,  35, 4,  36, 5,
+                                       37, 6,  38, 7,  39, 8,  40, 9,  41, 10, 42,
+                                       11, 43, 12, 44, 13, 45, 14, 46, 15, 47};
+    /* The coordinates are already in sub-texels. For an unchanged
+       page, discard the fractional part with the exact reciprocal
+       (subtexels8) before applying the ordinary texture window. */
+    if (c->replicated) {
+        __m512i inv = _mm512_broadcast_i32x4(c->inv);
+
+        return q16_texels(c, _mm512_mulhi_epu16(u, inv), _mm512_mulhi_epu16(v, inv), mask, 15, 0);
+    }
+    unsigned n = (unsigned)c->scale;
+    __m512i x = q16_coord(u, n, c->and_u, c->or_u, c->tpx, JBI_VRAM_W, pass, c->inv);
+    __m512i y = q16_coord(v, n, c->and_v, c->or_v, c->tpy, JBI_VRAM_H, pass, c->inv);
+    __m512i pos = _mm512_loadu_si512(pairs);
+    __m512i lo = _mm512_permutex2var_epi16(x, pos, y);
+    __m512i hi = _mm512_permutex2var_epi16(x, _mm512_add_epi16(pos, _mm512_set1_epi16(16)), y);
+
+    return low_words(q16_gather(c, lo, (__mmask16)mask),
+                     q16_gather(c, hi, (__mmask16)(mask >> 16)));
 }
 
 /* At most sixteen pixels in a short row. Only one set of

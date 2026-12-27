@@ -360,6 +360,21 @@ typedef struct {
     const unsigned char *visible;
 } FlushJob;
 
+/* A direct texture whose whole window is still replicated. Only
+   used in a scaled pass with no feedback and no writable 1x view. */
+static int replicated(const jbi_soft *s, const jbi_draw_box *box)
+{
+    const jbi_tiles *different = &s->scaled->different;
+    int y0 = box->y0 >> JBI_TILE_SHIFT, y1 = (box->y1 - 1) >> JBI_TILE_SHIFT;
+    uint32_t left = UINT32_MAX << (box->x0 >> JBI_TILE_SHIFT);
+    uint32_t right = UINT32_MAX >> (31 - ((box->x1 - 1) >> JBI_TILE_SHIFT));
+
+    for (int y = y0; y <= y1; ++y)
+        if (different->row[y] & left & right)
+            return 0;
+    return 1;
+}
+
 /* Does any of the rows [y0, y1] belong to rs? */
 static int rows_touch(const jbi_rows *rs, int y0, int y1)
 {
@@ -374,6 +389,7 @@ static void run_worker(void *ctx, int index)
     const jbi_soft *s = job->s;
     jbi_rows lo = {BAND_SHIFT, job->bands, index};
     jbi_rows hi = {BAND_SHIFT, job->bands, index};
+    jbi_hires target = s->hires;
     int n = s->scale, i, next = 0;
 
     for (i = 0; i < job->count; ++i) {
@@ -404,8 +420,14 @@ static void run_worker(void *ctx, int index)
             rows_touch(&lo, p->row0, p->row1))
             jbi_raster_prim(p, &lo, job->target);
         if (job->mode != LOW && s->hvram != NULL &&
-            rows_touch(&hi, p->row0 * n, p->row1 * n + n - 1))
-            jbi_raster_prim_hires(p, &hi, &s->hires);
+            rows_touch(&hi, p->row0 * n, p->row1 * n + n - 1)) {
+            jbi_draw_box tex;
+
+            target.replicated = job->mode == HIGH && p->kind == JBI_PRIM_TRI && p->depth == 15 &&
+                                (p->flags & JBI_F_TEXTURED) && jbi_direct_box(&tex, &p->tex) &&
+                                replicated(s, &tex);
+            jbi_raster_prim_hires(p, &hi, &target);
+        }
     }
 }
 
@@ -503,21 +525,6 @@ static int keep_low(jbi_soft *s, int *candidates)
     if (!jbi_box_inside(&box))
         return 0;
     jbi_low_append(&a->low, &box, &s->policy, s->queued, JBI_SOFT_RUNS);
-    return 1;
-}
-
-/* A direct texture whose whole window is still replicated. Only
-   used in a scaled pass with no feedback and no writable 1x view. */
-static int replicated(const jbi_soft *s, const jbi_draw_box *box)
-{
-    const jbi_tiles *different = &s->scaled->different;
-    int y0 = box->y0 >> JBI_TILE_SHIFT, y1 = (box->y1 - 1) >> JBI_TILE_SHIFT;
-    uint32_t left = UINT32_MAX << (box->x0 >> JBI_TILE_SHIFT);
-    uint32_t right = UINT32_MAX >> (31 - ((box->x1 - 1) >> JBI_TILE_SHIFT));
-
-    for (int y = y0; y <= y1; ++y)
-        if (different->row[y] & left & right)
-            return 0;
     return 1;
 }
 

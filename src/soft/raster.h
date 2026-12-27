@@ -74,6 +74,9 @@ typedef struct jbi_hires {
     /* As jbi_target's: zw scaled pixels a row, 512N rows. */
     uint32_t *zplane;
     int zw;
+    /* This triangle's direct texture is replicated in the scaled
+       plane. Its 1x pixels are available and identical. */
+    int replicated;
 } jbi_hires;
 
 /* 1x pass (raster.c): exactly the console's rasterisation. */

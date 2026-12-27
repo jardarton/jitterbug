@@ -86,6 +86,7 @@ struct jbi_vspan {
     const uint8_t *dither_col; /* scaled: jbi_hires's */
     int zw;                    /* the depth plane's width */
     uint32_t zval;
+    int replicated; /* 15-bit texture can be read from page at 1x */
 };
 
 /*

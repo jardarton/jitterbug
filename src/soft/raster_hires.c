@@ -861,6 +861,7 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
     if ((!t.persp || jbi_vspan_persp_ok(r->persp.span)) &&
         jbi_vspan_setup(&vec, &r->d, h->pix, h->scale, h->vram, h->palettes, h->dither_col, h->zw,
                         s.zval)) {
+        vec.replicated = h->replicated;
         if (!t.persp && !t.wide && (mode & JBI_RM_Q16) &&
             jbi_vspan_triangle(&vec, NULL, r, rows, t.zplane)) {
             if (t.zr)

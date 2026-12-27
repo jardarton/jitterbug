@@ -811,6 +811,7 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
     c->dither_col = dither_col;
     c->zw = zw;
     c->zval = zval;
+    c->replicated = 0;
     if (d->depth != 0) {
         c->tpx = (uint32_t)d->tpx;
         c->tpx_lanes = jbi_v16_set1(d->tpx);

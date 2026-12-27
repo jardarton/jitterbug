@@ -12,7 +12,7 @@
  *   - Colours pushed to the RGB FIFO are MAC1..3 >> 4 saturated to 0..255,
  *     with the CODE byte from RGBC.
  *   - RTPS/RTPT divide H by SZ3 with the hardware's Newton-Raphson
- *     reciprocal (unr_table) and saturate the quotient to 0x1ffff.
+ *     reciprocal (divide.h) and saturate the quotient to 0x1ffff.
  *
  * With a precise table that is enabled (jbi_gte_set_precise), RTPS/RTPT
  * also record each projected vertex's unrounded screen position for
@@ -25,6 +25,7 @@
 #include "geom/gte.h"
 
 #include "core/compiler.h"
+#include "geom/divide.h"
 
 #include <stddef.h>
 
@@ -38,17 +39,6 @@ typedef uint32_t u32;
 #define C (g->ctrl)
 /* FLAG bits raised by the current command. */
 #define flag (g->flag)
-
-/* The reciprocal seed table: entry i is max(0, (0x40000 / (i + 0x100) + 1)
-   / 2 - 0x101), for i = 0..0x100, expanded at compile time. */
-#define UNR_V(i) ((0x40000 / ((i) + 0x100) + 1) / 2 - 0x101)
-#define UNR(i) (UNR_V(i) > 0 ? UNR_V(i) : 0)
-#define UNR4(i) UNR(i), UNR((i) + 1), UNR((i) + 2), UNR((i) + 3)
-#define UNR16(i) UNR4(i), UNR4((i) + 4), UNR4((i) + 8), UNR4((i) + 12)
-#define UNR64(i) UNR16(i), UNR16((i) + 16), UNR16((i) + 32), UNR16((i) + 48)
-static const unsigned char unr_table[0x101] = {
-    UNR64(0), UNR64(64), UNR64(128), UNR64(192), UNR(256),
-};
 
 static inline s32 lo16(u32 v) { return (short)v; }
 static inline s32 hi16(u32 v) { return (short)(v >> 16); }
@@ -252,9 +242,6 @@ static JBI_ALWAYS_INLINE void transform(jbi_gte *g, int base, const s32 *t, cons
 
 u32 jbi_gte_divide(u32 h, u32 sz, int *overflow)
 {
-    u32 z, n, d, u;
-    u64 q;
-
     h &= 0xffff;
     sz &= 0xffff;
     if (!(h < sz * 2)) {
@@ -262,14 +249,7 @@ u32 jbi_gte_divide(u32 h, u32 sz, int *overflow)
         return 0x1ffff;
     }
     *overflow = 0;
-    z = (u32)jbi_clz32(sz) - 16;
-    n = h << z;
-    d = sz << z;
-    u = unr_table[(d - 0x7fc0) >> 7] + 0x101u;
-    d = (0x2000080u - d * u) >> 8;
-    d = (0x0000080u + d * u) >> 8;
-    q = ((u64)n * d + 0x8000u) >> 16;
-    return q > 0x1ffff ? 0x1ffff : (u32)q;
+    return jbi_gte_quotient(h, sz);
 }
 
 static u32 divide(jbi_gte *g, u32 h, u32 sz)

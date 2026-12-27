@@ -22,6 +22,7 @@
 
 #include "core/compiler.h"
 #include "core/printf.h"
+#include "geom/divide.h"
 #include "geom/fmath.h"
 
 typedef int64_t s64;
@@ -1515,7 +1516,6 @@ static JBI_ALWAYS_INLINE void place_gte(const jbi_geom_draw *d, int gx, int gy, 
     s64 z = d->tr12[2] + (s64)m[2][0] * gx + (s64)m[2][1] * gy + (s64)m[2][2] * gz;
     s64 ix = x >> 12, iy = y >> 12, sz = z >> 12, q, X, Y;
     int32_t sx, sy;
-    int overflow;
     double k, bx, by;
 
     t->p[0] = (double)x;
@@ -1525,7 +1525,7 @@ static JBI_ALWAYS_INLINE void place_gte(const jbi_geom_draw *d, int gx, int gy, 
     t->exact = 0;
     if (!place_inside(d, t->p) || ix < -32768 || ix > 32767 || iy < -32768 || iy > 32767)
         return;
-    q = jbi_gte_divide((uint32_t)d->r.h, (uint32_t)sz, &overflow);
+    q = jbi_gte_quotient((uint32_t)d->r.h, (uint32_t)sz);
     X = ix * q + d->r.ofx;
     Y = iy * q + d->r.ofy;
     if (X >> 16 < -1024 || X >> 16 > 1023 || Y >> 16 < -1024 || Y >> 16 > 1023)

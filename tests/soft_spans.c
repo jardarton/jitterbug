@@ -211,7 +211,9 @@ static int run(int n, int count, const uint16_t *vram1x)
 
     int extra = n <= 3 ? 3000 : 500;
 
-    for (t = 0; t < count + extra && failures < 10; ++t) {
+    int short_rows = (n == 1 ? 17 : 33) * 32;
+
+    for (t = 0; t < count + extra + short_rows && failures < 10; ++t) {
         int wide = next() % 16 == 0;
         int w = wide ? range(100, 400) : range(1, 28), h = range(1, wide ? 6 : 24);
         int x = next() % 3 == 0   ? JBI_VRAM_W - w
@@ -224,9 +226,18 @@ static int run(int n, int count, const uint16_t *vram1x)
 
         /* Complete groups of eight scaled segments, often clipped in
            the middle of a group by the right edge of the depth plane. */
-        int groups = n > 1 && t >= count && (t % 4 == 0);
+        int trial = t - count - extra;
+        int groups = n > 1 && t >= count && trial < 0 && (t % 4 == 0);
 
-        if (groups) {
+        if (trial >= 0) {
+            /* Every length through four segments, then the first
+               length outside. The right edge is vertical, just
+               inside the last covered pixel at fractional scales. */
+            w = (1 + trial / 32 + n - 1) / n;
+            h = 1;
+            x = (trial & 16) ? 517 - range(1, w) : JBI_VRAM_W - w;
+            y = range(1, 249);
+        } else if (groups) {
             w = range(200, 400);
             h = range(1, 4);
             x = 517 - range(1, w);
@@ -238,7 +249,35 @@ static int run(int n, int count, const uint16_t *vram1x)
             rows.index = range(0, rows.count - 1);
         }
         random_state(&p, x, y, w, h);
-        if (t >= count) {
+        if (trial >= 0) {
+            int len = 1 + trial / 32;
+
+            span = n == 1 ? 4 : 8;
+            rows = (jbi_rows){4, 1, 0};
+            p.kind = JBI_PRIM_TRI;
+            p.flags = JBI_F_GOURAUD | JBI_F_TEXTURED | JBI_F_PERSP | JBI_F_DEPTH;
+            p.depth = (trial & 1) ? 4 : 8;
+            p.dither = (trial >> 1) & 1;
+            p.check_mask = (trial >> 2) & 1;
+            p.tex.tpx = 960;
+            p.tex.tpy = 256;
+            p.tex.clut = palettes + 512 - (1 << p.depth);
+            p.tex.and_x = p.tex.and_y = 255;
+            p.tex.or_x = p.tex.or_y = 0;
+            p.zmode = (trial & 8) ? JBI_Z_VERTS : JBI_Z_NONE;
+            p.zexp = 8;
+            for (int j = 0; j < 3; ++j) {
+                jbi_vertex *v = &p.u.tri.v[j];
+
+                v->x = j ? x + w : x - 64;
+                v->y = j == 2 ? y + 2 : y - 1;
+                p.u.tri.qx[j] = j ? x * 256 + len * 256 / n : v->x * 256;
+                p.u.tri.qy[j] = v->y * 256;
+                p.zq[j] = p.u.tri.z[j] = range(512, 8191);
+                for (k = 0; k < 5; ++k)
+                    p.u.tri.pattr[j][k] = (uint8_t)attr();
+            }
+        } else if (t >= count) {
             /* Same W, and ratios 2^2 and 2^16 between the W planes.
                Include clipped tails and spans crossing chunk boundaries. */
             int shift = t % 3 == 0 ? 0 : t % 3 == 1 ? 1 : 8;

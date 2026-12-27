@@ -463,6 +463,126 @@ static WIDE JBI_ALWAYS_INLINE int32_t depth_endpoint(V q)
 {
     return _mm256_extract_epi32(_mm512_cvtepi64_epi32(q), 5) - 64;
 }
+
+/* Four groups of four pixels, each in u,v,r,g,b order, become
+   sixteen u and sixteen r together, sixteen v and sixteen g, and
+   sixteen b. Only the low half of b is used. */
+typedef struct {
+    V ur, vg, b;
+} ShortPixels;
+
+static WIDE JBI_ALWAYS_INLINE ShortPixels short_pixels(const V *p)
+{
+    V ur0 = OP(unpacklo_epi64)(p[0], p[1]), vg0 = OP(unpackhi_epi64)(p[0], p[1]);
+    V ur1 = OP(unpacklo_epi64)(p[2], p[3]), vg1 = OP(unpackhi_epi64)(p[2], p[3]);
+    V ix = _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11);
+    V blue = _mm512_setr_epi64(4, 5, 12, 13, 0, 0, 0, 0);
+    ShortPixels r = {OP(permutex2var_epi64)(ur0, ix, ur1), OP(permutex2var_epi64)(vg0, ix, vg1),
+                     OP(permutex2var_epi64)(ur0, blue, ur1)};
+
+    return r;
+}
+
+/* One exact endpoint per segment after the first. A final
+   one-pixel segment keeps its start and steps by zero. As in last,
+   inv[d] = ceil(2^51 / d) for a short final step. */
+static WIDE JBI_ALWAYS_INLINE void short_segment(wide_Planes64 *p, wide_Values lo, wide_Values hi,
+                                                 V *value, V *pixels, int32_t *point, int span,
+                                                 int last, int share)
+{
+#define SHORT_INV(d) (((UINT64_C(1) << 51) - 1) / (d) + 1)
+    static const uint64_t inv[] = {
+        0, SHORT_INV(1), SHORT_INV(2), SHORT_INV(3),
+        SHORT_INV(4), SHORT_INV(5), SHORT_INV(6), SHORT_INV(7),
+    };
+#undef SHORT_INV
+    int len = last >= span ? span : last;
+    V a = OP(slli_epi64)(*value, 32 - QBITS);
+    V t = len > 0 ? wide_exact64(p, len, lo, hi, 5, !share).v[0] : *value;
+    V delta = OP(sub_epi64)(t, *value);
+    V step = last >= span ? OP(slli_epi64)(delta, 32 - QBITS - (span == 8 ? 3 : 2))
+                          : wide_last(delta, inv[len]);
+
+    *value = t;
+    if (share)
+        *point = depth_endpoint(t);
+    pixels[0] = four_pixels(a, step);
+    if (span == 8)
+        pixels[1] = four_pixels(OP(add_epi64)(a, OP(slli_epi64)(step, 2)), step);
+}
+
+/* For one to four segments, shade directly from the transposed
+   attributes. No temporary pixel rows or partial loads. */
+static WIDE JBI_ALWAYS_INLINE void short_draw(const jbi_vspan *c, const jbi_persp *pp, int y,
+                                              int x0, int x1, uint32_t *zrow, int span, int share)
+{
+    wide_Values lo = wide_limits(pp->lo, 5), hi = wide_limits(pp->hi, 5);
+    wide_Planes64 p;
+    int dithered = c->shade == wide_shade_11001;
+    int n = x1 - x0, half = n <= 16;
+    int32_t points[5];
+    __mmask32 active = UINT32_MAX >> (32 - n);
+    V pixels[8] = {ZERO}, tex, di = ZERO, cr, cg, q;
+    ShortPixels a;
+
+    wide_start64(&p, c, x0 - pp->xa, y - pp->ya, 5);
+    if (share)
+        wide_share(c, &p, &lo, &hi);
+    q = wide_exact64(&p, 0, lo, hi, 5, !share).v[0];
+    if (share)
+        points[0] = depth_endpoint(q);
+
+    /* Fixed destinations let the compiler keep the groups in
+       registers. Each span of eight supplies two adjacent groups. */
+    short_segment(&p, lo, hi, &q, pixels, points + 1, span, n - 1, share);
+    if (n > span)
+        short_segment(&p, lo, hi, &q, pixels + span / 4, points + 2, span, n - 1 - span, share);
+    if (n > 2 * span)
+        short_segment(&p, lo, hi, &q, pixels + span / 2, points + 3, span, n - 1 - 2 * span, share);
+    if (n > 3 * span)
+        short_segment(&p, lo, hi, &q, pixels + 3 * span / 4, points + 4, span, n - 1 - 3 * span,
+                      share);
+
+    a = short_pixels(pixels);
+    if (half) {
+        cr = OP(shuffle_i64x2)(a.ur, a.ur, _MM_SHUFFLE(3, 2, 3, 2));
+        cg = OP(shuffle_i64x2)(a.vg, a.vg, _MM_SHUFFLE(3, 2, 3, 2));
+    } else {
+        ShortPixels b = short_pixels(pixels + 4);
+
+        cr = OP(shuffle_i64x2)(a.ur, b.ur, _MM_SHUFFLE(3, 2, 3, 2));
+        cg = OP(shuffle_i64x2)(a.vg, b.vg, _MM_SHUFFLE(3, 2, 3, 2));
+        a.ur = OP(shuffle_i64x2)(a.ur, b.ur, _MM_SHUFFLE(1, 0, 1, 0));
+        a.vg = OP(shuffle_i64x2)(a.vg, b.vg, _MM_SHUFFLE(1, 0, 1, 0));
+        a.b = OP(shuffle_i64x2)(a.b, b.b, _MM_SHUFFLE(1, 0, 1, 0));
+    }
+    tex = c->depth == 4 ? q16_texels(c, a.ur, a.vg, active, 4, half)
+                        : q16_texels(c, a.ur, a.vg, active, 8, half);
+    if (dithered) {
+        di = wide_dither(y / c->scale, x0, span == 8);
+        if (span == 8)
+            di = wide_offsets(di, c->dither_col + x0, active);
+    }
+    wide_put(c, c->dst + (size_t)y * c->width + x0, active, zrow, x0, tex, cr, cg, a.b, di, 1, 0, 0,
+             dithered);
+    if (share)
+        wide_zpoints(c->zw, c->plane.zfrac, points, zrow, x0, x1, n, span);
+}
+
+static WIDE JBI_ALWAYS_INLINE int short_row(const jbi_vspan *c, const jbi_persp *pp, int y, int x0,
+                                            int x1, uint32_t *zrow, int share)
+{
+    /* Only ordinary opaque, paletted Gouraud rows. A custom shade
+       function (including the attribute checks) still gets the buffer. */
+    if ((unsigned)(x1 - x0 - 1) >= (unsigned)pp->span * 4 || (c->tpx & 1) || c->depth == 15 ||
+        (c->shade != wide_shade_11000 && c->shade != wide_shade_11001))
+        return 0;
+    if (pp->span == 4)
+        short_draw(c, pp, y, x0, x1, zrow, 4, share);
+    else
+        short_draw(c, pp, y, x0, x1, zrow, 8, share);
+    return 1;
+}
 #endif
 
 /* For four pixels the next store replaces the spare four lanes, or
@@ -682,6 +802,8 @@ static TARGET void NAME(run64)(const jbi_vspan *c, const jbi_persp *pp, int y, i
                                uint32_t *zrow)
 {
 #ifndef FOUR_LANES
+    if (short_row(c, pp, y, x0, x1, zrow, 0))
+        return;
     x0 = batch_start(c, pp, y, x0, x1, zrow, 0);
 #endif
     NAME(draw)(c, pp, y, x0, x1, zrow, 1);
@@ -691,6 +813,8 @@ static TARGET void NAME(run64)(const jbi_vspan *c, const jbi_persp *pp, int y, i
 static TARGET void wide_run_z(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
                               uint32_t *zrow)
 {
+    if (short_row(c, pp, y, x0, x1, zrow, 1))
+        return;
     x0 = batch_start(c, pp, y, x0, x1, zrow, 1);
     NAME(draw)(c, pp, y, x0, x1, zrow, 2);
 }

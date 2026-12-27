@@ -1942,9 +1942,10 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
 {
     uint32_t push[DRAW_WORDS], n = scaled ? (uint32_t)s->scale : 1;
     int shift = jbi_vk_bin_shift((int)n);
-    /* draw.comp's PART_SHIFT is 4 for the scaled perspective
-       pipeline with workgroup storage, 3 otherwise. */
-    int longer = scaled && persp && jbi_vk_px_shared(&s->dev, s->px_shared);
+    /* Match PART_SHIFT in draw.comp. Depth export uses eight
+       pixels per invocation even with shared perspective rows. */
+    int longer = scaled && persp && jbi_vk_px_shared(&s->dev, s->px_shared) &&
+                 depth_zw(s, scaled) == 0;
 
     push[0] = recs;
     push[1] = heads;

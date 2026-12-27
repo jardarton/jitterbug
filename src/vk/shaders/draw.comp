@@ -190,9 +190,10 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 // (a CPU device: shaders.c), each lane uses its own px and zpx.
 //
 // With workgroup storage a scaled perspective invocation can hold
-// sixteen pixels. It reuses more endpoints on a long run. Serial
-// dispatches are still cut in units of eight by draw.c.
-const uint PART_SHIFT = SCALED && PERSP && PX_SHARED ? 4u : 3u;
+// sixteen pixels to reuse more endpoints on a long run. With depth
+// export the shorter parts measured faster on radv. Serial dispatches
+// are always cut in units of eight by draw.c.
+const uint PART_SHIFT = SCALED && PERSP && PX_SHARED && !DEPTH ? 4u : 3u;
 const uint PART = 1u << PART_SHIFT;
 shared uint px_shared[PART * GROUP];
 uint px[PART];

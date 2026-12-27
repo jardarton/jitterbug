@@ -262,14 +262,14 @@
  * reasoning as their tiles. A dispatch's staging holds the records as
  * built, a header per bin with records (the bin, row << 8 | column, and
  * its entries' first and count) and the entries, each a record's word
- * offset, bin by bin in queue order. Four workgroups of 32 invocations
- * per bin listed; each invocation owns 4 words (8
- * pixels) of one row of the bin, reads them once, applies every record
- * of the bin to them in order (setup.h's
- * closed forms for coverage and colour, dithering, the mask check against
- * what it holds, the blend with it, the mask bit set) and writes back the
- * words that changed. One owner a word, so each pixel's writes come in
- * queue order without atomics or interlock; no record reaches a pixel
+ * offset, bin by bin in queue order. Each workgroup has 32 invocations,
+ * eight pixels each (four groups per bin), or sixteen in the scaled
+ * perspective pipeline with shared rows and no depth export (two groups).
+ * They load the colours once or initialise them from a covering fill.
+ * The invocations can share rows differently for each record, ordering
+ * access to shared colours and any exported depths with a barrier. Each
+ * pixel has one owner per record and each word one writer at the end.
+ * No atomics or interlock are needed. No record reaches a pixel
  * outside its bins, so bins are independent. A barrier comes before
  * every command (Synchronisation), so successive dispatches, and the
  * transfers and snapshots at which the policy ends a queue (its hazards),

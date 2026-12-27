@@ -25,7 +25,8 @@ typedef struct {
 } jbi_visibility;
 
 /* Use the caller's spare storage. The row table precedes a bitmap
-   of the scaled clip window, rounded up to whole words per row. */
+   of the scaled clip window, rounded up to whole words per row.
+   Leave a spare word for an unaligned access on the final row. */
 static inline int jbi_visibility_init(jbi_visibility *v, const jbi_draw_box *box, int n, int count,
                                       unsigned char *table, size_t space)
 {
@@ -33,13 +34,13 @@ static inline int jbi_visibility_init(jbi_visibility *v, const jbi_draw_box *box
     size_t bytes = (size_t)stride * ((box->y1 - box->y0) * n);
     size_t header = (size_t)count * sizeof(jbi_visible_rows);
 
-    if (header + bytes > space)
+    if (header + bytes + 8 > space)
         return 0;
     v->bits = table + header;
     v->x0 = box->x0 * n;
     v->y0 = box->y0 * n;
     v->stride = stride;
-    memset(v->bits, 0, bytes);
+    memset(v->bits, 0, bytes + 8);
     return 1;
 }
 
@@ -60,6 +61,15 @@ static inline uint64_t jbi_visible_word(unsigned char *p, uint64_t mask, int mar
 
 static inline int jbi_visible_span(unsigned char *row, int l, int end, int mark)
 {
+    /* At most seven leading bits in the first byte. On our
+       little-endian hosts a short span then fits in one word,
+       even across an aligned word boundary. The mask leaves
+       neighbouring bytes (including the next row) untouched. */
+    if (end - l <= 57) {
+        uint64_t mask = ((UINT64_C(1) << (end - l)) - 1) << (l & 7);
+
+        return jbi_visible_word(row + (l >> 3), mask, mark) != 0;
+    }
     int first = l >> 6, last = (end - 1) >> 6;
     uint64_t a = UINT64_MAX << (l & 63);
     uint64_t b = UINT64_MAX >> (63 - ((end - 1) & 63));

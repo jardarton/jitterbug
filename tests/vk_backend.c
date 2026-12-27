@@ -4780,7 +4780,7 @@ static void persp_cases(const jbi_prim *p, int n, int span, seg_cases *c)
 /*
  * Perspective-correct segments where a value is reused (draw.comp,
  * persp_segment: each segment's end the next one's start), against soft,
- * at 1x and at 2x, 3x, 5x and 8x, with segments of 1, 3, 4 and 8 pixels
+ * at 1x and at 2x, 3x, 5x and 8x, with segments of 1, 3, 4, 6, 8 and 12 pixels
  * (backends of their own, the same span in both passes), on four threads
  * (queued and tiled: their page apart from them), with precise vertices
  * (sub-pixel) and without above 1x (1x draws whole pixels either way):
@@ -4793,10 +4793,10 @@ static void persp_cases(const jbi_prim *p, int n, int span, seg_cases *c)
  */
 static void test_persp_segments(void)
 {
-    static const int spans[] = {1, 3, 4, 8}, scales[] = {1, 2, 3, 5, 8};
+    static const int spans[] = {1, 3, 4, 8, 6, 12}, scales[] = {1, 2, 3, 5, 8};
     jbi_backend *main_soft = soft, *main_vk = vk;
 
-    for (int s = 0; s < 4; ++s) {
+    for (size_t s = 0; s < sizeof spans / sizeof spans[0]; ++s) {
         jbi_config cfg;
         int scale, result, span = spans[s];
 

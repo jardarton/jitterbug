@@ -19,8 +19,8 @@
 // in the bin at header x. It loads the part, and writes back the words
 // that changed (all words when a fill gave them their initial values).
 // Adjacent invocations share a 32-pixel interval of the row for
-// triangles, rectangles and lines (PX_SHARED, row_part). At 1x, lanes
-// from rows outside the draw can also help with the remaining rows.
+// triangles, rectangles and lines (PX_SHARED, row_part). In 32-wide
+// bins lanes from other rows can also help with a short draw.
 // A single invocation draws each pixel of a record. Records are
 // applied in order, including semi-transparency and mask checks.
 // Texels and CLUTs come from tiles no record of the dispatch writes (the
@@ -990,15 +990,14 @@ void apply(uint base, int y, int x0)
 {
     uint kind = staging[base];
 
-#ifdef JB_SCALED
-    apply_scaled(base, kind, y, x0);
-#else
-    // In a 32-wide bin this workgroup holds eight consecutive rows.
+    // In a 32-wide bin this workgroup holds PART consecutive rows.
     // Divide its lanes between just the rows in the record, up to
     // sixteen per row. For h rows, findMSB(h - 1) + 1 is ceil(log2 h),
     // including h = 1. Thus (32 >> row_shift) >= h. Fills can wrap
-    // and have no such bounds.
-    if (PX_SHARED && !px_serial && pc.shift == 5u && kind != KIND_FILL) {
+    // and have no such bounds. In the pipeline with fixed rectangle
+    // and line parts (scaled_bounds) only triangles can share rows.
+    if (PX_SHARED && !px_serial && pc.shift == 5u &&
+        (SCALED && PERSP && DEPTH ? kind == KIND_TRI : kind != KIND_FILL)) {
         int id = int(gl_LocalInvocationID.x);
         int top = y - (id >> ROW_SHIFT);
         int first = max(top, rec_int(base, 3u));
@@ -1013,6 +1012,9 @@ void apply(uint base, int y, int x0)
         px_y = y;
         px_offset = uint((y - top) * 32 + (x0 & 31));
     }
+#ifdef JB_SCALED
+    apply_scaled(base, kind, y, x0);
+#else
     if (kind == KIND_FILL)
         apply_fill(base, y, x0);
     else if (kind == KIND_RECT)

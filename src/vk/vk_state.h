@@ -166,8 +166,6 @@ enum {
     JBI_VK_PIPE_DRAW_1X_PERSP_Z,
     JBI_VK_PIPE_DRAW_SCALED_Z,
     JBI_VK_PIPE_DRAW_SCALED_PERSP_Z,
-    JBI_VK_PIPE_OPAQUE, /* opaque.glsl, a scaled tiled pass */
-    JBI_VK_PIPE_OPAQUE_1X, /* its dithered 1x counterpart */
     JBI_VK_PIPE_NARROW_1X, /* all perspective planes fit in 64 bits */
     JBI_VK_PIPE_NARROW_SCALED,
     JBI_VK_PIPES,
@@ -313,7 +311,6 @@ struct jbi_vk {
     int pool_lo, pool_hi;
     jbi_vk_low low;
     struct {
-        jbi_tiles direct; /* unmodified opaque uploads, identical in both planes */
         uint64_t clut[JBI_VRAM_H]; /* one bit per 16 nonzero 1x entries */
         jbi_tiles palettes; /* tiles that may contain such palettes */
         int fresh, end; /* consecutive palette slots captured since the last write */
@@ -360,16 +357,9 @@ struct jbi_vk {
 /* Every possible write invalidates an upload's opacity proof.
    A tile covers two 16-colour groups on each of its rows. */
 _Static_assert(JBI_TILE_SHIFT == 5 && JBI_VRAM_W == 1024, "palette groups");
-static inline void jbi_vk_forget_direct(jbi_vk *s, const jbi_tiles *writes)
-{
-    for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        s->opaque.direct.row[r] &= ~writes->row[r];
-}
-
 static inline void jbi_vk_forget_opacity(jbi_vk *s, const jbi_tiles *writes)
 {
     s->opaque.fresh = s->opaque.end = 0;
-    jbi_vk_forget_direct(s, writes);
     for (int r = 0; r < JBI_TILE_ROWS; ++r) {
         uint32_t hit = writes->row[r] & s->opaque.palettes.row[r];
 

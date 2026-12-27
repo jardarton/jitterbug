@@ -197,14 +197,6 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i 
     static const uint16_t pairs[32] = {0,  32, 1,  33, 2,  34, 3,  35, 4,  36, 5,
                                        37, 6,  38, 7,  39, 8,  40, 9,  41, 10, 42,
                                        11, 43, 12, 44, 13, 45, 14, 46, 15, 47};
-    /* The coordinates are already in sub-texels. For an unchanged
-       page, discard the fractional part with the exact reciprocal
-       (subtexels8) before applying the ordinary texture window. */
-    if (c->replicated) {
-        __m512i inv = _mm512_broadcast_i32x4(c->inv);
-
-        return q16_texels(c, _mm512_mulhi_epu16(u, inv), _mm512_mulhi_epu16(v, inv), mask, 15, 0);
-    }
     unsigned n = (unsigned)c->scale;
     __m512i x = q16_coord(u, n, c->and_u, c->or_u, c->tpx, JBI_VRAM_W, pass, c->inv);
     __m512i y = q16_coord(v, n, c->and_v, c->or_v, c->tpy, JBI_VRAM_H, pass, c->inv);

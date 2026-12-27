@@ -393,21 +393,6 @@ typedef struct {
     int bands; /* workers sharing the rows: s->threads, or 1 */
 } FlushJob;
 
-/* A direct texture whose whole window is still replicated. Only
-   used in a scaled pass with no feedback and no writable 1x view. */
-static int replicated(const jbi_soft *s, const jbi_draw_box *box)
-{
-    const jbi_tiles *different = &s->scaled->different;
-    int y0 = box->y0 >> JBI_TILE_SHIFT, y1 = (box->y1 - 1) >> JBI_TILE_SHIFT;
-    uint32_t left = UINT32_MAX << (box->x0 >> JBI_TILE_SHIFT);
-    uint32_t right = UINT32_MAX >> (31 - ((box->x1 - 1) >> JBI_TILE_SHIFT));
-
-    for (int y = y0; y <= y1; ++y)
-        if (different->row[y] & left & right)
-            return 0;
-    return 1;
-}
-
 static void run_worker(void *ctx, int index)
 {
     const FlushJob *job = ctx;
@@ -430,11 +415,8 @@ static void run_worker(void *ctx, int index)
             jbi_rows_touch(&lo, p->row0, p->row1))
             jbi_raster_prim(p, &lo, job->target);
         if (job->mode != LOW && s->hvram != NULL) {
-            jbi_draw_box tex;
-
             /* The visibility walk already checked ownership and clipped
-               each triangle to this job's bands. Repeat images above
-               still need the complete draw. */
+               each triangle to this job's bands. */
             if (visible && p->kind == JBI_PRIM_TRI) {
                 jbi_visible_rows r;
 
@@ -446,9 +428,6 @@ static void run_worker(void *ctx, int index)
             } else if (!jbi_rows_touch(&hi, p->row0 * n, p->row1 * n + n - 1)) {
                 continue;
             }
-            target.replicated = job->mode == HIGH && p->kind == JBI_PRIM_TRI && p->depth == 15 &&
-                                (p->flags & JBI_F_TEXTURED) && jbi_direct_box(&tex, &p->tex) &&
-                                replicated(s, &tex);
             jbi_raster_prim_hires(p, &hi, &target);
         }
     }
@@ -544,12 +523,6 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
 {
     assert(s->queued == e->count);
     save_tiles(s, e->tiles, e->tiles_1x);
-    if (s->scaled) {
-        /* Include both passes before either runs. A deferred 1x
-           write must already be accounted for in the scaled pass. */
-        for (int r = 0; r < JBI_TILE_ROWS; ++r)
-            s->scaled->different.row[r] |= e->tiles->row[r];
-    }
     if (s->scaled && s->scaled->low.kept)
         jbi_low_replace(&s->scaled->low, jbi_soft_entry(s, s->head));
     /* Read/write overlap includes self-sampling, even on one thread
@@ -988,8 +961,6 @@ static void test_write_raw(jbi_backend *b, int plane, int x, int y, int w, int h
     uint16_t *dst = plane_pixels(s, plane, &width);
 
     assert(dst != NULL && !s->checkpoint.active);
-    if (s->scaled)
-        memset(&s->scaled->different, 0xff, sizeof s->scaled->different);
     for (int r = 0; r < h; ++r)
         memcpy(dst + (size_t)(y + r) * width + x, src + (size_t)r * w, (size_t)w * sizeof *dst);
 }
@@ -1133,8 +1104,6 @@ uint16_t *jbi_soft_vram_raw(jbi_soft *s)
 
 uint16_t *jbi_soft_scaled_raw(jbi_soft *s)
 {
-    if (s->scaled)
-        memset(&s->scaled->different, 0xff, sizeof s->scaled->different);
     return s->hvram;
 }
 

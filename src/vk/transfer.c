@@ -111,11 +111,8 @@ static void stage_loads(jbi_vk *s, int target, int x, int y, int w, int h, const
     }
 }
 
-/* A CPU upload can prove complete 32x32 tiles opaque without a
-   readback. Require every word to be nonzero and its top bit
-   clear: a replacement even when blending is enabled. Only set
-   bits after a load into both planes, including every sub-texel.
-   Partial tiles and masked or wrapping writes lose the proof. */
+/* A CPU upload of a 1x palette row can prove 16-colour groups
+   nonzero without a readback, for scaled visibility culling. */
 static void forget_area(jbi_vk *s, int x, int y, int w, int h)
 {
     jbi_tiles t = {{0}};
@@ -129,15 +126,12 @@ static void forget_area(jbi_vk *s, int x, int y, int w, int h)
 
         s->opaque.clut[y] &= ~(left & right);
         s->opaque.fresh = s->opaque.end = 0;
-        jbi_vk_forget_direct(s, &t);
     } else
         jbi_vk_forget_opacity(s, &t);
 }
 
 static void loaded_tiles(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src, jbi_mask mask)
 {
-    enum { TILE = 1 << JBI_TILE_SHIFT };
-
     forget_area(s, x, y, w, h);
     if (mask.check || mask.set || x < 0 || y < 0 || x > JBI_VRAM_W - w ||
         y > JBI_VRAM_H - h || s->failed)
@@ -154,20 +148,6 @@ static void loaded_tiles(jbi_vk *s, int x, int y, int w, int h, const uint16_t *
                 s->opaque.clut[y] |= UINT64_C(1) << i;
                 s->opaque.palettes.row[y >> JBI_TILE_SHIFT] |= 1u << (i / 2);
             }
-        }
-    }
-    if (w < TILE || h < TILE)
-        return;
-    for (int j = (y + TILE - 1) / TILE; j < (y + h) / TILE; ++j) {
-        for (int i = (x + TILE - 1) / TILE; i < (x + w) / TILE; ++i) {
-            const uint16_t *p = src + (size_t)(j * TILE - y) * w + (i * TILE - x);
-            unsigned bad = 0;
-
-            for (int r = 0; r < TILE && !bad; ++r)
-                for (int k = 0; k < TILE; ++k)
-                    bad |= (unsigned)p[r * w + k] - 1u >= 0x7fffu;
-            if (!bad)
-                s->opaque.direct.row[j] |= 1u << i;
         }
     }
 }

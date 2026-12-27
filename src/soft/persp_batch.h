@@ -157,10 +157,7 @@ static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_p
     const int group = 8 * span;
     const V relative = _mm512_setr_epi64(span, 2 * span, 3 * span, 4 * span, 5 * span, 6 * span,
                                          7 * span, 8 * span);
-    /* A replicated page needs only floor(u) and floor(v). This
-       also permits scales whose sub-texels cannot be extracted
-       by a shift. */
-    int sub = span == 8 && persp_sub(c);
+    int sub = span == 8 && c->depth == 15;
     int sh = sub ? 8 - __builtin_ctz((unsigned)c->scale) : 8;
     wide_Planes64 base;
     wide_Values lo = wide_limits(pp->lo, count), hi = wide_limits(pp->hi, count);
@@ -266,7 +263,7 @@ static WIDE JBI_ALWAYS_INLINE int batch_start(const jbi_vspan *c, const jbi_pers
     int group = 8 * pp->span;
 
     if (x1 - x0 > 2 * group && !(c->tpx & 1) &&
-        (!persp_sub(c) || !(c->scale & (c->scale - 1))) &&
+        (c->depth != 15 || !(c->scale & (c->scale - 1))) &&
         __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma")) {
         int end = x0 + ((x1 - 1 - x0) & -group);
 

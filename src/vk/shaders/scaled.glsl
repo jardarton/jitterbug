@@ -202,15 +202,13 @@ void htri_pixel(uint base, int x, int y, int x0, int c0, int c1, int c2, uint u,
 
 #ifndef JB_DEPTH_EXPORT
 // The no-blend Gouraud loops can use integer UVs and write a
-// nonzero texel's result directly. A replicated 15-bit upload
-// (depth 16) has no STP bits, even with RM_SEMI set. A normal
-// 15-bit texture needs sub-texels. Serial drawing needs put().
+// nonzero texel's result directly. A 15-bit texture needs sub-texels.
+// Serial drawing needs put().
 bool plain_gouraud(uint mode, uint tdepth)
 {
-    const uint flags = RM_GOURAUD | RM_RAW | RM_DITHER | RM_CHECK_MASK;
+    const uint flags = RM_GOURAUD | RM_RAW | RM_DITHER | RM_CHECK_MASK | RM_SEMI;
 
-    return WORD_TEXELS && !px_serial && (mode & flags) == RM_GOURAUD &&
-           (tdepth == 16u || (tdepth != 15u && (mode & RM_SEMI) == 0u));
+    return WORD_TEXELS && !px_serial && (mode & flags) == RM_GOURAUD && tdepth != 15u;
 }
 
 uint modulate(uint t, int r, int g, int b)

@@ -34,12 +34,6 @@ static const uint32_t spv_draw_scaled_z[] = {
 static const uint32_t spv_draw_scaled_persp_z[] = {
 #include "draw_scaled_persp_z.spv.inc"
 };
-static const uint32_t spv_draw_opaque[] = {
-#include "draw_opaque.spv.inc"
-};
-static const uint32_t spv_draw_opaque_1x[] = {
-#include "draw_opaque_1x.spv.inc"
-};
 static const uint32_t spv_load[] = {
 #include "load.spv.inc"
 };
@@ -133,7 +127,7 @@ static int scaled_draw(int i)
 {
     if (i >= JBI_VK_PIPE_DRAW_1X && i <= JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
         return ((i - JBI_VK_PIPE_DRAW_1X) & 2) != 0;
-    return i == JBI_VK_PIPE_OPAQUE || i == JBI_VK_PIPE_NARROW_SCALED;
+    return i == JBI_VK_PIPE_NARROW_SCALED;
 }
 
 /* Pipeline i, if it is not made yet: JBI_VK_OK or why not (logged). */
@@ -156,8 +150,6 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         [JBI_VK_PIPE_DRAW_SCALED_Z] = {spv_draw_scaled_z, sizeof spv_draw_scaled_z},
         [JBI_VK_PIPE_DRAW_SCALED_PERSP_Z] = {spv_draw_scaled_persp_z,
                                              sizeof spv_draw_scaled_persp_z},
-        [JBI_VK_PIPE_OPAQUE] = {spv_draw_opaque, sizeof spv_draw_opaque},
-        [JBI_VK_PIPE_OPAQUE_1X] = {spv_draw_opaque_1x, sizeof spv_draw_opaque_1x},
         [JBI_VK_PIPE_NARROW_1X] = {spv_draw_1x_persp, sizeof spv_draw_1x_persp},
         [JBI_VK_PIPE_NARROW_SCALED] = {spv_draw_scaled_persp, sizeof spv_draw_scaled_persp},
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
@@ -192,11 +184,11 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
 static int short_span(const jbi_vk *s, int i)
 {
     if (i == JBI_VK_PIPE_DRAW_SCALED_PERSP || i == JBI_VK_PIPE_DRAW_SCALED_PERSP_Z ||
-        i == JBI_VK_PIPE_OPAQUE || i == JBI_VK_PIPE_NARROW_SCALED)
+        i == JBI_VK_PIPE_NARROW_SCALED)
         return s->persp_span <= 8;
     return s->persp_span_1x <= 4 &&
            (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_1X_PERSP_Z ||
-            i == JBI_VK_PIPE_OPAQUE_1X || i == JBI_VK_PIPE_NARROW_1X);
+            i == JBI_VK_PIPE_NARROW_1X);
 }
 
 static int make(jbi_vk *s, int i)
@@ -231,7 +223,7 @@ int jbi_vk_pipelines_create(jbi_vk *s, int scaled)
     for (int i = 0; i < JBI_VK_PIPES; ++i) {
         int r;
 
-        if (i >= JBI_VK_PIPE_OPAQUE && !jbi_vk_specialized_draws(s))
+        if (i >= JBI_VK_PIPE_NARROW_1X && !jbi_vk_specialized_draws(s))
             continue;
         if (!scaled && scaled_draw(i))
             continue; /* by a change of scale, if one comes */
@@ -252,11 +244,8 @@ int jbi_vk_pipelines_scaled(jbi_vk *s)
         return JBI_VK_OK;
     r = make(s, JBI_VK_PIPE_DRAW_SCALED);
     r = r == JBI_VK_OK ? make(s, JBI_VK_PIPE_DRAW_SCALED_PERSP) : r;
-    if (r == JBI_VK_OK && jbi_vk_specialized_draws(s)) {
-        r = make(s, JBI_VK_PIPE_OPAQUE);
-        if (r == JBI_VK_OK)
-            r = make(s, JBI_VK_PIPE_NARROW_SCALED);
-    }
+    if (r == JBI_VK_OK && jbi_vk_specialized_draws(s))
+        r = make(s, JBI_VK_PIPE_NARROW_SCALED);
     /* with depth export on, its pipelines of the scaled pass too */
     return r == JBI_VK_OK && s->zwin > 0 ? jbi_vk_pipelines_depth(s, 1) : r;
 }

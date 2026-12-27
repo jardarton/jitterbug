@@ -673,7 +673,6 @@ static void set_targets(const Pass *ps, jbi_target *t, jbi_hires *h, uint16_t *h
     t->zw = 0;
     h->zplane = NULL;
     h->zw = 0;
-    h->replicated = 0;
     h->top = h->end = 0;
 }
 

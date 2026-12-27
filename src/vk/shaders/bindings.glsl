@@ -15,7 +15,7 @@
 // for transfers such as copy_rows.comp with its workgroup barriers.
 #if defined(JB_DRAW) && defined(JB_SCALED)
 layout(set = 0, binding = 0, std430) readonly buffer Vram { uint vram[]; };
-#elif defined(JB_DRAW) && (!defined(JB_PERSP) || defined(JB_OPAQUE))
+#elif defined(JB_DRAW) && !defined(JB_PERSP)
 layout(set = 0, binding = 0, std430) buffer Vram { uint vram[]; };
 #else
 layout(set = 0, binding = 0, std430) coherent buffer Vram { uint vram[]; };

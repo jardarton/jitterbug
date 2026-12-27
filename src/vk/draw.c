@@ -24,7 +24,6 @@ enum {
        and, scaled, five pairs of limits. */
     TRI_HEAD = offsetof(jbi_tri_rec, start) / 4,
     AFFINE_WORDS = TRI_HEAD + 3 * 5,
-    REPLICATED_15 = 16, /* REC_DEPTH for a 15-bit upload sampled at 1x */
     HTRI_HEAD = 36, /* draw state, three 64-bit edge pairs, my and cross */
     HAFFINE_WORDS = HTRI_HEAD + 5 * 5,
     AFFINE_NEUTRAL = 1 << 10, /* packed mode, below the depth offset */
@@ -1601,23 +1600,6 @@ void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot)
     ++l->queued;
 }
 
-/* Every possible texel belongs to an opaque upload (transfer.c).
-   Neither plane has been written since, so every sub-texel is still
-   equal to its 1x pixel. */
-static int direct_upload(const jbi_vk *s, const jbi_tex_source *tex)
-{
-    jbi_tiles t = {{0}};
-    jbi_draw_box box;
-
-    if (!jbi_direct_box(&box, tex))
-        return 0;
-    jbi_tiles_mark(&t, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
-    for (int r = 0; r < JBI_TILE_ROWS; ++r)
-        if (t.row[r] & ~s->opaque.direct.row[r])
-            return 0;
-    return 1;
-}
-
 /* In a texture-independent scaled pass, a live palette is read
    from 1x VRAM. A snapshot may only borrow that proof if captured
    since the last write. Unknown palettes can still be hidden. */
@@ -1720,11 +1702,6 @@ static JBI_ALWAYS_INLINE void single_pass(jbi_vk *s, int start, int count, int s
             continue;
         if (scaled) {
             if (v->p.kind == JBI_PRIM_TRI) {
-                /* This pass has no texture feedback. At depth 16
-                   the shader can use tex_fetch and reuse a texel
-                   across adjacent samples with the same integer UV. */
-                if (rec[6] == 15 && direct_upload(s, &v->p.tex))
-                    rec[6] = REPLICATED_15;
                 if (visible) {
                     rec[3] = (uint32_t)rows.top;
                     rec[5] = (uint32_t)rows.bottom;
@@ -1886,7 +1863,7 @@ static uint32_t rec_bins(jbi_vk *s, int k, uint16_t *out)
  * workgroup for each 128, 256 or 512 pixels of each bin (draw.comp).
  */
 static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint32_t heads,
-                           uint32_t nheads, int opaque, int narrow)
+                           uint32_t nheads, int narrow)
 {
     uint32_t push[DRAW_WORDS], n = scaled ? (uint32_t)s->scale : 1;
     int shift = jbi_vk_bin_shift((int)n), pipe, adjust;
@@ -1903,22 +1880,13 @@ static void tiled_dispatch(jbi_vk *s, int scaled, int persp, uint32_t recs, uint
     push[9] = 0;
     push[10] = (uint32_t)shift;
     draw_params(s, scaled, push);
-    if (opaque) {
-        /* opaque.glsl: four dithered or eight scaled affine pixels,
-           sixteen for either perspective loop. */
-        pipe = scaled ? JBI_VK_PIPE_OPAQUE : JBI_VK_PIPE_OPAQUE_1X;
-        adjust = persp ? 1 : scaled ? 0 : -1;
-        s->persp_dispatches += persp != 0;
-        push[6] = (uint32_t)persp;
-    } else {
-        /* Match PART_SHIFT in draw.comp. Depth export uses eight
-           pixels per invocation even with shared perspective rows. */
-        adjust = scaled && persp && jbi_vk_px_shared(&s->dev, s->px_shared) &&
-                 depth_zw(s, scaled) == 0;
-        pipe = draw_pipe(s, scaled, persp, 0);
-        if (persp && narrow)
-            pipe = scaled ? JBI_VK_PIPE_NARROW_SCALED : JBI_VK_PIPE_NARROW_1X;
-    }
+    /* Match PART_SHIFT in draw.comp. Depth export uses eight
+       pixels per invocation even with shared perspective rows. */
+    adjust = scaled && persp && jbi_vk_px_shared(&s->dev, s->px_shared) &&
+             depth_zw(s, scaled) == 0;
+    pipe = draw_pipe(s, scaled, persp, 0);
+    if (persp && narrow)
+        pipe = scaled ? JBI_VK_PIPE_NARROW_SCALED : JBI_VK_PIPE_NARROW_1X;
     /* Groups adjacent in x share the bin's header, list and records.
        No particular execution order is required. */
     jbi_vk_dispatch(s, pipe, push, sizeof push, 1u << (2 * shift - GROUP_PIXELS_SHIFT - adjust),
@@ -1953,41 +1921,6 @@ static inline uint32_t bin_entry(const uint32_t *rec, uint32_t offset)
     return offset;
 }
 
-/* Both paths need opaque 15-bit textures with no STP, so even
-   semi-transparent commands replace each covered pixel. Scaled
-   records already have this proof. At 1x a raw write may change
-   the texture between setup and dispatch. Check its window now. */
-static int opaque_record(const jbi_vk *s, const uint32_t *rec, int scaled, int persp)
-{
-    unsigned flags = JBI_RM_GOURAUD | JBI_RM_DITHER | JBI_RM_RAW | JBI_RM_CHECK_MASK;
-    unsigned want = JBI_RM_GOURAUD | (scaled ? 0 : JBI_RM_DITHER);
-
-    if (rec[0] != JBI_PRIM_TRI || (rec[1] & flags) != want)
-        return 0;
-    if (scaled)
-        return rec[6] == REPLICATED_15 && (persp || (rec[1] & JBI_RM_Q16));
-    if (rec[6] != 15)
-        return 0;
-    jbi_tex_source t = {.tpx = (int)rec[12],
-                        .tpy = (int)rec[13],
-                        .and_x = rec[16],
-                        .or_x = rec[17],
-                        .and_y = rec[18],
-                        .or_y = rec[19]};
-
-    return direct_upload(s, &t);
-}
-
-/*
- * The dispatch of the records [first, end) of one pass whose bins' entry
- * counts are in its bin_count, the bins with any in its bin_used (draw_run;
- * each record's bins from bin_ents[bin_ent_at[k - first]]): their headers
- * at word *head_at of the open batch's staging, one for each of the
- * first draw bins (any already drawn bins come last). Then the entries
- * (bin_entry, bin by bin in queue order), the
- * records themselves from word recs. Advance *head_at past the entries.
- * The counts are 0 again afterwards.
- */
 static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t recs,
                           uint32_t *head_at)
 {
@@ -1996,10 +1929,7 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
     uint32_t nheads = s->bin_nused[scaled], pos = 0, base = s->rec_at[first];
     uint32_t *head = jbi_vk_staged(s, *head_at * 4), *index = head + nheads * HEAD_WORDS;
     int persp = 0;
-    int specialized = jbi_vk_specialized_draws(s) && depth_zw(s, scaled) == 0;
-    int narrow = specialized;
-    int opaque = (scaled || s->scale == 1) && specialized;
-    int interpolation = -1;
+    int narrow = jbi_vk_specialized_draws(s) && depth_zw(s, scaled) == 0;
 
     if (nheads == 0)
         return;
@@ -2021,24 +1951,16 @@ static void dispatch_pass(jbi_vk *s, int first, int end, int scaled, uint32_t re
             continue;
         rec = s->recs + s->rec_at[k];
         p = rec_persp(rec);
-        /* A single wide perspective record needs the general pipeline.
-           Opaque draws have their own test per record in planes_at_w. */
+        /* A single wide perspective record needs the general pipeline. */
         if (p && !rec[(scaled ? HTRI_HEAD : TRI_HEAD) + PERSP_NARROW])
             narrow = 0;
-        /* The opaque dispatch has one interpolation mode. */
-        if (opaque) {
-            opaque = (interpolation < 0 || p == interpolation) && opaque_record(s, rec, scaled, p);
-            interpolation = p;
-        }
         persp |= p;
         entry = bin_entry(rec, s->rec_at[k] - base);
         for (uint32_t e = s->bin_ent_at[k - first]; e < s->bin_ent_at[k - first + 1]; ++e)
             index[count[s->bin_ents[e]]++] = entry;
     }
     bins_drop(s, scaled);
-    if (opaque && !scaled && jbi_tiles_meet(&s->queue_reads, &s->queue_writes))
-        opaque = 0;
-    tiled_dispatch(s, scaled, persp, recs, *head_at, nheads, opaque, narrow);
+    tiled_dispatch(s, scaled, persp, recs, *head_at, nheads, narrow);
     *head_at += nheads * HEAD_WORDS + pos;
 }
 
@@ -2083,7 +2005,7 @@ static void draw_bins_apart(jbi_vk *s, int k, uint32_t nb)
             head[HEAD_WORDS * j + 2] = 1;
             head[HEAD_WORDS * m + j] = 0; /* the record, at recs */
         }
-        tiled_dispatch(s, scaled, persp, off / 4, off / 4 + words, m, 0, 0);
+        tiled_dispatch(s, scaled, persp, off / 4, off / 4 + words, m, 0);
         i += m;
     }
 }

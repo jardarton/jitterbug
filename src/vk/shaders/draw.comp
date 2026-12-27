@@ -1168,9 +1168,6 @@ void draw_serial()
     }
 }
 
-#ifdef JB_OPAQUE
-#include "opaque.glsl"
-#else
 void main()
 {
     uint lid = gl_LocalInvocationID.x;
@@ -1307,4 +1304,3 @@ void main()
     }
 #endif
 }
-#endif

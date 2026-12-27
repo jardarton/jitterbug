@@ -4858,55 +4858,6 @@ static void persp_cases(const jbi_prim *p, int n, int span, seg_cases *c)
     }
 }
 
-/* Several triangles write opposite halves of the same words in a
-   single dispatch. Keep the clipped edges, texture window, STP-free
-   blending and set-mask values in the comparison, including the odd
-   tail of a perspective segment. */
-static void opaque_pairs(int persp)
-{
-    static const int uv[6] = {1, 251, 237, 3, 19, 41};
-    uint16_t tex[32 * 32];
-
-    for (int i = 0; i < 32 * 32; ++i)
-        tex[i] = (uint16_t)(1 + (i * 1297) % 32767);
-    both_load(768, 256, 32, 32, tex, mask_of(0, 0));
-    /* The second window reaches (1023, 511). Include nonzero
-       offsets on both axes and the two halves of the last word. */
-    for (int i = 0; i < 32 * 32; ++i)
-        tex[i] = (uint16_t)(32768 - tex[i]);
-    both_load(992, 480, 32, 32, tex, mask_of(0, 0));
-    for (int k = 0; k < 41; ++k) {
-        int x = (k * 11) % 51, y = k % 9, w = 1 + (k * 17) % 73;
-        int v[6] = {x, y, x + w, y + 1, x + w / 3, y + 43};
-        jbi_prim p;
-
-        tex_prim(&p, v, uv, 15, 768, 256, 0, 0,
-                 JBI_F_GOURAUD | (persp ? JBI_F_PERSP : 0) | (k & 1 ? JBI_F_SEMI : 0));
-        p.tex.and_x = p.tex.and_y = 31;
-        if (k & 4) {
-            p.tex.tpx = 960;
-            p.tex.or_x = 32;
-            p.tex.or_y = 224;
-        }
-        p.dither = 1; /* enabled only in the 1x pass by default */
-        p.clip_x0 = 3;
-        p.clip_x1 = 113;
-        p.semi_mode = (uint8_t)(k % 4);
-        p.set_mask = k & 2 ? 0x8000 : 0;
-        for (int i = 0; i < 3; ++i) {
-            jbi_vertex *a = &p.u.tri.v[i];
-
-            p.u.tri.z[i] = 41 + (k + i * 27) % 59;
-            p.u.tri.qx[i] += ((k + i * 13) * 17) % 241 - 120;
-            a->r = p.u.tri.pattr[i][2] = (uint8_t)(k * 13 + i * 53);
-            a->g = p.u.tri.pattr[i][3] = (uint8_t)(k * 79 + i * 19);
-            a->b = p.u.tri.pattr[i][4] = (uint8_t)(k * 31 + i * 89);
-        }
-        both_submit(&p);
-    }
-    compare_flushed(persp ? "opaque upload: perspective pairs" : "opaque upload: affine pairs");
-}
-
 /* Mix packed records with two, three and five perspective attributes.
    The depth part follows the last plane, including on a triangle
    whose lighting is neutral after clipping but coloured at 1x. */
@@ -5037,12 +4988,8 @@ static void test_persp_segments(void)
                 snprintf(what, sizeof what, "perspective segments, span %d, %dx, precise %d", span,
                          n, precise);
                 compare_flushed(what);
-                if (n == 1 || (n == 3 && precise)) {
+                if (n == 1 || (n == 3 && precise))
                     neutral_planes(n);
-                    opaque_pairs(1);
-                    if (span == 8)
-                        opaque_pairs(0);
-                }
                 ++checks;
                 if (c.rows < 100 || c.inside == 0 || c.at_group == 0 ||
                     (span > 1 && c.partial == 0) || c.one == 0 || c.clipped == 0) {
@@ -5131,62 +5078,6 @@ static void test_row_owners(int n, int persp)
     vk->depth(vk, 0);
     both_scale(1, 1);
     rng = kept;
-}
-
-/* An uploaded direct texture is replicated in the scaled plane.
-   A write to only one plane makes the 1x shortcut invalid, even if
-   every texel in both planes remains opaque. */
-static void test_direct_upload(void)
-{
-    static const int v[6] = {2, 3, 98, 3, 2, 99};
-    static const int uv[6] = {0, 0, 63, 0, 0, 63};
-    uint16_t tex[32 * 32], other[32 * 32];
-
-    if (!both_scale(3, 1)) {
-        fail("direct upload: scale");
-        return;
-    }
-    for (int i = 0; i < 32 * 32; ++i) {
-        tex[i] = (uint16_t)(i + 1);
-        other[i] = (uint16_t)(0x7fff - i);
-    }
-    for (int persp = 0; persp <= 1; ++persp) {
-        jbi_prim p;
-
-        tex_prim(&p, v, uv, 15, 768, 0, 0, 0, JBI_F_RAW | (persp ? JBI_F_PERSP : 0));
-        p.tex.and_x = p.tex.and_y = 31;
-        for (int i = 0; i < 3; ++i)
-            p.u.tri.z[i] = 17 + 11 * i;
-        both_load(768, 0, 32, 32, tex, mask_of(0, 0));
-        both_submit(&p);
-        compare_flushed("direct upload: identical planes");
-
-        soft->test->write_raw(soft, JBI_PLANE_1X, 768, 0, 32, 32, other);
-        vk->test->write_raw(vk, JBI_PLANE_1X, 768, 0, 32, 32, other);
-        both_fill(0, 0, 128, 128, 0);
-        both_submit(&p);
-        compare_flushed("direct upload: changed 1x plane");
-    }
-    /* Queued 1x triangles see raw writes made after record setup.
-       Both transparency and STP invalidate the opaque shader. */
-    both_scale(1, 4);
-    for (int stp = 0; stp <= 1; ++stp) {
-        jbi_prim p;
-        uint16_t px = stp ? 0x801f : 0;
-
-        tex_prim(&p, v, uv, 15, 768, 0, 0, 0, JBI_F_GOURAUD | JBI_F_SEMI);
-        p.u.tri.v[1].r = 199;
-        p.dither = 1;
-        p.tex.and_x = p.tex.and_y = 0;
-        both_fill(0, 0, 128, 128, 0x3e0);
-        both_load(768, 0, 32, 32, tex, mask_of(0, 0));
-        compare_flushed("direct upload: before 1x draw");
-        both_submit(&p);
-        soft->test->write_raw(soft, JBI_PLANE_1X, 768, 0, 1, 1, &px);
-        vk->test->write_raw(vk, JBI_PLANE_1X, 768, 0, 1, 1, &px);
-        compare_flushed("direct upload: texture changed while queued");
-    }
-    both_scale(1, 1);
 }
 
 /* At 4x each 256 lines is a period of the packed bin entries.
@@ -8705,7 +8596,6 @@ int main(int argc, char **argv)
         PART(test_row_owners(3, 0));
         PART(test_row_owners(3, 1));
         PART(test_entry_rows());
-        PART(test_direct_upload());
         PART(test_persp_divisions());
         PART(test_persp_pipelines());
     }

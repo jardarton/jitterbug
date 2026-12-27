@@ -55,11 +55,6 @@ typedef struct {
     uint8_t dither_col[JBI_VRAM_W * JBI_MAX_SCALE];
     jbi_prim second[JBI_SOFT_QUEUE_MAX];
     jbi_low_history low;
-    /* Initially every scaled pixel is a replica of its 1x pixel.
-       Mark tiles that a draw, copy or raw access can have changed
-       in just one plane. Loads preserve equality even when masked,
-       since every replica then makes the same mask decision. */
-    jbi_tiles different;
     /* Fixed space for each run's distinct palettes. The live pool
        is reused by the policy after every flush. */
     uint16_t palette[JBI_SOFT_RUNS * JBI_SOFT_COLOURS];

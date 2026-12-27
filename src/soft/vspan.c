@@ -337,14 +337,6 @@ static JBI_ALWAYS_INLINE jbi_v16 sub_texel(const jbi_vspan *c, jbi_v16 x, jbi_v1
 /* The first n of a block's texels; past them, the first one again. */
 static JBI_ALWAYS_INLINE jbi_v16 subtexels8(const jbi_vspan *c, jbi_v16 u, jbi_v16 v, int n)
 {
-    /* On an unchanged page every sub-texel is the same 1x word.
-       Recover the whole coordinates before applying the window. */
-    if (c->replicated) {
-        jbi_v16 col = jbi_v16_mulhi(u, c->inv);
-        jbi_v16 row = jbi_v16_mulhi(v, c->inv);
-
-        return texels8(c, jbi_v16_or(col, jbi_v16_shl(row, 8)), n, 15);
-    }
     const jbi_v16 low = jbi_v16_set1(0xff);
     jbi_v16 x = sub_texel(c, u, jbi_v16_and(c->and_uv, low), jbi_v16_and(c->or_uv, low), c->tpx,
                           JBI_VRAM_W - 1);
@@ -934,7 +926,6 @@ int jbi_vspan_setup(jbi_vspan *c, const jbi_rec_draw *d, uint16_t *dst, int n,
     c->dither_col = dither_col;
     c->zw = zw;
     c->zval = zval;
-    c->replicated = 0;
     if (d->depth != 0) {
         c->tpx = (uint32_t)d->tpx;
         c->tpx_lanes = jbi_v16_set1(d->tpx);
@@ -1208,14 +1199,6 @@ static JBI_ALWAYS_INLINE jbi_v16 values8(jbi_v64 p, jbi_v64 two, int eight, int 
     return frac == JBI_REC_HF ? jbi_v16_top40(p, q, r, t) : jbi_v16_top32(p, q, r, t);
 }
 
-/* Multiplication by the scale follows interpolation. On an unchanged
-   page floor(floor(n u) / n) is just floor(u), even in the last,
-   shortened segment. Use the ordinary 1x fetch there too. */
-static JBI_ALWAYS_INLINE int persp_sub(const jbi_vspan *c)
-{
-    return c->depth == 15 && !c->replicated;
-}
-
 /* Write each segment directly into the chunk. For spans of two
    or four, the next store replaces the spare lanes. A final store
    has room in jbi_vbuf. Only fetch texels for the pixels in hand. */
@@ -1223,7 +1206,7 @@ static JBI_ALWAYS_INLINE void persp_values(const jbi_vspan *c, jbi_vbuf *b, Segm
                                            const jbi_persp *pp, int x, int n, int x1,
                                            const int eight, const int frac, const int pairs)
 {
-    const int hires15 = frac == JBI_REC_HF && persp_sub(c);
+    const int hires15 = frac == JBI_REC_HF && c->depth == 15;
     const int len = eight ? 8 : pp->span;
     int i, k;
 
@@ -1285,7 +1268,7 @@ static JBI_ALWAYS_INLINE void persp_row(const jbi_vspan *c, const jbi_persp *pp,
             persp_values(c, &b, &s, pp, x0, n, x1, 1, frac, pairs);
         else
             persp_values(c, &b, &s, pp, x0, n, x1, 0, frac, pairs);
-        if (!(frac == JBI_REC_HF && persp_sub(c)))
+        if (!(frac == JBI_REC_HF && c->depth == 15))
             fetch(c, b.uv, b.texel, n);
         c->shade(c, &b, b.texel, row, zrow, y / c->scale, x0, n);
     }

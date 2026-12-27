@@ -51,18 +51,6 @@ static inline int jbi_box_inside(const jbi_draw_box *box)
            box->x0 < box->x1 && box->y0 < box->y1;
 }
 
-static inline int jbi_direct_box(jbi_draw_box *box, const jbi_tex_source *t)
-{
-    if ((t->or_x | t->or_y) > 255 || (unsigned)t->tpx >= JBI_VRAM_W ||
-        (unsigned)t->tpy >= JBI_VRAM_H)
-        return 0;
-    box->x0 = t->tpx + (int)t->or_x;
-    box->y0 = t->tpy + (int)t->or_y;
-    box->x1 = t->tpx + (int)((t->and_x & 255) | t->or_x) + 1;
-    box->y1 = t->tpy + (int)((t->and_y & 255) | t->or_y) + 1;
-    return jbi_box_inside(box);
-}
-
 enum { JBI_LOW_RUNS = 16 };
 
 typedef struct {

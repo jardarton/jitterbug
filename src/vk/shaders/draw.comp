@@ -52,6 +52,7 @@
 
 #include "wide.glsl"
 #include "vram.glsl"
+#define JB_DRAW
 #include "bindings.glsl"
 #include "texture.glsl"
 #include "divide.glsl"

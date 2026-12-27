@@ -2,9 +2,10 @@
  * Reuse unchanged bins in a repeated, cleared display area. A matching
  * first fill fixes both colour and depth independently of old pixels.
  * For a full bin inside the fill, every contributing record must match
- * the earlier record at the same position, byte for byte. Equal records
- * have identical bins. Thus the new bin's list is a subsequence of the
- * previous one. Equal counts prove it is the entire list, in order.
+ * the earlier record at the same position and read the same sources.
+ * Equal records have identical bins. Thus the new bin's list is a
+ * subsequence of the previous one. Equal counts prove it is the entire
+ * list, in order.
  * Finally, no intervening write may have changed the destination.
  */
 #include <string.h>
@@ -28,26 +29,78 @@ _Static_assert(OFFSET + 2 * PICTURE_WORDS <= JBI_VK_BINS, "unused 1x bin counts"
 /* An ordinary draw queue calls this once after drawing. The newly
    recorded picture already includes these writes. Other writes,
    including transfers and feedback, affect both pictures. */
-void jbi_vk_reuse_changed(jbi_vk *s, const jbi_tiles *writes)
+void jbi_vk_reuse_changed(jbi_vk *s, const jbi_tiles *writes, int single_row)
 {
     jbi_vk_reuse *cache = &s->reuse;
 
     for (int i = 0; i < 2; ++i) {
         jbi_vk_picture *p = cache->picture + i;
 
-        if (p->valid && cache->recording != i + 1)
-            for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        if (p->valid && cache->recording != i + 1) {
+            /* A palette upload can share a tile with an unrelated
+               palette on another row. Keep its exact row as well. */
+            uint32_t mask = single_row < 0 ? ~0u : 1u << (single_row & 31);
+
+            for (int r = 0; r < JBI_TILE_ROWS; ++r) {
                 p->changed.row[r] |= writes->row[r];
+                if (writes->row[r])
+                    p->rows[r] |= mask;
+            }
+        }
     }
     cache->recording = 0;
+    cache->fresh = cache->end = 0;
 }
 
-static int remember(uint32_t *old, const uint32_t *rec, uint32_t size, int hit)
+/* The window bounds all possible samples, including wrapping pages.
+   Also track the source of a paletted record. A pool slot is usable
+   only while known equal to that region of VRAM. A cached palette
+   surviving an upload need no longer be equal. */
+static int sources(const jbi_vk *s, const jbi_vk_picture *p, const uint32_t *rec, jbi_tiles *reads)
 {
-    /* An equal texture address need not contain the same data. */
-    if (size >= WORDS || (rec[0] != JBI_PRIM_FILL && rec[offsetof(jbi_rec_draw, depth) / 4] != 0)) {
+    jbi_rec_draw d;
+    int shift, x, y, right, bottom;
+
+    memcpy(&d, rec, sizeof d);
+    shift = d.depth == 4 ? 2 : d.depth == 8 ? 1 : 0;
+    x = (int)(d.or_x >> shift);
+    y = (int)d.or_y;
+    right = (int)(((d.and_x & 255u) | d.or_x) >> shift);
+    bottom = (int)((d.and_y & 255u) | d.or_y);
+    jbi_tiles_mark(reads, d.tpx + x, d.tpy + y, right - x + 1, bottom - y + 1);
+    if (shift) {
+        int entries = 1 << d.depth;
+
+        if (d.clut >= 0 && (d.clut < s->reuse.fresh || d.clut + entries > s->reuse.end))
+            return 0;
+        int r = d.clut_y >> JBI_TILE_SHIFT;
+
+        if ((p->rows[r] & (1u << (d.clut_y & 31))) || s->queue_writes.row[r])
+            jbi_tiles_mark(reads, d.clut_x, d.clut_y, entries, 1);
+    }
+    /* This picture's own writes are not among intervening writes.
+       In particular a draw can overwrite its captured CLUT. */
+    return !jbi_tiles_meet(reads, &s->queue_writes);
+}
+
+static int remember(const jbi_vk *s, const jbi_vk_picture *p, uint32_t *old, const uint32_t *rec,
+                    uint32_t size, int hit)
+{
+    if (size >= WORDS) {
         old[0] = 0;
         return 0;
+    }
+    if (rec[0] != JBI_PRIM_FILL && rec[offsetof(jbi_rec_draw, depth) / 4]) {
+        jbi_tiles reads = {{0}};
+
+        if (!sources(s, p, rec, &reads)) {
+            old[0] = 0;
+            return 0;
+        }
+        /* The actual CLUT address must match. Its temporary pool
+           slot can change, since both reads agreed with VRAM. */
+        old[1 + offsetof(jbi_rec_draw, clut) / 4] = rec[offsetof(jbi_rec_draw, clut) / 4];
+        hit = hit && !jbi_tiles_meet(&reads, &p->changed);
     }
     if (hit && old[0] == size && !memcmp(old + 1, rec, (size_t)size * 4))
         return 1;
@@ -94,7 +147,8 @@ uint32_t jbi_vk_reuse_bins(jbi_vk *s, uint32_t *count, uint16_t *used, uint32_t 
     for (int k = 0; k < s->nrecs; ++k) {
         uint32_t at = s->rec_at[k];
 
-        if (k < RECORDS && remember(records + k * WORDS, s->recs + at, s->rec_at[k + 1] - at, hit))
+        if (k < RECORDS &&
+            remember(s, p, records + k * WORDS, s->recs + at, s->rec_at[k + 1] - at, hit))
             continue;
         for (uint32_t j = s->bin_ent_at[k]; j < s->bin_ent_at[k + 1]; ++j)
             prev[s->bin_ents[j]] = 0;
@@ -121,6 +175,7 @@ uint32_t jbi_vk_reuse_bins(jbi_vk *s, uint32_t *count, uint16_t *used, uint32_t 
             ++i;
     }
     memset(&p->changed, 0, sizeof p->changed);
+    memset(p->rows, 0, sizeof p->rows);
     p->valid = 1;
     p->x = x;
     p->y = y;

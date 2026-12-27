@@ -121,7 +121,8 @@ static void forget_area(jbi_vk *s, int x, int y, int w, int h)
     jbi_tiles t = {{0}};
 
     jbi_tiles_mark(&t, x, y, w, h);
-    jbi_vk_forget(s, &t);
+    jbi_vk_forget_opacity(s, &t);
+    jbi_vk_reuse_changed(s, &t, h == 1 ? y : -1);
 }
 
 static void loaded_tiles(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src, jbi_mask mask)

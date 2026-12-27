@@ -240,12 +240,14 @@ typedef struct {
    clear. Track all later writes until that rectangle is seen again. */
 typedef struct {
     jbi_tiles changed;
+    uint32_t rows[JBI_TILE_ROWS]; /* rows touched in each 32-row band */
     int valid, x, y;
 } jbi_vk_picture;
 
 typedef struct {
     jbi_vk_picture picture[2];
     int victim, recording; /* next to replace, current index + 1 or 0 */
+    int fresh, end; /* consecutive palette slots captured since the last write */
 } jbi_vk_reuse;
 
 struct jbi_vk {
@@ -364,13 +366,13 @@ static inline void jbi_vk_forget_opacity(jbi_vk *s, const jbi_tiles *writes)
 
 /* reuse.c. Ordinary queues account for their writes as they are
    drawn. Transfers and draws outside the queue invalidate both. */
-void jbi_vk_reuse_changed(jbi_vk *s, const jbi_tiles *writes);
+void jbi_vk_reuse_changed(jbi_vk *s, const jbi_tiles *writes, int single_row);
 uint32_t jbi_vk_reuse_bins(jbi_vk *s, uint32_t *count, uint16_t *used, uint32_t nheads);
 
 static inline void jbi_vk_forget(jbi_vk *s, const jbi_tiles *writes)
 {
     jbi_vk_forget_opacity(s, writes);
-    jbi_vk_reuse_changed(s, writes);
+    jbi_vk_reuse_changed(s, writes, -1);
 }
 
 /* The window's columns depth is written in now: 0 with depth export off

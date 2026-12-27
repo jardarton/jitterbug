@@ -744,8 +744,14 @@ static void vk_event(void *user, const jbi_policy_event *e)
     case JBI_POLICY_SNAPSHOT:
         jbi_vk_low_access(s, e->x, e->y, e->n, 1, 0);
         snapshot(s, e);
+        /* Captured after any preceding draws. A later write may
+           leave the captured palette different from VRAM. */
+        if (e->slot != s->reuse.end)
+            s->reuse.fresh = e->slot;
+        s->reuse.end = e->slot + e->n;
         break;
     case JBI_POLICY_PALETTE_MOVE:
+        s->reuse.fresh = s->reuse.end = 0;
         pool_copy(s, e->from, JBI_VK_POOL_SCRATCH, e->n);
         pool_copy(s, JBI_VK_POOL_SCRATCH, e->slot, e->n);
         break;
@@ -753,6 +759,7 @@ static void vk_event(void *user, const jbi_policy_event *e)
         pool_copy(s, e->slot, JBI_VK_POOL_SAVED, e->n);
         break;
     case JBI_POLICY_PALETTE_RESTORE:
+        s->reuse.fresh = s->reuse.end = 0;
         pool_copy(s, JBI_VK_POOL_SAVED, e->slot, e->n);
         break;
     case JBI_POLICY_RESOLVE:

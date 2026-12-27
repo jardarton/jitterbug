@@ -2112,7 +2112,7 @@ void jbi_vk_draw_queue(jbi_vk *s)
         draw_run(s, first, end);
         first = end;
     }
-    jbi_vk_reuse_changed(s, &s->queue_writes);
+    jbi_vk_reuse_changed(s, &s->queue_writes, -1);
     /* Drawn, or (the device failed) never to be. */
     jbi_vk_queue_drop(s);
 }

@@ -6043,6 +6043,84 @@ static void test_repeat_bins(int n)
     rng = kept;
 }
 
+static void repeated_texture(const jbi_prim *p)
+{
+    both_fill(0, 0, 64, 64, 0x157);
+    both_submit(p);
+    soft->flush(soft);
+    vk->flush(vk);
+}
+
+/* Equal draw records are not enough. Texture, live CLUT and snapshot
+   changes can each alter the result without changing the commands. */
+static void test_repeat_sources(int n)
+{
+    const int depths[] = {4, 8, 15};
+    uint16_t pal[256], v = 0x9999, u = 0xaaaa;
+    uint64_t before;
+    jbi_prim p;
+
+    if (!both_scale(n, 1)) {
+        fail("repeat sources: configure");
+        return;
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    for (int k = 0; k < 3; ++k) {
+        int depth = depths[k];
+        int entry = (1020 + (depth == 4 ? 9 : 153)) & 1023;
+
+        soft->set_clut_cache(soft, 0);
+        vk->set_clut_cache(vk, 0);
+        palette(pal, 256, 31);
+        both_load(1020, 480, 256, 1, pal, mask_of(0, 0));
+        both_load(640, 256, 1, 1, &v, mask_of(0, 0));
+        tex_rect(&p, 5, 4, 3, 3, 0, 0, depth, 640, 256, 1020, 480, JBI_F_RAW, 0, 0);
+        p.tex.and_x = p.tex.and_y = 0;
+        repeated_texture(&p);
+        compare_flushed("repeat sources: first draw");
+        both_load(entry, 481, 1, 1, &u, mask_of(0, 0));
+        compare_flushed("repeat sources: upload to an adjacent palette");
+        before = dispatches();
+        repeated_texture(&p);
+        ++checks;
+        if (dispatches() != before)
+            fail("repeat sources: redrew an unchanged texture");
+        both_load(640, 256, 1, 1, &u, mask_of(0, 0));
+        repeated_texture(&p);
+        compare_flushed("repeat sources: texel changed");
+        both_copy(640, 256, 641, 256, 1, 1, mask_of(0, 0));
+        both_load(640, 256, 1, 1, &v, mask_of(0, 0));
+        repeated_texture(&p);
+        both_copy(641, 256, 640, 256, 1, 1, mask_of(0, 0));
+        repeated_texture(&p);
+        compare_flushed("repeat sources: copied texel");
+        if (depth == 15)
+            continue;
+
+        both_load(640, 256, 1, 1, &v, mask_of(0, 0));
+        repeated_texture(&p);
+        both_load(entry, 480, 1, 1, &u, mask_of(0, 0));
+        repeated_texture(&p);
+        compare_flushed("repeat sources: live wrapped CLUT");
+        soft->set_clut_cache(soft, 1);
+        vk->set_clut_cache(vk, 1);
+        soft->clear_cache(soft);
+        vk->clear_cache(vk);
+        repeated_texture(&p);
+        both_load(entry, 480, 1, 1, &v, mask_of(0, 0));
+        repeated_texture(&p);
+        compare_flushed("repeat sources: cached old palette");
+        soft->clear_cache(soft);
+        vk->clear_cache(vk);
+        repeated_texture(&p);
+        compare_flushed("repeat sources: recaptured palette");
+    }
+    soft->set_clut_cache(soft, 1);
+    vk->set_clut_cache(vk, 1);
+    both_scale(1, 1);
+}
+
 /*
  * With exact 1x above 1x, count when each pass runs, and exercise
  * both rings in draw.c: the primitives held until a read, and the
@@ -8375,6 +8453,8 @@ int main(int argc, char **argv)
         PART(test_clear_upload());
         PART(test_repeat_bins(1));
         PART(test_repeat_bins(3));
+        PART(test_repeat_sources(1));
+        PART(test_repeat_sources(2));
         PART(test_deferred_1x());
         PART(test_bins_worst());
         PART(test_ran(expect));

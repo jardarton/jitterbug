@@ -46,8 +46,8 @@ typedef struct {
     uint16_t palette[256]; /* the cached palette (the policy keeps the rest) */
 } jbi_soft_checkpoint;
 
-/* Large, repeated triangles (reuse.c). Pixel rows borrow an idle
-   queue bank or space at the end of the palette pool. A worker only
+/* Large, repeated triangles (reuse.c). Pixel rows borrow unused
+   storage from the queue or the palette pool. A worker only
    receives the spans to save after drawing or to copy back in place. */
 enum { JBI_SOFT_REPEATS = 4 };
 typedef struct {

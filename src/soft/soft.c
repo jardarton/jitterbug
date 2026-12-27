@@ -405,7 +405,9 @@ static void dispatch(jbi_soft *s, int start, int count, int bands, int mode)
     jbi_repeat_job repeat[JBI_SOFT_REPEATS];
     FlushJob job = {s, &s->target, start, count, mode, bands, 0, repeat};
 
-    if (mode == HIGH)
+    /* The policy releases feedback separately, with one band.
+       A 1x pass shared between workers has disjoint reads and writes. */
+    if (mode == HIGH || (!s->scaled && bands > 1 && !s->raw && !s->checkpoint.active))
         job.repeats = jbi_soft_repeats(s, start, count, repeat);
 
     if (mode == LOW) {
@@ -613,9 +615,12 @@ static void enqueue(jbi_soft *s, const jbi_policy_event *e)
        preceding 1x work is finished. */
     if (s->scaled && s->queued + s->scaled->low.kept == JBI_SOFT_RING)
         finish_low(s);
-    /* A bank is idle only until the next queue entry reaches it. */
-    if (s->scaled &&
-        ((s->head + s->queued) & (JBI_SOFT_RING - 1)) / JBI_SOFT_QUEUE_MAX == s->cache.bank)
+    /* Invalidate saved spans before writing a command over them. */
+    if (s->scaled) {
+        int index = (s->head + s->queued) & (JBI_SOFT_RING - 1);
+        if (index / JBI_SOFT_QUEUE_MAX == s->cache.bank)
+            s->cache.bank = -1;
+    } else if (s->queued == JBI_SOFT_QUEUE_MAX / 2)
         s->cache.bank = -1;
     q = entry(s, s->head + s->queued++);
 

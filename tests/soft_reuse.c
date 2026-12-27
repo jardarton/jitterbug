@@ -238,6 +238,8 @@ static int run(int n, int threads, int bits, int persp, int depth)
         if (frame == 20 || frame == 26) {
             int count = JBI_SOFT_QUEUE_MAX - s->head % JBI_SOFT_QUEUE_MAX + 4;
 
+            if (n == 1 && frame == 20)
+                count = JBI_SOFT_QUEUE_MAX / 2 + 1;
             cross_bank(b, count);
             cross_bank(ref, count);
         }
@@ -245,7 +247,7 @@ static int run(int n, int threads, int bits, int persp, int depth)
         draw(ref, top, bits, persp, frame, depth);
         if (frame == 2) {
             jbi_repeat *slot = s->cache.entry;
-            if (!slot->saved || slot->partial != (n == 8 || n == 1)) {
+            if (!slot->saved || slot->partial != (n == 8 || (n == 1 && !s->queue))) {
                 fprintf(stderr, "unexpected snapshot at %dx, %d-bit, depth %d: "
                                 "saved %d, partial %d, rows %d\n",
                         n, bits, depth, slot->saved, slot->partial, slot->rows);
@@ -275,6 +277,7 @@ static int run(int n, int threads, int bits, int persp, int depth)
 int main(void)
 {
     return run(1, 1, 4, 0, 0) || run(1, 1, 8, 1, 0) || run(1, 1, 8, 0, 1) ||
-           run(1, 1, 4, 1, 1) || run(2, 1, 4, 0, 0) || run(3, 4, 8, 1, 0) ||
+           run(1, 1, 4, 1, 1) || run(1, 4, 8, 1, 0) || run(1, 4, 4, 0, 1) ||
+           run(2, 1, 4, 0, 0) || run(3, 4, 8, 1, 0) ||
            run(8, 4, 4, 1, 0) || run(2, 1, 8, 0, 1) || run(3, 4, 4, 1, 1);
 }

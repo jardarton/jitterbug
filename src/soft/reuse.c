@@ -6,8 +6,9 @@
  * Each worker reads and writes only its rows, as in the rasteriser.
  *
  * Pixel storage uses byte copies in an idle bank of the command ring,
- * or the back of the palette allocation in DRAW mode. Reaching a bank
- * in enqueue or changing modes invalidates the cache first.
+ * the unused upper half of the 1x queue, or the back of the palette
+ * allocation in DRAW mode. Reaching that space in enqueue or changing
+ * modes invalidates the cache first.
  */
 #include "soft/soft_state.h"
 
@@ -342,19 +343,33 @@ int jbi_soft_repeat_1x(jbi_soft *s, const jbi_rows *rows, const jbi_prim *p)
 int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs)
 {
     jbi_repeat_cache *cache = &s->cache;
-    const jbi_low_history *h = &s->scaled->low;
-    int first = (s->head + s->queued + JBI_SOFT_RING - h->kept) & (JBI_SOFT_RING - 1);
-    int bank = !(first / JBI_SOFT_QUEUE_MAX);
     int which[JBI_SOFT_REPEATS], found = 0, used = 0, reset = 0, n = 0;
+    int bank, capacity;
     unsigned char *base;
     const jbi_prim *queue;
 
-    /* keep_low has included this pass, so all the live commands
-       must fit in a single bank, including any hidden prefix. */
-    if (first % JBI_SOFT_QUEUE_MAX + h->kept > JBI_SOFT_QUEUE_MAX)
-        return 0;
-    base = bank ? (unsigned char *)&s->scaled->second : (unsigned char *)s->queue;
-    queue = (bank ? s->queue : s->scaled->second) + (start & (JBI_SOFT_QUEUE_MAX - 1));
+    if (s->scaled) {
+        const jbi_low_history *h = &s->scaled->low;
+        int first = (s->head + s->queued + JBI_SOFT_RING - h->kept) & (JBI_SOFT_RING - 1);
+
+        /* keep_low has included this pass, so all the live commands
+           must fit in a single bank, including any hidden prefix. */
+        if (first % JBI_SOFT_QUEUE_MAX + h->kept > JBI_SOFT_QUEUE_MAX)
+            return 0;
+        bank = !(first / JBI_SOFT_QUEUE_MAX);
+        capacity = BANK;
+        base = bank ? (unsigned char *)&s->scaled->second : (unsigned char *)s->queue;
+        queue = (bank ? s->queue : s->scaled->second) + (start & (JBI_SOFT_QUEUE_MAX - 1));
+    } else {
+        /* At 1x the queue starts at zero. Borrow its upper half
+           until enqueue reaches it, even if some draws are hidden. */
+        if (s->queued > JBI_SOFT_QUEUE_MAX / 2)
+            return 0;
+        bank = 0;
+        capacity = BANK / 2;
+        base = (unsigned char *)s->queue + capacity;
+        queue = s->queue + start;
+    }
     if (cache->bank != bank) {
         memset(cache, 0, sizeof *cache);
         cache->bank = bank;
@@ -362,7 +377,7 @@ int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs)
     /* Bound the search in long lists of small objects. Give the
        costlier textured triangles first choice of the space. */
     for (int i = 0; i < count && i < 128 && found < JBI_SOFT_REPEATS; ++i) {
-        if (candidate(queue + i, JBI_F_NO_SCALED)) {
+        if (candidate(queue + i, s->scaled ? JBI_F_NO_SCALED : JBI_F_NO_1X)) {
             int at = found++;
 
             if (queue[i].flags & JBI_F_TEXTURED)
@@ -385,10 +400,10 @@ int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs)
             slot->seen = 1;
             continue;
         }
-        if (BANK - used < MIN_BYTES)
+        if (capacity - used < MIN_BYTES)
             continue;
         if (p->flags & JBI_F_TEXTURED) {
-            bytes = same_data(s, p, base + used, BANK - used, &hit);
+            bytes = same_data(s, p, base + used, capacity - used, &hit);
             if (bytes < 0)
                 continue;
         }
@@ -396,7 +411,7 @@ int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs)
             /* Repacking here can overwrite subsequent entries even
                if this one ends up too small to be worth saving. */
             reset = 1;
-            if (!prepare(s, p, slot, base + used + bytes, (size_t)(BANK - used - bytes)))
+            if (!prepare(s, p, slot, base + used + bytes, (size_t)(capacity - used - bytes)))
                 continue;
             slot->offset = used;
         }

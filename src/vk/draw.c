@@ -2188,15 +2188,25 @@ static void draw_run(jbi_vk *s, int first, int end)
             int p = (s->rec_flags[last] & REC_SCALED) != 0;
             uint32_t *count = s->bin_count + (p ? JBI_VK_BINS : 0);
             uint16_t *used = s->bin_used + (p ? JBI_VK_BINS : 0);
-            uint32_t nb = rec_bins(s, last, s->bin_ents + nents), heads = 0;
+            uint32_t nb = rec_bins(s, last, s->bin_ents + nents);
             uint64_t w = tiled_work(s, last, nb);
 
-            for (uint32_t i = nents; i < nents + nb; ++i) /* a record's bins are distinct */
-                heads += count[s->bin_ents[i]] == 0;
             words = (size_t)(s->rec_at[last + 1] - base) +
-                    (size_t)(s->bin_nused[0] + s->bin_nused[1] + heads) * HEAD_WORDS + nents + nb;
-            if (last > first && (words * 4 > JBI_VK_CHUNK || work + w > s->batch_work))
-                break;
+                    (size_t)(s->bin_nused[0] + s->bin_nused[1]) * HEAD_WORDS + nents + nb;
+            if (last > first) {
+                if (work + w > s->batch_work)
+                    break;
+                /* Count new headers only when reserving one for
+                   every bin would put this record over the limit. */
+                if (words + nb * HEAD_WORDS > JBI_VK_CHUNK / 4) {
+                    uint32_t heads = 0;
+
+                    for (uint32_t i = nents; i < nents + nb; ++i)
+                        heads += count[s->bin_ents[i]] == 0;
+                    if (words + heads * HEAD_WORDS > JBI_VK_CHUNK / 4)
+                        break;
+                }
+            }
             for (uint32_t i = nents; i < nents + nb; ++i)
                 if (count[s->bin_ents[i]]++ == 0)
                     used[s->bin_nused[p]++] = s->bin_ents[i];

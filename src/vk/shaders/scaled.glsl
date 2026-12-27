@@ -251,12 +251,11 @@ void plain_affine(uint base, int x0, int lo, int hi, uint q[5], uint step[5],
 }
 #endif
 
-// Wide affine and perspective values e[] (r, g, b, u, v). Short
-// perspective segments keep their colour channels in Q24. All
-// other values use Q40, including both texture coordinates.
-int htri_colour(int64_t a, bool short_colour)
+// Short perspective spans keep colours in Q24. The direct
+// Gouraud loop can keep UV in Q24 too. Otherwise use Q40.
+int htri_attr(int64_t a, bool compact)
 {
-    return short_colour ? int(uint(a) >> 24) : hf_int(a);
+    return compact ? int(uint(a) >> 24) : hf_int(a);
 }
 
 void htri_pixel_hf(uint base, int x, int y, int x0, int64_t e[5], int fc[3], uint mode,
@@ -266,9 +265,9 @@ void htri_pixel_hf(uint base, int x, int y, int x0, int64_t e[5], int fc[3], uin
     int n = int(pc.n);
     bool sub = tdepth == 15u;
 
-    htri_pixel(base, x, y, x0, gouraud ? htri_colour(e[0], short_colour) : fc[0],
-               gouraud ? htri_colour(e[1], short_colour) : fc[1],
-               gouraud ? htri_colour(e[2], short_colour) : fc[2],
+    htri_pixel(base, x, y, x0, gouraud ? htri_attr(e[0], short_colour) : fc[0],
+               gouraud ? htri_attr(e[1], short_colour) : fc[1],
+               gouraud ? htri_attr(e[2], short_colour) : fc[2],
                uint(hf_int(e[3])), uint(hf_int(e[4])),
                sub ? hf_sub(e[3], n) : 0, sub ? hf_sub(e[4], n) : 0, mode, tdepth, semi_mode,
                set_mask, zon, zv, zfrac, last_uv, last_texel);
@@ -377,22 +376,27 @@ void apply_htri(uint base, int y, int x0)
             pst[k] = pv[k];
         }
 
+#ifndef JB_DEPTH_EXPORT
+        if (plain_gouraud(mode, tdepth)) {
+            for (int x = lo; x < hi;) {
+                persp_segment(base + HTRI_HEAD, HF, y, xl, xr, x, pv, pst, next, held, ends,
+                              tri_depth(base, mode), zon, z, true);
+                for (int stop = min(next, hi); x < stop; ++x) {
+                    plain_pixel(base, uint(x - x0), htri_attr(pv[0], SHORT_SPAN),
+                                htri_attr(pv[1], SHORT_SPAN), htri_attr(pv[2], SHORT_SPAN),
+                                uint(htri_attr(pv[3], SHORT_SPAN)), uint(htri_attr(pv[4], SHORT_SPAN)),
+                                tdepth, set_mask);
+                    for (uint k = 0u; k < 5u; ++k)
+                        pv[k] = SHORT_SPAN ? int64_t(uint(pv[k]) + uint(pst[k]))
+                                           : jbi_w_addw64(pv[k], pst[k]);
+                }
+            }
+            return;
+        }
+#endif
         for (int x = lo; x < hi;) {
             persp_segment(base + HTRI_HEAD, HF, y, xl, xr, x, pv, pst, next, held, ends,
-                          tri_depth(base, mode), zon, z);
-#ifndef JB_DEPTH_EXPORT
-            if (plain_gouraud(mode, tdepth)) {
-                for (int stop = min(next, hi); x < stop; ++x) {
-                    plain_pixel(base, uint(x - x0), htri_colour(pv[0], SHORT_SPAN),
-                                htri_colour(pv[1], SHORT_SPAN), htri_colour(pv[2], SHORT_SPAN),
-                                uint(hf_int(pv[3])), uint(hf_int(pv[4])), tdepth, set_mask);
-                    for (uint k = 0u; k < 5u; ++k)
-                        pv[k] = SHORT_SPAN && k < 3u ? int64_t(uint(pv[k]) + uint(pst[k]))
-                                                     : jbi_w_addw64(pv[k], pst[k]);
-                }
-                continue;
-            }
-#endif
+                          tri_depth(base, mode), zon, z, false);
             for (int stop = min(next, hi); x < stop; ++x) {
                 htri_pixel_hf(base, x, y, x0, pv, fc, mode, gouraud, tdepth, semi_mode, set_mask,
                               zon, z.v, zfrac, last_uv, last_texel, SHORT_SPAN);

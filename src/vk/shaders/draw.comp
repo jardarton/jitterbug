@@ -779,10 +779,12 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
 // allows it (DEPTH_SHARE), else on its own (depth_tri_at). All five
 // attributes are stepped, planes_at_w's 0 for those past the record's count:
 // skipping them took radv 32 more registers a lane in the scaled pass's
-// pipeline.
+// pipeline. The integer_uv argument is constant at each call site.
+// Short spans can use colour rounding for UV too if the consumer
+// only needs the integer part (no scaled 15-bit sub-texel).
 void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
                    inout int64_t step[5], out int next, inout bool held, inout uint ends[5],
-                   uint zp, bool zon, inout zrun z)
+                   uint zp, bool zon, inout zrun z, bool integer_uv)
 {
     int span = pc.span;
     int s0 = segment_start(xl, x);
@@ -839,7 +841,7 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         int j = k < 2 ? k + 3 : k - 2;
 
         int delta = int(b[k]) - int(a[k]);
-        if (SHORT_SPAN && (!SCALED || k >= 2)) {
+        if (SHORT_SPAN && (integer_uv || k >= 2)) {
             uint bias;
             uint st = SCALED ? persp_colour_step(delta, len, a[k], bias)
                              : persp_step24(delta, len, bias);
@@ -936,7 +938,7 @@ void apply_tri(uint base, int y, int x0)
 #ifdef JB_PERSP
         if (persp)
             persp_segment(base + TRI_HEAD, 32, y, xl, xr, x, v, step, next, held, ends,
-                          tri_depth(base, mode), zon, z);
+                          tri_depth(base, mode), zon, z, true);
         else
 #endif
         if (zon)

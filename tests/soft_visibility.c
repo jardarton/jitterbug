@@ -200,6 +200,31 @@ static int resume(jbi_htri_rec *r, jbi_prim p, int n, int64_t area, int perspect
            r->ay == full.ay && !memcmp(&r->persp, &full.persp, sizeof full.persp);
 }
 
+/* A single remaining sample, including bit 63 of an unaligned
+   word. Testing a span must leave the hole for the marking pass.
+   Neighbouring bits and the spare word must stay untouched. */
+static int spans(void)
+{
+    unsigned char row[32], full[sizeof row];
+
+    for (int l = 0; l < 64; ++l) {
+        memset(full, 0, sizeof full);
+        for (int x = l; x < 192; ++x) {
+            unsigned char bit = (unsigned char)(1u << (x & 7));
+
+            memcpy(row, full, sizeof row);
+            full[x >> 3] |= bit;
+            if (!jbi_visible_span(row, l, x + 1, 0) || (row[x >> 3] & bit) ||
+                !jbi_visible_span(row, l, x + 1, 1) || memcmp(row, full, sizeof row) ||
+                jbi_visible_span(row, l, x + 1, 1)) {
+                fprintf(stderr, "visibility mismatch on span [%d, %d)\n", l, x + 1);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 /* Check both sides of the middle vertex, either winding, clipped
    edges, nearly horizontal edges and spans crossing word boundaries.
    Compare the whole bitmap against the ordinary rasteriser's edges. */
@@ -270,6 +295,8 @@ static int walk(int n)
 
 int main(void)
 {
+    if (spans())
+        return 1;
     for (int n = 2; n <= JBI_MAX_SCALE; ++n)
         if (walk(n))
             return 1;

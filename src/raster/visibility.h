@@ -46,17 +46,15 @@ static inline int jbi_visibility_init(jbi_visibility *v, const jbi_draw_box *box
 
 /* Access the borrowed storage only as bytes. A nonzero return means
    at least one of the tested samples could still be visible. */
-static inline uint64_t jbi_visible_word(unsigned char *p, uint64_t mask, int mark)
+static inline int jbi_visible_word(unsigned char *p, uint64_t mask, int mark)
 {
-    uint64_t old;
+    uint64_t old, all;
 
     memcpy(&old, p, sizeof old);
-    if (mark) {
-        uint64_t all = old | mask;
-
+    all = old | mask;
+    if (mark)
         memcpy(p, &all, sizeof all);
-    }
-    return mask & ~old;
+    return all != old;
 }
 
 static inline int jbi_visible_span(unsigned char *row, int l, int end, int mark)
@@ -68,15 +66,15 @@ static inline int jbi_visible_span(unsigned char *row, int l, int end, int mark)
     if (end - l <= 57) {
         uint64_t mask = ((UINT64_C(1) << (end - l)) - 1) << (l & 7);
 
-        return jbi_visible_word(row + (l >> 3), mask, mark) != 0;
+        return jbi_visible_word(row + (l >> 3), mask, mark);
     }
     int first = l >> 6, last = (end - 1) >> 6;
     uint64_t a = UINT64_MAX << (l & 63);
     uint64_t b = UINT64_MAX >> (63 - ((end - 1) & 63));
 
     if (first == last)
-        return jbi_visible_word(row + first * 8, a & b, mark) != 0;
-    uint64_t any =
+        return jbi_visible_word(row + first * 8, a & b, mark);
+    int any =
         jbi_visible_word(row + first * 8, a, mark) | jbi_visible_word(row + last * 8, b, mark);
 
     for (int i = first + 1; i < last; ++i)

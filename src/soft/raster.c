@@ -488,25 +488,6 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     t.gouraud = (r->d.mode & JBI_RM_GOURAUD) != 0;
     t.textured = r->d.depth != 0;
     t.persp = (r->d.mode & JBI_RM_PERSP) != 0;
-    s.fr = r->d.r;
-    s.fg = r->d.g;
-    s.fb = r->d.b;
-    s.drdx = r->dx[0];
-    s.dgdx = r->dx[1];
-    s.dbdx = r->dx[2];
-    s.dudx = r->dx[3];
-    s.dvdx = r->dx[4];
-    s.r = s.g = s.b = s.u = s.v = 0;
-    if (t.textured)
-        s.tex = jbi_rec_tex(&r->d, target->palettes);
-    s.semi_mode = r->d.semi_mode;
-    s.check_mask = (r->d.mode & JBI_RM_CHECK_MASK) != 0;
-    s.set_mask = (uint32_t)r->d.set_mask;
-    s.vram = target->vram;
-    s.gouraud = t.gouraud;
-    s.raw = (r->d.mode & JBI_RM_RAW) != 0;
-    s.semi = (r->d.mode & JBI_RM_SEMI) != 0;
-    s.dither = (r->d.mode & JBI_RM_DITHER) != 0;
     s.zrow = NULL;
     s.zw = target->zw;
     s.zval = r->d.zbits;
@@ -538,19 +519,42 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
                 t.zr = NULL;
         }
         t.vec = &vec;
-    } else if (t.persp) {
-        jbi_persp_planes(&t.pp, &r->persp);
+    }
+    /* Only scalar rows consume the Span's attributes and texture. */
+    if (!t.vec)
+#endif
+    {
+        s.fr = r->d.r;
+        s.fg = r->d.g;
+        s.fb = r->d.b;
+        s.drdx = r->dx[0];
+        s.dgdx = r->dx[1];
+        s.dbdx = r->dx[2];
+        s.dudx = r->dx[3];
+        s.dvdx = r->dx[4];
+        s.r = s.g = s.b = s.u = s.v = 0;
+        if (t.textured)
+            s.tex = jbi_rec_tex(&r->d, target->palettes);
+        s.semi_mode = r->d.semi_mode;
+        s.check_mask = (r->d.mode & JBI_RM_CHECK_MASK) != 0;
+        s.set_mask = (uint32_t)r->d.set_mask;
+        s.vram = target->vram;
+        s.gouraud = t.gouraud;
+        s.raw = (r->d.mode & JBI_RM_RAW) != 0;
+        s.semi = (r->d.mode & JBI_RM_SEMI) != 0;
+        s.dither = (r->d.mode & JBI_RM_DITHER) != 0;
+        if (t.persp)
+            jbi_persp_planes(&t.pp, &r->persp);
     }
     if (t.zr) {
         jbi_depth_plane(&t.zp, t.zr);
+#if JBI_VSPANS
         jbi_vspan_zprepare(&t.vz, t.zr, &t.zp);
+#endif
     }
+#if JBI_VSPANS
     tri_rows(&t, &s, rows, span_fn(r->d.depth));
 #else
-    if (t.zr)
-        jbi_depth_plane(&t.zp, t.zr);
-    if (t.persp)
-        jbi_persp_planes(&t.pp, &r->persp);
     tri_variant(variant(&r->d), &t, &s, rows);
 #endif
 }

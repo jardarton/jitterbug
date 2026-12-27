@@ -842,57 +842,13 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
     JBI_HIRES_ROUTED(t.wide);
     if (JBI_HIRES_FORCE_WIDE)
         t.wide = 1;
-    s.fr = r->d.r;
-    s.fg = r->d.g;
-    s.fb = r->d.b;
-    s.drdx = s.dgdx = s.dbdx = s.dudx = s.dvdx = 0;
-    s.r = s.g = s.b = s.u = s.v = 0;
-    s.clamp = 0;
-    for (i = 0; i < 5; ++i) {
-        i64 most = r->hi[i] - r->lo[i];
-
-        s.lo[i] = r->lo[i];
-        s.hi[i] = r->hi[i];
-        if (i < t.first || i >= t.first + t.count || t.persp) {
-            t.step[i] = 0; /* the rest is not read */
-        } else if (t.wide) {
-            t.sx[i] = jbi_w_value(r->sx[i]);
-            t.sy[i] = jbi_w_value(r->sy[i]);
-            /* The steps of a span whose values stay in range (hwide_row):
-               there |sx| <= hi - lo, unless the span is one pixel and never
-               steps. */
-            t.step[i] = jbi_w_clamp64(t.sx[i], -most, most);
-        } else {
-            /* Narrow, so the steps fit 64 bits: |g| < 2^30, g 2^28 < 2^58. */
-            i64 sy = jbi_w_to64(jbi_w_value(r->sy[i]));
-
-            t.sx64[i] = jbi_w_to64(jbi_w_value(r->sx[i]));
-            /* the splits hvalue64 takes: s = 256 sh + sl, 0 <= sl < 256 */
-            t.shx[i] = jbi_w_floordiv64(t.sx64[i], 256);
-            t.slx[i] = t.sx64[i] - 256 * t.shx[i];
-            t.shy[i] = jbi_w_floordiv64(sy, 256);
-            t.sly[i] = sy - 256 * t.shy[i];
-            /* as for a wide triangle */
-            t.step[i] = t.sx64[i] > most ? most : t.sx64[i] < -most ? -most : t.sx64[i];
-        }
-    }
-    if (textured)
-        s.tex = jbi_rec_tex(&r->d, h->palettes);
-    s.semi_mode = r->d.semi_mode;
-    s.check_mask = (mode & JBI_RM_CHECK_MASK) != 0;
-    s.set_mask = (uint32_t)r->d.set_mask;
-    s.gouraud = gouraud;
-    s.raw = (mode & JBI_RM_RAW) != 0;
-    s.semi = (mode & JBI_RM_SEMI) != 0;
-    s.dither = (mode & JBI_RM_DITHER) != 0;
     s.zrow = NULL;
     s.zw = h->zw;
     s.zval = r->d.zbits;
     t.zplane = NULL;
     t.zw = h->zw;
     t.zr = NULL;
-    if (h->zplane != NULL &&
-        ((mode & JBI_RM_ZCONST) || ((mode & JBI_RM_ZINTERP) && zr != NULL))) {
+    if (h->zplane != NULL && ((mode & JBI_RM_ZCONST) || ((mode & JBI_RM_ZINTERP) && zr != NULL))) {
         t.zplane = h->zplane;
         if (mode & JBI_RM_ZINTERP) {
             t.zr = zr;
@@ -911,16 +867,6 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
                 resolve_htri(&t, rows);
             return;
         }
-        for (i = t.first; i < t.first + t.count && !t.persp; ++i) {
-            jbi_vspan_range(&vec, i, (int)(s.lo[i] >> HF), (int)(s.hi[i] >> HF));
-            if (!t.wide) {
-                jbi_vspan_step(&vec, i, t.sx64[i]);
-                t.sy64[i] = jbi_w_to64(jbi_w_value(r->sy[i]));
-                t.at0[i] = hvalue64(r->a0[i], t.shx[i], t.slx[i], t.shy[i], t.sly[i],
-                                    (i64)r->d.x0 * 256 + 128 - 128 * (i64)t.n - r->ax,
-                                    (i64)r->d.y0 * 256 + 128 - 128 * (i64)t.n - r->ay);
-            }
-        }
         if (t.persp) {
             vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
             if (!t.zplane && jbi_vspan_persp_triangle(&vec, &t.pp, NULL, r, rows))
@@ -929,19 +875,87 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
                 t.zr = NULL;
         }
         s.vec = &vec;
-    } else if (t.persp) {
-        jbi_persp_planes(&t.pp, &r->persp);
+    }
+    /* The vector rows use only the ranges, steps and values at the
+       bounds. Wide affine rows still pass through hwide_row, which
+       uses the scalar spans' clipped steps. */
+    if (s.vec && !t.persp) {
+        for (i = t.first; i < t.first + t.count; ++i) {
+            jbi_vspan_range(&vec, i, (int)(r->lo[i] >> HF), (int)(r->hi[i] >> HF));
+            if (!t.wide) {
+                i64 sx = jbi_w_to64(jbi_w_value(r->sx[i]));
+                i64 sy = jbi_w_to64(jbi_w_value(r->sy[i]));
+                i64 shx = jbi_w_floordiv64(sx, 256), shy = jbi_w_floordiv64(sy, 256);
+
+                jbi_vspan_step(&vec, i, sx);
+                t.sx64[i] = sx;
+                t.sy64[i] = sy;
+                t.at0[i] = hvalue64(r->a0[i], shx, sx - 256 * shx, shy, sy - 256 * shy,
+                                    (i64)r->d.x0 * 256 + 128 - 128 * (i64)t.n - r->ax,
+                                    (i64)r->d.y0 * 256 + 128 - 128 * (i64)t.n - r->ay);
+            }
+        }
+    }
+    if (!s.vec || (!t.persp && t.wide))
+#endif
+    {
+        s.fr = r->d.r;
+        s.fg = r->d.g;
+        s.fb = r->d.b;
+        s.drdx = s.dgdx = s.dbdx = s.dudx = s.dvdx = 0;
+        s.r = s.g = s.b = s.u = s.v = 0;
+        s.clamp = 0;
+        if (textured)
+            s.tex = jbi_rec_tex(&r->d, h->palettes);
+        s.semi_mode = r->d.semi_mode;
+        s.check_mask = (mode & JBI_RM_CHECK_MASK) != 0;
+        s.set_mask = (uint32_t)r->d.set_mask;
+        s.gouraud = gouraud;
+        s.raw = (mode & JBI_RM_RAW) != 0;
+        s.semi = (mode & JBI_RM_SEMI) != 0;
+        s.dither = (mode & JBI_RM_DITHER) != 0;
+        if (t.persp) {
+            jbi_persp_planes(&t.pp, &r->persp);
+        } else {
+            for (i = 0; i < 5; ++i) {
+                i64 most = r->hi[i] - r->lo[i];
+
+                s.lo[i] = r->lo[i];
+                s.hi[i] = r->hi[i];
+                if (i < t.first || i >= t.first + t.count) {
+                    t.step[i] = 0; /* the rest is not read */
+                } else if (t.wide) {
+                    t.sx[i] = jbi_w_value(r->sx[i]);
+                    t.sy[i] = jbi_w_value(r->sy[i]);
+                    /* The steps of a span whose values stay in range (hwide_row):
+                       there |sx| <= hi - lo, unless the span is one pixel and never
+                       steps. */
+                    t.step[i] = jbi_w_clamp64(t.sx[i], -most, most);
+                } else {
+                    /* Narrow, so the steps fit 64 bits: |g| < 2^30, g 2^28 < 2^58. */
+                    i64 sy = jbi_w_to64(jbi_w_value(r->sy[i]));
+
+                    t.sx64[i] = jbi_w_to64(jbi_w_value(r->sx[i]));
+                    /* the splits hvalue64 takes: s = 256 sh + sl, 0 <= sl < 256 */
+                    t.shx[i] = jbi_w_floordiv64(t.sx64[i], 256);
+                    t.slx[i] = t.sx64[i] - 256 * t.shx[i];
+                    t.shy[i] = jbi_w_floordiv64(sy, 256);
+                    t.sly[i] = sy - 256 * t.shy[i];
+                    /* as for a wide triangle */
+                    t.step[i] = t.sx64[i] > most ? most : t.sx64[i] < -most ? -most : t.sx64[i];
+                }
+            }
+        }
     }
     if (t.zr) {
         jbi_depth_plane(&t.zp, t.zr);
+#if JBI_VSPANS
         jbi_vspan_zprepare(&t.vz, t.zr, &t.zp);
+#endif
     }
+#if JBI_VSPANS
     hi_rows(&t, &s, rows, h, s.vec != NULL ? hspan_vec : hspan_fn(r->d.depth));
 #else
-    if (t.zr)
-        jbi_depth_plane(&t.zp, t.zr);
-    if (t.persp)
-        jbi_persp_planes(&t.pp, &r->persp);
     depth_index = !textured ? 0 : r->d.depth == 4 ? 1 : r->d.depth == 8 ? 2 : 3;
     sel = depth_index * 16 + ((gouraud << 3) | ((mode & JBI_RM_RAW) ? 4 : 0) |
                               ((mode & JBI_RM_SEMI) ? 2 : 0) | ((mode & JBI_RM_DITHER) ? 1 : 0));

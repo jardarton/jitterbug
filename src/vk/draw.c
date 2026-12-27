@@ -1484,6 +1484,7 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
         jbi_vk_draw_queue(s);
         if (self) {
             draw_serials(s, rec, words);
+            jbi_vk_forget(s, &all);
             return;
         }
         memmove(s->recs, rec, (size_t)(words[0] + words[1]) * 4);
@@ -1605,7 +1606,8 @@ void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot)
     q = pending(s) + ((l->head + l->queued) & (PENDING_MAX - 1));
     q->p = *p;
     q->slot = slot;
-    jbi_box_include(&l->box, p, l->queued == 0);
+    if (jbi_box_include(&l->box, p, l->queued == 0))
+        l->candidates = l->queued + 1;
     if (slot >= 0) {
         int end = slot + (p->depth == 4 ? 16 : 256);
 
@@ -1676,6 +1678,41 @@ void jbi_vk_low_access(jbi_vk *s, int x, int y, int w, int h, int write)
         jbi_vk_finish_low(s);
 }
 
+/* A palette can have been captured on the GPU. Only use the
+   host's proof for directly addressed, uploaded texture tiles. */
+static int opaque_texels(const jbi_vk *s, const jbi_prim *p)
+{
+    jbi_tiles t = {{0}};
+    jbi_draw_box box;
+
+    if (!(p->flags & JBI_F_TEXTURED))
+        return 1;
+    if (p->depth != 15 || !jbi_direct_box(&box, &p->tex))
+        return 0;
+    jbi_tiles_mark(&t, box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0);
+    for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        if (t.row[r] & ~s->opaque.row[r])
+            return 0;
+    return 1;
+}
+
+/* The run is free of texture dependencies. Its snapshots are
+   independent of which records we send to the device. */
+static int hidden_prefix(jbi_vk *s, const jbi_vk_low *l)
+{
+    const Pending *q = pending(s);
+
+    for (int i = l->candidates - 1; i > 0; --i) {
+        const jbi_prim *b = &q[(l->head + i) & (PENDING_MAX - 1)].p;
+        const jbi_prim *a = i > 1 ? &q[(l->head + i - 1) & (PENDING_MAX - 1)].p : NULL;
+        int count = jbi_cover_count(a, b, &l->box, s->scale, jbi_vk_zwin(s) != 0);
+
+        if (count && opaque_texels(s, b) && (count == 1 || opaque_texels(s, a)))
+            return i + 1 - count;
+    }
+    return 0;
+}
+
 void jbi_vk_release_high(jbi_vk *s)
 {
     jbi_vk_low *l = &s->low;
@@ -1699,16 +1736,19 @@ void jbi_vk_release_high(jbi_vk *s)
         }
         jbi_vk_draw_queue(s);
     } else {
+        int skip;
+
         if (h->runs == JBI_VK_LOW_RUNS ||
             jbi_low_conflicts(h, &s->policy.reads, &s->policy.dirty))
             jbi_vk_finish_low(s);
-        single_pass(s, l->head, l->queued, 1, 0);
+        skip = l->candidates > 1 ? hidden_prefix(s, l) : 0;
+        single_pass(s, l->head + skip, l->queued - skip, 1, 0);
         if (l->colours)
             jbi_vk_low_palette(s, palette_at(h->next), l->colours);
         jbi_low_append(h, &l->box, &s->policy, l->queued, JBI_VK_LOW_RUNS);
         l->head = (l->head + l->queued) & (PENDING_MAX - 1);
     }
-    l->queued = l->colours = 0;
+    l->queued = l->colours = l->candidates = 0;
 }
 
 /* Record k's bins (rec_blocks at its pass's shift), their ids into out,
@@ -1955,6 +1995,8 @@ void jbi_vk_draw_queue(jbi_vk *s)
 {
     int first = 0;
 
+    if (s->released)
+        jbi_vk_forget(s, &s->queue_writes);
     s->released = 0;
     while (first < s->nrecs && !s->failed) {
         int end = first;

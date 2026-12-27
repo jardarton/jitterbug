@@ -717,12 +717,14 @@ static void vk_event(void *user, const jbi_policy_event *e)
             jbi_vk_release_high(s);
         else
             jbi_vk_draw_queue(s);
+        jbi_vk_forget(s, e->tiles);
         break;
     case JBI_POLICY_ALONE:
         /* Sampling its own pixels: drawn serially, after anything
            released (the policy's queue is empty). */
         jbi_vk_finish_low(s);
         jbi_vk_draw_alone(s, e->prim, e->slot);
+        jbi_vk_forget(s, e->tiles);
         break;
     case JBI_POLICY_DRAW:
         /* Released at once, drawn before anything else is recorded
@@ -751,6 +753,7 @@ static void vk_event(void *user, const jbi_policy_event *e)
     case JBI_POLICY_RESOLVE:
         /* After the queue is drawn (the policy flushes first). */
         jbi_vk_scaled_resolve(s, e->tiles);
+        jbi_vk_forget(s, e->tiles);
         break;
     default: /* STALE: only the policy keeps stale tiles */
         break;
@@ -842,6 +845,7 @@ static void vk_checkpoint_rollback(jbi_backend *b)
     if (s->failed)
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; the checkpoint was not "
                             "rolled back");
+    memset(&s->opaque, 0, sizeof s->opaque);
     s->zpaused = 0;
 }
 
@@ -1043,6 +1047,7 @@ static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
     int old = s->scale, want = scale < 1 ? 1 : scale > JBI_MAX_SCALE ? JBI_MAX_SCALE : scale;
 
     jbi_policy_configure(&s->policy);
+    memset(&s->opaque, 0, sizeof s->opaque);
     jbi_vk_finish_low(s);
     s->threads = threads_for(threads);
     s->dither = dither;
@@ -1237,8 +1242,11 @@ static void test_lowres_mark(jbi_backend *b, int x, int y, int w, int h)
    1x, as in soft. */
 static void test_replicate(jbi_backend *b)
 {
-    jbi_vk_finish_low((jbi_vk *)b);
-    jbi_vk_scaled_replicate((jbi_vk *)b);
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_vk_finish_low(s);
+    jbi_vk_scaled_replicate(s);
+    memset(&s->opaque, 0, sizeof s->opaque);
 }
 
 static void test_depth_size(const jbi_backend *b, int *width, int *height)

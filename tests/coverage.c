@@ -97,9 +97,11 @@ enum {
     BLEND,
     PARTIAL_LOAD,
     MASKED_LOAD,
+    MASK_TEST,
     COPY,
     DRAW,
     RAW,
+    RAW_QUEUED,
     ROLLBACK,
     PALETTE,
     PALETTE_ZERO,
@@ -172,12 +174,24 @@ static void run(jbi_backend *b, int which, int n, int separate)
     case MASKED_LOAD:
         b->load(b, PAGE, 0, SIDE, SIDE, tex, (jbi_mask){0, 0x8000});
         break;
+    case MASK_TEST: {
+        uint16_t set = 0x8011;
+
+        b->load(b, PAGE, 0, 1, 1, &set, mask);
+        b->load(b, PAGE, 0, SIDE, SIDE, tex, (jbi_mask){1, 0});
+        break;
+    }
     case COPY:
         b->copy(b, 0, 0, PAGE, 0, 1, 1, mask);
         break;
     case DRAW:
         b->fill(b, PAGE, 0, 16, 1, 0);
         break;
+    case RAW_QUEUED:
+        if (!separate)
+            break;
+        /* The reference draws immediately, so poke first. */
+        /* fall through */
     case RAW:
         b->test->write_raw(b, n == 1 ? JBI_PLANE_1X : JBI_PLANE_SCALED, PAGE * n, 0, 1, 1, &zero);
         break;
@@ -231,6 +245,8 @@ static void run(jbi_backend *b, int which, int n, int separate)
         submit(b, &a, separate);
         submit(b, &d, separate);
     }
+    if (which == RAW_QUEUED && !separate)
+        b->test->write_raw(b, n == 1 ? JBI_PLANE_1X : JBI_PLANE_SCALED, PAGE * n, 0, 1, 1, &zero);
     b->flush(b);
 }
 
@@ -283,6 +299,8 @@ static void exercise(int n, int threads)
         if (depth && (b->depth(b, SIDE) != JBI_CREATE_OK || ref->depth(ref, SIDE) != JBI_CREATE_OK))
             exit(2);
         for (int i = 0; i < CASES; ++i) {
+            if (i == RAW_QUEUED && n == 1 && b->threads(b) == 1)
+                continue; /* DRAW is already released at submit */
             run(b, i, n, 0);
             run(ref, i, n, 1);
             compare(b, ref, n, threads, i, depth);

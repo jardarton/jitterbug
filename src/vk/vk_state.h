@@ -232,7 +232,7 @@ enum { JBI_VK_LOW_RUNS = 7 };
 typedef struct {
     jbi_low_history history;
     jbi_draw_box box;
-    int queued, head, colours;
+    int queued, head, colours, candidates;
 } jbi_vk_low;
 
 struct jbi_vk {
@@ -300,6 +300,8 @@ struct jbi_vk {
     int released;
     int pool_lo, pool_hi;
     jbi_vk_low low;
+    /* Whole uploaded tiles known opaque in both planes. */
+    jbi_tiles opaque;
     /* A chunk's bins (draw.c, draw_run): for each pass (JBI_VK_BINS
        apiece, the 1x pass's first) the entries of each bin and the bins
        with any, in the order first used, bin_nused of them; each record's
@@ -338,6 +340,13 @@ struct jbi_vk {
     uint64_t snapshots, snapshot_dispatches; /* vk.c, "Palettes": the second of dispatches */
     VkResult fail_result; /* the first failure's (jbi_vk_fail) */
 };
+
+/* Every possible write invalidates an upload's opacity proof. */
+static inline void jbi_vk_forget(jbi_vk *s, const jbi_tiles *writes)
+{
+    for (int r = 0; r < JBI_TILE_ROWS; ++r)
+        s->opaque.row[r] &= ~writes->row[r];
+}
 
 /* The window's columns depth is written in now: 0 with depth export off
    or a checkpoint active (vk.c, "Depth"). */

@@ -111,6 +111,41 @@ static void stage_loads(jbi_vk *s, int target, int x, int y, int w, int h, const
     }
 }
 
+/* A CPU upload can prove complete 32x32 tiles opaque without a
+   readback. Require every word to be nonzero and its top bit
+   clear: a replacement even when blending is enabled. Only set
+   bits after a load into both planes, including every sub-texel.
+   Partial tiles and masked or wrapping writes lose the proof. */
+static void forget_area(jbi_vk *s, int x, int y, int w, int h)
+{
+    jbi_tiles t = {{0}};
+
+    jbi_tiles_mark(&t, x, y, w, h);
+    jbi_vk_forget(s, &t);
+}
+
+static void loaded_tiles(jbi_vk *s, int x, int y, int w, int h, const uint16_t *src, jbi_mask mask)
+{
+    enum { TILE = 1 << JBI_TILE_SHIFT };
+
+    forget_area(s, x, y, w, h);
+    if (mask.check || mask.set || w < TILE || h < TILE || x < 0 || y < 0 ||
+        x > JBI_VRAM_W - w || y > JBI_VRAM_H - h || s->failed)
+        return;
+    for (int j = (y + TILE - 1) / TILE; j < (y + h) / TILE; ++j) {
+        for (int i = (x + TILE - 1) / TILE; i < (x + w) / TILE; ++i) {
+            const uint16_t *p = src + (size_t)(j * TILE - y) * w + (i * TILE - x);
+            unsigned bad = 0;
+
+            for (int r = 0; r < TILE && !bad; ++r)
+                for (int k = 0; k < TILE; ++k)
+                    bad |= (unsigned)p[r * w + k] - 1u >= 0x7fffu;
+            if (!bad)
+                s->opaque.row[j] |= 1u << i;
+        }
+    }
+}
+
 void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
                     jbi_mask mask)
 {
@@ -119,6 +154,8 @@ void jbi_vk_op_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *
     jbi_policy_load(&s->policy);
     jbi_vk_low_access(s, x, y, w, h, 1);
     stage_loads(s, JBI_VK_LOAD_PLANES, x, y, w, h, src, mask);
+    /* Staging has drained any preceding released DRAWs. */
+    loaded_tiles(s, x, y, w, h, src, mask);
 }
 
 /* POKE (backend.h, write_raw): a load with no mask into one plane alone,
@@ -141,6 +178,7 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
 
         stage_loads(s, target, x, y + j, w, rows, src + (size_t)j * w, none);
     }
+    memset(&s->opaque, 0, sizeof s->opaque);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -442,6 +480,7 @@ void jbi_vk_op_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h
     jbi_vk_low_access(s, dx, dy, w, h, 1);
     if (!jbi_vk_reserve(s, 0, &off))
         return;
+    forget_area(s, dx, dy, w, h);
     if (n > 1)
         copy_plane(s, JBI_PLANE_SCALED, n, (uint32_t)sx * n, (uint32_t)sy * n, (uint32_t)dx * n,
                    (uint32_t)dy * n, (uint32_t)w * n, (uint32_t)h * n, mask);

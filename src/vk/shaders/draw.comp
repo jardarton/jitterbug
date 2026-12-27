@@ -620,23 +620,33 @@ bool row_part(bool persp, int x0, int xl, int xr, out int lo, out int hi)
     if (l >= h)
         return false;
 
-    // Divide the pixels evenly, or whole segments when more than one
-    // intersects. The latter avoids evaluating a segment twice. As in
-    // segment_start, multiplication by span_rcp gives the exact indices.
+    // Divide the pixels evenly for affine runs and single segments.
+    // Otherwise prefer whole segments to reuse their endpoints.
     const int lg = 5 - int(PART_SHIFT);
     int lane = (x0 & 31) >> PART_SHIFT;
-    int first = int((uint(l - xl) * pc.span_rcp) >> 19);
-    int last = int((uint(h - 1 - xl) * pc.span_rcp) >> 19);
+    uint a = uint(l - xl) * pc.span_rcp;
+    uint b = uint(h - 1 - xl) * pc.span_rcp;
+    int first = int(a >> 19), last = int(b >> 19);
 
     if (!persp || first == last) {
         lo = l + (((h - l) * lane) >> lg);
         hi = l + (((h - l) * (lane + 1)) >> lg);
     } else {
-        int start = xl + first * pc.span;
+        // If lanes outnumber segments, divide each segment by the
+        // largest power of two that fits both the lane budget and
+        // the span. Only the work is split. persp_segment still uses
+        // the original endpoints and steps. As in segment_start the
+        // error is below 1/span, hence below 1/size after scaling.
+        int cut = clamp(lg - 1 - findMSB(last - first), 0, findLSB(pc.span));
+        int size = pc.span >> cut;
+
+        first = int(a >> (19 - cut));
+        last = int(b >> (19 - cut));
+        int start = xl + first * size;
         int count = last - first + 1;
 
-        lo = max(l, start + ((count * lane) >> lg) * pc.span);
-        hi = min(h, start + ((count * (lane + 1)) >> lg) * pc.span);
+        lo = max(l, start + ((count * lane) >> lg) * size);
+        hi = min(h, start + ((count * (lane + 1)) >> lg) * size);
     }
     return lo < hi;
 }

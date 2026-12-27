@@ -642,8 +642,28 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 wide_block(const jbi_vspan *c, int k, __m5
 #define AFFINE_512
 #include "soft/affine.h"
 #undef AFFINE_512
+#include "raster/edge.h"
+#include "raster/q16.h"
 #include "soft/affine_x86.h"
 #endif
+
+int jbi_vspan_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h,
+                       const jbi_rows *rows)
+{
+#ifdef WIDE
+    const jbi_rec_draw *d = h ? &h->d : &r->d;
+
+    if (have_wide() && c->gouraud && !(d->mode & (JBI_RM_RAW | JBI_RM_SEMI)) &&
+        (c->depth == 4 || c->depth == 8) && !(c->tpx & 1))
+        return q16_triangle(c, r, h, rows, (d->mode & JBI_RM_DITHER) != 0);
+#else
+    (void)c;
+    (void)r;
+    (void)h;
+    (void)rows;
+#endif
+    return 0;
+}
 
 #define GOURAUD(X, D, N)                                                        \
     X(D, 1, 0, 0, 0, N) X(D, 1, 0, 0, 1, N) X(D, 1, 0, 1, 0, N) X(D, 1, 0, 1, 1, N)

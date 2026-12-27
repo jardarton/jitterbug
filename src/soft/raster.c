@@ -369,9 +369,7 @@ static JBI_ALWAYS_INLINE void
 tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
 {
     const jbi_tri_rec *r = t->r;
-    int tb = jbi_edge_step(r->bx - r->tx, r->by - r->ty);
-    int tm = jbi_edge_step(r->mx - r->tx, r->my - r->ty);
-    int mb = jbi_edge_step(r->bx - r->mx, r->by - r->my);
+    jbi_edges edges = jbi_tri_edges(r);
     int y;
 
     for (y = r->d.y0; y <= r->d.y1; ++y) {
@@ -382,18 +380,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             y = jbi_rows_next(rows, y) - 1;
             continue;
         }
-        xl = jbi_edge_column(r->tx, r->ty, tb, y);
-        xr = y < r->my ? jbi_edge_column(r->tx, r->ty, tm, y)
-                       : jbi_edge_column(r->mx, r->my, mb, y);
-        if (r->cross < 0) {
-            int tmp = xl;
-            xl = xr;
-            xr = tmp;
-        }
-        if (xl < r->d.x0)
-            xl = r->d.x0;
-        if (xr > r->d.x1 + 1)
-            xr = r->d.x1 + 1;
+        jbi_tri_span(r, &edges, y, &xl, &xr);
         if (xl >= xr)
             continue;
         if (t->zplane != NULL)
@@ -539,6 +526,8 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     if ((!t.persp || jbi_vspan_persp_ok(r->persp.span)) &&
         jbi_vspan_setup(&vec, &r->d, target->vram, 1, target->vram, target->palettes, NULL,
                         target->zw, s.zval)) {
+        if (!t.persp && !t.zplane && jbi_vspan_triangle(&vec, r, NULL, rows))
+            return;
         for (k = t.gouraud ? 0 : 3; k < (t.textured ? 5 : 3) && !t.persp; ++k)
             jbi_vspan_step(&vec, k, r->dx[k]);
         if (t.persp) {

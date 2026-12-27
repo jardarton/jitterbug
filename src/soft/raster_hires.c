@@ -879,6 +879,9 @@ static void draw_htri(const jbi_htri_rec *r, const jbi_depth_rec *zr, const jbi_
     if ((!t.persp || jbi_vspan_persp_ok(r->persp.span)) &&
         jbi_vspan_setup(&vec, &r->d, h->pix, h->scale, h->vram, h->palettes, h->dither_col, h->zw,
                         s.zval)) {
+        if (!t.persp && !t.wide && !t.zplane && (mode & JBI_RM_Q16) &&
+            jbi_vspan_triangle(&vec, NULL, r, rows))
+            return;
         for (i = t.first; i < t.first + t.count && !t.persp; ++i) {
             jbi_vspan_range(&vec, i, (int)(s.lo[i] >> HF), (int)(s.hi[i] >> HF));
             if (!t.wide) {

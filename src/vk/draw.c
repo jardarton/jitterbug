@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "core/compiler.h"
+#include "raster/q16.h"
 #include "raster/visibility.h"
 #include "vk/vk_state.h"
 
@@ -921,22 +922,7 @@ static uint32_t store_tri(uint32_t *rec, const jbi_tri_rec *r)
         return store_planes(rec, &r->persp, 0);
     } else {
         memcpy(rec, r, TRI_HEAD * 4);
-        /* The Q32 start and both gradients are multiples of 2^20.
-           Pack the plane in Q16 at (0, 0), modulo 2^32. At a covered
-           pixel the exact affine value is in [0,255] plus a half and
-           the gradient truncation error, at most (1023+511)/4096.
-           So the integer part fits in the high half, with room to
-           spare. Where two adjacent pixels are covered their step
-           (the difference of those values) fits too. */
-        for (int k = 0; k < 5; ++k) {
-            uint32_t dx = (uint32_t)((uint64_t)r->dx[k] >> 16);
-            uint32_t dy = (uint32_t)((uint64_t)r->dy[k] >> 16);
-            uint32_t start = (uint32_t)((uint64_t)r->start[k] >> 16);
-
-            rec[TRI_HEAD + k] = start - dx * (uint32_t)r->ax - dy * (uint32_t)r->ay;
-            rec[TRI_HEAD + 5 + k] = dx;
-            rec[TRI_HEAD + 10 + k] = dy;
-        }
+        jbi_tri_q16(rec + TRI_HEAD, r);
         return AFFINE_WORDS;
     }
 }
@@ -988,29 +974,12 @@ static uint32_t record_1x(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t
     return 0;
 }
 
-/*
- * Compact scaled affine planes in place of the wide ones.
- * Work in sub-texels for all five attributes. For a Q12 gradient g
- * and a Q40 step s = floor(g 2^28 / n), n s = g 2^28 - r, 0 <= r < n.
- * If C is n times the Q40 value at (0, 0), the value at (x, y) is
- *
- *   C + (gx x + gy y) 2^28 - (rx x + ry y).
- *
- * The last term is less than 7 (8192 + 4096) in magnitude. Dropping
- * 28 bits therefore borrows at most one from the high part. Fold a
- * constant borrow into the origin. If it could vary over the clipped
- * box, keep the original wide route for this triangle.
- *
- * Store Q12 with four low zero bits to put the integer part in the
- * high half-word. Q16_G in setup.c bounds every covered value even
- * after multiplying by n, so these 32 bits suffice. Clamping that half
- * to the scaled integer limits gives floor(n times the clamped
- * value), including a 15-bit texture's sub-texel (scaled.glsl).
- */
+/* Scaled units throughout. Clamping the high half-word to the
+   scaled integer limits gives floor(n times the clamped value),
+   including a 15-bit texture's sub-texel (scaled.glsl). */
 static int store_affine(uint32_t *out, const jbi_htri_rec *r)
 {
-    const uint32_t mask = (1u << 28) - 1, n = (uint32_t)r->n;
-    int dx = 128 - 128 * r->n - r->ax, dy = 128 - 128 * r->n - r->ay;
+    uint32_t n = (uint32_t)r->n;
     int first = r->d.mode & JBI_RM_GOURAUD ? 0 : 3;
     int end = r->d.depth ? 5 : 3;
 
@@ -1019,21 +988,8 @@ static int store_affine(uint32_t *out, const jbi_htri_rec *r)
     if (first != 0 || end != 5)
         memset(out, 0, (HAFFINE_WORDS - HTRI_HEAD) * sizeof *out);
     for (int k = first; k < end; ++k) {
-        jbi_i128 d = jbi_w_add(jbi_w_mul32(jbi_w_value(r->sx[k]), dx),
-                               jbi_w_mul32(jbi_w_value(r->sy[k]), dy));
-        uint64_t start = ((uint64_t)r->a0[k] << 40) + ((uint64_t)1 << 39) + (1u << 20);
-        uint64_t c = (start + jbi_w_words(jbi_w_shr(d, 8)).lo) * n;
-        uint64_t sx = r->sx[k].lo * n, sy = r->sy[k].lo * n;
-        uint32_t rx = (uint32_t)-sx & mask, ry = (uint32_t)-sy & mask;
-        uint32_t low = (uint32_t)c & mask;
-
-        if (low < rx * (uint32_t)r->d.x0 + ry * (uint32_t)r->d.y0)
-            c -= (uint64_t)1 << 28;
-        else if (low < rx * (uint32_t)r->d.x1 + ry * (uint32_t)r->d.y1)
+        if (!jbi_htri_q16(out, r, k, 1))
             return 0;
-        out[k] = (uint32_t)(c >> 28) << 4;
-        out[k + 5] = (uint32_t)((sx + rx) >> 24);
-        out[k + 10] = (uint32_t)((sy + ry) >> 24);
         out[k + 15] = (uint32_t)((uint64_t)r->lo[k] * n >> 40);
         out[k + 20] = (uint32_t)((uint64_t)r->hi[k] * n >> 40);
     }

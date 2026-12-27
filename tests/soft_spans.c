@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "raster/q16.h"
 #include "soft/raster.h"
 #include "soft/simd.h"
 #include "soft/vspan.h"
@@ -729,6 +730,42 @@ static int check_rounding(void)
 }
 #endif
 
+/* At 3x let gx = 1, so 3 sx = 2^28 - 1. At an anchor of
+   (3, 0) the offset -259 gives floor(-259 sx / 256) = -sx - 2^20.
+   The bias cancels. In scaled units the low 28 bits are therefore
+   1 - x before borrowing. Clipping to either side of x = 2 makes a
+   single origin possible, but straddling it requires the fallback. */
+static int check_q16_borrow(void)
+{
+    jbi_htri_rec r = {0};
+    uint32_t a[15];
+
+    r.n = 3;
+    r.ax = 3;
+    r.sx[0].lo = (1u << 28) / 3;
+    for (int x0 = 0; x0 <= 4; ++x0) {
+        for (int x1 = x0; x1 <= 6; ++x1) {
+            int constant = x0 >= 2 || x1 < 2;
+
+            r.d.x0 = x0;
+            r.d.x1 = x1;
+            if (jbi_htri_q16(a, &r, 0, 1) != constant) {
+                printf("FAIL affine plane borrow selection, x = %d..%d\n", x0, x1);
+                return 1;
+            }
+            for (int x = x0; constant && x <= x1; ++x) {
+                uint32_t want = (uint32_t)((3 << 15) + 16 * (x - 1 - (x >= 2)));
+
+                if (a[0] + a[5] * (uint32_t)x != want || a[10] != 0) {
+                    printf("FAIL affine plane borrow, x = %d in %d..%d\n", x, x0, x1);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 /* A difference of 248 over 31/256 of a pixel is exactly 2^11.
    Straddle the scaled Q16 cutoff in both directions on each axis. */
 static int check_gradients(void)
@@ -773,6 +810,7 @@ int main(void)
         palettes[i] = word();
     printf("vector spans: %s\n", JBI_SIMD ? "yes" : "no");
     failures += check_gradients();
+    failures += check_q16_borrow();
     failures += run(1, 60000, vram);
     failures += run(2, 30000, vram);
     failures += run(3, 20000, vram);

@@ -8,14 +8,13 @@ typedef struct {
     __m512i p, step;
 } Q16;
 
-static WIDE JBI_ALWAYS_INLINE Q16 q16_start(uint64_t first, uint64_t dx, int pass)
+static WIDE JBI_ALWAYS_INLINE Q16 q16_ramp(uint32_t first, uint32_t dx)
 {
-    int shift = pass ? 24 : 16;
-    __m512i step = _mm512_set1_epi32((int)(dx >> shift));
+    __m512i step = _mm512_set1_epi32((int)dx);
     __m512i i = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     Q16 q;
 
-    q.p = _mm512_add_epi32(_mm512_set1_epi32((int)(first >> shift)), _mm512_mullo_epi32(step, i));
+    q.p = _mm512_add_epi32(_mm512_set1_epi32((int)first), _mm512_mullo_epi32(step, i));
     q.step = _mm512_slli_epi32(step, 4);
     return q;
 }
@@ -189,7 +188,8 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
                 return 0;
             dx += r;
         }
-        q[k] = q16_start(first, dx, pass);
+        int shift = pass ? 24 : 16;
+        q[k] = q16_ramp((uint32_t)(first >> shift), (uint32_t)(dx >> shift));
     }
     if (dithered)
         d = wide_dither(pass ? y / c->scale : y, x, pass);
@@ -202,6 +202,110 @@ static WIDE JBI_ALWAYS_INLINE int q16_affine(const jbi_vspan *c, int y, int x, i
         __mmask32 mask = x1 - x >= 32 ? UINT32_MAX : (1u << (x1 - x)) - 1u;
 
         q16_put(c, row, x, q, zrow, d, mask, 0, depth, gouraud, raw, semi, dithered, pass);
+    }
+    return 1;
+}
+
+/* For opaque Gouraud shading of paletted textures reuse the first
+   sixteen steps and the stride of every attribute across rows. Two
+   multiplies give the offsets of all five planes at the row's start.
+   The ordinary span path does this work afresh for every row. */
+static WIDE JBI_ALWAYS_INLINE void q16_rows(const jbi_vspan *c, const jbi_tri_rec *r,
+                                           const jbi_htri_rec *h, const jbi_rows *rows,
+                                           const uint32_t a[15], int depth, int dither, int pass)
+{
+    const jbi_rec_draw *draw = pass ? &h->d : &r->d;
+    jbi_edges edges;
+    jbi_hedges hedges;
+    Q16 base[5];
+    __m256i dx = _mm256_maskz_loadu_epi32(31, a + 5);
+    __m256i dy = _mm256_maskz_loadu_epi32(31, a + 10);
+
+    if (pass)
+        hedges = jbi_htri_edges(h);
+    else
+        edges = jbi_tri_edges(r);
+    for (int k = 0; k < 5; ++k)
+        base[k] = q16_ramp(a[k], a[k + 5]);
+    for (int y = draw->y0; y <= draw->y1; ++y) {
+        int xl, xr;
+        Q16 q[5];
+        __m256i pos;
+        __m512i d = _mm512_setzero_si512();
+        uint16_t *row;
+
+        if (!jbi_rows_owns(rows, y)) {
+            y = jbi_rows_next(rows, y) - 1;
+            continue;
+        }
+        if (pass)
+            jbi_htri_span(h, &hedges, (int64_t)y * 256, &xl, &xr);
+        else
+            jbi_tri_span(r, &edges, y, &xl, &xr);
+        if (xl >= xr)
+            continue;
+        row = c->dst + (size_t)y * (size_t)c->width;
+        if (dither)
+            d = wide_dither(pass ? y / c->scale : y, xl, pass);
+        pos = _mm256_add_epi32(_mm256_mullo_epi32(dx, _mm256_set1_epi32(xl)),
+                               _mm256_mullo_epi32(dy, _mm256_set1_epi32(y)));
+        for (int k = 0; k < 5; ++k) {
+            __m512i offset =
+                _mm512_permutexvar_epi32(_mm512_set1_epi32(k), _mm512_castsi256_si512(pos));
+
+            q[k].p = _mm512_add_epi32(base[k].p, offset);
+            q[k].step = base[k].step;
+        }
+        if (xr - xl <= 16) {
+            q16_put(c, row, xl, q, NULL, d, (1u << (xr - xl)) - 1u, 1, depth, 1, 0, 0,
+                    dither, pass);
+            continue;
+        }
+        for (int x = xl; x < xr; x += 32) {
+            __mmask32 mask = xr - x >= 32 ? UINT32_MAX : (1u << (xr - x)) - 1u;
+
+            q16_put(c, row, x, q, NULL, d, mask, 0, depth, 1, 0, 0, dither, pass);
+        }
+    }
+}
+
+static WIDE JBI_ALWAYS_INLINE void q16_paletted(const jbi_vspan *c, const jbi_tri_rec *r,
+                                               const jbi_htri_rec *h, const jbi_rows *rows,
+                                               const uint32_t a[15], int depth, int dither)
+{
+    if (!h)
+        q16_rows(c, r, NULL, rows, a, depth, dither, Q16_1X);
+    else if ((h->n & (h->n - 1)) == 0)
+        q16_rows(c, NULL, h, rows, a, depth, dither, Q16_DIRECT);
+    else
+        q16_rows(c, NULL, h, rows, a, depth, dither, Q16_RESCALED);
+}
+
+static WIDE int q16_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h,
+                             const jbi_rows *rows, int dither)
+{
+    uint32_t a[15];
+
+    if (h) {
+        int rescale = (h->n & (h->n - 1)) != 0;
+
+        for (int k = 0; k < 5; ++k) {
+            if (!jbi_htri_q16(a, h, k, rescale))
+                return 0;
+            jbi_vspan_range(c, k, (int)(h->lo[k] >> 40), (int)(h->hi[k] >> 40));
+        }
+    } else {
+        jbi_tri_q16(a, r);
+    }
+    if (c->depth == 4) {
+        if (dither)
+            q16_paletted(c, r, h, rows, a, 4, 1);
+        else
+            q16_paletted(c, r, h, rows, a, 4, 0);
+    } else if (dither) {
+        q16_paletted(c, r, h, rows, a, 8, 1);
+    } else {
+        q16_paletted(c, r, h, rows, a, 8, 0);
     }
     return 1;
 }

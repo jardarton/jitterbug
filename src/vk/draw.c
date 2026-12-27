@@ -27,6 +27,7 @@ enum {
     REPLICATED_15 = 16, /* REC_DEPTH for a 15-bit upload sampled at 1x */
     HTRI_HEAD = 36, /* draw state, three 64-bit edge pairs, my and cross */
     HAFFINE_WORDS = HTRI_HEAD + 5 * 5,
+    AFFINE_NEUTRAL = 1 << 10, /* packed mode, below the depth offset */
     HWIDE_WORDS = HTRI_HEAD + (offsetof(jbi_htri_rec, persp) - offsetof(jbi_htri_rec, sx)) / 4,
     /* count, span, five attributes and the narrow flag. */
     PERSP_NARROW = 7,
@@ -152,7 +153,8 @@ _Static_assert(JBI_PRIM_TRI == 0 && JBI_PRIM_RECT == 1 && JBI_PRIM_LINE == 2 &&
                    JBI_PRIM_FILL == 3,
                "draw.comp: the kinds");
 _Static_assert(JBI_RM_GOURAUD == 1 && JBI_RM_RAW == 2 && JBI_RM_SEMI == 4 && JBI_RM_DITHER == 8 &&
-                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32 && JBI_RM_Q16 == 512,
+                   JBI_RM_CHECK_MASK == 16 && JBI_RM_PERSP == 32 && JBI_RM_Q16 == 512 &&
+                   AFFINE_NEUTRAL == 1024,
                "draw.comp: the mode bits");
 _Static_assert(JBI_REC_NO_CLUT < 0, "texture.glsl: no palette is a negative slot");
 _Static_assert(JBI_PERSP_ATTRS == 5, "persp.glsl: u, v, r, g, b");
@@ -1003,8 +1005,12 @@ static uint32_t store_htri(uint32_t *rec, const jbi_htri_rec *r, int force_wide)
     memcpy(rec, r, TRI_HEAD * 4);
     if (r->d.mode & JBI_RM_PERSP)
         return store_planes(rec, &r->persp, 1);
-    if ((r->d.mode & JBI_RM_Q16) && !force_wide && store_affine(rec + HTRI_HEAD, r))
+    if ((r->d.mode & JBI_RM_Q16) && !force_wide && store_affine(rec + HTRI_HEAD, r)) {
+        if ((r->d.mode & JBI_RM_GOURAUD) && (r->d.depth == 4 || r->d.depth == 8) &&
+            jbi_htri_q16_neutral(rec + HTRI_HEAD, r))
+            rec[1] |= AFFINE_NEUTRAL;
         return HAFFINE_WORDS;
+    }
     /* The steps through a0 and its pad, without the unused perspective record. */
     memcpy(rec + HTRI_HEAD, (const uint8_t *)r + offsetof(jbi_htri_rec, sx),
            (HWIDE_WORDS - HTRI_HEAD) * 4);

@@ -3854,6 +3854,49 @@ static void scaled_route_lines(void)
     compare_flushed("3x: lines at exact colour quotients and exact halves");
 }
 
+/* Paletted affine draws with identical colour planes, a constant
+   tint, or a difference at just one corner. Cover both ways of
+   rescaling and both pure affine and mixed perspective batches. */
+static void scaled_neutral_ramps(void)
+{
+    static const int uv[6] = {2, 0, 181, 0, 35, 0};
+    uint16_t tex[128], pal[256];
+
+    for (int i = 0; i < 128; ++i)
+        tex[i] = (uint16_t)(i * 149 + 0x5283);
+    both_load(768, 256, 128, 1, tex, mask_of(0, 0));
+    palette(pal, 256, 73);
+    pal[3] = 0;
+    pal[9] |= 0x8000;
+    both_load(768, 500, 256, 1, pal, mask_of(0, 0));
+    for (int mixed = 0; mixed <= 1; ++mixed) {
+        both_fill(0, 0, 320, 28, 0x3241);
+        for (int i = 0; i < 8 + mixed; ++i) {
+            int x = i * 35, v[] = {x, 1, x + 35, 4, x + 9, 27};
+            jbi_prim p;
+
+            tex_prim(&p, v, uv, i & 1 ? 4 : 8, 768, 256, 768, 500,
+                     JBI_F_GOURAUD | (i == 8 ? JBI_F_PERSP : 0));
+            p.clip_x0 = (int16_t)(x + 3);
+            p.clip_x1 = (int16_t)(x + 31);
+            p.set_mask = i & 1 ? 0x8000 : 0;
+            for (int j = 0; j < 3; ++j) {
+                jbi_vertex *a = &p.u.tri.v[j];
+
+                p.u.tri.z[j] = 31 + 73 * j;
+                p.u.tri.qx[j] += 27 * j - 51;
+                a->r = a->g = a->b = 238 - j * 106;
+                if (i / 2 == 1)
+                    a->g -= 17;
+                if (i / 2 == 2 && j == 1)
+                    a->b += 1;
+            }
+            both_submit(&p);
+        }
+        compare_flushed(mixed ? "mixed affine ramps" : "neutral and tinted affine ramps");
+    }
+}
+
 static void test_scaled_routes(void)
 {
     static const int scales[] = {2, 3, 5, 8};
@@ -3868,6 +3911,8 @@ static void test_scaled_routes(void)
         }
         scaled_route_tris(scales[i]);
         scaled_route_pixels(scales[i]);
+        if (scales[i] == 2 || scales[i] == 3)
+            scaled_neutral_ramps();
         if (scales[i] == 3 || scales[i] == 5) {
             route_clear();
             scaled_affine_borrow(scales[i]);

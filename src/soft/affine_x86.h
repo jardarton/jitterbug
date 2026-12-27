@@ -469,17 +469,6 @@ static WIDE JBI_ALWAYS_INLINE void q16_rows(const jbi_vspan *c, const jbi_tri_re
     }
 }
 
-/* A scaled colour plane is its origin, two steps and two limits.
-   Equal steps alone would miss a constant tint or a different clamp. */
-static inline int q16_neutral(const uint32_t a[15], const jbi_htri_rec *h)
-{
-    for (int i = 0; i < 15; i += 5)
-        if (a[i] != a[i + 1] || a[i] != a[i + 2])
-            return 0;
-    return h->lo[0] == h->lo[1] && h->lo[0] == h->lo[2] &&
-           h->hi[0] == h->hi[1] && h->hi[0] == h->hi[2];
-}
-
 static WIDE JBI_ALWAYS_INLINE void q16_paletted(const jbi_vspan *c, const jbi_tri_rec *r,
                                                const jbi_htri_rec *h, const jbi_rows *rows,
                                                const uint32_t a[15], uint32_t *zplane, int depth,
@@ -487,7 +476,7 @@ static WIDE JBI_ALWAYS_INLINE void q16_paletted(const jbi_vspan *c, const jbi_tr
 {
     if (!h) {
         q16_rows(c, r, NULL, rows, a, NULL, depth, dither, Q16_1X, 3);
-    } else if (q16_neutral(a, h)) {
+    } else if (jbi_htri_q16_neutral(a, h)) {
         if ((h->n & (h->n - 1)) == 0)
             q16_rows(c, NULL, h, rows, a, zplane, depth, dither, Q16_DIRECT, 1);
         else

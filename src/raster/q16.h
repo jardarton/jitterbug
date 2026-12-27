@@ -77,4 +77,15 @@ static inline int jbi_htri_q16(uint32_t out[15], const jbi_htri_rec *r, int k, i
     return 1;
 }
 
+/* A scaled colour plane is its origin, two steps and two limits.
+   Equal steps alone would miss a constant tint or a different clamp. */
+static inline int jbi_htri_q16_neutral(const uint32_t a[15], const jbi_htri_rec *h)
+{
+    for (int i = 0; i < 15; i += 5)
+        if (a[i] != a[i + 1] || a[i] != a[i + 2])
+            return 0;
+    return h->lo[0] == h->lo[1] && h->lo[0] == h->lo[2] &&
+           h->hi[0] == h->hi[1] && h->hi[0] == h->hi[2];
+}
+
 #endif

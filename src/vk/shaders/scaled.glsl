@@ -14,6 +14,7 @@
 
 // Packed scaled triangle words (draw.c, htri_blocks and store_htri).
 #define HTRI_HEAD 36u
+#define AFFINE_NEUTRAL 1024u
 #define HT_SY 56u
 #define HT_LO 76u
 #define HT_HI 86u
@@ -235,10 +236,10 @@ void plain_pixel(uint base, uint i, int r, int g, int b, uint u, uint v, uint td
     px_set(i, p | set_mask);
 }
 
-// Two calls with a constant choice keep the scale test outside
+// Constant arguments keep the scale and lighting choices outside
 // the loop. The clamped value is nonnegative and below 256 * n.
 void plain_affine(uint base, int x0, int lo, int hi, uint q[5], uint step[5],
-                  int low[5], int high[5], uint tdepth, uint set_mask, bool power)
+                  int low[5], int high[5], uint tdepth, uint set_mask, bool power, bool neutral)
 {
     int shift = findLSB(pc.n);
 
@@ -246,6 +247,10 @@ void plain_affine(uint base, int x0, int lo, int hi, uint q[5], uint step[5],
         int val[5];
 
         for (uint k = 0u; k < 5u; ++k) {
+            if (neutral && (k == 1u || k == 2u)) {
+                val[k] = val[0];
+                continue;
+            }
             int c = clamp(int(q[k]) >> 16, low[k], high[k]);
             val[k] = power ? c >> shift : div_n(c);
             q[k] += step[k];
@@ -430,10 +435,18 @@ void apply_htri(uint base, int y, int x0)
     }
 #ifndef JB_DEPTH_EXPORT
     if (plain_gouraud(mode, tdepth)) {
-        if ((n & (n - 1)) == 0)
-            plain_affine(base, x0, lo, hi, q, step, low, high, tdepth, set_mask, true);
-        else
-            plain_affine(base, x0, lo, hi, q, step, low, high, tdepth, set_mask, false);
+        // Keep the extra two loops out of mixed perspective shaders,
+        // where they increase register pressure throughout the dispatch.
+        if (!PERSP && (mode & AFFINE_NEUTRAL) != 0u) {
+            if ((n & (n - 1)) == 0)
+                plain_affine(base, x0, lo, hi, q, step, low, high, tdepth, set_mask, true, true);
+            else
+                plain_affine(base, x0, lo, hi, q, step, low, high, tdepth, set_mask, false, true);
+        } else if ((n & (n - 1)) == 0) {
+            plain_affine(base, x0, lo, hi, q, step, low, high, tdepth, set_mask, true, false);
+        } else {
+            plain_affine(base, x0, lo, hi, q, step, low, high, tdepth, set_mask, false, false);
+        }
         return;
     }
 #endif

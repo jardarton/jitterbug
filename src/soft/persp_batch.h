@@ -1,5 +1,6 @@
 /*
- * Long runs of complete eight-pixel perspective segments (persp_x86.h).
+ * Long runs of complete perspective segments (persp_x86.h).
+ * Eight segments cover 32 pixels at 1x and 64 above it.
  * Put eight endpoints of one attribute in a vector. The last lane of
  * the previous group gives the first segment's left endpoint. Keep the
  * general row for the final piece, starting at a segment boundary.
@@ -117,10 +118,11 @@ static BATCH JBI_ALWAYS_INLINE BatchPixels batch_linear(V a, V b, int sh)
     return p;
 }
 
-static BATCH JBI_ALWAYS_INLINE void batch_store(uint16_t *dst, BatchPixels p)
+static BATCH JBI_ALWAYS_INLINE void batch_store(uint16_t *dst, BatchPixels p, int span)
 {
     _mm512_storeu_si512(dst, p.lo);
-    _mm512_storeu_si512(dst + 32, p.hi);
+    if (span == 8)
+        _mm512_storeu_si512(dst + 32, p.hi);
 }
 
 typedef struct {
@@ -128,7 +130,7 @@ typedef struct {
 } BatchPlanes;
 
 static BATCH JBI_ALWAYS_INLINE BatchPixels batch_attr(BatchPlanes *p, const jbi_persp *pp,
-                                                      const BatchDiv *d, int k, int sh)
+                                                      const BatchDiv *d, int k, int sh, int span)
 {
     const V prev = _mm512_setr_epi64(7, 8, 9, 10, 11, 12, 13, 14);
     V b = batch_quot(p->a[k + 1], d, 0, (int64_t)pp->hi[k] << QBITS, 64);
@@ -136,25 +138,36 @@ static BATCH JBI_ALWAYS_INLINE BatchPixels batch_attr(BatchPlanes *p, const jbi_
 
     p->a[k + 1] = OP(add_epi64)(p->a[k + 1], p->dx[k + 1]);
     p->end[k] = b;
+    if (span == 4) {
+        /* At 1x the Q22 endpoints have ten trailing zeroes in
+           Q32. The step over four pixels is exact, even downhill. */
+        V start = OP(slli_epi64)(a, 32 - QBITS);
+        V step = OP(slli_epi64)(OP(sub_epi64)(b, a), 30 - QBITS);
+        BatchPixels pixels = {four_pixels(start, step), ZERO};
+
+        return pixels;
+    }
     return batch_linear(a, b, sh);
 }
 
 static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_persp *pp, int y,
                                                  int x0, int x1, uint32_t *zrow, int share,
-                                                 int count)
+                                                 int count, int span)
 {
-    const V relative = _mm512_setr_epi64(8, 16, 24, 32, 40, 48, 56, 64);
+    const int group = 8 * span;
+    const V relative = _mm512_setr_epi64(span, 2 * span, 3 * span, 4 * span, 5 * span, 6 * span,
+                                         7 * span, 8 * span);
     /* A replicated page needs only floor(u) and floor(v). This
        also permits scales whose sub-texels cannot be extracted
        by a shift. */
-    int sub = persp_sub(c);
+    int sub = span == 8 && persp_sub(c);
     int sh = sub ? 8 - __builtin_ctz((unsigned)c->scale) : 8;
     wide_Planes64 base;
     wide_Values lo = wide_limits(pp->lo, count), hi = wide_limits(pp->hi, count);
     BatchPlanes p;
     jbi_vbuf b;
     V first;
-    int32_t points[1 + JBI_VCHUNK / 8], zlast = 0;
+    int32_t points[1 + JBI_VCHUNK / 4], zlast = 0;
 
     wide_start64(&base, c, x0 - pp->xa, y - pp->ya, count);
     if (share)
@@ -170,7 +183,7 @@ static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_p
             k ? _mm512_permutexvar_epi64(SPLAT(k - 1), base.n.v[0]) : SPLAT(jbi_w_from_u64(base.w));
 
         p.a[k] = OP(add_epi64)(a, OP(mullo_epi64)(SPLAT(jbi_w_from_u64(dx)), relative));
-        p.dx[k] = SPLAT(jbi_w_from_u64(dx * 64));
+        p.dx[k] = SPLAT(jbi_w_from_u64(dx * group));
     }
     for (int k = 0; k < count; ++k)
         p.end[k] = _mm512_permutexvar_epi64(SPLAT(k), first);
@@ -178,7 +191,7 @@ static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_p
     for (int n; x0 < x1; x0 += n) {
         n = x1 - x0 < JBI_VCHUNK ? x1 - x0 : JBI_VCHUNK;
         points[0] = zlast;
-        for (int i = 0; i < n; i += 64) {
+        for (int i = 0; i < n; i += group) {
             BatchDiv d = batch_divisor(p.a[0]);
             BatchPixels u, v;
 
@@ -186,23 +199,23 @@ static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_p
             if (share) {
                 V z = batch_quot(SPLAT(jbi_w_from_u64(c->plane.zn)), &d, c->plane.zlo, c->plane.zhi,
                                  0);
-                _mm256_storeu_si256((__m256i *)(void *)(points + i / 8 + 1),
+                _mm256_storeu_si256((__m256i *)(void *)(points + i / span + 1),
                                     _mm512_cvtepi64_epi32(z));
             }
-            u = batch_attr(&p, pp, &d, 0, sh);
-            v = batch_attr(&p, pp, &d, 1, sh);
+            u = batch_attr(&p, pp, &d, 0, sh, span);
+            v = batch_attr(&p, pp, &d, 1, sh, span);
             if (sub) {
-                batch_store(b.uv + i, u);
-                batch_store(b.texel + i, v);
+                batch_store(b.uv + i, u, span);
+                batch_store(b.texel + i, v, span);
             } else {
                 u.lo = OR(u.lo, OP(slli_epi16)(v.lo, 8));
                 u.hi = OR(u.hi, OP(slli_epi16)(v.hi, 8));
-                batch_store(b.uv + i, u);
+                batch_store(b.uv + i, u, span);
             }
             if (count > 2) {
-                batch_store(b.c[0] + i, batch_attr(&p, pp, &d, 2, 8));
-                batch_store(b.c[1] + i, batch_attr(&p, pp, &d, 3, 8));
-                batch_store(b.c[2] + i, batch_attr(&p, pp, &d, 4, 8));
+                batch_store(b.c[0] + i, batch_attr(&p, pp, &d, 2, 8, span), span);
+                batch_store(b.c[1] + i, batch_attr(&p, pp, &d, 3, 8, span), span);
+                batch_store(b.c[2] + i, batch_attr(&p, pp, &d, 4, 8, span), span);
             }
         }
         if (sub)
@@ -216,8 +229,8 @@ static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_p
         c->shade(c, &b, b.texel, c->dst + (size_t)y * c->width, zrow, y / c->scale, x0, n);
         if (share) {
             /* x1 is a covered endpoint. The regular row owns that pixel. */
-            wide_zpoints(c->zw, c->plane.zfrac, points, zrow, x0, x1 + 1, n, 8);
-            zlast = points[n / 8];
+            wide_zpoints(c->zw, c->plane.zfrac, points, zrow, x0, x1 + 1, n, span);
+            zlast = points[n / span];
         }
     }
 }
@@ -227,10 +240,15 @@ static BATCH JBI_ALWAYS_INLINE void batch_values(const jbi_vspan *c, const jbi_p
 static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp, int y, int x0,
                                          int x1, uint32_t *zrow, int share)
 {
-    if (pp->count == 2)
-        batch_values(c, pp, y, x0, x1, zrow, share, 2);
+    if (pp->span == 4) {
+        if (pp->count == 2)
+            batch_values(c, pp, y, x0, x1, zrow, share, 2, 4);
+        else
+            batch_values(c, pp, y, x0, x1, zrow, share, 5, 4);
+    } else if (pp->count == 2)
+        batch_values(c, pp, y, x0, x1, zrow, share, 2, 8);
     else
-        batch_values(c, pp, y, x0, x1, zrow, share, 5);
+        batch_values(c, pp, y, x0, x1, zrow, share, 5, 8);
 }
 
 /* Amortise the broadcasts across at least two groups. The segment
@@ -239,10 +257,12 @@ static BATCH JBI_NOINLINE void batch_run(const jbi_vspan *c, const jbi_persp *pp
 static WIDE JBI_ALWAYS_INLINE int batch_start(const jbi_vspan *c, const jbi_persp *pp, int y,
                                               int x0, int x1, uint32_t *zrow, int share)
 {
-    if (x1 - x0 > 128 && pp->span == 8 && !(c->tpx & 1) &&
+    int group = 8 * pp->span;
+
+    if (x1 - x0 > 2 * group && !(c->tpx & 1) &&
         (!persp_sub(c) || !(c->scale & (c->scale - 1))) &&
         __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma")) {
-        int end = x0 + ((x1 - 1 - x0) & ~63);
+        int end = x0 + ((x1 - 1 - x0) & -group);
 
         batch_run(c, pp, y, x0, end, zrow, share);
         return end;

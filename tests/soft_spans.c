@@ -230,10 +230,10 @@ static int run(int n, int count, const uint16_t *vram1x)
         jbi_prim p;
         long long at;
 
-        /* Complete groups of eight scaled segments, often clipped in
+        /* Complete groups of eight segments, often clipped in
            the middle of a group by the right edge of the depth plane. */
         int trial = t - count - extra;
-        int groups = n > 1 && t >= count && trial < 0 && (t % 4 == 0);
+        int groups = t >= count && trial < 0 && (t % 4 == 0);
 
         if (t >= affine) {
             /* Every length through six runs of eight and one beyond.
@@ -570,8 +570,8 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
     c.and_u = c.and_v = 255;
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
-    enum { GROUPS_START = 2640 + 640 + 320 };
-    for (int t = 0; t < GROUPS_START + 2 * 7 * 3 * 128; ++t) {
+    enum { GROUPS_START = 2640 + 640 + 320, PER_SCALE = 3 * 128, PER_COUNT = 8 * PER_SCALE };
+    for (int t = 0; t < GROUPS_START + 2 * PER_COUNT; ++t) {
         jbi_persp pp = {0};
         jbi_persp_rec rec;
         jbi_i128 row[JBI_PERSP_ATTRS + 1];
@@ -592,15 +592,15 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
             len = 12 + (t / 2) % 40;
         }
         if (t >= GROUPS_START) {
-            /* Every tail following two or eight 64-pixel groups,
-               with both two and five perspective attributes. */
-            int trial = (t - GROUPS_START) % (7 * 3 * 128);
+            /* Every tail after two groups and after two complete
+               chunks, with both two and five perspective attributes. */
+            int trial = (t - GROUPS_START) % PER_COUNT;
 
-            c.scale = 2 + trial / 384;
-            c.gouraud = t - GROUPS_START < 7 * 3 * 128;
+            c.scale = 1 + trial / PER_SCALE;
+            c.gouraud = t - GROUPS_START < PER_COUNT;
             c.tpx = JBI_VRAM_W - 2;
             c.depth = (int[]){4, 8, 15}[trial / 128 % 3];
-            len = (trial & 64 ? 2 * JBI_VCHUNK : 128) + 1 + trial % 64;
+            len = (trial & 64 ? 2 * JBI_VCHUNK : c.scale == 1 ? 64 : 128) + 1 + trial % 64;
         }
         frac = c.scale == 1 ? JBI_REC_FRAC : JBI_REC_HF;
         bias = (int64_t)1 << (frac - 16);

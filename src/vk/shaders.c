@@ -34,6 +34,9 @@ static const uint32_t spv_draw_scaled_z[] = {
 static const uint32_t spv_draw_scaled_persp_z[] = {
 #include "draw_scaled_persp_z.spv.inc"
 };
+static const uint32_t spv_draw_opaque[] = {
+#include "draw_opaque.spv.inc"
+};
 static const uint32_t spv_load[] = {
 #include "load.spv.inc"
 };
@@ -142,6 +145,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         [JBI_VK_PIPE_DRAW_SCALED_Z] = {spv_draw_scaled_z, sizeof spv_draw_scaled_z},
         [JBI_VK_PIPE_DRAW_SCALED_PERSP_Z] = {spv_draw_scaled_persp_z,
                                              sizeof spv_draw_scaled_persp_z},
+        [JBI_VK_PIPE_OPAQUE] = {spv_draw_opaque, sizeof spv_draw_opaque},
         [JBI_VK_PIPE_LOAD] = {spv_load, sizeof spv_load},
         [JBI_VK_PIPE_COPY] = {spv_copy, sizeof spv_copy},
         [JBI_VK_PIPE_COPY_ROWS] = {spv_copy_rows, sizeof spv_copy_rows},
@@ -150,7 +154,8 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         [JBI_VK_PIPE_SNAPSHOT] = {spv_snapshot, sizeof spv_snapshot},
         [JBI_VK_PIPE_SCANOUT] = {spv_scanout, sizeof spv_scanout},
     };
-    int draw = i - JBI_VK_PIPE_DRAW_1X, scaled = (draw & 2) != 0;
+    int draw = i - JBI_VK_PIPE_DRAW_1X;
+    int scaled = (draw & 2) != 0 || i == JBI_VK_PIPE_OPAQUE;
     const char *call = "";
     draw_spec spec;
     VkResult r;
@@ -163,7 +168,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
     spec.depth_share = jbi_vk_can_share_depth(dev, scaled) ? VK_TRUE : VK_FALSE;
     spec.word_texels = dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     r = pipeline(dev, layout, shaders[i].code, shaders[i].bytes,
-                 draw >= 0 && draw < 8 ? &spec : NULL, out, &call);
+                 draw >= 0 ? &spec : NULL, out, &call);
     if (r == VK_SUCCESS)
         return JBI_VK_OK;
     jbi_vk_log(dev, "jitterbug: %s failed for a Vulkan compute pipeline (%d)", call, (int)r);
@@ -172,7 +177,8 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
 
 static int short_span(const jbi_vk *s, int i)
 {
-    if (i == JBI_VK_PIPE_DRAW_SCALED_PERSP || i == JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
+    if (i == JBI_VK_PIPE_DRAW_SCALED_PERSP || i == JBI_VK_PIPE_DRAW_SCALED_PERSP_Z ||
+        i == JBI_VK_PIPE_OPAQUE)
         return s->persp_span <= 8;
     return s->persp_span_1x <= 4 &&
            (i == JBI_VK_PIPE_DRAW_1X_PERSP || i == JBI_VK_PIPE_DRAW_1X_PERSP_Z);
@@ -195,9 +201,9 @@ static int make(jbi_vk *s, int i)
  * anything draws at it, so that no draw waits for one (a stall a game
  * would see mid-frame) and none can fail once a context is made at its
  * scale: creation makes the small shaders and the 1x pass's two, and above
- * 1x the scaled pass's two as well (jbi_vk_pipelines_create: a failure is
+ * 1x the scaled pass's pipelines too (jbi_vk_pipelines_create: a failure is
  * jb_create's, out of memory or unsupported, as for any of creation's
- * calls), and a change of scale makes the scaled pass's two if they are
+ * calls), and a change of scale makes the scaled pipelines if they are
  * not made yet, before it changes anything (jbi_vk_pipelines_scaled, from
  * scaled.c: a failure is a scale refused, the old scale and picture kept,
  * as for its plane). Each is kept until the backend goes (at 1x again
@@ -210,6 +216,8 @@ int jbi_vk_pipelines_create(jbi_vk *s, int scaled)
     for (int i = 0; i < JBI_VK_PIPES; ++i) {
         int r;
 
+        if (i == JBI_VK_PIPE_OPAQUE && (!scaled || !jbi_vk_use_opaque(s)))
+            continue;
         if (!scaled && (i == JBI_VK_PIPE_DRAW_SCALED || i == JBI_VK_PIPE_DRAW_SCALED_PERSP))
             continue; /* by a change of scale, if one comes */
         if (i >= JBI_VK_PIPE_DRAW_1X_Z && i <= JBI_VK_PIPE_DRAW_SCALED_PERSP_Z)
@@ -229,6 +237,8 @@ int jbi_vk_pipelines_scaled(jbi_vk *s)
         return JBI_VK_OK;
     r = make(s, JBI_VK_PIPE_DRAW_SCALED);
     r = r == JBI_VK_OK ? make(s, JBI_VK_PIPE_DRAW_SCALED_PERSP) : r;
+    if (r == JBI_VK_OK && jbi_vk_use_opaque(s))
+        r = make(s, JBI_VK_PIPE_OPAQUE);
     /* with depth export on, its pipelines of the scaled pass too */
     return r == JBI_VK_OK && s->zwin > 0 ? jbi_vk_pipelines_depth(s, 1) : r;
 }

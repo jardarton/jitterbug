@@ -4781,6 +4781,44 @@ static void persp_cases(const jbi_prim *p, int n, int span, seg_cases *c)
     }
 }
 
+/* Several triangles write opposite halves of the same words in a
+   single dispatch. Keep the clipped edges, texture window, STP-free
+   blending and set-mask values in the comparison, including the odd
+   tail of a perspective segment. */
+static void opaque_pairs(int persp)
+{
+    static const int uv[6] = {1, 251, 237, 3, 19, 41};
+    uint16_t tex[32 * 32];
+
+    for (int i = 0; i < 32 * 32; ++i)
+        tex[i] = (uint16_t)(1 + (i * 1297) % 32767);
+    both_load(768, 256, 32, 32, tex, mask_of(0, 0));
+    for (int k = 0; k < 41; ++k) {
+        int x = (k * 11) % 51, y = k % 9, w = 1 + (k * 17) % 73;
+        int v[6] = {x, y, x + w, y + 1, x + w / 3, y + 43};
+        jbi_prim p;
+
+        tex_prim(&p, v, uv, 15, 768, 256, 0, 0,
+                 JBI_F_GOURAUD | (persp ? JBI_F_PERSP : 0) | (k & 1 ? JBI_F_SEMI : 0));
+        p.tex.and_x = p.tex.and_y = 31;
+        p.clip_x0 = 3;
+        p.clip_x1 = 113;
+        p.semi_mode = (uint8_t)(k % 4);
+        p.set_mask = k & 2 ? 0x8000 : 0;
+        for (int i = 0; i < 3; ++i) {
+            jbi_vertex *a = &p.u.tri.v[i];
+
+            p.u.tri.z[i] = 41 + (k + i * 27) % 59;
+            p.u.tri.qx[i] += ((k + i * 13) * 17) % 241 - 120;
+            a->r = p.u.tri.pattr[i][2] = (uint8_t)(k * 13 + i * 53);
+            a->g = p.u.tri.pattr[i][3] = (uint8_t)(k * 79 + i * 19);
+            a->b = p.u.tri.pattr[i][4] = (uint8_t)(k * 31 + i * 89);
+        }
+        both_submit(&p);
+    }
+    compare_flushed(persp ? "opaque upload: perspective pairs" : "opaque upload: affine pairs");
+}
+
 /*
  * Perspective-correct segments where a value is reused (draw.comp,
  * persp_segment: each segment's end the next one's start), against soft,
@@ -4857,6 +4895,11 @@ static void test_persp_segments(void)
                 snprintf(what, sizeof what, "perspective segments, span %d, %dx, precise %d", span,
                          n, precise);
                 compare_flushed(what);
+                if (n == 3 && precise) {
+                    opaque_pairs(1);
+                    if (span == 8)
+                        opaque_pairs(0);
+                }
                 ++checks;
                 if (c.rows < 100 || c.inside == 0 || c.at_group == 0 ||
                     (span > 1 && c.partial == 0) || c.one == 0 || c.clipped == 0) {

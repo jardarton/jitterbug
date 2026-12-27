@@ -620,8 +620,20 @@ static void test_pipelines(void)
     printf("pipelines: %d made by jb_create at 1x, %d at 2x\n", n1, n2);
     /* at 1x: the 1x pass's two draw pipelines, load, copy, copy_rows,
        replicate, average, snapshot (CLUT snapshots' runs) and scanout */
-    check("pipelines: jb_create makes every pipeline but the scaled pass's two at 1x", n1, 9);
-    check("pipelines: jb_create makes the scaled pass's two more at 2x", n2, n1 + 2);
+    check("pipelines: jb_create at 1x", n1, 9);
+    {
+        jb_result r;
+        jb_vulkan_device dev = {0};
+        jb_context *jb;
+
+        set_fault(NULL, 0, 0);
+        share_device();
+        jb = create(0, &r);
+        check("pipelines: type", jb_vulkan_context_device(jb, &dev), JB_OK);
+        check("pipelines: scaled pass and opaque uploads on GPUs", n2,
+              n1 + 2 + (dev.type != JB_VULKAN_TYPE_CPU));
+        jb_destroy(jb);
+    }
     for (int fallback = 0; fallback <= 1; ++fallback) {
         jb_result r = JB_OK;
         jb_context *jb;

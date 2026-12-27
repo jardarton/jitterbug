@@ -165,6 +165,7 @@ enum {
     JBI_VK_PIPE_DRAW_1X_PERSP_Z,
     JBI_VK_PIPE_DRAW_SCALED_Z,
     JBI_VK_PIPE_DRAW_SCALED_PERSP_Z,
+    JBI_VK_PIPE_OPAQUE, /* opaque.glsl, a scaled tiled pass */
     JBI_VK_PIPES,
 };
 
@@ -526,11 +527,16 @@ static inline int jbi_vk_px_shared(const jbi_vk_device *dev, int force)
     return force || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
 }
 
-/* shaders.c: the pipelines, created on the backend's layout (shaders.c,
-   "When each pipeline is made"): at creation every one but the scaled
-   pass's two, and those too with scaled (JBI_VK_OK or why not, logged);
-   the scaled pass's two, those not made yet, before a change to a scale
-   above 1x (the same). Kept until jbi_vk_pipelines_destroy. */
+/* The opaque upload pipeline is useful on a GPU. Keep CPU devices on
+   the general pass and respect the tests forcing wide affine steps. */
+static inline int jbi_vk_use_opaque(const jbi_vk *s)
+{
+    return !s->force_wide && s->dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
+
+/* shaders.c: create the non-depth pipelines for this scale at creation
+   and before a change to a scale above 1x. JBI_VK_OK or why not, logged.
+   Kept until jbi_vk_pipelines_destroy. */
 int jbi_vk_pipelines_create(jbi_vk *s, int scaled);
 int jbi_vk_pipelines_scaled(jbi_vk *s);
 /* Depth export's DEPTH pipelines (draw.comp): the 1x pass's two, and the

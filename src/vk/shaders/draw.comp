@@ -82,7 +82,7 @@ layout(push_constant) uniform Push {
     uint serial; // 1: the one record at recs, drawn serially
     uint n;      // the pass: 1 the 1x plane, else the scale of the scaled plane
     uint rcp;    // ceil(2^18 / n), for div_n (scaled.glsl)
-    uint row0;   // serial: the rows drawn, row0 to row1 of the record's
+    uint row0;   // opaque: perspective. Serial: rows row0 to row1
     uint row1;   // (draw.c cuts a long draw into dispatches of rows)
     int col0;    // serial: the groups of eight drawn, from column col0
     int col1;    // to before col1
@@ -1133,6 +1133,9 @@ void draw_serial()
     }
 }
 
+#ifdef JB_OPAQUE
+#include "opaque.glsl"
+#else
 void main()
 {
     uint lid = gl_LocalInvocationID.x;
@@ -1269,3 +1272,4 @@ void main()
     }
 #endif
 }
+#endif

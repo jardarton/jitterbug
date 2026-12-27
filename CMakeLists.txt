@@ -445,7 +445,7 @@ if(JB_HAVE_VULKAN)
       "${_jb_vk_spv_dir}")
     list(APPEND _jb_vk_spv "${_inc}")
   endforeach()
-  # draw.comp, a module for each of its eight pipelines (shaders.c), each
+  # draw.comp, a module for each general pipeline (shaders.c), each
   # with that pipeline's code alone: draw_1x, draw_scaled_persp_z, ...
   foreach(_pass 1x scaled)
     foreach(_persp "" _persp)
@@ -466,6 +466,9 @@ if(JB_HAVE_VULKAN)
       endforeach()
     endforeach()
   endforeach()
+  jb_vk_shader(_inc "${CMAKE_CURRENT_SOURCE_DIR}/src/vk/shaders/draw.comp"
+    "${_jb_vk_spv_dir}" NAME draw_opaque DEFINES JB_SCALED JB_PERSP JB_OPAQUE)
+  list(APPEND _jb_vk_spv "${_inc}")
   set(_jb_vk_sources
     src/vk/batch.c
     src/vk/devices.c

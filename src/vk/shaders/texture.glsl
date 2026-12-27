@@ -39,9 +39,8 @@ uint vram_pixel(uint x, uint y)
 // (JBI_REC_NO_CLUT, the cache off), the CLUT in VRAM; 15-bit texels as
 // they are. REC_DEPTH 16 (REPLICATED_15 in draw.c) is also 15-bit,
 // but scaled.glsl uses this 1x fetch instead of reading sub-texels.
-uint tex_fetch(uint base, uint u, uint v)
+uint tex_fetch_depth(uint base, uint u, uint v, uint depth)
 {
-    uint depth = staging[base + REC_DEPTH];
     uint tpx = staging[base + REC_TPX];
     uint row = (staging[base + REC_TPY] + (((v & 0xffu) & staging[base + REC_AND_Y]) |
                                            staging[base + REC_OR_Y])) &
@@ -74,4 +73,9 @@ uint tex_fetch(uint base, uint u, uint v)
     }
     return vram_pixel((staging[base + REC_CLUT_X] + index) & (VRAM_W - 1u),
                       staging[base + REC_CLUT_Y]);
+}
+
+uint tex_fetch(uint base, uint u, uint v)
+{
+    return tex_fetch_depth(base, u, v, staging[base + REC_DEPTH]);
 }

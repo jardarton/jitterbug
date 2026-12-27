@@ -212,6 +212,13 @@ bool plain_gouraud(uint mode, uint tdepth)
            (tdepth == 16u || (tdepth != 15u && (mode & RM_SEMI) == 0u));
 }
 
+uint modulate(uint t, int r, int g, int b)
+{
+    return min(((t & 31u) * uint(r)) >> 7, 31u) |
+           min((((t >> 5) & 31u) * uint(g)) >> 7, 31u) << 5 |
+           min((((t >> 10) & 31u) * uint(b)) >> 7, 31u) << 10;
+}
+
 void plain_pixel(uint base, uint i, int r, int g, int b, uint u, uint v, uint tdepth, uint set_mask)
 {
     uint p;
@@ -223,9 +230,7 @@ void plain_pixel(uint base, uint i, int r, int g, int b, uint u, uint v, uint td
 
         if (t == 0u)
             return;
-        p = min(((t & 31u) * uint(r)) >> 7, 31u) |
-            min((((t >> 5) & 31u) * uint(g)) >> 7, 31u) << 5 |
-            min((((t >> 10) & 31u) * uint(b)) >> 7, 31u) << 10 | (t & 0x8000u);
+        p = modulate(t, r, g, b) | (t & 0x8000u);
     }
     px_set(i, p | set_mask);
 }

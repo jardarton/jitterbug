@@ -110,10 +110,6 @@ void opaque_persp(uint base, int y, int x0, int xl, int xr, int lo, int hi)
     uint first = 0u, set_mask = staging[base + 8u];
     uint last_uv = ~0u, t = 0u;
 
-    for (uint k = 0u; k < 5u; ++k) {
-        v[k] = 0L;
-        step[k] = 0L;
-    }
     if ((lo & 1) != 0)
         first = plane_word(uint(lo - x0) >> 1) & 0xffffu;
     for (int x = lo; x < hi;) {

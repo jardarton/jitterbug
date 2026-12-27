@@ -376,11 +376,6 @@ void apply_htri(uint base, int y, int x0)
         int64_t pv[5], pst[5];
         uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u);
 
-        for (uint k = 0u; k < 5u; ++k) {
-            pv[k] = jbi_w_from32(0);
-            pst[k] = pv[k];
-        }
-
 #ifndef JB_DEPTH_EXPORT
         if (plain_gouraud(mode, tdepth)) {
             for (int x = lo; x < hi;) {

@@ -809,8 +809,8 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
 // pipeline. The integer_uv argument is constant at each call site.
 // Short spans can use colour rounding for UV too if the consumer
 // only needs the integer part (no scaled 15-bit sub-texel).
-void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
-                   inout int64_t step[5], out int next, inout bool held, inout uint ends[5],
+void persp_segment(uint p, int frac, int y, int xl, int xr, int x, out int64_t v[5],
+                   out int64_t step[5], out int next, inout bool held, inout uint ends[5],
                    uint zp, bool zon, inout zrun z, bool integer_uv)
 {
     int span = pc.span;
@@ -938,21 +938,23 @@ void apply_tri(uint base, int y, int x0)
     // Evaluate store_tri's affine planes at (lo, y) modulo 2^32.
     // For SHORT_SPAN just move the integer part to the high byte.
     // Otherwise expand to Q32. Perspective sets its own values.
-    for (uint k = 0u; k < 5u; ++k) {
-        uint dx = staging[base + TRI_HEAD + 5u + k], dy = staging[base + TRI_HEAD + 10u + k];
-        uint a = staging[base + TRI_HEAD + k] + dx * uint(lo) + dy * uint(y);
+    if (!persp) {
+        for (uint k = 0u; k < 5u; ++k) {
+            uint dx = staging[base + TRI_HEAD + 5u + k], dy = staging[base + TRI_HEAD + 10u + k];
+            uint a = staging[base + TRI_HEAD + k] + dx * uint(lo) + dy * uint(y);
 #ifdef JB_PERSP
-        if (SHORT_SPAN) {
-            v[k] = int64_t(a << 8);
-            step[k] = int64_t(dx << 8);
-        } else {
-            v[k] = persp ? jbi_w_from32(0) : int64_t(int(a)) * (1L << 16);
-            step[k] = persp ? jbi_w_from32(0) : int64_t(int(dx)) * (1L << 16);
-        }
+            if (SHORT_SPAN) {
+                v[k] = int64_t(a << 8);
+                step[k] = int64_t(dx << 8);
+            } else {
+                v[k] = int64_t(int(a)) * (1L << 16);
+                step[k] = int64_t(int(dx)) * (1L << 16);
+            }
 #else
-        v[k] = a;
-        step[k] = dx;
+            v[k] = a;
+            step[k] = dx;
 #endif
+        }
     }
     // A segment at a time where perspective-correct or with depths, the
     // whole of [lo, hi) in one pass where neither: persp_segment (or

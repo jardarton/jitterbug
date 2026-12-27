@@ -93,7 +93,7 @@ The software backend is both the default renderer and the exact reference implem
   - AVX-512 F, VL, BW and DQ fit all five attributes in one group and also enable eight-lane Gouraud affine rows (`affine.h`). These rows can gather paletted texels in pairs of adjacent VRAM words within the page. AVX-512 F, VL and CD suffice to convert four or eight depths to binary32 with integer instructions. Define `JBI_NO_AVX512` or `JBI_NO_AVX2` to omit the corresponding rows, or both for the baseline.
 - **Deterministic multi-threading (`soft.c`, `workers.c`):**
   - The queue follows the shared queue policy (`src/raster/policy.h`), acting on its events while `soft.c` owns the VRAMs, primitive queue and worker pool.
-  - With one thread at 1x the policy releases each primitive immediately (`DRAW`). The backend may hold consecutive large layers in its copy buffer until a flush or an operation needs their pixels.
+  - With 1 thread at 1x, primitives rasterise immediately as submitted (`DRAW`).
   - With multiple threads (or above 1x), primitives collect in a queue (up to 8192 entries) until the policy flushes: an explicit flush, a VRAM transfer, a full queue or palette pool, or a 32x32-pixel tile hazard. A primitive that samples its own destination tiles cannot be split safely across concurrent bands and is rasterised alone on the calling thread (`ALONE`), row by row.
   - On flush, job `i` of `K` rasterises every queued primitive in submission order for interleaved 16-row bands `i, i + K, ...`. The caller and available workers claim jobs as they become free. Each pixel belongs to one job, so the result is independent of the order in which jobs run.
 - **The CLUT cache (`soft.c`, `src/raster/policy.c`):** because worker threads rasterise later than commands arrive, the queue policy tracks the cached palette and assigns slots in the backend's palette pool; on its `SNAPSHOT` event, `soft.c` copies the active palette (16 entries for 4-bit, 256 for 8-bit) out of 1x VRAM into the pool. Subsequent primitives reusing the cached palette read that pool slot and create no tile hazard on the CLUT's VRAM address.
@@ -105,8 +105,6 @@ The software backend is both the default renderer and the exact reference implem
 Above 1x both backends can draw the scaled pass and retain an ordered list of exact 1x commands with the palettes they saw. A read of their destination, a write to their sources, a checkpoint or a scale change forces the necessary work. A fill that unconditionally covers the entire destination of a prefix can discard that prefix. The history has fixed capacity. Exhausting it draws the pending work in order. See `src/raster/defer.h`.
 
 For long independent passes a backwards walk marks samples guaranteed to be replaced. A triangle can lose rows at either end, but every retained row keeps its original horizontal interpolation anchors. Software workers keep separate bitmaps in spare queue space. Vulkan can use the sorted vertices and edge steps again when it packs the visible records. If space runs out, the ordinary rasteriser draws the full interval.
-
-Repeated opaque draws can reuse software colour and depth spans. Vulkan can retain complete bins after a matching clear when the contributing records, their order, sources and destination are unchanged. Both paths track intervening writes. A changed palette, feedback or uncertain coverage rules out reuse where it could affect the result.
 
 ## Vulkan backend
 

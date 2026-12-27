@@ -1188,47 +1188,46 @@ On the Radeon 610M with Mesa 26.3 `radv`, the scaled perspective shader reads pl
 
 ## Renderer performance after 0.99.1
 
-Compared `70f2f59` (0.99.1) with `f38ec92` on a Ryzen 7 7700X using its integrated Radeon 610M (RADV RAPHAEL_MENDOCINO). The two binaries ran the same three 320×240 workloads. Each row below gives the geometric mean of the speed-ups across both option settings and the three scales. **Fill accounts for much of the aggregate gain.** It repeats large layers whose pixels or bins can often be reused. Heavy changes geometry, palettes and coverage every frame.
+Compared `70f2f59` (0.99.1) with `c33df3b` on a Ryzen 7 7700X using its integrated Radeon 610M (RADV RAPHAEL_MENDOCINO). The two binaries ran the same three 320×240 workloads. Each row below gives the geometric mean of the speed-ups across both option settings and the three scales.
 
 | Workload | CPU, 1 worker | CPU, 4 workers | Vulkan, synchronous | Vulkan, in flight |
 |---|---:|---:|---:|---:|
-| All 18 | 4.83× | 4.06× | 4.50× | 5.01× |
-| First Light | 3.74× | 3.30× | 3.37× | 3.39× |
-| Heavy | 2.27× | 1.88× | 3.11× | 3.62× |
-| Fill | 13.26× | 10.81× | 8.71× | 10.24× |
+| All 18 | 2.33× | 2.11× | 2.73× | 2.73× |
+| First Light | 2.30× | 2.33× | 2.77× | 2.63× |
+| Heavy | 2.22× | 1.84× | 3.11× | 3.46× |
+| Fill | 2.47× | 2.20× | 2.36× | 2.24× |
 
 ### Timing method
 
-Both builds used Clang 21.1.8, Release (`-O3 -DNDEBUG -gline-tables-only`), the project's normal instruction selection and the same Vulkan driver. The CPU supports AVX-512 including IFMA and VBMI. Each cell below is the median of four run medians in milliseconds per frame, baseline → branch. The benchmark reports milliseconds to three decimal places. Each run used six warm-up frames and 97 measured frames. The order of builds and cases reversed each round. CPU runs were pinned to logical CPU 6 or 2,3,5,6. Vulkan used one application worker with no affinity restriction. The machine was shared, making short frames and worker timings sensitive to scheduling.
+Both builds used Clang 21.1.8, Release (`-O3 -DNDEBUG`), the project's normal instruction selection and the same Vulkan driver. The CPU supports AVX-512 including IFMA and VBMI. Each cell below is the median of three alternating run medians in milliseconds per frame, baseline → branch. The benchmark reports milliseconds to three decimal places. Each run used six warm-up frames and 97 measured frames. The order of builds reversed each round. CPU runs were pinned to logical CPU 6 or 2,3,5,6. Vulkan used one application worker with no affinity restriction.
 
 Options on selects precise vertices and perspective correction. Depth export was off in this matrix. In-flight figures measure throughput using `--inflight`, so compare each column with its own baseline. These results describe one machine and driver.
 
 | Workload | Scale | Options | CPU, 1 | CPU, 4 | Vulkan, sync | Vulkan, in flight |
 |---|---:|---|---:|---:|---:|---:|
-| First Light | 1× | off | 0.1030 → 0.0370 | 0.0530 → 0.0200 | 0.1960 → 0.0895 | 0.1055 → 0.0505 |
-| First Light | 1× | on | 0.2250 → 0.0595 | 0.0895 → 0.0270 | 0.3805 → 0.1275 | 0.2785 → 0.0860 |
-| First Light | 2× | off | 0.4630 → 0.1195 | 0.1910 → 0.0520 | 0.6105 → 0.1825 | 0.4360 → 0.1220 |
-| First Light | 2× | on | 0.6785 → 0.1580 | 0.2505 → 0.0665 | 0.9335 → 0.2360 | 0.7470 → 0.1760 |
-| First Light | 4× | off | 1.4590 → 0.4030 | 0.3950 → 0.1330 | 1.7890 → 0.4865 | 1.2775 → 0.3800 |
-| First Light | 4× | on | 2.2370 → 0.5205 | 0.5960 → 0.1680 | 2.9990 → 0.6520 | 2.3935 → 0.5445 |
-| Heavy | 1× | off | 0.7230 → 0.4610 | 0.5400 → 0.3795 | 1.2995 → 0.6760 | 0.6470 → 0.3615 |
-| Heavy | 1× | on | 1.4395 → 0.6730 | 0.8560 → 0.5215 | 3.1155 → 1.0410 | 2.1620 → 0.4875 |
-| Heavy | 2× | off | 2.1035 → 0.9240 | 1.0370 → 0.5275 | 3.4775 → 1.0430 | 1.9500 → 0.5405 |
-| Heavy | 2× | on | 3.2650 → 1.1630 | 1.4300 → 0.6670 | 6.0340 → 1.4415 | 3.8630 → 0.7045 |
-| Heavy | 4× | off | 4.3515 → 1.8955 | 1.6270 → 0.8165 | 6.0135 → 1.9670 | 3.7270 → 1.1705 |
-| Heavy | 4× | on | 7.2090 → 2.5770 | 2.4255 → 1.0780 | 10.9315 → 2.9870 | 8.5040 → 1.8805 |
-| Fill | 1× | off | 0.4400 → 0.0410 | 0.1400 → 0.0170 | 0.3120 → 0.0670 | 0.2210 → 0.0360 |
-| Fill | 1× | on | 1.2225 → 0.1000 | 0.3510 → 0.0355 | 1.1655 → 0.1230 | 1.0700 → 0.0860 |
-| Fill | 2× | off | 2.1725 → 0.1500 | 0.6500 → 0.0540 | 1.3000 → 0.1630 | 1.1285 → 0.1130 |
-| Fill | 2× | on | 3.6165 → 0.2610 | 1.0395 → 0.0850 | 3.1420 → 0.2775 | 2.8800 → 0.2210 |
-| Fill | 4× | off | 7.2410 → 0.5000 | 1.8645 → 0.1615 | 4.3175 → 0.4920 | 3.6480 → 0.4060 |
-| Fill | 4× | on | 12.7125 → 0.8920 | 3.2450 → 0.2820 | 11.0370 → 0.8855 | 10.3740 → 0.8040 |
+| First Light | 1× | off | 0.103 → 0.050 | 0.055 → 0.027 | 0.199 → 0.096 | 0.105 → 0.055 |
+| First Light | 1× | on | 0.224 → 0.095 | 0.096 → 0.039 | 0.378 → 0.138 | 0.278 → 0.096 |
+| First Light | 2× | off | 0.459 → 0.191 | 0.190 → 0.071 | 0.618 → 0.222 | 0.435 → 0.161 |
+| First Light | 2× | on | 0.675 → 0.275 | 0.249 → 0.094 | 0.916 → 0.296 | 0.747 → 0.230 |
+| First Light | 4× | off | 1.450 → 0.654 | 0.391 → 0.190 | 1.792 → 0.653 | 1.274 → 0.553 |
+| First Light | 4× | on | 2.244 → 0.955 | 0.592 → 0.268 | 3.005 → 0.901 | 2.371 → 0.801 |
+| Heavy | 1× | off | 0.724 → 0.466 | 0.536 → 0.382 | 1.347 → 0.708 | 0.646 → 0.414 |
+| Heavy | 1× | on | 1.449 → 0.675 | 0.847 → 0.523 | 3.145 → 1.047 | 2.156 → 0.532 |
+| Heavy | 2× | off | 2.090 → 0.948 | 1.020 → 0.529 | 3.451 → 1.068 | 1.952 → 0.573 |
+| Heavy | 2× | on | 3.254 → 1.190 | 1.396 → 0.669 | 6.030 → 1.438 | 3.854 → 0.703 |
+| Heavy | 4× | off | 4.304 → 1.975 | 1.585 → 0.825 | 6.012 → 1.960 | 3.711 → 1.168 |
+| Heavy | 4× | on | 7.171 → 2.658 | 2.393 → 1.085 | 10.962 → 2.888 | 8.544 → 1.870 |
+| Fill | 1× | off | 0.439 → 0.197 | 0.136 → 0.057 | 0.312 → 0.155 | 0.220 → 0.122 |
+| Fill | 1× | on | 1.219 → 0.432 | 0.349 → 0.146 | 1.166 → 0.380 | 1.069 → 0.341 |
+| Fill | 2× | off | 2.164 → 0.886 | 0.640 → 0.281 | 1.301 → 0.685 | 1.128 → 0.627 |
+| Fill | 2× | on | 3.602 → 1.332 | 1.030 → 0.444 | 3.106 → 1.058 | 2.881 → 0.998 |
+| Fill | 4× | off | 7.212 → 3.417 | 1.850 → 1.043 | 4.323 → 2.468 | 3.646 → 2.345 |
+| Fill | 4× | on | 12.676 → 4.918 | 3.233 → 1.522 | 11.041 → 3.847 | 10.366 → 3.723 |
 
 For example, run these commands in each checkout's pinned shell. Repeat for `first-light`, `heavy` and `fill`, scales 1, 2 and 4, options off and on. Use `--threads 4` with `taskset -c 2,3,5,6` for the four-worker run. Add `--inflight` to the Vulkan command for the last column.
 
 ```sh
-cmake -S . -B build-perf -G Ninja -DCMAKE_BUILD_TYPE=Release -DJB_TOOLS=ON \
-  -DJB_VULKAN=ON -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG -gline-tables-only"
+cmake -S . -B build-perf -G Ninja -DCMAKE_BUILD_TYPE=Release -DJB_TOOLS=ON -DJB_VULKAN=ON
 cmake --build build-perf --target jb-bench
 bench=build-perf/tools/jb-bench/jb-bench
 taskset -c 6 "$bench" --workloads heavy --scales 4 --options on --threads 1 --warmup 6 --frames 97 --csv
@@ -1237,25 +1236,25 @@ taskset -c 6 "$bench" --workloads heavy --scales 4 --options on --threads 1 --wa
 
 ### Moving scenes
 
-An external timing wrapper alternated the headless builds on each of 83 frames, skipping the first five for timing. It timed the draw through frame retrieval, including depth retrieval where requested, excluding start-up and hashing. Archipelago used a step of 31 and Afterglow a step of 25. One worker per process. Both versions produced identical hash output in each comparison. The table gives median milliseconds for each build and their ratio. These shorter spot checks are separate from the matrix above.
+Alternating three rounds of the headless binaries (`demo-headless` / `demo-headless-vk` with `--step 31`, `afterglow-headless` / `afterglow-headless-vk` with `--step 25`), subtracting a 5-frame start-up run from an 85-frame run to obtain milliseconds per frame over 80 frames (including per-frame hashing). One worker per process. Both builds produced identical hashes in every case.
 
 | Scene | Scale | Settings | CPU | Vulkan |
 |---|---:|---|---:|---:|
-| Archipelago | 1× | off | 2.331 → 1.833 (1.27×) | 5.627 → 2.787 (2.02×) |
-| Archipelago | 1× | on | 3.193 → 2.162 (1.48×) | 7.907 → 3.756 (2.11×) |
-| Archipelago | 3× | on | 8.238 → 3.711 (2.22×) | 15.689 → 6.778 (2.31×) |
-| Archipelago | 3× | on + depth | 10.280 → 4.782 (2.15×) | 17.887 → 8.010 (2.23×) |
-| Afterglow | 1× | scene defaults | 4.945 → 3.022 (1.64×) | 7.556 → 3.932 (1.92×) |
-| Afterglow | 3× | scene defaults | 35.612 → 14.405 (2.47×) | 50.010 → 16.569 (3.02×) |
+| Archipelago | 1× | off | 2.513 → 2.014 (1.25×) | 4.891 → 2.959 (1.65×) |
+| Archipelago | 1× | on | 3.375 → 2.323 (1.45×) | 7.786 → 3.790 (2.05×) |
+| Archipelago | 3× | on | 10.249 → 5.830 (1.76×) | 17.984 → 8.548 (2.10×) |
+| Archipelago | 3× | on + depth | 11.940 → 6.545 (1.82×) | 20.946 → 9.819 (2.13×) |
+| Afterglow | 1× | scene defaults | 5.023 → 3.040 (1.65×) | 11.890 → 7.890 (1.51×) |
+| Afterglow | 3× | scene defaults | 35.696 → 15.332 (2.33×) | 54.187 → 22.038 (2.46×) |
 
 ### Where the time went
 
 - CPU cycle samples on this branch still put most of the scaled Heavy raster cost in vector shading. In a late profile before the neutral lighting changes, the affine triangle loop accounted for 50% of single-worker Heavy cycles at 4× with options off. The grouped perspective loop accounted for 41% at 3× with options on. Short rows now share vector work across several rows. Long ones reuse interpolation endpoints. Packed fixed-point steps use the wider fallback whenever a bound fails.
-- Vulkan timestamp comparisons isolated bin processing, perspective interpolation and frame transfer. The host now packs only the required planes, and the shader distributes short rows across lanes. Matching opaque bins can survive a repeated clear. On integrated devices, mapped reads and direct RGBA output avoid some host copies. Driver compilation and synchronisation still matter for short frames.
-- Both backends can defer the exact 1× pass while drawing at higher scales. Visibility, source tracking and [the ordering rules](design.md#exact-work-that-can-wait) determine which work can be skipped. The tests compare colour and depth, later VRAM reads and the scalar reference. No timing threshold is a correctness test.
+- Vulkan timestamp comparisons isolated bin processing, perspective interpolation and frame transfer. The host now packs only the required planes, and the shader distributes short rows across lanes. On integrated devices, mapped reads and direct RGBA output avoid some host copies. Driver compilation and synchronisation still matter for short frames.
+- Both backends can defer the exact 1× pass while drawing at higher scales. Visibility and [the ordering rules](design.md#exact-work-that-can-wait) determine which work can be skipped. The tests compare colour and depth, later VRAM reads and the scalar reference. No timing threshold is a correctness test.
 
 ### Memory costs
 
-On this 64-bit build each software primitive takes 216 bytes. The 8,192-entry queue takes 1,769,472 bytes when using multiple workers or scaling. Above 1× a further 1,944,016 bytes hold the second bank, saved palettes and tracking data. Visibility and repeated spans borrow unused space. The scaled pixel plane itself takes scale squared MiB.
+On this 64-bit build each software primitive takes 216 bytes. The 8,192-entry queue takes 1,769,472 bytes when using multiple workers or scaling. Above 1× a further 1,944,016 bytes hold the second bank, saved palettes and tracking data. Visibility borrows unused space in the command ring. The scaled pixel plane itself takes scale squared MiB.
 
 The Vulkan host queue reserves 7,471,104 bytes for records (8,716,288 with depth) plus 2,183,192 bytes for binning and indexing. These figures exclude VRAM, staging, read-back, frame and driver allocations. Large synchronous frames on an integrated GPU can also retain a mapped RGBA buffer of four bytes per scaled pixel, rounded up to whole MiB. See [context memory](api.md#contexts-memory-and-threading).

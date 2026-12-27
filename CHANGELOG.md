@@ -4,7 +4,7 @@ Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
 ## Unreleased
 
-- Software and Vulkan now avoid fully hidden work and reuse unchanged drawing where the colour, mask and depth results are guaranteed to match. Above 1x they can defer exact 1x commands until needed. The software backend uses a second command bank above 1x.
+- Software and Vulkan now cull hidden triangle rows in long scaled passes and defer exact 1x commands above 1x until needed. The software backend uses a second command bank above 1x.
 - Faster triangle set-up, shading, transfers and frame conversion. See [measurements by workload](docs/performance.md#renderer-performance-after-0991) for the speed-ups, memory costs and test conditions. Public API and stored reference images are unchanged.
 
 ## 0.99.1 — 2026-12-26

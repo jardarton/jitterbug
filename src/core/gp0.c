@@ -422,6 +422,8 @@ void jbi_draw_polygon(jb_context *ctx, const jbi_polygon *poly, const jbi_subpix
     int32_t zq[4] = {0, 0, 0, 0};
     int zexp = 8;
 
+    if (verts != 3 && verts != 4)
+        return;
     if (sp != NULL)
         flags |= (int)(sp->skip & (JBI_F_NO_1X | JBI_F_NO_SCALED));
     /* Positions and depths from the same records: the polygon's vertices

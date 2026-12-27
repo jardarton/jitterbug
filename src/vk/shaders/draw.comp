@@ -766,7 +766,6 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
     q[2] = q[3] = q[4] = 0u;
     if (rec_int(p, 0u) > 2) {
         q[2] = plane_value(p, 2, x, y, s, mn, r, narrow);
-        q[3] = q[4] = q[2];
         if (rec_int(p, 0u) > 3) {
             q[3] = plane_value(p, 3, x, y, s, mn, r, narrow);
             q[4] = plane_value(p, 4, x, y, s, mn, r, narrow);
@@ -807,10 +806,10 @@ void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
 // segments are these, and z.b is held as ends is. Each from the W plane's
 // normalisation planes_at_w made at that point where draw.c found the
 // depth's W 2^k times it (ZD_SHARE, depth_quot_w) and the pipeline
-// allows it (DEPTH_SHARE), else on its own (depth_tri_at). All five
-// attributes are stepped, with zeroes for flat shading. For flat records
-// skipping them took radv 32 more registers a lane in the scaled pass's
-// pipeline. The integer_uv argument is constant at each call site.
+// allows it (DEPTH_SHARE), else on its own (depth_tri_at). Keep stepping
+// the zeroes for flat shading. Skipping them took radv 32 more registers
+// a lane in the scaled pass's pipeline. The integer_uv argument is
+// constant at each call site.
 // Short spans can use colour rounding for UV too if the consumer
 // only needs the integer part (no scaled 15-bit sub-texel).
 void persp_segment(uint p, int frac, int y, int xl, int xr, int x, out int64_t v[5],
@@ -868,6 +867,13 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, out int64_t v
     uint64_t inv = persp_inv[len - 1];
 
     for (int k = 0; k < 5; ++k) {
+        // With only one lighting plane, reuse its initial value
+        // and signed step for both other channels.
+        if (k > 2 && rec_int(p, 0u) == 3) {
+            step[k - 2] = step[0];
+            v[k - 2] = v[0];
+            continue;
+        }
         // planes_at_w's order is u, v, r, g, b; v[]'s r, g, b, u, v.
         int j = k < 2 ? k + 3 : k - 2;
 

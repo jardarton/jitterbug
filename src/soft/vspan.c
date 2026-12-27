@@ -237,6 +237,63 @@ static JBI_ALWAYS_INLINE jbi_v16 texels8(const jbi_vspan *c, jbi_v16 uv, int n, 
                           texels4(c, jbi_v16_lo64(hi), jbi_v16_hi64(hi), jbi_v16_hi64(sub), depth));
 }
 
+#ifdef AVX2_ROWS
+/* The two bytes of each 4-bit palette entry in separate tables,
+   ready for two parallel byte shuffles. */
+typedef struct {
+    jbi_v16 lo, hi;
+} BytePalette;
+
+static AVX2_ROWS JBI_ALWAYS_INLINE BytePalette byte_palette(const jbi_vspan *c, int depth)
+{
+    BytePalette pal = {0};
+
+    if (depth == 4) {
+        jbi_v16 a = jbi_v16_load(c->clut), b = jbi_v16_load(c->clut + 8);
+        jbi_v16 mask = jbi_v16_set1(255);
+
+        pal.lo = _mm_packus_epi16(_mm_and_si128(a, mask), _mm_and_si128(b, mask));
+        pal.hi = _mm_packus_epi16(_mm_srli_epi16(a, 8), _mm_srli_epi16(b, 8));
+    }
+    return pal;
+}
+
+/* Shared by affine and perspective rows. The two bytes of a VRAM
+   word are in u order on x86. Wrap the byte column within the row
+   before indexing it. */
+static AVX2_ROWS JBI_ALWAYS_INLINE jbi_v16 byte_texels(const jbi_vspan *c, jbi_v16 uv, int n,
+                                                      int depth, BytePalette pal)
+{
+    const unsigned char *page = (const unsigned char *)c->page;
+    const jbi_v16 mask = jbi_v16_set1(255);
+    jbi_v16 p = window_uv(c, uv, n);
+    jbi_v16 u = jbi_v16_and(p, mask), v = jbi_v16_shr(p, 8);
+    jbi_v16 col, a, b, t;
+
+    if (depth == 4)
+        u = jbi_v16_shr(u, 1);
+    col = jbi_v16_and(jbi_v16_add(u, jbi_v16_shl(c->tpx_lanes, 1)),
+                      jbi_v16_set1(2 * JBI_VRAM_W - 1));
+    a = jbi_v16_offsets_lo(col, v, 2 * JBI_VRAM_W);
+    b = jbi_v16_offsets_hi(col, v, 2 * JBI_VRAM_W);
+#define BYTE_AT(i) page[_mm_extract_epi32((i) < 4 ? a : b, (i) & 3)]
+#define SAMPLE(i) (depth == 4 ? BYTE_AT(i) : c->clut[BYTE_AT(i)])
+    t = _mm_setr_epi16(SAMPLE(0), SAMPLE(1), SAMPLE(2), SAMPLE(3),
+                       SAMPLE(4), SAMPLE(5), SAMPLE(6), SAMPLE(7));
+#undef SAMPLE
+#undef BYTE_AT
+    if (depth == 4) {
+        /* Bit zero of u selects the high nibble for odd texels.
+           Only the low eight bytes of each shuffle are used. */
+        jbi_v16 k = _mm_blendv_epi8(t, jbi_v16_shr(t, 4), jbi_v16_shl(p, 7));
+
+        k = _mm_packus_epi16(jbi_v16_and(k, jbi_v16_set1(15)), k);
+        t = _mm_unpacklo_epi8(_mm_shuffle_epi8(pal.lo, k), _mm_shuffle_epi8(pal.hi, k));
+    }
+    return t;
+}
+#endif
+
 static JBI_ALWAYS_INLINE void fetch_all(const jbi_vspan *c, const uint16_t *uv, uint16_t *out,
                                         int n, const int depth)
 {
@@ -642,6 +699,11 @@ static JBI_ALWAYS_INLINE jbi_v16 compact_block(const jbi_vspan *c, int k, jbi_v3
 
 #define AFFINE_COMPACT
 #include "soft/affine.h"
+#ifdef AVX2_ROWS
+#define AFFINE_AVX2
+#include "soft/affine.h"
+#undef AFFINE_AVX2
+#endif
 #undef AFFINE_COMPACT
 
 #ifdef WIDE
@@ -711,6 +773,12 @@ int jbi_vspan_triangle(jbi_vspan *c, const jbi_tri_rec *r, const jbi_htri_rec *h
 AFFINE_VARIANTS(COMPACT_FN, 0)
 GOURAUD_VARIANTS(COMPACT_FN, 1)
 AFFINE_VARIANTS(AFFINE_FN, 1)
+#ifdef AVX2_ROWS
+#define AVX2_VARIANTS(X, N) GOURAUD(X, 4, N) GOURAUD(X, 8, N) GOURAUD(X, 15, N)
+#define AVX2_FN(D, G, R, S, T, N) ROW_FN(avx2_affine, AVX2_ROWS, D, G, R, S, T, N)
+AVX2_VARIANTS(AVX2_FN, 0)
+AVX2_VARIANTS(AVX2_FN, 1)
+#endif
 
 #ifdef WIDE
 /* Keep the full-width fallback for Gouraud rows. For flat colour
@@ -763,6 +831,17 @@ static jbi_vaffine_fn affine_fn(jbi_vspan *c, const jbi_rec_draw *d, int n)
 #endif
     if (n == 1 || ((d->mode & JBI_RM_Q16) && !(n & (n - 1)) && (d->mode & JBI_RM_GOURAUD))) {
         c->compact = 1;
+#ifdef AVX2_ROWS
+        if (__builtin_cpu_supports("avx2")) {
+            switch (key) {
+#define AVX2_CASE(D, G, R, S, T, N) \
+    case 2 * SELECTOR(D, G, R, S, T) + N: return avx2_affine_##N##_##D##_##G##R##S##T;
+                AVX2_VARIANTS(AVX2_CASE, 0)
+                AVX2_VARIANTS(AVX2_CASE, 1)
+#undef AVX2_CASE
+            }
+        }
+#endif
         switch (key) {
 #define COMPACT_CASE(D, G, R, S, T, N) \
     case 2 * SELECTOR(D, G, R, S, T) + N: return compact_##N##_##D##_##G##R##S##T;
@@ -1456,10 +1535,7 @@ static AVX2_ROWS void avx2_sprite4(const jbi_vspan *c, const jbi_rect_rec *r, co
     const jbi_rec_draw *d = &r->d;
     int n = r->n, len = d->x1 - d->x0 + 1;
     int raw = (d->mode & JBI_RM_RAW) != 0, semi = (d->mode & JBI_RM_SEMI) != 0;
-    __m128i a = jbi_v16_load(c->clut), b = jbi_v16_load(c->clut + 8);
-    __m128i mask = _mm_set1_epi16(255);
-    __m128i lo = _mm_packus_epi16(_mm_and_si128(a, mask), _mm_and_si128(b, mask));
-    __m128i hi = _mm_packus_epi16(_mm_srli_epi16(a, 8), _mm_srli_epi16(b, 8));
+    BytePalette pal = byte_palette(c, 4);
     __m128i start = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7);
 
     for (int i = 0; i < len; i += 16) {
@@ -1490,7 +1566,7 @@ static AVX2_ROWS void avx2_sprite4(const jbi_vspan *c, const jbi_rect_rec *r, co
             __m128i q = _mm_cvtsi64_si128(bits);
             __m128i ids = _mm_unpacklo_epi8(q, _mm_srli_epi16(q, 4));
             __m128i idx = _mm_shuffle_epi8(_mm_and_si128(ids, _mm_set1_epi8(15)), col);
-            __m128i low = _mm_shuffle_epi8(lo, idx), high = _mm_shuffle_epi8(hi, idx);
+            __m128i low = _mm_shuffle_epi8(pal.lo, idx), high = _mm_shuffle_epi8(pal.hi, idx);
 
             do {
                 uint16_t *dst = c->dst + (size_t)y * (size_t)c->width + x;

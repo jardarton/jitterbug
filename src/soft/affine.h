@@ -10,15 +10,21 @@
 #define BLOCK(c, k, p, scaled) wide_block(c, k, p)
 #define TEXELS(c, uv, n, d) ((d) == 15 ? texels8(c, uv, n, 15) : gather8(c, uv, n, d))
 #elif defined(AFFINE_COMPACT)
+#ifdef AFFINE_AVX2
+#define TARGET AVX2_ROWS
+#define ROW avx2_affine
+#define TEXELS(c, uv, n, d) ((d) == 15 ? texels8(c, uv, n, 15) : byte_texels(c, uv, n, d, pal))
+#else
 #define TARGET
 #define ROW compact
+#define TEXELS texels8
+#endif
 #define LANES jbi_v32
 #define ZERO jbi_v32_set1(0)
 #define START(a, s) \
     jbi_v32_add(jbi_v32_set1((uint32_t)((uint64_t)(a) >> (scaled ? 24 : 16))), (s).even)
 #define NEXT(p, s) jbi_v32_add(p, (s).eight)
 #define BLOCK compact_block
-#define TEXELS texels8
 #else
 #define TARGET
 #define ROW affine
@@ -42,6 +48,9 @@ ROW(const jbi_vspan *c, int y, int x, int x1, const int64_t *a, uint32_t *zrow, 
     const jbi_v16 none = jbi_v16_set1(0);
     LANES pr, pg, pb, pu, pv;
     Dither dv;
+#ifdef AFFINE_AVX2
+    BytePalette pal = byte_palette(c, depth);
+#endif
 
     pr = pg = pb = pu = pv = ZERO;
     if (gouraud) {

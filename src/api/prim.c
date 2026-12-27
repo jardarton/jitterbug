@@ -34,6 +34,7 @@
 #include <stdio.h>
 
 #include "api/api.h"
+#include "core/compiler.h"
 
 typedef struct {
     jb_context *jb;
@@ -41,12 +42,14 @@ typedef struct {
     jb_result r; /* JB_OK until a check fails; the first failure is kept */
 } checker;
 
-static void range(checker *c, const char *what, int index, long long v, long long lo,
-                  long long hi)
+/* Keep the vertex loop's range checks small. Only a failed check
+   needs the diagnostic buffer or the result of previous checks. */
+static JBI_NOINLINE void range_error(checker *c, const char *what, int index, long long v,
+                                     long long lo, long long hi)
 {
     char name[48];
 
-    if (c->r != JB_OK || (v >= lo && v <= hi))
+    if (c->r != JB_OK)
         return;
     if (index >= 0)
         snprintf(name, sizeof name, "v[%d].%s", index, what);
@@ -54,6 +57,13 @@ static void range(checker *c, const char *what, int index, long long v, long lon
         snprintf(name, sizeof name, "%s", what);
     c->r = jbi_api_fail(c->jb, JB_ERROR_INVALID_ARGUMENT, "%s: %s %lld is outside %lld..%lld",
                         c->fn, name, v, lo, hi);
+}
+
+static void range(checker *c, const char *what, int index, long long v, long long lo,
+                  long long hi)
+{
+    if (v < lo || v > hi)
+        range_error(c, what, index, v, lo, hi);
 }
 
 static void multiple(checker *c, const char *what, int v, int step)

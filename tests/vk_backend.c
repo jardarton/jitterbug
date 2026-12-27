@@ -4879,6 +4879,7 @@ static void test_persp_segments(void)
  */
 static void test_row_owners(int n, int persp)
 {
+    uint64_t kept = rng;
     enum { W = 64, H = 24, MAX_N = 3 };
     static uint32_t za[W * H * MAX_N * MAX_N], zb[W * H * MAX_N * MAX_N];
     static const int uv[6] = {6, 0, 250, 0, 73, 0};
@@ -4910,6 +4911,19 @@ static void test_row_owners(int n, int persp)
             for (int k = 0; k < 3; ++k)
                 p.zq[k] = p.u.tri.z[k] = 50 + 13 * i + 79 * k;
             both_submit(&p);
+            /* Hand part of the same row to a rectangle or a line.
+               Include lines whose minor coordinate is x, and points. */
+            if (i % 3 == 0)
+                rect_prim(&p, x, i % 9, w, 3, 0, 0, W - 1, H - 1);
+            else if (i % 3 == 1)
+                line_prim(&p, x + w, i % 7, x, 9, 0, 0, W - 1, H - 1);
+            else
+                line_prim(&p, x, 0, x, i / 3 % H, 0, 0, W - 1, H - 1);
+            p.flags |= JBI_F_DEPTH;
+            p.zmode = JBI_Z_VERTS;
+            p.zq[0] = 340 + i;
+            p.zq[1] = 719 - i;
+            both_submit(&p);
         }
         compare_flushed("row owners: colours");
         soft->depth_scanout(soft, 0, 0, W, H, za);
@@ -4925,6 +4939,7 @@ static void test_row_owners(int n, int persp)
     soft->depth(soft, 0);
     vk->depth(vk, 0);
     both_scale(1, 1);
+    rng = kept;
 }
 
 /*

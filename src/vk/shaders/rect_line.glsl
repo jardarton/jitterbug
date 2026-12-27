@@ -25,7 +25,10 @@ void draw_rect(uint base, int y, int x0)
 {
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return;
-    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + 8);
+    int xl, xr;
+
+    if (!row_part(false, x0, rec_int(base, 2u), rec_int(base, 4u) + 1, xl, xr))
+        return;
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     int semi_mode = rec_int(base, 7u);
     int c[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u));
@@ -114,7 +117,10 @@ void draw_line(uint base, int y, int x0)
 {
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return;
-    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + 8);
+    int xl, xr;
+
+    if (!row_part(false, x0, rec_int(base, 2u), rec_int(base, 4u) + 1, xl, xr))
+        return;
     int ax = rec_int(base, 34u), ay = rec_int(base, 35u);
     int dx = rec_int(base, 36u), dy = rec_int(base, 37u);
     int steps = rec_int(base, 38u), sgn = rec_int(base, 40u);

@@ -283,7 +283,8 @@ void apply_htri(uint base, int y, int x0)
 
     if (origin > rec_int(base, 4u) || end <= rec_int(base, 2u))
         return;
-    if (!htri_span(base, y, xl, xr) || !tri_part(staging[base + 1u], x0, xl, xr, lo, hi))
+    if (!htri_span(base, y, xl, xr) ||
+        !row_part(PERSP && (staging[base + 1u] & RM_PERSP) != 0u, x0, xl, xr, lo, hi))
         return;
 
     int n = int(pc.n);
@@ -372,6 +373,21 @@ void apply_htri(uint base, int y, int x0)
 // ---------------------------------------------------------------------------
 // Rectangles
 
+// Share short rows of rectangles and lines. In the scaled pipeline
+// with both perspective and depth the fixed parts measured faster on
+// radv. Keep the original owners there, including in serial dispatches.
+bool scaled_bounds(uint base, int x0, out int lo, out int hi)
+{
+    int l = rec_int(base, 2u), h = rec_int(base, 4u) + 1;
+
+    if (DEPTH && PERSP) {
+        lo = max(l, x0);
+        hi = min(h, x0 + part_width());
+        return lo < hi;
+    }
+    return row_part(false, x0, l, h, lo, hi);
+}
+
 // A rectangle at scale n: every scaled pixel in its bounds; pixel (x, y)
 // is in 1x pixel tx = floor((x - ox) / n) of it, sub-pixel sx = (x - ox)
 // - n tx (likewise ty, sy), and takes the texel (u + du tx, v + dv ty),
@@ -382,7 +398,10 @@ void draw_hrect(uint base, int y, int x0)
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return;
     int n = int(pc.n);
-    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + part_width());
+    int xl, xr;
+
+    if (!scaled_bounds(base, x0, xl, xr))
+        return;
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
     int semi_mode = rec_int(base, 7u);
     int c[3] = int[3](rec_int(base, 9u), rec_int(base, 10u), rec_int(base, 11u));
@@ -533,7 +552,10 @@ void draw_hline(uint base, int y, int x0)
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return;
     int n = int(pc.n);
-    int xl = max(rec_int(base, 2u), x0), xr = min(rec_int(base, 4u) + 1, x0 + part_width());
+    int xl, xr;
+
+    if (!scaled_bounds(base, x0, xl, xr))
+        return;
     int ms = rec_int(base, 34u), me = rec_int(base, 35u), den = 2 * rec_int(base, 36u);
 
     if (rec_int(base, 32u) == 0) { // along x

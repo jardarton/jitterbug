@@ -18,8 +18,8 @@
 // PART pixels from column PART (i & (p - 1)) of row y (32 / p) + i / p
 // in the bin at header x. It loads the part, and writes back the words
 // that changed (all words when a fill gave them their initial values).
-// For triangles adjacent invocations can share the drawing of a
-// 32-pixel interval of the row (PX_SHARED, tri_part).
+// Adjacent invocations share a 32-pixel interval of the row for
+// triangles, rectangles and lines (PX_SHARED, row_part).
 // A single invocation draws each pixel of a record. Records are
 // applied in order, including semi-transparency and mask checks.
 // Texels and CLUTs come from tiles no record of the dispatch writes (the
@@ -177,7 +177,7 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 //
 // PX_SHARED keeps the colours in workgroup memory (at most 2 KiB).
 // A row is contiguous so that the boundaries between parts can move
-// for each triangle. Indexing by column costs one load or store here,
+// for each record. Indexing by column costs one load or store here,
 // where indexing a lane's array on radv selects among its registers
 // with a run of conditional moves. Direct depth stores and barriers
 // between records (main) preserve the ordering. Without PX_SHARED
@@ -603,36 +603,13 @@ bool depth_line_bits(uint base, uint tail, int f, out uint z)
 void depth_store(uint x, uint y, uint zw, uint z) {}
 #endif
 
-#include "rect_line.glsl"
-
-// A triangle's span on row y, [xl, xr) in its bounds; false if empty.
-bool tri_span(uint base, int y, out int xl, out int xr)
-{
-    xl = 0;
-    xr = 0;
-    if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
-        return false;
-    xl = edge_x(base + 22u, y);
-    xr = y < rec_int(base, 29u) ? edge_x(base + 24u, y) : edge_x(base + 26u, y);
-    if (rec_int(base, 28u) < 0) { // cross: mid left of the long edge
-        int s = xl;
-        xl = xr;
-        xr = s;
-    }
-    xl = max(xl, rec_int(base, 2u));
-    xr = min(xr, rec_int(base, 4u) + 1);
-    return xl < xr;
-}
-
 // The covered part of this lane's row. Every 32-pixel interval aligned
 // to 32 fits in one bin and one workgroup. Share it among its four
 // (eight pixels each) or two (sixteen each) lanes. All find the same
 // [l, h), even when only one of the original parts was covered.
 // Preserve xl and xr, which anchor both perspective and depth.
-bool tri_part(uint mode, int x0, int xl, int xr, out int lo, out int hi)
+bool row_part(bool persp, int x0, int xl, int xr, out int lo, out int hi)
 {
-    bool persp = PERSP && (mode & RM_PERSP) != 0u;
-
     if (!PX_SHARED || px_serial) {
         lo = max(xl, x0);
         hi = min(xr, x0 + part_width());
@@ -662,6 +639,27 @@ bool tri_part(uint mode, int x0, int xl, int xr, out int lo, out int hi)
         hi = min(h, start + ((count * (lane + 1)) >> lg) * pc.span);
     }
     return lo < hi;
+}
+
+#include "rect_line.glsl"
+
+// A triangle's span on row y, [xl, xr) in its bounds; false if empty.
+bool tri_span(uint base, int y, out int xl, out int xr)
+{
+    xl = 0;
+    xr = 0;
+    if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
+        return false;
+    xl = edge_x(base + 22u, y);
+    xr = y < rec_int(base, 29u) ? edge_x(base + 24u, y) : edge_x(base + 26u, y);
+    if (rec_int(base, 28u) < 0) { // cross: mid left of the long edge
+        int s = xl;
+        xl = xr;
+        xr = s;
+    }
+    xl = max(xl, rec_int(base, 2u));
+    xr = min(xr, rec_int(base, 4u) + 1);
+    return xl < xr;
 }
 
 // A packed perspective record at p (draw.c, store_planes).
@@ -853,7 +851,7 @@ void apply_tri(uint base, int y, int x0)
         return;
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
 
-    if (!tri_part(mode, x0, xl, xr, lo, hi))
+    if (!row_part(PERSP && (mode & RM_PERSP) != 0u, x0, xl, xr, lo, hi))
         return;
     bool textured = staging[base + REC_DEPTH] != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
@@ -1101,7 +1099,7 @@ void main()
             px_set(2u * i + 1u, half_of(words[i], 1u));
         }
     }
-    // Lanes can divide their row differently for each triangle. Make the
+    // Lanes can divide their row differently for each record. Make the
     // preceding record's shared colours visible and order its depth
     // stores before the next record. The loop bounds come from the bin
     // and its first record, identical for the whole workgroup. After the

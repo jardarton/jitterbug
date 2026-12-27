@@ -12,9 +12,10 @@
 //     wrapping at the row's 2048 bytes, as the display fetch reads them
 //     (src/soft/scanout.c): four a word, the first in the low byte.
 //   - RGBA (pc.bytes 2 mask, 3 opaque): an even number of scaled
-//     15-bit pixels, widened to two words per invocation.
+//     15-bit pixels, widened to four words per invocation where
+//     aligned and two otherwise.
 // A row's last word is zero past its pixels or bytes. Invocation (j, r)
-// owns packed word j of row r or the pair of RGBA words it expands to.
+// owns packed word j of row r or group j of RGBA words.
 
 #include "vram.glsl"
 
@@ -47,11 +48,29 @@ uint expand(uint v)
 void main()
 {
     uint j = gl_GlobalInvocationID.x, r = gl_GlobalInvocationID.y;
-    if (j >= (pc.bytes >= 2u ? pc.pitch / 2u : pc.pitch) || r >= pc.rows)
+    bool four = pc.bytes >= 2u && ((pc.pitch | pc.x) & 3u) == 0u;
+    uint lanes = four ? pc.pitch / 4u : pc.bytes >= 2u ? pc.pitch / 2u : pc.pitch;
+    if (j >= lanes || r >= pc.rows)
         return;
     uint row = pc.y + r; // pc.y < ph, r < rows <= ph
     if (row >= pc.ph)
         row -= pc.ph;
+    // The origin, width and plane stride are multiples of four.
+    // Only the group as a whole can wrap. Its two input words
+    // are adjacent and its four output words are aligned.
+    if (four) {
+        uint pos = pc.x + 4u * j;
+        if (pos >= pc.pw)
+            pos -= pc.pw;
+        uint src = (row * pc.pw + pos) >> 1u;
+        uint dst = pc.dst + r * pc.pitch + 4u * j;
+        uint lo = hvram[src], hi = hvram[src + 1u];
+        readback[dst] = expand(lo);
+        readback[dst + 1u] = expand(lo >> 16u);
+        readback[dst + 2u] = expand(hi);
+        readback[dst + 3u] = expand(hi >> 16u);
+        return;
+    }
     // The first byte is always halfword aligned, even for 24-bit
     // output. Read a word directly or join halves of adjacent words.
     uint words = pc.pw >> 1u;

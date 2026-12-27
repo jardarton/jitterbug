@@ -118,6 +118,8 @@ int main(void)
         {"427x240 5x wrapping right and bottom (odd scaled width)", 427, 240, 5, 1001, 333, 0},
         {"320x240 8x wrapping at the bottom", 320, 240, 8, 0, 300, 0},
         {"640x480 2x wrapping right", 640, 480, 2, 500, 20, 0},
+        {"320x240 3x wrapping from an odd pixel", 320, 240, 3, 901, 390, 0},
+        {"427x240 6x wrapping with one final pair", 427, 240, 6, 900, 390, 0},
         {"320x240 24-bit 4x wrapping", 320, 240, 4, 700, 450, 1},
         {"427x240 1x wrapping right and bottom", 427, 240, 1, 800, 400, 0},
         {"320x240 3x", 320, 240, 3, 16, 8, 0},

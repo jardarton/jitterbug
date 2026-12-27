@@ -842,7 +842,8 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
 typedef void (*rows_out)(void *user, uint32_t r, uint32_t count, const uint8_t *from);
 
 /* scanout.comp modes 0 and 1 give packed 15-bit pixels and 24-bit bytes.
-   The RGBA modes widen a pair of pixels per invocation. */
+   The RGBA modes widen four pixels per invocation where aligned,
+   two otherwise. */
 enum { PACK_MASK = 2, PACK_OPAQUE = 3 };
 
 /* Rows y..y + count - 1 (wrapping) of a frame's packed rows (pack), of
@@ -855,8 +856,10 @@ static int pack_record(jbi_vk *s, VkDescriptorSet set, int bytes, int plane, uin
                        uint64_t work)
 {
     uint32_t n = plane_scale(s, plane), ph = JBI_VRAM_H * n, push[10], off;
-    uint32_t lanes = bytes >= PACK_MASK ? pitch / 2 : pitch;
+    uint32_t lanes = pitch;
 
+    if (bytes >= PACK_MASK)
+        lanes /= ((pitch | x) & 3) == 0 ? 4 : 2;
     if (plane == JBI_PLANE_SCALED)
         jbi_vk_finish_clear(s);
     push[0] = (uint32_t)bytes;
@@ -1170,8 +1173,8 @@ static int frame_hold(jbi_vk *s, jbi_vk_frame *f, VkDeviceSize bytes)
 }
 
 /* Large jb_frame images on a shared-memory GPU. Write straight into
-   cached host-visible memory, one whole word of the scaled plane per
-   invocation. As for a frame in flight, bind after growth and after any
+   cached host-visible memory, reading whole words of the scaled
+   plane. As for a frame in flight, bind after growth and after any
    change of scale or depth plane. Unlike those frames we wait here,
    checking every mark before the caller may see this mapping. Nothing
    else writes or frees it, even when the scale changes. */

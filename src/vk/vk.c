@@ -230,7 +230,7 @@
  *
  * Palettes ahead. A SNAPSHOT can also precede released records (held,
  * with the run it joins: "Palettes"; snapshot,
- * jbi_vk_queue_meets_snapshot), as its run is recorded before any other
+ * queue_meets_snapshot), as its run is recorded before any other
  * command, the released draws' included: no released record may write a
  * tile of its CLUT (by the records' tiles), so the copy reads the CLUT as
  * the released draws leave it, and none reads a pool entry it writes (the
@@ -653,6 +653,15 @@ static void pool_copy(jbi_vk *s, int from, int to, int n)
     copy_buffer(s, s->pool.buf, s->pool.buf, 1, &r);
 }
 
+/* Draw the held records first if they may read the pool entries
+   the snapshot will overwrite, or write any tile of its CLUT. */
+static int queue_meets_snapshot(const jbi_vk *s, const jbi_policy_event *e)
+{
+    if (e->slot < s->pool_hi && e->slot + e->n > s->pool_lo)
+        return 1;
+    return jbi_tiles_meet_row(&s->queue_writes, e->x, e->y, e->n);
+}
+
 /*
  * The CLUT's n entries out of VRAM into slot..slot + n - 1, wrapping at
  * x = 1024 after `first` ("Palettes"): held with the snapshots before it
@@ -668,7 +677,7 @@ static void snapshot(jbi_vk *s, const jbi_policy_event *e)
 {
     jbi_vk_snaps *h = &s->snaps;
     uint32_t lo = (uint32_t)e->slot >> 1, hi = ((uint32_t)(e->slot + e->n) + 1) >> 1, off, *d;
-    int ahead = s->released && !jbi_vk_queue_meets_snapshot(s, e->x, e->y, e->n, e->slot);
+    int ahead = s->released && !queue_meets_snapshot(s, e);
 
     /* A pending load came before it, and may write its CLUT. */
     if (s->load.active)

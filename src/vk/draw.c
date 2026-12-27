@@ -1517,23 +1517,6 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
     }
 }
 
-/*
- * Whether the records held must be drawn before a SNAPSHOT of the n
- * entries of the CLUT at (x, y), wrapping at x = 1024, into pool slots
- * slot..slot + n - 1 (vk.c, "Palettes ahead"): one of them may write a
- * tile of the CLUT, which the copy must see drawn, or reads one of those
- * entries, which the copy would overwrite first.
- */
-int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot)
-{
-    jbi_tiles clut = {{0}};
-
-    if (slot < s->pool_hi && slot + n > s->pool_lo)
-        return 1;
-    jbi_tiles_mark(&clut, x, y, n, 1);
-    return jbi_tiles_meet(&clut, &s->queue_writes);
-}
-
 void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
 {
     uint32_t words[2];

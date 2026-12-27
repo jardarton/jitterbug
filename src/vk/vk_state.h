@@ -575,11 +575,6 @@ void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot);
 int jbi_vk_draws(const jbi_prim *p);
 /* Draws every record in the queue, in order, and empties it. */
 void jbi_vk_draw_queue(jbi_vk *s);
-/* Whether the records held must be drawn before a SNAPSHOT of the CLUT
-   of n entries at (x, y) into pool slots slot..slot + n - 1: one may
-   write a tile of the CLUT, or read one of those entries (vk.c, "Palettes
-   ahead"). */
-int jbi_vk_queue_meets_snapshot(const jbi_vk *s, int x, int y, int n, int slot);
 /* Empties the queue, released records too, drawing nothing (at a
    rollback, which puts back every pixel they could draw). */
 void jbi_vk_queue_drop(jbi_vk *s);

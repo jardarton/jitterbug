@@ -11,18 +11,6 @@
 /* ------------------------------------------------------------------------ */
 /* Tiles */
 
-/* Columns of w pixels from x, with 0 <= x < 1024 and 1 <= w <= 1024.
-   On a wrap the two ends of the row are both included. */
-static uint32_t columns(int x, int w)
-{
-    int first = x >> JBI_TILE_SHIFT;
-    int last = (x + w - 1) >> JBI_TILE_SHIFT;
-    uint32_t lo = UINT32_MAX << first;
-    uint32_t hi = UINT32_MAX >> (JBI_TILE_COLS - 1 - (last & (JBI_TILE_COLS - 1)));
-
-    return last < JBI_TILE_COLS ? lo & hi : lo | hi;
-}
-
 void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h)
 {
     int y0, y1, r;
@@ -38,7 +26,7 @@ void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h)
     y &= JBI_VRAM_H - 1;
     y0 = y >> JBI_TILE_SHIFT;
     y1 = (y + h - 1) >> JBI_TILE_SHIFT;
-    m = columns(x, w);
+    m = jbi_tile_columns(x, w);
     for (r = y0; r <= y1; ++r)
         t->row[r & (JBI_TILE_ROWS - 1)] |= m;
 }
@@ -311,10 +299,7 @@ static int clut_misses(const jbi_policy *pol, const jbi_prim *p)
 /* A snapshot reads just one row, possibly across the right edge. */
 static int clut_dirty(const jbi_policy *pol, const jbi_prim *p)
 {
-    int row = (p->tex.clut_y & (JBI_VRAM_H - 1)) >> JBI_TILE_SHIFT;
-    int x = p->tex.clut_x & (JBI_VRAM_W - 1);
-
-    return (pol->dirty.row[row] & columns(x, clut_entries(p))) != 0;
+    return jbi_tiles_meet_row(&pol->dirty, p->tex.clut_x, p->tex.clut_y, clut_entries(p));
 }
 
 /*

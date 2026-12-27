@@ -5,11 +5,11 @@
 #define V __m512i
 #define FN(x) wide_##x
 #define ADD _mm512_add_epi16
+#define ADDSAT _mm512_adds_epu16
 #define SUB _mm512_sub_epi16
 #define SUBSAT _mm512_subs_epu16
 #define MUL _mm512_mullo_epi16
 #define MIN _mm512_min_epi16
-#define MAX _mm512_max_epi16
 #define AND _mm512_and_si512
 #define OR _mm512_or_si512
 #define XOR _mm512_xor_si512
@@ -21,11 +21,11 @@
 #define V jbi_v16
 #define FN(x) x
 #define ADD jbi_v16_add
+#define ADDSAT jbi_v16_addsat
 #define SUB jbi_v16_sub
 #define SUBSAT jbi_v16_subsat
 #define MUL jbi_v16_mul
 #define MIN jbi_v16_min
-#define MAX jbi_v16_max
 #define AND jbi_v16_and
 #define OR jbi_v16_or
 #define XOR jbi_v16_xor
@@ -68,11 +68,16 @@ static TARGET JBI_ALWAYS_INLINE V FN(channel)(V t, V c, V dither, const int text
     if (textured)
         c = MUL(t, c);
     if (dithered) {
-        if (textured)
-            c = SHR(c, 4);
-        c = ADD(c, dither);
-        c = MAX(MIN(c, SET1(255)), SET1(0));
-        return SHR(c, 3);
+        /* Place the channel's maximum at 65535. The unsigned
+           saturating add clips at the top, and subtracting the
+           bias clips at zero. Fold the bias into the dither shared
+           by all three channels. For modulation keep four extra
+           bits until the final shift, scaling the dither with them. */
+        V bias = SET1(textured ? 0xf000 : 0xff00);
+        V d = ADD(bias, textured ? SHL(dither, 4) : dither);
+
+        c = SUBSAT(ADDSAT(c, d), bias);
+        return textured ? SHR(c, 7) : SHR(c, 3);
     }
     return textured ? MIN(SHR(c, 7), SET1(31)) : SHR(c, 3);
 }
@@ -95,11 +100,11 @@ static TARGET JBI_ALWAYS_INLINE V FN(colour)(V t, V cr, V cg, V cb, V dither, co
 #undef V
 #undef FN
 #undef ADD
+#undef ADDSAT
 #undef SUB
 #undef SUBSAT
 #undef MUL
 #undef MIN
-#undef MAX
 #undef AND
 #undef OR
 #undef XOR

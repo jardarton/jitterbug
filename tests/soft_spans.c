@@ -498,6 +498,46 @@ static int run(int n, int count, const uint16_t *vram1x)
 }
 
 #if JBI_SIMD
+/* Every channel, modulation value and dither offset. Four consecutive
+   columns in the first two matrix rows give all eight offsets. Keep
+   bit 15 set so that even a black texel writes a pixel. */
+static int check_dither(const uint16_t *vram)
+{
+    jbi_rec_draw d = {0};
+    jbi_vspan c;
+    jbi_vbuf b;
+    uint16_t out[128];
+
+    d.mode = JBI_RM_PERSP | JBI_RM_GOURAUD | JBI_RM_DITHER;
+    d.tpy = 256;
+    d.clut = JBI_REC_NO_CLUT;
+    for (int t = -1; t < 32; ++t) {
+        d.depth = t < 0 ? 0 : 15;
+        if (!jbi_vspan_setup(&c, &d, out, 1, vram, NULL, NULL, 0, 0))
+            return 1;
+        for (int start = 0; start < 256; start += 32) {
+            for (int x = 0; x < 128; ++x) {
+                b.texel[x] = (uint16_t)(t < 0 ? 0 : 0x8000 | t * 0x421);
+                b.c[0][x] = b.c[1][x] = b.c[2][x] = (uint16_t)(start + x / 4);
+            }
+            for (int y = 0; y < 2; ++y) {
+                c.shade(&c, &b, b.texel, out, NULL, y, 0, 128);
+                for (int x = 0; x < 128; ++x) {
+                    int colour = start + x / 4, offset = jbi_dither_matrix[y][x & 3];
+                    int v = (t < 0 ? colour : t * colour / 16) + offset;
+                    int channel = (v < 0 ? 0 : v > 255 ? 255 : v) >> 3;
+
+                    if (out[x] != (channel * 0x421 | (t < 0 ? 0 : 0x8000))) {
+                        printf("FAIL dither %d, texel %d, colour %d\n", offset, t, colour);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 /* Keep the attributes themselves so a transparent texel or a small
    change in colour hidden by modulation can't hide a bad step. */
 enum { LONG_ROW = 2 * JBI_VCHUNK + 64 };
@@ -988,6 +1028,7 @@ int main(void)
         }
     }
     free(out);
+    failures += check_dither(vram);
     failures += check_affine_ties();
     failures += check_depth_values();
     failures += check_depth_rows();

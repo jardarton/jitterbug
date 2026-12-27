@@ -156,9 +156,21 @@ static WIDE JBI_ALWAYS_INLINE jbi_v16 gather8(const jbi_vspan *c, jbi_v16 uv, in
     return _mm256_cvtepi32_epi16(id);
 }
 
-/* As in gather8, but sixteen pairs at a time. The low four or
-   eight bits of each result are the palette index, or the low sixteen
-   bits the direct texel. */
+/* Sixteen texture reads. Row is in 32-bit words, bit is relative to
+   the start of the page. The low four or eight bits of each result
+   are the palette index, or the low sixteen bits the direct texel. */
+static WIDE JBI_ALWAYS_INLINE __m512i gather_bits(const jbi_vspan *c, __m512i row, __m512i bit,
+                                                 __mmask16 active)
+{
+    __m512i index, tex;
+
+    bit = _mm512_add_epi32(bit, _mm512_set1_epi32((int)(c->tpx << 4)));
+    index =
+        _mm512_or_si512(row, _mm512_and_si512(_mm512_srli_epi32(bit, 5), _mm512_set1_epi32(511)));
+    tex = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, index, c->page, 4);
+    return _mm512_srlv_epi32(tex, _mm512_and_si512(bit, _mm512_set1_epi32(31)));
+}
+
 static WIDE JBI_ALWAYS_INLINE __m512i gather_index(const jbi_vspan *c, __m256i uv,
                                                     __mmask16 active, int depth)
 {
@@ -168,13 +180,8 @@ static WIDE JBI_ALWAYS_INLINE __m512i gather_index(const jbi_vspan *c, __m256i u
     __m512i u = _mm512_and_si512(pos, _mm512_set1_epi32(255));
     __m512i row = _mm512_slli_epi32(_mm512_and_si512(pos, _mm512_set1_epi32(0xff00)), 1);
     __m512i bit = _mm512_slli_epi32(u, depth == 4 ? 2 : depth == 8 ? 3 : 4);
-    __m512i index, tex;
 
-    bit = _mm512_add_epi32(bit, _mm512_set1_epi32((int)(c->tpx << 4)));
-    index =
-        _mm512_or_si512(row, _mm512_and_si512(_mm512_srli_epi32(bit, 5), _mm512_set1_epi32(511)));
-    tex = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, index, c->page, 4);
-    return _mm512_srlv_epi32(tex, _mm512_and_si512(bit, _mm512_set1_epi32(31)));
+    return gather_bits(c, row, bit, active);
 }
 
 /* Take the low word of each lane, in order. */

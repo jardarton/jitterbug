@@ -19,6 +19,22 @@ static WIDE JBI_ALWAYS_INLINE Q16 q16_ramp(uint32_t first, uint32_t dx)
     return q;
 }
 
+/* Each integer part occupies a 16-bit lane. Undo the factor of n
+   for everything but sub-texels. The reciprocal is exact up to
+   255 n (subtexels8). Above that, even an overestimate clamps to
+   the same high endpoint. */
+static WIDE JBI_ALWAYS_INLINE __m512i q16_limit(const jbi_vspan *c, __m512i x, int k, int pass,
+                                                int sub)
+{
+    if (!pass)
+        return x;
+    if (pass == Q16_RESCALED && !sub)
+        x = _mm512_mulhi_epu16(_mm512_max_epi16(x, _mm512_setzero_si512()),
+                               _mm512_broadcast_i32x4(c->inv));
+    return _mm512_max_epi16(_mm512_min_epi16(x, _mm512_broadcast_i32x4(c->hi[k])),
+                            _mm512_broadcast_i32x4(c->lo[k]));
+}
+
 static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int k, int pass,
                                                 int half)
 {
@@ -34,16 +50,7 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_block(Q16 *q, const jbi_vspan *c, int 
         x = _mm512_permutex2var_epi16(q->p, _mm512_loadu_si512(high), next);
 
     q->p = _mm512_add_epi32(next, q->step);
-    if (!pass)
-        return x;
-    /* Undo the factor of n for everything but sub-texels. The
-       reciprocal is exact up to 255 n (subtexels8). Above that,
-       even an overestimate clamps to the same high endpoint. */
-    if (pass == Q16_RESCALED && (k < 3 || c->depth != 15))
-        x = _mm512_mulhi_epu16(_mm512_max_epi16(x, _mm512_setzero_si512()),
-                               _mm512_broadcast_i32x4(c->inv));
-    return _mm512_max_epi16(_mm512_min_epi16(x, _mm512_broadcast_i32x4(c->hi[k])),
-                            _mm512_broadcast_i32x4(c->lo[k]));
+    return q16_limit(c, x, k, pass, k >= 3 && c->depth == 15);
 }
 
 /* A power-of-two scale puts the sub-texel in the low bits.
@@ -130,6 +137,16 @@ static WIDE JBI_ALWAYS_INLINE __m512i texel_words(const jbi_vspan *c, __m512i uv
     return low_words(a, b);
 }
 
+static WIDE JBI_ALWAYS_INLINE __m512i palette_texels(const jbi_vspan *c, __m512i id, int depth)
+{
+    if (depth == 4) {
+        __m256i palette = _mm256_loadu_si256((const __m256i *)(const void *)c->clut);
+
+        return _mm512_permutexvar_epi16(id, _mm512_broadcast_i64x4(palette));
+    }
+    return reg_palette(c, id);
+}
+
 static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, __m512i v,
                                                  __mmask32 active, int depth, int half)
 {
@@ -137,14 +154,27 @@ static WIDE JBI_ALWAYS_INLINE __m512i q16_texels(const jbi_vspan *c, __m512i u, 
         _mm512_or_si512(_mm512_and_si512(u, _mm512_set1_epi16(255)), _mm512_slli_epi16(v, 8));
     __m512i id = texel_words(c, uv, active, depth, half);
 
-    if (depth == 15)
-        return id;
-    if (depth == 4) {
-        __m256i palette = _mm256_loadu_si256((const __m256i *)(const void *)c->clut);
+    return depth == 15 ? id : palette_texels(c, id, depth);
+}
 
-        return _mm512_permutexvar_epi16(id, _mm512_broadcast_i64x4(palette));
-    }
-    return reg_palette(c, id);
+/* Affine palette indices already have one 32-bit lane per coordinate,
+   as the gather needs. Clamp the high half in place, then apply the
+   window there, discarding the unused low half. The row stride is
+   2^9 words. Texels are 2^2 or 2^3 bits each. */
+static WIDE JBI_ALWAYS_INLINE __m512i q16_indices(const jbi_vspan *c, Q16 *u, Q16 *v,
+                                                  __mmask16 active, int depth, int pass)
+{
+    __m512i x = q16_limit(c, u->p, 3, pass, 0);
+    __m512i y = q16_limit(c, v->p, 4, pass, 0);
+
+    u->p = _mm512_add_epi32(u->p, u->step);
+    v->p = _mm512_add_epi32(v->p, v->step);
+    x = _mm512_or_si512(_mm512_and_si512(x, _mm512_set1_epi32((int)(c->and_u << 16))),
+                         _mm512_set1_epi32((int)(c->or_u << 16)));
+    y = _mm512_or_si512(_mm512_and_si512(y, _mm512_set1_epi32((int)(c->and_v << 16))),
+                         _mm512_set1_epi32((int)(c->or_v << 16)));
+    return gather_bits(c, _mm512_srli_epi32(y, 16 - 9),
+                       _mm512_srli_epi32(x, depth == 4 ? 16 - 2 : 16 - 3), active);
 }
 
 static WIDE JBI_ALWAYS_INLINE __m512i q16_subtexels(const jbi_vspan *c, __m512i u, __m512i v,
@@ -183,7 +213,14 @@ static WIDE JBI_ALWAYS_INLINE void q16_put(const jbi_vspan *c, uint16_t *row, in
     int sub = depth == 15 && pass;
     __m512i t = _mm512_setzero_si512(), di = d;
 
-    if (depth) {
+    if (depth == 4 || depth == 8) {
+        __m512i a = q16_indices(c, q + 3, q + 4, (__mmask16)mask, depth, pass);
+        __m512i id = half ? _mm512_zextsi256_si512(_mm512_cvtepi32_epi16(a))
+                          : low_words(a, q16_indices(c, q + 3, q + 4, (__mmask16)(mask >> 16),
+                                                     depth, pass));
+
+        t = palette_texels(c, id, depth);
+    } else if (depth) {
         __m512i u = q16_block(q + 3, c, 3, pass, half);
         __m512i v = q16_block(q + 4, c, 4, pass, half);
 

@@ -1095,19 +1095,21 @@ static JBI_ALWAYS_INLINE uint32_t record_scaled(const jbi_vk *s, const jbi_prim 
  * either pass those of its 1x rectangle); the 1x one first. *reads: the
  * tiles p reads (its texels, and a CLUT it reads from VRAM, as the
  * policy counts them; the same tiles of the 1x VRAM hold both planes'
- * texels). Returns how many there are.
+ * texels). Only writes[0] is needed at scale 1 (passes == 1).
+ * Returns the number of records actually drawn.
  */
-static int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
-                   uint32_t *words, jbi_tiles *writes, jbi_tiles *reads)
+static JBI_ALWAYS_INLINE int records(const jbi_vk *s, const jbi_prim *p, int slot, uint32_t *rec,
+                                     uint32_t *words, jbi_tiles *writes, jbi_tiles *reads,
+                                     int passes)
 {
     int n = 0, paletted = (p->flags & JBI_F_TEXTURED) && (p->depth == 4 || p->depth == 8);
 
-    memset(writes, 0, 2 * sizeof *writes);
+    memset(writes, 0, (size_t)passes * sizeof *writes);
     memset(reads, 0, sizeof *reads);
     words[0] = words[1] = 0;
-    if (s->scale == 1 || p->kind == JBI_PRIM_FILL || !jbi_policy_skips_1x(&s->policy))
+    if (passes == 1 || p->kind == JBI_PRIM_FILL || !jbi_policy_skips_1x(&s->policy))
         words[0] = record_1x(s, p, slot, rec);
-    if (s->scale > 1)
+    if (passes == 2)
         words[1] = record_scaled(s, p, slot, rec + words[0], NULL);
     if (words[0] != 0) {
         if (p->kind == JBI_PRIM_TRI) {
@@ -1444,7 +1446,8 @@ static void candidate_1x(jbi_vk *s, const jbi_prim *p);
  * queue before the policy's FLUSH would show in the raw planes, which
  * hold only released work (backend.h).
  */
-void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
+static JBI_ALWAYS_INLINE void queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released,
+                                        int passes)
 {
     uint32_t words[2], *rec;
     jbi_tiles writes[2], reads, all;
@@ -1458,10 +1461,11 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
     assert(s->rec_at[s->nrecs] <=
            (JBI_VK_QUEUE_MAX - 1) * (s->recs_z ? PRIM_WORDS_Z : PRIM_WORDS));
     rec = s->recs + s->rec_at[s->nrecs];
-    if (records(s, p, slot, rec, words, writes, &reads) == 0)
+    if (records(s, p, slot, rec, words, writes, &reads, passes) == 0)
         return;
     all = writes[0];
-    tiles_add(&all, &writes[1]);
+    if (passes == 2)
+        tiles_add(&all, &writes[1]);
     self = jbi_tiles_meet(&reads, &all);
     if (released &&
         (self || jbi_tiles_meet(&reads, &s->queue_writes) || jbi_tiles_meet(&all, &s->queue_reads))) {
@@ -1475,7 +1479,7 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
         }
         memmove(s->recs, rec, (size_t)(words[0] + words[1]) * 4);
     }
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < passes; ++i) {
         if (words[i] == 0)
             continue;
         s->rec_tiles[s->nrecs] = writes[i];
@@ -1483,7 +1487,7 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
         s->rec_at[s->nrecs + 1] = s->rec_at[s->nrecs] + words[i];
         ++s->nrecs;
     }
-    if (s->scale == 1)
+    if (passes == 1)
         candidate_1x(s, p);
     tiles_add(&s->queue_writes, &all);
     tiles_add(&s->queue_reads, &reads);
@@ -1498,6 +1502,18 @@ void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
             s->pool_lo = slot < s->pool_lo ? slot : s->pool_lo;
             s->pool_hi = end > s->pool_hi ? end : s->pool_hi;
         }
+    }
+}
+
+void jbi_vk_queue_add(jbi_vk *s, const jbi_prim *p, int slot, int released)
+{
+    /* Specialise setup and tile tracking together. At scale 1 there
+       is just one record. Above it the policy always queues draws. */
+    if (s->scale == 1)
+        queue_add(s, p, slot, released, 1);
+    else {
+        assert(!released);
+        queue_add(s, p, slot, 0, 2);
     }
 }
 
@@ -1524,7 +1540,7 @@ void jbi_vk_draw_alone(jbi_vk *s, const jbi_prim *p, int slot)
     jbi_tiles writes[2], reads;
 
     jbi_vk_draw_queue(s); /* released draws before a change of mode */
-    if (records(s, p, slot, s->recs, words, writes, &reads) > 0)
+    if (records(s, p, slot, s->recs, words, writes, &reads, s->scale == 1 ? 1 : 2) > 0)
         draw_serials(s, s->recs, words);
 }
 

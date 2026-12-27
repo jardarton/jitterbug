@@ -272,24 +272,31 @@ static TARGET JBI_ALWAYS_INLINE V avx2_scale(V a, int scale)
     return _mm256_add_epi64(_mm256_mul_epu32(a, m), _mm256_slli_epi64(hi, 32));
 }
 #else
-/* Step all five attributes at once. The integer part is word 2
-   of each four-word lane. Take pairs of pixels, then interleave
-   the pairs into one 64-bit lane per attribute in pixel order. */
-static WIDE JBI_ALWAYS_INLINE V four_pixels(V a, V d)
+/* The integer part of lane i is word 4i + 2. Take two pixels
+   from each of two lanes into the low half of a 128-bit block.
+   Unpack with the next two pixels to complete both lanes. Split
+   order puts lanes 0..3 low and 4..7 high in their blocks so two
+   such results can be joined with another pair of unpacks. */
+static WIDE JBI_ALWAYS_INLINE V four_ordered(V a, V d, int split)
 {
-    static const uint16_t pairs[32] = {
-        2, 34, 6, 38, 10, 42, 14, 46, 18, 50, 22, 54, 26, 58, 30, 62,
+#define PAIRS(i, j) 4 * (i) + 2, 4 * (i) + 34, 4 * (j) + 2, 4 * (j) + 34, 0, 0, 0, 0
+    static const uint16_t pairs[2][32] = {
+        {PAIRS(0, 1), PAIRS(2, 3), PAIRS(4, 5), PAIRS(6, 7)},
+        {PAIRS(0, 4), PAIRS(1, 5), PAIRS(2, 6), PAIRS(3, 7)},
     };
-    static const uint32_t groups[16] = {
-        0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23,
-    };
+#undef PAIRS
     V two = OP(add_epi64)(d, d), b = OP(add_epi64)(a, d);
     V c = OP(add_epi64)(a, two), e = OP(add_epi64)(b, two);
-    V ix = _mm512_loadu_si512(pairs);
+    V ix = _mm512_loadu_si512(pairs[split]);
     V ab = _mm512_permutex2var_epi16(a, ix, b);
     V ce = _mm512_permutex2var_epi16(c, ix, e);
 
-    return _mm512_permutex2var_epi32(ab, _mm512_loadu_si512(groups), ce);
+    return _mm512_unpacklo_epi32(ab, ce);
+}
+
+static WIDE JBI_ALWAYS_INLINE V four_pixels(V a, V d)
+{
+    return four_ordered(a, d, 0);
 }
 
 /* Scaled 15-bit rows keep u and v separately. Read both for each

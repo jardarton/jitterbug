@@ -193,14 +193,12 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
 
         d = _mm512_mask_sub_epi64(d, _mm512_movepi64_mask(delta), ZERO, d);
         a = OP(slli_epi64)(a, 32 - QBITS);
-        first = four_pixels(a, d);
+        first = four_ordered(a, d, span == 8);
         if (span == 8) {
-            V last = four_pixels(OP(add_epi64)(a, OP(slli_epi64)(d, 2)), d);
+            V last = four_ordered(OP(add_epi64)(a, OP(slli_epi64)(d, 2)), d, 1);
 
-            q[0][k] =
-                _mm512_permutex2var_epi64(first, _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), last);
-            q[1][k] = _mm512_permutex2var_epi64(
-                first, _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15), last);
+            q[0][k] = _mm512_unpacklo_epi64(first, last);
+            q[1][k] = _mm512_unpackhi_epi64(first, last);
         } else {
             q[0][k] = first;
         }

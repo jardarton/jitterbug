@@ -277,8 +277,8 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
 
         /* memmove has the row's overlap rule. Keep row order, since
            even an entire source row may be an earlier destination. */
-        if (!mask.check && !mask.set && (s->zplane == NULL || s->checkpoint.active) &&
-            sx >= 0 && dx >= 0 && w > 0 && sx <= JBI_VRAM_W - w && dx <= JBI_VRAM_W - w) {
+        if (!mask.check && !mask.set && sx >= 0 && dx >= 0 && w > 0 && sx <= JBI_VRAM_W - w &&
+            dx <= JBI_VRAM_W - w) {
             memmove(dst + dx, src + sx, (size_t)w * 2);
             if (s->hvram != NULL) {
                 int n = s->scale, hw = JBI_VRAM_W * n;
@@ -286,6 +286,7 @@ void jbi_soft_copy(jbi_backend *b, int sx, int sy, int dx, int dy, int w, int h,
                     memmove(s->hvram + (dyy * n + i) * hw + dx * n,
                             s->hvram + (syy * n + i) * hw + sx * n, (size_t)w * n * 2);
             }
+            clear_depth(s, dx, dyy, w);
             continue;
         }
         if (s->hvram != NULL) {

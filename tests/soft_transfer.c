@@ -129,6 +129,65 @@ static int readback(jbi_backend *b, jbi_soft *s)
     return v[17] == 53 + JBI_VRAM_W;
 }
 
+/* The first destination becomes the next source before y wraps
+   through zero. Then test horizontal overlap within a single row. */
+static int copy_depth(jbi_backend *b, jbi_soft *s, int checkpoint)
+{
+    int n = s->scale;
+
+    for (int row = 0; row < 3; ++row) {
+        int y = (510 + row) & 511;
+
+        for (int i = 0; i < 120; ++i)
+            s->vram[y * JBI_VRAM_W + i] = (uint16_t)(row * 120 + i);
+        for (int j = 0; j < n; ++j) {
+            int r = y * n + j;
+
+            if (s->hvram)
+                for (int i = 0; i < 120 * n; ++i)
+                    s->hvram[r * JBI_VRAM_W * n + i] = (uint16_t)(row * 8000 + j * 1000 + i);
+            for (int i = 0; i < s->zwin * n; ++i)
+                s->zplane[r * s->zwin * n + i] = 123;
+        }
+    }
+    if (checkpoint && !b->checkpoint_begin(b))
+        return 0;
+    b->copy(b, 1, 510, 5, 511, 113, 2, (jbi_mask){0});
+    for (int row = 0; row < 3; ++row) {
+        int y = (510 + row) & 511;
+
+        for (int i = 0; i < 120; ++i) {
+            int src = i, sy = row;
+
+            while (sy && src >= 5 && src < 118) {
+                --sy;
+                src -= 4;
+            }
+            if (s->vram[y * JBI_VRAM_W + i] != sy * 120 + src)
+                return 0;
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k) {
+                    int r = y * n + j, c = i * n + k;
+
+                    if (s->hvram &&
+                        s->hvram[r * JBI_VRAM_W * n + c] != sy * 8000 + j * 1000 + src * n + k)
+                        return 0;
+                    if (i < s->zwin && s->zplane[r * s->zwin * n + c] !=
+                                           (sy != row && !checkpoint ? JBI_DEPTH_FAR : 123))
+                        return 0;
+                }
+        }
+    }
+    b->copy(b, 1, 510, 5, 510, 113, 1, (jbi_mask){0});
+    if (s->vram[510 * JBI_VRAM_W + 117] != 113)
+        return 0;
+    if (s->hvram && s->hvram[(510 * n * JBI_VRAM_W + 117) * n] != 113 * n)
+        return 0;
+    if (checkpoint)
+        b->checkpoint_rollback(b);
+    return 1;
+}
+
 static int transfers(jbi_backend *b, jbi_soft *s, int n)
 {
     if (b->configure(b, n, 0, 1) != n || b->depth(b, 67) != JBI_CREATE_OK)
@@ -158,7 +217,8 @@ static int transfers(jbi_backend *b, jbi_soft *s, int n)
         if (v[9] != 27)
             return 0;
     }
-    return readback(b, s) && b->depth(b, 0) == JBI_CREATE_OK;
+    return copy_depth(b, s, 0) && copy_depth(b, s, 1) && readback(b, s) &&
+           b->depth(b, 0) == JBI_CREATE_OK;
 }
 
 int main(void)

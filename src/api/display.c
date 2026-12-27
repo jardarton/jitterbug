@@ -219,15 +219,27 @@ static uint8_t widen5(unsigned c)
         }                                                                                      \
         return i;                                                                              \
     }
+
+/* Each row at VRAM stride starts a new stream. Bring in only the
+   displayed part, staying within the caller's band. */
+static inline void prefetch_row(const uint8_t *from, size_t n)
+{
+    for (size_t x = 0; x < n; x += 32)
+        __builtin_prefetch(from + 2 * x);
+}
+
 #ifndef JBI_NO_AVX512
 WIDEN_X86(16, "avx512f,avx512bw")
 
-/* Each pixel becomes four bytes. Extract the low bits of R, G,
+/* For strided input, keep the lookup and the mask across the whole
+   band. A single run can also have a tail for widen555 to finish.
+   Each pixel becomes four bytes. Extract the low bits of R, G,
    B and the sign-extended mask. Both halves of the lookup are
    identical, so its six-bit indices use only five significant bits.
    The mask selects 0 or 31. */
 static __attribute__((target("avx512f,avx512bw,avx512vbmi"))) size_t
-widen_lookup(const uint8_t *restrict src, uint8_t *restrict dst, size_t n, unsigned opaque)
+widen_lookup(const uint8_t *restrict src, uint8_t *restrict dst, size_t n, unsigned opaque,
+             size_t rows, size_t src_pitch, size_t dst_pitch)
 {
     static const uint8_t expand[32] = {
         0, 8, 16, 24, 33, 41, 49, 57, 66, 74, 82, 90, 99, 107, 115, 123,
@@ -236,20 +248,28 @@ widen_lookup(const uint8_t *restrict src, uint8_t *restrict dst, size_t n, unsig
     __m512i shifts = _mm512_set1_epi64(INT64_C(0x2f2a25200f0a0500));
     __m512i alpha = _mm512_set1_epi32(opaque ? -0x01000000 : 0);
     __m256i half;
-    size_t i = 0;
+    size_t whole = n & ~(size_t)15;
 
     memcpy(&half, expand, sizeof half);
     __m512i table = _mm512_broadcast_i64x4(half);
-    for (; i + 16 <= n; i += 16) {
-        __m256i v;
 
-        memcpy(&v, src + 2 * i, sizeof v);
-        __m512i p = _mm512_cvtepi16_epi32(v);
-        __m512i idx = _mm512_multishift_epi64_epi8(shifts, p);
-        __m512i rgba = _mm512_or_si512(_mm512_permutexvar_epi8(idx, table), alpha);
-        _mm512_storeu_si512(dst + 4 * i, rgba);
+    for (size_t k = 0; k < rows; ++k) {
+        const uint8_t *from = src + k * src_pitch;
+        uint8_t *to = dst + k * dst_pitch;
+
+        if (k + 1 < rows)
+            prefetch_row(from + src_pitch, n);
+        for (size_t i = 0; i < whole; i += 16) {
+            __m256i v;
+
+            memcpy(&v, from + 2 * i, sizeof v);
+            __m512i p = _mm512_cvtepi16_epi32(v);
+            __m512i idx = _mm512_multishift_epi64_epi8(shifts, p);
+            __m512i rgba = _mm512_or_si512(_mm512_permutexvar_epi8(idx, table), alpha);
+            _mm512_storeu_si512(to + 4 * i, rgba);
+        }
     }
-    return i;
+    return whole;
 }
 #endif
 #ifndef JBI_NO_AVX2
@@ -269,8 +289,9 @@ static inline void widen555(const uint8_t *restrict src, uint8_t *restrict dst, 
 #ifdef WIDEN_X86
 #ifndef JBI_NO_AVX512
     if (n >= 16 && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw"))
-        i = __builtin_cpu_supports("avx512vbmi") ? widen_lookup(src, dst, n, opaque)
-                                                 : widen16(src, dst, n, opaque);
+        i = __builtin_cpu_supports("avx512vbmi")
+                ? widen_lookup(src, dst, n, opaque, 1, 0, 0)
+                : widen16(src, dst, n, opaque);
 #endif
 #ifndef JBI_NO_AVX2
     if (i == 0 && n >= 8 && __builtin_cpu_supports("avx2"))
@@ -357,17 +378,20 @@ static void widen_band(void *ctx, int worker, int first, int count)
             widen555_mask(src, dst, rows);
         return;
     }
+#if defined(WIDEN_X86) && !defined(JBI_NO_AVX512)
+    if ((j->n & 15u) == 0 && __builtin_cpu_supports("avx512f") &&
+        __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vbmi")) {
+        (void)widen_lookup(src, dst, j->n, j->opaque, rows, j->src_pitch, j->dst_pitch);
+        return;
+    }
+#endif
     for (k = 0; k < rows; ++k) {
         const uint8_t *from = src + k * j->src_pitch;
         uint8_t *to = dst + k * j->dst_pitch;
 
 #ifdef WIDEN_X86
-        /* At VRAM stride each row starts a new stream. Bring in the
-           displayed part two rows ahead, especially useful just after
-           the integrated GPU has written it. Stay inside this band. */
         if (k + 2 < rows)
-            for (size_t x = 0; x < j->n; x += 32)
-                __builtin_prefetch(from + 2 * j->src_pitch + 2 * x);
+            prefetch_row(from + 2 * j->src_pitch, j->n);
 #endif
         if (j->opaque)
             widen555_opaque(from, to, j->n);

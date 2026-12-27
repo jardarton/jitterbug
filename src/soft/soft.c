@@ -348,14 +348,6 @@ enum { BOTH, LOW, HIGH, FILLS };
 _Static_assert((JBI_SOFT_RING & (JBI_SOFT_RING - 1)) == 0, "ring size");
 _Static_assert(JBI_SOFT_RUNS * JBI_SOFT_COLOURS <= UINT16_MAX + 1u, "saved palette slots");
 
-/* With no scaled storage head is always zero and only the first
-   bank is used. */
-static inline jbi_prim *entry(const jbi_soft *s, int i)
-{
-    i &= JBI_SOFT_RING - 1;
-    return i < JBI_SOFT_QUEUE_MAX ? s->queue + i : s->scaled->second + (i - JBI_SOFT_QUEUE_MAX);
-}
-
 typedef struct {
     const jbi_soft *s;
     const jbi_target *target;
@@ -364,6 +356,7 @@ typedef struct {
     int bands; /* workers sharing the rows: s->threads, or 1 */
     int repeats;
     const jbi_repeat_job *repeat;
+    const unsigned char *visible;
 } FlushJob;
 
 /* Does any of the rows [y0, y1] belong to rs? */
@@ -383,11 +376,27 @@ static void run_worker(void *ctx, int index)
     int n = s->scale, i, next = 0;
 
     for (i = 0; i < job->count; ++i) {
-        const jbi_prim *p = entry(s, job->start + i);
+        const jbi_prim *p = jbi_soft_entry(s, job->start + i);
+        jbi_prim clipped;
 
         if (next < job->repeats && job->repeat[next].index == i) {
             jbi_soft_repeat(s, &hi, p, job->repeat + next++);
             continue;
+        }
+        /* Always capture complete repeat images above, even when a
+           later draw will hide part of the image in this pass. */
+        if (job->visible && p->kind == JBI_PRIM_TRI) {
+            jbi_visible_rows r;
+
+            memcpy(&r, job->visible + (size_t)i * sizeof r, sizeof r);
+            if (r.bottom < 0)
+                continue;
+            if (r.top > p->clip_y0 || r.bottom < p->clip_y1) {
+                clipped = *p;
+                clipped.clip_y0 = r.top;
+                clipped.clip_y1 = r.bottom;
+                p = &clipped;
+            }
         }
         if ((job->mode == LOW || job->mode == BOTH ||
              (job->mode == FILLS && p->kind == JBI_PRIM_FILL)) &&
@@ -403,13 +412,17 @@ static void dispatch(jbi_soft *s, int start, int count, int bands, int mode)
 {
     jbi_target target;
     jbi_repeat_job repeat[JBI_SOFT_REPEATS];
-    FlushJob job = {s, &s->target, start, count, mode, bands, 0, repeat};
+    FlushJob job = {s, &s->target, start, count, mode, bands, 0, repeat, NULL};
 
     /* The policy releases feedback separately, with one band.
        A 1x pass shared between workers has disjoint reads and writes. */
     if (mode == HIGH || (!s->scaled && bands > 1 && !s->raw && !s->checkpoint.active))
         job.repeats = jbi_soft_repeats(s, start, count, repeat);
 
+    /* Many overlapping triangles can pay for a coverage pass.
+       With multiple workers a serial pass delayed the drawing. */
+    if (mode == HIGH && bands == 1 && count >= 96)
+        job.visible = jbi_soft_visibility(s, start, count);
     if (mode == LOW) {
         target = s->target;
         target.palettes = s->scaled->palette;
@@ -433,7 +446,7 @@ static void finish_low(jbi_soft *s)
         /* Only here do the primitives cease to name the live pool.
            All workers finish before the space can be reused. */
         for (int i = 0; i < h->kept; ++i) {
-            jbi_prim *p = entry(s, start + i);
+            jbi_prim *p = jbi_soft_entry(s, start + i);
 
             if (p->tex.clut)
                 p->tex.clut =
@@ -463,7 +476,7 @@ static int keep_low(jbi_soft *s, int *candidates)
     int used = 0;
 
     for (int i = 0; i < s->queued; ++i) {
-        const jbi_prim *p = entry(s, s->head + i);
+        const jbi_prim *p = jbi_soft_entry(s, s->head + i);
 
         if (jbi_box_include(&box, p, i == 0))
             *candidates = i + 1;
@@ -552,8 +565,8 @@ static int hidden_prefix(const jbi_soft *s, const jbi_draw_box *box, int start, 
     int budget = 2 * (box->x1 - box->x0) * (box->y1 - box->y0);
 
     for (int i = count - 1; i > 0; --i) {
-        const jbi_prim *q = linear ? linear + i : entry(s, start + i);
-        const jbi_prim *p = i > 1 ? (linear ? q - 1 : entry(s, start + i - 1)) : NULL;
+        const jbi_prim *q = linear ? linear + i : jbi_soft_entry(s, start + i);
+        const jbi_prim *p = i > 1 ? (linear ? q - 1 : jbi_soft_entry(s, start + i - 1)) : NULL;
         int covered = jbi_cover_count(p, q, box, n, depth);
 
         if (covered && opaque_texels(s, q, n, &budget, NULL) &&
@@ -570,7 +583,7 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
     assert(s->queued == e->count);
     save_tiles(s, e->tiles, e->tiles_1x);
     if (s->scaled && s->scaled->low.kept)
-        jbi_low_replace(&s->scaled->low, entry(s, s->head));
+        jbi_low_replace(&s->scaled->low, jbi_soft_entry(s, s->head));
     /* Read/write overlap includes self-sampling, even on one thread
        where the policy need not split such a primitive out. Never
        retain it or work done with a checkpoint or raw access. */
@@ -622,7 +635,7 @@ static void enqueue(jbi_soft *s, const jbi_policy_event *e)
             s->cache.bank = -1;
     } else if (s->queued == JBI_SOFT_QUEUE_MAX / 2)
         s->cache.bank = -1;
-    q = entry(s, s->head + s->queued++);
+    q = jbi_soft_entry(s, s->head + s->queued++);
 
     *q = *e->prim;
     q->tex.clut = e->slot >= 0 ? s->palettes + e->slot : NULL;

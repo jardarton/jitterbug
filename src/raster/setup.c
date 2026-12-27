@@ -541,18 +541,15 @@ static jbi_w128 hstep(i64 g, int n)
    before clamping. See hvalue64 in raster_hires.c. */
 #define Q16_G ((i64)1 << (11 + GFRAC))
 
-int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+/* Set up just the coverage, shared with the software visibility
+   pass. Return the signed area, or zero for a rejected triangle. */
+static inline i64 htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n, i64 X[3], i64 Y[3])
 {
     const jbi_vertex *v = p->u.tri.v;
-    int n = ps->scale, flags = p->flags;
-    int gouraud = (flags & JBI_F_GOURAUD) != 0;
-    int textured = (flags & JBI_F_TEXTURED) != 0;
-    int raw = textured && (flags & JBI_F_RAW);
-    int persp = 0, wide = 0, dither, top, mid, bot, i;
-    int compact = 1;
-    i64 X[3], Y[3], area, cross, minx, maxx, x0, x1, y0, y1;
+    int top, mid, bot, i;
+    i64 area, cross, minx, maxx, x0, x1, y0, y1;
 
-    if (flags & JBI_F_NO_SCALED)
+    if (p->flags & JBI_F_NO_SCALED)
         return 0; /* drawn in the 1x pass only (prim.h) */
     if (jbi_too_far(&v[0], &v[1]) || jbi_too_far(&v[1], &v[2]) || jbi_too_far(&v[2], &v[0]))
         return 0;
@@ -600,14 +597,50 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     if (y0 > y1 || x0 > x1)
         return 0;
 
-    if (raw)
-        gouraud = 0;
-    dither = ps->dither && p->dither && (gouraud || (textured && !raw));
-    draw_state(&r->d, p, ps, textured);
     r->d.x0 = (int32_t)x0;
     r->d.y0 = (int32_t)y0;
     r->d.x1 = (int32_t)x1;
     r->d.y1 = (int32_t)y1;
+
+    r->ax = (int32_t)X[0];
+    r->ay = (int32_t)Y[0];
+    r->tx = (int32_t)X[top];
+    r->ty = (int32_t)Y[top];
+    r->mx = (int32_t)X[mid];
+    r->my = (int32_t)Y[mid];
+    r->bx = (int32_t)X[bot];
+    r->by = (int32_t)Y[bot];
+    cross = (X[mid] - X[top]) * (Y[bot] - Y[top]) - (X[bot] - X[top]) * (Y[mid] - Y[top]);
+    r->cross = cross < 0 ? -1 : cross > 0;
+    r->n = n;
+    r->pad = 0;
+    return area;
+}
+
+int jbi_htri_shape(jbi_htri_rec *r, const jbi_prim *p, int n)
+{
+    i64 X[3], Y[3];
+
+    return htri_shape(r, p, n, X, Y) != 0;
+}
+
+int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
+{
+    const jbi_vertex *v = p->u.tri.v;
+    int n = ps->scale, flags = p->flags;
+    int gouraud = (flags & JBI_F_GOURAUD) != 0;
+    int textured = (flags & JBI_F_TEXTURED) != 0;
+    int raw = textured && (flags & JBI_F_RAW);
+    int persp = 0, wide = 0, dither, i;
+    int compact = 1;
+    i64 X[3], Y[3], area = htri_shape(r, p, n, X, Y);
+
+    if (!area)
+        return 0;
+    if (raw)
+        gouraud = 0;
+    dither = ps->dither && p->dither && (gouraud || (textured && !raw));
+    draw_state(&r->d, p, ps, textured);
 
     /* Perspective-correct: flat or not, and the flat colour, from the
        perspective attributes this pass draws with (prim.h), as at 1x; a
@@ -660,18 +693,6 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
     if (compact && !persp)
         r->d.mode |= JBI_RM_Q16;
     depth_state(&r->d, p, 3);
-    r->ax = (int32_t)X[0];
-    r->ay = (int32_t)Y[0];
-    r->tx = (int32_t)X[top];
-    r->ty = (int32_t)Y[top];
-    r->mx = (int32_t)X[mid];
-    r->my = (int32_t)Y[mid];
-    r->bx = (int32_t)X[bot];
-    r->by = (int32_t)Y[bot];
-    cross = (X[mid] - X[top]) * (Y[bot] - Y[top]) - (X[bot] - X[top]) * (Y[mid] - Y[top]);
-    r->cross = cross < 0 ? -1 : cross > 0;
-    r->n = n;
-    r->pad = 0;
     return 1;
 }
 

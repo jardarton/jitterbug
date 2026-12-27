@@ -147,6 +147,22 @@ _Static_assert(sizeof(jbi_prim) * JBI_SOFT_LAYERS <=
                    sizeof(uint16_t) * JBI_VRAM_W * JBI_MAX_SCALE,
                "layers fit in the copy row");
 
+/* With no scaled storage head is always zero and only the first
+   bank is used. */
+static inline jbi_prim *jbi_soft_entry(const jbi_soft *s, int i)
+{
+    i &= JBI_SOFT_RING - 1;
+    return i < JBI_SOFT_QUEUE_MAX ? s->queue + i : s->scaled->second + (i - JBI_SOFT_QUEUE_MAX);
+}
+
+/* visibility.c: inclusive 1x rows that can still be seen in the
+   scaled pass. The table occupies unused bytes in the command ring. */
+typedef struct {
+    int16_t top, bottom;
+} jbi_visible_rows;
+
+const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count);
+
 /* soft.c */
 void jbi_soft_submit(jbi_soft *s, const jbi_prim *p);
 void jbi_soft_flush(jbi_soft *s);

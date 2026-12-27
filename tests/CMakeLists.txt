@@ -851,6 +851,8 @@ jb_seed_test(queue_policy queue_policy.c)
 jb_seed_test(soft_deferred soft_deferred.c)
 # soft_reuse: shaded backgrounds, changed sources and command bank wraps.
 jb_seed_test(soft_reuse soft_reuse.c)
+# soft_visibility: hidden scaled rows, palette and depth conditions.
+jb_seed_test(soft_visibility soft_visibility.c)
 
 # seed_rtt: a drawn 15-bit texture sampled above 1x, which the recorded
 # scenes never do (the scaled rasteriser's sub-texel sampling).

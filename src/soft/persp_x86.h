@@ -451,6 +451,14 @@ NAME(exact64)(NAME(Planes64) *p, int d, NAME(Values) lo, NAME(Values) hi, int co
 /* Lane five in wide_run_z carries depth. Apply the same +64 bias
    to both limits and remove it here, leaving the depth quotient
    unbiased. The largest upper bound is (2^24 - 1) << 7. */
+static WIDE JBI_ALWAYS_INLINE void wide_share(const jbi_vspan *c, wide_Planes64 *p,
+                                               wide_Values *lo, wide_Values *hi)
+{
+    p->n.v[0] = _mm512_mask_set1_epi64(p->n.v[0], 32, jbi_w_from_u64(c->plane.zn));
+    lo->v[0] = _mm512_mask_set1_epi64(lo->v[0], 32, (int64_t)c->plane.zlo + 64);
+    hi->v[0] = _mm512_mask_set1_epi64(hi->v[0], 32, (int64_t)c->plane.zhi + 64);
+}
+
 static WIDE JBI_ALWAYS_INLINE int32_t depth_endpoint(V q)
 {
     return _mm256_extract_epi32(_mm512_cvtepi64_epi32(q), 5) - 64;
@@ -482,11 +490,8 @@ static TARGET JBI_ALWAYS_INLINE void NAME(row)(const jbi_vspan *c, const jbi_per
     if (compact) {
         NAME(start64)(&small, c, x0 - pp->xa, y - pp->ya, count);
 #ifndef FOUR_LANES
-        if (compact == 2) {
-            small.n.v[0] = _mm512_mask_set1_epi64(small.n.v[0], 32, jbi_w_from_u64(c->plane.zn));
-            lo.v[0] = _mm512_mask_set1_epi64(lo.v[0], 32, (int64_t)c->plane.zlo + 64);
-            hi.v[0] = _mm512_mask_set1_epi64(hi.v[0], 32, (int64_t)c->plane.zhi + 64);
-        }
+        if (compact == 2)
+            wide_share(c, &small, &lo, &hi);
 #endif
         q = NAME(exact64)(&small, 0, lo, hi, count, compact == 1);
     } else {
@@ -669,9 +674,16 @@ static TARGET void NAME(run)(const jbi_vspan *c, const jbi_persp *pp, int y, int
     NAME(draw)(c, pp, y, x0, x1, zrow, 0);
 }
 
+#ifndef FOUR_LANES
+#include "soft/persp_batch.h"
+#endif
+
 static TARGET void NAME(run64)(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
                                uint32_t *zrow)
 {
+#ifndef FOUR_LANES
+    x0 = batch_start(c, pp, y, x0, x1, zrow, 0);
+#endif
     NAME(draw)(c, pp, y, x0, x1, zrow, 1);
 }
 
@@ -679,6 +691,7 @@ static TARGET void NAME(run64)(const jbi_vspan *c, const jbi_persp *pp, int y, i
 static TARGET void wide_run_z(const jbi_vspan *c, const jbi_persp *pp, int y, int x0, int x1,
                               uint32_t *zrow)
 {
+    x0 = batch_start(c, pp, y, x0, x1, zrow, 1);
     NAME(draw)(c, pp, y, x0, x1, zrow, 2);
 }
 #endif

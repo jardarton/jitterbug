@@ -222,6 +222,16 @@ static int run(int n, int count, const uint16_t *vram1x)
         jbi_prim p;
         long long at;
 
+        /* Complete groups of eight scaled segments, often clipped in
+           the middle of a group by the right edge of the depth plane. */
+        int groups = n > 1 && t >= count && (t % 4 == 0);
+
+        if (groups) {
+            w = range(200, 400);
+            h = range(1, 4);
+            x = 517 - range(1, w);
+            y = range(0, 250);
+        }
         if (next() % 4 == 0) {
             rows.shift = range(0, 2);
             rows.count = range(2, 5);
@@ -242,8 +252,19 @@ static int run(int n, int count, const uint16_t *vram1x)
             p.zexp = 8;
             span = n == 1 ? 4 : 8;
             random_tri(&p, x, y, w, h, next() & 1);
+            if (groups) {
+                p.flags = (uint8_t)((p.flags | JBI_F_GOURAUD) & ~JBI_F_RAW);
+                p.tex.tpy = 256;
+                p.tex.clut = palettes;
+                for (int j = 0; j < 3; ++j) {
+                    p.u.tri.v[j].x = x + (j == 1 ? w + 24 : -16);
+                    p.u.tri.v[j].y = y + (j == 2 ? h + 6 : -1);
+                    p.u.tri.qx[j] = p.u.tri.v[j].x * 256 + range(-64, 64);
+                    p.u.tri.qy[j] = p.u.tri.v[j].y * 256 + range(-64, 64);
+                }
+            }
             for (int j = 0; j < 3; ++j) {
-                p.u.tri.z[j] = range(64, 65535);
+                p.u.tri.z[j] = groups ? range(512, 16383) : range(64, 65535);
                 p.zq[j] = p.u.tri.z[j] << shift;
             }
         } else if (next() % 4 == 0)
@@ -304,7 +325,7 @@ static int run(int n, int count, const uint16_t *vram1x)
 #if JBI_SIMD
 /* Keep the attributes themselves so a transparent texel or a small
    change in colour hidden by modulation can't hide a bad step. */
-enum { LONG_ROW = JBI_VCHUNK + 8 };
+enum { LONG_ROW = 2 * JBI_VCHUNK + 64 };
 
 static void keep_values(const jbi_vspan *c, const jbi_vbuf *b, const uint16_t *texels,
                         uint16_t *dst, uint32_t *zrow, int y1x, int x, int n)
@@ -331,34 +352,48 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
     c.dst = out;
     c.tpy = 256;
     c.page = vram + c.tpy * JBI_VRAM_W;
-    c.inv = jbi_v16_set1((65536 + 2) / 3);
     c.and_u = c.and_v = 255;
     c.and_uv = jbi_v16_set1(0xffff);
     c.shade = keep_values;
-    for (int t = 0; t < 2640 + 640 + 320; ++t) {
+    enum { GROUPS_START = 2640 + 640 + 320 };
+    for (int t = 0; t < GROUPS_START + 7 * 3 * 128; ++t) {
         jbi_persp pp = {0};
         jbi_persp_rec rec;
         jbi_i128 row[JBI_PERSP_ATTRS + 1];
         jbi_vpersp_fn draw;
-        int sh = shifts[t / 4 % 10], frac = t & 1 ? JBI_REC_FRAC : JBI_REC_HF;
-        int64_t bias = (int64_t)1 << (frac - 16);
+        int sh = shifts[t / 4 % 10], frac;
+        int64_t bias;
         int len = 1 + (t / 40 % 8) + (t / 320 % 2 ? JBI_VCHUNK : 0);
 
         c.scale = t & 1 ? 1 : 3;
         c.gouraud = (t >> 1) & 1;
         /* The last pair of words, wrapping pages and odd origins. */
         c.tpx = JBI_VRAM_W - 2 + (t % 3 == 0);
-        c.tpx_lanes = jbi_v16_set1(c.tpx);
-        c.width = c.scale * JBI_VRAM_W;
         c.depth = (t >= 2000 && (t < 2640 || (t & 16))) ? 15 : t % 5 < 2 ? 4 : 8;
         /* Straddle the 15-bit gather threshold and every tail of a
            32-pixel group, at even and odd page origins. */
-        if (t >= 2640 + 640) {
+        if (t >= 2640 + 640 && t < GROUPS_START) {
             c.depth = 15;
             len = 12 + (t / 2) % 40;
         }
+        if (t >= GROUPS_START) {
+            /* Every tail following two or eight 64-pixel groups. */
+            int trial = t - GROUPS_START;
+
+            c.scale = 2 + trial / 384;
+            c.gouraud = 1;
+            c.tpx = JBI_VRAM_W - 2;
+            c.depth = (int[]){4, 8, 15}[trial / 128 % 3];
+            len = (trial & 64 ? 2 * JBI_VCHUNK : 128) + 1 + trial % 64;
+        }
+        frac = c.scale == 1 ? JBI_REC_FRAC : JBI_REC_HF;
+        bias = (int64_t)1 << (frac - 16);
+        c.width = c.scale * JBI_VRAM_W;
+        if (c.scale > 1)
+            c.inv = jbi_v16_set1((65535 + c.scale) / c.scale);
+        c.tpx_lanes = jbi_v16_set1(c.tpx);
         c.clut = c.depth == 15 ? NULL : palettes + 512 - (1 << c.depth);
-        pp.span = t & 1 ? 4 : 8;
+        pp.span = c.scale == 1 ? 4 : 8;
         pp.count = c.gouraud ? 5 : 2;
         if (t < 2640) {
             pp.a[0] = jbi_w_shl(jbi_w_from64((1 << 30) + range(-100, 100)), sh);
@@ -374,11 +409,11 @@ static int check_values(const uint16_t *vram, uint16_t *out, int bits)
             for (int k = 0; k <= pp.count; ++k)
                 pp.gs[k] = jbi_w_mul32(pp.gx[k], pp.span);
         } else {
-            /* Row zero through x = 263 is inside. The anchor is to
+            /* Row zero through x = 575 is inside. The anchor is to
                the right and above or below it. Keep the fractional
                coordinates so A need not be divisible by 256. */
-            int64_t X[] = {400 * 256 + 13, -100 * 256 + 27, 400 * 256 + 13};
-            int64_t Y[] = {-20 * 256 + 7, -20 * 256 + 7, 100 * 256 + 39};
+            int64_t X[] = {700 * 256 + 13, -220 * 256 + 27, 700 * 256 + 13};
+            int64_t Y[] = {-12 * 256 + 7, -12 * 256 + 7, 52 * 256 + 39};
             jbi_prim p = {0};
 
             for (int k = 0; k < 3; ++k) {
@@ -714,16 +749,15 @@ int main(void)
     jbi_vpersp_fn last = NULL;
     uint64_t seed = rng;
 
-    /* Row zero holds the output, the lower half of the 3x plane
-       the 15-bit texture. */
-    size_t pixels = 9u * JBI_VRAM_W * JBI_VRAM_H;
+    /* The output precedes the 15-bit texture at every scale. */
+    size_t pixels = 64u * JBI_VRAM_W * JBI_VRAM_H;
     uint16_t *out = malloc(pixels * sizeof *out);
 
     if (out == NULL) {
         free(vram);
         return 2;
     }
-    for (size_t j = pixels / 2; j < pixels; ++j)
+    for (size_t j = 2u * JBI_VRAM_W * JBI_VRAM_H; j < pixels; ++j)
         out[j] = word();
 
     c.scale = 1;

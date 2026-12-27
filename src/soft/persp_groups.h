@@ -150,9 +150,9 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
     }
 
     for (int k = 0; k < 5; ++k) {
-        int lo = pp->lo[k] << QBITS, hi = pp->hi[k] << QBITS;
-        V a = batch_quot(group_plane(c, k + 1, left, row), &l, lo, hi, 64);
-        V b = batch_quot(group_plane(c, k + 1, right, row), &r, lo, hi, 64);
+        int hi = pp->hi[k] << QBITS;
+        V a = batch_quot(group_plane(c, k + 1, left, row), &l, 0, hi, 64);
+        V b = batch_quot(group_plane(c, k + 1, right, row), &r, 0, hi, 64);
         V delta = OP(sub_epi64)(b, a);
         V d = _mm512_madd52hi_epu64(ZERO, OP(slli_epi64)(_mm512_abs_epi64(delta), 11), recip);
         V first;

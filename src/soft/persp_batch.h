@@ -53,7 +53,12 @@ static BATCH JBI_ALWAYS_INLINE BatchDiv batch_divisor(V w)
     return d;
 }
 
-/* With n < 2^40, 1 + floor(n r / 2^40) is exact or one high
+/* At a covered endpoint N >= lo W for the least vertex attribute lo.
+   The same floor shift preserves this inequality for integer lo.
+   Attribute callers can pass zero for the lower clamp. Keep both
+   limits for depth.
+
+   With n < 2^40, 1 + floor(n r / 2^40) is exact or one high
    (QUOTIENT_ESTIMATE). The remainder is in [-m, m), so its low
    word's sign says which. Only the low 52 bits of either factor
    go into a product. inv = r << 12 puts the estimate at bit 52. */
@@ -112,7 +117,7 @@ static BATCH JBI_ALWAYS_INLINE BatchPixels batch_attr(BatchPlanes *p, const jbi_
                                                       const BatchDiv *d, int k, int sh)
 {
     const V prev = _mm512_setr_epi64(7, 8, 9, 10, 11, 12, 13, 14);
-    V b = batch_quot(p->a[k + 1], d, (int64_t)pp->lo[k] << QBITS, (int64_t)pp->hi[k] << QBITS, 64);
+    V b = batch_quot(p->a[k + 1], d, 0, (int64_t)pp->hi[k] << QBITS, 64);
     V a = _mm512_permutex2var_epi64(p->end[k], prev, b);
 
     p->a[k + 1] = OP(add_epi64)(p->a[k + 1], p->dx[k + 1]);

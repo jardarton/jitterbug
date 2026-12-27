@@ -43,6 +43,10 @@
  * After GP1(00h) that is 0x14802000, the value psx-spx gives.
  */
 #include <string.h>
+#if defined(__x86_64__) && !defined(_MSC_VER) && !defined(JBI_NO_AVX512) && \
+    ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
+#include <immintrin.h>
+#endif
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
 #endif
@@ -217,6 +221,36 @@ static uint8_t widen5(unsigned c)
     }
 #ifndef JBI_NO_AVX512
 WIDEN_X86(16, "avx512f,avx512bw")
+
+/* Each pixel becomes four bytes. Extract the low bits of R, G,
+   B and the sign-extended mask. Both halves of the lookup are
+   identical, so its six-bit indices use only five significant bits.
+   The mask selects 0 or 31. */
+static __attribute__((target("avx512f,avx512bw,avx512vbmi"))) size_t
+widen_lookup(const uint8_t *restrict src, uint8_t *restrict dst, size_t n, unsigned opaque)
+{
+    static const uint8_t expand[32] = {
+        0, 8, 16, 24, 33, 41, 49, 57, 66, 74, 82, 90, 99, 107, 115, 123,
+        132, 140, 148, 156, 165, 173, 181, 189, 198, 206, 214, 222, 231, 239, 247, 255};
+    /* Bit offsets 0, 5, 10, 15 in each of two sign-extended pixels. */
+    __m512i shifts = _mm512_set1_epi64(INT64_C(0x2f2a25200f0a0500));
+    __m512i alpha = _mm512_set1_epi32(opaque ? -0x01000000 : 0);
+    __m256i half;
+    size_t i = 0;
+
+    memcpy(&half, expand, sizeof half);
+    __m512i table = _mm512_broadcast_i64x4(half);
+    for (; i + 16 <= n; i += 16) {
+        __m256i v;
+
+        memcpy(&v, src + 2 * i, sizeof v);
+        __m512i p = _mm512_cvtepi16_epi32(v);
+        __m512i idx = _mm512_multishift_epi64_epi8(shifts, p);
+        __m512i rgba = _mm512_or_si512(_mm512_permutexvar_epi8(idx, table), alpha);
+        _mm512_storeu_si512(dst + 4 * i, rgba);
+    }
+    return i;
+}
 #endif
 #ifndef JBI_NO_AVX2
 WIDEN_X86(8, "avx2")
@@ -235,7 +269,8 @@ static inline void widen555(const uint8_t *restrict src, uint8_t *restrict dst, 
 #ifdef WIDEN_X86
 #ifndef JBI_NO_AVX512
     if (n >= 16 && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw"))
-        i = widen16(src, dst, n, opaque);
+        i = __builtin_cpu_supports("avx512vbmi") ? widen_lookup(src, dst, n, opaque)
+                                                 : widen16(src, dst, n, opaque);
 #endif
 #ifndef JBI_NO_AVX2
     if (i == 0 && n >= 8 && __builtin_cpu_supports("avx2"))

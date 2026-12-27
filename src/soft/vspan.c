@@ -280,6 +280,14 @@ static JBI_ALWAYS_INLINE jbi_v16 sub_texel(const jbi_vspan *c, jbi_v16 x, jbi_v1
 /* The first n of a block's texels; past them, the first one again. */
 static JBI_ALWAYS_INLINE jbi_v16 subtexels8(const jbi_vspan *c, jbi_v16 u, jbi_v16 v, int n)
 {
+    /* On an unchanged page every sub-texel is the same 1x word.
+       Recover the whole coordinates before applying the window. */
+    if (c->replicated) {
+        jbi_v16 col = jbi_v16_mulhi(u, c->inv);
+        jbi_v16 row = jbi_v16_mulhi(v, c->inv);
+
+        return texels8(c, jbi_v16_or(col, jbi_v16_shl(row, 8)), n, 15);
+    }
     const jbi_v16 low = jbi_v16_set1(0xff);
     jbi_v16 x = sub_texel(c, u, jbi_v16_and(c->and_uv, low), jbi_v16_and(c->or_uv, low), c->tpx,
                           JBI_VRAM_W - 1);

@@ -29,6 +29,14 @@ void jbi_soft_repeat(const jbi_soft *s, const jbi_rows *rows, const jbi_prim *p,
 
     if (job->save)
         jbi_raster_prim_hires(p, rows, &s->hires);
+    else if (job->partial) {
+        /* Clipping away whole rows keeps all interpolation origins,
+           including the first perspective endpoint on every row. */
+        jbi_prim tail = *p;
+
+        tail.clip_y0 = (int16_t)(end / s->scale);
+        jbi_raster_prim_hires(&tail, rows, &s->hires);
+    }
     for (int y = jbi_rows_next(rows, job->y); y < end; y = jbi_rows_next(rows, y + 1)) {
         Run row;
         uint16_t *pix;
@@ -46,12 +54,14 @@ void jbi_soft_repeat(const jbi_soft *s, const jbi_rows *rows, const jbi_prim *p,
     }
 }
 
-/* A table of runs followed by their packed pixels. */
+/* A table of runs followed by their packed pixels. If space runs
+   out, end on a whole 1x row so that the rest can be drawn as usual. */
 static int mark_rows(jbi_repeat *slot, unsigned char *buf, size_t cap, const jbi_htri_rec *r)
 {
     jbi_hedges edges = jbi_htri_edges(r);
     size_t header = (size_t)(r->d.y1 - r->d.y0 + 1) * sizeof(Run);
-    size_t space = header;
+    size_t space = header, used = header;
+    int end = r->d.y0;
 
     if (header > cap)
         return 0;
@@ -65,14 +75,19 @@ static int mark_rows(jbi_repeat *slot, unsigned char *buf, size_t cap, const jbi
 
         space += (size_t)(xr - xl) * sizeof(uint16_t);
         if (space > cap)
-            return 0;
+            break;
         memcpy(buf, &row, sizeof row);
         buf += sizeof row;
+        if (y == r->d.y1 || (y + 1) % r->n == 0) {
+            used = space;
+            end = y + 1;
+        }
     }
-    if (space - header < MIN_BYTES)
+    if (used - header < MIN_BYTES)
         return 0;
-    slot->rows = r->d.y1 - r->d.y0 + 1;
-    slot->bytes = (int)space;
+    slot->rows = end - r->d.y0;
+    slot->partial = end <= r->d.y1;
+    slot->bytes = (int)used;
     return 1;
 }
 
@@ -227,8 +242,8 @@ int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs)
             jobs[at] = jobs[at - 1];
             --at;
         }
-        jobs[at] =
-            (jbi_repeat_job){base + used + bytes, which[i], slot->y + origin, slot->rows, !hit};
+        jobs[at] = (jbi_repeat_job){base + used + bytes, which[i],      slot->y + origin,
+                                    slot->rows,          slot->partial, !hit};
         used += bytes + slot->bytes;
     }
     /* A pass with no new captures (a separate clear, for instance)

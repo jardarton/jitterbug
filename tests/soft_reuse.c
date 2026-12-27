@@ -157,7 +157,7 @@ static int run(int n, int threads, int bits, int persp)
         draw(ref, top, bits, persp, frame);
         if (frame == 2) {
             jbi_repeat *slot = s->scaled->cache.entry;
-            if (!slot->saved) {
+            if (!slot->saved || slot->partial != (n == 8)) {
                 fprintf(stderr, "unexpected snapshot at %dx\n", n);
                 failed = 1;
             }
@@ -177,5 +177,5 @@ static int run(int n, int threads, int bits, int persp)
 
 int main(void)
 {
-    return run(2, 1, 4, 0) || run(3, 4, 8, 1);
+    return run(2, 1, 4, 0) || run(3, 4, 8, 1) || run(8, 4, 4, 1);
 }

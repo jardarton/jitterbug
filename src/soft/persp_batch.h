@@ -6,7 +6,8 @@
  */
 #define BATCH __attribute__((target("avx512f,avx512vl,avx512bw,avx512dq,avx512cd,avx512ifma")))
 
-/* Eight exact reciprocals floor((2^62 - 1) / m), 2^30 <= m < 2^31.
+/* Eight reciprocal estimates for the high product in batch_quot,
+   2^30 <= m < 2^31. Return inv with 0 < 2^62 / m - inv / 2^12 < 1.
    Let R = 2^62 / m. For b = m >> 25 in [32, 63] start with
        r = floor((2^20 - 1) / (b + 1)) 2^17.
    Then 0 < e = (R - r) / R <= 1 / 33 + 2^17 / R < 1 / 32.
@@ -15,7 +16,10 @@
    bits of r times floor((E - 1) / 2^10). The low 52 bits of
    ~(r m) >> 10 give that factor. This rounds the increment down
    by less than 1 + 2^-20, so 0 < R - r' < R e^2 + 1 + 2^-20.
-   After two steps e < 2^-19, after three R - r < 2. Correct once. */
+   After two steps e < 2^-19. In the last step keep the twelve
+   fractional bits needed by the high product. Only the rounding of
+   the increment changes, so the final error in units of R is below
+   2^32 (2^-19)^2 + 2^-12 + 2^-20 < 1. */
 static BATCH JBI_ALWAYS_INLINE V batch_recip(V m)
 {
     static const uint16_t seeds[32] = {
@@ -25,16 +29,15 @@ static BATCH JBI_ALWAYS_INLINE V batch_recip(V m)
     };
     /* The permutation uses the low five bits, i.e. b - 32. */
     V r = _mm512_permutexvar_epi16(OP(srli_epi64)(m, 25), _mm512_loadu_si512(seeds));
-    V rem;
-
     r = OP(slli_epi64)(OP(and_si512)(r, SPLAT(65535)), 17);
     for (int i = 0; i < 3; ++i) {
         V t = OP(srli_epi64)(OP(xor_si512)(OP(mul_epu32)(r, m), SPLAT(-1)), 10);
 
+        if (i == 2)
+            r = OP(slli_epi64)(r, 12);
         r = _mm512_madd52hi_epu64(r, t, r);
     }
-    rem = OP(sub_epi64)(SPLAT((INT64_C(1) << 62) - 1), OP(mul_epu32)(r, m));
-    return _mm512_mask_add_epi64(r, _mm512_cmpge_epu64_mask(rem, m), r, SPLAT(1));
+    return r;
 }
 
 typedef struct {
@@ -48,7 +51,7 @@ static BATCH JBI_ALWAYS_INLINE BatchDiv batch_divisor(V w)
 
     d.shift = OP(sub_epi64)(SPLAT(33), _mm512_lzcnt_epi64(w));
     m = OP(srlv_epi64)(w, d.shift);
-    d.inv = OP(slli_epi64)(batch_recip(m), 12);
+    d.inv = batch_recip(m);
     d.neg_m = OP(sub_epi64)(ZERO, m);
     return d;
 }
@@ -58,10 +61,10 @@ static BATCH JBI_ALWAYS_INLINE BatchDiv batch_divisor(V w)
    Attribute callers can pass zero for the lower clamp. Keep both
    limits for depth.
 
-   With n < 2^40, 1 + floor(n r / 2^40) is exact or one high
-   (QUOTIENT_ESTIMATE). The remainder is in [-m, m), so its low
-   word's sign says which. Only the low 52 bits of either factor
-   go into a product. inv = r << 12 puts the estimate at bit 52. */
+   With n < 2^40, n inv / 2^52 falls short of n 2^22 / m by less
+   than n / 2^40 (and both are zero for n = 0). Adding one to
+   the high product gives the exact quotient or one high. The
+   remainder is in [-m, m), so its low word's sign says which. */
 static BATCH JBI_ALWAYS_INLINE V batch_quot(V a, const BatchDiv *d, int64_t lo, int64_t hi,
                                             int bias)
 {

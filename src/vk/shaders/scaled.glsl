@@ -277,37 +277,15 @@ void apply_htri_wide(uint base, int y, int x0, int xl, int xr, int lo, int hi, u
 // Perspective-correct triangles take their own route at 40 bits.
 void apply_htri(uint base, int y, int x0)
 {
-    int xl, xr;
-
-    // Two adjacent sixteen-pixel parts in a bin always belong to
-    // the same workgroup. Share their covered interval, preserving
-    // the original xl and xr that anchor the perspective segments.
-    bool pair = PAIRED && !px_serial && (staging[base + 1u] & RM_PERSP) != 0u;
+    int xl, xr, lo, hi;
+    bool pair = SHARE_ROWS && !px_serial && (staging[base + 1u] & RM_PERSP) != 0u;
     int origin = pair ? x0 & ~31 : x0;
     int end = origin + (pair ? 32 : part_width());
 
     if (origin > rec_int(base, 4u) || end <= rec_int(base, 2u))
         return;
-    if (!htri_span(base, y, xl, xr))
+    if (!htri_span(base, y, xl, xr) || !tri_part(staging[base + 1u], x0, xl, xr, lo, hi))
         return;
-    int lo = max(xl, origin), hi = min(xr, end);
-    if (lo >= hi)
-        return;
-    if (pair) {
-        // Split between whole segments to avoid evaluating the same
-        // segment twice. When just one intersects, share its pixels.
-        // Both lanes find the same cut, even at a clipped edge.
-        int first = int((uint(lo - xl) * pc.span_rcp) >> 19);
-        int last = int((uint(hi - 1 - xl) * pc.span_rcp) >> 19);
-        int cut = first == last ? (lo + hi) >> 1 : xl + ((first + last + 1) >> 1) * pc.span;
-
-        if (x0 == origin)
-            hi = cut;
-        else
-            lo = cut;
-        if (lo >= hi)
-            return;
-    }
 
     int n = int(pc.n);
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];

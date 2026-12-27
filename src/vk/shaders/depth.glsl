@@ -4,7 +4,7 @@
 // columns at the plane's scale (pc.zw pixels a row, the shader's own push
 // constant) by all of its rows, a binary32's bits a pixel. Written only:
 // nothing reads it while drawing, so a dispatch's writes of it need no
-// order but each pixel's own. In draw.comp's paired rows the owner
+// order but each pixel's own. In draw.comp's shared rows the owner
 // can change between records. Use coherent stores with a workgroup
 // memory and execution barrier between those records. Another
 // declaration of binding 1 beside texture.glsl's and scratch.glsl's, of

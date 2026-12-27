@@ -18,8 +18,8 @@
 // PART pixels from column PART (i & (p - 1)) of row y (32 / p) + i / p
 // in the bin at header x. It loads the part, and writes back the words
 // that changed (all words when a fill gave them their initial values).
-// For a scaled perspective triangle, pairs of adjacent invocations
-// can share the drawing of their two parts (PAIRED, apply_htri).
+// For triangles adjacent invocations can share the drawing of a
+// 32-pixel interval of the row (SHARE_ROWS, tri_part).
 // A single invocation draws each pixel of a record. Records are
 // applied in order, including semi-transparency and mask checks.
 // Texels and CLUTs come from tiles no record of the dispatch writes (the
@@ -181,18 +181,18 @@ const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 
 // reads one entry by selecting among all elements (radv: a run of
 // conditional moves for every read and write), where workgroup memory is
 // one load or store. Usually pixel i of invocation l is word i GROUP + l
-// so a wave reads consecutive words. PAIRED keeps a row contiguous so
-// that the boundary between two parts can move for each triangle.
-// Up to 4 KiB within maxComputeSharedMemorySize. Only PAIRED needs
-// barriers (main). Without PX_SHARED (a CPU device: shaders.c), the arrays px and
+// so a wave reads consecutive words. SHARE_ROWS keeps a row contiguous
+// so the boundaries between parts can move for each triangle. Up to
+// 4 KiB within maxComputeSharedMemorySize. Only SHARE_ROWS needs barriers
+// (main). Without PX_SHARED (a CPU device: shaders.c), the arrays px and
 // zpx; either way the same values, and the other's storage is compiled
 // out.
 //
 // With workgroup storage a scaled perspective invocation can hold
 // sixteen pixels. It reuses more endpoints on a long run. Serial
 // dispatches are still cut in units of eight by draw.c.
-const bool PAIRED = SCALED && PERSP && PX_SHARED;
-const uint PART_SHIFT = PAIRED ? 4u : 3u;
+const bool SHARE_ROWS = PX_SHARED && (!SCALED || PERSP);
+const uint PART_SHIFT = SCALED && PERSP && PX_SHARED ? 4u : 3u;
 const uint PART = 1u << PART_SHIFT;
 shared uint px_shared[PART * GROUP];
 uint px[PART];
@@ -210,13 +210,13 @@ int part_width()
     return px_serial ? 8 : int(PART);
 }
 
-// i is relative to the invocation's original x0. With PAIRED, adding a
-// negative offset as uint wraps back to a pixel in the preceding part.
+// i is relative to the invocation's original x0. When sharing rows,
+// adding a negative offset as uint wraps back to a pixel in an earlier part.
 uint px_index(uint i)
 {
     uint lane = gl_LocalInvocationID.x;
 
-    return PAIRED ? lane * PART + i : i * GROUP + lane;
+    return SHARE_ROWS ? lane * PART + i : i * GROUP + lane;
 }
 
 uint px_get(uint i)
@@ -405,10 +405,9 @@ uint tri_depth(uint base, uint mode)
 // Pixel i of px gets depth bits z (only where DEPTH: callers test it).
 void zput(uint i, uint z)
 {
-    // With sixteen pixels per lane, storing directly saves the registers
-    // needed to flush the larger depth array (128 down to 80 on radv).
-    // The next record may give the pixel to the other lane (main).
-    if (PAIRED || px_serial) {
+    // With shared rows, the next record may give the pixel to another
+    // lane. Store directly and order the stores between records (main).
+    if (SHARE_ROWS || px_serial) {
         depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
         return;
     }
@@ -637,6 +636,46 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     return xl < xr;
 }
 
+// The covered part of this lane's row. Every 32-pixel interval aligned
+// to 32 fits in one bin and one workgroup. Share it among its four
+// (1x) or two (scaled perspective) lanes. All lanes find the same
+// [l, h), even when only one of the original parts was covered.
+// Preserve xl and xr, which anchor both perspective and depth.
+bool tri_part(uint mode, int x0, int xl, int xr, out int lo, out int hi)
+{
+    bool persp = PERSP && (mode & RM_PERSP) != 0u;
+
+    if (!SHARE_ROWS || px_serial || (SCALED && !persp)) {
+        lo = max(xl, x0);
+        hi = min(xr, x0 + part_width());
+        return lo < hi;
+    }
+    int origin = x0 & ~31;
+    int l = max(xl, origin), h = min(xr, origin + 32);
+    if (l >= h)
+        return false;
+
+    // Divide the pixels evenly, or whole segments when more than one
+    // intersects. The latter avoids evaluating a segment twice. As in
+    // segment_start, multiplication by span_rcp gives the exact indices.
+    const int lg = 5 - int(PART_SHIFT);
+    int lane = (x0 & 31) >> PART_SHIFT;
+    int first = int((uint(l - xl) * pc.span_rcp) >> 19);
+    int last = int((uint(h - 1 - xl) * pc.span_rcp) >> 19);
+
+    if (!persp || first == last) {
+        lo = l + (((h - l) * lane) >> lg);
+        hi = l + (((h - l) * (lane + 1)) >> lg);
+    } else {
+        int start = xl + first * pc.span;
+        int count = last - first + 1;
+
+        lo = max(l, start + ((count * lane) >> lg) * pc.span);
+        hi = min(h, start + ((count * (lane + 1)) >> lg) * pc.span);
+    }
+    return lo < hi;
+}
+
 // A packed perspective record at p (draw.c, store_planes).
 // Count, span, five packed attributes and the narrow flag, then
 // the planes W, U, V and optionally R, G, B, in order.
@@ -818,18 +857,17 @@ int tri_attr(uint v)
 }
 #endif
 
-// The triangle at word base on row y, over px (pixels x0..x0 + 7).
+// This lane's share of the triangle at word base on row y.
 void apply_tri(uint base, int y, int x0)
 {
-    int xl, xr;
+    int xl, xr, lo, hi;
 
     if (!tri_span(base, y, xl, xr))
         return;
-    int lo = max(xl, x0), hi = min(xr, x0 + 8);
-    if (lo >= hi)
-        return;
-
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
+
+    if (!tri_part(mode, x0, xl, xr, lo, hi))
+        return;
     bool textured = staging[base + REC_DEPTH] != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
     // its depths interpolated where any pixel may take one: not where
@@ -864,7 +902,7 @@ void apply_tri(uint base, int y, int x0)
     // whole of [lo, hi) in one pass where neither: persp_segment (or
     // depth_segment) comes at the top of a pass, so the lanes of a wave
     // call it together, once a segment, wherever their rows' segments
-    // start among their eight pixels (rows start them at different
+    // start among their pixels (rows start them at different
     // columns), rather than each at its own column. Each lane's values are
     // the same either way.
     for (int x = lo; x < hi;) {
@@ -1076,20 +1114,20 @@ void main()
             px_set(2u * i + 1u, half_of(words[i], 1u));
         }
     }
-    // A pair can divide its row differently for each triangle. Make the
+    // Lanes can divide their row differently for each triangle. Make the
     // preceding record's shared colours visible and order its depth
     // stores before the next record. The loop bounds come from the bin
     // and its first record, identical for the whole workgroup. After the
     // last record only shared colours pass back to the original owners.
     for (uint n = uint(filled); n < count; ++n) {
-        if (PAIRED) {
+        if (SHARE_ROWS) {
             if (DEPTH)
                 groupMemoryBarrier();
             barrier();
         }
         apply(pc.recs + staging[pc.index + first + n], y, x0);
     }
-    if (PAIRED)
+    if (SHARE_ROWS)
         barrier();
     for (uint i = 0u; i < PART / 2u; ++i) {
         uint w = px_get(2u * i) | px_get(2u * i + 1u) << 16;
@@ -1102,7 +1140,7 @@ void main()
         plane_put(i, w);
     }
 #ifdef JB_DEPTH_EXPORT
-    if (PART == 8u) {
+    if (!SHARE_ROWS) {
         for (uint i = 0u; i < PART; ++i)
             if ((zmask & (1u << i)) != 0u)
                 depth_store(uint(x0) + i, uint(y), pc.zw,

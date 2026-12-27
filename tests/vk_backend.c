@@ -4872,21 +4872,22 @@ static void test_persp_segments(void)
 }
 
 /*
- * Slide short and long spans across the boundary between two parts
- * of a scaled row. A different lane can own a pixel in successive
+ * Slide short and long spans across the boundaries between parts
+ * of a row. A different lane can own a pixel in successive
  * records. Blends and mask tests read the preceding colour, and the
  * last opaque writer determines the depth, even across that handoff.
  */
-static void test_persp_owners(void)
+static void test_row_owners(int n, int persp)
 {
-    enum { W = 64, H = 24, N = 3 };
-    static uint32_t za[W * H * N * N], zb[W * H * N * N];
+    enum { W = 64, H = 24, MAX_N = 3 };
+    static uint32_t za[W * H * MAX_N * MAX_N], zb[W * H * MAX_N * MAX_N];
     static const int uv[6] = {6, 0, 250, 0, 73, 0};
     static const uint16_t texels[] = {0, 0x7c00, 0x801f, 0xf800, 0x1234, 0x83e0, 0x1f, 0x3e0};
+    size_t pixel_count = (size_t)W * H * n * n;
 
-    if (!both_scale(N, 1) || soft->depth(soft, W - 7) != JBI_CREATE_OK ||
+    if (!both_scale(n, 1) || soft->depth(soft, W - 7) != JBI_CREATE_OK ||
         vk->depth(vk, W - 7) != JBI_CREATE_OK) {
-        fail("perspective owners: no depth plane");
+        fail("row owners: no depth plane");
     } else {
         int written = 0;
 
@@ -4897,7 +4898,7 @@ static void test_persp_owners(void)
             int v[6] = {x, 0, x + w, 1, x + w / 2, 2 + i * 11 % (H - 1)};
             jbi_prim p;
 
-            tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_PERSP | JBI_F_DEPTH);
+            tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_DEPTH | (persp ? JBI_F_PERSP : 0));
             p.tex.and_x = 7;
             p.tex.and_y = 0;
             p.clip_x1 = W - 1;
@@ -4910,16 +4911,16 @@ static void test_persp_owners(void)
                 p.zq[k] = p.u.tri.z[k] = 50 + 13 * i + 79 * k;
             both_submit(&p);
         }
-        compare_flushed("perspective owners: colours");
+        compare_flushed("row owners: colours");
         soft->depth_scanout(soft, 0, 0, W, H, za);
         vk->depth_scanout(vk, 0, 0, W, H, zb);
         ++checks;
-        for (size_t i = 0; i < W * H * N * N; ++i)
+        for (size_t i = 0; i < pixel_count; ++i)
             written |= za[i] != JBI_DEPTH_FAR;
         if (!written)
-            fail("perspective owners: no depths written");
-        if (memcmp(za, zb, sizeof za) != 0)
-            fail("perspective owners: depths differ");
+            fail("row owners: no depths written");
+        if (memcmp(za, zb, pixel_count * sizeof *za) != 0)
+            fail("row owners: depths differ");
     }
     soft->depth(soft, 0);
     vk->depth(vk, 0);
@@ -8131,7 +8132,9 @@ int main(int argc, char **argv)
         PART(test_scaled_routes());
         PART(test_scaled_spans());
         PART(test_persp_segments());
-        PART(test_persp_owners());
+        PART(test_row_owners(1, 0));
+        PART(test_row_owners(1, 1));
+        PART(test_row_owners(3, 1));
         PART(test_persp_divisions());
         PART(test_persp_pipelines());
     }

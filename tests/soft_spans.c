@@ -214,7 +214,8 @@ static int run(int n, int count, const uint16_t *vram1x)
 
     int short_rows = (n == 1 ? 17 : 33) * 32;
 
-    int direct = count + extra + short_rows + 768;
+    int blended = count + extra + short_rows + 768;
+    int direct = blended + 512;
     int sprites = direct + (n > 1 ? 320 : 0);
     int affine = sprites + 512;
     int end = affine + (n == 1 ? 49 * 32 : 0);
@@ -269,7 +270,12 @@ static int run(int n, int count, const uint16_t *vram1x)
                depth boundary and crossing it, with interpolated Z. */
             w = (1 + (trial & 31) + n - 1) / n;
             h = 1 + (trial / 32) % 8;
-            if (trial < short_rows + 256)
+            if (t >= blended) {
+                /* Four blend modes with and without dither. Include
+                   partial segments and lanes in different worker bands. */
+                w = (1 + ((t - blended) >> 3) + n - 1) / n;
+                x = JBI_VRAM_W - w;
+            } else if (trial < short_rows + 256)
                 x = JBI_VRAM_W - w;
             else if (trial < short_rows + 512)
                 x = 517 - w;
@@ -378,12 +384,20 @@ static int run(int n, int count, const uint16_t *vram1x)
             p.depth = (trial & 1) ? 4 : 8;
             p.dither = (trial >> 1) & 1;
             p.check_mask = grouped ? 0 : (trial >> 2) & 1;
+            if (t >= blended) {
+                p.flags = JBI_F_GOURAUD | JBI_F_TEXTURED | JBI_F_PERSP | JBI_F_SEMI;
+                p.semi_mode = (t - blended) & 3;
+                p.dither = ((t - blended) >> 2) & 1;
+                p.depth = 4;
+            }
             p.tex.tpx = 960;
             p.tex.tpy = y < 256 ? 256 : 0;
             p.tex.clut = palettes + 512 - (1 << p.depth);
             p.tex.and_x = p.tex.and_y = 255;
             p.tex.or_x = p.tex.or_y = 0;
-            p.zmode = (grouped ? trial >= short_rows + 256 : trial & 8) ? JBI_Z_VERTS : JBI_Z_NONE;
+            p.zmode = (grouped ? trial >= short_rows + 256 && t < blended : trial & 8)
+                          ? JBI_Z_VERTS
+                          : JBI_Z_NONE;
             p.zexp = 8;
             for (int j = 0; j < 3; ++j) {
                 jbi_vertex *v = &p.u.tri.v[j];

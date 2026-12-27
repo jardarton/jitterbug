@@ -6,7 +6,8 @@
  * transparent texels and unused lanes in the final group.
  *
  * Included by persp_batch.h for the same AVX-512 feature set. The
- * caller has ruled out self-sampling, blending, mask tests and depth clipping.
+ * caller has ruled out self-sampling, mask tests and depth clipping.
+ * The semi-transparent variant writes colour only.
  * Interpolated depths share W with the other planes.
  * The segments cover disjoint pixels and all belong to this worker.
  */
@@ -50,6 +51,34 @@ static BATCH JBI_ALWAYS_INLINE V group_dither(const jbi_vspan *c, __m128i x, __m
     row = _mm512_permutexvar_epi16(lane, _mm512_castsi128_si512(y));
     ix = OR(OP(and_si512)(col, _mm512_set1_epi16(3)), OP(slli_epi16)(row, 2));
     return _mm512_permutexvar_epi16(ix, _mm512_broadcast_i64x4(_mm256_cvtepi8_epi16(dm)));
+}
+
+/* Read just the pixels whose texels request blending. Each half
+   of a 1x load can lie on a different row, right up to the last
+   word in VRAM. The stores use the same positions but also write opaque pixels. */
+static BATCH JBI_ALWAYS_INLINE __m128i group_load(const uint16_t *base, const uint32_t *dst,
+                                                 unsigned mask, int span)
+{
+    if (span == 4) {
+        __m128i a = _mm_maskz_loadu_epi16(mask & 15, base + dst[0]);
+        __m128i b = _mm_maskz_loadu_epi16((mask >> 4) & 15, base + dst[1]);
+
+        return _mm_unpacklo_epi64(a, b);
+    }
+    return _mm_maskz_loadu_epi16((__mmask8)mask, base + dst[0]);
+}
+
+static BATCH JBI_ALWAYS_INLINE V group_blend(const jbi_vspan *c, const uint32_t *dst, int span,
+                                             __mmask32 blend, V out)
+{
+    int step = 8 / span;
+    V back = _mm512_castsi128_si512(group_load(c->dst, dst, blend, span));
+
+    back = _mm512_inserti32x4(back, group_load(c->dst, dst + step, blend >> 8, span), 1);
+    back = _mm512_inserti32x4(back, group_load(c->dst, dst + 2 * step, blend >> 16, span), 2);
+    back = _mm512_inserti32x4(back, group_load(c->dst, dst + 3 * step, blend >> 24, span), 3);
+    back = OP(and_si512)(back, _mm512_set1_epi16(0x7fff));
+    return _mm512_mask_mov_epi16(out, blend, wide_vblend(back, out, c->semi_mode));
 }
 
 /* Store only the active lanes, even when the row ends at the last
@@ -96,7 +125,7 @@ static BATCH JBI_ALWAYS_INLINE void group_depth(uint32_t *base, const uint32_t *
 
 static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_persp *pp,
                                                __m256i group, uint64_t mask, int span, int depth,
-                                               int dither, uint32_t *zplane)
+                                               int dither, int semi, uint32_t *zplane)
 {
     /* Q32 gives the same floors as Q40 here, by the argument in
        persp_x86.h. No sub-texel bits are needed for paletted textures.
@@ -179,6 +208,12 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
         const uint32_t *dst = colour + 4 * j;
         int step = 8 / span;
 
+        if (semi) {
+            __mmask32 blend = active & _mm512_movepi16_mask(t);
+
+            if (blend)
+                out = group_blend(c, dst, span, blend, out);
+        }
         out = OR(out, OR(OP(and_si512)(t, _mm512_set1_epi16(-32768)),
                          _mm512_broadcast_i32x4(c->set_mask)));
         active &= _mm512_cmpneq_epi16_mask(t, ZERO);
@@ -188,6 +223,7 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
         group_store(c->dst, dst + 3 * step, active >> 24, _mm512_extracti32x4_epi32(out, 3), span);
         if (zplane) {
             const uint32_t *p = depths + 4 * j;
+
             group_depth(zplane, p, active, span, 4 * j, za, zd, c->plane.zfrac);
             group_depth(zplane, p + 16 / span, active >> 16, span, 4 * j + 16 / span, za, zd,
                         c->plane.zfrac);
@@ -198,7 +234,7 @@ static BATCH JBI_ALWAYS_INLINE void group_draw(const jbi_vspan *c, const jbi_per
 static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_persp *pp,
                                                const jbi_tri_rec *r, const jbi_htri_rec *h,
                                                const jbi_rows *rows, int span, int depth,
-                                               int dither, uint32_t *zplane)
+                                               int dither, int semi, uint32_t *zplane)
 {
     const jbi_rec_draw *draw = h ? &h->d : &r->d;
     jbi_edges edges;
@@ -231,7 +267,7 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
             group = _mm256_alignr_epi32(_mm256_set1_epi32(packed), group, 1);
             mask |= ((UINT64_C(1) << n) - 1) << (span * m);
             if (++m == 8) {
-                group_draw(c, pp, group, mask, span, depth, dither, zplane);
+                group_draw(c, pp, group, mask, span, depth, dither, semi, zplane);
                 mask = 0;
                 m = 0;
             }
@@ -246,7 +282,7 @@ static BATCH JBI_ALWAYS_INLINE void group_rows(const jbi_vspan *c, const jbi_per
 
         group =
             _mm256_permutexvar_epi32(_mm256_add_epi32(start, _mm256_min_epi32(lane, last)), group);
-        group_draw(c, pp, group, mask, span, depth, dither, zplane);
+        group_draw(c, pp, group, mask, span, depth, dither, semi, zplane);
     }
 }
 
@@ -257,18 +293,27 @@ static BATCH JBI_ALWAYS_INLINE void group_triangle(const jbi_vspan *c, const jbi
 {
     if (h) {
         if (c->depth == 4)
-            group_rows(c, pp, NULL, h, rows, 8, 4, dither, zplane);
+            group_rows(c, pp, NULL, h, rows, 8, 4, dither, 0, zplane);
         else
-            group_rows(c, pp, NULL, h, rows, 8, 8, dither, zplane);
+            group_rows(c, pp, NULL, h, rows, 8, 8, dither, 0, zplane);
     } else if (c->depth == 4) {
-        group_rows(c, pp, r, NULL, rows, 4, 4, dither, zplane);
+        group_rows(c, pp, r, NULL, rows, 4, 4, dither, 0, zplane);
     } else {
-        group_rows(c, pp, r, NULL, rows, 4, 8, dither, zplane);
+        group_rows(c, pp, r, NULL, rows, 4, 8, dither, 0, zplane);
     }
 }
 
 /* Specialise once per triangle so the common colour-only loop
    needs no depth pointers, mask checks or interpolation. */
+static BATCH void blend_groups(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
+                               const jbi_htri_rec *h, const jbi_rows *rows, int dither)
+{
+    if (h)
+        group_rows(c, pp, NULL, h, rows, 8, 4, dither, 1, NULL);
+    else
+        group_rows(c, pp, r, NULL, rows, 4, 4, dither, 1, NULL);
+}
+
 static BATCH void draw_groups(const jbi_vspan *c, const jbi_persp *pp, const jbi_tri_rec *r,
                               const jbi_htri_rec *h, const jbi_rows *rows, int dither,
                               uint32_t *zplane)

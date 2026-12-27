@@ -1407,12 +1407,22 @@ int jbi_vspan_persp_triangle(const jbi_vspan *c, const jbi_persp *pp, const jbi_
         return 0;
     /* Short rows leave many shading lanes empty. For long ones
        keep the endpoint reuse of the horizontal batches. */
-    if (pp->count == 5 && !c->check_mask && (c->depth == 4 || c->depth == 8) && !(c->tpx & 1) &&
-        (c->shade == wide_shade_11000 || c->shade == wide_shade_11001) &&
-        d->x1 - d->x0 < 16 * pp->span && __builtin_cpu_supports("avx512cd") &&
-        __builtin_cpu_supports("avx512ifma")) {
-        draw_groups(c, pp, r, h, rows, c->shade == wide_shade_11001, zplane);
-        return 1;
+    if (pp->count == 5 && !c->check_mask && !(c->tpx & 1) &&
+        __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma")) {
+        if ((c->shade == wide_shade_11000 || c->shade == wide_shade_11001) &&
+            (c->depth == 4 || c->depth == 8) && d->x1 - d->x0 < 16 * pp->span) {
+            draw_groups(c, pp, r, h, rows, c->shade == wide_shade_11001, zplane);
+            return 1;
+        }
+        /* A blended row also reads its destination. Grouping
+           amortises that work over more pixels even on wider
+           triangles. Keep depth and larger palettes on the row path. */
+        if (!zplane && c->depth == 4 &&
+            (c->shade == wide_shade_11010 || c->shade == wide_shade_11011) &&
+            d->x1 - d->x0 < 64 * pp->span) {
+            blend_groups(c, pp, r, h, rows, c->shade == wide_shade_11011);
+            return 1;
+        }
     }
 #else
     (void)c;

@@ -70,8 +70,9 @@
  * with that palette points at the copy (jbi_tex_source.clut), at any scale
  * and in both passes. The pool is reused after each flush, keeping the
  * cached palette; a load that does not fit flushes first. In DRAW mode
- * (one thread at 1x), each load takes the next slots, and the pool starts
- * again only when full (src/raster/policy.h, "The pool"). A primitive with
+ * (one thread at 1x), the front of the allocation holds palettes, the
+ * rest shaded spans (reuse.c). The policy can reclaim space after
+ * finish_draws (src/raster/policy.h, "The pool"). A primitive with
  * a cached palette reads no CLUT from VRAM, so its CLUT counts in no tile
  * hazard. With the cache off (set_clut_cache) primitives read their CLUTs
  * from VRAM as they draw, as the seed did.
@@ -614,12 +615,22 @@ static void enqueue(jbi_soft *s, const jbi_policy_event *e)
         finish_low(s);
     /* A bank is idle only until the next queue entry reaches it. */
     if (s->scaled &&
-        ((s->head + s->queued) & (JBI_SOFT_RING - 1)) / JBI_SOFT_QUEUE_MAX == s->scaled->cache.bank)
-        s->scaled->cache.bank = -1;
+        ((s->head + s->queued) & (JBI_SOFT_RING - 1)) / JBI_SOFT_QUEUE_MAX == s->cache.bank)
+        s->cache.bank = -1;
     q = entry(s, s->head + s->queued++);
 
     *q = *e->prim;
     q->tex.clut = e->slot >= 0 ? s->palettes + e->slot : NULL;
+}
+
+/* A DRAW with its palette already bound. A live palette can change
+   during the draw, so only consider snapshots for reuse. */
+static void draw_bound(jbi_soft *s, const jbi_rows *rows, const jbi_prim *p)
+{
+    if (p->kind == JBI_PRIM_TRI && p->row1 - p->row0 >= 63 && p->tex.clut &&
+        jbi_soft_repeat_1x(s, rows, p))
+        return;
+    jbi_raster_prim(p, rows, &s->target);
 }
 
 /* No policy queue (one thread at 1x). A short run of large draws
@@ -650,7 +661,7 @@ static void finish_draws(void *user)
         }
     }
     for (int i = skip; i < s->held; ++i)
-        jbi_raster_prim(s->layers + i, &all, &s->target);
+        draw_bound(s, &all, s->layers + i);
     s->held = 0;
 }
 
@@ -686,7 +697,7 @@ static void draw_now(jbi_soft *s, const jbi_prim *p, int slot)
     }
     one = *p;
     one.tex.clut = s->palettes + slot;
-    jbi_raster_prim(&one, &all, &s->target);
+    draw_bound(s, &all, &one);
 }
 
 /* The CLUT's entries as the 1x VRAM holds them now, wrapping at x = 1024. */
@@ -706,7 +717,7 @@ static void snapshot(jbi_soft *s, const jbi_policy_event *e)
         }
     }
     jbi_soft_low_access(s, e->x, e->y, e->n, 1, 0);
-    assert(e->slot + e->n <= JBI_SOFT_PALETTE_POOL);
+    assert(e->slot + e->n <= s->policy.pool_size);
     memcpy(dst, row + e->x, (size_t)e->first * sizeof *dst);
     memcpy(dst + e->first, row, (size_t)(e->n - e->first) * sizeof *dst);
 }
@@ -786,11 +797,23 @@ static void soft_clear_cache(jbi_backend *b)
     jbi_policy_clear_cache(&((jbi_soft *)b)->policy);
 }
 
+static void reset_repeats(jbi_soft *s)
+{
+    memset(&s->cache, 0, sizeof s->cache);
+    s->cache.bank = -1;
+}
+
 /* The policy's mode for this configuration (src/raster/policy.h): a queue
    unless one thread draws at 1x, and self-sampling primitives drawn alone
    when the queue's rows are shared between threads. */
 static void set_mode(jbi_soft *s)
 {
+    /* A queue has just been flushed, leaving only the current palette
+       at slot zero. On returning to a queue, set_mode moves it back
+       there from anywhere in the smaller DRAW pool. */
+    reset_repeats(s);
+    s->policy.pool_size = s->queue ? JBI_SOFT_PALETTE_POOL : JBI_SOFT_DRAW_PALETTES;
+    assert(s->policy.pool_used <= s->policy.pool_size);
     jbi_policy_set_mode(&s->policy, s->queue != NULL ? JBI_SOFT_QUEUE_MAX : 0, s->threads > 1,
                         s->hvram != NULL);
 }
@@ -902,8 +925,7 @@ static int soft_depth(jbi_backend *b, int width)
     }
     jbi_free(&s->alloc, s->zplane);
     s->zplane = z;
-    if (s->scaled)
-        s->scaled->cache.bank = -1;
+    reset_repeats(s);
     s->zwin = width > 0 ? width : 0;
     s->zscale = s->scale;
     zbind(s);
@@ -995,8 +1017,6 @@ static int soft_configure(jbi_backend *b, int scale, int dither, int threads)
     s->scale = scale;
     s->threads = threads;
     s->dither = dither;
-    if (s->scaled)
-        s->scaled->cache.bank = -1;
     if (s->hvram != NULL && fresh) {
         for (i = 0; i < JBI_VRAM_W * scale; ++i)
             s->scaled->dither_col[i] = (uint8_t)((i / scale) & 3);

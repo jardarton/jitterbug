@@ -25,11 +25,10 @@
  *                   when nothing was queued (a flush asked for, or a pool
  *                   filled by primitives that draw nothing). Nothing
  *                   queued refers to the pool any more, and the cached
- *                   palette is kept at its start. Never without a queue
- *                   (mode, below), which has nothing to drain, but also
- *                   when a queue begins (jbi_policy_set_mode from no
- *                   queue), the DRAWs before it having taken slots
- *                   anywhere in the pool ("The pool").
+ *                   palette is kept at its start. In DRAW mode this can
+ *                   also happen after finish_draws or when a queue
+ *                   begins (jbi_policy_set_mode), the DRAWs before it
+ *                   having taken slots anywhere in the pool ("The pool").
  *   SNAPSHOT        copy the n entries of the CLUT at (x, y) out of the 1x
  *                   VRAM, as everything before it has left them, into pool
  *                   slots slot..slot + n - 1. The CLUT wraps at x = 1024:
@@ -77,11 +76,12 @@
  * jbi_tex_source.clut of a queued primitive points at its slot there. The
  * policy hands out slots in order. With a queue it reuses the pool after
  * every flush, keeping only the cached palette, moved to the start; a
- * load that does not fit flushes first. Without one (DRAW) it goes on
- * through the whole pool, flushes or not, so that each load's palette has
- * slots of its own for as long as the pool lasts, and only a load that
- * does not fit starts again at the pool's start (as after a rollback,
- * whose PALETTE_RESTORE puts the cached palette there): a sink that draws
+ * load that does not fit flushes first. Without one (DRAW) each load's
+ * palette has slots of its own until a load does not fit or the sink
+ * has explicitly finished all its DRAWs (finish_draws). A flush without
+ * that callback leaves the slots in use. On wrap the next load starts
+ * again at the pool's start. A rollback also puts the cached palette
+ * at the start (PALETTE_RESTORE). A sink that draws
  * each DRAW at once can ignore this, and one that holds a run of DRAWs to
  * draw them together (a GPU backend: src/vk/vk.c) can take a SNAPSHOT
  * ahead of the run it holds wherever the run writes none of its CLUT's

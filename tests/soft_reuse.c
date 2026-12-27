@@ -134,6 +134,71 @@ static void draw(jbi_backend *b, int top, int bits, int persp, int frame, int de
     b->flush(b);
 }
 
+/* Hold more than a DRAW pool's worth of distinct palettes at once.
+   Every column must keep the colour bound when it was submitted. */
+static int palettes(jbi_backend *b)
+{
+    enum { N = JBI_SOFT_DRAW_PALETTES / 256 + 3 };
+    jbi_prim p = {0};
+    uint16_t colours[256 * N], out[N];
+
+    for (int i = 0; i < N * 256; ++i)
+        colours[i] = (uint16_t)(1 + i / 256);
+    b->load(b, 768, 448, 256, N, colours, (jbi_mask){0, 0});
+    p.kind = JBI_PRIM_RECT;
+    p.flags = JBI_F_TEXTURED | JBI_F_RAW;
+    p.depth = 8;
+    p.tex.tpx = 640;
+    p.tex.clut_x = 768;
+    p.clip_x1 = N - 1;
+    p.clip_y1 = p.row1 = 31;
+    p.u.rect.w = 1;
+    p.u.rect.h = 32;
+    for (int i = 0; i < N; ++i) {
+        p.tex.clut_y = 448 + i;
+        p.u.rect.x = i;
+        b->submit(b, &p);
+    }
+    b->store(b, 0, 0, N, 1, out);
+    for (int i = 0; i < N; ++i)
+        if (out[i] != 1 + i)
+            return 1;
+    return 0;
+}
+
+/* Move the same textured triangle alternately onto and away from
+   its source. A hit at the second position must not suppress feedback
+   at the first one. Change modes with a cached palette as well. */
+static int feedback(jbi_backend *b, jbi_backend *ref, size_t bytes)
+{
+    jbi_soft *s = jbi_soft_from(b), *r = jbi_soft_from(ref);
+
+    if (palettes(b) || palettes(ref))
+        return 1;
+    for (int i = 0; i < 16; ++i) {
+        int top = i % 4 == 3 ? 0 : 240;
+        jbi_prim p = triangle(top, 8, 1);
+
+        if (i == 4 || i == 8) {
+            int n = i == 4 ? 2 : 1;
+            if (b->configure(b, n, 1, 1) != n || ref->configure(ref, n, 1, 1) != n)
+                return 1;
+        }
+        p.tex.tpx = 0;
+        p.clip_y1 = top + 190; /* draw directly, outside the layer buffer */
+        p.row1 = top + 177;
+        b->submit(b, &p);
+        ref->submit(ref, &p);
+        b->flush(b);
+        ref->flush(ref);
+        b->test->resolve(b);
+        ref->test->resolve(ref);
+        if (memcmp(s->vram, r->vram, bytes))
+            return 1;
+    }
+    return 0;
+}
+
 static int run(int n, int threads, int bits, int persp, int depth)
 {
     jbi_config cfg = {0};
@@ -179,14 +244,17 @@ static int run(int n, int threads, int bits, int persp, int depth)
         draw(b, top, bits, persp, frame, depth);
         draw(ref, top, bits, persp, frame, depth);
         if (frame == 2) {
-            jbi_repeat *slot = s->scaled->cache.entry;
-            if (!slot->saved || slot->partial != (n == 8)) {
-                fprintf(stderr, "unexpected snapshot at %dx\n", n);
+            jbi_repeat *slot = s->cache.entry;
+            if (!slot->saved || slot->partial != (n == 8 || n == 1)) {
+                fprintf(stderr, "unexpected snapshot at %dx, %d-bit, depth %d: "
+                                "saved %d, partial %d, rows %d\n",
+                        n, bits, depth, slot->saved, slot->partial, slot->rows);
                 failed = 1;
             }
         }
         b->test->resolve(b);
-        if (memcmp(s->vram, r->vram, plane) || memcmp(s->hvram, r->hvram, plane * n * n) ||
+        if (memcmp(s->vram, r->vram, plane) ||
+            (n > 1 && memcmp(s->hvram, r->hvram, plane * n * n)) ||
             (s->zplane && memcmp(s->zplane, r->zplane,
                                  (size_t)s->zwin * n * JBI_VRAM_H * n * sizeof(uint32_t)))) {
             fprintf(stderr, "mismatch at %dx, %d threads, %d-bit, perspective %d, frame %d\n", n,
@@ -195,6 +263,10 @@ static int run(int n, int threads, int bits, int persp, int depth)
             break;
         }
     }
+    if (!failed && n == 1 && bits == 8 && !depth && feedback(b, ref, plane)) {
+        fprintf(stderr, "1x palette wrap or feedback mismatch\n");
+        failed = 1;
+    }
     b->destroy(b);
     ref->destroy(ref);
     return failed;
@@ -202,6 +274,7 @@ static int run(int n, int threads, int bits, int persp, int depth)
 
 int main(void)
 {
-    return run(2, 1, 4, 0, 0) || run(3, 4, 8, 1, 0) || run(8, 4, 4, 1, 0) || run(2, 1, 8, 0, 1) ||
-           run(3, 4, 4, 1, 1);
+    return run(1, 1, 4, 0, 0) || run(1, 1, 8, 1, 0) || run(1, 1, 8, 0, 1) ||
+           run(1, 1, 4, 1, 1) || run(2, 1, 4, 0, 0) || run(3, 4, 8, 1, 0) ||
+           run(8, 4, 4, 1, 0) || run(2, 1, 8, 0, 1) || run(3, 4, 4, 1, 1);
 }

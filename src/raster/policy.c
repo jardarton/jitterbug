@@ -215,8 +215,8 @@ static void pool_restart(jbi_policy *pol)
 }
 
 /* The queue just drawn: its tiles forgotten, and the pool restarted.
-   Without a queue there is nothing to drain, and the pool goes on from
-   where it is (clut_use) until a queue begins (jbi_policy_set_mode). */
+   Without a queue the sink can still hold DRAWs unless it supplied
+   finish_draws and just finished them (jbi_policy_flush). */
 static void drained(jbi_policy *pol)
 {
     pol->queued = 0;
@@ -239,6 +239,10 @@ void jbi_policy_flush(jbi_policy *pol)
         emit(pol, &e);
     } else if (!pol->queue_max && pol->finish_draws) {
         pol->finish_draws(pol->user);
+        /* No DRAW still needs an older palette. Making room now keeps
+           a wrap from splitting the next run of layers. */
+        if (pol->pool_used > pol->pool_size / 2)
+            pool_restart(pol);
     }
     drained(pol);
 }
@@ -322,9 +326,9 @@ static int clut_misses(const jbi_policy *pol, const jbi_prim *p)
  * left it. Each load takes the next slots. Queued, a load that does not
  * fit flushes first. Drawn at once (no queue), nothing the policy holds
  * refers to the pool, but a sink that holds DRAWs to draw them together
- * (policy.h, "The pool") reads each one's slot later: loads go on through
- * the whole pool, every DRAW's palette in slots of its own, and only one
- * that does not fit starts again at the pool's start.
+ * (policy.h, "The pool") reads each one's slot later. Until those draws
+ * are finished, every load gets slots of its own. A load that wraps to
+ * the start must finish any DRAWs still using those slots first.
  */
 static int clut_use(jbi_policy *pol, const jbi_prim *p, int load)
 {

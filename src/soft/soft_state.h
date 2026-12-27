@@ -25,12 +25,15 @@ enum {
     /* Entries of the palette pool (soft.c, "The CLUT cache"): 256 8-bit
        or 4096 4-bit palettes, 128 KB. */
     JBI_SOFT_PALETTE_POOL = 65536,
+    /* With no queue the back of this allocation can hold shaded spans. */
+    JBI_SOFT_DRAW_PALETTES = 4096,
     /* Primitives the queue holds before it is drawn. */
     JBI_SOFT_QUEUE_MAX = 8192,
     JBI_SOFT_LAYERS = 64,
 };
 
 _Static_assert((int)JBI_SOFT_PALETTE_POOL >= (int)JBI_POLICY_POOL_MIN, "the policy's smallest pool");
+_Static_assert((int)JBI_SOFT_DRAW_PALETTES >= (int)JBI_POLICY_POOL_MIN, "DRAW palette capacity");
 
 typedef struct {
     uint16_t *pixels;
@@ -43,9 +46,9 @@ typedef struct {
     uint16_t palette[256]; /* the cached palette (the policy keeps the rest) */
 } jbi_soft_checkpoint;
 
-/* Large, repeated triangles (reuse.c). The pixel rows themselves
-   borrow an idle queue bank. A worker only receives the spans to
-   save after drawing or to copy back in place of drawing. */
+/* Large, repeated triangles (reuse.c). Pixel rows borrow an idle
+   queue bank or space at the end of the palette pool. A worker only
+   receives the spans to save after drawing or to copy back in place. */
 enum { JBI_SOFT_REPEATS = 4 };
 typedef struct {
     jbi_prim key;
@@ -57,6 +60,7 @@ typedef struct {
 typedef struct {
     jbi_repeat entry[JBI_SOFT_REPEATS];
     int bank;
+    int recent, victim; /* DRAW mode: next key and next image to replace */
 } jbi_repeat_cache;
 
 typedef struct {
@@ -81,7 +85,6 @@ typedef struct {
        is reused by the policy after every flush. */
     uint16_t palette[JBI_SOFT_RUNS * JBI_SOFT_COLOURS];
     uint16_t slot[JBI_SOFT_RING];
-    jbi_repeat_cache cache;
 } jbi_soft_scaled;
 
 struct jbi_soft {
@@ -115,6 +118,7 @@ struct jbi_soft {
     /* The palette pool, JBI_SOFT_PALETTE_POOL entries: the policy's slots,
        into which queued primitives point (jbi_tex_source.clut). */
     uint16_t *palettes;
+    jbi_repeat_cache cache;
 
     /* Rasterising workers beyond the caller, created on demand. */
     jbi_pool *pool;
@@ -166,7 +170,8 @@ void jbi_soft_zfar_1x(jbi_soft *s, int x, int y);
  */
 uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y);
 
-/* reuse.c: selected draws in an independent scaled pass. */
+/* reuse.c: selected draws at 1x or in an independent scaled pass. */
+int jbi_soft_repeat_1x(jbi_soft *s, const jbi_rows *rows, const jbi_prim *p);
 int jbi_soft_repeats(jbi_soft *s, int start, int count, jbi_repeat_job *jobs);
 void jbi_soft_repeat(const jbi_soft *s, const jbi_rows *rows, const jbi_prim *p,
                      const jbi_repeat_job *job);

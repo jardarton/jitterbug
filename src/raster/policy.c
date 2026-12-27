@@ -11,15 +11,21 @@
 /* ------------------------------------------------------------------------ */
 /* Tiles */
 
-static uint32_t col_mask(int x0, int x1) /* tile columns x0..x1, inclusive */
+/* Columns of w pixels from x, with 0 <= x < 1024 and 1 <= w <= 1024.
+   On a wrap the two ends of the row are both included. */
+static uint32_t columns(int x, int w)
 {
-    uint32_t hi = x1 >= JBI_TILE_COLS - 1 ? ~0u : (1u << (x1 + 1)) - 1;
-    return hi & ~((1u << x0) - 1);
+    int first = x >> JBI_TILE_SHIFT;
+    int last = (x + w - 1) >> JBI_TILE_SHIFT;
+    uint32_t lo = UINT32_MAX << first;
+    uint32_t hi = UINT32_MAX >> (JBI_TILE_COLS - 1 - (last & (JBI_TILE_COLS - 1)));
+
+    return last < JBI_TILE_COLS ? lo & hi : lo | hi;
 }
 
 void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h)
 {
-    int x0, x1, y0, y1, r;
+    int y0, y1, r;
     uint32_t m;
 
     if (w <= 0 || h <= 0)
@@ -30,21 +36,11 @@ void jbi_tiles_mark(jbi_tiles *t, int x, int y, int w, int h)
         y = 0, h = JBI_VRAM_H;
     x &= JBI_VRAM_W - 1;
     y &= JBI_VRAM_H - 1;
-    if (x + w > JBI_VRAM_W) {
-        jbi_tiles_mark(t, 0, y, x + w - JBI_VRAM_W, h);
-        w = JBI_VRAM_W - x;
-    }
-    if (y + h > JBI_VRAM_H) {
-        jbi_tiles_mark(t, x, 0, w, y + h - JBI_VRAM_H);
-        h = JBI_VRAM_H - y;
-    }
-    x0 = x >> JBI_TILE_SHIFT;
-    x1 = (x + w - 1) >> JBI_TILE_SHIFT;
     y0 = y >> JBI_TILE_SHIFT;
     y1 = (y + h - 1) >> JBI_TILE_SHIFT;
-    m = col_mask(x0, x1);
+    m = columns(x, w);
     for (r = y0; r <= y1; ++r)
-        t->row[r] |= m;
+        t->row[r & (JBI_TILE_ROWS - 1)] |= m;
 }
 
 static int rect_meets(const jbi_tiles *t, int x, int y, int w, int h)

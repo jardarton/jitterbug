@@ -933,6 +933,24 @@ static void test_draw_pool(void)
 static void test_wrap(void)
 {
     jbi_policy pol;
+    jbi_tiles tiles = {{0}};
+
+    jbi_tiles_mark(&tiles, -1, -1, 33, 33);
+    jbi_tiles_mark(&tiles, 64, 64, 0, 16);
+    jbi_tiles_mark(&tiles, 64, 64, 16, 0);
+    add_tiles("", &tiles);
+    expect("negative origin and empty marks", "{0,0 31,0 0,15 31,15}");
+
+    /* Both ends land in the starting tile after crossing each edge.
+       Every tile has at least one pixel inside the rectangle. */
+    memset(&tiles, 0, sizeof tiles);
+    jbi_tiles_mark(&tiles, 18, 18, JBI_VRAM_W - 2, JBI_VRAM_H - 2);
+    for (int r = 0; r < JBI_TILE_ROWS; ++r) {
+        if (tiles.row[r] != UINT32_MAX) {
+            ++failures;
+            printf("FAIL wrapped rectangle missed tiles on row %d\n", r);
+        }
+    }
 
     init(&pol, QUEUE, 1, 0, 1, POOL);
     submit(&pol, sprite(512, 256, 16, 16, 8, 64, 0, 960, 400));

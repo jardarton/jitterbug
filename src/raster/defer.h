@@ -18,17 +18,14 @@
 #include <assert.h>
 #include <string.h>
 
+#include "raster/cover.h"
 #include "raster/policy.h"
 
 enum { JBI_LOW_RUNS = 16 };
 
 typedef struct {
-    int x0, y0, x1, y1; /* every write in [x0,x1) x [y0,y1) */
-} jbi_low_box;
-
-typedef struct {
     jbi_tiles reads, writes;
-    jbi_low_box box;
+    jbi_draw_box box;
     int count, bank; /* primitives and the bank of saved palettes */
 } jbi_low_run;
 
@@ -37,47 +34,20 @@ typedef struct {
     int runs, kept, next; /* run count, primitive count and next palette bank */
 } jbi_low_history;
 
-/* Use the clip window for ordinary primitives. A wrapping fill
-   makes its run ineligible (a bound beyond the VRAM). */
-static inline void jbi_low_include(jbi_low_box *box, const jbi_prim *p, int first)
-{
-    int l = p->clip_x0, r = p->clip_x1 + 1, t = p->clip_y0, b = p->clip_y1 + 1;
-
-    if (p->kind == JBI_PRIM_FILL) {
-        l = p->u.fill.x;
-        t = p->u.fill.y;
-        r = l + p->u.fill.w;
-        b = t + p->u.fill.h;
-    }
-    if (first || l < box->x0)
-        box->x0 = l;
-    if (first || t < box->y0)
-        box->y0 = t;
-    if (first || r > box->x1)
-        box->x1 = r;
-    if (first || b > box->y1)
-        box->y1 = b;
-}
-
-static inline int jbi_low_inside(const jbi_low_box *box)
-{
-    return box->x0 >= 0 && box->y0 >= 0 && box->x1 <= JBI_VRAM_W && box->y1 <= JBI_VRAM_H;
-}
-
 /* Only at a leading, unconditional fill. Pixel containment matters:
    one untouched column may share a tile with the replacement. */
 static inline void jbi_low_replace(jbi_low_history *h, const jbi_prim *p)
 {
-    jbi_low_box fill;
+    jbi_draw_box fill;
     int n = 0;
 
     if (p->kind != JBI_PRIM_FILL)
         return;
-    jbi_low_include(&fill, p, 1);
-    if (!jbi_low_inside(&fill))
+    jbi_box_include(&fill, p, 1);
+    if (!jbi_box_inside(&fill))
         return;
     while (n < h->runs) {
-        const jbi_low_box *b = &h->run[n].box;
+        const jbi_draw_box *b = &h->run[n].box;
 
         if (b->x0 < fill.x0 || b->y0 < fill.y0 || b->x1 > fill.x1 || b->y1 > fill.y1)
             break;
@@ -112,7 +82,7 @@ static inline int jbi_low_touches(const jbi_low_history *h, int x, int y, int w,
 
 /* Only the oldest runs leave, so the next bank is free whenever
    there is room for a run. The backend has already saved its palettes. */
-static inline void jbi_low_append(jbi_low_history *h, const jbi_low_box *box,
+static inline void jbi_low_append(jbi_low_history *h, const jbi_draw_box *box,
                                   const jbi_policy *pol, int count, int banks)
 {
     jbi_low_run *g;

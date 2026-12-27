@@ -1605,7 +1605,7 @@ void jbi_vk_hold(jbi_vk *s, const jbi_prim *p, int slot)
     q = pending(s) + ((l->head + l->queued) & (PENDING_MAX - 1));
     q->p = *p;
     q->slot = slot;
-    jbi_low_include(&l->box, p, l->queued == 0);
+    jbi_box_include(&l->box, p, l->queued == 0);
     if (slot >= 0) {
         int end = slot + (p->depth == 4 ? 16 : 256);
 
@@ -1684,7 +1684,7 @@ void jbi_vk_release_high(jbi_vk *s)
 
     if (h->kept)
         jbi_low_replace(h, &q[l->head].p);
-    if (!jbi_low_inside(&l->box) || jbi_tiles_meet(&s->policy.reads, &s->policy.dirty) ||
+    if (!jbi_box_inside(&l->box) || jbi_tiles_meet(&s->policy.reads, &s->policy.dirty) ||
         (uint64_t)l->colours * JBI_VK_WORK_MOVE > s->batch_work) {
         /* This includes self-sampling on one thread. Preserve the
            original per-primitive order of both passes, serial flags

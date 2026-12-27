@@ -831,6 +831,11 @@ jb_seed_test(checkpoint checkpoint.c)
 target_link_libraries(test_checkpoint PRIVATE jb_test_backend)
 list(APPEND _jb_backend_tests checkpoint)
 
+# Replacement of earlier draws must preserve colour, mask and depth.
+jb_seed_test(coverage coverage.c)
+target_link_libraries(test_coverage PRIVATE jb_test_backend)
+list(APPEND _jb_backend_tests coverage)
+
 # pool_ordered: the worker pool's ordered job (src/soft/workers.h) on its
 # own: thousands of small and large jobs, some stopped by a merge, with
 # ordinary jobs between them; every item computed once and merged once in

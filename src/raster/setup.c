@@ -195,12 +195,6 @@ static inline i64 ceil_div64(i64 n, i64 d) /* d > 0 */
     return -floor_div64(-n, d);
 }
 
-static int too_far(const jbi_vertex *a, const jbi_vertex *b)
-{
-    int dx = a->x - b->x, dy = a->y - b->y;
-    return dx > 1023 || dx < -1023 || dy > 511 || dy < -511;
-}
-
 /* The draw state every record starts with. textured: the texture source
    and depth are the primitive's (else none). The bounds and mode are the
    builder's. */
@@ -351,7 +345,7 @@ int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps)
 
     if (flags & JBI_F_NO_1X)
         return 0; /* drawn in the scaled pass only (prim.h) */
-    if (too_far(&v[0], &v[1]) || too_far(&v[1], &v[2]) || too_far(&v[2], &v[0]))
+    if (jbi_too_far(&v[0], &v[1]) || jbi_too_far(&v[1], &v[2]) || jbi_too_far(&v[2], &v[0]))
         return 0;
     area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
     if (area == 0)
@@ -560,7 +554,7 @@ int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps)
 
     if (flags & JBI_F_NO_SCALED)
         return 0; /* drawn in the 1x pass only (prim.h) */
-    if (too_far(&v[0], &v[1]) || too_far(&v[1], &v[2]) || too_far(&v[2], &v[0]))
+    if (jbi_too_far(&v[0], &v[1]) || jbi_too_far(&v[1], &v[2]) || jbi_too_far(&v[2], &v[0]))
         return 0;
     for (i = 0; i < 3; ++i) {
         X[i] = (i64)p->u.tri.qx[i] * n;

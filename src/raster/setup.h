@@ -302,6 +302,12 @@ typedef struct jbi_pass {
     const uint16_t *palettes; /* the palette pool jbi_tex_source.clut is in */
 } jbi_pass;
 
+static inline int jbi_too_far(const jbi_vertex *a, const jbi_vertex *b)
+{
+    int dx = a->x - b->x, dy = a->y - b->y;
+    return dx > 1023 || dx < -1023 || dy > 511 || dy < -511;
+}
+
 int jbi_rec_tri(jbi_tri_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_htri(jbi_htri_rec *r, const jbi_prim *p, const jbi_pass *ps);
 int jbi_rec_rect(jbi_rect_rec *r, const jbi_prim *p, const jbi_pass *ps);

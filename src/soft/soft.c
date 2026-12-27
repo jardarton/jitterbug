@@ -438,11 +438,11 @@ void jbi_soft_low_access(jbi_soft *s, int x, int y, int w, int h, int write)
 
 /* Copy only the palettes needed to draw the kept commands.
    Match by value: even two loads at the same address can differ. */
-static int keep_low(jbi_soft *s)
+static int keep_low(jbi_soft *s, int *candidates)
 {
     jbi_soft_scaled *a = s->scaled;
     int slot = a->low.next;
-    jbi_low_box box = {0};
+    jbi_draw_box box = {0};
     uint16_t *colours = a->palette + slot * JBI_SOFT_COLOURS;
     const uint16_t *last[128] = {0};
     int used = 0;
@@ -450,7 +450,8 @@ static int keep_low(jbi_soft *s)
     for (int i = 0; i < s->queued; ++i) {
         const jbi_prim *p = entry(s, s->head + i);
 
-        jbi_low_include(&box, p, i == 0);
+        if (jbi_box_include(&box, p, i == 0))
+            *candidates = i + 1;
         if (p->tex.clut) {
             /* A direct-mapped hint per size, indexed by the VRAM
                address. A collision can only cost an extra copy. */
@@ -465,20 +466,91 @@ static int keep_low(jbi_soft *s)
                 last[id] = colours + used;
                 used += n;
             }
-            a->slot[(s->head + i) & (JBI_SOFT_RING - 1)] =
-                (uint16_t)(last[id] - a->palette);
+            a->slot[(s->head + i) & (JBI_SOFT_RING - 1)] = (uint16_t)(last[id] - a->palette);
         }
     }
     /* Commit only now. A failed reservation touched no live
        command, palette or run. */
-    if (!jbi_low_inside(&box))
+    if (!jbi_box_inside(&box))
         return 0;
     jbi_low_append(&a->low, &box, &s->policy, s->queued, JBI_SOFT_RUNS);
     return 1;
 }
 
+/* A textured primitive can only replace previous pixels if every
+   possible texel is opaque. Test the complete palette, or all the
+   direct colours its texture window can select. Bit 15 signals
+   blending only when the primitive requests it. */
+static int opaque_texels(const jbi_soft *s, const jbi_prim *p, int n, int *budget,
+                         const jbi_prim *checked)
+{
+    const jbi_tex_source *t = &p->tex;
+    int semi = p->flags & JBI_F_SEMI;
+    const uint16_t *pixels = n == 1 ? s->vram : s->hvram;
+    unsigned bad = 0;
+    jbi_draw_box tex;
+    int words;
+
+    if (!(p->flags & JBI_F_TEXTURED))
+        return 1;
+    if (p->depth == 4 || p->depth == 8) {
+        if (!t->clut)
+            return 0;
+        for (int i = 0; i < (1 << p->depth); ++i)
+            bad |= !t->clut[i] || (semi && (t->clut[i] & 0x8000));
+        return !bad;
+    }
+    if (p->depth != 15 || !jbi_direct_box(&tex, t))
+        return 0;
+    /* Usually both halves of a quad use the same window. */
+    if (checked && (checked->flags & JBI_F_TEXTURED) && checked->depth == 15 &&
+        (!semi || (checked->flags & JBI_F_SEMI))) {
+        jbi_draw_box other;
+
+        if (jbi_direct_box(&other, &checked->tex) && tex.x0 >= other.x0 && tex.y0 >= other.y0 &&
+            tex.x1 <= other.x1 && tex.y1 <= other.y1)
+            return 1;
+    }
+    words = (tex.x1 - tex.x0) * (tex.y1 - tex.y0);
+    if (words > *budget)
+        return 0;
+    *budget -= words;
+    for (int j = tex.y0 * n; j < tex.y1 * n; ++j) {
+        const uint16_t *row = pixels + (size_t)j * JBI_VRAM_W * n;
+        for (int i = tex.x0 * n; i < tex.x1 * n; ++i)
+            bad |= !row[i] || (semi && (row[i] & 0x8000));
+        if (bad)
+            return 0;
+    }
+    return 1;
+}
+
+/* Search backwards for an unconditional replacement of this
+   pass. The policy has excluded reads of any of the run's writes,
+   including feedback within a draw. A primitive's CLUT is already
+   saved, so skipping its pixels has no effect on palette state.
+   At most two boxfuls of direct colours are inspected. */
+static int hidden_prefix(const jbi_soft *s, const jbi_draw_box *box, int start, int count, int n,
+                         int depth)
+{
+    int budget = 2 * (box->x1 - box->x0) * (box->y1 - box->y0);
+
+    for (int i = count - 1; i > 0; --i) {
+        const jbi_prim *q = entry(s, start + i);
+        const jbi_prim *p = i > 1 ? entry(s, start + i - 1) : NULL;
+        int covered = jbi_cover_count(p, q, box, n, depth);
+
+        if (covered && opaque_texels(s, q, n, &budget, NULL) &&
+            (covered == 1 || opaque_texels(s, p, n, &budget, q)))
+            return i + 1 - covered;
+    }
+    return 0;
+}
+
 static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
 {
+    int skip = 0, candidates = 0;
+
     assert(s->queued == e->count);
     save_tiles(s, e->tiles, e->tiles_1x);
     if (s->scaled && s->scaled->low.kept)
@@ -492,15 +564,30 @@ static void run_queue(jbi_soft *s, const jbi_policy_event *e, int bands)
 
         if (h->runs == JBI_SOFT_RUNS || jbi_low_conflicts(h, &s->policy.reads, e->tiles))
             finish_low(s);
-        if (keep_low(s)) {
-            dispatch(s, s->head, s->queued, bands, HIGH);
+        if (keep_low(s, &candidates)) {
+            const jbi_draw_box *box = &h->run[h->runs - 1].box;
+
+            if (candidates > 1)
+                skip =
+                    hidden_prefix(s, box, s->head, candidates, s->scale, s->hires.zplane != NULL);
+
+            dispatch(s, s->head + skip, s->queued - skip, bands, HIGH);
             s->head = (s->head + s->queued) & (JBI_SOFT_RING - 1);
             s->queued = 0;
             return;
         }
     }
     finish_low(s);
-    dispatch(s, s->head, s->queued, bands, e->fills_only_1x ? FILLS : BOTH);
+    if (!s->scaled && s->queued > 1 && !jbi_tiles_meet(&s->policy.reads, e->tiles)) {
+        jbi_draw_box box = {0};
+
+        for (int i = 0; i < s->queued; ++i)
+            if (jbi_box_include(&box, s->queue + i, i == 0))
+                candidates = i + 1;
+        if (candidates > 1 && jbi_box_inside(&box))
+            skip = hidden_prefix(s, &box, 0, candidates, 1, s->target.zplane != NULL);
+    }
+    dispatch(s, s->head + skip, s->queued - skip, bands, e->fills_only_1x ? FILLS : BOTH);
     s->queued = 0;
 }
 

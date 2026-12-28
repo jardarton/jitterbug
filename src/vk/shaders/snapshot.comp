@@ -16,6 +16,7 @@
 // them so), and none writes what any reads (VRAM), so the workgroups'
 // order is free.
 
+#define JB_VRAM_READONLY
 #include "vram.glsl"
 #include "bindings.glsl"
 

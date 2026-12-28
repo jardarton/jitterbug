@@ -7,6 +7,7 @@
 // scaled row Y and works out each half's 1x pixel by itself (at an odd N
 // the two may come from different 1x pixels).
 
+#define JB_VRAM_READONLY
 #include "vram.glsl"
 #include "bindings.glsl"
 

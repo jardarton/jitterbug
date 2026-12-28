@@ -17,6 +17,7 @@
 // from word pc.at, rows (w + 1) / 2 words apart; invocation (k, j) owns
 // word k of row j.
 
+#define JB_HVRAM_READONLY
 #include "vram.glsl"
 #include "bindings.glsl"
 #include "scratch.glsl"

@@ -4,15 +4,22 @@
 // JBI_VK_SCRATCH_AT, which checks it), 1 MiB: the serial copy's row and a
 // scaled store's averaged pixels. No dispatch both reads palettes and
 // uses scratch, and the barrier before every command orders the two.
-// Coherent, so that the serial copy's workgroup sees its own writes.
+// Coherent only in the serial copy (copy_rows.comp: JB_COHERENT_BUFFERS),
+// whose workgroup reads back its own writes after memoryBarrierBuffer().
+#ifdef JB_COHERENT_BUFFERS
 layout(set = 0, binding = 1, std430) coherent buffer PoolScratch { uint pool_words[]; };
+#else
+layout(set = 0, binding = 1, std430) writeonly buffer PoolScratch { uint pool_words[]; };
+#endif
 
 #define SCRATCH_WORD 33024u
 
+#ifdef JB_COHERENT_BUFFERS
 uint scratch_get(uint i)
 {
     return pool_words[SCRATCH_WORD + i];
 }
+#endif
 
 void scratch_set(uint i, uint word)
 {

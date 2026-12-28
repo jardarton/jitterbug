@@ -49,6 +49,9 @@
 // no 64-bit division (divide.glsl's floor_div_est, persp.glsl), which a
 // device makes a long run of 32-bit steps.
 
+#ifdef JB_SCALED
+#define JB_VRAM_READONLY
+#endif
 #include "wide.glsl"
 #include "vram.glsl"
 #include "bindings.glsl"

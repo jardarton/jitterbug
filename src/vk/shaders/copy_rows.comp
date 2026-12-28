@@ -10,6 +10,7 @@
 // as in copy.comp), and make those writes visible to the whole workgroup
 // before the next row is read.
 
+#define JB_COHERENT_BUFFERS
 #include "vram.glsl"
 #include "bindings.glsl"
 #include "scratch.glsl"

@@ -37,6 +37,9 @@
  */
 #if !defined(JBI_NO_THREADS) && !defined(_WIN32)
 #define _GNU_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #endif
 #include "soft/workers.h"
 
@@ -507,6 +510,13 @@ static inline void cpu_relax(void)
 {
 #if defined(__x86_64__) || defined(__i386__)
     __builtin_ia32_pause();
+#elif defined(__aarch64__) && defined(__APPLE__)
+    /* Apple Silicon executes `yield` as a 1-cycle no-op; `isb` pauses the
+       pipeline (~8 ns on M4, matching x86 `pause`) and avoids hot speculative
+       loads while spinning. */
+    __asm__ __volatile__("isb" ::: "memory");
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield" ::: "memory");
 #endif
 }
 
@@ -687,24 +697,49 @@ void jbi_pool_destroy(jbi_pool *p)
 
 int jbi_pool_grow(jbi_pool *p, int count)
 {
+#ifdef __APPLE__
+    pthread_attr_t attr;
+    int have_attr = 0;
+#endif
+
     if (count > JBI_POOL_MAX) {
         count = JBI_POOL_MAX;
     }
     if (count <= p->count) {
         return count < 1 ? 1 : count;
     }
+#ifdef __APPLE__
+    /* Inherit the caller's QoS class (e.g. QOS_CLASS_USER_INTERACTIVE on
+       iOS/macOS render threads) so worker threads are scheduled alongside
+       the caller on performance cores rather than straggling on E-cores. */
+    if (pthread_attr_init(&attr) == 0) {
+        qos_class_t qos = qos_class_self();
+
+        if (qos != QOS_CLASS_UNSPECIFIED)
+            (void)pthread_attr_set_qos_class_np(&attr, qos, 0);
+        have_attr = 1;
+    }
+#endif
     for (int i = p->count; i < count; ++i) {
         Worker *w = &p->workers[i];
 
         w->pool = p;
         w->index = i;
         w->start_generation = atomic_load_explicit(&p->generation, memory_order_relaxed);
+#ifdef __APPLE__
+        if (pthread_create(&p->threads[i], have_attr ? &attr : NULL, worker_main, w) != 0) {
+#else
         if (pthread_create(&p->threads[i], NULL, worker_main, w) != 0) {
+#endif
             count = i;
             break;
         }
         p->count = i + 1;
     }
+#ifdef __APPLE__
+    if (have_attr)
+        pthread_attr_destroy(&attr);
+#endif
     return p->count < count ? p->count : count;
 }
 

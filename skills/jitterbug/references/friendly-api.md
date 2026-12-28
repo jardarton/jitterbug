@@ -417,6 +417,7 @@ All switches change on a live context without recreating it:
 | `jb_set_perspective_correct(jb, on)` | `perspective_correct` | `0` | Perspective texturing: 1x VRAM at 1x, scaled plane only above 1x (`jb_end_frame`). |
 | `jb_set_dither(jb, on)` | — | `0` | 4x4 PS1 dithering on 1x VRAM only (`jb_end_frame`). |
 | `jb_set_clut_cache(jb, on)` | `clut_cache_off` | on (`0`) | Hardware CLUT cache emulation (`jb_end_frame`). |
+| `jb_set_exact_1x(jb, on)` | — | `1` | Above 1x, turn off to skip the separate 1x pass for non-fill primitives. Averaging scaled pixels on demand can change VRAM read-back, indexed textures, palettes and 24-bit display. |
 | `jb_set_widescreen(jb, on)` | `widescreen` | `0` | Needs `cfg.widescreen = 1` at creation (else `UNSUPPORTED`). Frames draw at the new width from the next `jb_begin_frame`; the display takes it at that frame's `jb_end_frame` (at once before the first frame). An explicit `GP1(08h)` mode keeps its own size. |
 | `jb_set_geometry(jb, mode)` | `geometry` | `JB_GEOMETRY_GTE` | `JB_GEOMETRY_GTE` or `JB_GEOMETRY_FLOAT` (per 3D draw at call time). |
 | `jb_set_frame_alpha(jb, mode)` | `frame_alpha` | `JB_FRAME_ALPHA_OPAQUE` | `OPAQUE` or `MASK`; applies on next `jb_frame`. |

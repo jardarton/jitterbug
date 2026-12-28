@@ -103,8 +103,8 @@ extern "C" {
 
 /* The version. The build reads it from here. No ABI promise before 1.0. */
 #define JB_VERSION_MAJOR 0
-#define JB_VERSION_MINOR 99
-#define JB_VERSION_PATCH 1
+#define JB_VERSION_MINOR 100
+#define JB_VERSION_PATCH 0
 
 #define JB_VERSION_NUMBER(major, minor, patch) (((major) << 16) | ((minor) << 8) | (patch))
 #define JB_VERSION JB_VERSION_NUMBER(JB_VERSION_MAJOR, JB_VERSION_MINOR, JB_VERSION_PATCH)
@@ -263,11 +263,12 @@ typedef struct jb_config {
     /*
      * Internal resolution: 0 or 1 draws at the console's 1x; 2 to 8 draws
      * every primitive again at that multiple, and jb_frame shows that
-     * picture. The 1x VRAM is still drawn at any scale, by the same
+     * picture. By default the 1x VRAM is drawn at any scale by the same
      * integer path a 1x context uses, so everything read back (GPUREAD)
      * and every 4- and 8-bit texture and palette is what a 1x context
      * would hold (docs/conformance.md says how far that path is checked
-     * against a console). Negative is
+     * against a console). See jb_set_exact_1x for the option to skip
+     * that pass above 1x and average scaled pixels on demand. Negative is
      * JB_ERROR_INVALID_ARGUMENT; above 8 is JB_ERROR_UNSUPPORTED.
      */
     int scale;
@@ -301,7 +302,8 @@ typedef struct jb_config {
      * to the 1x pixel grid (no vertex jitter). The match is by position
      * alone: a vertex the program placed itself on such a pixel moves by
      * up to a pixel too. Rectangles keep their integer positions; at 1x
-     * nothing changes, and the 1x VRAM stays the console's at every scale.
+     * nothing changes. Above 1x the separate exact 1x pass ignores this
+     * option. With jb_set_exact_1x(jb, 0), read-back can reflect it.
      * Call jb_gte_begin_frame before each frame's projections. 0 (the
      * default) is the console.
      */
@@ -312,9 +314,10 @@ typedef struct jb_config {
      * precise_vertices, which need not be on) is textured with their
      * depths, perspective-correctly, rather than affinely as the console
      * does (no texture wobble); a quad is its two triangles. Other textured
-     * triangles stay affine. Above 1x only the scaled picture changes and
-     * the 1x VRAM stays the console's; at 1x the 1x VRAM is drawn this way
-     * and is no longer the console's. 0 (the default) is the console.
+     * triangles stay affine. Above 1x the separate exact 1x pass stays
+     * affine. With jb_set_exact_1x(jb, 0), read-back can reflect the
+     * scaled picture's perspective correction. At 1x this option changes
+     * the 1x VRAM directly. 0 (the default) is the console.
      *
      * These two options are the only console-level drawing that uses
      * floating point, and only to record the GTE's unrounded projections
@@ -647,7 +650,9 @@ JB_API const char *JB_CALL jb_error_string(const jb_context *jb);
  * console level, 2D draws, billboards or 3D lines. It is no part of the
  * console's state: jb_set_scale and GP1(00h) leave it as it is.
  *
- * What each drawing switch changes, by scale:
+ * What each drawing switch changes, by scale, with exact 1x on (the
+ * default). With it off above 1x, changes to the scaled picture can also
+ * affect later reads of the 1x VRAM (jb_set_exact_1x above).
  *   option               at 1x                        above 1x
  *   precise vertices     nothing                      the scaled picture:
  *                                                     polygons and lines
@@ -860,8 +865,9 @@ JB_API jb_result JB_CALL jb_vram_load(jb_context *jb, int x, int y, int w, int h
  * GP0(C0h) and its GPUREAD words in one call: the w x h pixels (w 1..1024,
  * h 1..512) of the rectangle at (x, y) into pixels, rows top to bottom
  * with no padding, once everything sent before is drawn. They are the 1x
- * VRAM's, the console's at any scale. What jb_gpuread returns, and
- * GPUSTAT, are not affected.
+ * VRAM's, including pixels averaged from the scaled picture where
+ * jb_set_exact_1x(jb, 0) was active. What jb_gpuread returns, and GPUSTAT,
+ * are not affected.
  * Errors: jb or pixels NULL, an argument out of range.
  */
 JB_API jb_result JB_CALL jb_vram_read(jb_context *jb, int x, int y, int w, int h,
@@ -1848,8 +1854,10 @@ JB_API jb_result JB_CALL jb_png_write(const char *path, const uint8_t *rgba, int
  *   0..1023, y 0..511 of VRAM.
  * JB_GP1_DISPLAY_MODE(w, h): 08h for one of the console's sizes: w 256,
  *   320, 368, 512 or 640 (any other w gives 256's code), h 240 or 480
- *   (480 sets the vertical resolution and interlace bits; any other h
- *   gives 240). OR in JB_GP1_MODE_24BIT for 24-bit pixels.
+ *   (480 sets the vertical resolution and interlace bits, any other h
+ *   clears them). The actual height follows GP1(07h). For a 256-line
+ *   range use h 240 for 256 lines or 480 for 512 lines. OR in
+ *   JB_GP1_MODE_24BIT for 24-bit pixels.
  */
 #define JB_GP1_RESET 0x00000000u
 #define JB_GP1_RESET_COMMANDS 0x01000000u
@@ -2324,8 +2332,8 @@ JB_API jb_result JB_CALL jb_texture_load(jb_context *jb, const char *path, jb_te
  *     (by up to half a texel). (Where depths are known, as for 3D
  *     drawing, new vertices also carry their attributes interpolated
  *     perspective-correctly, which the scaled picture uses when
- *     perspective_correct is on at jb_end_frame; the 1x VRAM above 1x
- *     always gets the linear ones.) No pixel of one primitive is drawn
+ *     perspective_correct is on at jb_end_frame. The separate exact 1x
+ *     pass uses the linear ones.) No pixel of one primitive is drawn
  *     twice, unless its own triangles overlap: a crossed or concave quad
  *     whose two triangles overlap draws twice where they do, as
  *     jb_prim_poly draws it. Pieces leave no gaps, also where separate
@@ -2821,7 +2829,7 @@ JB_API jb_result JB_CALL jb_set_fog(jb_context *jb, uint32_t color, float start,
  *     times a power of two), or the GTE's own result (to 1/256 of its
  *     16.16 sum) where that is more than a pixel away or the GTE
  *     saturated.
- *   - With subpixel 0 (and in the 1x VRAM always), at whole 1x pixels:
+ *   - With subpixel 0 (and in the separate exact 1x pass), at whole 1x pixels:
  *     on the float path the floor of that rounded position, so geometry
  *     lies from 1/512 of a 1x pixel right of and below the projection to
  *     one 1x pixel (scale frame pixels) left of and above it; on the GTE

@@ -1434,8 +1434,8 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
     -DOBJDUMP=${CMAKE_OBJDUMP} -DSYMBOLS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug.symbols
     -P ${CMAKE_CURRENT_SOURCE_DIR}/exports.cmake)
   # jitterbug_vk exports the functions of include/jitterbug_vk.h alone
-  # (jb_vulkan, jb_vulkan_devices, jb_vulkan_context_device) and holds no
-  # writable data either: its function tables are each backend's own.
+  # (jb_vulkan, jb_vulkan_devices, jb_vulkan_context_device and
+  # jb_vulkan_pipeline_cache) and holds no writable data either.
   # And it has no fault hook (jbi_vk_faulted), which only
   # jitterbug_vk_faults, the tests' build, has. Shared, it imports from
   # jitterbug what abi/jitterbug_vk.imports lists and nothing else.
@@ -1443,7 +1443,7 @@ if(NOT EMSCRIPTEN AND NOT MSVC)
     get_target_property(_jb_vk_type jitterbug_vk TYPE)
     add_test(NAME exports_vk COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:jitterbug_vk>
       -DTYPE=${_jb_vk_type} -DNM=${CMAKE_NM}
-      -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug_vk.h -DMACRO=JB_VK_API -DMIN=3
+      -DHEADER=${PROJECT_SOURCE_DIR}/include/jitterbug_vk.h -DMACRO=JB_VK_API -DMIN=4
       -DABSENT=jbi_vk_faulted -DSANITIZED=${JB_SANITIZE} -DOBJDUMP=${CMAKE_OBJDUMP}
       -DSYMBOLS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug_vk.symbols
       -DIMPORTS=${CMAKE_CURRENT_SOURCE_DIR}/abi/jitterbug_vk.imports

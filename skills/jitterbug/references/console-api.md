@@ -33,7 +33,10 @@ display yourself:
   `JB_GP1_RESET_COMMANDS` (`01h`), `JB_GP1_ACK_IRQ` (`02h`),
   `JB_GP1_DISPLAY_ENABLE(on)` (`03h`), `JB_GP1_DMA(dir)` (`04h`),
   `JB_GP1_DISPLAY_AREA(x, y)` (`05h`), `JB_GP1_DISPLAY_MODE(w, h)` (`08h`,
-  OR `JB_GP1_MODE_24BIT` for 24-bit scanout).
+  OR `JB_GP1_MODE_24BIT` for 24-bit scanout). With a mode set, `GP1(07h)`
+  gives `Y2 - Y1` display lines (240 for a non-positive range). Mode bits
+  2 and 5 together double that, capped at 512 before scaling. A 256-line
+  PAL range therefore gives 256 or 512 lines. Use the returned dimensions.
 - `jb_gpuread(jb)` — reads VRAM-to-CPU (`GP0(C0h)`) words, or the register
   `GP1(10h + i)` latched: `i = 2` texture window, `3`/`4` draw area top-left /
   bottom-right, `5` draw offset, `7` GPU version.
@@ -52,7 +55,8 @@ display yourself:
 - `jb_vram_load(jb, x, y, w, h, pixels)` — `GP0(A0h)` CPU -> VRAM (`uint16_t`
   15-bit pixels). Obeys `jb_set_mask` and wraps at 1024x512.
 - `jb_vram_read(jb, x, y, w, h, pixels)` — `GP0(C0h)` + readback of 1x VRAM in
-  one call (does not alter `jb_gpuread` or `jb_gpustat`).
+  one call (does not alter `jb_gpuread` or `jb_gpustat`). Above 1x with
+  exact 1x off, reads can return averages of scaled pixels.
 - `jb_vram_fill(jb, x, y, w, h, color)` — `GP0(02h)` fast fill (`JB_RGB`, mask
   bit written `0`, ignores draw area/offset/mask; `x` rounded down and `w` up to
   multiples of 16; `w 0..1023`, `h 0..511`, max `1024x511`).

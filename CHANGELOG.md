@@ -2,13 +2,21 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
-## Unreleased
+## 0.100.0 — 2026-12-28
+
+Vulkan applications can now save their pipeline cache between runs. On an Apple M4 with MoltenVK, reusing a saved cache cut median context creation time from 59 ms to 28 ms. Above 1x, both renderers can trade exact 1x VRAM for faster drawing. [Measurements and trade-offs](docs/performance.md#0991-to-01000).
+
+### Upgrading from 0.99.1
+
+- Update both libraries together and rebuild. The shared library soversion is now `0.100`. Use `find_package(jitterbug 0.100)` or pin `GIT_TAG v0.100.0`. Existing public structures are unchanged.
+- If you send a custom `GP1(07h)` vertical range and `GP1(08h)` display mode, use the returned frame dimensions. A 256-line range now gives 256 or 512 lines before scaling. This also affects non-PAL ranges such as 224 lines.
+- Exact 1x rendering stays on by default. Leave it on if you rely on console-accurate VRAM reads. With `jb_set_exact_1x(jb, 0)` above 1x, averaging the scaled picture can change read-back, indexed textures, palette reads and 24-bit display. Try `jb-bench --no-exact-1x` to measure the trade-off.
 
 ### Added
 
 - **`jb_set_exact_1x` (`include/jitterbug.h`, `src/api/create.c`):** opt-in runtime switch (default `1`, keeping the console's exact 1x VRAM) allowing callers above 1x to skip the redundant 1x rasterisation pass for non-fill primitives and resolve stale 1x tiles lazily from the scaled VRAM when needed (on 4-/8-bit texture or CLUT reads, 1x VRAM read-backs, 24-bit scanouts, `jb_set_scale`, or when toggled back on).
 - **`jb_create_ex`, `jb_vulkan_options` and `jb_vulkan_pipeline_cache` (`include/jitterbug.h`, `include/jitterbug_vk.h`, `src/vk/`):** Vulkan pipeline cache persistence across runs, allowing callers (notably iOS / MoltenVK apps without a driver disk cache) to pass a saved `VkPipelineCache` blob at context creation and read back the updated blob afterwards.
-- **PAL 256 / 512 display heights via `GP1(07h)` (`src/api/display.c`):** `GP1(07h)` vertical display range (`Y2 - Y1`, doubled when `GP1(08h)` bits 2 and 5 are both set, clamped to 512; resetting to 240/480 on `GP1(00h)`) now sets the displayed frame height for `jb_frame`, `jb_frame_submit`, `jb_frame_depth` and `jb_frame_ids` on both backends.
+- **PAL 256 / 512 display heights** (`src/api/display.c`). With a `GP1(08h)` mode set, both backends use the `GP1(07h)` range for `jb_frame`, `jb_frame_submit`, `jb_frame_depth` and `jb_frame_ids`. The height is `Y2 - Y1`, doubled when mode bits 2 and 5 are both set and capped at 512. `GP1(00h)` restores the configured dimensions and resets the range to 240 lines.
 
 ### Changed
 

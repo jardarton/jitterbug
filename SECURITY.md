@@ -2,11 +2,12 @@
 
 ## Supported versions
 
-Security fixes are provided for the current `0.99.x` release line.
+Security fixes are provided for the current `0.100.x` release line.
 
 | Version | Supported |
 |---|---|
-| `0.99.x` | Yes |
+| `0.100.x` | Yes |
+| `0.99.x` | No |
 | `0.10.x` | No |
 | `0.9.x` | No |
 | `0.8.x` | No |

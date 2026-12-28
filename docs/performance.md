@@ -4,6 +4,8 @@ Frame times of the software renderer (natively on Linux x86-64, macOS arm64, Win
 
 > **Note (0.2.0 / 0.5.1 / 0.5.3):** the desktop tables below were measured on 0.1.0 (without WebAssembly SIMD or threads) and the laptop tables on a pre-0.1 build; neither has been re-measured as a full matrix since. Since 0.2.0, perspective-correct texturing uses exact integer arithmetic instead of `double` ([CHANGELOG.md](../CHANGELOG.md)). In a before/after `jb-bench` comparison of 0.1.2 against 0.2.0 with `options on` (which enables both `precise_vertices` and `perspective_correct`), frames took about 9–27% longer — for example, `heavy` 8x all threads 7.9 → 9.0 ms, `fill` 8x all threads 13.3 → 16.8 ms, and `first-light` 8x 1 thread 18.6 → 21.4 ms — while frames with `options off` were unchanged. For the most recent WebAssembly figures (0.5.1 and 0.5.3 — SIMD, no-SIMD, threaded, and the 2.1–7.2% single-threaded native speedup with options on in 0.5.1; not yet re-measured for 0.8.2), see [WebAssembly (0.5.0 vs 0.5.1)](#webassembly-050-vs-051) and [WebAssembly threads (0.5.3)](#webassembly-threads-053).
 
+For the latest Apple M4 measurements, see [0.99.1 to 0.100.0](#0991-to-01000).
+
 ## What is measured
 
 - **Whole frame cost:** elapsed time from the first call of a frame (`jb_gte_begin_frame`) until `jb_frame` returns the RGBA8 pixels — including the caller's GTE traffic, culling, ordering-table sorting and `jb_prim_*` calls. `jb_frame`'s own share (scanout and BGR555-to-RGBA8 conversion after workers finish) is timed separately.
@@ -1183,3 +1185,26 @@ Two pairs for the first change, three for the others. Afterglow ran 24 frames at
 Across `jb-bench` with both options on at 1x through 4x, the revised SSE2 path saved 5% of cycles against `d9c1b1e` on SSE2, with or without depth. AVX2 saved another 25% without depth and 19% with depth. Geometric means of 12 ratios each, three runs per build in rotating order, 25 frames plus three warm-ups counted by `perf stat`. The AVX2 path adds 17 KiB of code to `vspan.o` in the full build. Define `JBI_NO_AVX512` to exercise AVX2, and both `JBI_NO_AVX512` and `JBI_NO_AVX2` for SSE2.
 
 On the Radeon 610M with Mesa 26.3 `radv`, the scaled perspective shader reads planes prepared by the CPU. Median GPU busy time from timestamps in three alternating rounds at 3x, after three warm-up frames, fell from 46.85 to 40.63 ms for Afterglow (29 frames at stride 66), and 14.34 to 12.70 ms for the demo with both options and depth (39 frames at stride 58). These are GPU times only. CPU submission took about 0.4 ms more per frame in those examples. Of 18 `jb-bench` cases at 2x through 4x with both options on, only first-light at 2x with depth looked slower in the short runs. Seven longer pairs of 220 frames gave 1.18 → 1.07 ms there.
+
+## 0.99.1 to 0.100.0
+
+Apple M4, macOS 27.3, arm64, Clang 21.1.8 (`-O3 -DNDEBUG`), MoltenVK 1.4.2, 2026-12-28. The builds were `70f2f59` (0.99.1) and `d2648a6` (0.100.0 before the version bump). The Mac was shared, so small differences can be noise.
+
+**Vulkan start-up.** Reusing the pipeline cache roughly halved median context creation time. Each case ran in 12 fresh processes at 2x with one thread, after a warm-up launch, in balanced order. The timer covered the creation call alone. The saved cache was already in memory and system caches were left warm.
+
+| Context creation | Median (ms) | Range (ms) |
+|---|---:|---:|
+| 0.99.1 | 58.09 | 53.27–83.22 |
+| 0.100.0, default | 59.18 | 52.94–78.49 |
+| 0.100.0, `jb_create_ex` with a saved cache | 27.79 | 23.01–35.63 |
+
+**Drawing above 1x.** The table gives frame time as a percentage of 0.99.1's time (lower is better). Each row is the geometric mean of 12 ratios, covering `first-light`, `fill` and `heavy` at 2x and 4x with options off and on. Each case used the median of six interleaved `jb-bench` runs, taking the median of 60 synchronous frames after five warm-up frames in each run, with depth export off.
+
+| Renderer | 0.100.0, default | 0.100.0, `--no-exact-1x` |
+|---|---:|---:|
+| Software, four threads | 88.8% | 87.2% |
+| Vulkan, one thread | 95.1% | 87.2% |
+
+Default Vulkan results varied. Taking the fastest run of each case, as the comparison script does, gives 105.4% and 88.1% for Vulkan and 92.3% and 83.9% for software.
+
+In a longer Vulkan run (`--backend vk --threads 1 --workloads heavy --options on --scales 2 --warmup 12 --frames 240`, six rounds), frame time went from 4.983 ms in 0.99.1 to 4.809 ms in 0.100.0, or 3.389 ms with `--no-exact-1x`. That last option calls `jb_set_exact_1x(jb, 0)`. Skipping the separate 1x pass for non-fill primitives can change the contents of 1x VRAM when the renderer averages scaled pixels on demand. Leave exact 1x on for console-accurate read-back.

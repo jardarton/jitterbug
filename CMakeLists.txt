@@ -487,8 +487,8 @@ if(JB_HAVE_VULKAN)
   # (src/soft/workers.c). A static one takes them from libjitterbug.a,
   # which holds them all, so they are linked once; a shared one has its
   # own copy of those four sources (jb_vk_core), hidden like the rest, as
-  # libjitterbug.so exports only the API. Either way it exports only
-  # jb_vulkan (tests/exports.cmake) and holds no writable data.
+  # libjitterbug.so exports only the API. Either way jitterbug_vk exports
+  # only the JB_VK_API functions (tests/exports.cmake) and holds no writable data.
   #
   # jb_vk_internal, with the tests, is the same sources as a static
   # library for the tests that reach the backend's internals (vk.h) beside

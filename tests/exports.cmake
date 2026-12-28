@@ -7,7 +7,7 @@
 #   [-DIMPORTS=<file>]        what it takes from libjitterbug, the same
 #   [-DOBJDUMP=<objdump>]     required for a Windows DLL
 # and for the Vulkan backend's library, jitterbug_vk:
-#   -DHEADER=<include/jitterbug_vk.h> -DMACRO=JB_VK_API -DMIN=3
+#   -DHEADER=<include/jitterbug_vk.h> -DMACRO=JB_VK_API -DMIN=4
 #
 # SYMBOLS (tests/abi/*.symbols) is checked in, so that the API cannot
 # change unnoticed: the header must declare exactly its functions. A name

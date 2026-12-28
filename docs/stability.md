@@ -1,6 +1,6 @@
 # Stability
 
-> **This policy takes effect with jitterbug 1.0.0.** 0.99.0 is the trial release for it, with the API meant for 1.0.0. There is no promise yet: any 0.x minor release may break the API or ABI, shared libraries use soversion `0.99`, CMake package matching uses `SameMinorVersion`, and [CHANGELOG.md](../CHANGELOG.md) records every break.
+> **This policy takes effect with jitterbug 1.0.0.** Until then, any 0.x minor release may break the API or ABI. In 0.100.0, shared libraries use soversion `0.100` and CMake package matching uses `SameMinorVersion`. [CHANGELOG.md](../CHANGELOG.md) records every break.
 
 What a program or package that uses jitterbug 1.0 can rely on in every later 1.x release, and what may still change.
 
@@ -131,10 +131,10 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 ## For packagers
 
 - **Upgrade both libraries together.** `libjitterbug` alone is a complete install. If you ship `libjitterbug_vk` too, build both from one source release. If they are separate packages, make the Vulkan one depend on the exact version of the other, as `jitterbug_vk.pc` does.
-- **Sonames** are `libjitterbug.so.1` and `libjitterbug_vk.so.1` for all of 1.x (0.99 uses `0.99`). On macOS the names are `libjitterbug.1.dylib` and `libjitterbug_vk.1.dylib` (`0.99` at 0.99).
+- **Sonames** are `libjitterbug.so.1` and `libjitterbug_vk.so.1` for all of 1.x (0.100 uses `0.100`). On macOS the names are `libjitterbug.1.dylib` and `libjitterbug_vk.1.dylib` (`0.100` at 0.100).
 - **No ELF symbol versions** are used, for all of 1.x.
-- **CMake:** `find_package(jitterbug 1.N)` accepts any 1.x from 1.N on, and no other major version (0.99 uses `SameMinorVersion`).
-- **Windows:** from 1.0 the DLLs will be `jitterbug-1.dll` and `jitterbug_vk-1.dll`, with MinGW and MSVC alike, and import libraries will keep unversioned names. These names come with 1.0 and are not built yet (0.99 builds `libjitterbug.dll` and `libjitterbug_vk.dll` under MinGW).
+- **CMake:** `find_package(jitterbug 1.N)` accepts any 1.x from 1.N on, and no other major version (0.100 uses `SameMinorVersion`).
+- **Windows:** from 1.0 the DLLs will be `jitterbug-1.dll` and `jitterbug_vk-1.dll`, with MinGW and MSVC alike, and import libraries will keep unversioned names. These names come with 1.0 and are not built yet (0.100 builds `libjitterbug.dll` and `libjitterbug_vk.dll` under MinGW).
 - Programs built against 0.x must be rebuilt for 1.0.
 
 ## What enforces this policy
@@ -161,7 +161,7 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 - **Pixel changes across releases:** the stored hashes catch an unintended change to what the tests draw. Nothing checks that a deliberate one is in a minor release and in the changelog.
 - **Meaning:** the checks see names, layouts, values and results. They do not notice a function that keeps its signature but changes what an untested argument does.
 - **Every possible file:** the fixed files are samples of the formats: each texture depth, repeating textures, several palettes, triangles and quads, one and two texture slots, and sections in another order with gaps.
-- **A second version check:** `jb_vulkan_context_device` also refuses a context of another release. No test reaches that, since such a context cannot be made.
+- **A second version check:** `jb_vulkan_context_device` and `jb_vulkan_pipeline_cache` also refuse a context of another release. No test reaches that, since such a context cannot be made.
 - **Old programs outside Linux x86-64:** `abi` and `old-binary` do not run on arm64, macOS or Windows.
 - **Real MSVC and GPUs:** the full check uses MinGW and Wine for Windows, and a software driver for Vulkan. Tests on MSVC and real GPUs are started by hand ([testing.md](testing.md)).
 - **Your side of the contract:** nothing at run time stops a callback from calling jitterbug, or a program from using a context after `fork`.

@@ -19,7 +19,7 @@
  *     if (jb != NULL)
  *         printf("drawing with %s\n", jb_backend_name(jb));
  *
- * Linking: CMake's find_package(jitterbug 0.99 REQUIRED COMPONENTS
+ * Linking: CMake's find_package(jitterbug 0.100 REQUIRED COMPONENTS
  * vulkan) and the target jitterbug::vulkan, or pkg-config's jitterbug_vk;
  * either brings jitterbug too, which must be the same release
  * (jb_config.backend).
@@ -31,9 +31,10 @@
  * backend. A WebAssembly build (emscripten) has no Vulkan at all, and
  * there this library is a stub with the same header, target, package
  * component and functions: jb_vulkan always fails with
- * JB_ERROR_UNSUPPORTED, jb_vulkan_devices finds no Vulkan and
- * jb_vulkan_context_device no context on it, so one program links it on
- * every platform and backend_fallback does the rest.
+ * JB_ERROR_UNSUPPORTED, jb_vulkan_devices finds no Vulkan,
+ * jb_vulkan_context_device finds no context on it and
+ * jb_vulkan_pipeline_cache reports JB_ERROR_UNSUPPORTED for a valid
+ * size pointer. One program links it on every platform.
  *
  * What it needs: a device with Vulkan 1.2, shaderInt64 and
  * timelineSemaphore, and a compute queue; and above 1x, storage buffers

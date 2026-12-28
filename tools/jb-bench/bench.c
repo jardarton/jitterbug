@@ -32,6 +32,8 @@
  *                       the thread count then picks the queue policy's
  *                       mode (one: each primitive drawn at once; more:
  *                       queued), as it does for soft
+ *     --no-exact-1x     above 1x, skip the separate 1x pass for non-fills
+ *                       and average scaled pixels on demand for 1x reads
  *     --depth           depth export on in every context
  *                       (jb_set_depth_export), and each timed frame's
  *                       depths read (jb_frame_depth) after jb_frame, in

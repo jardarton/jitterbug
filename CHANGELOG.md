@@ -24,6 +24,10 @@ Vulkan applications can now save their pipeline cache between runs. On an Apple 
 - **Vulkan completion-mark barriers (`src/vk/batch.c`, `src/vk/transfer.c`):** coalesced readback and frame-in-flight marks with the batch completion mark into a single pre-mark barrier and host-read barrier per submission, targeting `VK_PIPELINE_STAGE_TRANSFER_BIT` before the mark fills.
 - **ARM64 / Apple Silicon worker pool (`src/soft/workers.c`):** added `isb` spin-wait relaxation on Apple Silicon (`yield` on other arm64 targets) and inherited the calling thread's QoS class (`qos_class_self` / `pthread_attr_set_qos_class_np`) when spawning worker pthreads on Apple platforms.
 
+### Continuous integration
+
+GitHub Actions now uses Ubuntu runners only. The macOS Clang, shared-library and MoltenVK checks remain available locally on Apple silicon.
+
 ## 0.99.1 — 2026-12-26
 
 Much faster, with the same pixels. On one thread the software renderer draws `jb-bench`'s scenes 2.0 to 2.6 times as fast as 0.99.0 (by the CPU's vector instructions), and `examples/demo` takes about half the time (about three quarters on four threads); Vulkan starts sooner and draws perspective-correct frames faster ([docs/performance.md](docs/performance.md#0990-to-0991)). The API and the ABI do not change, and neither does any pixel, depth or stored hash.

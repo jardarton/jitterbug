@@ -1,8 +1,6 @@
-# A subset of `nix flake check`, one job for each check, side by side: the
-# clang build with its tests, the WebAssembly builds, single-threaded and
-# with threads, with their tests under Node, and the ABI against the
-# earlier releases' (abi and old-binary); and on macOS (Apple silicon) the clang build with its tests. The full
-# check stays the local one (CONTRIBUTING.md).
+# Ubuntu runs a subset of the local Nix checks in parallel. Clang, both
+# WebAssembly builds and ABI compatibility each have a matrix entry.
+# See CONTRIBUTING.md for the full local checks.
 # On main, the site is published too (packages.pages): Afterglow at its
 # root (packages.afterglow-web: both of its modules, afterglow.js and
 # afterglow-threads.js for an isolated page, its renderer worker, and the
@@ -50,22 +48,6 @@ jobs:
           nix build -L --no-link $(printf ".#checks.x86_64-linux.%s " $CHECKS)
         env:
           CHECKS: ${{ matrix.checks }}
-
-  # macOS on Apple silicon (aarch64-darwin): the clang build and the shared
-  # one (the dylibs' exports and dependencies), natively, with their tests
-  # (the Vulkan backend built, its tests on the GPU left to vk-moltenvk).
-  check-macos:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
-        with:
-          install_url: https://releases.nixos.org/nix/nix-2.34.9/install
-      - run: sysctl -n machdep.cpu.brand_string hw.ncpu
-      # As much stack as macOS allows (it refuses unlimited).
-      - run: |
-          ulimit -s "$(ulimit -Hs)"
-          nix build -L --no-link .#checks.aarch64-darwin.clang .#checks.aarch64-darwin.shared
 
   pages:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

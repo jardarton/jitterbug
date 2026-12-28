@@ -1696,7 +1696,7 @@
             # the long tests that compare the build with itself (parity,
             # fuzzing, threads, tools): the stored hashes, the maths, the
             # layouts and any new test are left. The whole suite runs natively
-            # on an arm64 Mac, clang's in hosted CI.
+            # on an arm64 Mac in local checks.
             ctest --output-on-failure -j $NIX_BUILD_CORES --no-tests=error -E \
               '^(parity_(depth|fuzz_(vram|draw|tex|lines|phase)).*|geom_parallel|split_fuzz|fuzz_.*|probe_.*|jb_view.*|placer|afterglow_4t|api_(projection|friendly|texture|records|inflight|debug)|.*_duplicate|demo_headless_cli|header_images)$'
           '';

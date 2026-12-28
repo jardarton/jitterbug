@@ -139,7 +139,7 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 
 ## What enforces this policy
 
-[docs/testing.md](testing.md#the-abis-tables-and-symbol-lists) describes how the checks work. "CI" is the hosted workflow, run on every push to `main` and every pull request. "Full check" is `nix flake check` on x86-64 Linux, run by hand before a release; it includes everything CI runs on Linux.
+[docs/testing.md](testing.md#the-abis-tables-and-symbol-lists) describes how the checks work. "CI" is the Ubuntu workflow, run on every push to `main` and every pull request. "Full check" is `nix flake check` on x86-64 Linux, run by hand before a release; it includes everything CI runs on Linux.
 
 `abi` and `old-binary` compare with earlier releases, today 0.9.4 and 0.10.0. From 1.0 on, 1.0.0 replaces both.
 
@@ -147,7 +147,7 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 |---|---|---|
 | Struct layouts, constants, signatures, helper macros, the five `jb_result` values | `abi_layout`, `abi_layout_cxx`; `abi` also fails when a type, constant or macro in the headers is not pinned | CI |
 | The headers compile as C99 and C++11 | the library's own tests, `header_cxx` | CI |
-| No function disappears | `exports`, `exports_vk` against `tests/abi/*.symbols` | CI for the headers, static libraries and macOS dylibs; full check for Linux and Windows shared libraries |
+| No function disappears | `exports`, `exports_vk` against `tests/abi/*.symbols` | CI for the headers and static libraries. The full Linux check covers Linux and Windows shared libraries. Local macOS checks cover dylibs. |
 | Old programs run with new shared libraries | `abi` (`abidiff`), `old-binary` (a program built with the earlier release, on software and lavapipe) | CI, Linux x86-64 only |
 | Libraries of two releases refuse each other when a context is made | `old-binary`, `vk_entry`; `abi_layout` pins what the two exchange first, and `exports_vk` the two core functions the backend may use | CI; `exports_vk` on shared libraries as above |
 | `JB_CALL` on every function and callback | `windows-dll` | Full check |

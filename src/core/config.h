@@ -70,6 +70,7 @@ struct jb_backend_request {
     const struct jbi_config *config; /* in */
     struct jbi_backend *backend;     /* out: NULL on failure */
     int scale;                       /* out: as jbi_backend_factory's *scale */
+    const void *backend_options;     /* in: jb_create_ex's backend_options, or NULL */
 };
 
 typedef struct jbi_config {

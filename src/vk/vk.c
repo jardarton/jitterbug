@@ -1131,6 +1131,10 @@ static void release(jbi_vk *s)
     } else {
         if (s->dev.device != VK_NULL_HANDLE) {
             jbi_vk_pipelines_destroy(s);
+            if (s->pipe_cache != VK_NULL_HANDLE) {
+                s->dev.vk.DestroyPipelineCache(s->dev.device, s->pipe_cache, NULL);
+                s->pipe_cache = VK_NULL_HANDLE;
+            }
             jbi_vk_batches_destroy(s);
             jbi_vk_buffer_destroy(&s->dev, &s->hsaved);
             jbi_vk_buffer_destroy(&s->dev, &s->hvram);
@@ -1363,6 +1367,29 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     }
     if (r == JBI_VK_OK)
         r = jbi_vk_batches_create(s);
+    if (r == JBI_VK_OK && s->shared == NULL) {
+        VkPipelineCacheCreateInfo cache_info;
+        VkResult cr;
+
+        memset(&cache_info, 0, sizeof cache_info);
+        cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+        if (opt != NULL && opt->pipeline_cache != NULL && opt->pipeline_cache_size > 0) {
+            cache_info.initialDataSize = opt->pipeline_cache_size;
+            cache_info.pInitialData = opt->pipeline_cache;
+        }
+        cr = JBI_VK_TRY(&s->dev, CreatePipelineCache, s->dev.device, &cache_info, NULL,
+                        &s->pipe_cache);
+        if (cr != VK_SUCCESS) {
+            s->pipe_cache = VK_NULL_HANDLE;
+            jbi_vk_log(&s->dev, "jitterbug: vkCreatePipelineCache failed (%d)", (int)cr);
+            /* Caching is optional: keep going uncached on driver-level
+               refusals (e.g. MoltenVK built without cache serialisation),
+               while propagating genuine OOM or device loss. */
+            if (cr == VK_ERROR_OUT_OF_HOST_MEMORY || cr == VK_ERROR_OUT_OF_DEVICE_MEMORY ||
+                cr == VK_ERROR_DEVICE_LOST)
+                r = jbi_vk_result(cr);
+        }
+    }
     if (r == JBI_VK_OK)
         r = jbi_vk_pipelines_create(s, cfg->scale > 1);
     if (r != JBI_VK_OK) {

@@ -146,9 +146,18 @@ static void create_log(const jb_config *c, const char *fmt, ...)
     c->log(c->log_user, msg);
 }
 
+static jb_context *api_create_impl(const jb_config *config, const void *backend_options,
+                                   jbi_backend_factory factory, void *user, jb_result *result);
+
 jb_context *JB_CALL jb_create(const jb_config *config, jb_result *result)
 {
-    return jbi_api_create(config, NULL, NULL, result);
+    return api_create_impl(config, NULL, NULL, NULL, result);
+}
+
+jb_context *JB_CALL jb_create_ex(const jb_config *config, const void *backend_options,
+                                 jb_result *result)
+{
+    return api_create_impl(config, backend_options, NULL, NULL, result);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -161,6 +170,7 @@ _Static_assert((int)JB_BACKEND_SOFTWARE == (int)JBI_BACKEND_SOFTWARE &&
 
 typedef struct {
     jb_backend_fn entry;
+    const void *options;
     jb_backend_request req;
 } entry_call;
 
@@ -175,6 +185,7 @@ static jbi_backend *entry_factory(const jbi_config *cfg, void *user, int *scale,
     /* An entry point that says nothing has made nothing. */
     req->status = JBI_CREATE_UNSUPPORTED;
     req->config = cfg;
+    req->backend_options = e->options;
     req->backend = NULL;
     req->scale = cfg->scale;
     e->entry(req);
@@ -200,6 +211,12 @@ const char *JB_CALL jb_backend_name(const jb_context *jb)
 
 jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory, void *user,
                            jb_result *result)
+{
+    return api_create_impl(config, NULL, factory, user, result);
+}
+
+static jb_context *api_create_impl(const jb_config *config, const void *backend_options,
+                                   jbi_backend_factory factory, void *user, jb_result *result)
 {
     jb_config c;
     jbi_config ic;
@@ -270,6 +287,7 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     ic.backend_device = c.backend_device; /* read by the backend in jb_create alone */
     if (factory == NULL && c.backend != NULL) {
         entry.entry = c.backend;
+        entry.options = backend_options;
         ic.backend = entry_factory;
         ic.backend_user = &entry;
     }
@@ -353,6 +371,7 @@ jb_context *jbi_api_create(const jb_config *config, jbi_backend_factory factory,
     a->perspective_correct = c.perspective_correct != 0;
     a->frame_alpha = c.frame_alpha;
     a->threads = c.threads;
+    a->exact_1x = 1;
     a->log = c.log;
     a->log_user = c.log_user;
     a->cfg_w = c.width > 0 ? c.width : 320;
@@ -456,4 +475,18 @@ jb_result JB_CALL jb_set_threads(jb_context *jb, int threads)
     return jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY,
                         "jb_set_threads: no memory for the primitive queue for %d threads",
                         threads);
+}
+
+jb_result JB_CALL jb_set_exact_1x(jb_context *jb, int on)
+{
+    int exact;
+
+    if (jb == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    exact = on != 0;
+    if (exact == jb->api->exact_1x)
+        return JB_OK;
+    jbi_set_exact_1x(jb, exact);
+    jb->api->exact_1x = exact;
+    return JB_OK;
 }

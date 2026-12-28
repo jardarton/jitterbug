@@ -27,6 +27,20 @@ void jbi_vk_request(jb_backend_request *req, const jbi_vk_options *opt)
         jbi_vk_options none = {0};
 
         o = none;
+        if (req->backend_options != NULL) {
+            const jb_vulkan_options *pub = (const jb_vulkan_options *)req->backend_options;
+
+            if (pub->pipeline_cache == NULL && pub->pipeline_cache_size > 0) {
+                if (req->config != NULL && req->config->log != NULL)
+                    req->config->log(req->config->log_user,
+                                     "jitterbug: jb_vulkan_options.pipeline_cache is NULL with "
+                                     "nonzero pipeline_cache_size");
+                req->status = JBI_CREATE_UNSUPPORTED;
+                return;
+            }
+            o.pipeline_cache = pub->pipeline_cache;
+            o.pipeline_cache_size = pub->pipeline_cache_size;
+        }
     }
     /* o.loader NULL: JB_VULKAN_LOADER, read where the loader is opened
        (loader.c, in UTF-16 on Windows), or the platform's. */

@@ -183,6 +183,9 @@ typedef struct jbi_vk_batch {
     uint64_t work;        /* the drawing recorded, JBI_VK_BATCH_WORK's units */
     uint64_t checked;     /* the last value whose mark was found (batch.c, "Marks") */
     int reads_back;       /* its last submission's commands write the readback buffer */
+    int has_extra_mark;   /* record_mark also writes extra_mark_val at extra_mark_at */
+    VkDeviceSize extra_mark_at;
+    uint32_t extra_mark_val;
 } jbi_vk_batch;
 
 /* A frame in flight (transfer.c, "Frames in flight"): its own readback
@@ -253,6 +256,7 @@ struct jbi_vk {
     uint32_t frame_marks;
     uint64_t frames_taken;
     VkPipeline pipes[JBI_VK_PIPES];
+    VkPipelineCache pipe_cache; /* owned when shared == NULL */
 
     VkSemaphore timeline;
     uint64_t submitted; /* the value the last submission signals */

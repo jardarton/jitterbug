@@ -75,8 +75,9 @@ typedef struct {
  * ignores a map entry whose ID a module has not). *call: the Vulkan call
  * that failed, if one did.
  */
-static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint32_t *code,
-                         size_t bytes, const draw_spec *spec, VkPipeline *out, const char **call)
+static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, VkPipelineCache cache,
+                         const uint32_t *code, size_t bytes, const draw_spec *spec,
+                         VkPipeline *out, const char **call)
 {
     VkShaderModuleCreateInfo module;
     VkComputePipelineCreateInfo info;
@@ -113,7 +114,7 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
         info.stage.pSpecializationInfo = &special;
     }
     info.layout = layout;
-    r = JBI_VK_TRY(dev, CreateComputePipelines, dev->device, VK_NULL_HANDLE, 1, &info, NULL, out);
+    r = JBI_VK_TRY(dev, CreateComputePipelines, dev->device, cache, 1, &info, NULL, out);
     if (r != VK_SUCCESS)
         *out = VK_NULL_HANDLE;
     dev->vk.DestroyShaderModule(dev->device, m, NULL);
@@ -121,8 +122,8 @@ static VkResult pipeline(jbi_vk_device *dev, VkPipelineLayout layout, const uint
 }
 
 /* Pipeline i, if it is not made yet: JBI_VK_OK or why not (logged). */
-static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, int px_shared,
-                   int i, VkPipeline *out)
+static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, VkPipelineCache cache,
+                   int force_wide, int px_shared, int i, VkPipeline *out)
 {
     /* On the stack: a static table of pointers (or a switch the compiler
        makes one of) would be relocated data, which the library keeps
@@ -160,7 +161,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
         px_shared || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
     spec.depth_share =
         scaled || dev->props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU ? VK_TRUE : VK_FALSE;
-    r = pipeline(dev, layout, shaders[i].code, shaders[i].bytes,
+    r = pipeline(dev, layout, cache, shaders[i].code, shaders[i].bytes,
                  draw >= 0 && draw < 8 ? &spec : NULL, out, &call);
     if (r == VK_SUCCESS)
         return JBI_VK_OK;
@@ -170,7 +171,7 @@ static int make_on(jbi_vk_device *dev, VkPipelineLayout layout, int force_wide, 
 
 static int make(jbi_vk *s, int i)
 {
-    return make_on(&s->dev, s->layout, s->force_wide, s->px_shared, i, &s->pipes[i]);
+    return make_on(&s->dev, s->layout, s->pipe_cache, s->force_wide, s->px_shared, i, &s->pipes[i]);
 }
 
 /*
@@ -248,7 +249,7 @@ VkPipeline jbi_vk_pipeline_get(jbi_vk *s, int pipe)
     slot = jbi_vk_shared_pipe_slot(s->shared, variant, pipe);
     if (*slot == VK_NULL_HANDLE)
         (void)make_on(jbi_vk_shared_device(s->shared), jbi_vk_shared_layout(s->shared),
-                      s->force_wide, s->px_shared, pipe, slot);
+                      VK_NULL_HANDLE, s->force_wide, s->px_shared, pipe, slot);
     p = *slot;
     jbi_vk_shared_unlock(s->shared);
     if (p == VK_NULL_HANDLE)

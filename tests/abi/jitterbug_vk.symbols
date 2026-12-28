@@ -1,3 +1,4 @@
 jb_vulkan
 jb_vulkan_context_device
 jb_vulkan_devices
+jb_vulkan_pipeline_cache

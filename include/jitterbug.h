@@ -491,6 +491,17 @@ enum { JB_SUBDIVISION_OFF = -1 };
  */
 JB_API jb_context *JB_CALL jb_create(const jb_config *config, jb_result *result);
 
+/*
+ * Like jb_create, with an optional pointer to backend-specific creation
+ * options passed through to config->backend (NULL is identical to
+ * jb_create). Ignored by the software backend, including when
+ * config->backend_fallback falls back to software. For the Vulkan backend
+ * (jitterbug_vk.h), pass a pointer to jb_vulkan_options (read only during
+ * jb_create_ex).
+ */
+JB_API jb_context *JB_CALL jb_create_ex(const jb_config *config, const void *backend_options,
+                                        jb_result *result);
+
 /* The backends (jb_config.backend), as jb_backend gives them. */
 enum { JB_BACKEND_SOFTWARE = 0, JB_BACKEND_VULKAN = 1 };
 
@@ -575,6 +586,19 @@ JB_API const char *JB_CALL jb_error_string(const jb_context *jb);
  * It applies to primitives sent after it; turning it on starts with an
  * empty cache. Fails only for jb NULL.
  *
+ * jb_set_exact_1x: whether scales above 1x also rasterise every primitive
+ * into the 1x VRAM by the console's integer path, on for any value but 0;
+ * on (1) is the default. With it off (0), primitives other than fills
+ * (GP0(02h)) are drawn into the scaled VRAM alone above 1x, skipping the
+ * 1x rasterisation pass and marking the 1x tiles they cover stale; any
+ * later read of a stale 1x tile (a 4- or 8-bit texture or CLUT, GPUREAD /
+ * jb_vram_read, a 24-bit display area, jb_set_scale, or turning exact_1x
+ * back on) resolves those tiles by averaging each scale x scale block of
+ * the scaled VRAM (matching across backends). At 1x it has no effect. It
+ * is no part of the console's state: jb_set_scale and GP1(00h) leave it as
+ * it is. Changing it flushes queued work and resolves any stale 1x tiles;
+ * the same value as now does nothing. Fails only for jb NULL.
+ *
  * jb_set_widescreen: on for any value but 0, the 16:9 display (see
  * jb_config.widescreen) at round(height x 16 / 9) pixels wide; off,
  * jb_config.width. It takes effect with the next frame: frames are drawn
@@ -649,6 +673,7 @@ JB_API jb_result JB_CALL jb_set_threads(jb_context *jb, int threads);
 JB_API jb_result JB_CALL jb_set_precise_vertices(jb_context *jb, int on);
 JB_API jb_result JB_CALL jb_set_perspective_correct(jb_context *jb, int on);
 JB_API jb_result JB_CALL jb_set_clut_cache(jb_context *jb, int on);
+JB_API jb_result JB_CALL jb_set_exact_1x(jb_context *jb, int on);
 JB_API jb_result JB_CALL jb_set_widescreen(jb_context *jb, int on);
 JB_API jb_result JB_CALL jb_set_geometry(jb_context *jb, int geometry);
 JB_API jb_result JB_CALL jb_set_frame_alpha(jb_context *jb, int mode);
@@ -700,14 +725,21 @@ JB_API jb_result JB_CALL jb_gp0(jb_context *jb, const uint32_t *words, size_t co
  *   03h  display enable: bit 0 clear shows the display, set blanks it
  *   04h  DMA direction, bits 0-1: kept for GPUSTAT; nothing transfers
  *   05h  display area start: x in bits 0-9, y in bits 10-18
- *   06h, 07h  horizontal and vertical display ranges: kept, but jb_frame
- *        always shows the whole display area (a simplification: the
- *        console crops or borders it by these timings)
- *   08h  display mode: the display size becomes the mode's, 256, 320,
- *        368, 512 or 640 wide and 240 high, or 480 with bits 2 and 5
- *        (vertical resolution and interlace) both set; bit 4 shows the
- *        area as 24-bit pixels. Video mode, interlace and bit 7 only show
- *        in GPUSTAT.
+ *   06h  horizontal display range: kept, but jb_frame always shows the
+ *        whole display width
+ *   07h  vertical display range: Y1 in bits 0-9 and Y2 in bits 10-19
+ *        (reset value Y1 = 16, Y2 = 256, 240 lines). Once GP1(08h) has
+ *        set the display mode, sets the displayed height to Y2 - Y1 lines
+ *        (doubled when GP1(08h) bits 2 and 5 are both set, clamped to
+ *        512; e.g. PAL's 256 or 512 lines when Y2 - Y1 = 256); before
+ *        GP1(08h), the configured jb_config height stays in effect until
+ *        GP1(08h) is sent. When Y2 <= Y1, falls back to 240 or 480.
+ *   08h  display mode: the display width becomes the mode's, 256, 320,
+ *        368, 512 or 640, and the display height follows GP1(07h) (240 at
+ *        reset, or 480 with bits 2 and 5, vertical resolution and
+ *        interlace, both set; 256 or 512 when GP1(07h) spans 256 lines);
+ *        bit 4 shows the area as 24-bit pixels. Video mode, interlace and
+ *        bit 7 only show in GPUSTAT.
  *   09h  bit 0 allows GP0(E1h) bit 11 to be written (psx-spx: "Set VRAM
  *        size (v2)"; ps1-tests calls it "allow texture disable"). Each
  *        GP0(E1h) sent through jb_gp0, and each textured polygon's page,
@@ -744,7 +776,8 @@ JB_API jb_result JB_CALL jb_gp1(jb_context *jb, uint32_t word);
  * GPUREAD. After a GP0(C0h) command, each call returns the next word of
  * its rectangle: two 16-bit VRAM pixels, the first in the low half, rows
  * in order; the last word of an odd count has 0 in its high half. The
- * pixels are those of the 1x VRAM (the console's at any scale) when the
+ * pixels are those of the 1x VRAM (the console's at any scale, or averaged
+ * from the scaled plane where jb_set_exact_1x(jb, 0) was active) when the
  * C0h command completed, with the console's sizes (0 means 1024 wide or
  * 512 high) and wrapping at the VRAM edges. A new C0h replaces unread
  * data. Otherwise it returns the last value latched: the last word read

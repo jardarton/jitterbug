@@ -58,6 +58,7 @@ static void run(int scale, int threads, uint64_t seed, int words, Outcome *out)
     gen g;
     uint32_t *cmd = must_alloc(GEN_MAX * 4);
     int fed = 0, frames = 0, mode = -1, size_bad = 0; /* mode -1: jb_config's size */
+    uint32_t vrange = 0x10u | ((0x10u + 240u) << 10);
     unsigned stat_bad = 0;
     uint16_t *vram;
     const uint8_t *f;
@@ -82,10 +83,14 @@ static void run(int scale, int threads, uint64_t seed, int words, Outcome *out)
         fed += n;
         if (k < 3) {
             uint32_t w = gen_gp1(&g);
+            if (((w >> 24) & 0x3f) == 0x07)
+                vrange = w & 0xfffffu;
             if (((w >> 24) & 0x3f) == 0x08)
                 mode = (int)(w & 0xff);
-            if (((w >> 24) & 0x3f) == 0x00)
+            if (((w >> 24) & 0x3f) == 0x00) {
                 mode = -1; /* back to the configured size */
+                vrange = 0x10u | ((0x10u + 240u) << 10);
+            }
             gp1(jb, w);
         } else if (k < 6) {
             int r = rnd_below(&g, 8);
@@ -102,8 +107,17 @@ static void run(int scale, int threads, uint64_t seed, int words, Outcome *out)
             ++frames;
             f = jb_frame(jb, &w, &h);
             if (mode >= 0) {
+                uint32_t y1 = vrange & 0x3ffu, y2 = (vrange >> 10) & 0x3ffu;
+                int interlace_2x = (mode & 0x04) && (mode & 0x20);
+
                 want_w = (mode & 0x40) ? 368 : widths[mode & 3];
-                want_h = (mode & 0x04) && (mode & 0x20) ? 480 : 240;
+                if (y2 > y1) {
+                    want_h = (int)(y2 - y1) * (interlace_2x ? 2 : 1);
+                    if (want_h > 512)
+                        want_h = 512;
+                } else {
+                    want_h = interlace_2x ? 480 : 240;
+                }
             }
             size_bad += f == NULL || w != want_w * scale || h != want_h * scale;
         }

@@ -99,6 +99,7 @@ static const char *const backend_names[2] = {"soft", "vk"};
 static int backend; /* 0 soft, 1 vk (--backend) */
 static int depth_export; /* --depth */
 static int inflight;     /* --inflight */
+static int no_exact_1x;  /* --no-exact-1x */
 
 typedef struct {
     int workload, options, scale, threads;
@@ -204,6 +205,8 @@ static workload *start(int wi, int options, int scale, int threads)
     if (w == NULL)
         fprintf(stderr, "jb-bench: %s at %dx, %d threads: cannot start: %s\n",
                 all_workloads[wi]->name, scale, threads, jb_result_string(r));
+    if (w != NULL && no_exact_1x)
+        (void)jb_set_exact_1x(w->jb, 0);
     if (w != NULL && depth_export && (r = jb_set_depth_export(w->jb, 1)) != JB_OK) {
         fprintf(stderr, "jb-bench: %s at %dx, %d threads: no depth export: %s\n",
                 all_workloads[wi]->name, scale, threads, jb_result_string(r));
@@ -877,6 +880,8 @@ int main(int argc, char **argv)
             depth_export = 1;
         else if (strcmp(o, "--inflight") == 0)
             inflight = 1;
+        else if (strcmp(o, "--no-exact-1x") == 0)
+            no_exact_1x = 1;
         else if (strcmp(o, "--quick") == 0) {
             scales[0] = 1, scales[1] = 2, nscale = 2;
             threads[0] = 1, threads[1] = 0, nthr = 2;

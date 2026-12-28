@@ -2,6 +2,20 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+### Added
+
+- **`jb_set_exact_1x` (`include/jitterbug.h`, `src/api/create.c`):** opt-in runtime switch (default `1`, keeping the console's exact 1x VRAM) allowing callers above 1x to skip the redundant 1x rasterisation pass for non-fill primitives and resolve stale 1x tiles lazily from the scaled VRAM when needed (on 4-/8-bit texture or CLUT reads, 1x VRAM read-backs, 24-bit scanouts, `jb_set_scale`, or when toggled back on).
+- **`jb_create_ex`, `jb_vulkan_options` and `jb_vulkan_pipeline_cache` (`include/jitterbug.h`, `include/jitterbug_vk.h`, `src/vk/`):** Vulkan pipeline cache persistence across runs, allowing callers (notably iOS / MoltenVK apps without a driver disk cache) to pass a saved `VkPipelineCache` blob at context creation and read back the updated blob afterwards.
+- **PAL 256 / 512 display heights via `GP1(07h)` (`src/api/display.c`):** `GP1(07h)` vertical display range (`Y2 - Y1`, doubled when `GP1(08h)` bits 2 and 5 are both set, clamped to 512; resetting to 240/480 on `GP1(00h)`) now sets the displayed frame height for `jb_frame`, `jb_frame_submit`, `jb_frame_depth` and `jb_frame_ids` on both backends.
+
+### Changed
+
+- **Vulkan shader buffer qualifiers (`src/vk/shaders/`):** gated `coherent` so only `copy_rows.comp` (which uses `memoryBarrierBuffer()`) marks its buffers `coherent`, and marked read-only VRAM/scaled-plane bindings `readonly` (`draw_scaled*`, `replicate.comp`, `snapshot.comp`, `average.comp`). Avoids L1-cache-bypassing `coherent device` accesses in MoltenVK's generated Metal shaders on Apple Silicon.
+- **Vulkan completion-mark barriers (`src/vk/batch.c`, `src/vk/transfer.c`):** coalesced readback and frame-in-flight marks with the batch completion mark into a single pre-mark barrier and host-read barrier per submission, targeting `VK_PIPELINE_STAGE_TRANSFER_BIT` before the mark fills.
+- **ARM64 / Apple Silicon worker pool (`src/soft/workers.c`):** added `isb` spin-wait relaxation on Apple Silicon (`yield` on other arm64 targets) and inherited the calling thread's QoS class (`qos_class_self` / `pthread_attr_set_qos_class_np`) when spawning worker pthreads on Apple platforms.
+
 ## 0.99.1 — 2026-12-26
 
 Much faster, with the same pixels. On one thread the software renderer draws `jb-bench`'s scenes 2.0 to 2.6 times as fast as 0.99.0 (by the CPU's vector instructions), and `examples/demo` takes about half the time (about three quarters on four threads); Vulkan starts sooner and draws perspective-correct frames faster ([docs/performance.md](docs/performance.md#0990-to-0991)). The API and the ABI do not change, and neither does any pixel, depth or stored hash.

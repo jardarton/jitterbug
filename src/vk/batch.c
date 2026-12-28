@@ -523,18 +523,36 @@ void jbi_vk_emit_load(jbi_vk *s)
  */
 static void record_mark(jbi_vk *s, int k, uint64_t value)
 {
-    VkCommandBuffer c = s->batches[k].cmd;
-    VkMemoryBarrier host;
+    jbi_vk_batch *b = &s->batches[k];
+    VkCommandBuffer c = b->cmd;
+    VkMemoryBarrier pre, host;
+    int host_shader = b->has_extra_mark || b->reads_back;
 
-    barrier(s, c);
+    /* Order the mark writes after every compute and transfer write in the
+       batch (using TRANSFER as the destination stage avoids a redundant
+       compute-to-compute memory barrier before the mark fill). When a
+       readback or frame-in-flight mark is pending on this batch, coalesce it
+       with the batch mark and a single HOST barrier. */
+    memset(&pre, 0, sizeof pre);
+    pre.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    pre.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    pre.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &pre, 0, NULL, 0, NULL);
     s->dev.vk.CmdFillBuffer(c, s->marks.buf, JBI_VK_BATCH_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)k,
                             4, (uint32_t)value);
+    if (b->has_extra_mark)
+        s->dev.vk.CmdFillBuffer(c, s->marks.buf, b->extra_mark_at, 4, b->extra_mark_val);
     memset(&host, 0, sizeof host);
     host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT |
+                         (host_shader ? VK_ACCESS_SHADER_WRITE_BIT : 0u);
     host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
-                                 1, &host, 0, NULL, 0, NULL);
+    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT |
+                                        (host_shader ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0u),
+                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+    b->has_extra_mark = 0;
 }
 
 /*
@@ -720,6 +738,7 @@ void jbi_vk_submit(jbi_vk *s)
     b->commands = 0;
     b->work = 0;
     b->reads_back = 0;
+    b->has_extra_mark = 0;
 }
 
 int jbi_vk_wait_value(jbi_vk *s, uint64_t value)

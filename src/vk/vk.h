@@ -156,6 +156,9 @@ typedef struct jbi_vk_options {
        the console's depths never reach, is tested too
        (backend_select.h, vk-no-depth-share). */
     int no_depth_share;
+    /* Optional initial VkPipelineCache blob (jb_vulkan_options). */
+    const void *pipeline_cache;
+    size_t pipeline_cache_size;
     /* Tests only: a Vulkan device, layouts and pipeline cache owned by
        the test harness (jbi_vk_shared_create) and shared across contexts
        in the same process so software drivers without a pipeline cache

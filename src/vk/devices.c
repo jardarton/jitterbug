@@ -122,3 +122,57 @@ jb_result JB_CALL jb_vulkan_context_device(const jb_context *jb, jb_vulkan_devic
     to_public(&desc, v->dev.preferred, device);
     return JB_OK;
 }
+
+jb_result JB_CALL jb_vulkan_pipeline_cache(const jb_context *jb, void *data, size_t *size)
+{
+    jbi_vk *v;
+    VkResult r;
+
+    if (size == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    if (jb == NULL || jb_version() != JB_VERSION || jb_backend(jb) != JB_BACKEND_VULKAN) {
+        *size = 0;
+        return JB_ERROR_UNSUPPORTED;
+    }
+    v = jbi_vk_from(jb->backend);
+    if (v == NULL || v->pipe_cache == VK_NULL_HANDLE) {
+        *size = 0;
+        return JB_ERROR_UNSUPPORTED;
+    }
+    if (v->failed) {
+        *size = 0;
+        return JB_ERROR_DEVICE_LOST;
+    }
+    if (data != NULL) {
+        size_t need = 0;
+
+        /* Query size first: MoltenVK computes its serialised size during the
+           NULL-data query and resets it whenever pipelines are added. */
+        r = v->dev.vk.GetPipelineCacheData(v->dev.device, v->pipe_cache, &need, NULL);
+        if (r != VK_SUCCESS) {
+            *size = 0;
+            if (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY)
+                return JB_ERROR_OUT_OF_MEMORY;
+            if (r == VK_ERROR_DEVICE_LOST)
+                return JB_ERROR_DEVICE_LOST;
+            return JB_ERROR_UNSUPPORTED;
+        }
+        if (*size < need) {
+            *size = need;
+            return JB_ERROR_OUT_OF_MEMORY;
+        }
+        if (need == 0) {
+            *size = 0;
+            return JB_OK;
+        }
+    }
+    r = v->dev.vk.GetPipelineCacheData(v->dev.device, v->pipe_cache, size, data);
+    if (r == VK_SUCCESS)
+        return JB_OK;
+    if (r == VK_INCOMPLETE || r == VK_ERROR_OUT_OF_HOST_MEMORY ||
+        r == VK_ERROR_OUT_OF_DEVICE_MEMORY)
+        return JB_ERROR_OUT_OF_MEMORY;
+    if (r == VK_ERROR_DEVICE_LOST)
+        return JB_ERROR_DEVICE_LOST;
+    return JB_ERROR_UNSUPPORTED;
+}

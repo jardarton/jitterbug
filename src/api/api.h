@@ -91,7 +91,8 @@ struct jbi_api {
     int dma;         /* GP1(04h) */
     int display_off; /* GP1(03h) */
     int disp_x, disp_y;
-    uint32_t hrange, vrange; /* GP1(06h), GP1(07h): kept, nothing reads them */
+    uint32_t hrange; /* GP1(06h): kept, nothing reads it */
+    uint32_t vrange; /* GP1(07h): Y1 (bits 0-9), Y2 (bits 10-19) -> disp_h */
     uint32_t mode;           /* GP1(08h) bits 0-7 */
     int disp_w, disp_h, rgb24; /* what jb_frame shows */
     int mode_explicit;         /* GP1(08h) sent since GP1(00h) */
@@ -129,6 +130,7 @@ struct jbi_api {
     jbi_scene scene;
 
     int threads; /* jb_config.threads as last set: 0 for one per CPU */
+    int exact_1x; /* jb_set_exact_1x: 1 by default */
 
     /* Workers for the friendly level's parallel work (pool.c): the
        context's own pool, for a backend without one (NULL until wanted),

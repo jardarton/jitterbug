@@ -279,6 +279,55 @@ JB_VK_API int JB_CALL jb_vulkan_devices(jb_vulkan_device *devices, int capacity,
 JB_VK_API jb_result JB_CALL jb_vulkan_context_device(const jb_context *jb,
                                                      jb_vulkan_device *device);
 
+/*
+ * Optional Vulkan-specific creation options, passed as backend_options to
+ * jb_create_ex (jitterbug.h) with config->backend = jb_vulkan. Zero the
+ * whole struct ({0}) before setting fields; NULL for backend_options is
+ * all zero. Read only during jb_create_ex.
+ *
+ *   pipeline_cache       initial Vulkan pipeline cache bytes previously
+ *                        returned by jb_vulkan_pipeline_cache (NULL for an
+ *                        empty cache). Passing a saved cache avoids
+ *                        repeating SPIR-V shader translation and may speed
+ *                        up pipeline creation on platforms without an
+ *                        automatic driver disk cache (such as iOS /
+ *                        MoltenVK). The bytes must originate from a prior
+ *                        jb_vulkan_pipeline_cache call (matching Vulkan's
+ *                        VkPipelineCacheCreateInfo contract); genuine
+ *                        caches from another driver, device or release are
+ *                        safely ignored by Vulkan.
+ *   pipeline_cache_size  length of pipeline_cache in bytes (0 with NULL;
+ *                        nonzero with pipeline_cache NULL fails creation
+ *                        with JB_ERROR_UNSUPPORTED).
+ */
+typedef struct jb_vulkan_options {
+    const void *pipeline_cache;
+    size_t pipeline_cache_size;
+} jb_vulkan_options;
+
+/*
+ * Retrieves the Vulkan pipeline cache bytes built for a context (covering
+ * every compute pipeline created so far, including any added by
+ * jb_set_scale or jb_set_depth_export), to save to disk and pass back in
+ * jb_vulkan_options.pipeline_cache on a later run.
+ *
+ *   - With data NULL: writes the cache size in bytes to *size and returns
+ *     JB_OK (0 bytes is valid if the driver has nothing cached).
+ *   - With data not NULL: copies the cache bytes into data (up to *size
+ *     bytes), updates *size to the bytes written, and returns JB_OK; or
+ *     updates *size to the required size and returns
+ *     JB_ERROR_OUT_OF_MEMORY if the buffer is too small.
+ *
+ * Errors: JB_ERROR_INVALID_ARGUMENT for size NULL; JB_ERROR_UNSUPPORTED
+ * for a context not on Vulkan (including the WebAssembly stub), a driver
+ * that does not support pipeline caching, a context of another release, or
+ * jb NULL; JB_ERROR_DEVICE_LOST once the device has failed;
+ * JB_ERROR_OUT_OF_MEMORY when the buffer is too small or host memory runs
+ * out. The context being const, a failure is not latched.
+ */
+JB_VK_API jb_result JB_CALL jb_vulkan_pipeline_cache(const jb_context *jb, void *data,
+                                                     size_t *size);
+
 #ifdef __cplusplus
 }
 #endif

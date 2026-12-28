@@ -362,13 +362,186 @@ static void no_allocation(void)
     jb_destroy(jb);
 }
 
+static void pal_heights(void)
+{
+    jb_context *jb = with(1, 320, 240);
+    uint16_t *pix = must_alloc(320 * 512 * 2);
+    const uint8_t *f;
+    const float *zf;
+    const uint32_t *idf;
+    jb_frame_result fr;
+    int w, h, zw, zh, idw, idh, i;
+
+    for (i = 0; i < 320 * 512; ++i)
+        pix[i] = (uint16_t)(((i & 31) | ((i >> 5) & 31) << 5 | ((i >> 10) & 31) << 10) ^ 0x25a5);
+    load_rect(jb, 0, 0, 320, 512, pix);
+    gp1(jb, 0x03000000u);
+
+    /* GP1(08h) then GP1(07h): PAL 256 lines (Y1 = 0x23, Y2 = 0x123). */
+    gp1(jb, 0x08000009u); /* 320 wide, PAL bit 3 */
+    gp1(jb, 0x07000000u | 0x23u | (0x123u << 10));
+    check_area(jb, "PAL 320x256 (08h then 07h)", 0, 0, 320, 256);
+
+    /* PAL 512 interlaced (GP1(08h) with bits 2 and 5 set, GP1(07h) 256 lines). */
+    gp1(jb, 0x0800002du); /* 320 wide, PAL, vres + interlace */
+    check_area(jb, "PAL 320x512 interlaced", 0, 0, 320, 512);
+
+    /* GP1(07h) before GP1(08h): keeps cfg_h until GP1(08h) sets display mode. */
+    gp1(jb, 0x00000000u);
+    gp1(jb, 0x03000000u);
+    gp1(jb, 0x07000000u | 0x18u | ((0x18u + 224u) << 10));
+    f = jb_frame(jb, &w, &h);
+    check("GP1(07h) before GP1(08h) keeps cfg_h (240)", f != NULL && w == 320 && h == 240, 1);
+    gp1(jb, 0x08000001u);
+    check_area(jb, "224 lines (07h before 08h)", 0, 0, 320, 224);
+    gp1(jb, 0x08000025u);
+    check_area(jb, "448 lines interlaced", 0, 0, 320, 448);
+
+    /* Clamped to VRAM height (512) when 2 * (Y2 - Y1) > 512. */
+    gp1(jb, 0x07000000u | 0x10u | ((0x10u + 300u) << 10));
+    gp1(jb, 0x08000029u); /* PAL, bit 5 only (not bit 2): non-interlaced 300 */
+    f = jb_frame(jb, &w, &h);
+    check("300 lines non-interlaced", f != NULL && w == 320 && h == 300, 1);
+    gp1(jb, 0x0800002du); /* bit 2 + bit 5: 600 clamped to 512 */
+    f = jb_frame(jb, &w, &h);
+    check("600 lines clamped to 512", f != NULL && w == 320 && h == 512, 1);
+
+    /* Degenerate Y2 <= Y1 falls back to 240 / 480. */
+    gp1(jb, 0x07000000u | 0x50u | (0x50u << 10));
+    gp1(jb, 0x08000001u);
+    f = jb_frame(jb, &w, &h);
+    check("Y2 == Y1 fallback 240", f != NULL && w == 320 && h == 240, 1);
+    gp1(jb, 0x08000025u);
+    f = jb_frame(jb, &w, &h);
+    check("Y2 == Y1 interlaced fallback 480", f != NULL && w == 320 && h == 480, 1);
+
+    /* PAL 256 at 2x scale with depth export, debug IDs, and frames in flight. */
+    check("scale 2x", jb_set_scale(jb, 2), JB_OK);
+    gp1(jb, 0x07000000u | 0x23u | (0x123u << 10));
+    gp1(jb, 0x08000009u);
+    f = jb_frame(jb, &w, &h);
+    check("PAL 256 at 2x size", f != NULL && w == 640 && h == 512, 1);
+    check("depth export on", jb_set_depth_export(jb, 1), JB_OK);
+    zf = jb_frame_depth(jb, &zw, &zh);
+    check("PAL 256 at 2x depth size", zf != NULL && zw == 640 && zh == 512, 1);
+    check("inflight submit PAL 256", jb_frame_submit(jb, JB_SUBMIT_DEPTH), JB_OK);
+    check("inflight get PAL 256", jb_frame_get(jb, &fr), JB_OK);
+    check("inflight PAL 256 size", fr.rgba != NULL && fr.depth != NULL && fr.width == 640 &&
+                                       fr.height == 512,
+          1);
+    check("debug IDs on", jb_set_debug_ids(jb, 1), JB_OK);
+    idf = jb_frame_ids(jb, &idw, &idh);
+    check("PAL 256 at 2x IDs size", idf != NULL && idw == 640 && idh == 512, 1);
+    check("debug IDs off", jb_set_debug_ids(jb, 0), JB_OK);
+    check("depth export off", jb_set_depth_export(jb, 0), JB_OK);
+
+    /* GP1(00h) resets vrange to 240 lines and disp_h back to cfg_h. */
+    gp1(jb, 0x00000000u);
+    f = jb_frame(jb, &w, &h);
+    check("after GP1(00h) at 2x: 640x480", f != NULL && w == 640 && h == 480, 1);
+    gp1(jb, 0x08000009u);
+    f = jb_frame(jb, &w, &h);
+    check("after GP1(00h) + GP1(08h): vrange reset to 240 (480 at 2x)",
+          f != NULL && w == 640 && h == 480, 1);
+
+    free(pix);
+    jb_destroy(jb);
+}
+
+static void draw_diag_tri(jb_context *jb)
+{
+    static const uint32_t tri[] = {
+        0x02000000u, 0x00000000u, (64u << 16) | 64u, /* black fill 0..64 */
+        0xe3000000u, 0xe4000000u | (63u << 10) | 63u, 0xe5000000u,
+        0x20ffffffu, (4u << 16) | 4u, (4u << 16) | 28u, (28u << 16) | 4u,
+    };
+
+    gp0(jb, tri, sizeof tri / sizeof tri[0]);
+}
+
+static void exact_1x_toggle(void)
+{
+    jb_context *a, *b;
+    uint32_t words[1024];
+    int n = scene(words), fw1, fh1, fw2, fh2;
+    const uint8_t *f1, *f2;
+    uint16_t r1[32 * 32], r2[32 * 32];
+
+    check("jb_set_exact_1x(NULL)", jb_set_exact_1x(NULL, 0), JB_ERROR_INVALID_ARGUMENT);
+
+    a = with(2, 320, 240);
+    b = with(2, 320, 240);
+    check("jb_set_exact_1x(0)", jb_set_exact_1x(b, 0), JB_OK);
+    check("jb_set_exact_1x(0) idempotent", jb_set_exact_1x(b, 0), JB_OK);
+
+    gp0(a, words, (size_t)n);
+    gp0(b, words, (size_t)n);
+    gp1(a, 0x03000000u);
+    gp1(b, 0x03000000u);
+    f1 = jb_frame(a, &fw1, &fh1);
+    f2 = jb_frame(b, &fw2, &fh2);
+    check("exact_1x=0 scaled frame matches exact_1x=1 when 15-bit/untextured",
+          f1 != NULL && f2 != NULL && fw1 == fw2 && fh1 == fh2 &&
+              memcmp(f1, f2, (size_t)fw1 * (size_t)fh1 * 4) == 0,
+          1);
+
+    /* Diagonal white triangle on black: exact_1x=1 writes only 0x0000 or
+       0x7fff at 1x, whereas exact_1x=0 resolves stale 1x tiles by averaging
+       2x2 scaled blocks, producing intermediate grey edge pixels. */
+    draw_diag_tri(a);
+    draw_diag_tri(b);
+    check("jb_vram_read exact_1x=1", jb_vram_read(a, 0, 0, 32, 32, r1), JB_OK);
+    check("jb_vram_read exact_1x=0", jb_vram_read(b, 0, 0, 32, 32, r2), JB_OK);
+    {
+        int grey_a = 0, grey_b = 0, i;
+
+        for (i = 0; i < 32 * 32; ++i) {
+            grey_a += r1[i] != 0x0000 && r1[i] != 0x7fff;
+            grey_b += r2[i] != 0x0000 && r2[i] != 0x7fff;
+        }
+        check("exact_1x=1 has binary edges, exact_1x=0 has averaged grey edges",
+              grey_a == 0 && grey_b > 0 && memcmp(r1, r2, sizeof r1) != 0, 1);
+    }
+
+    /* Persists across GP1(00h) and jb_set_scale(3). */
+    gp1(a, 0x00000000u);
+    gp1(b, 0x00000000u);
+    draw_diag_tri(a);
+    draw_diag_tri(b);
+    check("jb_vram_read after reset exact_1x=1", jb_vram_read(a, 0, 0, 32, 32, r1), JB_OK);
+    check("jb_vram_read after reset exact_1x=0", jb_vram_read(b, 0, 0, 32, 32, r2), JB_OK);
+    check("exact_1x=0 persists across GP1(00h)", memcmp(r1, r2, sizeof r1) != 0, 1);
+
+    check("jb_set_scale(3) on a", jb_set_scale(a, 3), JB_OK);
+    check("jb_set_scale(3) with exact_1x=0", jb_set_scale(b, 3), JB_OK);
+    draw_diag_tri(a);
+    draw_diag_tri(b);
+    check("jb_vram_read at 3x exact_1x=1", jb_vram_read(a, 0, 0, 32, 32, r1), JB_OK);
+    check("jb_vram_read at 3x exact_1x=0", jb_vram_read(b, 0, 0, 32, 32, r2), JB_OK);
+    check("exact_1x=0 persists across jb_set_scale", memcmp(r1, r2, sizeof r1) != 0, 1);
+
+    /* Re-enabling exact_1x=1 restores exact 1x rasterisation. */
+    check("jb_set_exact_1x(1)", jb_set_exact_1x(b, 1), JB_OK);
+    check("jb_set_exact_1x(1) idempotent", jb_set_exact_1x(b, 1), JB_OK);
+    draw_diag_tri(a);
+    draw_diag_tri(b);
+    check("jb_vram_read restored exact_1x=1 (a)", jb_vram_read(a, 0, 0, 32, 32, r1), JB_OK);
+    check("jb_vram_read restored exact_1x=1 (b)", jb_vram_read(b, 0, 0, 32, 32, r2), JB_OK);
+    check("exact_1x=1 restored matches reference", memcmp(r1, r2, sizeof r1) == 0, 1);
+
+    jb_destroy(a);
+    jb_destroy(b);
+}
+
 int main(void)
 {
     basics();
     modes();
+    pal_heights();
     rgb24();
     scaled(2);
     scaled(3);
+    exact_1x_toggle();
     no_allocation();
     return finish("api_frame");
 }

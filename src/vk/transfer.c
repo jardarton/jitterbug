@@ -164,24 +164,18 @@ void jbi_vk_write_raw(jbi_vk *s, int plane, int x, int y, int w, int h, const ui
  * (batch.c, jbi_vk_finish): the readback buffer's pixels for the bytes
  * read, the mark for its own slot.
  */
-static int readback_wait(jbi_vk *s, VkCommandBuffer c, VkDeviceSize bytes)
+static int readback_wait(jbi_vk *s, VkDeviceSize bytes)
 {
-    VkMemoryBarrier host;
+    jbi_vk_batch *b = &s->batches[s->open];
     uint32_t mark = ++s->readbacks;
     VkResult r;
 
-    s->batches[s->open].reads_back = 1;
-    if (!s->drop_readbacks)
-        s->dev.vk.CmdFillBuffer(c, s->marks.buf, JBI_VK_READBACK_MARK, 4, mark);
-    /* The readback's writes, visible to the host once the wait below sees
-       the batch finished. */
-    memset(&host, 0, sizeof host);
-    host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+    b->reads_back = 1;
+    if (!s->drop_readbacks) {
+        b->has_extra_mark = 1;
+        b->extra_mark_at = JBI_VK_READBACK_MARK;
+        b->extra_mark_val = mark;
+    }
     jbi_vk_finish(s);
     if (s->failed)
         return 0;
@@ -211,7 +205,7 @@ int jbi_vk_readback(jbi_vk *s, VkBuffer from, uint32_t n, const VkBufferCopy *re
     if (!s->drop_readbacks)
         s->dev.vk.CmdCopyBuffer(c, from, s->readback.buf, n, regions);
     ++s->copies;
-    return readback_wait(s, c, bytes);
+    return readback_wait(s, bytes);
 }
 
 /* A plane's scale (1 for the 1x plane) and buffer. */
@@ -683,7 +677,7 @@ static int depth_rows(jbi_vk *s, uint32_t x, uint32_t y, uint32_t w, uint32_t ro
         VkCommandBuffer c = VK_NULL_HANDLE;
 
         if (!depth_record(s, s->readback.buf, x, (y + r) % ph, w, count, 0, &c) ||
-            !readback_wait(s, c, row * count))
+            !readback_wait(s, row * count))
             return 0;
         depth_out((uint32_t)s->scale, (uint32_t)s->zwin, x, w, count, s->readback.map,
                   dst + (size_t)r * w);
@@ -748,7 +742,7 @@ static int pack(jbi_vk *s, int bytes, int plane, uint32_t x, uint32_t y, uint32_
 
         if (!pack_record(s, s->readback_set, bytes, plane, x, (y + r) % ph, width, count, pitch,
                          work) ||
-            !readback_wait(s, s->batches[s->open].cmd, row * count))
+            !readback_wait(s, row * count))
             return 0;
         out(user, r, count, s->readback.map);
     }
@@ -1006,7 +1000,6 @@ int jbi_vk_op_frame_submit(jbi_backend *b, int slot, int x0, int y0, int w0, int
     uint32_t y = (uint32_t)y0 & (JBI_VRAM_H - 1), rows, wn;
     VkDeviceSize zrow = 0;
     VkCommandBuffer c;
-    VkMemoryBarrier host;
     int w, h, rgb24, ok;
 
     if (s->failed || f->busy)
@@ -1050,22 +1043,16 @@ int jbi_vk_op_frame_submit(jbi_backend *b, int slot, int x0, int y0, int w0, int
     c = VK_NULL_HANDLE;
     if (ok && zrow != 0)
         ok = depth_record(s, f->buf.buf, f->zx, y * n, wn, rows, f->zat, &c);
-    if (ok)
-        c = jbi_vk_cmd(s);
-    if (!ok || c == VK_NULL_HANDLE)
+    if (!ok || s->failed)
         return 0;
     f->mark = ++s->frame_marks;
-    if (!s->drop_readbacks)
-        s->dev.vk.CmdFillBuffer(c, s->marks.buf,
-                                JBI_VK_FRAME_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)slot, 4,
-                                f->mark);
-    memset(&host, 0, sizeof host);
-    host.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    s->dev.vk.CmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+    if (!s->drop_readbacks) {
+        jbi_vk_batch *batch = &s->batches[s->open];
+
+        batch->has_extra_mark = 1;
+        batch->extra_mark_at = JBI_VK_FRAME_MARKS + JBI_VK_MARK_SLOT * (VkDeviceSize)slot;
+        batch->extra_mark_val = f->mark;
+    }
     /* Started now; nothing waits but the batches' usual backpressure. */
     jbi_vk_submit(s);
     if (s->failed)

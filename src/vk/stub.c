@@ -46,3 +46,13 @@ jb_result JB_CALL jb_vulkan_context_device(const jb_context *jb, jb_vulkan_devic
     (void)jb;
     return device == NULL ? JB_ERROR_INVALID_ARGUMENT : JB_ERROR_UNSUPPORTED;
 }
+
+jb_result JB_CALL jb_vulkan_pipeline_cache(const jb_context *jb, void *data, size_t *size)
+{
+    (void)jb;
+    (void)data;
+    if (size == NULL)
+        return JB_ERROR_INVALID_ARGUMENT;
+    *size = 0;
+    return JB_ERROR_UNSUPPORTED;
+}

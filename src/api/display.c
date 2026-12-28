@@ -52,14 +52,37 @@
 #include "raster/policy.h"
 #include "core/alloc.h"
 
+static void set_height(struct jbi_api *a)
+{
+    uint32_t y1 = a->vrange & 0x3ffu;
+    uint32_t y2 = (a->vrange >> 10) & 0x3ffu;
+    /* psx-spx: interlaced double-height (480 / 512) only with both vertical
+       resolution (bit 2) and interlace (bit 5) set. Vertical display range
+       GP1(07h) sets Y2 - Y1 lines per field (240 at reset; PAL commonly
+       256), doubled when interlaced double-height is active, capped at
+       VRAM height (512). */
+    int interlace_2x = (a->mode & 0x04) && (a->mode & 0x20);
+    int lines;
+
+    if (y2 > y1) {
+        lines = (int)(y2 - y1);
+        if (interlace_2x)
+            lines *= 2;
+        if (lines > JBI_VRAM_H)
+            lines = JBI_VRAM_H;
+    } else {
+        lines = interlace_2x ? 480 : 240;
+    }
+    a->disp_h = lines;
+}
+
 static void set_mode(struct jbi_api *a, uint32_t mode)
 {
     static const int widths[4] = {256, 320, 512, 640};
 
     a->mode = mode & 0xff;
     a->disp_w = (mode & 0x40) ? 368 : widths[mode & 3];
-    /* psx-spx: 480 lines only with interlace on (bit 5). */
-    a->disp_h = (mode & 0x04) && (mode & 0x20) ? 480 : 240;
+    set_height(a);
     a->rgb24 = (mode & 0x10) != 0;
 }
 
@@ -121,7 +144,11 @@ jb_result JB_CALL jb_gp1(jb_context *jb, uint32_t word)
         a->disp_y = (int)((word >> 10) & 0x1ff);
         break;
     case 0x06: a->hrange = word & 0xffffffu; break;
-    case 0x07: a->vrange = word & 0xfffffu; break;
+    case 0x07:
+        a->vrange = word & 0xfffffu;
+        if (a->mode_explicit)
+            set_height(a);
+        break;
     case 0x08:
         set_mode(a, word);
         a->mode_explicit = 1; /* until GP1(00h): the frame leaves it (frame.c) */

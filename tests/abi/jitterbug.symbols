@@ -4,6 +4,7 @@ jb_begin_frame
 jb_check
 jb_cosf
 jb_create
+jb_create_ex
 jb_debug_label
 jb_debug_record
 jb_debug_record_count
@@ -91,6 +92,7 @@ jb_set_depth_export
 jb_set_dither
 jb_set_draw_area
 jb_set_draw_offset
+jb_set_exact_1x
 jb_set_fog
 jb_set_frame_alpha
 jb_set_geometry

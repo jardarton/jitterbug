@@ -271,11 +271,12 @@ static int has(const char *text)
     return strstr(logged, text) != NULL;
 }
 
-/* jb_vulkan_context_device where there is no Vulkan context: jb NULL, a
-   software context (soft), and device NULL. */
+/* jb_vulkan_context_device and jb_vulkan_pipeline_cache where there is no
+   Vulkan context: jb NULL, a software context (soft), and NULL outputs. */
 static void no_context_device(const char *what, jb_context *soft)
 {
     jb_vulkan_device d;
+    size_t sz = 123;
     char name[160];
 
     snprintf(name, sizeof name, "%s: jb_vulkan_context_device(NULL): unsupported", what);
@@ -284,6 +285,13 @@ static void no_context_device(const char *what, jb_context *soft)
     check(name, jb_vulkan_context_device(soft, &d), JB_ERROR_UNSUPPORTED);
     snprintf(name, sizeof name, "%s: jb_vulkan_context_device, device NULL: invalid", what);
     check(name, jb_vulkan_context_device(soft, NULL), JB_ERROR_INVALID_ARGUMENT);
+    snprintf(name, sizeof name, "%s: jb_vulkan_pipeline_cache(NULL): unsupported", what);
+    check(name, jb_vulkan_pipeline_cache(NULL, NULL, &sz) == JB_ERROR_UNSUPPORTED && sz == 0, 1);
+    sz = 123;
+    snprintf(name, sizeof name, "%s: jb_vulkan_pipeline_cache, software: unsupported", what);
+    check(name, jb_vulkan_pipeline_cache(soft, NULL, &sz) == JB_ERROR_UNSUPPORTED && sz == 0, 1);
+    snprintf(name, sizeof name, "%s: jb_vulkan_pipeline_cache, size NULL: invalid", what);
+    check(name, jb_vulkan_pipeline_cache(soft, NULL, NULL), JB_ERROR_INVALID_ARGUMENT);
 }
 
 /* jb_vulkan_devices' arguments: capacity negative, or above 0 with
@@ -398,6 +406,147 @@ static void unavailable(const char *why, const char *devices)
     }
 }
 
+static void pipeline_cache_and_extras(void)
+{
+    jb_config c = config(2, 1);
+    jb_vulkan_options vo;
+    jb_result r = JB_OK;
+    jb_context *jb, *jb2, *soft;
+    size_t sz = 0, got_sz = 0;
+    unsigned char *blob = NULL;
+    unsigned long long want = soft_scene(2, 0), h1, h2;
+
+    /* Invalid options: pipeline_cache NULL with nonzero size -> unsupported. */
+    memset(&vo, 0, sizeof vo);
+    vo.pipeline_cache = NULL;
+    vo.pipeline_cache_size = 16;
+    jb = jb_create_ex(&c, &vo, &r);
+    check("pipeline_cache NULL + size > 0: refused", jb == NULL && r == JB_ERROR_UNSUPPORTED, 1);
+    c.backend_fallback = 1;
+    jb = jb_create_ex(&c, &vo, &r);
+    check("pipeline_cache NULL + size > 0 with fallback: software",
+          jb != NULL && r == JB_OK && jb_backend(jb) == JB_BACKEND_SOFTWARE, 1);
+    jb_destroy(jb);
+
+    /* Create Vulkan context, query & save pipeline cache blob. */
+    c = config(2, 1);
+    jb = jb_create_ex(&c, NULL, &r);
+    check("jb_create_ex(NULL opts): on Vulkan",
+          jb != NULL && r == JB_OK && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+    if (jb == NULL)
+        return;
+    h1 = scene(jb);
+    check("jb_create_ex: software pixels", h1 != 0 && h1 == want, 1);
+    check("jb_vulkan_pipeline_cache size NULL: invalid",
+          jb_vulkan_pipeline_cache(jb, NULL, NULL), JB_ERROR_INVALID_ARGUMENT);
+    check("jb_vulkan_pipeline_cache query size", jb_vulkan_pipeline_cache(jb, NULL, &sz), JB_OK);
+    if (sz > 1) {
+        unsigned char tiny[1];
+        size_t small = 1;
+
+        check("jb_vulkan_pipeline_cache too small: out of memory + required size",
+              jb_vulkan_pipeline_cache(jb, tiny, &small) == JB_ERROR_OUT_OF_MEMORY && small == sz,
+              1);
+    }
+    if (sz > 0) {
+        blob = malloc(sz);
+        got_sz = sz;
+        check("jb_vulkan_pipeline_cache read",
+              blob != NULL && jb_vulkan_pipeline_cache(jb, blob, &got_sz) == JB_OK && got_sz > 0,
+              1);
+    }
+    jb_destroy(jb);
+
+    /* Reuse saved cache blob in a new context, and test direct read after
+       adding pipelines without a prior NULL-data size query (MoltenVK). */
+    memset(&vo, 0, sizeof vo);
+    vo.pipeline_cache = blob;
+    vo.pipeline_cache_size = got_sz;
+    jb2 = jb_create_ex(&c, &vo, &r);
+    check("jb_create_ex with saved cache: on Vulkan",
+          jb2 != NULL && r == JB_OK && jb_backend(jb2) == JB_BACKEND_VULKAN, 1);
+    if (jb2 != NULL) {
+        h2 = scene(jb2);
+        check("jb_create_ex with saved cache: bit-exact pixels", h2 != 0 && h2 == want, 1);
+        if (sz > 0) {
+            size_t cap = sz * 2 + 4096;
+            unsigned char *buf = malloc(cap);
+
+            check("jb_vulkan_pipeline_cache direct read",
+                  buf != NULL && jb_vulkan_pipeline_cache(jb2, buf, &cap) == JB_OK && cap > 0, 1);
+            free(buf);
+        }
+        jb_destroy(jb2);
+    }
+    free(blob);
+
+    /* exact_1x = 0 parity between software and Vulkan (2x and 3x). */
+    for (int s = 2; s <= 3; ++s) {
+        jb_config cs;
+        char what[128];
+
+        memset(&cs, 0, sizeof cs);
+        cs.scale = s;
+        soft = jb_create(&cs, NULL);
+        c = config(s, 1);
+        jb = jb_create(&c, &r);
+        snprintf(what, sizeof what, "%dx exact_1x=0: both created", s);
+        check(what, soft != NULL && jb != NULL && jb_backend(jb) == JB_BACKEND_VULKAN, 1);
+        if (soft != NULL && jb != NULL) {
+            check("soft exact_1x=0", jb_set_exact_1x(soft, 0), JB_OK);
+            check("vk exact_1x=0", jb_set_exact_1x(jb, 0), JB_OK);
+            h1 = scene(soft);
+            h2 = scene(jb);
+            snprintf(what, sizeof what, "%dx exact_1x=0: Vulkan matches software (frame + 1x VRAM)",
+                     s);
+            check(what, h1 != 0 && h1 == h2, 1);
+        }
+        jb_destroy(soft);
+        jb_destroy(jb);
+    }
+
+    /* PAL 256 and 512 display heights parity between software and Vulkan. */
+    {
+        jb_config cs;
+        const uint8_t *fs, *fv;
+        int ws = 0, hs = 0, wv = 0, hv = 0;
+
+        memset(&cs, 0, sizeof cs);
+        cs.scale = 2;
+        soft = jb_create(&cs, NULL);
+        c = config(2, 1);
+        jb = jb_create(&c, &r);
+        if (soft != NULL && jb != NULL) {
+            jb_vram_fill(soft, 0, 0, 320, 511, JB_RGB(40, 80, 120));
+            jb_vram_fill(jb, 0, 0, 320, 511, JB_RGB(40, 80, 120));
+            jb_vram_fill(soft, 16, 240, 64, 16, JB_RGB(255, 0, 0));
+            jb_vram_fill(jb, 16, 240, 64, 16, JB_RGB(255, 0, 0));
+            jb_gp1(soft, 0x03000000u);
+            jb_gp1(jb, 0x03000000u);
+            jb_gp1(soft, 0x08000009u);
+            jb_gp1(jb, 0x08000009u);
+            jb_gp1(soft, 0x07000000u | 0x23u | (0x123u << 10));
+            jb_gp1(jb, 0x07000000u | 0x23u | (0x123u << 10));
+            fs = jb_frame(soft, &ws, &hs);
+            fv = jb_frame(jb, &wv, &hv);
+            check("PAL 256 2x Vulkan == software",
+                  fs != NULL && fv != NULL && ws == 640 && hs == 512 && wv == 640 && hv == 512 &&
+                      memcmp(fs, fv, (size_t)ws * (size_t)hs * 4) == 0,
+                  1);
+            jb_gp1(soft, 0x0800002du);
+            jb_gp1(jb, 0x0800002du);
+            fs = jb_frame(soft, &ws, &hs);
+            fv = jb_frame(jb, &wv, &hv);
+            check("PAL 512 2x Vulkan == software",
+                  fs != NULL && fv != NULL && ws == 640 && hs == 1024 && wv == 640 &&
+                      hv == 1024 && memcmp(fs, fv, (size_t)ws * (size_t)hs * 4) == 0,
+                  1);
+        }
+        jb_destroy(soft);
+        jb_destroy(jb);
+    }
+}
+
 static void alloc_in_turn(long made);
 
 static void vulkan(const char *device, const char *said)
@@ -457,6 +606,7 @@ static void vulkan(const char *device, const char *said)
         }
     }
 
+    pipeline_cache_and_extras();
     alloc_in_turn(made);
 }
 

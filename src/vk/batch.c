@@ -79,12 +79,12 @@ static VkResult descriptors(jbi_vk *s)
     VkDescriptorPoolCreateInfo info;
     VkResult r;
 
-    /* a set for each batch, the scanout's, and each frame in flight's */
+    /* A set for each batch, the scanout's and each frame buffer's. */
     size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    size.descriptorCount = JBI_VK_BINDINGS * (JBI_VK_BATCHES + 1 + JBI_FRAME_SLOTS);
+    size.descriptorCount = JBI_VK_BINDINGS * (JBI_VK_BATCHES + 1 + JBI_VK_OUTPUTS);
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    info.maxSets = JBI_VK_BATCHES + 1 + JBI_FRAME_SLOTS;
+    info.maxSets = JBI_VK_BATCHES + 1 + JBI_VK_OUTPUTS;
     info.poolSizeCount = 1;
     info.pPoolSizes = &size;
     r = JBI_VK_TRY(&s->dev, CreateDescriptorPool, s->dev.device, &info, NULL, &s->descriptors);
@@ -214,9 +214,9 @@ int jbi_vk_batches_create(jbi_vk *s)
         set.descriptorSetCount = 1;
         set.pSetLayouts = &s->set_layout;
         r = JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set, &s->readback_set);
-        /* Each frame in flight's, pointed at its buffers when it is
+        /* Each frame's, pointed at its buffers when it is
            first taken (transfer.c, "Frames in flight"). */
-        for (int i = 0; i < JBI_FRAME_SLOTS && r == VK_SUCCESS; ++i)
+        for (int i = 0; i < JBI_VK_OUTPUTS && r == VK_SUCCESS; ++i)
             r = JBI_VK_TRY(&s->dev, AllocateDescriptorSets, s->dev.device, &set,
                            &s->frames[i].set);
     }
@@ -240,7 +240,7 @@ void jbi_vk_batches_destroy(jbi_vk *s)
         vk->DestroyCommandPool(dev, b->pool, NULL); /* frees its command buffer */
         b->pool = VK_NULL_HANDLE;
     }
-    for (int i = 0; i < JBI_FRAME_SLOTS; ++i) {
+    for (int i = 0; i < JBI_VK_OUTPUTS; ++i) {
         jbi_vk_buffer_destroy(&s->dev, &s->frames[i].buf);
         s->frames[i].set = VK_NULL_HANDLE; /* freed with the pool below */
         s->frames[i].busy = 0;
@@ -526,7 +526,9 @@ static void record_mark(jbi_vk *s, int k, uint64_t value)
     jbi_vk_batch *b = &s->batches[k];
     VkCommandBuffer c = b->cmd;
     VkMemoryBarrier pre, host;
-    int host_shader = b->has_extra_mark || b->reads_back;
+    /* A mapped display plane can be read once this submission completes,
+       so its compute writes are made visible as a readback's are. */
+    int host_shader = b->has_extra_mark || b->reads_back || s->vram.map || s->hvram.map;
 
     /* Order the mark writes after every compute and transfer write in the
        batch (using TRANSFER as the destination stage avoids a redundant
@@ -602,8 +604,11 @@ void jbi_vk_sync_check(void *user, const jbi_vk_buffer *buf, VkDeviceSize offset
         else if (buf == &s->marks && b->reads_back &&
                  meets(offset, end, JBI_VK_READBACK_MARK, JBI_VK_READBACK_MARK + JBI_VK_MARK_SLOT))
             why = "a running readback's mark";
-        else if (buf == &s->readback && b->reads_back)
+        else if ((buf == &s->readback || buf == &s->frames[JBI_VK_DISPLAY_SLOT].buf) &&
+                 b->reads_back)
             why = "a running readback's pixels";
+        else if (buf == &s->vram || buf == &s->hvram)
+            why = "a running submission's display plane";
         else if (buf == &b->staging)
             why = "a running submission's staging";
     }
@@ -654,7 +659,10 @@ static void wait_for(jbi_vk *s, uint64_t value)
     VkSemaphoreWaitInfo info;
     VkResult r;
 
-    if (s->failed || value == 0)
+    /* A successful wait on this timeline covers every lower value,
+       including the last use of a batch about to be recycled. Only
+       actual waits advance waited. The caller still checks the marks. */
+    if (s->failed || value <= s->waited)
         return;
     memset(&info, 0, sizeof info);
     info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
@@ -664,7 +672,7 @@ static void wait_for(jbi_vk *s, uint64_t value)
     r = JBI_VK_TRY(&s->dev, WaitSemaphores, s->dev.device, &info, UINT64_MAX);
     if (r != VK_SUCCESS)
         jbi_vk_fail(s, "vkWaitSemaphores", r);
-    else if (value > s->waited)
+    else
         s->waited = value;
 }
 

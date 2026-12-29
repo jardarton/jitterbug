@@ -909,6 +909,34 @@ static void errors(void)
                                        jb_draw_line3d(jb, &l),
           JB_OK);
     check("end returns the first failure", jb_end_frame(jb), JB_ERROR_INVALID_ARGUMENT);
+
+    /* The camera below needs vertices multiplied by four. A preceding
+       small mesh, or a line which needs no quantisation, must not let a
+       larger mesh through. Changing path or camera must take effect on
+       the very next draw, even in the same frame. */
+    {
+        jb_camera cam = {0};
+
+        cam.z_far = 1024.0f;
+        check("world camera", jb_set_camera(jb, &cam), JB_OK);
+        check("world frame", jb_begin_frame(jb, 0), JB_OK);
+        check("world line", jb_draw_line3d(jb, &l), JB_OK);
+        check("world small", jb_draw_mesh(jb, &md.mesh, NULL), JB_OK);
+        md.pos[0].x = 8192;
+        check("world extent", jb_draw_mesh(jb, &md.mesh, NULL), JB_ERROR_INVALID_ARGUMENT);
+        check_str("world extent detail", jb_error_string(jb),
+                  "jb_draw_mesh: the mesh (coordinates up to 8192) is too large for the GTE "
+                  "with this model matrix and camera: model x view needs its vertices x 4, "
+                  "beyond 16 bits");
+        check("world float", jb_set_geometry(jb, JB_GEOMETRY_FLOAT), JB_OK);
+        check("world float extent", jb_draw_mesh(jb, &md.mesh, NULL), JB_OK);
+        check("world GTE", jb_set_geometry(jb, JB_GEOMETRY_GTE), JB_OK);
+        check("world GTE extent", jb_draw_mesh(jb, &md.mesh, NULL), JB_ERROR_INVALID_ARGUMENT);
+        check("world reset", jb_set_camera(jb, NULL), JB_OK);
+        check("world default extent", jb_draw_mesh(jb, &md.mesh, NULL), JB_OK);
+        check("world end", jb_end_frame(jb), JB_ERROR_INVALID_ARGUMENT);
+        box(&md, 60, NULL);
+    }
     jb_destroy(jb);
 
     /* A full frame. */

@@ -6,13 +6,16 @@
  * ------
  * Four buffers of the backend's own, a fifth above 1x, one or two more
  * once a checkpoint begins, one per batch, and one for each frame in
- * flight once one is taken:
+ * flight once one is taken, plus an optional synchronous display buffer:
  *   - VRAM, the 1x plane: 1024 x 512 pixels as 512 x 512 32-bit words, two
- *     pixels a word (src/vk/shaders/vram.glsl), device-local. Every shader
+ *     pixels a word (src/vk/shaders/vram.glsl). Every shader
  *     gives each word one owner invocation, which reads, changes and writes
  *     it, so transfers at odd x or of odd widths keep the other half.
  *   - above 1x, the scaled plane, 1024N x 512N pixels in the same layout,
- *     device-local ("The scaled plane").
+ *     as described in "The scaled plane". Both planes prefer device-local
+ *     memory. At 1x and 2x on an integrated GPU, a cacheable mapping
+ *     takes priority so the host can read small display areas and 1x
+ *     VRAM directly after waiting (transfer.c, finish_mapped).
  *   - the palette pool: the queue policy's slots (JBI_VK_POOL 16-bit
  *     entries) and two areas of 256 entries beyond them, device-local.
  *     SNAPSHOT copies a CLUT out of VRAM into its slot (snapshot.comp,
@@ -28,7 +31,7 @@
  *     of 256 bytes, whole atoms of its own (vk_state.h), zeroed by the
  *     host at creation (marks_zero).
  *   - the readback buffer, all of VRAM at first, host-visible (cached
- *     where there is such memory): a store copies the rows it needs into
+ *     where there is such memory): an unmapped store copies its rows into
  *     it and waits, in bands of rows where a scaled plane's are more than
  *     it holds (transfer.c, read_rows); a scanout's dispatch packs the
  *     pixels it shows into it, in the frame's layout, and it grows to
@@ -42,6 +45,9 @@
  *   - a readback buffer for each frame in flight, host-visible (cached
  *     where there is such memory), made when a frame is first taken so,
  *     grown to hold its rows and depths (transfer.c, "Frames in flight").
+ *   - an independent cached mapping on integrated devices for large
+ *     synchronous RGBA images (transfer.c, jbi_vk_frame_view). It stays
+ *     valid across all other reads, frame submissions and scale changes.
  *   - the saved planes, device-local, made by the first checkpoint_begin
  *     (the scaled one by the first at that scale) and kept until the
  *     backend goes (the scaled one until the scale changes): what a
@@ -134,9 +140,10 @@
  *     held in, before any later command: "Palettes"), so after every
  *     dispatch recorded earlier that reads it, with the barrier between
  *     them ordering the write after those reads; a PALETTE_SAVE reads its
- *     slots before anything later writes them for the same reason. A primitive's record names the slot
- *     the policy gave it (jbi_rec_draw.clut), and its dispatch is recorded
- *     before any event that may write that slot again: a queued one's at
+ *     slots before anything later writes them for the same reason. A
+ *     primitive's record names its palette slot (jbi_rec_draw.clut).
+ *     Its dispatch or a copy for its deferred 1x pass is recorded before any
+ *     event that may write that slot again: a queued one's at
  *     the FLUSH that ends its queue, before the PALETTE_MOVE or SNAPSHOT
  *     after it; a released one (DRAW, whose palettes take slots in turn
  *     through the whole pool, policy.h, "The pool") before anything else
@@ -184,7 +191,16 @@
  * nothing but the pixels they write, never self-sample and are never
  * ALONE; textured triangles and rectangles are below ("Textures").
  *
- * The queue (draw.c). Each primitive drawn becomes its record
+ * At scales above 1x with exact_1x and no checkpoint, QUEUE holds
+ * primitives in the raw ring in draw.c until FLUSH. The displayed
+ * pass draws there, except that a lone clear can wait over unrelated
+ * loads to initialise the next pass. The 1x pass can stay in the ring
+ * with its own copy of the used pool slots until an access needs it
+ * or a clear replaces it (raster/defer.h). ALONE and self-sampling
+ * keep the order of both passes. The records below are built when
+ * drawn in this mode, always before a change in configuration.
+ *
+ * The ordinary queue (draw.c). Each primitive drawn becomes its record
  * (src/raster/setup.h: jbi_fill_rec, jbi_tri_rec, jbi_line_rec,
  * jbi_rect_rec, with the software backend's 1x pass options) when its
  * event comes, so that a later configuration (dithering) cannot change it,
@@ -199,7 +215,7 @@
  * draws (draw.c, "Bins"). A primitive whose record draws nothing
  * (setup.h) is not kept.
  * QUEUE adds a record and FLUSH draws them all. DRAW adds one and releases it: released
- * records are drawn before anything else is recorded (jbi_vk_reserve and
+ * records are drawn before any dependent command (jbi_vk_reserve and
  * jbi_vk_submit draw them first, and so does a QUEUE after a change of
  * mode), so consecutive DRAWs share dispatches while every later command,
  * a raw read included, still finds them drawn, as the software backend's
@@ -207,10 +223,14 @@
  * must. At most JBI_VK_QUEUE_MAX records wait: the policy's queue flushes
  * there, and released ones are drawn at that count.
  *
- * Palettes ahead. The one command that may be recorded before the
- * released records is a SNAPSHOT that cannot tell the difference (held,
+ * Independent uploads. A load that touches none of the released run's
+ * texture or destination tiles can be staged ahead of it, including
+ * across a submission. Older snapshots still run before the load.
+ * A raw write always draws the run first.
+ *
+ * Palettes ahead. A SNAPSHOT can also precede released records (held,
  * with the run it joins: "Palettes"; snapshot,
- * jbi_vk_queue_meets_snapshot), as its run is recorded before any other
+ * queue_meets_snapshot), as its run is recorded before any other
  * command, the released draws' included: no released record may write a
  * tile of its CLUT (by the records' tiles), so the copy reads the CLUT as
  * the released draws leave it, and none reads a pool entry it writes (the
@@ -248,14 +268,14 @@
  * reasoning as their tiles. A dispatch's staging holds the records as
  * built, a header per bin with records (the bin, row << 8 | column, and
  * its entries' first and count) and the entries, each a record's word
- * offset, bin by bin in queue order. Four workgroups of 32 invocations
- * per bin listed; each invocation owns 4 words (8
- * pixels) of one row of the bin, reads them once, applies every record
- * of the bin to them in order (setup.h's
- * closed forms for coverage and colour, dithering, the mask check against
- * what it holds, the blend with it, the mask bit set) and writes back the
- * words that changed. One owner a word, so each pixel's writes come in
- * queue order without atomics or interlock; no record reaches a pixel
+ * offset, bin by bin in queue order. Each workgroup has 32 invocations,
+ * eight pixels each (four groups per bin), or sixteen in the scaled
+ * perspective pipeline with shared rows and no depth export (two groups).
+ * They load the colours once or initialise them from a covering fill.
+ * The invocations can share rows differently for each record, ordering
+ * access to shared colours and any exported depths with a barrier. Each
+ * pixel has one owner per record and each word one writer at the end.
+ * No atomics or interlock are needed. No record reaches a pixel
  * outside its bins, so bins are independent. A barrier comes before
  * every command (Synchronisation), so successive dispatches, and the
  * transfers and snapshots at which the policy ends a queue (its hazards),
@@ -282,9 +302,9 @@
  * to bottom, pixels left to right, each written to VRAM before the next
  * is drawn, on any number of threads, after everything recorded before.
  * Perspective-correct triangles (JBI_RM_PERSP) are evaluated from their
- * record's jbi_persp_rec at each segment's ends, as soft's persp_span
- * does at 1x, with the configuration's persp_span_1x, each end once in
- * a group of eight pixels: a segment's end is the next one's start
+ * expanded planes at each segment's ends, as soft's persp_span does
+ * at 1x with the configuration's persp_span_1x. Within a part of a
+ * row, a segment's end is reused as the next one's start
  * (draw.comp, persp_segment). That code is most of draw.comp, so it is
  * only in the pipelines of dispatches that hold such a triangle (draw.c,
  * "Pipelines"). Textured rectangles (rect_line.glsl) step their texels
@@ -363,9 +383,11 @@
  * rectangle's bounds, a fill's rectangle, wrapping), and are drawn in
  * bins of 32 x 32 scaled pixels (draw.c, "Bins"). A run of records is
  * drawn a chunk at a time, the chunk's records staged once, its 1x
- * records in one dispatch and its scaled ones in another, 128 invocations
- * a bin, each invocation owning 4 words (eight pixels) of one row
- * (draw.comp): one owner a word in either plane, and no division or
+ * records in one dispatch and its scaled ones in another. Each of
+ * 128 invocations a bin owns four words of one row, or 64 invocations
+ * own eight words each in the scaled perspective pipeline with
+ * workgroup storage (draw.comp). One owner a word in either plane,
+ * and no division or
  * remainder by the scale where an invocation finds its pixels (draw.comp
  * says why). The two dispatches' order is free: no record reads what
  * another of the queue writes, nor what its own other pass writes (draw.c
@@ -377,9 +399,8 @@
  * on one thread (the policy's queue unsplit: soft draws it in its
  * place), kept in the queue marked serial and drawn in its place at the
  * FLUSH, so that the raw planes show nothing of it before. Scaled
- * triangles' values are 128-bit (wide.glsl, jbi_w2_*) at the first pixel
- * an invocation covers and stepped exactly from there, each held to its
- * 40-bit range.
+ * triangles step their attributes in fixed point with 40 fractional
+ * bits, taking the wide route where needed (scaled.glsl).
  *
  * Checkpoints
  * -----------
@@ -449,11 +470,15 @@
 #include "soft/workers.h"
 #include "vk/vk_state.h"
 
+/* Test devices share each combination of force_wide, px_shared
+   and short perspective spans. */
+enum { PIPE_VARIANTS = 8 };
+
 struct jbi_vk_shared {
     jbi_vk_device dev;
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout layout;
-    VkPipeline pipes[4][JBI_VK_PIPES];
+    VkPipeline pipes[PIPE_VARIANTS][JBI_VK_PIPES];
     int active;
 #ifndef JBI_NO_THREADS
 #ifdef _WIN32
@@ -507,7 +532,7 @@ VkPipelineLayout jbi_vk_shared_layout(const jbi_vk_shared *sh)
 
 VkPipeline *jbi_vk_shared_pipe_slot(jbi_vk_shared *sh, int variant, int pipe)
 {
-    return &sh->pipes[variant & 3][pipe];
+    return &sh->pipes[variant][pipe];
 }
 
 jbi_vk_shared *jbi_vk_shared_create(const jbi_vk_options *opt, jbi_log_fn log, void *log_user,
@@ -577,7 +602,7 @@ void jbi_vk_shared_destroy(jbi_vk_shared *sh)
             const jbi_vk_fns *vk = &sh->dev.vk;
             VkDevice dev = sh->dev.device;
 
-            for (int v = 0; v < 4; ++v)
+            for (int v = 0; v < PIPE_VARIANTS; ++v)
                 for (int i = 0; i < JBI_VK_PIPES; ++i)
                     vk->DestroyPipeline(dev, sh->pipes[v][i], NULL);
             vk->DestroyPipelineLayout(dev, sh->layout, NULL);
@@ -628,6 +653,15 @@ static void pool_copy(jbi_vk *s, int from, int to, int n)
     copy_buffer(s, s->pool.buf, s->pool.buf, 1, &r);
 }
 
+/* Draw the held records first if they may read the pool entries
+   the snapshot will overwrite, or write any tile of its CLUT. */
+static int queue_meets_snapshot(const jbi_vk *s, const jbi_policy_event *e)
+{
+    if (e->slot < s->pool_hi && e->slot + e->n > s->pool_lo)
+        return 1;
+    return jbi_tiles_meet_row(&s->queue_writes, e->x, e->y, e->n);
+}
+
 /*
  * The CLUT's n entries out of VRAM into slot..slot + n - 1, wrapping at
  * x = 1024 after `first` ("Palettes"): held with the snapshots before it
@@ -643,7 +677,7 @@ static void snapshot(jbi_vk *s, const jbi_policy_event *e)
 {
     jbi_vk_snaps *h = &s->snaps;
     uint32_t lo = (uint32_t)e->slot >> 1, hi = ((uint32_t)(e->slot + e->n) + 1) >> 1, off, *d;
-    int ahead = s->released && !jbi_vk_queue_meets_snapshot(s, e->x, e->y, e->n, e->slot);
+    int ahead = s->released && !queue_meets_snapshot(s, e);
 
     /* A pending load came before it, and may write its CLUT. */
     if (s->load.active)
@@ -681,6 +715,13 @@ static void snapshot(jbi_vk *s, const jbi_policy_event *e)
         s->released = s->nrecs > 0;
 }
 
+void jbi_vk_low_palette(jbi_vk *s, int slot, int n)
+{
+    /* Before the policy restarts the pool. The 1x records will
+       address the copy by the same offsets (draw.c, palette_at). */
+    pool_copy(s, 0, slot, n);
+}
+
 static void vk_event(void *user, const jbi_policy_event *e)
 {
     jbi_vk *s = user;
@@ -690,15 +731,24 @@ static void vk_event(void *user, const jbi_policy_event *e)
         /* Draws released before a change of mode come first. */
         if (s->released)
             jbi_vk_draw_queue(s);
-        jbi_vk_queue_add(s, e->prim, e->slot, 0);
+        if (s->scale > 1 && s->policy.exact_1x && !s->zpaused)
+            jbi_vk_hold(s, e->prim, e->slot);
+        else
+            jbi_vk_queue_add(s, e->prim, e->slot, 0);
         break;
     case JBI_POLICY_FLUSH:
-        jbi_vk_draw_queue(s);
+        if (s->low.queued)
+            jbi_vk_release_high(s);
+        else
+            jbi_vk_draw_queue(s);
+        jbi_vk_forget_opacity(s, e->tiles);
         break;
     case JBI_POLICY_ALONE:
         /* Sampling its own pixels: drawn serially, after anything
            released (the policy's queue is empty). */
+        jbi_vk_finish_low(s);
         jbi_vk_draw_alone(s, e->prim, e->slot);
+        jbi_vk_forget_opacity(s, e->tiles);
         break;
     case JBI_POLICY_DRAW:
         /* Released at once, drawn before anything else is recorded
@@ -711,9 +761,16 @@ static void vk_event(void *user, const jbi_policy_event *e)
             jbi_vk_draw_queue(s);
         break;
     case JBI_POLICY_SNAPSHOT:
+        jbi_vk_low_access(s, e->x, e->y, e->n, 1, 0);
         snapshot(s, e);
+        /* Captured after any preceding draws. A later write may
+           leave the captured palette different from VRAM. */
+        if (e->slot != s->opaque.end)
+            s->opaque.fresh = e->slot;
+        s->opaque.end = e->slot + e->n;
         break;
     case JBI_POLICY_PALETTE_MOVE:
+        s->opaque.fresh = s->opaque.end = 0;
         pool_copy(s, e->from, JBI_VK_POOL_SCRATCH, e->n);
         pool_copy(s, JBI_VK_POOL_SCRATCH, e->slot, e->n);
         break;
@@ -721,11 +778,13 @@ static void vk_event(void *user, const jbi_policy_event *e)
         pool_copy(s, e->slot, JBI_VK_POOL_SAVED, e->n);
         break;
     case JBI_POLICY_PALETTE_RESTORE:
+        s->opaque.fresh = s->opaque.end = 0;
         pool_copy(s, JBI_VK_POOL_SAVED, e->slot, e->n);
         break;
     case JBI_POLICY_RESOLVE:
         /* After the queue is drawn (the policy flushes first). */
         jbi_vk_scaled_resolve(s, e->tiles);
+        jbi_vk_forget_opacity(s, e->tiles);
         break;
     default: /* STALE: only the policy keeps stale tiles */
         break;
@@ -784,6 +843,7 @@ static int vk_checkpoint_begin(jbi_backend *b)
         return 0;
     }
     jbi_policy_checkpoint_begin(&s->policy);
+    jbi_vk_finish_low(s);
     copy_plane(s, s->vram.buf, s->saved.buf, JBI_VK_VRAM_BYTES);
     if (s->scale > 1)
         copy_plane(s, s->hvram.buf, s->hsaved.buf, jbi_vk_plane_bytes(s->scale));
@@ -816,6 +876,7 @@ static void vk_checkpoint_rollback(jbi_backend *b)
     if (s->failed)
         jbi_vk_log(&s->dev, "jitterbug: the Vulkan device failed; the checkpoint was not "
                             "rolled back");
+    memset(&s->opaque, 0, sizeof s->opaque);
     s->zpaused = 0;
 }
 
@@ -859,6 +920,7 @@ static void vk_flush(jbi_backend *b)
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_flush(&s->policy);
+    jbi_vk_finish_clear(s);
     jbi_vk_submit(s);
 }
 
@@ -982,6 +1044,7 @@ static int vk_depth(jbi_backend *b, int width)
         return JBI_CREATE_UNSUPPORTED;
     /* Everything queued drawn as it was sent (without depth, or with). */
     jbi_policy_flush(&s->policy);
+    jbi_vk_finish_low(s);
     jbi_vk_draw_queue(s);
     if (s->failed) /* lost while drawing what was queued */
         return JBI_CREATE_UNSUPPORTED;
@@ -1016,6 +1079,8 @@ static int vk_configure(jbi_backend *b, int scale, int dither, int threads)
     int old = s->scale, want = scale < 1 ? 1 : scale > JBI_MAX_SCALE ? JBI_MAX_SCALE : scale;
 
     jbi_policy_configure(&s->policy);
+    memset(&s->opaque, 0, sizeof s->opaque);
+    jbi_vk_finish_low(s);
     s->threads = threads_for(threads);
     s->dither = dither;
     if (s->zwin > 0 && want != old) {
@@ -1064,6 +1129,7 @@ static int vk_set_threads(jbi_backend *b, int threads)
 static void vk_set_exact_1x(jbi_backend *b, int exact)
 {
     jbi_policy_set_exact_1x(&((jbi_vk *)b)->policy, exact);
+    jbi_vk_finish_low((jbi_vk *)b);
 }
 
 static void vk_set_clut_cache(jbi_backend *b, int on)
@@ -1155,6 +1221,7 @@ static void vk_destroy(jbi_backend *b)
     jbi_vk *s = (jbi_vk *)b;
 
     jbi_policy_flush(&s->policy);
+    jbi_vk_finish_clear(s);
     jbi_vk_finish(s);
     release(s);
 }
@@ -1194,6 +1261,7 @@ static void test_resolve(jbi_backend *b)
 
     jbi_policy_flush(&s->policy);
     jbi_policy_resolve(&s->policy, 0, 0, JBI_VRAM_W, JBI_VRAM_H);
+    jbi_vk_finish_low(s);
 }
 
 static void test_lowres_resolve(jbi_backend *b, int x, int y, int w, int h)
@@ -1211,7 +1279,11 @@ static void test_lowres_mark(jbi_backend *b, int x, int y, int w, int h)
    1x, as in soft. */
 static void test_replicate(jbi_backend *b)
 {
-    jbi_vk_scaled_replicate((jbi_vk *)b);
+    jbi_vk *s = (jbi_vk *)b;
+
+    jbi_vk_finish_low(s);
+    jbi_vk_scaled_replicate(s);
+    memset(&s->opaque, 0, sizeof s->opaque);
 }
 
 static void test_depth_size(const jbi_backend *b, int *width, int *height)
@@ -1343,8 +1415,7 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
         s->dev.sync_user = s;
     }
     if (r == JBI_VK_OK)
-        r = jbi_vk_buffer_create(&s->dev, &s->vram, JBI_VK_VRAM_BYTES, plane, 0,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        r = jbi_vk_plane_create(&s->dev, &s->vram, JBI_VK_VRAM_BYTES, plane, 1);
     if (r == JBI_VK_OK)
         r = jbi_vk_buffer_create(&s->dev, &s->pool, JBI_VK_POOL_BYTES, plane, 0,
                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);

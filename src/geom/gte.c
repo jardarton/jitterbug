@@ -12,7 +12,7 @@
  *   - Colours pushed to the RGB FIFO are MAC1..3 >> 4 saturated to 0..255,
  *     with the CODE byte from RGBC.
  *   - RTPS/RTPT divide H by SZ3 with the hardware's Newton-Raphson
- *     reciprocal (unr_table) and saturate the quotient to 0x1ffff.
+ *     reciprocal (divide.h) and saturate the quotient to 0x1ffff.
  *
  * With a precise table that is enabled (jbi_gte_set_precise), RTPS/RTPT
  * also record each projected vertex's unrounded screen position for
@@ -25,6 +25,7 @@
 #include "geom/gte.h"
 
 #include "core/compiler.h"
+#include "geom/divide.h"
 
 #include <stddef.h>
 
@@ -39,22 +40,10 @@ typedef uint32_t u32;
 /* FLAG bits raised by the current command. */
 #define flag (g->flag)
 
-/* The reciprocal seed table: entry i is max(0, (0x40000 / (i + 0x100) + 1)
-   / 2 - 0x101), for i = 0..0x100, expanded at compile time. */
-#define UNR_V(i) ((0x40000 / ((i) + 0x100) + 1) / 2 - 0x101)
-#define UNR(i) (UNR_V(i) > 0 ? UNR_V(i) : 0)
-#define UNR4(i) UNR(i), UNR((i) + 1), UNR((i) + 2), UNR((i) + 3)
-#define UNR16(i) UNR4(i), UNR4((i) + 4), UNR4((i) + 8), UNR4((i) + 12)
-#define UNR64(i) UNR16(i), UNR16((i) + 16), UNR16((i) + 32), UNR16((i) + 48)
-static const unsigned char unr_table[0x101] = {
-    UNR64(0), UNR64(64), UNR64(128), UNR64(192), UNR(256),
-};
-
 static inline s32 lo16(u32 v) { return (short)v; }
 static inline s32 hi16(u32 v) { return (short)(v >> 16); }
-static inline u32 sext16(u32 v) { return (u32)(s32)(short)v; }
 
-static u32 count_leading(u32 v)
+u32 jbi_gte_leading(u32 v)
 {
     if (v & 0x80000000u)
         v = ~v;
@@ -253,9 +242,6 @@ static JBI_ALWAYS_INLINE void transform(jbi_gte *g, int base, const s32 *t, cons
 
 u32 jbi_gte_divide(u32 h, u32 sz, int *overflow)
 {
-    u32 z, n, d, u;
-    u64 q;
-
     h &= 0xffff;
     sz &= 0xffff;
     if (!(h < sz * 2)) {
@@ -263,14 +249,7 @@ u32 jbi_gte_divide(u32 h, u32 sz, int *overflow)
         return 0x1ffff;
     }
     *overflow = 0;
-    z = (u32)jbi_clz32(sz) - 16;
-    n = h << z;
-    d = sz << z;
-    u = unr_table[(d - 0x7fc0) >> 7] + 0x101u;
-    d = (0x2000080u - d * u) >> 8;
-    d = (0x0000080u + d * u) >> 8;
-    q = ((u64)n * d + 0x8000u) >> 16;
-    return q > 0x1ffff ? 0x1ffff : (u32)q;
+    return jbi_gte_quotient(h, sz);
 }
 
 static u32 divide(jbi_gte *g, u32 h, u32 sz)
@@ -306,24 +285,26 @@ static int round_nearest(double v)
  * overflow, or a vertex the hardware projects differently). Vertices whose
  * SX or SY saturated are not recorded: many share each saturated key.
  */
-static void record_precise(jbi_gte *g, s64 x, s64 y, s64 d1, s64 d2, s64 z, int sh, u32 q)
+static JBI_ALWAYS_INLINE void record_precise(jbi_gte *g, s64 x, s64 y, s64 d1, s64 d2, s64 z,
+                                             int sh, u32 q, int plain)
 {
     jbi_precise_stats *counters = jbi_precise_counters(g->precise);
     jbi_precise_vertex pv;
     s64 ax = x >> 8, ay = y >> 8;
     s32 mac1 = (s32)(d1 >> sh), mac2 = (s32)(d2 >> sh);
 
-    if ((x >> 16) < -0x400 || (x >> 16) > 0x3ff || (y >> 16) < -0x400 ||
-        (y >> 16) > 0x3ff) {
+    if (!plain && ((x >> 16) < -0x400 || (x >> 16) > 0x3ff ||
+                   (y >> 16) < -0x400 || (y >> 16) > 0x3ff)) {
         counters->saturated++;
         return;
     }
     pv.x = (int)ax;
     pv.y = (int)ay;
     pv.z = (int)D[JBI_GTE_SZ3];
-    if (q < 0x1ffff && z > 0 && mac1 == ir(g, 1) && mac2 == ir(g, 2)) {
-        double k = (double)(C[JBI_GTE_H] & 0xffff) * 4096.0 * JBI_PRECISE_ONE /
-                   ((double)z * (double)(1 << sh));
+    if (q < 0x1ffff && z > 0 && (plain || (mac1 == ir(g, 1) && mac2 == ir(g, 2)))) {
+        /* With sf, the powers of two cancel exactly in binary64. */
+        double h = (double)(C[JBI_GTE_H] & 0xffff) * JBI_PRECISE_ONE;
+        double k = sh == 12 ? h / (double)z : h * 4096.0 / (double)z;
         double bx = (double)(s32)C[JBI_GTE_OFX] / (65536 / JBI_PRECISE_ONE) + (double)d1 * k;
         double by = (double)(s32)C[JBI_GTE_OFY] / (65536 / JBI_PRECISE_ONE) + (double)d2 * k;
 
@@ -341,6 +322,13 @@ static void record_precise(jbi_gte *g, s64 x, s64 y, s64 d1, s64 d2, s64 z, int 
     jbi_precise_record(g->precise, D[JBI_GTE_SXY2], &pv);
 }
 
+/* All four ordinary projections can use the same recording code.
+   rtp_plain has already excluded saturation of IR1/2 and SX/SY. */
+static JBI_NOINLINE void record_plain(jbi_gte *g, s64 x, s64 y, s64 d1, s64 d2, s64 d3, u32 q)
+{
+    record_precise(g, x, y, d1, d2, d3, 12, q, 1);
+}
+
 /*
  * rtp where nothing but IR0 saturates, with sf and without lm as the
  * macros encode it: nearly every vertex on the screen. Returns 0, with
@@ -348,15 +336,12 @@ static void record_precise(jbi_gte *g, s64 x, s64 y, s64 d1, s64 d2, s64 z, int 
  */
 static JBI_ALWAYS_INLINE int rtp_plain(jbi_gte *g, int n, int last)
 {
-    const s64 room = ((s64)1 << 31) - ((s64)1 << 20); /* as dot's */
     s64 tx = (s32)C[JBI_GTE_TRX], ty = (s32)C[JBI_GTE_TRY], tz = (s32)C[JBI_GTE_TRZ];
     s64 vx = lo16(D[n * 2]), vy = hi16(D[n * 2]), vz = lo16(D[n * 2 + 1]);
     s64 d1, d2, d3, ix, iy, iz, x, y, dq = 0;
     int overflow;
     u32 q;
 
-    if (tx > room || tx < -room || ty > room || ty < -room || tz > room || tz < -room)
-        return 0;
     d1 = tx * 4096 + lo16(C[JBI_GTE_R11R12]) * vx + hi16(C[JBI_GTE_R11R12]) * vy +
          lo16(C[JBI_GTE_R13R21]) * vz;
     d2 = ty * 4096 + hi16(C[JBI_GTE_R13R21]) * vx + lo16(C[JBI_GTE_R22R23]) * vy +
@@ -366,15 +351,19 @@ static JBI_ALWAYS_INLINE int rtp_plain(jbi_gte *g, int n, int last)
     ix = d1 >> 12;
     iy = d2 >> 12;
     iz = d3 >> 12;
-    if (ix != (short)ix || iy != (short)iy || iz < 0 || iz > 0x7fff)
+    /* Bias X and Y into unsigned 16 bits and double the unsigned
+       15-bit Z. Passing this one test also excludes every 44-bit
+       overflow: each unshifted sum is now within 2^27 of zero,
+       and backing out all three products adds at most 3 * 2^30. */
+    if ((u64)((ix + 32768) | (iy + 32768) | (iz * 2)) > 65535)
         return 0;
     q = jbi_gte_divide(C[JBI_GTE_H], (u32)iz, &overflow);
     x = ix * q + (s32)C[JBI_GTE_OFX];
     y = iy * q + (s32)C[JBI_GTE_OFY];
     if (last)
         dq = (s64)lo16(C[JBI_GTE_DQA]) * q + (s32)C[JBI_GTE_DQB];
-    if (overflow || (x >> 16) < -0x400 || (x >> 16) > 0x3ff || (y >> 16) < -0x400 ||
-        (y >> 16) > 0x3ff || dq != (s32)dq)
+    /* The screen range [-1024,1024) in 16.16 also fits MAC0. */
+    if (overflow || (u64)((x + (1 << 26)) | (y + (1 << 26))) >= (1u << 27) || dq != (s32)dq)
         return 0;
     D[JBI_GTE_MAC1] = D[JBI_GTE_IR1] = (u32)ix;
     D[JBI_GTE_MAC2] = D[JBI_GTE_IR2] = (u32)iy;
@@ -383,7 +372,7 @@ static JBI_ALWAYS_INLINE int rtp_plain(jbi_gte *g, int n, int last)
     push_sxy(g, (s32)(x >> 16), (s32)(y >> 16));
     D[JBI_GTE_MAC0] = (u32)y;
     if (g->precise != NULL && jbi_precise_enabled(g->precise))
-        record_precise(g, x, y, d1, d2, d3, 12, q);
+        record_plain(g, x, y, d1, d2, d3, q);
     if (last) {
         D[JBI_GTE_MAC0] = (u32)dq;
         D[JBI_GTE_IR0] = (u32)lm_h(g, dq >> 12);
@@ -391,7 +380,7 @@ static JBI_ALWAYS_INLINE int rtp_plain(jbi_gte *g, int n, int last)
     return 1;
 }
 
-static void rtp(jbi_gte *g, int n, int sh, int lm, int last)
+static JBI_NOINLINE void rtp_slow(jbi_gte *g, int n, int sh, int lm, int last)
 {
     s32 v[3], m[3], tr[3];
     s64 z, d1, d2;
@@ -399,8 +388,6 @@ static void rtp(jbi_gte *g, int n, int sh, int lm, int last)
     u32 q;
     s64 x, y;
 
-    if (sh == 12 && !lm && rtp_plain(g, n, last))
-        return;
     vertex(g, n, v);
     tr[0] = (s32)C[JBI_GTE_TRX];
     tr[1] = (s32)C[JBI_GTE_TRY];
@@ -433,7 +420,7 @@ static void rtp(jbi_gte *g, int n, int sh, int lm, int last)
     D[JBI_GTE_MAC0] = (u32)y;
     push_sxy(g, lm_g(g, JBI_GTE_FLAG_SX, x >> 16), lm_g(g, JBI_GTE_FLAG_SY, y >> 16));
     if (g->precise != NULL && jbi_precise_enabled(g->precise))
-        record_precise(g, x, y, d1, d2, z, sh, q);
+        record_precise(g, x, y, d1, d2, z, sh, q, 0);
 
     if (last) {
         s64 dq = F(g, (s64)lo16(C[JBI_GTE_DQA]) * q + (s32)C[JBI_GTE_DQB]);
@@ -441,6 +428,13 @@ static void rtp(jbi_gte *g, int n, int sh, int lm, int last)
         D[JBI_GTE_MAC0] = (u32)dq;
         D[JBI_GTE_IR0] = (u32)lm_h(g, dq >> 12);
     }
+}
+
+static JBI_ALWAYS_INLINE void rtp(jbi_gte *g, int n, int sh, int lm, int last)
+{
+    if (sh == 12 && !lm && rtp_plain(g, n, last))
+        return;
+    rtp_slow(g, n, sh, lm, last);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -732,7 +726,7 @@ void jbi_gte_command(jbi_gte *g, u32 cmd)
 /* ------------------------------------------------------------------------ */
 /* Register access. */
 
-static u32 orgb(const jbi_gte *g)
+u32 jbi_gte_orgb(const jbi_gte *g)
 {
     u32 out = 0;
     int i;
@@ -768,84 +762,3 @@ void jbi_gte_reset(jbi_gte *g)
         C[i] = 0;
     }
 }
-
-void jbi_gte_write_data(jbi_gte *g, int reg, u32 v)
-{
-    switch (reg & 31) {
-    case JBI_GTE_VZ0:
-    case JBI_GTE_VZ1:
-    case JBI_GTE_VZ2:
-    case JBI_GTE_IR0:
-    case JBI_GTE_IR1:
-    case JBI_GTE_IR2:
-    case JBI_GTE_IR3:
-        D[reg] = sext16(v);
-        break;
-    case JBI_GTE_OTZ:
-    case JBI_GTE_SZ0:
-    case JBI_GTE_SZ1:
-    case JBI_GTE_SZ2:
-    case JBI_GTE_SZ3:
-        D[reg] = v & 0xffff;
-        break;
-    case JBI_GTE_SXYP:
-        D[JBI_GTE_SXY0] = D[JBI_GTE_SXY1];
-        D[JBI_GTE_SXY1] = D[JBI_GTE_SXY2];
-        D[JBI_GTE_SXY2] = v;
-        break;
-    case JBI_GTE_IRGB:
-        D[JBI_GTE_IR1] = (v & 0x1f) << 7;
-        D[JBI_GTE_IR2] = ((v >> 5) & 0x1f) << 7;
-        D[JBI_GTE_IR3] = ((v >> 10) & 0x1f) << 7;
-        break;
-    case JBI_GTE_ORGB:
-    case JBI_GTE_LZCR:
-        break;
-    case JBI_GTE_LZCS:
-        D[JBI_GTE_LZCS] = v;
-        D[JBI_GTE_LZCR] = count_leading(v);
-        break;
-    default:
-        D[reg & 31] = v;
-        break;
-    }
-}
-
-u32 jbi_gte_read_data(const jbi_gte *g, int reg)
-{
-    switch (reg & 31) {
-    case JBI_GTE_SXYP:
-        return D[JBI_GTE_SXY2];
-    case JBI_GTE_IRGB:
-    case JBI_GTE_ORGB:
-        return orgb(g);
-    default:
-        return D[reg & 31];
-    }
-}
-
-void jbi_gte_write_ctrl(jbi_gte *g, int reg, u32 v)
-{
-    switch (reg & 31) {
-    case JBI_GTE_R33:
-    case JBI_GTE_L33:
-    case JBI_GTE_LB3:
-    case JBI_GTE_H:
-    case JBI_GTE_DQA:
-    case JBI_GTE_ZSF3:
-    case JBI_GTE_ZSF4:
-        C[reg] = sext16(v);
-        break;
-    case JBI_GTE_FLAG:
-        v &= 0x7ffff000u;
-        if (v & 0x7f87e000u)
-            v |= JBI_GTE_FLAG_ERROR;
-        C[JBI_GTE_FLAG] = v;
-        break;
-    default:
-        C[reg & 31] = v;
-        break;
-    }
-}
-
-u32 jbi_gte_read_ctrl(const jbi_gte *g, int reg) { return C[reg & 31]; }

@@ -11,19 +11,22 @@
 //     (pc.y + r) mod 512 from byte pc.x (twice the display area's x),
 //     wrapping at the row's 2048 bytes, as the display fetch reads them
 //     (src/soft/scanout.c): four a word, the first in the low byte.
+//   - RGBA (pc.bytes 2 mask, 3 opaque): an even number of scaled
+//     15-bit pixels, widened to four words per invocation where
+//     aligned and two otherwise.
 // A row's last word is zero past its pixels or bytes. Invocation (j, r)
-// owns word j of row r, which it writes once; the planes are only read.
+// owns packed word j of row r or group j of RGBA words.
 
 #include "vram.glsl"
 
-layout(local_size_x = 128) in;
+layout(local_size_x = 64) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer Vram { uint vram[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Readback { uint readback[]; };
 layout(set = 0, binding = 3, std430) readonly buffer Hvram { uint hvram[]; };
 
 layout(push_constant) uniform Push {
-    uint bytes;  // 0 15-bit pixels, 1 24-bit bytes
+    uint bytes;  // 0 15-bit pixels, 1 24-bit bytes, 2 and 3 RGBA
     uint plane;  // 0 the 1x plane, 1 the scaled one (15-bit)
     uint x;      // a row's first pixel (15-bit) or byte (24-bit)
     uint y;      // the plane row of the dispatch's row 0
@@ -34,37 +37,65 @@ layout(push_constant) uniform Push {
     uint pw, ph; // the plane's size in pixels
 } pc;
 
+// src/api/display.c's widen5 on all three channels.
+uint expand(uint v)
+{
+    uint rgb = ((v & 31u) << 3u) | ((v & 992u) << 6u) | ((v & 31744u) << 9u);
+    uint a = pc.bytes == 3u || (v & 32768u) != 0u ? 0xff000000u : 0u;
+    return rgb | ((rgb >> 5u) & 0x70707u) | a;
+}
+
 void main()
 {
     uint j = gl_GlobalInvocationID.x, r = gl_GlobalInvocationID.y;
-    if (j >= pc.pitch || r >= pc.rows)
+    bool four = pc.bytes >= 2u && ((pc.pitch | pc.x) & 3u) == 0u;
+    uint lanes = four ? pc.pitch / 4u : pc.bytes >= 2u ? pc.pitch / 2u : pc.pitch;
+    if (j >= lanes || r >= pc.rows)
         return;
     uint row = pc.y + r; // pc.y < ph, r < rows <= ph
     if (row >= pc.ph)
         row -= pc.ph;
-    uint base = row * (pc.pw >> 1), word = 0u;
-
-    if (pc.bytes == 0u) {
-        for (uint k = 0u; k < 2u; ++k) {
-            uint i = 2u * j + k;
-            if (i >= pc.width)
-                break;
-            uint c = pc.x + i; // pc.x < pw, i < width <= pw
-            if (c >= pc.pw)
-                c -= pc.pw;
-            uint src = pc.plane == 0u ? vram[base + (c >> 1)] : hvram[base + (c >> 1)];
-            word |= half_of(src, c & 1u) << (16u * k);
-        }
-    } else {
-        for (uint k = 0u; k < 4u; ++k) {
-            uint i = 4u * j + k;
-            if (i >= pc.width)
-                break;
-            uint a = pc.x + i; // pc.x < 2 pw, i < width <= 2 pw
-            if (a >= 2u * pc.pw)
-                a -= 2u * pc.pw;
-            word |= ((vram[base + (a >> 2)] >> ((a & 3u) * 8u)) & 0xffu) << (8u * k);
-        }
+    // The origin, width and plane stride are multiples of four.
+    // Only the group as a whole can wrap. Its two input words
+    // are adjacent and its four output words are aligned.
+    if (four) {
+        uint pos = pc.x + 4u * j;
+        if (pos >= pc.pw)
+            pos -= pc.pw;
+        uint src = (row * pc.pw + pos) >> 1u;
+        uint dst = pc.dst + r * pc.pitch + 4u * j;
+        uint lo = hvram[src], hi = hvram[src + 1u];
+        readback[dst] = expand(lo);
+        readback[dst + 1u] = expand(lo >> 16u);
+        readback[dst + 2u] = expand(hi);
+        readback[dst + 3u] = expand(hi >> 16u);
+        return;
     }
+    // The first byte is always halfword aligned, even for 24-bit
+    // output. Read a word directly or join halves of adjacent words.
+    uint words = pc.pw >> 1u;
+    uint base = row * words;
+    uint width = pc.bytes != 1u ? 2u * pc.width : pc.width;
+    uint first = pc.bytes != 1u ? 2u * pc.x : pc.x;
+    uint c = (first >> 2u) + j;
+
+    if (c >= words)
+        c -= words;
+    uint word = pc.plane == 0u ? vram[base + c] : hvram[base + c];
+    if ((first & 2u) != 0u) {
+        if (++c == words)
+            c = 0u;
+        uint right = pc.plane == 0u ? vram[base + c] : hvram[base + c];
+        word = (word >> 16u) | (right << 16u);
+    }
+    if (pc.bytes >= 2u) {
+        uint dst = pc.dst + r * pc.pitch + 2u * j;
+        readback[dst] = expand(word);
+        readback[dst + 1u] = expand(word >> 16u);
+        return;
+    }
+    uint left = width - 4u * j;
+    if (left < 4u)
+        word &= (1u << (8u * left)) - 1u;
     readback[pc.dst + r * pc.pitch + j] = word;
 }

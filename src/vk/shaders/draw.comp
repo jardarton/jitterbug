@@ -12,16 +12,17 @@
 //
 // Tiled (pc.serial 0). The CPU bins the records into the bins they may
 // write (draw.c, "Bins"): squares of their pass's plane, 1 << pc.shift
-// of its pixels a side (32 to 128, so a bin's row is 4 to 16 parts of
-// eight pixels), whatever the scale. 1 << (2 pc.shift - 8) workgroups
-// of 32 invocations per bin with records (x the bin's header, y which
-// 256 of its pixels); with p parts a row (a power of two), invocation i
-// of workgroup (x, y) owns the eight pixels (four words, a part) from
-// column 8 (i & (p - 1)) of row y (32 / p) + i / p of the bin, found by
-// shifts and masks: it keeps the part's four words while it applies the
-// bin's records to them in order, and writes back those that changed:
-// one owner a word, so the records' order is the order of every pixel's
-// writes, its semi-transparency and its mask check, with no atomics.
+// of its pixels a side (32 to 128). Each workgroup of 32 invocations
+// covers 32 * PART pixels, one part of a row per invocation. With p
+// parts a row (a power of two), invocation i of workgroup (x, y) owns
+// PART pixels from column PART (i & (p - 1)) of row x (32 / p) + i / p
+// in the bin at header y. It loads the part, and writes back the words
+// that changed (all words when a fill gave them their initial values).
+// Adjacent invocations share a 32-pixel interval of the row for
+// triangles, rectangles and lines (PX_SHARED, row_part). In 32-wide
+// bins lanes from other rows can also help with a short draw.
+// A single invocation draws each pixel of a record. Records are
+// applied in order, including semi-transparency and mask checks.
 // Texels and CLUTs come from tiles no record of the dispatch writes (the
 // queue policy's hazards, and draw.c's for released draws), so no
 // invocation reads a word another writes. (Only shifts and multiplies
@@ -54,6 +55,7 @@
 #endif
 #include "wide.glsl"
 #include "vram.glsl"
+#define JB_DRAW
 #include "bindings.glsl"
 #include "texture.glsl"
 #include "divide.glsl"
@@ -69,26 +71,29 @@ uint persp_word(uint p, uint w)
 #include "depth.glsl"
 #endif
 
-// A workgroup's invocations (main, and draw.c's dispatches: 256 pixels of
-// a bin a workgroup, eight an invocation). 32 measured fastest on radv, a
+// A workgroup's invocations (main and draw.c's tiled_dispatch).
+// 32 measured fastest on radv, a
 // tenth faster than a whole bin's 128 on perspective-correct frames.
 #define GROUP 32u
 #define GROUP_SHIFT 5u
+#define ENTRY_OFFSET 0x3ffffu // low 18 bits, bin_entry in draw.c
 layout(local_size_x = GROUP) in;
 
 layout(push_constant) uniform Push {
     uint recs;   // word of the first record in staging
     uint bins;   // word of the bin headers: bin (column | row << 8), first, count
-    uint index;  // word of the entries: each a record's word offset from recs
+    uint index;  // first packed bin entry (draw.c, bin_entry)
     uint serial; // 1: the one record at recs, drawn serially
     uint n;      // the pass: 1 the 1x plane, else the scale of the scaled plane
     uint rcp;    // ceil(2^18 / n), for div_n (scaled.glsl)
-    uint row0;   // serial: the rows drawn, row0 to row1 of the record's
+    uint row0;   // opaque: perspective. Serial: rows row0 to row1
     uint row1;   // (draw.c cuts a long draw into dispatches of rows)
     int col0;    // serial: the groups of eight drawn, from column col0
     int col1;    // to before col1
     uint shift;  // tiled: a bin's side, 1 << shift pixels of the plane (5 to 7)
     uint zw;     // DEPTH: the depth plane's pixels a row (depth.glsl)
+    int span;      // pixels between exact endpoints in this pass
+    uint span_rcp; // ceil(2^19 / span), for segment_start
 } pc;
 
 // jbi_prim kinds and jbi_rec_draw modes (draw.c checks them).
@@ -102,14 +107,14 @@ layout(push_constant) uniform Push {
 #define RM_DITHER 8u
 #define RM_CHECK_MASK 16u
 #define RM_PERSP 32u
-#define RM_WIDE 64u
+#define RM_Q16 512u
 #define RM_ZCONST 128u
 #define RM_ZINTERP 256u
 // jbi_rec_draw.zbits
 #define REC_ZBITS 21u
 // Tests only (jbi_vk_options.force_wide, shaders.c): every affine scaled
 // triangle drawn by the 128-bit route, as raster_hires.c's
-// JBI_HIRES_FORCE_WIDE, against which the 64-bit route is checked
+// JBI_HIRES_FORCE_WIDE, against which the compact route is checked
 // (scaled.glsl, apply_htri); perspective-correct ones (JBI_RM_PERSP) take
 // neither route either way. False in the library's pipelines, which so
 // have no trace of it.
@@ -117,8 +122,8 @@ layout(constant_id = 0) const bool FORCE_WIDE = false;
 // The pipeline's variant (shaders.c, draw.c's draw_pipe): SCALED, the
 // pass it draws, the scaled plane (pc.n the scale) or the 1x one (pc.n 1);
 // PERSP, whether it draws perspective-correct triangles (JBI_RM_PERSP).
-// Without PERSP the perspective code (persp_segment, persp.glsl's
-// persp_at: most of the shader's size and registers) is compiled out, and
+// Without PERSP the perspective code (persp_segment,
+// planes_at_w: most of the shader's size and registers) is compiled out, and
 // a JBI_RM_PERSP record would be drawn as an affine one, wrongly, so
 // draw.c binds such a pipeline only to a dispatch none of whose records
 // is perspective-correct; each pass's code is compiled out of the other
@@ -143,6 +148,13 @@ const bool SCALED = false;
 // Where the pixels being drawn are kept (px_get, below): workgroup memory,
 // or the invocation's own arrays (shaders.c chooses).
 layout(constant_id = 1) const bool PX_SHARED = true;
+// The configured span is at most four at 1x, eight when scaled.
+// In these pipelines the pixel loop can step colours (and at
+// 1x, texture coordinates) in single words. See persp.glsl.
+layout(constant_id = 4) const bool SHORT_SPAN = false;
+// A tiled dispatch whose perspective records all use two words per
+// coefficient. Affine records still select their own precision.
+layout(constant_id = 5) const bool NARROW = false;
 // Whether a DEPTH pipeline may take a perspective-correct triangle's
 // depths from its W plane's normalisation (persp_segment, ZD_SHARE), or
 // always evaluates them on their own (depth_tri_at): the same values
@@ -165,55 +177,78 @@ const bool DEPTH = true;
 #else
 const bool DEPTH = false;
 #endif
-// jbi_tri_rec's perspective record (draw.c checks it).
-#define TRI_PERSP 62u
-// jbi_htri_rec, also used by scaled.glsl
-#define HT_SX 22u
-#define HT_PERSP 98u
+// First word after a 1x triangle's draw state and edges.
+#define TRI_HEAD 30u
 
 // jbi_dither_matrix (src/soft/raster.c), row-major.
 const int dither_matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
 
-// The eight pixels being drawn (px_get, px_set), from px_at, the word of
+// Move dither into the product. floor((floor(t*c/16) + d) / 8)
+// equals floor((t*c + 16*d) / 128), including negative values.
+ivec3 modulate_dither(uint t, int r, int g, int b, int x, int y)
+{
+    int d = dither_matrix[(y & 3) * 4 + (x & 3)] * 16;
+
+    return ivec3(clamp((int(t & 31u) * r + d) >> 7, 0, 31),
+                 clamp((int((t >> 5) & 31u) * g + d) >> 7, 0, 31),
+                 clamp((int((t >> 10) & 31u) * b + d) >> 7, 0, 31));
+}
+
+// The pixels being drawn (px_get, px_set), from px_at, the word of
 // the first, in the plane of the pass (SCALED); serial: each pixel changed
-// goes to that plane at once (above). DEPTH: the eight pixels' column and
-// row in the plane, the depths written to them (zpx, those in zmask),
-// each written at once when serial and else after the dispatch's records
-// (main).
+// goes to that plane at once (above). DEPTH keeps the part's column
+// and row, and for deferred stores the depths written (zpx, zmask).
 //
-// With PX_SHARED, both in workgroup memory, not in arrays of the
-// invocation's own: the drawing functions index them by a pixel's column,
-// not a constant, and a GPU's driver keeps a small array in registers and
-// reads one entry by selecting among all eight (radv: a run of
-// conditional moves for every read and write), where workgroup memory is
-// one load or store. Pixel i of invocation l is word i GROUP + l, so that
-// a wave's invocations, which index the same i, read consecutive words.
-// 1 KiB (2 KiB with depth), within the 16 KiB every Vulkan device gives a
-// workgroup (maxComputeSharedMemorySize). Each invocation reads only its
-// own words (a serial dispatch's invocation 0 alone), so no barrier is
-// needed. Without PX_SHARED (a CPU device: shaders.c), the arrays px and
-// zpx; either way the same values, and the other's storage is compiled
-// out.
-shared uint px_shared[8u * GROUP];
-uint px[8];
+// PX_SHARED keeps the colours and any exported depths in workgroup
+// memory (at most 2 KiB each).
+// A row is contiguous so that the boundaries between parts can move
+// for each record. Indexing by column costs one load or store here,
+// where indexing a lane's array on radv selects among its registers
+// with a run of conditional moves. The same barrier between records
+// orders both colours and depths (main). Without PX_SHARED
+// (a CPU device: shaders.c), each lane uses its own px and zpx.
+//
+// With workgroup storage a scaled perspective invocation can hold
+// sixteen pixels to reuse more endpoints on a long run. With depth
+// export the shorter parts measured faster on radv. Serial dispatches
+// are always cut in units of eight by draw.c.
+const uint PART_SHIFT = SCALED && PERSP && PX_SHARED && !DEPTH ? 4u : 3u;
+const uint PART = 1u << PART_SHIFT;
+shared uint px_shared[PART * GROUP];
+uint px[PART];
 uint px_at;
+uint px_offset;
+const int ROW_SHIFT = 5 - int(PART_SHIFT); // log2 of the initial lanes per 32 pixels
+int row_shift;
 bool px_serial;
 int px_x, px_y;
 #ifdef JB_DEPTH_EXPORT
-shared uint zpx_shared[8u * GROUP];
-uint zpx[8];
+uint zpx[PART];
+shared uint z_shared[PART * GROUP];
 #endif
 uint zmask;
 
+int part_width()
+{
+    return px_serial ? 8 : int(PART);
+}
+
+// px_offset is the shared index of the original x0 in the row being
+// drawn. Adding a negative offset as uint wraps into an earlier part.
+uint px_index(uint i)
+{
+    return px_offset + i;
+}
+
 uint px_get(uint i)
 {
-    return PX_SHARED ? px_shared[i * GROUP + gl_LocalInvocationID.x] : px[i];
+    return PX_SHARED ? px_shared[px_index(i)] : px[i];
 }
 
 void px_set(uint i, uint p)
 {
     if (PX_SHARED)
-        px_shared[i * GROUP + gl_LocalInvocationID.x] = p;
+        px_shared[px_index(i)] = p;
     else
         px[i] = p;
 }
@@ -229,24 +264,18 @@ int64_t rec_wide(uint base, uint w)
     return jbi_w_join64(staging[base + w], staging[base + w + 1u]);
 }
 
-// floor(n / d), ceil(n / d) for d > 0, from the truncating division alone.
+// floor(n / d) for d > 0, from the truncating division alone.
 int floor_div(int n, int d)
 {
     int q = n / d;
     return q * d > n ? q - 1 : q;
 }
 
-int ceil_div(int n, int d)
+// draw.c's store_edge. Start and step wrap, their sum at
+// a covered row fits and the rounding bias is already included.
+int edge_x(uint base, int y)
 {
-    return -floor_div(-n, d);
-}
-
-// The first column at or right of the edge a-b on row y (ay < by): the
-// products are under 2^21 (setup.h's bounds).
-int edge_x(int ax, int ay, int bx, int by, int y)
-{
-    int dy = by - ay;
-    return ceil_div(ax * dy + (y - ay) * (bx - ax), dy);
+    return int(staging[base] + staging[base + 1u] * uint(y)) >> 18;
 }
 
 // jbi_blend (src/soft/raster.h), on the same ints.
@@ -305,6 +334,54 @@ void put(uint i, uint p)
 }
 
 // ---------------------------------------------------------------------------
+// The perspective planes, expanded in store_plane (draw.c). Each
+// holds A, Gx, Gy, three words each at 1x and four scaled. Multiply
+// one word of each by 1, x and y. Coordinates are in [0, 8192), so
+// even with a carry each sum is below 2^47. Propagating the carries
+// gives A + Gx x + Gy y modulo 2^96 or 2^128.
+uint64_t plane_word_sum(uint q, uint x, uint y)
+{
+    const uint w = SCALED ? 4u : 3u;
+    return staging[q] + uint64_t(x) * staging[q + w] + uint64_t(y) * staging[q + 2u * w];
+}
+
+jbi_w128 read_plane(uint q, uint x, uint y)
+{
+    uint64_t a = plane_word_sum(q, x, y);
+    uint64_t b = plane_word_sum(q + 1u, x, y) + (a >> 32);
+    uint64_t c = plane_word_sum(q + 2u, x, y) + (b >> 32);
+#ifdef JB_SCALED
+    uint64_t d = plane_word_sum(q + 3u, x, y) + (c >> 32);
+
+    return jbi_w2_join(uint(a), uint(b), uint(c), uint(d));
+#else
+    // Restore the common factor 256^2, including for depth_quot_w.
+    return jbi_w2_join(uint(a) << 16, uint(a) >> 16 | uint(b) << 16,
+                       uint(b) >> 16 | uint(c) << 16, uint(c) >> 16);
+#endif
+}
+
+// Two words per coefficient after scaling the plane on the host.
+// Both forms evaluate modulo 2^64. Joined coefficients scheduled
+// better in the scaled loop on radv. At 1x keep the independent
+// high-word sum, since only the low halves of x and y are nonzero.
+uint64_t read_narrow(uint q, uint x, uint y)
+{
+#ifdef JB_SCALED
+    uint64_t a = uint64_t(rec_wide(q, 0u));
+    uint64_t dx = uint64_t(rec_wide(q, 2u));
+    uint64_t dy = uint64_t(rec_wide(q, 4u));
+
+    return a + dx * x + dy * y;
+#else
+    uint hi = staging[q + 1u] + x * staging[q + 3u] + y * staging[q + 5u];
+    uint64_t lo = staging[q] + uint64_t(x) * staging[q + 2u] + uint64_t(y) * staging[q + 4u];
+
+    return lo + (uint64_t(hi) << 32);
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // Depth (src/raster/depth.h, setup.h's "Depth")
 
 // A triangle's depths along the segment of a row the pixel being drawn is
@@ -316,23 +393,37 @@ struct zrun {
     int st;
 };
 
+// x - xl < 2^13. The product is below 2^32 and its quotient is
+// high by less than 2^13 / 2^19 = 1/64, at most 1/span. Its floor
+// is therefore exactly floor((x - xl) / span).
+int segment_start(int xl, int x)
+{
+    return xl + int((uint(x - xl) * pc.span_rcp) >> 19) * pc.span;
+}
+
+// The high half of a triangle's mode holds the word offset of
+// its depth part where RM_ZINTERP is set (draw.c, ZD_SHIFT).
+uint tri_depth(uint base, uint mode)
+{
+    return base + (mode >> 16);
+}
+
 #ifdef JB_DEPTH_EXPORT
 
-// The words of a record's depth part (draw.c checks them): after a
-// triangle's record (TRI_Z, HT_Z) a jbi_depth_rec, its W plane as a
-// jbi_persp_rec (persp.glsl's words) and then these; after a line's (LN_Z)
-// a jbi_depth_line.
-#define TRI_Z 96u
-#define HTRI_Z 132u
+// After a triangle's planes come the numerator, limits, scale,
+// shift and sharing flag from store_depth, then W only if needed.
+// After a line's record (LINE_Z), a jbi_depth_line.
 #define LINE_Z 42u
-#define ZD_N 34u
-#define ZD_LO 38u
-#define ZD_HI 39u
-#define ZD_FRAC 40u
-#define ZD_C 41u
-// draw.c's (depth_share): 1 + k where the W plane is 2^k times a
-// perspective-correct triangle's, else 0 (depth_quot_w)
-#define ZD_SHARE 33u
+#define ZD_N 0u
+#define ZD_LO 2u
+#define ZD_HI 3u
+#define ZD_FRAC 4u
+#define ZD_C 5u
+#define ZD_W 7u
+// draw.c's store_depth sets 1 + k where the W plane is 2^k times a
+// perspective-correct triangle's, else -1 for a compact independent
+// plane or 0 for a wide one (depth_quot_w, depth_tri_at)
+#define ZD_SHARE 6u
 #define ZL_N 0u
 #define ZL_ZA 2u
 #define ZL_ZB 3u
@@ -345,13 +436,19 @@ struct zrun {
 // Pixel i of px gets depth bits z (only where DEPTH: callers test it).
 void zput(uint i, uint z)
 {
-    if (PX_SHARED)
-        zpx_shared[i * GROUP + gl_LocalInvocationID.x] = z;
-    else
-        zpx[i] = z;
-    zmask |= 1u << i;
-    if (px_serial)
+    // Serial records write through. In a shared row the next
+    // record may assign this pixel to another invocation, so
+    // defer the store alongside the colour at the same index.
+    if (px_serial) {
         depth_store(uint(px_x) + i, uint(px_y), pc.zw, z);
+        return;
+    }
+    if (PX_SHARED) {
+        z_shared[px_index(i)] = z;
+        return;
+    }
+    zpx[i] = z;
+    zmask |= 1u << i;
 }
 
 // depth.h's quotient (jbi_depth_quot) for Zc = n, shift c, held to [lo,
@@ -388,9 +485,9 @@ uint depth_quot(jbi_w128 m, jbi_w128 n, int c, uint lo, uint hi)
 }
 
 // The same for the triangle whose depth part is at word p, from the
-// normalisation of the W plane (mpos, s, mn, r) of a perspective-correct
+// normalisation of the W plane (s, mn, r) of a perspective-correct
 // triangle's record whose W times 2^k is this one's M at every point:
-// with ZD_SHARE 1 + k (draw.c, depth_share: the same D_i planes, and
+// with ZD_SHARE 1 + k (draw.c, store_depth: the same D_i planes, and
 // each zeta_i of the depth's 2^k times the triangle's), called with s + k.
 // Exactly depth_tri_at's value: M = 2^k W as integers (|M| < 2^104 at a
 // point, depth.h, so neither wraps modulo 2^128), so both have the same
@@ -399,38 +496,42 @@ uint depth_quot(jbi_w128 m, jbi_w128 n, int c, uint lo, uint hi)
 // s < 0, W 2^-s, a whole number, whether reached by shifting M right by
 // s + k (where that is not negative) or left by its negation. So M' and
 // its reciprocal are W's, and only Zc's shift, s + k + c, is the depth's.
-uint depth_quot_w(bool mpos, int s, uint mn, uint r, uint p)
+uint depth_quot_w(int s, uint mn, uint r, uint p)
 {
-    return depth_quot_n(mpos, s, mn, r,
-                        jbi_w2_join(staging[p + ZD_N], staging[p + ZD_N + 1u],
-                                    staging[p + ZD_N + 2u], staging[p + ZD_N + 3u]),
-                        rec_int(p, ZD_C), staging[p + ZD_LO], staging[p + ZD_HI]);
+    // A covered point has 1 <= Zc / M < 512 * 2^c and c <= 15
+    // (depth.h), so 2^15 <= Zc / 2^(s+c) < 2^40. Its floor uses
+    // only the leading 40 bits. With ZD_C adjusted by store_depth,
+    // the remaining shift is in [0, 24].
+    uint64_t n = uint64_t(rec_wide(p, ZD_N)) >> (s + rec_int(p, ZD_C));
+
+    return clamp(persp_quot(n, mn, r), staging[p + ZD_LO], staging[p + ZD_HI]);
 }
 
-// A triangle's depth v at pixel (x, y) of its pass, from its depth part at
-// word p (jbi_depth_eval of jbi_depth_rec_m): M by three 64x64-bit
-// products, as persp_at's W.
+// The depth record's own W, at a covered pixel.
 uint depth_tri_at(uint p, int x, int y)
 {
-    int64_t dx = jbi_w_from32(x - int(persp_word(p, PERSP_XA)));
-    int64_t dy = jbi_w_from32(y - int(persp_word(p, PERSP_YA)));
-    jbi_w128 m = jbi_w2_from64(jbi_w_from32(0));
+    int s;
+    uint mn;
 
-    for (uint i = 0u; i < 3u; ++i) {
-        int64_t d = jbi_w_addw64(
-            jbi_w_addw64(persp_wide(p, PERSP_D0 + 2u * i),
-                         jbi_w_mulw64(persp_wide(p, PERSP_DDX + 2u * i), dx)),
-            jbi_w_mulw64(persp_wide(p, PERSP_DDY + 2u * i), dy));
+    if (rec_int(p, ZD_SHARE) < 0) {
+        uint64_t w = read_narrow(p + ZD_W, uint(x), uint(y));
 
-        m = jbi_w2_add(m, jbi_w2_mul64(persp_wide(p, PERSP_ZETA + 2u * i), d));
+        // jbi_depth_plane64 guarantees bitlen(w) >= 40. The high
+        // word gives bitlen(w) - 31 directly. ZD_C includes drop.
+        s = findMSB(uint(w >> 32)) + 2;
+        mn = uint(w >> s);
+    } else {
+        jbi_w128 m = read_plane(p + ZD_W, uint(x), uint(y));
+
+        s = jbi_w2_bitlen(m) - 31;
+        mn = uint(persp_norm(m, s));
     }
-    return depth_quot(m, jbi_w2_join(staging[p + ZD_N], staging[p + ZD_N + 1u],
-                                     staging[p + ZD_N + 2u], staging[p + ZD_N + 3u]),
-                      rec_int(p, ZD_C), staging[p + ZD_LO], staging[p + ZD_HI]);
+
+    return depth_quot_w(s, mn, persp_recip(mn), p);
 }
 
 // trunc(n / d) for |n| < 2^31 and 1 <= d <= 64, from c =
-// persp_step_rcp(d): persp_step's argument for a numerator under 2^32,
+// persp_step_rcp(d). As 0 < 2^32 / d - c <= 1,
 // floor(|n| c / 2^32) is floor(|n| / d) or one less, which the exact
 // remainder, in [0, 2d), says.
 int depth_step(int n, int d, uint c)
@@ -468,8 +569,8 @@ void zrun_set(inout zrun z, uint a, uint b, int len, uint c, int dx)
 void depth_segment(uint p, int y, int xl, int xr, int x, out int next, inout bool held,
                    inout zrun z)
 {
-    int span = rec_int(p, PERSP_SPAN);
-    int s0 = xl + ((x - xl) / span) * span;
+    int span = pc.span;
+    int s0 = segment_start(xl, x);
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
     uint a = z.b, b = 0u;
@@ -526,14 +627,12 @@ bool depth_line_bits(uint base, uint tail, int f, out uint z)
 // Without JB_DEPTH_EXPORT (above): what the drawing functions name, never
 // reached (DEPTH is false).
 #define LINE_Z 42u
-#define TRI_Z 96u
-#define HTRI_Z 132u
-#define ZD_FRAC 40u
+#define ZD_FRAC 4u
 #define DEPTH_FAR 0x7f800000u
-#define ZD_SHARE 33u
+#define ZD_SHARE 6u
 void zput(uint i, uint z) {}
 uint depth_bits(uint v, int frac) { return 0u; }
-uint depth_quot_w(bool mpos, int s, uint mn, uint r, uint p) { return 0u; }
+uint depth_quot_w(int s, uint mn, uint r, uint p) { return 0u; }
 uint depth_tri_at(uint p, int x, int y) { return 0u; }
 void zrun_set(inout zrun z, uint a, uint b, int len, uint c, int dx) {}
 void depth_segment(uint p, int y, int xl, int xr, int x, out int next, inout bool held,
@@ -549,6 +648,54 @@ bool depth_line_bits(uint base, uint tail, int f, out uint z)
 void depth_store(uint x, uint y, uint zw, uint z) {}
 #endif
 
+// The covered part of this lane's row. Every 32-pixel interval aligned
+// to 32 fits in one bin and one workgroup. Divide it between the
+// 2^row_shift lanes drawing that row (apply). All find the same
+// [l, h), even when only one of the original parts was covered.
+// Preserve xl and xr, which anchor both perspective and depth.
+bool row_part(bool persp, int x0, int xl, int xr, out int lo, out int hi)
+{
+    if (!PX_SHARED || px_serial) {
+        lo = max(xl, x0);
+        hi = min(xr, x0 + part_width());
+        return lo < hi;
+    }
+    int origin = x0 & ~31;
+    int l = max(xl, origin), h = min(xr, origin + 32);
+    if (l >= h)
+        return false;
+
+    // Divide the pixels evenly for affine runs and single segments.
+    // Otherwise prefer whole segments to reuse their endpoints.
+    int lg = row_shift;
+    int lane = int(gl_LocalInvocationID.x) & ((1 << lg) - 1);
+    uint a = uint(l - xl) * pc.span_rcp;
+    uint b = uint(h - 1 - xl) * pc.span_rcp;
+    int first = int(a >> 19), last = int(b >> 19);
+
+    if (!persp || first == last) {
+        lo = l + (((h - l) * lane) >> lg);
+        hi = l + (((h - l) * (lane + 1)) >> lg);
+    } else {
+        // If lanes outnumber segments, divide each segment by the
+        // largest power of two that fits both the lane budget and
+        // the span. Only the work is split. persp_segment still uses
+        // the original endpoints and steps. As in segment_start the
+        // error is below 1/span, hence below 1/size after scaling.
+        int cut = clamp(lg - 1 - findMSB(last - first), 0, findLSB(pc.span));
+        int size = pc.span >> cut;
+
+        first = int(a >> (19 - cut));
+        last = int(b >> (19 - cut));
+        int start = xl + first * size;
+        int count = last - first + 1;
+
+        lo = max(l, start + ((count * lane) >> lg) * size);
+        hi = min(h, start + ((count * (lane + 1)) >> lg) * size);
+    }
+    return lo < hi;
+}
+
 #include "rect_line.glsl"
 
 // A triangle's span on row y, [xl, xr) in its bounds; false if empty.
@@ -558,12 +705,9 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     xr = 0;
     if (y < rec_int(base, 3u) || y > rec_int(base, 5u))
         return false;
-    int tx = rec_int(base, 54u), ty = rec_int(base, 55u);
-    int mx = rec_int(base, 56u), my = rec_int(base, 57u);
-    int bx = rec_int(base, 58u), by = rec_int(base, 59u);
-    xl = edge_x(tx, ty, bx, by, y);
-    xr = y < my ? edge_x(tx, ty, mx, my, y) : edge_x(mx, my, bx, by, y);
-    if (rec_int(base, 60u) < 0) { // cross: mid left of the long edge
+    xl = edge_x(base + 22u, y);
+    xr = y < rec_int(base, 29u) ? edge_x(base + 24u, y) : edge_x(base + 26u, y);
+    if (rec_int(base, 28u) < 0) { // cross: mid left of the long edge
         int s = xl;
         xl = xr;
         xr = s;
@@ -573,58 +717,64 @@ bool tri_span(uint base, int y, out int xl, out int xr)
     return xl < xr;
 }
 
-#ifdef JB_SCALED
-// The scaled pass's perspective planes, expanded in store_htri (draw.c).
-// Each plane at q holds A, Gx, Gy, four words each. Multiply one word
-// of each by 1, x and y. Both coordinates are in [0, 8192), so even
-// with a carry each sum is below 2^47. Propagating the carries gives
-// A + Gx x + Gy y modulo 2^128, exactly the signed value of persp.h.
-uint64_t plane_word_sum(uint q, uint x, uint y)
-{
-    return staging[q] + uint64_t(x) * staging[q + 4u] + uint64_t(y) * staging[q + 8u];
-}
+// A packed perspective record at p (draw.c, store_planes).
+// Count, span, five packed attributes and the narrow flag, then
+// the planes W, U, V and optionally R or R, G, B, in order.
+// Count 3 means all three channels have identical vertex lighting.
+#define PERSP_PLANES 8u
+#define PERSP_NARROW 7u
 
-jbi_w128 plane_at(uint q, uint x, uint y)
-{
-    uint64_t a = plane_word_sum(q, x, y);
-    uint64_t b = plane_word_sum(q + 1u, x, y) + (a >> 32);
-    uint64_t c = plane_word_sum(q + 2u, x, y) + (b >> 32);
-    uint64_t d = plane_word_sum(q + 3u, x, y) + (c >> 32);
-
-    return jbi_w2_join(uint(a), uint(b), uint(c), uint(d));
-}
-
-// Both exact endpoints are covered pixels. htri_span uses the same
+// Both exact endpoints are covered pixels. The spans use the same
 // vertices as the planes, so M > 0 and 0 <= N <= 255 M (persp.h).
-// Thus N' < 2^39, and the quotient with bias fits in 32 bits.
-int64_t plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, int frac)
+// Thus N' < 2^39, and the quotient with bias fits in 32 bits. Keep
+// the endpoints at the quotient's 22 fractional bits through the
+// loop. For the smallest vertex attribute lo, N >= lo M. Taking
+// the same floor shift preserves N' >= lo M' since lo is a nonnegative
+// integer. Thus q already meets the lower limit, even before the bias.
+uint plane_value(uint p, int k, uint x, uint y, int s, uint mn, uint r, bool narrow)
 {
-    jbi_w128 n = plane_at(p - HT_PERSP + HT_SX + uint(k) * 12u, x, y);
-    uint q = persp_quot(persp_norm(n, s), mn, r);
-    int a = persp_attr(p, 0, k + 1), b = persp_attr(p, 1, k + 1), c = persp_attr(p, 2, k + 1);
+    uint first = p + PERSP_PLANES, i = uint(k + 1);
+    uint64_t n = narrow ? read_narrow(first + 6u * i, x, y) >> (s - 8)
+                        : persp_norm(read_plane(first + (SCALED ? 12u : 9u) * i, x, y), s);
+    uint q = persp_attr_quot(n, mn, r);
+    uint attr = staging[p + 2u + uint(k)];
+    uint a = attr & 255u, b = (attr >> 8) & 255u, c = (attr >> 16) & 255u;
 
-    q = clamp(q + 64u, uint(min(min(a, b), c)) << 22, uint(max(max(a, b), c)) << 22);
-    return jbi_w_from_u64(uint64_t(q) << (frac - 22));
+    return min(q + 64u, max(max(a, b), c) << 22);
 }
 
-void planes_at_w(uint p, int frac, uint x, uint y, out int64_t q[5], out int s, out uint mn,
+void planes_at_w(uint p, uint x, uint y, out uint q[5], out int s, out uint mn,
                  out uint r)
 {
-    jbi_w128 m = plane_at(p, x, y);
+    bool narrow = NARROW || staging[p + PERSP_NARROW] != 0u;
+    uint off = p + PERSP_PLANES;
 
-    s = jbi_w2_bitlen(m) - 31;
-    mn = uint(persp_norm(m, s));
-    r = persp_recip(mn);
-    q[0] = plane_value(p, 0, x, y, s, mn, r, frac);
-    q[1] = plane_value(p, 1, x, y, s, mn, r, frac);
-    q[2] = q[3] = q[4] = 0L;
-    if (rec_int(p, PERSP_COUNT) > 2) {
-        q[2] = plane_value(p, 2, x, y, s, mn, r, frac);
-        q[3] = plane_value(p, 3, x, y, s, mn, r, frac);
-        q[4] = plane_value(p, 4, x, y, s, mn, r, frac);
+    if (narrow) {
+        uint64_t m = read_narrow(off, x, y);
+
+        // 2^30 <= m < 2^56 after dropping eight bits on the host.
+        // m >> 30 is nonzero and fits one word. Restore those eight
+        // bits in the shift reported to depth_quot_w.
+        s = findMSB(uint(m >> 30)) + 8;
+        mn = uint(m >> (s - 8));
+    } else {
+        jbi_w128 m = read_plane(off, x, y);
+
+        s = jbi_w2_bitlen(m) - 31;
+        mn = uint(persp_norm(m, s));
+    }
+    r = DEPTH ? persp_recip(mn) : persp_attr_recip(mn);
+    q[0] = plane_value(p, 0, x, y, s, mn, r, narrow);
+    q[1] = plane_value(p, 1, x, y, s, mn, r, narrow);
+    q[2] = q[3] = q[4] = 0u;
+    if (rec_int(p, 0u) > 2) {
+        q[2] = plane_value(p, 2, x, y, s, mn, r, narrow);
+        if (rec_int(p, 0u) > 3) {
+            q[3] = plane_value(p, 3, x, y, s, mn, r, narrow);
+            q[4] = plane_value(p, 4, x, y, s, mn, r, narrow);
+        }
     }
 }
-#endif
 
 // A perspective triangle's values at x (persp.h, soft's persp_span and
 // hpersp_span), from its perspective record at word p, in its pass's
@@ -632,17 +782,15 @@ void planes_at_w(uint p, int frac, uint x, uint y, out int64_t q[5], out int s, 
 // from xl; x's segment starts at s0, and its other end e is s0 + span, or
 // xr - 1 for the last; with A and B the exact values there, each value is
 // A + (x - s0) trunc((B - A) / (e - s0)), which v[] gets (r, g, b, u, v)
-// with the steps (persp_step, from the reciprocal of e - s0, one 32-bit
-// division, persp_step_rcp), and *next the first pixel of the next
-// segment.
+// with the steps (persp_step, from the reciprocal of e - s0) and
+// *next the first pixel of the next segment.
 //
-// The exact values are the costly part (persp_at_w at 1x,
-// planes_at_w scaled), so a segment's B is
+// The exact values (planes_at_w) are the costly part. A segment's B is
 // kept for the next one's A, as soft's persp_span keeps it (a = b): on
 // return ends[] holds B and held says whether it is the next segment's A.
 // It is when this segment is not the row's last (s1 < xr): then e = s1,
 // and the next segment starts at s1 too (s0 + span, still a multiple of
-// span from xl), so its A is persp_at at the same column of the same row
+// span from xl), so its A is planes_at_w at the same column of the same row
 // of the same record, a function of nothing else (no state; its float
 // estimates may round differently from device to device, but each is
 // corrected to the exact integer, persp.glsl), and the value kept is the
@@ -652,26 +800,27 @@ void planes_at_w(uint p, int frac, uint x, uint y, out int64_t q[5], out int s, 
 // read. The caller starts each row's group of pixels
 // with held false, so the first segment it meets, which x may enter
 // partway, has its A evaluated; every later one is entered at its start
-// (x == next == s0), and only its B is new: a group of eight pixels at a
-// span of 4 (the 1x default) evaluates at most four values, not six, and
-// at a span of 8 (scaled) at most three, not four.
+// (x == next == s0), and only its B is new. For example, evaluating
+// three full segments takes four endpoints.
 //
 // With zon (DEPTH, the triangle's depth part at word zp) its depths too,
 // z (zrun_set), from exact values at the same points: its depth part's
 // span is the record's (setup.c: both the pass's persp_span), so its
 // segments are these, and z.b is held as ends is. Each from the W plane's
-// normalisation persp_at made at that point where draw.c found the
+// normalisation planes_at_w made at that point where draw.c found the
 // depth's W 2^k times it (ZD_SHARE, depth_quot_w) and the pipeline
-// allows it (DEPTH_SHARE), else on its own (depth_tri_at). All five
-// attributes are stepped, persp_at's 0 for those past the record's count:
-// skipping them took radv 32 more registers a lane in the scaled pass's
-// pipeline.
-void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t v[5],
-                   inout int64_t step[5], out int next, inout bool held, inout int64_t ends[5],
-                   uint zp, bool zon, inout zrun z)
+// allows it (DEPTH_SHARE), else on its own (depth_tri_at). Keep stepping
+// the zeroes for flat shading. Skipping them took radv 32 more registers
+// a lane in the scaled pass's pipeline. The integer_uv argument is
+// constant at each call site.
+// Short spans can use colour rounding for UV too if the consumer
+// only needs the integer part (no scaled 15-bit sub-texel).
+void persp_segment(uint p, int frac, int y, int xl, int xr, int x, out int64_t v[5],
+                   out int64_t step[5], out int next, inout bool held, inout uint ends[5],
+                   uint zp, bool zon, inout zrun z, bool integer_uv)
 {
-    int span = rec_int(p, PERSP_SPAN);
-    int s0 = xl + ((x - xl) / span) * span;
+    int span = pc.span;
+    int s0 = segment_start(xl, x);
     int s1 = min(s0 + span, xr);
     int e = s1 < xr ? s1 : xr - 1;
     int share = DEPTH && DEPTH_SHARE && zon ? rec_int(zp, ZD_SHARE) : 0;
@@ -679,28 +828,22 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
     // undefined they reach LLVM as undef across the loop below, which
     // lavapipe (Mesa 26.3) miscompiled in the 1x DEPTH pipeline in
     // workgroup memory, drawing wrongly or never finishing.
-    int64_t a[5] = int64_t[5](0L, 0L, 0L, 0L, 0L), b[5] = int64_t[5](0L, 0L, 0L, 0L, 0L);
+    uint a[5] = uint[5](0u, 0u, 0u, 0u, 0u), b[5] = uint[5](0u, 0u, 0u, 0u, 0u);
     uint za = z.b, zb = 0u;
 
-    // persp_at at s0 unless held (then the last segment's B, at its e =
+    // planes_at_w at s0 unless held (then the last segment's B, at its e =
     // s0), then at e unless e = s0; one call in a loop, not two, so that
     // the device's code holds one copy of it.
     if (held)
         a = ends;
     for (int at = held ? 1 : 0; at < (e > s0 ? 2 : 1); ++at) {
-        int64_t q[5];
+        uint q[5];
         int xe = at == 0 ? s0 : e, ws;
-        bool wpos;
         uint wn, wr, zq = 0u;
 
-#ifdef JB_SCALED
-        wpos = true;
-        planes_at_w(p, frac, uint(xe), uint(y), q, ws, wn, wr);
-#else
-        persp_at_w(p, frac, xe, y, q, wpos, ws, wn, wr);
-#endif
+        planes_at_w(p, uint(xe), uint(y), q, ws, wn, wr);
         if (DEPTH && zon)
-            zq = share > 0 ? depth_quot_w(wpos, ws + share - 1, wn, wr, zp)
+            zq = share > 0 ? depth_quot_w(ws + share - 1, wn, wr, zp)
                            : depth_tri_at(zp, xe, y);
         if (at == 0) {
             a = q;
@@ -715,38 +858,80 @@ void persp_segment(uint p, int frac, int y, int xl, int xr, int x, inout int64_t
         zb = za;
     }
     // e - s0 is at most the span, 64 (JBI_PERSP_SPAN_MAX), and B - A under
-    // 2^48 in magnitude (both in [0, 255 2^frac]): persp_step's bounds. A
-    // segment of one pixel (e = s0, B = A) divides 0 by 1, for steps of 0;
-    // so every attribute divides by the same length, from one reciprocal.
+    // 2^30 in magnitude at 22 fractional bits, so their difference
+    // fits an int. A segment of one pixel (e = s0, B = A) divides 0
+    // by 1, giving steps of 0.
     int len = max(e - s0, 1);
-    uint c = persp_step_rcp(len);
+    // For lengths 1, 2, 4, ..., 64 the low frac - 22 zero bits
+    // cover the entire divisor. Even a negative difference divides
+    // exactly. The depth step still needs floor((2^32 - 1) / len).
+    bool exact = (len & (len - 1)) == 0;
+    int sh = findLSB(len);
+    uint64_t inv = persp_inv[len - 1];
 
     for (int k = 0; k < 5; ++k) {
-        // persp_at's order is u, v, r, g, b; v[]'s r, g, b, u, v.
+        // With only one lighting plane, reuse its initial value
+        // and signed step for both other channels.
+        if (k > 2 && rec_int(p, 0u) == 3) {
+            step[k - 2] = step[0];
+            v[k - 2] = v[0];
+            continue;
+        }
+        // planes_at_w's order is u, v, r, g, b; v[]'s r, g, b, u, v.
         int j = k < 2 ? k + 3 : k - 2;
 
-        step[j] = persp_step(jbi_w_subw64(b[k], a[k]), len, c);
-        v[j] = jbi_w_addw64(a[k], jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
+        int delta = int(b[k]) - int(a[k]);
+        if (SHORT_SPAN && (integer_uv || k >= 2)) {
+            uint bias;
+            uint st = SCALED ? persp_colour_step(delta, len, a[k], bias)
+                             : persp_step24(delta, len, bias);
+
+            step[j] = int64_t(st);
+            v[j] = int64_t((a[k] << 2) + bias + uint(x - s0) * st);
+        } else {
+            int64_t start = int64_t(a[k]) << (frac - 22);
+
+            // Sign-extend before shifting. The shift is in [4, 18]
+            // and the result fits in 49 signed bits. Writing the shift
+            // directly also avoids a variable 64-bit multiply on radv.
+            step[j] = exact ? jbi_w_from_u64(jbi_w_shl64(int64_t(delta), frac - 22 - sh))
+                            : persp_step(delta, inv, frac);
+            v[j] = jbi_w_addw64(start, jbi_w_mulw64(step[j], jbi_w_from32(x - s0)));
+        }
     }
     if (DEPTH && zon)
-        zrun_set(z, za, zb, len, c, x - s0);
+        zrun_set(z, za, zb, len, persp_step_rcp(len), x - s0);
     ends = b;
     held = s1 < xr;
     next = s1;
 }
 
-// The triangle at word base on row y, over px (pixels x0..x0 + 7).
+// At 1x, affine pipelines step Q16 in one word. Mixed pipelines
+// use Q24 or Q32 to share the pixel loop with perspective segments.
+// The affine values are in [0,256) at covered samples (store_tri).
+#ifdef JB_PERSP
+int tri_attr(int64_t v)
+{
+    return SHORT_SPAN ? int(uint(v) >> 24) : jbi_w_hi32(v);
+}
+#else
+int tri_attr(uint v)
+{
+    return int(v) >> 16;
+}
+#endif
+
+// This lane's share of the triangle at word base on row y.
 void apply_tri(uint base, int y, int x0)
 {
-    int xl, xr;
+    int xl, xr, lo, hi;
 
     if (!tri_span(base, y, xl, xr))
         return;
-    int lo = max(xl, x0), hi = min(xr, x0 + 8);
-    if (lo >= hi)
-        return;
-
     uint mode = staging[base + 1u], set_mask = staging[base + 8u];
+
+    if (!row_part(PERSP && (mode & RM_PERSP) != 0u, x0, xl, xr, lo, hi))
+        return;
     bool textured = staging[base + REC_DEPTH] != 0u;
     bool gouraud = (mode & RM_GOURAUD) != 0u, persp = PERSP && (mode & RM_PERSP) != 0u;
     // its depths interpolated where any pixel may take one: not where
@@ -754,56 +939,94 @@ void apply_tri(uint base, int y, int x0)
     bool zon = DEPTH && (mode & RM_ZINTERP) != 0u && (textured || (mode & RM_SEMI) == 0u);
     bool held = false;
     int semi_mode = rec_int(base, 7u), next = lo;
-    int zfrac = zon ? rec_int(base + TRI_Z, ZD_FRAC) : 0;
-    int64_t v[5], step[5], ends[5] = int64_t[5](0L, 0L, 0L, 0L, 0L); // ends zeroed as persp_segment's a
+    int zfrac = zon ? rec_int(tri_depth(base, mode), ZD_FRAC) : 0;
+#ifdef JB_PERSP
+    int64_t v[5], step[5];
+    uint ends[5] = uint[5](0u, 0u, 0u, 0u, 0u); // zeroed as in persp_segment
+#else
+    uint v[5], step[5];
+#endif
     zrun z = zrun(0u, 0u, 0);
 
-    // Affine: attribute k (r, g, b where Gouraud, u, v where textured) at
-    // (lo, y), start + dx (lo - ax) + dy (y - ay), then dx a pixel (exact,
-    // as soft's stepping: both modulo 2^64). Perspective: per segment.
-    for (uint k = 0u; k < 5u; ++k) {
-        bool used = !persp && (k < 3u ? gouraud : textured);
-
-        v[k] = jbi_w_from32(0);
-        step[k] = jbi_w_from32(0);
-        if (used) {
-            step[k] = rec_wide(base, 32u + 2u * k);
-            v[k] = jbi_w_addw64(
-                jbi_w_addw64(rec_wide(base, 22u + 2u * k),
-                             jbi_w_mulw64(step[k], jbi_w_from32(lo - rec_int(base, 52u)))),
-                jbi_w_mulw64(rec_wide(base, 42u + 2u * k),
-                             jbi_w_from32(y - rec_int(base, 53u))));
+    // Evaluate store_tri's affine planes at (lo, y) modulo 2^32.
+    // For SHORT_SPAN just move the integer part to the high byte.
+    // Otherwise expand to Q32. Perspective sets its own values.
+    if (!persp) {
+        for (uint k = 0u; k < 5u; ++k) {
+            uint dx = staging[base + TRI_HEAD + 5u + k], dy = staging[base + TRI_HEAD + 10u + k];
+            uint a = staging[base + TRI_HEAD + k] + dx * uint(lo) + dy * uint(y);
+#ifdef JB_PERSP
+            if (SHORT_SPAN) {
+                v[k] = int64_t(a << 8);
+                step[k] = int64_t(dx << 8);
+            } else {
+                v[k] = int64_t(int(a)) * (1L << 16);
+                step[k] = int64_t(int(dx)) * (1L << 16);
+            }
+#else
+            v[k] = a;
+            step[k] = dx;
+#endif
         }
     }
     // A segment at a time where perspective-correct or with depths, the
     // whole of [lo, hi) in one pass where neither: persp_segment (or
     // depth_segment) comes at the top of a pass, so the lanes of a wave
     // call it together, once a segment, wherever their rows' segments
-    // start among their eight pixels (rows start them at different
+    // start among their pixels (rows start them at different
     // columns), rather than each at its own column. Each lane's values are
     // the same either way.
     for (int x = lo; x < hi;) {
 #ifdef JB_PERSP
         if (persp)
-            persp_segment(base + TRI_PERSP, 32, y, xl, xr, x, v, step, next, held, ends,
-                          base + TRI_Z, zon, z);
+            persp_segment(base + TRI_HEAD, 32, y, xl, xr, x, v, step, next, held, ends,
+                          tri_depth(base, mode), zon, z, true);
         else
 #endif
         if (zon)
-            depth_segment(base + TRI_Z, y, xl, xr, x, next, held, z);
-        for (int stop = persp || zon ? min(next, hi) : hi; x < stop; ++x) {
-            uint i = uint(x - x0), dst = px_get(i);
+            depth_segment(tri_depth(base, mode), y, xl, xr, x, next, held, z);
+#if !defined(JB_DEPTH_EXPORT) && !defined(JB_SCALED)
+        // Dithered Gouraud without a destination mask test. An untextured
+        // sample uses a neutral 16 in each channel (0x4210).
+        const uint flags = RM_GOURAUD | RM_DITHER | RM_RAW | RM_CHECK_MASK;
 
-            if ((mode & RM_CHECK_MASK) == 0u || (dst & 0x8000u) == 0u) {
+        if (WORD_TEXELS && !px_serial && (mode & flags) == (RM_GOURAUD | RM_DITHER)) {
+            for (int stop = persp ? min(next, hi) : hi; x < stop; ++x) {
+                uint t = textured ? tex_fetch(base, uint(tri_attr(v[3])), uint(tri_attr(v[4])))
+                                  : 0x4210u;
+                if (t != 0u) {
+                    ivec3 c = modulate_dither(t, tri_attr(v[0]), tri_attr(v[1]), tri_attr(v[2]),
+                                              x, y);
+                    uint q = uint(c.r | c.g << 5 | c.b << 10) | set_mask | (t & 0x8000u);
+
+                    if ((mode & RM_SEMI) != 0u && (!textured || (t & 0x8000u) != 0u))
+                        q = blend(px_get(uint(x - x0)), c.r, c.g, c.b, semi_mode) | (q & 0x8000u);
+                    px_set(uint(x - x0), q);
+                }
+                for (uint k = 0u; k < 5u; ++k)
+#ifdef JB_PERSP
+                    v[k] = SHORT_SPAN ? int64_t(uint(v[k]) + uint(step[k]))
+                                      : jbi_w_addw64(v[k], step[k]);
+#else
+                    v[k] += step[k];
+#endif
+            }
+            continue;
+        }
+#endif
+        for (int stop = persp || zon ? min(next, hi) : hi; x < stop; ++x) {
+            uint i = uint(x - x0);
+
+            if ((mode & RM_CHECK_MASK) == 0u || (px_get(i) & 0x8000u) == 0u) {
                 int ch[3];
                 uint texel = 0u, stp = 0u;
                 bool keep = false;
                 int d = dither_matrix[(y & 3) * 4 + (x & 3)];
 
                 for (uint k = 0u; k < 3u; ++k)
-                    ch[k] = gouraud ? jbi_w_hi32(v[k]) : rec_int(base, 9u + k); // flat r, g, b
+                    ch[k] = gouraud ? tri_attr(v[k]) : rec_int(base, 9u + k); // flat r, g, b
                 if (textured) {
-                    texel = tex_fetch(base, uint(jbi_w_hi32(v[3])), uint(jbi_w_hi32(v[4])));
+                    texel = tex_fetch(base, uint(tri_attr(v[3])), uint(tri_attr(v[4])));
                     keep = texel == 0u; // transparent
                     stp = texel & 0x8000u;
                     for (uint k = 0u; k < 3u; ++k) {
@@ -822,7 +1045,7 @@ void apply_tri(uint base, int y, int x0)
                 }
                 if (!keep) {
                     bool blends = (mode & RM_SEMI) != 0u && (!textured || stp != 0u);
-                    uint out_px = blends ? blend(dst, ch[0], ch[1], ch[2], semi_mode)
+                    uint out_px = blends ? blend(px_get(i), ch[0], ch[1], ch[2], semi_mode)
                                          : uint(ch[0]) | uint(ch[1]) << 5 | uint(ch[2]) << 10;
 
                     put(i, (out_px | stp | set_mask) & 0xffffu);
@@ -833,7 +1056,12 @@ void apply_tri(uint base, int y, int x0)
                 }
             }
             for (uint k = 0u; k < 5u; ++k)
-                v[k] = jbi_w_addw64(v[k], step[k]);
+#ifdef JB_PERSP
+                v[k] = SHORT_SPAN ? int64_t(uint(v[k]) + uint(step[k]))
+                                : jbi_w_addw64(v[k], step[k]);
+#else
+                v[k] += step[k];
+#endif
             z.v += uint(z.st);
         }
     }
@@ -864,17 +1092,39 @@ void apply(uint base, int y, int x0)
 {
     uint kind = staging[base];
 
+    // In a 32-wide bin this workgroup holds PART consecutive rows.
+    // Divide its lanes between just the rows in the record, up to
+    // sixteen per row. For h rows, findMSB(h - 1) + 1 is ceil(log2 h),
+    // including h = 1. Thus (32 >> row_shift) >= h. Fills can wrap
+    // and have no such bounds. In the pipeline with fixed rectangle
+    // and line parts (scaled_bounds) only triangles can share rows.
+    if (PX_SHARED && !px_serial && pc.shift == 5u &&
+        (SCALED && PERSP && DEPTH ? kind == KIND_TRI : kind != KIND_FILL)) {
+        int id = int(gl_LocalInvocationID.x);
+        int top = y - (id >> ROW_SHIFT);
+        int first = max(top, rec_int(base, 3u));
+        int last = min(top + int(PART) - 1, rec_int(base, 5u));
+
+        if (first > last)
+            return;
+        row_shift = min(4, 4 - findMSB(last - first));
+        y = first + (id >> row_shift);
+        if (y > last)
+            return;
+        px_y = y;
+        px_offset = uint((y - top) * 32 + (x0 & 31));
+    }
 #ifdef JB_SCALED
     apply_scaled(base, kind, y, x0);
 #else
-    if (kind == KIND_FILL)
+    if (kind == KIND_TRI)
+        apply_tri(base, y, x0);
+    else if (kind == KIND_FILL)
         apply_fill(base, y, x0);
     else if (kind == KIND_RECT)
         draw_rect(base, y, x0);
     else if (kind == KIND_LINE)
         draw_line(base, y, x0);
-    else
-        apply_tri(base, y, x0);
 #endif
 }
 
@@ -925,50 +1175,135 @@ void main()
 {
     uint lid = gl_LocalInvocationID.x;
 
-    // zput's mask, set for a serial draw too, whose zput reads it (and
-    // nothing then uses it): no read of an undefined value.
+    px_offset = lid * PART;
+    row_shift = ROW_SHIFT;
+
+    // Depths to store after the last record, where deferred (zput).
     zmask = 0u;
     // Serially only in the PERSP pipelines (draw.c, draw_pipe), whose
     // code draws every record rightly: the others hold no copy of
     // draw_serial, which a driver inlines with apply again (over half of
     // their code, and spilled scalar registers).
 #ifdef JB_PERSP
-    if (pc.serial != 0u) {
+    if (!NARROW && pc.serial != 0u) {
         if (lid == 0u && gl_WorkGroupID.x == 0u)
             draw_serial();
         return;
     }
 #endif
 
-    uint head = pc.bins + gl_WorkGroupID.x * 3u;
+    uint head = pc.bins + gl_WorkGroupID.y * 3u;
     uint b = staging[head], first = staging[head + 1u], count = staging[head + 2u];
-    uint ps = pc.shift - 3u; // a bin's row is 1 << ps parts
-    int y = int(((b >> 8u) << pc.shift) + (gl_WorkGroupID.y << (GROUP_SHIFT - ps)) + (lid >> ps));
-    int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << 3u));
-    uint words[4];
+    uint ps = pc.shift - PART_SHIFT; // a bin's row is 1 << ps parts
+    uint group_rows = 1u << (GROUP_SHIFT - ps);
+    uint top = ((b >> 8u) << pc.shift) + gl_WorkGroupID.x * group_rows;
+    int y = int(top + (lid >> ps));
+    int x0 = int(((b & 255u) << pc.shift) + ((lid & ((1u << ps) - 1u)) << PART_SHIFT));
+    uint words[PART / 2u];
 
     px_serial = false;
     px_at = uint(y) * WORDS_W * pc.n + uint(x0 >> 1);
     px_x = x0;
     px_y = y;
-    for (uint i = 0u; i < 4u; ++i) {
-        words[i] = plane_word(i);
-        px_set(2u * i, half_of(words[i], 0u));
-        px_set(2u * i + 1u, half_of(words[i], 1u));
+
+    // An occupied bin always has a first record. If it clears the
+    // entire bin, neither the old colour nor the per-pixel coverage
+    // tests of apply_fill / apply_hfill are needed. Use the straight
+    // part of the fill only. Negative offsets wrap to large unsigned
+    // values and fail the first two comparisons, even if adding size
+    // would wrap back. Handle the wrapped part in the ordinary loop.
+    uint rec = pc.recs + (staging[pc.index + first] & ENTRY_OFFSET);
+    bool filled = false;
+    uint color = 0u;
+
+    if (staging[rec] == KIND_FILL) {
+        uint size = 1u << pc.shift;
+        uint tx = (b & 255u) * size - staging[rec + 1u] * pc.n;
+        uint ty = (b >> 8u) * size - staging[rec + 2u] * pc.n;
+        uint fw = staging[rec + 3u] * pc.n;
+        uint fh = staging[rec + 4u] * pc.n;
+
+        filled = tx < fw && ty < fh && tx + size <= fw && ty + size <= fh;
+        color = staging[rec + 5u] & 0xffffu;
     }
-    for (uint n = 0u; n < count; ++n)
-        apply(pc.recs + staging[pc.index + first + n], y, x0);
-    for (uint i = 0u; i < 4u; ++i) {
+#ifdef JB_DEPTH_EXPORT
+    // Depths are nonnegative binary32, including +0 (front) and
+    // +infinity (far). A set sign bit marks an untouched pixel.
+    if (PX_SHARED)
+        for (uint i = 0u; i < PART; ++i)
+            z_shared[i * GROUP + lid] = filled ? DEPTH_FAR : 0x80000000u;
+#endif
+    if (filled) {
+        // Keep words defined across the branch, including on lavapipe.
+        for (uint i = 0u; i < PART / 2u; ++i)
+            words[i] = 0u;
+        for (uint i = 0u; i < PART; ++i) {
+            px_set(i, color);
+            if (DEPTH && !PX_SHARED)
+                zput(i, DEPTH_FAR);
+        }
+    } else {
+        for (uint i = 0u; i < PART / 2u; ++i) {
+            words[i] = plane_word(i);
+            px_set(2u * i, half_of(words[i], 0u));
+            px_set(2u * i + 1u, half_of(words[i], 1u));
+        }
+    }
+    // In eight-row units this group spans [last - extra, last].
+    // For any record [first, first + distance] that overlaps it,
+    // 0 <= last - first <= distance + extra. Reducing the difference
+    // modulo 128 and saturating distance at 127 can only admit more
+    // records. An entry with zero high bits always passes.
+    uint last = (top + group_rows - 1u) >> 3u;
+    uint extra = last - (top >> 3u);
+
+    // Lanes can divide their row differently for each record. Make
+    // the shared colours and depths visible to the next owners. The
+    // loop bounds and the skip test are uniform across the group.
+    for (uint n = uint(filled); n < count; ++n) {
+        uint entry = staging[pc.index + first + n];
+
+        if (((last - (entry >> 18u)) & 127u) > (~entry >> 25u) + extra)
+            continue;
+        if (PX_SHARED)
+            barrier();
+        px_offset = lid * PART;
+        px_y = y;
+        row_shift = ROW_SHIFT;
+        apply(pc.recs + (entry & ENTRY_OFFSET), y, x0);
+    }
+    if (PX_SHARED)
+        barrier();
+    px_offset = lid * PART; // the original owners write back
+    for (uint i = 0u; i < PART / 2u; ++i) {
         uint w = px_get(2u * i) | px_get(2u * i + 1u) << 16;
 
-        if (w == words[i])
+        // Without a full clear an untouched word may be a texture
+        // read by another invocation. With one we never read its old
+        // value and have to store it even when the result is zero.
+        if (!filled && w == words[i])
             continue;
         plane_put(i, w);
     }
 #ifdef JB_DEPTH_EXPORT
-    for (uint i = 0u; i < 8u; ++i)
-        if ((zmask & (1u << i)) != 0u)
-            depth_store(uint(x0) + i, uint(y), pc.zw,
-                        PX_SHARED ? zpx_shared[i * GROUP + lid] : zpx[i]);
+    if (PX_SHARED) {
+        // Each pixel has its final depth or the untouched marker.
+        // Adjacent lanes write adjacent samples. At the normal
+        // bin width this is exactly one row per iteration.
+        uint left = (b & 255u) << pc.shift;
+        uint top = uint(y) - (lid >> ps);
+        uint mask = (1u << pc.shift) - 1u;
+
+        for (uint i = 0u; i < PART; ++i) {
+            uint j = i * GROUP + lid;
+            uint z = z_shared[j];
+            if (int(z) >= 0)
+                depth_store(left + (j & mask), top + (j >> pc.shift), pc.zw, z);
+        }
+    } else {
+        for (uint i = 0u; i < PART; ++i)
+            if ((zmask & (1u << i)) != 0u)
+                depth_store(uint(x0) + i, uint(y), pc.zw, zpx[i]);
+    }
 #endif
 }

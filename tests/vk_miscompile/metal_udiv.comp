@@ -21,8 +21,8 @@
 // tried (1 to 1024 and others). lavapipe and radv ran the old
 // persp_step_rcp right. With it, vk_wide failed 200 persp_step checks at
 // d = 3 on the M4, and vk_backend_1's perspective extremes and segments
-// differed from soft at 1x to 8x; persp_step_rcp now divides 2^32 - d,
-// which is not a constant (persp.glsl).
+// differed from soft at 1x to 8x. The original fix divided 2^32 - d.
+// persp_step_rcp now uses a constant table (persp.glsl).
 //
 // To reproduce on a Mac with MoltenVK, put the old body back in
 // persp_step_rcp (return 0xffffffffu / uint(d);), rebuild and run vk_wide;

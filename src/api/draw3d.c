@@ -113,15 +113,27 @@ static jb_result check_texture(jb_context *jb, const char *fn, const jb_texture 
 static jb_result begin(jb_context *jb, const char *fn, jbi_geom_draw *d, const jb_mat4 *model,
                        int extent, float bias, uint32_t tint)
 {
-    char detail[200];
-    int w, h;
-    jb_result r;
+    jbi_geom_draw *world = &jb->api->world[extent == JBI_GEOM_NO_MESH];
+    int w, h, ot = jbi_frame_ot_size(jb);
 
+    /* With no model, the transform, lights and planes last until a scene
+       setter (scene.c) or a change of frame size. The GTE still needs
+       each mesh to fit after shifting. On a miss, including an extent
+       that will fail, let jbi_geom_begin do the full checks in order. */
     jbi_frame_size(jb, &w, &h);
-    r = jbi_geom_begin(d, &jb->api->scene, model, w, h, jbi_frame_ot_size(jb), extent, fn,
-                       detail, sizeof detail);
-    if (r != JB_OK)
-        return jbi_api_fail(jb, r, "%s", detail);
+    if (model == NULL && world->width == w && world->height == h && world->ot_size == ot &&
+        (world->mode != JB_GEOMETRY_GTE || extent <= (32767 >> world->shift))) {
+        *d = *world;
+    } else {
+        char detail[200];
+        jb_result r = jbi_geom_begin(d, &jb->api->scene, model, w, h, ot, extent, fn, detail,
+                                     sizeof detail);
+
+        if (r != JB_OK)
+            return jbi_api_fail(jb, r, "%s", detail);
+        if (model == NULL)
+            *world = *d;
+    }
     d->bias = (double)bias * (double)d->scale;
     d->tint = tint;
     jbi_geom_load(&jb->api->scene.gte, d);
@@ -241,14 +253,14 @@ jb_result jbi_draw3d_add_face(jb_context *jb, const char *fn, const jbi_geom_pol
  * (src/geom/split.c, tri_misses), by the whole-pixel positions. 0 says
  * nothing: the splitter decides.
  */
-static int plain_poly(const jb_context *jb, const jbi_geom_poly *p)
+static JBI_ALWAYS_INLINE int plain_poly(const jb_context *jb, const jbi_geom_poly *p, int n)
 {
     static const int tris[2][3] = {{0, 1, 3}, {1, 3, 2}};
     const jbi_geom_vertex *v = p->v;
     int x0 = v[0].x, x1 = x0, y0 = v[0].y, y1 = y0, w = jb->api->frame_w, h = jb->api->res_h;
     int k, t;
 
-    for (k = 1; k < p->n; ++k) {
+    for (k = 1; k < n; ++k) {
         x0 = v[k].x < x0 ? v[k].x : x0;
         x1 = v[k].x > x1 ? v[k].x : x1;
         y0 = v[k].y < y0 ? v[k].y : y0;
@@ -256,10 +268,10 @@ static int plain_poly(const jb_context *jb, const jbi_geom_poly *p)
     }
     if (x0 < -1024 || x1 > 1023 || y0 < -1024 || y1 > 1023 || x1 - x0 > 1023 || y1 - y0 > 511)
         return 0;
-    for (t = 0; t < p->n - 2; ++t) {
-        const jbi_geom_vertex *a = &v[p->n == 3 ? 0 : tris[t][0]];
-        const jbi_geom_vertex *b = &v[p->n == 3 ? 1 : tris[t][1]];
-        const jbi_geom_vertex *c = &v[p->n == 3 ? 2 : tris[t][2]];
+    for (t = 0; t < n - 2; ++t) {
+        const jbi_geom_vertex *a = &v[n == 3 ? 0 : tris[t][0]];
+        const jbi_geom_vertex *b = &v[n == 3 ? 1 : tris[t][1]];
+        const jbi_geom_vertex *c = &v[n == 3 ? 2 : tris[t][2]];
 
         if ((b->x - a->x) * (c->y - a->y) == (c->x - a->x) * (b->y - a->y))
             continue;
@@ -274,8 +286,8 @@ static int plain_poly(const jb_context *jb, const jbi_geom_poly *p)
 /* An exact polygon the splitter would pass through (plain_poly) recorded
    as it would be from face_poly's template and vertices (frame.c,
    poly_piece), written once, in its place. */
-static jb_result add_plain(jb_context *jb, const char *fn, const jbi_geom_poly *p,
-                           jbi_capture *cap)
+static JBI_ALWAYS_INLINE jb_result add_plain(jb_context *jb, const char *fn,
+                                              const jbi_geom_poly *p, jbi_capture *cap, int n)
 {
     static const int zorder[4] = {0, 1, 3, 2};
     const jb_material *m = p->material;
@@ -287,7 +299,7 @@ static jb_result add_plain(jb_context *jb, const char *fn, const jbi_geom_poly *
 
     if (r == NULL)
         return res;
-    for (i = 1; i < p->n; ++i)
+    for (i = 1; i < n; ++i)
         gouraud |= p->v[i].color != p->v[0].color;
     r->kind = JBI_REC_POLY;
     r->sub = 1;
@@ -305,17 +317,17 @@ static jb_result add_plain(jb_context *jb, const char *fn, const jbi_geom_poly *
         memset(&r->tex, 0, sizeof r->tex);
         r->tw = 0;
     }
-    r->sp.known = (1u << p->n) - 1;
+    r->sp.known = (1u << n) - 1;
     r->sp.positions = 0;
     r->sp.has_pattr = 1;
     r->sp.skip = 0;
-    r->u.poly.vertices = p->n;
+    r->u.poly.vertices = n;
     r->u.poly.gouraud = gouraud;
     r->u.poly.blend = m->blend;
     r->u.poly.texture = NULL;
     r->u.poly.raw = t != NULL && m->raw;
-    for (i = 0; i < p->n; ++i) {
-        const jbi_geom_vertex *g = &p->v[p->n == 4 ? zorder[i] : i];
+    for (i = 0; i < n; ++i) {
+        const jbi_geom_vertex *g = &p->v[n == 4 ? zorder[i] : i];
         jb_vertex *o = &r->u.poly.v[i];
 
         o->x = g->x;
@@ -356,8 +368,14 @@ jb_result jbi_draw3d_add_face_cap(jb_context *jb, const char *fn, const jbi_geom
 
         return r != JB_OK ? r : jbi_draw3d_add_face_cap(jb, fn, &p[1], 1, cap);
     }
-    if (count == 1 && p->exact && plain_poly(jb, p))
-        return add_plain(jb, fn, p, cap);
+    /* Keep the corner count fixed through the bounds and area
+       tests and the stores in GPU order. */
+    if (count == 1 && p->exact) {
+        if (p->n == 3 && plain_poly(jb, p, 3))
+            return add_plain(jb, fn, p, cap, 3);
+        if (p->n == 4 && plain_poly(jb, p, 4))
+            return add_plain(jb, fn, p, cap, 4);
+    }
     for (k = 0; k < count; k++) {
         face_poly(&p[k], v[k], &tmpl[k]);
         tmpl[k].zexp = (int16_t)jb->api->draw_zexp;
@@ -743,8 +761,11 @@ static jb_result draw_mesh(jb_context *jb, const char *fn, const jb_mesh_draw *d
     sink.fn = fn;
     sink.r = JB_OK;
     d.notes = &notes;
-    d.cache = &jb->api->placed;
-    jbi_geom_cache_clear(d.cache);
+    /* No later face can reuse a single face's vertices. */
+    if (mesh->face_count > 1) {
+        d.cache = &jb->api->placed;
+        jbi_geom_cache_clear(d.cache);
+    }
     for (i = 0; i < mesh->face_count; i++) {
         /* Each face one item of the frame's statistics, with what the
            pipeline found (api.h). */

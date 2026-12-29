@@ -1,7 +1,7 @@
-// The perspective-correct values of a triangle in either pass
-// (src/raster/persp.h, jbi_persp_rec_at) from its record (jbi_persp_rec),
-// for draw.comp and for tests/vk_persp.comp, which checks them on the
-// device against persp.h: every wide value through wide.glsl, and no
+// Exact divisions for the perspective planes in draw.comp and the
+// general evaluator in tests/vk_persp.comp. The latter also checks
+// points outside a triangle, where the planes have different bounds.
+// Every wide value through wide.glsl, and no
 // 64-bit division (below). src/raster/setup.h ("How a pixel is computed
 // from a record") is the specification.
 //
@@ -12,17 +12,18 @@
 // No 64-bit division, which a GPU makes a long run of 32-bit steps (radv
 // does: five of them a point and five a segment took the perspective
 // pipelines' every register, with over a thousand spills). Each quotient
-// comes instead from estimates corrected by an exact integer remainder:
-//   - persp_recip: the reciprocal of M' a point, floor((2^62 - 1) / M'),
-//     from two float estimates and one correction;
-//   - persp_quot: each attribute's quotient (persp.h's step 4) from that
-//     reciprocal by 32-bit multiplies, and one correction;
-//   - persp_step: a segment's steps (draw.comp's persp_segment) from the
-//     reciprocal of its length, one 32-bit division a segment, by two
-//     32-bit multiplies an attribute, and one correction.
+// uses a reciprocal, with an exact remainder where needed.
+//   - persp_attr_recip estimates 2^62 / M' with one float division
+//     and 32-bit integer products. For depth and general points
+//     persp_recip corrects this to floor((2^62 - 1) / M').
+//   - persp_attr_quot for covered attributes and persp_quot for depth
+//     and general points take that reciprocal and use 32-bit products
+//     and one correction (persp.h's step 4);
+//   - persp_step: a segment's steps from a small table of reciprocals
+//     of all possible lengths, accurate enough to need no correction.
 // Each is the exact floor the division would give, for every input in
 // its bounds (each one's proof), on any device: the float ones under
-// Vulkan's precision rules alone, by divide.glsl's floor_div_est (whose
+// Vulkan's precision rules alone (divide.glsl's floor_div_est
 // comment has the model: precise, so SPIR-V NoContraction and no fused
 // or rearranged steps; any rounding mode, so each conversion, multiply
 // and add within 1 ULP of its value, under 2^-23 of it; OpFDiv within 2.5
@@ -63,36 +64,38 @@ uint64_t persp_norm(jbi_w128 a, int s)
 // uint. persp.h's step 4 has r = floor(2^62 / M'), which is 2^32 at M' =
 // 2^30; with K it is a 32-bit factor, and persp_quot's bound holds for it.
 //
-// f estimates 2^62 / m: float(m) is m (1 + e1) with |e1| <= 2^-23 (an ULP
-// of m, under 2^31, is at most 2^-23 m), and the division adds e2, |e2|
-// <= 2.5 2^-23, so f = (2^62 / m) (1 + e2) / (1 + e1), within 3.5 2^-23
-// (1 + 2^-22) of 2^62 / m in proportion. 2^62 / m <= 2^32, so f is within
-// 1792.001 of it, and |f - K / m| <= |f - 2^62 / m| + 1 / m < 1793. f is
-// held to 2^32 - 256 at most (the largest float under 2^32), so that the
-// conversion is defined: f may be 2^32 itself (at m = 2^30, say), and
-// held it may be further from K / m than f was, but never by more than
-// 1793: where it is held f is above 2^32 - 256, and K / m, under 2^32,
-// is either above 2^32 - 256 too, so within 256 of the held value, or
-// below it, and the held value then lies between K / m and f. So q1, the
-// held f's floor, is within 1794 of K / m. The remainder R = K - q1 m
-// is then exact in int64: q1 m < 2^63, and |R| < 1794 m < 2^42. g
-// estimates R / m: float(R) is R (1 + e3), |e3| <= 2^-23, so g is R / m
-// times (1 + e3)(1 + e2) / (1 + e1), within 4.6 2^-23 of it in
-// proportion, and as |R / m| < 1794, within 0.001 of it, and
-// floor_div_est (m < 2^31, the quotient and floor(g) under 1795 in
-// magnitude) gives floor(R / m) from it: r = q1 + floor(R / m), exactly.
-// Every float on the way is an integer, or a quotient of integers with a
-// divisor under 2^31 (at least 2^-31 if not zero), so normal, and
-// flushing denormals changes nothing.
+// Estimate just the high bits. For F = 2^51 / m, f = F (1 + e2) /
+// (1 + e1), where |e1| <= 2^-23 for float(m) and |e2| <= 2.5 2^-23
+// for OpFDiv. All values are normal. Since 2^20 < F <= 2^21, the
+// absolute error is at most 2^21 * 3.5 / (2^23 - 1) < 1. Therefore
+// h = floor((f - 1) / 2) satisfies 0 < F - 2h < 4. With r = h 2^12
+// we have 0 < 2^62 / m - r < 8192, so R = K - r m is nonnegative
+// and below 8192 m < 2^44.
+//
+// A = floor(R / 2^12) = 2^50 - 1 - h m fits in a word. Its low
+// word is just ~(h m). Approximate R / m by A r / 2^50. It falls
+// short by less than
+//   (R / m) (2^62 / m - r) m / 2^62 + r / 2^50
+//   < 8192^2 / 2^31 + 2^-18.
+// Adding the floor of the estimate thus gives 0 < 2^62 / m - r
+// < 1 + 2^-5 + 2^-18 + 1/m < 17/16. This suffices for attributes.
+uint persp_attr_recip(uint m)
+{
+    precise float f = 2251799813685248.0 / float(m);
+    uint h = (uint(f) - 1u) >> 1;
+    uint r = h << 12;
+    uint t, unused;
+
+    umulExtended(~(h * m), r, t, unused);
+    return r + (t >> 18);
+}
+
 uint persp_recip(uint m)
 {
-    precise float f = 4611686018427387904.0 / float(m); // 2^62, exact
-    uint q1 = uint(min(f, 4294967040.0));
-    int64_t big = jbi_w_join64(0xffffffffu, 0x3fffffffu); // K
-    int64_t rem = jbi_w_subw64(big, jbi_w_from_u64(uint64_t(q1) * uint64_t(m)));
-    precise float g = float(rem) / float(m);
+    uint r = persp_attr_recip(m);
 
-    return q1 + uint(floor_div_est(rem, int(m), g, rem));
+    // K - r m is in [0, 2m). Its low word gives the exact correction.
+    return ~(r * m) >= m ? r + 1u : r;
 }
 
 // floor(n 2^22 / m) for n < 2^40 and 2^30 <= m < 2^31 (persp.h's N' and
@@ -118,178 +121,169 @@ uint persp_quot(uint64_t n, uint m, uint r)
     return rem >= m ? q0 + 1u : q0;
 }
 
-// c = floor((2^32 - 1) / d), 1 <= d <= 64, for persp_step: a 32-bit
-// division, which persp_segment makes once a segment, for all five of its
-// attributes. It divides x = 2^32 - d, not the constant 2^32 - 1: Apple's
-// Metal compiler (macOS 27.3, Apple M4, under MoltenVK) gets a 32-bit
-// unsigned division wrong when its dividend is a constant just under 2^32
-// (0xfffffff0u to 0xffffffffu, of those tried) and its divisor is not a
-// constant: 0xffffffffu / d is 0xd555557e at d = 3, and 0xfffffffeu / d
-// one too many at d = 5, 15 and 17 (tests/vk_miscompile/metal_udiv.comp).
-// With x = q d + r, 0 <= r < d, 2^32 - 1 = q d + r + d - 1, so c = q + 1
-// when r > 0, else q.
+// As in soft/persp_x86.h, floor(n / 128) r / 2^33 falls short of
+// n 2^22 / m by n t / 2^40 + (n % 128) r / 2^40. With persp_recip
+// each term is below 1/2 for n < 2^39. With persp_attr_recip use
+// n < 256 m at a covered endpoint (N <= 255 M before normalising).
+// For m < 3 * 2^29 the error is below (3/8)(17/16) + 1/2. Otherwise
+// r <= 2^33 / 3 and the error is below (1/2)(17/16) + 1/3. Both
+// are below one, so the same single remainder correction suffices.
+uint persp_attr_quot(uint64_t n, uint m, uint r)
+{
+    uint hi, lo;
+
+    umulExtended(uint(n >> 7), r, hi, lo);
+    uint q = hi >> 1;
+    uint rem = (uint(n) << 22) - q * m;
+
+    return rem >= m ? q + 1u : q;
+}
+
+// For lengths d in [1, 64], ceil(2^54 / d). These are compile-time
+// constants. The table also avoids the run-time uint division that
+// Metal miscompiled on the M4 (tests/vk_miscompile/metal_udiv.comp).
+#define R(i) ((0x3fffffffffffffUL / (i)) + 1UL)
+const uint64_t persp_inv[64] = uint64_t[64](
+    R(1), R(2), R(3), R(4), R(5), R(6), R(7), R(8),
+    R(9), R(10), R(11), R(12), R(13), R(14), R(15), R(16),
+    R(17), R(18), R(19), R(20), R(21), R(22), R(23), R(24),
+    R(25), R(26), R(27), R(28), R(29), R(30), R(31), R(32),
+    R(33), R(34), R(35), R(36), R(37), R(38), R(39), R(40),
+    R(41), R(42), R(43), R(44), R(45), R(46), R(47), R(48),
+    R(49), R(50), R(51), R(52), R(53), R(54), R(55), R(56),
+    R(57), R(58), R(59), R(60), R(61), R(62), R(63), R(64)
+);
+#undef R
+
+// Depth's floor((2^32 - 1) / d). The subtraction gives
+// floor((2^54 - 1) / d), so the shift drops the last 22 places
+// of the same binary division.
 uint persp_step_rcp(int d)
 {
-    uint ud = uint(d), x = 0u - ud, q = x / ud;
-
-    return x - q * ud != 0u ? q + 1u : q;
+    return uint((persp_inv[d - 1] - 1UL) >> 22);
 }
 
-// trunc(n / d) for |n| < 2^48 and 1 <= d <= 64 (draw.comp's persp_segment:
-// the difference of two values held to [0, 255 2^40], over a segment's
-// length, at most its span), from c = persp_step_rcp(d): no 64-bit
-// division. trunc(n / d) is floor(|n| / d) with n's sign. As persp_quot's
-// r, c = 2^32 / d - t with 0 < t <= 1, so for 0 < x < 2^32
-//   floor(x c / 2^32) = floor(x / d - x t / 2^32)
-// is floor(x / d) or one less (x t / 2^32 in (0, 1)). |n| = 2^24 a + b (a,
-// b < 2^24), and qa = floor(a c / 2^32) leaves ra = a - qa d in [0, 2d),
-// uncorrected: |n| = 2^24 qa d + x with x = 2^24 ra + b, under 2^25 d <=
-// 2^31, so floor(|n| / d) = 2^24 qa + floor(x / d), and floor(x c / 2^32)
-// is floor(x / d) or one less, which the exact remainder x - qb d, in [0,
-// 2d), says.
-int64_t persp_step(int64_t n, int d, uint c)
+// For a Q22 endpoint difference delta, return the step at frac = 32
+// or 40 fractional bits. Let v = |delta| < 2^30, s = frac - 22 and
+// r = ceil(2^54 / d). Then v r / 2^(54-s) exceeds v 2^s / d by
+// less than 2^(30+18-54) = 1/64 <= 1/d. The latter is at least 1/d
+// below the next integer, so both floors agree. Restore the sign
+// after taking the floor to truncate towards zero.
+//
+// The final shift is at least 36. Drop the low word of the product
+// straight away, leaving at most 52 significant bits.
+int64_t persp_step(int delta, uint64_t r, int frac)
 {
-    uint64_t an = uint64_t(n < jbi_w_from32(0) ? -n : n);
-    uint ud = uint(d);
-    uint a = uint(an >> 24), b = uint(an) & 0xffffffu, qa, qb, lo;
+    uint v = uint(abs(delta)), hi, unused;
 
-    umulExtended(a, c, qa, lo);
-    uint x = (a - qa * ud) << 24 | b;
+    umulExtended(v, uint(r), hi, unused);
+    uint64_t q = (uint64_t(v) * uint(r >> 32) + hi) >> (54 - 32 - (frac - 22));
 
-    umulExtended(x, c, qb, lo);
-    if (x - qb * ud >= ud)
-        ++qb;
-
-    int64_t q = jbi_w_from_u64((uint64_t(qa) << 24) + uint64_t(qb));
-
-    return n < jbi_w_from32(0) ? -q : q;
+    return delta < 0 ? -int64_t(q) : int64_t(q);
 }
 
-// floor(a / 2^(s - 32)) for s in -30..94: whether it fits an int64 (v).
-bool persp_fix(jbi_w128 a, int s, out int64_t v)
+// Segment lengths 1..4 at 1x. Encode the position and step in Q24
+// modulo 2^32. Only the integer byte is consumed. Lengths 1, 2
+// and 4 divide the four Q24 units per Q22 unit exactly.
+//
+// For length 3 write delta = 3m + r, truncating towards zero.
+// In Q22 the exact step is m + trunc(1024 r / 3) / 1024.
+// The following Q24 biases and steps give the same floor in Q22
+// for all four positions, hence also after adding any Q22 start
+// and shifting to the integer byte. Column k omits the term km.
+//    r   bias  step-4m    k=0  1  2  3
+//   -2     1     -3          0 -1 -2 -2
+//   -1     0     -1          0 -1 -1 -1
+//    0     0      0          0  0  0  0
+//    1     0      1          0  0  0  0
+//    2     0      2          0  0  1  1
+// h = floor(2 |delta| / 3). Rounding the multiplier up adds
+// less than 1/4 to the product since |delta| < 2^30. Its low
+// bit distinguishes |r| = 2, and h >> 1 is |m|.
+uint persp_step24(int delta, int len, out uint bias)
 {
-    if (s >= 32) {
-        jbi_w128 t = jbi_w2_sar(a, s - 32);
+    bias = 0u;
+    if (len == 3) {
+        uint h, unused;
 
-        v = jbi_w_from_u64(t.lo);
-        return t.hi == (v < 0 ? ~0ul : 0ul);
+        umulExtended(uint(abs(delta)), 0xaaaaaaabu, h, unused);
+        bias = delta < 0 ? h & 1u : 0u;
+        int m = delta < 0 ? -int(h >> 1) : int(h >> 1);
+
+        return uint(delta) + uint(m) - bias;
     }
-    v = jbi_w_from_u64(a.lo << (32 - s));
-    return jbi_w_sar64(v, 32 - s) == jbi_w_from_u64(a.lo) &&
-           a.hi == (jbi_w_from_u64(a.lo) < 0 ? ~0ul : 0ul);
+    return uint(delta) << (2 - findLSB(len));
 }
 
-// N' = floor(N_k / 2^s) for N_k = sum a_i w_i > 0, else 0; 2^40 for any N'
-// at least that, tested on N_k before the shift (persp.h's step 3). a_i in
-// 0..255: unsigned products (modulo 2^128, as mul32's are, without its
-// negative factor's fix-up).
-int64_t persp_norm_exact(jbi_w128 w[3], int a0, int a1, int a2, int s)
+// Scaled colour, lengths 1..8. Use one Q24 word per channel in
+// the pixel loop. Keep texture coordinates in Q40 for sub-texels.
+//
+// Write delta = d m + r (signed, truncating towards zero). For a
+// Q22 start A the Q40 value at k, in units of 2^20, rounds down to
+//   floor((4 A + k (4 m + trunc(r 2^18 / d) / 2^16)) / 16).
+// Find integral b and e giving that floor with
+//   floor((4 A + b + k (4 m + e)) / 16).
+// This matches even the top twenty fractional bits, hence the
+// integer byte. Only A and m modulo 4 matter. At d = 8 the last
+// position k = 8 starts a new segment. A terminal segment's length
+// is at most seven (persp_segment), and includes k = d.
+//
+// Each word holds the four answers for A & 3, low byte first,
+// signed nibbles b (low) and e (high). To reproduce, for each
+// d = 1..8, r = 1-d..d-1, m = 0..3 and A = 0..3:
+//   Try e = -8..7 in increasing (abs(d e - 4 r), e) order.
+//   For k = 0..min(d,7), let t be the first floor above and
+//   u = 16 t - 4 A - k (4 m + e). Intersect [-8,7] with every
+//   [u,u+15]. Take the first nonempty intersection and b in it
+//   nearest zero. tests/vk_wide.c checks every case on the device.
+const uint persp_colour_round[256] = uint[256](
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0xe0e0e0e0u, 0xe0e0e0e0u, 0xe0e0e0e0u, 0xe0e0e0e0u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u,
+    0xd0d1d0d0u, 0xd1d0d0d0u, 0xd0d0d0d1u, 0xd0d0d1d0u, 0xf0f0f0f0u, 0xf0f0f0f0u, 0xf0f0f0f0u, 0xf0f0f0f0u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x10101010u, 0x10101010u, 0x10101010u, 0x10101010u,
+    0x303e3030u, 0x3e303030u, 0x30303020u, 0x30303e30u, 0xd0d0d0d0u, 0xd0d0d0d0u, 0xd0d0d0d0u, 0xd0d0d0d0u,
+    0xe0e0e0e0u, 0xe0e0e0e0u, 0xe0e0e0e0u, 0xe0e0e0e0u, 0xf0f0f0f0u, 0xf0f0f0f0u, 0xf0f0f0f0u, 0xf0f0f0f0u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x10101010u, 0x10101010u, 0x10101010u, 0x10101010u,
+    0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x30303030u, 0x30303030u, 0x30303030u, 0x30303030u,
+    0xdfd0d0d0u, 0xdfd0d0d0u, 0xdfd0d0d0u, 0xdfd0d0d0u, 0xe0efefe0u, 0xefefe0e0u, 0xe0efefe0u, 0xefefe0e0u,
+    0xe0e2e0e0u, 0xe0e0e2e0u, 0xe0e0e0e2u, 0xe2e0e0e0u, 0xf0f0f1f0u, 0xf0f0f0f1u, 0xf1f0f0f0u, 0xf0f1f0f0u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x1e101010u, 0x1f1e1010u, 0x1f101e10u, 0x1f101000u,
+    0x2f2d2020u, 0x202f2d20u, 0x2f2f2010u, 0x2d2f2f20u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u,
+    0x30303030u, 0x30303030u, 0x30303030u, 0x30303030u, 0xdfd0d0c0u, 0xded0d0d0u, 0xdfded0d0u, 0xdfd0ded0u,
+    0xd0d1d0d2u, 0xd1d2d0d0u, 0xd0d0d0d2u, 0xd0d2d1d0u, 0xe0e0e0e0u, 0xe0e0e0e0u, 0xe0e0e0e0u, 0xe0e0e0e0u,
+    0xf0f0fff0u, 0xf0f0fff0u, 0xf0f0fff0u, 0xf0f0fff0u, 0xf0f0f2f0u, 0x0ff0f0f1u, 0xf1f0f2f0u, 0xf2f1f0f0u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x1d101010u, 0x1f1e1d10u, 0x1d101e10u, 0x1f100000u,
+    0x10101010u, 0x10101010u, 0x10101010u, 0x10101010u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u,
+    0x303e3f20u, 0x3e3d3f30u, 0x30303f20u, 0x303d3e30u, 0x30303031u, 0x31303030u, 0x30313030u, 0x30303130u,
+    0xdfd0c0c0u, 0xddd0d0d0u, 0xdfdeddd0u, 0xddd0ded0u, 0xd0d0d1d0u, 0xd0d1d0d0u, 0xd1d0d0d0u, 0xd0d0d0d1u,
+    0xefefefe0u, 0xefefefe0u, 0xefefefe0u, 0xefefefe0u, 0xe2e0e0e0u, 0xe0e0e0e2u, 0xe0e0e2e0u, 0xe0e2e0e0u,
+    0xf0f0fff0u, 0xf0f0fff0u, 0xf0f0fff0u, 0xf0f0fff0u, 0xf0f0f3f0u, 0x0f0ff0f1u, 0xf3f0f2f0u, 0xf2f1f0f3u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x1c101010u, 0x1f1e1d00u, 0x1d101c10u, 0x1f000000u,
+    0x10101010u, 0x10101010u, 0x10101010u, 0x10101010u, 0x2f2f2d20u, 0x2f2d2f20u, 0x2d2f2f20u, 0x2f2f2f12u,
+    0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x3e303f30u, 0x30303f22u, 0x30303e30u, 0x303e3f30u,
+    0x4f303031u, 0x31303230u, 0x32313030u, 0x30303230u, 0xc0c0c0c0u, 0xc0c0c0c0u, 0xc0c0c0c0u, 0xc0c0c0c0u,
+    0xd0d0d0d0u, 0xd0d0d0d0u, 0xd0d0d0d0u, 0xd0d0d0d0u, 0xd0d1d1d2u, 0xd1d2d0d0u, 0xd1d0d0d2u, 0xd0d2d1d1u,
+    0xe0e0e0e0u, 0xe0e0e0e0u, 0xe0e0e0e0u, 0xe0e0e0e0u, 0xe2e2e0e0u, 0xe0e0e2e2u, 0xe0e0e2e2u, 0xe2e2e0e0u,
+    0xf0f0f0f0u, 0xf0f0f0f0u, 0xf0f0f0f0u, 0xf0f0f0f0u, 0xf0f0f3f0u, 0x0f0ff0f1u, 0xf3f0f2f0u, 0xf2f1f0f3u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x10101010u, 0x10101010u, 0x10101010u, 0x10101010u, 0x11121010u, 0x11101012u, 0x10121111u, 0x10111112u,
+    0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202222u, 0x20202222u, 0x22222020u, 0x22222020u,
+    0x30303030u, 0x30303030u, 0x30303030u, 0x30303030u, 0x4f4f3031u, 0x33303230u, 0x32313033u, 0x30303330u
+);
+
+uint persp_colour_step(int delta, int d, uint a, out uint bias)
 {
-    jbi_w128 n = jbi_w2_add(jbi_w2_add(jbi_w2_mulu32(w[0], uint(a0)), jbi_w2_mulu32(w[1], uint(a1))),
-                            jbi_w2_mulu32(w[2], uint(a2)));
+    // For 2..8, d ceil(2^32 / d) - 2^32 <= 4. The high product
+    // is therefore exact for |delta| < 2^30 (error below 1/d).
+    // For d = 1 the multiplier wraps to zero. Use delta directly.
+    uint q, unused;
 
-    if (!jbi_w2_pos(n))
-        return jbi_w_from32(0);
-    return jbi_w2_bitlen(n) > 40 + s ? jbi_w_join64(0u, 256u) : jbi_w_from_u64(persp_norm(n, s));
-}
+    umulExtended(uint(abs(delta)), persp_step_rcp(d) + 1u, q, unused);
+    int m = d == 1 ? delta : (delta < 0 ? -int(q) : int(q));
+    int r = delta - m * d;
+    int j = (d * (d - 1) + r) * 4 + (m & 3);
+    int code = int(persp_colour_round[j] >> ((a & 3u) * 8u));
 
-// The attributes at pixel (x, y) of the pass of the perspective record at
-// word p, in fixed point with frac fractional bits (32 at 1x, 40 scaled)
-// and the pass's bias 2^(frac - 16), each clamped to the vertices' range
-// (jbi_persp_rec_at): out[0] u, out[1] v, out[2..4] r, g, b when its
-// count is 5. D_i(p) in int64, w_i = zeta_i D_i(p) by three 64x64-bit
-// products, M their sum, the normalised N_k by 32-bit multiplies of the
-// normalised w_i where those suffice (nearly always: below), then the
-// quotient, from M''s reciprocal (persp_recip, persp_quot). Also M's normalisation there, for
-// draw.comp's depth (depth_quot_w): mpos whether M > 0, and then its
-// shift s, M' (mn) and M''s reciprocal (r).
-void persp_at_w(uint p, int frac, int x, int y, out int64_t res[5], out bool mpos, out int s,
-                out uint mn, out uint r)
-{
-    int count = int(persp_word(p, PERSP_COUNT));
-    int64_t dx = jbi_w_from32(x - int(persp_word(p, PERSP_XA)));
-    int64_t dy = jbi_w_from32(y - int(persp_word(p, PERSP_YA)));
-    jbi_w128 w[3], m;
-
-    mn = 0u;
-    r = 0u;
-    s = 0;
-
-    for (uint i = 0u; i < 3u; ++i) {
-        int64_t d = jbi_w_addw64(
-            jbi_w_addw64(persp_wide(p, PERSP_D0 + 2u * i),
-                         jbi_w_mulw64(persp_wide(p, PERSP_DDX + 2u * i), dx)),
-            jbi_w_mulw64(persp_wide(p, PERSP_DDY + 2u * i), dy));
-        w[i] = jbi_w2_mul64(persp_wide(p, PERSP_ZETA + 2u * i), d);
-    }
-    // M = sum w_i (attribute 1 at every vertex).
-    m = jbi_w2_add(jbi_w2_add(w[0], w[1]), w[2]);
-    mpos = jbi_w2_pos(m);
-    if (mpos) {
-        s = jbi_w2_bitlen(m) - 31;
-        mn = uint(persp_norm(m, s)); // in [2^30, 2^31)
-        r = persp_recip(mn);
-    }
-    // N_k / 2^s: W_i + R_i / 2^32 is w_i / 2^s rounded down to 32 fractional
-    // bits, so sum a_ik W_i + sum a_ik R_i / 2^32 is under N_k / 2^s by less
-    // than sum a_ik <= 765 units of 2^-32, and its floor is N' unless its
-    // fraction is within 765 of the next integer. There, and where a W_i
-    // does not fit (some points outside the triangle), N' comes from N_k
-    // itself (persp_norm_exact), seldom. Not put off to a loop of its own
-    // over the k that need it: Intel's Windows driver lost its write to
-    // nn[k], and lavapipe never left such a loop (docs/determinism.md).
-    int64_t nn[5];
-    int wi[3];
-    uint wr[3];
-    bool fits = true;
-
-    for (uint i = 0u; i < 3u; ++i) {
-        int64_t v;
-
-        fits = persp_fix(w[i], s, v) && fits;
-        wi[i] = jbi_w_hi32(v);
-        wr[i] = uint(uint64_t(v));
-    }
-    for (int k = 0; k < 5; ++k) {
-        nn[k] = jbi_w_from32(0);
-        if (!mpos || k >= count)
-            continue;
-        int a0 = persp_attr(p, 0, k + 1), a1 = persp_attr(p, 1, k + 1);
-        int a2 = persp_attr(p, 2, k + 1);
-        uint64_t f = uint64_t(uint(a0)) * uint64_t(wr[0]) + uint64_t(uint(a1)) * uint64_t(wr[1]) +
-                     uint64_t(uint(a2)) * uint64_t(wr[2]);
-
-        nn[k] = int64_t(a0) * int64_t(wi[0]) + int64_t(a1) * int64_t(wi[1]) +
-                int64_t(a2) * int64_t(wi[2]) + int64_t(f >> 32);
-        if (!fits || uint(f) >= 0xfffffd03u) // 2^32 - 765
-            nn[k] = persp_norm_exact(w, a0, a1, a2, s);
-    }
-    for (int k = 0; k < 5; ++k) {
-        uint q = 0u;
-
-        res[k] = jbi_w_from32(0);
-        if (k >= count)
-            continue;
-        int a0 = persp_attr(p, 0, k + 1), a1 = persp_attr(p, 1, k + 1);
-        int a2 = persp_attr(p, 2, k + 1);
-
-        // N_k <= 0 gives q = 0, as N' = 0 does; N' >= 2^40 is over every
-        // hi, as q = 2^30 is
-        if (nn[k] > jbi_w_from32(0))
-            q = jbi_w_hi32(nn[k]) >= 256 ? 1u << 30 : persp_quot(uint64_t(nn[k]), mn, r);
-        // q + the bias, 2^(frac - 16), in units of 2^(22 - frac), held to
-        // [lo, hi]: under 2^31, and only then shifted to frac
-        q = clamp(min(q, 1u << 30) + 64u, uint(min(min(a0, a1), a2)) << 22,
-                  uint(max(max(a0, a1), a2)) << 22);
-        res[k] = jbi_w_from_u64(uint64_t(q) << (frac - 22));
-    }
-}
-
-void persp_at(uint p, int frac, int x, int y, out int64_t res[5])
-{
-    bool mpos;
-    int s;
-    uint mn, r;
-
-    persp_at_w(p, frac, x, y, res, mpos, s, mn, r);
+    bias = uint(bitfieldExtract(code, 0, 4));
+    return (uint(m) << 2) + uint(bitfieldExtract(code, 4, 4));
 }

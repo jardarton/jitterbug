@@ -141,6 +141,14 @@ typedef struct jbi_persp_rec {
     int32_t pad;
 } jbi_persp_rec;
 
+/* Equal packed triples give identical colour planes and limits. Use
+   the perspective attributes here. After clipping they can differ
+   from the colours used for affine interpolation. */
+static inline int jbi_persp_neutral(const jbi_persp_rec *r)
+{
+    return r->count == 5 && r->attr[2] == r->attr[3] && r->attr[2] == r->attr[4];
+}
+
 /* The planes soft evaluates (the file's top). */
 typedef struct jbi_persp {
     jbi_i128 a[JBI_PERSP_ATTRS + 1];  /* A_k at the anchor; k = 0 is W */
@@ -202,6 +210,96 @@ static inline int jbi_persp_rec_setup(jbi_persp_rec *r, const jbi_prim *p, const
     return 1;
 }
 
+/* Within a triangle the three weights |D_i| sum to |D|. Therefore W
+   is in [lo, hi] |D| where lo and hi bound |zeta_i|. Use 64 bits if
+   2^38 <= W < 2^64. Every gradient contains a factor 256. Dropping
+   the low eight bits of the constant and dividing the gradients by
+   256 then gives floor(P / 256) exactly, even for negative coefficients.
+   For each covered endpoint, 0 <= N <= 255 W, so all these values
+   fit, and the normalising right shift (bitlen(W) - 31) would have
+   discarded at least these bits anyway. */
+static inline int jbi_persp_fits64(const jbi_persp_rec *pr)
+{
+    int64_t area = pr->d0[0] + pr->d0[1] + pr->d0[2];
+    int64_t lo = INT64_MAX, hi = 0;
+
+    if (area < 0)
+        area = -area;
+    for (int i = 0; i < 3; ++i) {
+        int64_t z = pr->zeta[i] < 0 ? -pr->zeta[i] : pr->zeta[i];
+
+        lo = z < lo ? z : lo;
+        hi = z > hi ? z : hi;
+    }
+    return jbi_w_words(jbi_w_mul64(hi, area)).hi == 0 &&
+           jbi_w_lo(jbi_w_mul64(lo, area)) >= (UINT64_C(1) << 38);
+}
+
+/* Form the compact planes directly. A step contains a factor 256,
+   so divide it before multiplying. A weight at the origin can have
+   any low byte. Split it as 256 h + l, 0 <= l < 256, and account for
+   the carry out of the low bytes once per attribute. All the other
+   sums and products need only the low 64 bits, including when a
+   weight is negative. */
+typedef struct jbi_persp_weights64 {
+    uint64_t h[3], gx[3], gy[3];
+    uint32_t l[3];
+} jbi_persp_weights64;
+
+/* dx and dy from the anchor to the origin of the planes. */
+static inline void jbi_persp_weights(jbi_persp_weights64 *w, const jbi_persp_rec *r,
+                                     int dx, int dy)
+{
+    for (int i = 0; i < 3; ++i) {
+        int64_t d = r->d0[i] + r->ddx[i] * dx + r->ddy[i] * dy;
+        jbi_w128 v = jbi_w_words(jbi_w_mul64(r->zeta[i], d));
+
+        w->h[i] = jbi_w2_shr(v, 8).lo;
+        w->l[i] = (uint32_t)(v.lo & 255);
+        w->gx[i] = (uint64_t)r->zeta[i] * (uint64_t)jbi_w_sar64(r->ddx[i], 8);
+        w->gy[i] = (uint64_t)r->zeta[i] * (uint64_t)jbi_w_sar64(r->ddy[i], 8);
+    }
+}
+
+static inline void jbi_persp_plane64(uint64_t *a, uint64_t *gx, uint64_t *gy,
+                                     const jbi_persp_weights64 *w, const jbi_persp_rec *r, int k)
+{
+    uint64_t high = 0, x = 0, y = 0;
+    uint32_t low = 0;
+
+    for (int i = 0; i < 3; ++i) {
+        uint32_t c = (uint32_t)jbi_persp_rec_attr(r, i, k);
+
+        high += c * w->h[i];
+        low += c * w->l[i];
+        x += c * w->gx[i];
+        y += c * w->gy[i];
+    }
+    *a = high + (low >> 8);
+    *gx = x;
+    *gy = y;
+}
+
+/* Both widths use the same segment origins and clamping limits. */
+static inline void jbi_persp_info(jbi_persp *pp, const jbi_persp_rec *r)
+{
+    pp->xa = r->xa;
+    pp->ya = r->ya;
+    pp->count = r->count;
+    pp->span = r->span;
+    for (int k = 1; k <= pp->count; ++k) {
+        int lo = jbi_persp_rec_attr(r, 0, k), hi = lo;
+
+        for (int i = 1; i < 3; ++i) {
+            int v = jbi_persp_rec_attr(r, i, k);
+            lo = v < lo ? v : lo;
+            hi = v > hi ? v : hi;
+        }
+        pp->lo[k - 1] = lo;
+        pp->hi[k - 1] = hi;
+    }
+}
+
 /* The record expanded into planes: w_i's at the anchor and per pixel,
    z_j z_l times D_i and its steps, then each attribute's sum over the
    vertices. */
@@ -215,10 +313,7 @@ static inline void jbi_persp_planes(jbi_persp *pp, const jbi_persp_rec *r)
         wx[i] = jbi_w_mul64(r->zeta[i], r->ddx[i]);
         wy[i] = jbi_w_mul64(r->zeta[i], r->ddy[i]);
     }
-    pp->xa = r->xa;
-    pp->ya = r->ya;
-    pp->count = r->count;
-    pp->span = r->span;
+    jbi_persp_info(pp, r);
     for (k = 0; k <= pp->count; ++k) {
         jbi_i128 a = jbi_w_from64(0), gx = jbi_w_from64(0), gy = jbi_w_from64(0);
 
@@ -232,16 +327,6 @@ static inline void jbi_persp_planes(jbi_persp *pp, const jbi_persp_rec *r)
         pp->gx[k] = gx;
         pp->gy[k] = gy;
         pp->gs[k] = jbi_w_mul32(gx, r->span);
-        if (k > 0) {
-            int lo = jbi_persp_rec_attr(r, 0, k), hi = lo;
-            for (i = 1; i < 3; ++i) {
-                int v = jbi_persp_rec_attr(r, i, k);
-                lo = v < lo ? v : lo;
-                hi = v > hi ? v : hi;
-            }
-            pp->lo[k - 1] = lo;
-            pp->hi[k - 1] = hi;
-        }
     }
 }
 

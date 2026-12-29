@@ -473,15 +473,19 @@ enum { JB_SUBDIVISION_OFF = -1 };
  * configured size, every GTE register 0. Its memory: 1 MB for the VRAM
  * and 1 MB for a buffer VRAM-to-CPU reads are copied into, 256 KB for the
  * GTE's table of projected vertices (precise_vertices), 128 KB for the
- * palettes the CLUT cache keeps (see jb_vram_load), 1.6 MB for a queue
- * of primitives when it draws on several threads or above 1x, 1 MB x
- * scale x scale for the scaled VRAM, 245 KB for the table of textures
- * and where they lie in VRAM (jb_texture_create), from the first jb_frame
- * the frame (4 bytes a pixel), and from the first jb_begin_frame the
- * frame's records (jb_config.max_primitives). On the Vulkan backend
- * (jb_config.backend) the two VRAMs and the palettes are in the device's
- * memory instead of the host's, which holds the backend's own queue of
- * primitives and, in memory the device can see, a buffer to read VRAM
+ * palettes the CLUT cache keeps (see jb_vram_load), about 1.69 MiB on
+ * 64-bit hosts for the software queue on several threads or above 1x.
+ * Above 1x allow another 1.85 MiB for the second bank and saved palettes
+ * plus 1 MiB x scale x scale for the scaled VRAM. Allow 245 KB for the
+ * table of textures and where they lie in VRAM (jb_texture_create),
+ * from the first jb_frame the frame (4 bytes a pixel plus 63 bytes for
+ * alignment), and from the first jb_begin_frame its records
+ * (jb_config.max_primitives).
+ *
+ * On the Vulkan backend (jb_config.backend) both VRAMs and the palettes
+ * reside in device memory. The host holds the backend's own queue and
+ * bins (about 9.2 MiB, 10.4 MiB with depth, on 64-bit hosts) and,
+ * in memory the device can see, a buffer to read VRAM
  * back (1 MB at first — enough for 1x and 24-bit frames, which read the
  * 1x plane — grown on demand to hold a scaled 15-bit frame, rounded up to
  * whole MB up to 64 MB at 8x, for normally one read-back a frame; if
@@ -490,7 +494,10 @@ enum { JB_SUBDIVISION_OFF = -1 };
  * succeeds; a scale drop attempts to replace a grown buffer with a 1 MB
  * one and keeps the grown buffer if that allocation fails; a failed
  * device leaves the buffer alone) and 12 MiB of buffers that commands are
- * staged in.
+ * staged in. An integrated GPU can also keep a cached, mapped RGBA
+ * buffer for large jb_frame images (4 bytes per scaled pixel, rounded up
+ * to whole MiB, at most 128 MiB). It grows on demand and stays until
+ * destruction. The ordinary host frame remains available if a read fails.
  */
 JB_API jb_context *JB_CALL jb_create(const jb_config *config, jb_result *result);
 

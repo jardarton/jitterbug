@@ -31,6 +31,7 @@ layout(set = 0, binding = 3, std430) buffer Hvram { uint hvram[]; };
 #endif
 #endif
 
+#ifndef JB_DRAW
 // Staged pixel k (16-bit, from the start of the staging buffer).
 uint staged_pixel(uint k)
 {
@@ -52,4 +53,5 @@ void plane_set(uint plane, uint at, uint word)
     else
         hvram[at] = word;
 }
+#endif
 #endif

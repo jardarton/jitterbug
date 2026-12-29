@@ -56,6 +56,7 @@
 #include "soft/raster.h"
 
 #include "core/compiler.h"
+#include "raster/edge.h"
 #include "soft/vspan.h"
 
 #include <stddef.h>
@@ -285,19 +286,6 @@ static inline int floor_div(int n, int d) /* d > 0 */
     return (n % d != 0 && n < 0) ? q - 1 : q;
 }
 
-static inline int ceil_div(int n, int d) /* d > 0 */
-{
-    return -floor_div(-n, d);
-}
-
-/* First pixel column at or right of the edge a-b at row y (ay < by,
-   ay <= y <= by). */
-static inline int edge_x(int ax, int ay, int bx, int by, int y)
-{
-    int dy = by - ay;
-    return ceil_div(ax * dy + (y - ay) * (bx - ax), dy);
-}
-
 /* A small bias for perspective values, so that values on an integer do
    not truncate below it: 2^-16. */
 #define PBIAS ((i64)1 << (FRAC - 16))
@@ -361,12 +349,13 @@ typedef struct {
     int gouraud, textured, persp;
     jbi_persp pp;
     /* Depth: the plane (NULL for none), and for an interpolated one its
-       record and planes (zinterp). */
+       record (zr) and plane. */
     uint32_t *zplane;
-    int zw, zinterp;
-    jbi_depth_rec zr;
+    int zw;
+    const jbi_depth_rec *zr;
     jbi_persp zp;
 #if JBI_VSPANS
+    jbi_vdepth vz;
     const jbi_vspan *vec; /* drawn with vector rows, or NULL */
 #endif
 } Tri;
@@ -380,6 +369,7 @@ static JBI_ALWAYS_INLINE void
 tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
 {
     const jbi_tri_rec *r = t->r;
+    jbi_edges edges = jbi_tri_edges(r);
     int y;
 
     for (y = r->d.y0; y <= r->d.y1; ++y) {
@@ -390,18 +380,7 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             y = jbi_rows_next(rows, y) - 1;
             continue;
         }
-        xl = edge_x(r->tx, r->ty, r->bx, r->by, y);
-        xr = y < r->my ? edge_x(r->tx, r->ty, r->mx, r->my, y)
-                       : edge_x(r->mx, r->my, r->bx, r->by, y);
-        if (r->cross < 0) {
-            int tmp = xl;
-            xl = xr;
-            xr = tmp;
-        }
-        if (xl < r->d.x0)
-            xl = r->d.x0;
-        if (xr > r->d.x1 + 1)
-            xr = r->d.x1 + 1;
+        jbi_tri_span(r, &edges, y, &xl, &xr);
         if (xl >= xr)
             continue;
         if (t->zplane != NULL)
@@ -413,8 +392,8 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             else
 #endif
                 persp_span(s, fn, &t->pp, y, xl, xr);
-            if (t->zinterp)
-                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+            if (t->zr)
+                JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
         /* The row's start: the record's closed form at (xl, y). */
@@ -428,8 +407,8 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             for (k = 0; k < 5; ++k) /* 0 where not interpolated */
                 a[k] = r->start[k] + r->dx[k] * dx + r->dy[k] * dy;
             t->vec->affine(t->vec, y, xl, xr, a, s->zrow);
-            if (t->zinterp)
-                JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+            if (t->zr)
+                JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
             continue;
         }
 #endif
@@ -443,8 +422,8 @@ tri_rows(const Tri *t, Span *s, const jbi_rows *rows, SpanFn fn)
             s->v = r->start[4] + s->dvdx * dx + r->dy[4] * dy;
         }
         fn(s, y, xl, xr);
-        if (t->zinterp)
-            JBI_ZROW_RESOLVE(&t->zr, &t->zp, s->zrow, t->zw, y, xl, xr);
+        if (t->zr)
+            JBI_ZROW_RESOLVE(t, s->zrow, t->zw, y, xl, xr);
     }
 }
 
@@ -509,54 +488,71 @@ static void draw_tri(const jbi_tri_rec *r, const jbi_depth_rec *zr, const jbi_ro
     t.gouraud = (r->d.mode & JBI_RM_GOURAUD) != 0;
     t.textured = r->d.depth != 0;
     t.persp = (r->d.mode & JBI_RM_PERSP) != 0;
-    if (t.persp)
-        jbi_persp_planes(&t.pp, &r->persp);
-    s.fr = r->d.r;
-    s.fg = r->d.g;
-    s.fb = r->d.b;
-    s.drdx = r->dx[0];
-    s.dgdx = r->dx[1];
-    s.dbdx = r->dx[2];
-    s.dudx = r->dx[3];
-    s.dvdx = r->dx[4];
-    s.r = s.g = s.b = s.u = s.v = 0;
-    if (t.textured)
-        s.tex = jbi_rec_tex(&r->d, target->palettes);
-    s.semi_mode = r->d.semi_mode;
-    s.check_mask = (r->d.mode & JBI_RM_CHECK_MASK) != 0;
-    s.set_mask = (uint32_t)r->d.set_mask;
-    s.vram = target->vram;
-    s.gouraud = t.gouraud;
-    s.raw = (r->d.mode & JBI_RM_RAW) != 0;
-    s.semi = (r->d.mode & JBI_RM_SEMI) != 0;
-    s.dither = (r->d.mode & JBI_RM_DITHER) != 0;
     s.zrow = NULL;
     s.zw = target->zw;
     s.zval = r->d.zbits;
     t.zplane = NULL;
     t.zw = target->zw;
-    t.zinterp = 0;
+    t.zr = NULL;
     if (target->zplane != NULL &&
         ((r->d.mode & JBI_RM_ZCONST) || ((r->d.mode & JBI_RM_ZINTERP) && zr != NULL))) {
         t.zplane = target->zplane;
         if (r->d.mode & JBI_RM_ZINTERP) {
-            t.zinterp = 1;
-            t.zr = *zr;
-            jbi_persp_planes(&t.zp, &t.zr.w);
+            t.zr = zr;
             s.zval = JBI_ZMARK;
         }
     }
 #if JBI_VSPANS
     t.vec = NULL;
-    if ((!t.persp || jbi_vspan_persp_ok(&t.pp)) &&
+    if ((!t.persp || jbi_vspan_persp_ok(r->persp.span)) &&
         jbi_vspan_setup(&vec, &r->d, target->vram, 1, target->vram, target->palettes, NULL,
                         target->zw, s.zval)) {
+        if (!t.persp && !t.zplane && jbi_vspan_triangle(&vec, r, NULL, rows, NULL))
+            return;
         for (k = t.gouraud ? 0 : 3; k < (t.textured ? 5 : 3) && !t.persp; ++k)
             jbi_vspan_step(&vec, k, r->dx[k]);
-        if (t.persp)
-            vec.persp = jbi_vspan_persp_select(&vec, &t.pp, 512);
+        if (t.persp) {
+            vec.persp = jbi_vspan_persp_select(&vec, &t.pp, &r->persp, 512);
+            if (t.zr && jbi_vspan_share_depth(&vec, t.zr, &r->persp))
+                t.zr = NULL;
+            if (jbi_vspan_persp_triangle(&vec, &t.pp, r, NULL, rows, t.zplane))
+                return;
+        }
         t.vec = &vec;
     }
+    /* Only scalar rows consume the Span's attributes and texture. */
+    if (!t.vec)
+#endif
+    {
+        s.fr = r->d.r;
+        s.fg = r->d.g;
+        s.fb = r->d.b;
+        s.drdx = r->dx[0];
+        s.dgdx = r->dx[1];
+        s.dbdx = r->dx[2];
+        s.dudx = r->dx[3];
+        s.dvdx = r->dx[4];
+        s.r = s.g = s.b = s.u = s.v = 0;
+        if (t.textured)
+            s.tex = jbi_rec_tex(&r->d, target->palettes);
+        s.semi_mode = r->d.semi_mode;
+        s.check_mask = (r->d.mode & JBI_RM_CHECK_MASK) != 0;
+        s.set_mask = (uint32_t)r->d.set_mask;
+        s.vram = target->vram;
+        s.gouraud = t.gouraud;
+        s.raw = (r->d.mode & JBI_RM_RAW) != 0;
+        s.semi = (r->d.mode & JBI_RM_SEMI) != 0;
+        s.dither = (r->d.mode & JBI_RM_DITHER) != 0;
+        if (t.persp)
+            jbi_persp_planes(&t.pp, &r->persp);
+    }
+    if (t.zr) {
+        jbi_depth_plane(&t.zp, t.zr);
+#if JBI_VSPANS
+        jbi_vspan_zprepare(&t.vz, t.zr, &t.zp);
+#endif
+    }
+#if JBI_VSPANS
     tri_rows(&t, &s, rows, span_fn(r->d.depth));
 #else
     tri_variant(variant(&r->d), &t, &s, rows);
@@ -588,11 +584,8 @@ static void draw_rect(const jbi_rect_rec *rc, const jbi_rows *rows, const jbi_ta
     if (jbi_vspan_setup(&vec, &rc->d, vram, 1, vram, target->palettes, NULL, target->zw,
                         rc->d.zbits)) {
         uint16_t line[JBI_VRAM_W + 8];
-        int line_ty = -1;
 
-        for (py = jbi_rows_next(rows, y0); py < y1; py = jbi_rows_next(rows, py + 1))
-            jbi_vspan_rect(&vec, rc, py, line, &line_ty,
-                           zx1 > 0 ? target->zplane + (size_t)py * (size_t)target->zw : NULL);
+        jbi_vspan_rect(&vec, rc, rows, line, zx1 > 0 ? target->zplane : NULL);
         return;
     }
 #endif

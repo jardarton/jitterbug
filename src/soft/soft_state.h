@@ -10,7 +10,7 @@
 #include "core/backend.h"
 #include "core/config.h"
 #include "core/prim.h"
-#include "raster/policy.h"
+#include "raster/defer.h"
 #include "soft/raster.h"
 #include "soft/soft.h"
 #include "soft/workers.h"
@@ -42,6 +42,25 @@ typedef struct {
     uint16_t palette[256]; /* the cached palette (the policy keeps the rest) */
 } jbi_soft_checkpoint;
 
+/* Above 1x a second bank makes the queue a ring. One bank can
+   still take a full policy queue while the other holds earlier
+   primitives for the exact 1x plane. Both banks can hold either. */
+enum {
+    JBI_SOFT_RING = 2 * JBI_SOFT_QUEUE_MAX,
+    JBI_SOFT_RUNS = JBI_LOW_RUNS,
+    JBI_SOFT_COLOURS = 4096,
+};
+
+typedef struct {
+    uint8_t dither_col[JBI_VRAM_W * JBI_MAX_SCALE];
+    jbi_prim second[JBI_SOFT_QUEUE_MAX];
+    jbi_low_history low;
+    /* Fixed space for each run's distinct palettes. The live pool
+       is reused by the policy after every flush. */
+    uint16_t palette[JBI_SOFT_RUNS * JBI_SOFT_COLOURS];
+    uint16_t slot[JBI_SOFT_RING];
+} jbi_soft_scaled;
+
 struct jbi_soft {
     jbi_backend base; /* first: the interface */
 
@@ -53,7 +72,7 @@ struct jbi_soft {
     int dither;       /* -1: default for the scale */
     jbi_target target; /* the 1x pass's */
     jbi_hires hires;   /* the scaled pass's */
-    uint8_t *dither_col;
+    jbi_soft_scaled *scaled; /* extra storage above 1x */
     jbi_log_fn log;
     void *log_user;
     jbi_allocator alloc; /* everything below and the backend itself */
@@ -63,9 +82,12 @@ struct jbi_soft {
        to fill in. */
     jbi_policy policy;
 
-    /* The queue, NULL with one thread at 1x. Empty after a flush. */
+    /* The queue, NULL with one thread at 1x. In the ring above 1x,
+       queued starts at head. The preceding scaled->low.kept commands have been
+       drawn into the scaled plane and await the exact 1x pass. */
     jbi_prim *queue;
-    int queued;
+    int queued, head;
+    int raw; /* a test or tool holds a writable pointer to the 1x VRAM */
 
     /* The palette pool, JBI_SOFT_PALETTE_POOL entries: the policy's slots,
        into which queued primitives point (jbi_tex_source.clut). */
@@ -74,7 +96,7 @@ struct jbi_soft {
     /* Rasterising workers beyond the caller, created on demand. */
     jbi_pool *pool;
 
-    /* The copy's row buffer (transfer.c). */
+    /* Scratch row for transfers (transfer.c). */
     uint16_t line[JBI_VRAM_W * JBI_MAX_SCALE];
 
     jbi_soft_checkpoint checkpoint;
@@ -89,19 +111,26 @@ struct jbi_soft {
     jbi_backend_test test;
 };
 
+/* With no scaled storage head is always zero and only the first
+   bank is used. */
+static inline jbi_prim *jbi_soft_entry(const jbi_soft *s, int i)
+{
+    i &= JBI_SOFT_RING - 1;
+    return i < JBI_SOFT_QUEUE_MAX ? s->queue + i : s->scaled->second + (i - JBI_SOFT_QUEUE_MAX);
+}
+
+/* visibility.c: inclusive scaled rows that can still be seen in the
+   job's scaled bands. Each job uses separate bytes of the unused ring. */
+const unsigned char *jbi_soft_visibility(const jbi_soft *s, int start, int count,
+                                         const jbi_rows *rs);
+
 /* soft.c */
 void jbi_soft_submit(jbi_soft *s, const jbi_prim *p);
 void jbi_soft_flush(jbi_soft *s);
+/* Before accessing the exact 1x plane, including as transfer source. */
+void jbi_soft_low_access(jbi_soft *s, int x, int y, int w, int h, int write);
 /* Before a transfer writes a rectangle in both VRAMs. */
 void jbi_soft_checkpoint_touch(jbi_soft *s, int x, int y, int w, int h);
-/* Writes a 1x pixel block of the scaled VRAM, honouring the mask bits;
-   with zfar, every scaled pixel written in the depth window gets depth
-   +INFINITY too (a transfer, at a scale above 1). */
-void jbi_soft_hires_put(jbi_soft *s, int x, int y, uint16_t pix, int check_mask,
-                        uint16_t set_mask, int zfar);
-/* The depth at 1x pixel (x, y) +INFINITY, at 1x, if it is in the window
-   (a transfer wrote it). */
-void jbi_soft_zfar_1x(jbi_soft *s, int x, int y);
 /*
  * The scaled VRAM's N x N block for a 1x pixel, averaged per component
  * (rounded), with the block's first mask bit. Uploaded pixels are
@@ -109,8 +138,13 @@ void jbi_soft_zfar_1x(jbi_soft *s, int x, int y);
  * smoothed from the high-resolution image.
  */
 uint16_t jbi_soft_hires_average(const jbi_soft *s, int x, int y);
+/* A consecutive run of such pixels into a separate buffer. */
+void jbi_soft_average_row(const jbi_soft *s, int x, int y, int w, uint16_t *dst);
 
-/* transfer.c: the backend operations. */
+/* transfer.c: expand a consecutive run into n scaled VRAM rows. */
+void jbi_soft_expand_row(uint16_t *dst, const uint16_t *src, int w, int n);
+
+/* The backend operations. */
 void jbi_soft_fill(jbi_backend *b, int x, int y, int w, int h, uint16_t color);
 void jbi_soft_load(jbi_backend *b, int x, int y, int w, int h, const uint16_t *src,
                    jbi_mask mask);

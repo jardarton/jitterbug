@@ -1,5 +1,5 @@
 // Exact division from float estimates, for draw.comp (scaled.glsl's
-// hedge, hline_nearest and hline_colour; persp.glsl's persp_recip) and
+// hline_nearest and hline_colour) and
 // for tests/vk_persp.comp, which runs floor_div_est at its edges. Included
 // after wide.glsl.
 
@@ -12,9 +12,7 @@
 // the exact remainder num - q d (int64) says which, moved into [0, d) by
 // one d at most. No 64-bit division, which the device makes a long
 // sequence of 32-bit steps (wide.glsl's jbi_w_floordiv64), on the scaled
-// pass's per-row and per-pixel paths (hedge, hline_nearest,
-// hline_colour) and at the perspective-correct values' points
-// (persp_recip).
+// pass's per-pixel paths (hline_nearest, hline_colour).
 //
 // Each caller's f is a precise float, so the device evaluates it as
 // written (SPIR-V NoContraction on every multiply, add and divide that

@@ -367,6 +367,14 @@ static void random_pixels(int n)
 static void test_fills(void)
 {
     scramble();
+    /* A bin initialised from a fill must also store zero words.
+       Include exact bin edges, a later overwriting fill, partially
+       covered bins and a fill wrapping at both edges. */
+    both_fill(32, 32, 96, 64, 0x8001);
+    both_fill(48, 46, 32, 4, 0);
+    both_fill(145, 31, 94, 66, 0);
+    both_fill(991, 479, 64, 64, 0x801f);
+    compare_vram("full and partial bins cleared before drawing");
     /* Wrapping at the right and bottom edges, both, the whole VRAM, and
        one pixel row. */
     both_fill(1008, 100, 48, 20, 0x001f);
@@ -521,6 +529,10 @@ static void test_scanout(void)
         compare_scanout(0, 0, 320, 240, rgb24, 1, "320x240");
         compare_scanout(1000, 500, 100, 30, rgb24, 1, "wrapping");
         compare_scanout(1023, 511, 640, 480, rgb24, 1, "wrapping from the last pixel");
+        for (int w = 1; w <= 5; ++w) {
+            compare_scanout(1023, 511, w, 2, rgb24, 1, "partial word across a wrap");
+            compare_scanout(1022, 511, w, 2, rgb24, 1, "partial word from an even pixel");
+        }
         compare_scanout(5, 7, 682, 512, rgb24, 1, "682x512");
         compare_scanout(3, 0, 2000, 600, rgb24, 1, "beyond the limits");
         compare_scanout(-7, -3, 256, 240, rgb24, 1, "negative position");
@@ -2038,6 +2050,20 @@ static void test_draw_hazards(void)
     if (vk->set_threads(vk, 1) != 1 || soft->set_threads(soft, 1) != 1)
         return;
     scramble();
+    {
+        /* A short fill is all that waits. The triangle reading it
+           has to move to the front of the queue, overlapping its
+           original record. Check the texels and the rest of VRAM. */
+        int v[6] = {0, 0, 64, 0, 0, 64}, uv[6] = {0, 0, 64, 0, 0, 64};
+        jbi_prim p;
+
+        both_fill(896, 256, 64, 64, 0x1234);
+        tex_prim(&p, v, uv, 15, 896, 256, 0, 0, JBI_F_RAW);
+        both_submit(&p);
+        vk->flush(vk);
+        soft->flush(soft);
+        compare_vram("a released triangle sampling a short fill");
+    }
     for (int i = 0; i < 24; ++i) {
         int dx = 8 * (i % 6), dy = 8 * (i / 6);
         int a[6] = {900 + dx, 400 + dy, 1000 + dx, 400 + dy, 900 + dx, 500 + dy};
@@ -2342,6 +2368,15 @@ static void snapshot_runs(int n, int threads)
                  (unsigned long long)(st1.snapshot_dispatches - st0.snapshot_dispatches));
         fail(what);
     }
+    /* The decoder normally supplies aligned CLUTs. An odd source
+       exercises both iterations of the half-word copy across a wrap. */
+    palette(pal, 256, 39);
+    both_load(1023, 313, 256, 1, pal, mask_of(0, 0));
+    if (!pool_from_start("snapshot runs: an odd CLUT"))
+        return;
+    clut_nothing(8, 1023, 313);
+    check_pool(0, pal, 256, "the full 8-bit CLUT beginning at the last pixel");
+
     if (!pool_from_start("snapshot runs: a load"))
         return;
     clut_nothing(8, 512, 320); /* slot 0, held */
@@ -2687,6 +2722,72 @@ static void test_persp_extremes(void)
             snprintf(what, sizeof what, "perspective extremes, span %d, %d thread%s", spans[s],
                      threads, threads == 1 ? "" : "s");
             compare_vram(what);
+
+            /* Even after dividing out 256^2 at 1x, these W and N need
+               the third word of each plane. Draw through a small window
+               with a disjoint texture page, in both windings. */
+            for (int i = 0; i < 2; ++i) {
+                const int uv[6] = {255, 7, 33, 230, 104, 111};
+                const int v[2][6] = {{0, 0, 1023, 0, 0, 511}, {0, 0, 0, 511, 1023, 0}};
+                jbi_prim p;
+
+                tex_prim(&p, v[i], uv, 15, 768, 256, 0, 0, JBI_F_GOURAUD | JBI_F_PERSP);
+                for (int k = 0; k < 3; ++k) {
+                    p.u.tri.z[k] = 0x7fffffff - k * 0x12345678;
+                    p.u.tri.pattr[k][k + 2] = 255;
+                }
+                p.clip_x0 = 295;
+                p.clip_x1 = 420;
+                p.clip_y0 = 160;
+                p.clip_y1 = 195;
+                both_submit(&p);
+                compare_flushed("1x perspective planes above 64 bits");
+            }
+            /* |D| = 2^32 in 1/256 pixel units. The smallest depth
+               products straddle W = 2^38, the largest W = 2^64.
+               Check each draw before the next one overwrites it. */
+            for (int i = 0; i < 4; ++i) {
+                static const int z[][3] = {{7, 8, 9}, {8, 8, 9}, {65535, 65535, 65534},
+                                           {65536, 65536, 65534}};
+                const int uv[6] = {255, 7, 33, 230, 104, 111};
+                const int v[6] = {21, 33, 277, 33, 21, 289};
+                jbi_prim p;
+
+                tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_GOURAUD | JBI_F_PERSP);
+                for (int k = 0; k < 3; ++k) {
+                    p.u.tri.z[k] = z[i][k];
+                    p.u.tri.pattr[k][k + 2] = 255;
+                }
+                p.clip_x0 = 30;
+                p.clip_x1 = 187;
+                p.clip_y0 = 40;
+                p.clip_y1 = 75;
+                both_submit(&p);
+                compare_flushed("1x perspective plane width cutoff");
+            }
+            /* One wide record between two narrow ones must keep the
+               general shader for all three. Leave each strip visible. */
+            {
+                const int uv[6] = {255, 7, 33, 230, 104, 111};
+                const int v[6] = {21, 33, 277, 33, 21, 289};
+                jbi_vk_stats before, after;
+                jbi_prim p;
+
+                jbi_vk_stats_get(jbi_vk_from(vk), &before);
+                tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_GOURAUD | JBI_F_PERSP);
+                for (int i = 0; i < 3; ++i) {
+                    for (int k = 0; k < 3; ++k)
+                        p.u.tri.z[k] = (i == 1 ? 100000 : 100) * (k + 1);
+                    p.clip_y0 = 80 + 16 * i;
+                    p.clip_y1 = p.clip_y0 + 15;
+                    both_submit(&p);
+                }
+                compare_flushed("mixed perspective plane widths");
+                jbi_vk_stats_get(jbi_vk_from(vk), &after);
+                ++checks;
+                if (after.persp_dispatches - before.persp_dispatches != 1)
+                    fail("mixed plane widths did not share one perspective dispatch");
+            }
         }
         vk->destroy(vk);
         soft->destroy(soft);
@@ -3586,6 +3687,29 @@ static uint16_t route_pixel(int x, int y)
     return px;
 }
 
+/* On both rows the scaled gradient's remainder puts red just below
+   120 at the sample, so ignoring it gives 15 instead of 14. At 3x
+   the first triangle borrows over part of its box and the second
+   over all of it. At 5x their roles reverse (draw.c, store_affine). */
+static void scaled_affine_borrow(int n)
+{
+    static const int x[2][2] = {{55, 79}, {92, 132}};
+
+    for (int k = 0; k < 2; k++) {
+        int y = 24 + 24 * k, left = k ? 4185 : 4255;
+        long long q[6] = {left, y * 256, k ? 7673 : 6456, y * 256, left, (y + 16) * 256};
+        int red[3] = {128, k ? 116 : 75, 128};
+        jbi_prim p;
+
+        route_tri(&p, q, red, 0, 0, 1023, 511);
+        both_submit(&p);
+        soft->flush(soft);
+        ++checks;
+        if ((route_pixel(x[n == 5][k], y * n) & 31) != 14)
+            fail("the affine borrow sample on soft must have red 14");
+    }
+}
+
 /* The wide-only pixel (at 3x) and floor_div_est's correction arms (r < 0
    at 8x, r >= d at 3x), each by its pixel on soft, then soft's planes
    against Vulkan's (test_scaled_routes' notes). */
@@ -3730,6 +3854,49 @@ static void scaled_route_lines(void)
     compare_flushed("3x: lines at exact colour quotients and exact halves");
 }
 
+/* Paletted affine draws with identical colour planes, a constant
+   tint, or a difference at just one corner. Cover both ways of
+   rescaling and both pure affine and mixed perspective batches. */
+static void scaled_neutral_ramps(void)
+{
+    static const int uv[6] = {2, 0, 181, 0, 35, 0};
+    uint16_t tex[128], pal[256];
+
+    for (int i = 0; i < 128; ++i)
+        tex[i] = (uint16_t)(i * 149 + 0x5283);
+    both_load(768, 256, 128, 1, tex, mask_of(0, 0));
+    palette(pal, 256, 73);
+    pal[3] = 0;
+    pal[9] |= 0x8000;
+    both_load(768, 500, 256, 1, pal, mask_of(0, 0));
+    for (int mixed = 0; mixed <= 1; ++mixed) {
+        both_fill(0, 0, 320, 28, 0x3241);
+        for (int i = 0; i < 8 + mixed; ++i) {
+            int x = i * 35, v[] = {x, 1, x + 35, 4, x + 9, 27};
+            jbi_prim p;
+
+            tex_prim(&p, v, uv, i & 1 ? 4 : 8, 768, 256, 768, 500,
+                     JBI_F_GOURAUD | (i == 8 ? JBI_F_PERSP : 0));
+            p.clip_x0 = (int16_t)(x + 3);
+            p.clip_x1 = (int16_t)(x + 31);
+            p.set_mask = i & 1 ? 0x8000 : 0;
+            for (int j = 0; j < 3; ++j) {
+                jbi_vertex *a = &p.u.tri.v[j];
+
+                p.u.tri.z[j] = 31 + 73 * j;
+                p.u.tri.qx[j] += 27 * j - 51;
+                a->r = a->g = a->b = 238 - j * 106;
+                if (i / 2 == 1)
+                    a->g -= 17;
+                if (i / 2 == 2 && j == 1)
+                    a->b += 1;
+            }
+            both_submit(&p);
+        }
+        compare_flushed(mixed ? "mixed affine ramps" : "neutral and tinted affine ramps");
+    }
+}
+
 static void test_scaled_routes(void)
 {
     static const int scales[] = {2, 3, 5, 8};
@@ -3744,6 +3911,13 @@ static void test_scaled_routes(void)
         }
         scaled_route_tris(scales[i]);
         scaled_route_pixels(scales[i]);
+        if (scales[i] == 2 || scales[i] == 3)
+            scaled_neutral_ramps();
+        if (scales[i] == 3 || scales[i] == 5) {
+            route_clear();
+            scaled_affine_borrow(scales[i]);
+            compare_flushed("scaled affine gradient remainders");
+        }
         if (scales[i] == 3)
             scaled_route_lines();
     }
@@ -4684,10 +4858,64 @@ static void persp_cases(const jbi_prim *p, int n, int span, seg_cases *c)
     }
 }
 
+/* Mix packed records with two, three and five perspective attributes.
+   The depth part follows the last plane, including on a triangle
+   whose lighting is neutral after clipping but coloured at 1x. */
+static void neutral_planes(int n)
+{
+    enum { W = 208, H = 19, MAX_N = 3 };
+    static uint32_t za[W * H * MAX_N * MAX_N], zb[W * H * MAX_N * MAX_N];
+    static const uint16_t tex[] = {0x1847, 0x783e, 0x27ab, 0x3ab0, 0xc327, 0, 0x5aa5, 0x7559};
+    static const int uv[] = {1, 0, 243, 0, 51, 0};
+    size_t len = (size_t)W * H * n * n;
+    int written = 0;
+
+    if (soft->depth(soft, W) != JBI_CREATE_OK || vk->depth(vk, W) != JBI_CREATE_OK) {
+        fail("neutral lighting: no depth plane");
+    } else {
+        both_load(768, 256, 8, 1, tex, mask_of(0, 0));
+        both_fill(0, 0, W, H, 0x2356);
+        for (int i = 0; i < 8; ++i) {
+            int x = 26 * i;
+            int v[] = {x, 0, x + 26, 3, x + 11, H};
+            int flags = JBI_F_DEPTH | JBI_F_PERSP | (i < 6 ? JBI_F_GOURAUD : 0);
+            jbi_prim p;
+
+            tex_prim(&p, v, uv, 15, 768, 256, 0, 0, flags);
+            p.tex.and_x = 7;
+            p.tex.and_y = 0;
+            p.clip_x0 = (int16_t)(x + 3);
+            p.dither = 1;
+            p.zmode = JBI_Z_VERTS;
+            for (int j = 0; j < 3; ++j) {
+                uint8_t *a = p.u.tri.pattr[j];
+
+                p.u.tri.z[j] = (1 + j) * (i & 1 ? 2048 : 1);
+                p.zq[j] = p.u.tri.z[j] + (i & 2 ? 7 : 0);
+                p.u.tri.v[j].b = 31;
+                a[2] = a[3] = a[4] = (uint8_t)(251 - j * 117);
+                if ((i == 4 || i == 5) && j == 2)
+                    a[3 + (i & 1)] ^= 127;
+            }
+            both_submit(&p);
+        }
+        compare_flushed("neutral lighting: colours");
+        soft->depth_scanout(soft, 0, 0, W, H, za);
+        vk->depth_scanout(vk, 0, 0, W, H, zb);
+        ++checks;
+        for (size_t i = 0; i < len; ++i)
+            written |= za[i] != JBI_DEPTH_FAR;
+        if (!written || memcmp(za, zb, len * sizeof *za) != 0)
+            fail("neutral lighting: missing or different depths");
+    }
+    soft->depth(soft, 0);
+    vk->depth(vk, 0);
+}
+
 /*
  * Perspective-correct segments where a value is reused (draw.comp,
  * persp_segment: each segment's end the next one's start), against soft,
- * at 1x and at 2x, 3x, 5x and 8x, with segments of 1, 3, 4 and 8 pixels
+ * at 1x and at 2x, 3x, 5x and 8x, with segments of 1, 3, 4, 6, 8 and 12 pixels
  * (backends of their own, the same span in both passes), on four threads
  * (queued and tiled: their page apart from them), with precise vertices
  * (sub-pixel) and without above 1x (1x draws whole pixels either way):
@@ -4700,10 +4928,10 @@ static void persp_cases(const jbi_prim *p, int n, int span, seg_cases *c)
  */
 static void test_persp_segments(void)
 {
-    static const int spans[] = {1, 3, 4, 8}, scales[] = {1, 2, 3, 5, 8};
+    static const int spans[] = {1, 3, 4, 8, 6, 12}, scales[] = {1, 2, 3, 5, 8};
     jbi_backend *main_soft = soft, *main_vk = vk;
 
-    for (int s = 0; s < 4; ++s) {
+    for (size_t s = 0; s < sizeof spans / sizeof spans[0]; ++s) {
         jbi_config cfg;
         int scale, result, span = spans[s];
 
@@ -4760,6 +4988,8 @@ static void test_persp_segments(void)
                 snprintf(what, sizeof what, "perspective segments, span %d, %dx, precise %d", span,
                          n, precise);
                 compare_flushed(what);
+                if (n == 1 || (n == 3 && precise))
+                    neutral_planes(n);
                 ++checks;
                 if (c.rows < 100 || c.inside == 0 || c.at_group == 0 ||
                     (span > 1 && c.partial == 0) || c.one == 0 || c.clipped == 0) {
@@ -4776,6 +5006,120 @@ static void test_persp_segments(void)
     }
     soft = main_soft;
     vk = main_vk;
+}
+
+/*
+ * Slide short and long spans across the boundaries between parts
+ * of a row. A different lane can own a pixel in successive
+ * records. Blends and mask tests read the preceding colour, and the
+ * last opaque writer determines the depth, even across that handoff.
+ */
+static void test_row_owners(int n, int persp)
+{
+    uint64_t kept = rng;
+    enum { W = 64, H = 24, MAX_N = 3 };
+    static uint32_t za[W * H * MAX_N * MAX_N], zb[W * H * MAX_N * MAX_N];
+    static const int uv[6] = {6, 0, 250, 0, 73, 0};
+    static const uint16_t texels[] = {0, 0x7c00, 0x801f, 0xf800, 0x1234, 0x83e0, 0x1f, 0x3e0};
+    size_t pixel_count = (size_t)W * H * n * n;
+
+    if (!both_scale(n, 1) || soft->depth(soft, W - 7) != JBI_CREATE_OK ||
+        vk->depth(vk, W - 7) != JBI_CREATE_OK) {
+        fail("row owners: no depth plane");
+    } else {
+        int written = 0;
+
+        both_load(768, 256, 8, 1, texels, mask_of(0, 0));
+        both_fill(0, 0, W, H, 0x4210);
+        for (int i = 0; i < 96; ++i) {
+            int x = i * 13 % 37, w = 1 + i * 7 % 31;
+            int y = i % 2 ? i % (H - 1) : 0;
+            int v[6] = {x, y, x + w, y + 1, x + w / 2, y + 2 + i * 11 % (H - 1 - y)};
+            jbi_prim p;
+
+            tex_prim(&p, v, uv, 15, 768, 256, 0, 0, JBI_F_DEPTH | (persp ? JBI_F_PERSP : 0));
+            p.tex.and_x = 7;
+            p.tex.and_y = 0;
+            p.clip_x1 = W - 1;
+            if (i % 3 == 1)
+                p.flags |= JBI_F_SEMI;
+            p.semi_mode = (uint8_t)(i & 3);
+            p.check_mask = i % 5 == 2;
+            p.zmode = JBI_Z_VERTS;
+            for (int k = 0; k < 3; ++k)
+                p.zq[k] = p.u.tri.z[k] = 50 + 13 * i + 79 * k;
+            both_submit(&p);
+            /* Hand part of the same row to a rectangle or a line.
+               Include lines whose minor coordinate is x, and points. */
+            if (i % 3 == 0)
+                rect_prim(&p, x, i % 9, w, 3, 0, 0, W - 1, H - 1);
+            else if (i % 3 == 1)
+                line_prim(&p, x + w, i % 7, x, 9, 0, 0, W - 1, H - 1);
+            else
+                line_prim(&p, x, 0, x, i / 3 % H, 0, 0, W - 1, H - 1);
+            p.flags |= JBI_F_DEPTH;
+            p.zmode = JBI_Z_VERTS;
+            p.zq[0] = 340 + i;
+            p.zq[1] = 719 - i;
+            both_submit(&p);
+        }
+        compare_flushed("row owners: colours");
+        soft->depth_scanout(soft, 0, 0, W, H, za);
+        vk->depth_scanout(vk, 0, 0, W, H, zb);
+        ++checks;
+        for (size_t i = 0; i < pixel_count; ++i)
+            written |= za[i] != JBI_DEPTH_FAR;
+        if (!written)
+            fail("row owners: no depths written");
+        if (memcmp(za, zb, pixel_count * sizeof *za) != 0)
+            fail("row owners: depths differ");
+    }
+    soft->depth(soft, 0);
+    vk->depth(vk, 0);
+    both_scale(1, 1);
+    rng = kept;
+}
+
+/* At 4x each 256 lines is a period of the packed bin entries.
+   Cross the wrap in both short and long records, and cross the
+   saturation point at 128 groups of eight. Include the pipeline
+   that assigns two such groups to each workgroup. */
+static void test_entry_rows(void)
+{
+    uint64_t kept = rng;
+    static const int v[6] = {1, 241, 62, 259, 47, 284};
+    static const int uv[6] = {0};
+    uint16_t texel = 0x7fff;
+
+    if (!both_scale(4, 1)) {
+        fail("bin row bounds: scale");
+        return;
+    }
+    both_load(768, 0, 1, 1, &texel, mask_of(0, 0));
+    for (int persp = 0; persp <= 1; ++persp) {
+        jbi_prim p;
+
+        both_fill(0, 0, 64, 512, 0);
+        if (persp) {
+            tex_prim(&p, v, uv, 15, 768, 0, 0, 0, JBI_F_PERSP);
+            for (int k = 0; k < 3; ++k)
+                p.u.tri.z[k] = 37 + 101 * k;
+            both_submit(&p);
+        }
+        for (int i = 0; i < 64; ++i) {
+            int y = i < 32 ? 240 + i : i - 32;
+            int h = i < 32 ? 1 + (i * 7) % 29 : 247 + (i % 19);
+
+            rect_prim(&p, i, y, 1, h, 0, 0, 63, 511);
+            p.flags = 0;
+            p.check_mask = 0;
+            p.u.rect.r = 248;
+            both_submit(&p);
+        }
+        compare_flushed("bin row bounds: wrap and saturation");
+    }
+    both_scale(1, 1);
+    rng = kept;
 }
 
 /*
@@ -4837,6 +5181,51 @@ static void persp_div_pixel(int n, int x, int y, int u, const char *what)
     }
 }
 
+/* Put a different colour at every sub-texel of u = 20 on row 8
+   by drawing a steep red gradient. Sample it across one 1x pixel.
+   At equal depths each scaled pixel i hits boundary i/n plus the
+   bias. Raising the right depth moves each i > 0 into sub-texel
+   i - 1, even when the final segment is stepped. */
+static void persp_subtexels(int n)
+{
+    static const int src[6] = {531, 8, 533, 8, 531, 10};
+    static const int uv[6] = {20, 8, 21, 8, 20, 8};
+    uint16_t colours[8], samples[8];
+    jbi_prim p;
+
+    tex_prim(&p, src, uv, 15, 0, 0, 0, 0, 0);
+    p.flags = JBI_F_GOURAUD;
+    p.depth = 0;
+    p.u.tri.v[0].r = p.u.tri.v[2].r = 16;
+    p.u.tri.v[1].r = 240;
+    both_submit(&p);
+    soft->flush(soft);
+    soft->test->read_raw(soft, JBI_PLANE_SCALED, 532 * n, 8 * n, n, 1, colours);
+    for (int i = 1; i < n; ++i) {
+        ++checks;
+        if (colours[i] == colours[i - 1])
+            fail("perspective sub-texel gradient has repeated colours");
+    }
+    for (int c = -1; c <= 1; ++c) {
+        int x = 210 + c * 4, y = 190;
+        int dst[6] = {x, y, x + 1, y, x, y + 2};
+
+        tex_prim(&p, dst, uv, 15, 512, 0, 0, 0, JBI_F_RAW | JBI_F_PERSP);
+        p.u.tri.z[0] = p.u.tri.z[2] = 512;
+        p.u.tri.z[1] = 512 + 8 * c;
+        both_submit(&p);
+        soft->flush(soft);
+        soft->test->read_raw(soft, JBI_PLANE_SCALED, x * n, y * n, n, 1, samples);
+        for (int i = 0; i < n; ++i) {
+            int sub = c > 0 && i > 0 ? i - 1 : i;
+
+            ++checks;
+            if (samples[i] != colours[sub])
+                fail("perspective sub-texel on the wrong side of a boundary");
+        }
+    }
+}
+
 static void test_persp_divisions(void)
 {
     static const int spans[] = {1, 0, 64};
@@ -4876,6 +5265,24 @@ static void test_persp_divisions(void)
             }
             route_clear();
             both_load(512, 0, 256, 1, texels, mask_of(0, 0));
+            /* The top left vertex has W = 2^38 or 2^64 - 2^33.
+               The doubled area is 64 * 32 * 256^2 in this pass.
+               Swapping two depths exercises both extremes of the
+               compact denominator at an exact endpoint. */
+            if ((n & (n - 1)) == 0) {
+                for (int c = 0; c < 2; ++c) {
+                    int x = 200 + c * 80, y = 130;
+                    int v[6] = {x, y, x + 64 / n, y, x, y + 32 / n};
+                    int z[3] = {c ? 32 : 0x7fffffff, c ? 0x7fffffff : 32, 64};
+
+                    persp_div_tri(&p, v, 87, 0, 255, z);
+                    both_submit(&p);
+                    soft->flush(soft);
+                    persp_div_pixel(n, n * x, n * y, 87, "compact denominator");
+                }
+            }
+            if (n > 1)
+                persp_subtexels(n);
             /* u at k - 2^-16 (and just below and above), k = 100 */
             for (int c = 0; c < 6; ++c) {
                 static const int z1s[3] = {65535, 65534, 65536};
@@ -5608,6 +6015,338 @@ static void scaled_checkpoints(int n, int threads)
     vk->set_exact_1x(vk, 1);
 }
 
+/* Two released draws around an upload on one thread at 1x. Only
+   independent uploads may precede the first draw. A palette already
+   captured from the destination must still be the original one. */
+static void test_released_upload(void)
+{
+    uint16_t texel = 0x1111, red = 31, green = 0x3e0;
+    jbi_prim p;
+    uint64_t before;
+
+    if (!both_scale(1, 1)) {
+        fail("released upload: configure");
+        return;
+    }
+    soft->set_clut_cache(soft, 1);
+    vk->set_clut_cache(vk, 1);
+    soft->clear_cache(soft);
+    vk->clear_cache(vk);
+    compare_flushed("released upload: before");
+
+    before = dispatches();
+    both_fill(0, 0, 64, 48, 0x15);
+    both_load(640, 0, 1, 1, &red, mask_of(0, 0));
+    tex_rect(&p, 7, 5, 1, 1, 0, 0, 15, 640, 0, 0, 0, JBI_F_RAW, 0, 0);
+    both_submit(&p);
+    vk->flush(vk);
+    ++checks;
+    if (dispatches() - before != 2)
+        fail("released upload: expected one upload and one draw");
+    compare_raw(7, 5, red, "released upload: disjoint from a clear");
+
+    p.u.rect.x = 8;
+    both_submit(&p);
+    both_load(640, 0, 1, 1, &green, mask_of(0, 0));
+    compare_raw(8, 5, red, "released upload: overwrite a texture");
+    both_submit(&p);
+    both_load(8, 5, 1, 1, &red, mask_of(0, 0));
+    compare_raw(8, 5, red, "released upload: overwrite a destination");
+
+    both_load(640, 0, 1, 1, &texel, mask_of(0, 0));
+    both_load(769, 480, 1, 1, &red, mask_of(0, 0));
+    tex_rect(&p, 9, 5, 1, 1, 0, 0, 4, 640, 0, 768, 480, JBI_F_RAW, 0, 0);
+    both_submit(&p);
+    both_load(769, 480, 1, 1, &green, mask_of(0, 0));
+    soft->clear_cache(soft);
+    vk->clear_cache(vk);
+    p.u.rect.x = 10;
+    both_submit(&p);
+    compare_raw(9, 5, red, "released upload: before a palette change");
+    compare_raw(10, 5, green, "released upload: after a palette change");
+    compare_flushed("released upload: after");
+}
+
+/* A palette upload between the clear and the scene. A disjoint upload
+   can run first. The same fill must also be available by itself on a
+   raw access, a transfer or a texture read, before any queued writes. */
+static void test_clear_upload(void)
+{
+    uint64_t kept = rng, before;
+    uint16_t v = 0x801f, got;
+    jbi_prim p;
+
+    if (!both_scale(2, 1)) {
+        fail("clear upload: configure");
+        return;
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    soft->clear_cache(soft);
+    vk->clear_cache(vk);
+    compare_flushed("clear upload: before");
+
+    before = dispatches();
+    both_fill(0, 0, 64, 48, 0x4400);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    rect_prim(&p, 3, 5, 31, 27, 0, 0, 63, 47);
+    p.flags = JBI_F_SEMI;
+    both_submit(&p);
+    soft->flush(soft);
+    vk->flush(vk);
+    ++checks;
+    if (dispatches() - before != 3)
+        fail("clear upload: expected two loads and one scaled draw");
+    compare_flushed("clear upload: blended rectangle over the clear");
+
+    both_fill(0, 0, 64, 48, 0x54);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    both_submit(&p);
+    vk->test->read_raw(vk, JBI_PLANE_SCALED, 9, 11, 1, 1, &got);
+    ++checks;
+    if (got != 0x54)
+        fail("clear upload: released fill without the rectangle");
+    compare_flushed("clear upload: after a raw read");
+
+    both_fill(0, 0, 64, 48, 0x271);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    both_poke(JBI_PLANE_SCALED, 1, 1, 3, 3);
+    both_submit(&p);
+    compare_flushed("clear upload: after a raw write");
+
+    both_fill(0, 0, 64, 48, 0x713);
+    both_load(15, 15, 1, 1, &v, mask_of(1, 0));
+    compare_flushed("clear upload: overlapping load");
+    both_fill(0, 0, 64, 48, 0x67);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    tex_rect(&p, 352, 48, 16, 16, 0, 0, 15, 0, 0, 0, 0, JBI_F_RAW, 0, 0);
+    both_submit(&p);
+    compare_flushed("clear upload: sample the cleared texture");
+
+    both_fill(0, 0, 64, 48, 0x4321);
+    both_load(768, 448, 1, 1, &v, mask_of(0, 0));
+    compare_scanout_rgba(1, 1, 34, 23, 0, "clear upload: display the fill alone");
+    compare_flushed("clear upload: after scanout");
+    both_scale(1, 1);
+    rng = kept;
+}
+
+/* A long queue of overlapping blended triangles. Only the last
+   textured draw can hide any of them. Check both the reduction in
+   staging and the cases where the earlier samples still matter. */
+static void test_visible_rows(void)
+{
+    enum { W = 64, N = 2, X = 768, Y = 480 };
+    const int v[] = {5, 4, 15, 5, 6, 16}, uv[] = {0, 0, 0, 0, 0, 0};
+    static uint32_t a[W * N * W * N], b[W * N * W * N];
+    uint16_t texel = 0x9999, zero = 0, pal[256];
+    jbi_prim p, behind;
+    jbi_vk_stats before, after;
+
+    if (!both_scale(N, 1) || soft->depth(soft, W) != JBI_CREATE_OK ||
+        vk->depth(vk, W) != JBI_CREATE_OK) {
+        fail("visible rows: configure");
+        goto done;
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    both_load(640, 256, 1, 1, &texel, mask_of(0, 0));
+    both_load(X, Y + 1, 1, 1, &zero, mask_of(0, 0));
+    for (int i = 0; i < 256; ++i)
+        pal[i] = (uint16_t)(0x8300 + i);
+    tex_prim(&behind, v, uv, 4, 640, 256, X, Y, 0);
+    behind.clip_x1 = behind.clip_y1 = W - 1;
+    behind.flags = JBI_F_SEMI | JBI_F_DEPTH;
+    behind.depth = 0;
+    behind.set_mask = 0x8000;
+    behind.zmode = JBI_Z_FRONT;
+    for (int k = 0; k < 10; ++k) {
+        int depth = k == 1 || k == 4 ? 8 : 4;
+        int entry = X + (depth == 8 ? 153 : 9);
+
+        tex_prim(&p, v, uv, depth, 640, 256, X, Y, JBI_F_RAW | JBI_F_DEPTH);
+        p.clip_x1 = p.clip_y1 = W - 1;
+        p.zmode = JBI_Z_FAR;
+        soft->set_clut_cache(soft, k != 4);
+        vk->set_clut_cache(vk, k != 4);
+        soft->clear_cache(soft);
+        vk->clear_cache(vk);
+        both_load(X, Y, 1 << depth, 1, pal, mask_of(0, 0));
+        if (k == 2 || k == 3)
+            both_load(entry, Y, 1, 1, &zero, mask_of(0, 0));
+        if (k == 3) {
+            /* The cached palette still has a hole after re-upload. */
+            both_submit(&p);
+            both_load(X, Y, 16, 1, pal, mask_of(0, 0));
+        }
+        if (k == 4)
+            both_copy(X, Y + 1, entry, Y, 1, 1, mask_of(0, 0));
+        if (k == 5) {
+            soft->test->write_raw(soft, JBI_PLANE_1X, entry, Y, 1, 1, &zero);
+            vk->test->write_raw(vk, JBI_PLANE_1X, entry, Y, 1, 1, &zero);
+        }
+        if (k == 6)
+            p.check_mask = 1;
+        if (k == 7)
+            p.flags |= JBI_F_SEMI;
+        if (k == 8)
+            p.flags = JBI_F_TEXTURED | JBI_F_RAW; /* preserves earlier depth */
+        if (k == 9)
+            p.u.tri.qy[0] += 163; /* partial coverage of the first row */
+        jbi_vk_stats_get(jbi_vk_from(vk), &before);
+        both_fill(0, 0, W, W, 0x30);
+        for (int i = 0; i < 1152; ++i)
+            both_submit(&behind);
+        both_submit(&p);
+        soft->flush(soft);
+        vk->flush(vk);
+        jbi_vk_stats_get(jbi_vk_from(vk), &after);
+        ++checks;
+        if (k < 2 && after.staged - before.staged > 32768)
+            fail("visible rows: staged hidden triangles");
+        soft->depth_scanout(soft, 0, 0, W, W, a);
+        vk->depth_scanout(vk, 0, 0, W, W, b);
+        ++checks;
+        if (memcmp(a, b, sizeof a))
+            fail("visible rows: difference in depth");
+        compare_flushed("visible rows: both colour planes");
+    }
+done:
+    soft->depth(soft, 0);
+    vk->depth(vk, 0);
+    soft->set_clut_cache(soft, 1);
+    vk->set_clut_cache(vk, 1);
+    both_scale(1, 1);
+}
+
+/* Depth must be observable separately, including a clear held over
+   an unrelated upload, before the following primitives are released. */
+static void test_repeat_depth(void)
+{
+    enum { W = 64, H = 64, N = 2 };
+    static uint32_t a[W * N * H * N], b[W * N * H * N];
+    uint64_t kept = rng;
+    uint16_t v = 0x281;
+    jbi_prim p;
+
+    if (!both_scale(N, 1) || soft->depth(soft, W) != JBI_CREATE_OK ||
+        vk->depth(vk, W) != JBI_CREATE_OK) {
+        fail("repeat depth: configure");
+    } else {
+        soft->set_exact_1x(soft, 1);
+        vk->set_exact_1x(vk, 1);
+        rect_prim(&p, 3, 3, 48, 48, 0, 0, W - 1, H - 1);
+        p.flags = JBI_F_DEPTH;
+        p.zmode = JBI_Z_VERTS;
+        p.check_mask = 0;
+        for (int i = 0; i < 4; ++i) {
+            p.zq[0] = i == 2 ? 72 : 42;
+            both_fill(0, 0, W, H, 0x454);
+            both_load(640, 0, 1, 1, &v, mask_of(0, 0));
+            both_submit(&p);
+            if (i == 3) {
+                vk->test->read_depth(vk, 7, 7, 1, 1, b);
+                ++checks;
+                if (b[0] != JBI_DEPTH_FAR)
+                    fail("repeat depth: raw read did not see just the released clear");
+            }
+            soft->depth_scanout(soft, 0, 0, W, H, a);
+            vk->depth_scanout(vk, 0, 0, W, H, b);
+            ++checks;
+            if (a[7 * W * N + 7] == JBI_DEPTH_FAR || memcmp(a, b, sizeof a))
+                fail("repeat depth: repeated or changed depth");
+        }
+        both_fill(0, 0, W, H, 0x454);
+        soft->depth_scanout(soft, 0, 0, W, H, a);
+        vk->depth_scanout(vk, 0, 0, W, H, b);
+        ++checks;
+        if (b[7 * W * N + 7] != JBI_DEPTH_FAR || memcmp(a, b, sizeof a))
+            fail("repeat depth: cleared depth");
+        compare_flushed("repeat depth: both colour planes");
+    }
+    soft->depth(soft, 0);
+    vk->depth(vk, 0);
+    both_scale(1, 1);
+    rng = kept;
+}
+
+/*
+ * With exact 1x above 1x, count when each pass runs, and exercise
+ * both rings in draw.c: the primitives held until a read, and the
+ * seven palette banks in scratch. Read soft's released pixels between
+ * runs so that it always finishes its 1x work first.
+ */
+static void test_deferred_1x(void)
+{
+    uint16_t v = 0xffff;
+    uint64_t before;
+    jbi_prim p;
+
+    if (!both_scale(2, 1)) {
+        fail("deferred 1x: configure");
+        return;
+    }
+    soft->set_exact_1x(soft, 1);
+    vk->set_exact_1x(vk, 1);
+    soft->set_clut_cache(soft, 1);
+    vk->set_clut_cache(vk, 1);
+    compare_flushed("deferred 1x: before");
+    before = dispatches();
+    for (int i = 1; i <= 3; ++i) {
+        both_fill(16, 8, 16, 3, (uint16_t)i);
+        soft->flush(soft);
+        soft->test->resolve(soft);
+        vk->flush(vk);
+    }
+    ++checks;
+    if (dispatches() - before != 3)
+        fail("deferred 1x: the displayed passes alone before a read");
+    both_fill(16, 8, 16, 2, 4);
+    compare_raw(16, 8, 3, "deferred 1x: only the released fills");
+    ++checks;
+    if (dispatches() - before != 4)
+        fail("deferred 1x: only the last covered frame at 1x");
+    compare_flushed("deferred 1x: one uncovered row");
+
+    /* A full pool per run. Slot 65535 of the last bank is the last
+       half-word of scratch. A serial copy uses the start of scratch,
+       a store of the whole plane then uses every word. */
+    both_load(0, 0, 1, 1, &v, mask_of(0, 0));
+    for (int r = 0; r < 7; ++r) {
+        soft->clear_cache(soft);
+        vk->clear_cache(vk);
+        for (int i = 0; i < 256; ++i)
+            palette(pixels + i * 256, 256, i + 300 * r);
+        both_load(512, 0, 256, 256, pixels, mask_of(0, 0));
+        for (int i = 0; i < 256; ++i) {
+            tex_rect(&p, 300 + i, 300 + r, 1, 1, 0, 0, 8, 0, 0, 512, i, JBI_F_RAW, 0, 0);
+            both_submit(&p);
+        }
+        soft->test->resolve(soft);
+        vk->flush(vk);
+    }
+    both_copy(100, 400, 105, 400, 800, 1, mask_of(0, 0));
+    compare_store(0, 0, 1024, 512, "deferred 1x: scratch reused");
+    compare_raw(555, 306, pixels[65535], "deferred 1x: seven full banks");
+
+    /* More than two policy queues. Put a self-sampling rectangle
+       in the last one, beyond the split between its two halves. */
+    for (int i = 0; i < 3 * 8192; ++i) {
+        int x = 64 + (i & 511), y = 320 + (i >> 9);
+
+        if (i == 3 * 8192 - 2)
+            tex_rect(&p, 0, 64, 2, 1, 0, 64, 15, 0, 0, 0, 0, JBI_F_RAW, 0, 0);
+        else
+            tex_rect(&p, x, y, 1, 1, 0, 0, 15, 0, 0, 0, 0, JBI_F_RAW, 0, 0);
+        both_submit(&p);
+        if ((i & 8191) == 8191)
+            soft->test->resolve(soft);
+    }
+    compare_flushed("deferred 1x: ring wrap and a mixed queue");
+    compare_raw(575, 367, v, "deferred 1x: the end of the mixed queue");
+    both_scale(1, 1);
+}
+
 /*
  * The worst cases of a chunk's staging and of the work model, at 8x
  * against soft (src/vk/draw.c, draw_run and draw_bins_apart; the chunk's
@@ -5619,7 +6358,7 @@ static void scaled_checkpoints(int n, int threads)
  *     of all of VRAM but a row, each one record on every 1x tile and one
  *     on every one of the 8x plane's 32,768 bins (half a chunk's staging
  *     for the first, its headers most of it, an eighth for each after
- *     it): two of them alone in one chunk, each bin's header counted
+ *     it): two of them alone in one chunk per pass, each bin's header counted
  *     once; then six more queued before six semi-transparent triangles
  *     over half of VRAM each, all of which show, and small ones, in
  *     several chunks, every bin's list growing to the most a chunk
@@ -5677,8 +6416,8 @@ static void test_bins_worst(void)
 
             a = stats_now();
             if (k == 0 && step == 0) {
-                /* Two fills on every bin share one chunk, 650 KiB of
-                   staging: each bin's header is counted once (draw_run). */
+                /* Two fills on every bin share one chunk per pass.
+                   Count each bin's header once (draw_run). */
                 both_fill(0, 0, 1023, 511, 0x0421);
                 both_fill(0, 0, 1023, 511, 0x7c1f);
                 want = 2;
@@ -5722,6 +6461,10 @@ static void test_bins_worst(void)
                 want = 2; /* 2^25 units scaled */
                 snprintf(what, sizeof what, "worst bins: a fill of all of VRAM, bins apart");
             }
+            /* Request both planes before counting their dispatches.
+               A flush alone may leave the 1x pass deferred. */
+            soft->test->resolve(soft);
+            vk->test->resolve(vk);
             soft->flush(soft);
             vk->flush(vk);
             b = stats_now(); /* the drawing alone, before the comparison's readbacks */
@@ -6018,8 +6761,8 @@ static void test_readback_mark(void)
  * of its memory and meets nothing a submission still running may write
  * (src/vk/batch.c, jbi_vk_sync_check), through loads in many submissions
  * while others run (a budget of one unit: every row its own), stores,
- * scanouts, a checkpoint and a change of scale, at 1x and 3x; and the
- * pixels are soft's.
+ * scanouts, a checkpoint and a change of scale, at 1x, 2x and 3x.
+ * The pixels must agree with software.
  */
 static void test_sync_ranges(void)
 {
@@ -6028,8 +6771,8 @@ static void test_sync_ranges(void)
 
     o.check_sync = 1;
     o.batch_work = 1;
-    for (int k = 0; k < 2; ++k) {
-        int n = k == 0 ? 1 : 3, scale, result;
+    for (int n = 1; n <= 3; ++n) {
+        int scale, result;
         jbi_vk_stats st;
         jbi_config cfg;
         char what[160];
@@ -6059,6 +6802,14 @@ static void test_sync_ranges(void)
             compare_store(below(1024), below(512), 1 + below(200), 1 + below(100),
                           "sync ranges: a store");
         }
+        /* Odd origins and widths exercise a mapped plane's stride
+           and the rounding of both ends of its invalidated range.
+           Read a pending scaled clear first, then the final word. */
+        both_fill(0, 0, 320, 240, 0x5a5a);
+        compare_scanout_rgba(3, 7, 317, 231, 0, "sync ranges: a pending clear");
+        both_fill(1008, 510, 16, 2, 0x7bde);
+        compare_scanout(961, 493, 63, 19, 0, 1, "sync ranges: the last pixel");
+        compare_scanout_rgba(961, 493, 63, 19, 0, "sync ranges: read again");
         compare_scanout(0, 0, 320, 240, 0, 1, "sync ranges: a scanout");
         compare_scanout(100, 50, 320, 240, 1, 1, "sync ranges: a 24-bit scanout");
         if (both_begin("sync ranges")) {
@@ -6847,8 +7598,9 @@ static void test_wait_fault(void)
     uint16_t px[16];
     int result, i, frame_w, frame_h, stride;
 
-    /* Creation's wait (the first) succeeds; batches 1 to 5 open without a
-       wait (never submitted); batch 0's reuse waits, and fails. */
+    /* Creation's wait succeeds. Batches 1 to 5 are new and batch 0
+       has already completed. The first reuse still needing a wait
+       (batch 1) fails. */
     b = create_faulty(&shared_opt, "vkWaitSemaphores", 1, VK_OOM, &result);
     if (b == NULL) {
         fail("wait fault: not created");
@@ -7839,6 +8591,11 @@ int main(int argc, char **argv)
         PART(test_scaled_routes());
         PART(test_scaled_spans());
         PART(test_persp_segments());
+        PART(test_row_owners(1, 0));
+        PART(test_row_owners(1, 1));
+        PART(test_row_owners(3, 0));
+        PART(test_row_owners(3, 1));
+        PART(test_entry_rows());
         PART(test_persp_divisions());
         PART(test_persp_pipelines());
     }
@@ -7851,6 +8608,11 @@ int main(int argc, char **argv)
         PART(test_frames_in_flight_large());
         PART(test_held_self_sampling());
         PART(test_work_split());
+        PART(test_released_upload());
+        PART(test_clear_upload());
+        PART(test_repeat_depth());
+        PART(test_visible_rows());
+        PART(test_deferred_1x());
         PART(test_bins_worst());
         PART(test_ran(expect));
     }

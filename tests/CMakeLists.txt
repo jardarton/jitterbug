@@ -519,10 +519,6 @@ if(TARGET jitterbug_vk)
       target_link_libraries(test_vk_entry PRIVATE jitterbug_vk_faults jb_internal jb_build_flags)
       set_target_properties(test_vk_entry PROPERTIES
         C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
-      # JB_THREADS=OFF: a pool with no chunk marks (src/soft/workers.c).
-      if(NOT JB_THREADS)
-        target_compile_definitions(test_vk_entry PRIVATE JBI_NO_THREADS)
-      endif()
       add_test(NAME vk_entry COMMAND test_vk_entry ${_jb_vk_validation})
       # The library it names as the loader option (JB_TEST_VK_LOADER): on
       # macOS the tests' loader by its path, which may be on no library
@@ -842,6 +838,13 @@ jb_seed_test(pool_ordered pool_ordered.c)
 # the sequences every backend acting on it is held to.
 jb_seed_test(queue_policy queue_policy.c)
 
+# soft_deferred: exact 1x dependencies and overwrites above 1x.
+jb_seed_test(soft_deferred soft_deferred.c)
+# soft_transfer: scaling and moving rows in the software backend.
+jb_seed_test(soft_transfer soft_transfer.c)
+# soft_visibility: hidden scaled rows, palette and depth conditions.
+jb_seed_test(soft_visibility soft_visibility.c)
+
 # seed_rtt: a drawn 15-bit texture sampled above 1x, which the recorded
 # scenes never do (the scaled rasteriser's sub-texel sampling).
 jb_seed_test(seed_rtt seed_rtt.c precise_stub.c)
@@ -1158,10 +1161,9 @@ add_test(NAME api_frame COMMAND test_api_frame)
 jb_api_test(api_frame_alpha)
 add_test(NAME api_frame_alpha COMMAND test_api_frame_alpha)
 # frame_rows: jb_frame's bytes against a reference worked out from the VRAM
-# uploaded, for frames of 1 Mpx and more (whose widening is shared between
-# worker threads) and smaller ones: display areas wrapping at the right and
-# bottom edges, an odd width (427), 24-bit, both alpha modes, 1x to 8x, 1, 4
-# and 16 threads (also on Vulkan: frame_rows_vk).
+# uploaded, for both serial and parallel widening. Display areas wrapping
+# at the right and bottom edges, an odd width (427), 24-bit, both alpha
+# modes, 1x to 8x, 1, 4 and 16 threads (also on Vulkan: frame_rows_vk).
 jb_api_test(frame_rows)
 add_test(NAME frame_rows COMMAND test_frame_rows)
 jb_api_test(api_depth)

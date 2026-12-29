@@ -77,8 +77,7 @@
  *     before the failure; and jb_frame_get allocating nothing through the
  *     configuration's allocator on a fresh large frame (widened on four
  *     workers), also after the thread count went up between the submit
- *     and the get, and where the submit could not make the widening's
- *     room;
+ *     and the get, and where the submit could not start the workers;
  *   - the loader: JB_VULKAN_LOADER naming one that is not there is
  *     unsupported, and an option naming one overrides it;
  *   - jb_vulkan_devices (jbi_vk_list with the faults): host memory running
@@ -106,8 +105,10 @@
 #include <jitterbug.h>
 #include <jitterbug_vk.h>
 
+#include "api/api.h"
 #include "core/config.h"
 #include "core/context.h"
+#include "soft/workers.h"
 #include "vk/vk.h"
 
 enum {
@@ -159,7 +160,8 @@ static void *count_alloc(void *user, size_t size)
 {
     void *p;
 
-    (void)user;
+    if (user != NULL)
+        *(size_t *)user = size;
     ++allocs;
     if (refuse_size != 0 && size == refuse_size) {
         refuse_size = 0;
@@ -246,6 +248,26 @@ static void test_requests(void)
     check("another release: says its own", req.backend_version, JB_VERSION);
     check("another release: backend untouched", req.backend == poison, 1);
     check("another release: scale untouched", req.scale, -5);
+
+    /* A core of this version with the shorter request supplies no tail.
+       Guard the first field it would not have. */
+    {
+        jbi_config cfg;
+        jbi_vk_options options = {0};
+
+        jbi_config_default(&cfg);
+        options.shared = shared;
+        req.version = JB_VERSION;
+        req.config = &cfg;
+        req.status = JBI_CREATE_UNSUPPORTED;
+        req.backend = NULL;
+        req.frame_view = NULL;
+        jbi_vk_request(&req, &options);
+        check("short request: created", req.backend != NULL, 1);
+        check("short request: tail untouched", req.frame_view == NULL, 1);
+        if (req.backend)
+            req.backend->destroy(req.backend);
+    }
 }
 
 /* Creation with a call failing after each number of good ones in turn,
@@ -598,10 +620,24 @@ static void test_pipelines(void)
     create_scale = 2;
     n2 = in_turn("vkCreateComputePipelines", VK_OOM_HOST, JB_ERROR_OUT_OF_MEMORY, 0);
     printf("pipelines: %d made by jb_create at 1x, %d at 2x\n", n1, n2);
-    /* at 1x: the 1x pass's two draw pipelines, load, copy, copy_rows,
-       replicate, average, snapshot (CLUT snapshots' runs) and scanout */
-    check("pipelines: jb_create makes every pipeline but the scaled pass's two at 1x", n1, 9);
-    check("pipelines: jb_create makes the scaled pass's two more at 2x", n2, n1 + 2);
+    /* At 1x the two general draw pipelines, load, copy, copy_rows,
+       replicate, average, snapshot (CLUT snapshots' runs) and scanout.
+       On GPUs each pass also has a narrow perspective pipeline. */
+    {
+        jb_result r;
+        jb_vulkan_device dev = {0};
+        jb_context *jb;
+
+        set_fault(NULL, 0, 0);
+        share_device();
+        jb = create(0, &r);
+        check("pipelines: type", jb_vulkan_context_device(jb, &dev), JB_OK);
+        int extra = dev.type != JB_VULKAN_TYPE_CPU ? 1 : 0;
+
+        check("pipelines: 1x including GPU specialisations", n1, 9 + extra);
+        check("pipelines: scaled pass including GPU specialisations", n2, n1 + 2 + extra);
+        jb_destroy(jb);
+    }
     for (int fallback = 0; fallback <= 1; ++fallback) {
         jb_result r = JB_OK;
         jb_context *jb;
@@ -836,6 +872,113 @@ static int all_black(const jb_frame_result *f)
     return 1;
 }
 
+/* At 3x, this displayed rectangle is large enough for jb_frame's
+   optional mapped view, starts on an odd half-word, wraps in both
+   directions and splits into several dispatches. The 321-column case
+   takes the packed path. Hold the pointer across all other readbacks. */
+static void test_frame_view(void)
+{
+    enum { X = 981, Y = 437, W = 321, H = 240, N = 3 };
+    static uint16_t src[W * H];
+    int waits = 0, allocations = 0;
+
+    for (unsigned i = 0; i < W * H; ++i)
+        src[i] = (uint16_t)(i * 29123u + 37u);
+    for (int pass = 0; pass < 4; ++pass) {
+        jb_config c = {0};
+        jb_context *jb, *ref;
+        jb_frame_result frame;
+        jbi_vk_stats st;
+        const uint8_t *pixels = NULL, *want = NULL;
+        size_t bytes;
+        uint16_t word = 0;
+        int w = 0, h = 0;
+
+        c.scale = N;
+        c.width = W - (pass != 1);
+        c.height = H;
+        bytes = (size_t)c.width * H * N * N * 4;
+        ref = jb_create(&c, NULL);
+        c.backend = faulty_vulkan;
+        c.log = log_fn;
+        set_fault("vkWaitSemaphores", pass == 3 ? waits : 1 << 30, VK_LOST);
+        add_fault("vkAllocateMemory", pass == 2 ? allocations : 1 << 30, VK_OOM_DEVICE);
+        opt.batch_work = 256 * 1024;
+        opt.check_sync = 1;
+        share_device();
+        jb = jb_create(&c, NULL);
+        check("frame view: contexts", jb != NULL && ref != NULL, 1);
+        if (!jb || !ref) {
+            jb_destroy(jb);
+            jb_destroy(ref);
+            return;
+        }
+        for (int i = 0; i < 2; ++i) {
+            jb_context *ctx = i ? jb : ref;
+
+            jb_gp1(ctx, 0x03000000u);
+            jb_gp1(ctx, 0x05000000u | X | (Y << 10));
+            check("frame view: upload", jb_vram_load(ctx, X, Y, W, H, src), JB_OK);
+        }
+        if (pass == 0) {
+            waits = fault_calls(jb, 0);
+            allocations = fault_calls(jb, 1);
+        }
+        if (pass == 3) {
+            jb_frame_result black = {0};
+
+            black.rgba = jb_frame(jb, &black.width, &black.height);
+            check("frame view: failed wait", jb_check(jb, NULL), JB_ERROR_DEVICE_LOST);
+            check("frame view: failed frame",
+                  black.rgba != NULL && black.width == c.width * N && black.height == H * N &&
+                      all_black(&black),
+                  1);
+            jb_destroy(jb);
+            jb_destroy(ref);
+            break;
+        }
+        for (int mask = 0; mask <= 1; ++mask) {
+            jb_set_frame_alpha(ref, mask);
+            jb_set_frame_alpha(jb, mask);
+            want = jb_frame(ref, NULL, NULL);
+            pixels = jb_frame(jb, &w, &h);
+            check("frame view: bytes",
+                  pixels && want && w == c.width * N && h == H * N &&
+                      memcmp(pixels, want, bytes) == 0,
+                  1);
+        }
+        if (pass == 2) {
+            /* Refused growth of either buffer: both alpha modes still work,
+               with no further allocation attempted for that size. */
+            check("frame view: healthy after refused growth", jb_check(jb, NULL), JB_OK);
+            check("frame view: bounded retries", fault_calls(jb, 1) <= allocations + 2, 1);
+            jb_destroy(jb);
+            jb_destroy(ref);
+            continue;
+        }
+        check("frame view: depth enabled", jb_set_depth_export(jb, 1), JB_OK);
+        check("frame view: submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH), JB_OK);
+        jb_vram_fill(jb, 0, 0, 1023, 511, 0);
+        check("frame view: VRAM", jb_vram_read(jb, X, Y, 1, 1, &word), JB_OK);
+        check("frame view: later pixel", word, 0);
+        check("frame view: depth read", jb_frame_depth(jb, NULL, NULL) != NULL, 1);
+        check("frame view: change scale", jb_set_scale(jb, 1), JB_OK);
+        check("frame view: get", jb_frame_get(jb, &frame), JB_OK);
+        check("frame view: snapshot",
+              frame.rgba && frame.depth && !frame.device_lost && frame.width == w &&
+                  frame.height == h && want && memcmp(frame.rgba, want, bytes) == 0,
+              1);
+        check("frame view: retained",
+              pixels && want && w == c.width * N && h == H * N && memcmp(pixels, want, bytes) == 0,
+              1);
+        jbi_vk_stats_get(jbi_vk_from(jbi_context_backend(jb)), &st);
+        check("frame view: range checks", st.sync_checks > 0 && !st.sync_faults, 1);
+        jb_destroy(jb);
+        jb_destroy(ref);
+    }
+    logged[0] = '\0';
+}
+
 enum { FAIL_NONE, FAIL_LOST, FAIL_OOM };
 
 /*
@@ -903,6 +1046,10 @@ static void inflight_after(int waited, int fail, int own_device, const char *nam
         waits = fault_calls(jb, 1);
         snprintf(what, sizeof what, "%s: get", name);
         check(what, jb_frame_get(jb, &f), JB_OK);
+        /* The later VRAM read has already drained the timeline, or
+           the backend has failed. Neither needs a second wait. */
+        snprintf(what, sizeof what, "%s: get waited for nothing", name);
+        check(what, fault_calls(jb, 1), waits);
         if (fail == FAIL_NONE) {
             snprintf(what, sizeof what, "%s: drawn, jb_frame's bytes", name);
             check(what,
@@ -912,8 +1059,6 @@ static void inflight_after(int waited, int fail, int own_device, const char *nam
         } else {
             snprintf(what, sizeof what, "%s: black, device_lost", name);
             check(what, f.rgba != NULL && f.device_lost && all_black(&f), 1);
-            snprintf(what, sizeof what, "%s: get waited for nothing", name);
-            check(what, fault_calls(jb, 1), waits);
             /* later frames: taken at the submit, black, no slot used */
             jbi_vk_stats_get(jbi_vk_from(jbi_context_backend(jb)), &st0);
             check("in flight after a failure: submit", jb_frame_submit(jb, JB_SUBMIT_DEPTH), JB_OK);
@@ -1038,14 +1183,17 @@ static void inflight_fallback(void)
     check("fallback: every allocation freed", live, 0);
 }
 
-/* jb_frame_get allocates nothing through the configuration's allocator: a
-   fresh 4x frame widened on four workers, again with the thread count
-   raised between the submit and the get, and on a fresh context whose
-   submit could not make room for the widening's chunks (the pool's chunk
-   marks refused once, 1024 of 32 bits: src/api/display.c,
-   jbi_widen_prepare), which the get then widens serially. */
+/* jb_frame_get allocates nothing through the configuration's allocator.
+   Try a fresh 4x frame, the thread count raised between submit and get,
+   and a fresh context whose submit cannot make the pool. Measure its
+   allocation through the same callback, independent of platform. */
 static void inflight_no_alloc(void)
 {
+    size_t pool_bytes = 0;
+    jbi_allocator alloc = {count_alloc, count_free, &pool_bytes};
+
+    jbi_pool_destroy(jbi_pool_create(&alloc));
+    check("get without allocating: measured pool", pool_bytes != 0, 1);
     for (int fresh = 0; fresh < 2; ++fresh) {
         jb_result r = JB_OK;
         jb_context *jb;
@@ -1065,20 +1213,23 @@ static void inflight_no_alloc(void)
         for (int k = 0; k < 2 - fresh; ++k) {
             if (fresh) {
                 refused = 0;
-                refuse_size = 1024 * sizeof(uint32_t);
+                refuse_size = pool_bytes;
             }
             check("get without allocating: submit", jb_frame_submit(jb, 0), JB_OK);
             refuse_size = 0;
-#ifndef JBI_NO_THREADS /* without workers there are no marks to make room for */
-            if (fresh)
-                check("get without allocating: the chunks' room refused at the submit", refused,
-                      1);
-#endif
+            if (fresh) {
+                int workers;
+
+                check("get without allocating: pool refused at the submit", refused,
+                      jbi_pool_can_grow());
+                check("get without allocating: no pool after refusal",
+                      jbi_api_pool_made(jb, &workers) == NULL, 1);
+            }
             if (k == 1)
                 check("get without allocating: more threads", jb_set_threads(jb, 8), JB_OK);
             allocs = 0;
             check("get without allocating: get", jb_frame_get(jb, &f), JB_OK);
-            check(fresh    ? "get without allocating: no room made at the submit"
+            check(fresh    ? "get without allocating: no pool made at the submit"
                   : k == 0 ? "get without allocating: fresh, 4 workers"
                            : "get without allocating: threads raised since the submit",
                   allocs, 0);
@@ -1114,6 +1265,7 @@ int main(int argc, char **argv)
     test_readback_lost(1);
     test_scale_lost();
     test_depth_lost();
+    test_frame_view();
     inflight_after(1, FAIL_NONE, 0, "in flight, waited for, healthy");
     inflight_after(0, FAIL_NONE, 0, "in flight, not waited for, healthy");
     inflight_after(1, FAIL_LOST, 1, "in flight, waited for, then lost");

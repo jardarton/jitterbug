@@ -2,6 +2,11 @@
 
 Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
 
+## Unreleased
+
+- Software and Vulkan now cull hidden triangle rows in long scaled passes and defer exact 1x commands above 1x until needed. The software backend uses a second command bank above 1x.
+- Faster triangle set-up, shading, transfers and frame conversion. See [measurements by workload](docs/performance.md#renderer-performance-after-0991) for the speed-ups, memory costs and test conditions. Public API and stored reference images are unchanged.
+
 ## 0.100.0 — 2026-12-28
 
 Vulkan applications can now save their pipeline cache between runs. On an Apple M4 with MoltenVK, reusing a saved cache cut median context creation time from 59 ms to 28 ms. Above 1x, both renderers can trade exact 1x VRAM for faster drawing. [Measurements and trade-offs](docs/performance.md#0991-to-01000).

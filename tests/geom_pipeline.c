@@ -2651,6 +2651,65 @@ static void float_cull_on_screen(void)
     check("float cull: some facing by a hair, culled", facing_culled > 0, 1);
 }
 
+/* The same vertex may meet two materials, or share a cache slot with
+   another vertex of this face. Compare with fresh placement each time. */
+static void cached_colors(int mode)
+{
+    enum { AT = JBI_GEOM_CACHE };
+    jb_gte_vec pos[AT + 1] = {{-90, -60, -400}, {90, -60, -400}, {0, 60, -400}};
+    jb_gte_vec normal[AT + 1] = {{0, 0, 4096}, {0, 4096, 0}, {0, 0, -4096}};
+    uint32_t colors[AT + 1] = {0x2060c0, 0x90e070, 0xff9060};
+    jb_mesh_face faces[] = {{{0, 1, 2}, 3, 0}, {{0, 1, 2}, 3, 1}, {{0, 1, 2}, 3, 2},
+                            {{0, 1, AT}, 3, 0}, {{AT, 1, 2}, 3, 0}, {{0, 1, 2}, 3, 0},
+                            {{0, 1, 2, AT}, 4, 0}, {{1, 2, AT, 0}, 4, 1}};
+    jb_material mat[3] = {0};
+    jb_mesh m = {AT + 1, pos, normal, NULL, NULL, 8, faces, 3, mat};
+    jb_light l = {{0.0f, 0.0f, -1.0f}, 0xffd0c0, 0};
+    jbi_scene s;
+    jbi_geom_cache cache;
+    int opt, i;
+
+    pos[AT] = (jb_gte_vec){-90, 40, -600};
+    normal[AT] = normal[1];
+    colors[AT] = 0xff3060;
+    mat[0].double_sided = mat[1].double_sided = mat[2].double_sided = 1;
+    mat[1].unlit = 1;
+    mat[2].color = JB_TINT_BLACK;
+    jbi_scene_init(&s);
+    s.geometry = mode;
+    jbi_scene_set_ambient(&s, 0x102030, detail, sizeof detail);
+    jbi_scene_set_light(&s, 0, &l, detail, sizeof detail);
+    for (opt = 0; opt < 16; opt++) {
+        jbi_geom_draw d, fresh;
+
+        m.colors = opt & 1 ? colors : NULL;
+        m.normals = opt & 2 ? normal : NULL;
+        jbi_scene_set_fog(&s, 0xffccaa, 120, opt & 4 ? 800 : 0, detail, sizeof detail);
+        check("cache draw", jbi_geom_begin(&d, &s, NULL, 320, 240, 256, 600, "cache", detail,
+                                           sizeof detail), JB_OK);
+        d.tint = opt & 8 ? 0xb040a0 : 0;
+        fresh = d;
+        jbi_geom_cache_clear(&cache);
+        d.cache = &cache;
+        jbi_geom_load(&s.gte, &d);
+        for (i = 0; i < m.face_count * 2; i++) {
+            int f = i / 2, k;
+            jbi_geom_poly a[2], b[2];
+
+            check("cached face", jbi_geom_face(&s.gte, &d, &m, f, a), 1);
+            check("fresh face", jbi_geom_face(&s.gte, &fresh, &m, f, b), 1);
+            check("cached vertex count", a->n, faces[f].vertices);
+            for (k = 0; k < faces[f].vertices; k++) {
+                check("cached x", a->v[k].sx, b->v[k].sx);
+                check("cached y", a->v[k].sy, b->v[k].sy);
+                check("cached depth", a->v[k].z, b->v[k].z);
+                check("cached colour", a->v[k].color, b->v[k].color);
+                check("cached precise colour", a->v[k].pcolor, b->v[k].pcolor);
+            }
+        }
+    }
+}
+
 static void clip_and_bound_properties(void)
 {
     clipped_lines_property();
@@ -2670,6 +2729,8 @@ int main(void)
     points(JB_GEOMETRY_FLOAT);
     neutral(JB_GEOMETRY_GTE);
     neutral(JB_GEOMETRY_FLOAT);
+    cached_colors(JB_GEOMETRY_GTE);
+    cached_colors(JB_GEOMETRY_FLOAT);
     geometry_cases();
     pipeline_cases();
     ordering_property();

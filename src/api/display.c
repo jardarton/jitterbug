@@ -43,6 +43,10 @@
  * After GP1(00h) that is 0x14802000, the value psx-spx gives.
  */
 #include <string.h>
+#if defined(__x86_64__) && !defined(_MSC_VER) && !defined(JBI_NO_AVX512) && \
+    ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
+#include <immintrin.h>
+#endif
 #ifdef __wasm_simd128__
 #include <wasm_simd128.h>
 #endif
@@ -212,17 +216,117 @@ static uint8_t widen5(unsigned c)
     return (uint8_t)(c << 3 | c >> 2);
 }
 
+/* On little-endian x86, put all three five-bit channels in the high
+   bits of their output bytes, then copy their top three bits into the
+   low bits together. memcpy accepts unaligned input and output. */
+#if defined(__x86_64__) && !defined(_MSC_VER) && \
+    ((defined(__clang__) && __clang_major__ >= 10) || __GNUC__ >= 9)
+#define WIDEN_X86(N, ISA)                                                                      \
+    static __attribute__((target(ISA))) size_t widen##N(const uint8_t *restrict src,           \
+                                                         uint8_t *restrict dst, size_t n,      \
+                                                         unsigned opaque)                      \
+    {                                                                                          \
+        typedef uint16_t packed __attribute__((vector_size(2 * (N))));                         \
+        typedef uint32_t pixels __attribute__((vector_size(4 * (N))));                         \
+        size_t i = 0;                                                                          \
+                                                                                               \
+        for (; i + (N) <= n; i += (N)) {                                                       \
+            packed v;                                                                          \
+            pixels p, rgb, rgba;                                                               \
+                                                                                               \
+            memcpy(&v, src + 2 * i, sizeof v);                                                 \
+            p = __builtin_convertvector(v, pixels);                                            \
+            rgb = (p & 31u) << 3 | (p & (31u << 5)) << 6 | (p & (31u << 10)) << 9;             \
+            rgba = rgb | ((rgb >> 5) & 0x070707u);                                             \
+            if (opaque)                                                                        \
+                rgba |= 0xff000000u;                                                           \
+            else                                                                               \
+                rgba |= (0u - (p >> 15)) << 24;                                                \
+            memcpy(dst + 4 * i, &rgba, sizeof rgba);                                           \
+        }                                                                                      \
+        return i;                                                                              \
+    }
+
+/* Each row at VRAM stride starts a new stream. Bring in only the
+   displayed part, staying within the caller's band. */
+static inline void prefetch_row(const uint8_t *from, size_t n)
+{
+    for (size_t x = 0; x < n; x += 32)
+        __builtin_prefetch(from + 2 * x);
+}
+
+#ifndef JBI_NO_AVX512
+WIDEN_X86(16, "avx512f,avx512bw")
+
+/* For strided input, keep the lookup and the mask across the whole
+   band. A single run can also have a tail for widen555 to finish.
+   Each pixel becomes four bytes. Extract the low bits of R, G,
+   B and the sign-extended mask. Both halves of the lookup are
+   identical, so its six-bit indices use only five significant bits.
+   The mask selects 0 or 31. */
+static __attribute__((target("avx512f,avx512bw,avx512vbmi"))) size_t
+widen_lookup(const uint8_t *restrict src, uint8_t *restrict dst, size_t n, unsigned opaque,
+             size_t rows, size_t src_pitch, size_t dst_pitch)
+{
+    static const uint8_t expand[32] = {
+        0, 8, 16, 24, 33, 41, 49, 57, 66, 74, 82, 90, 99, 107, 115, 123,
+        132, 140, 148, 156, 165, 173, 181, 189, 198, 206, 214, 222, 231, 239, 247, 255};
+    /* Bit offsets 0, 5, 10, 15 in each of two sign-extended pixels. */
+    __m512i shifts = _mm512_set1_epi64(INT64_C(0x2f2a25200f0a0500));
+    __m512i alpha = _mm512_set1_epi32(opaque ? -0x01000000 : 0);
+    __m256i half;
+    size_t whole = n & ~(size_t)15;
+
+    memcpy(&half, expand, sizeof half);
+    __m512i table = _mm512_broadcast_i64x4(half);
+
+    for (size_t k = 0; k < rows; ++k) {
+        const uint8_t *from = src + k * src_pitch;
+        uint8_t *to = dst + k * dst_pitch;
+        /* Spread the prefetches over the row. On the last two rows
+           target our current loads so the address stays in the band. */
+        const uint8_t *ahead = k + 2 < rows ? from + 2 * src_pitch : from;
+
+        for (size_t i = 0; i < whole; i += 16) {
+            __m256i v;
+
+            __builtin_prefetch(ahead + 2 * i);
+            memcpy(&v, from + 2 * i, sizeof v);
+            __m512i p = _mm512_cvtepi16_epi32(v);
+            __m512i idx = _mm512_multishift_epi64_epi8(shifts, p);
+            __m512i rgba = _mm512_or_si512(_mm512_permutexvar_epi8(idx, table), alpha);
+            _mm512_storeu_si512(to + 4 * i, rgba);
+        }
+    }
+    return whole;
+}
+#endif
+#ifndef JBI_NO_AVX2
+WIDEN_X86(8, "avx2")
+#endif
+#endif
+
 /* n 15-bit pixels (2 bytes each, low byte first) from src into R, G, B, A
    bytes at dst; the two do not overlap. A is opaque (255) or, with
-   opaque 0, the mask bit's 255 or 0, without a branch so that the loop
-   vectorises; each mode has a copy of its own (widen555_opaque,
-   widen555_mask) with opaque a constant, so the default's loop is the
-   plain 255 one it was before there were modes. */
+   opaque 0, the mask bit's 255 or 0. Each mode has a copy of its own
+   (widen555_opaque, widen555_mask) with opaque a constant. */
 static inline void widen555(const uint8_t *restrict src, uint8_t *restrict dst, size_t n,
                             unsigned opaque)
 {
     size_t i = 0;
 
+#ifdef WIDEN_X86
+#ifndef JBI_NO_AVX512
+    if (n >= 16 && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw"))
+        i = __builtin_cpu_supports("avx512vbmi")
+                ? widen_lookup(src, dst, n, opaque, 1, 0, 0)
+                : widen16(src, dst, n, opaque);
+#endif
+#ifndef JBI_NO_AVX2
+    if (i == 0 && n >= 8 && __builtin_cpu_supports("avx2"))
+        i = widen8(src, dst, n, opaque);
+#endif
+#endif
 #ifdef __wasm_simd128__
     /* WebAssembly SIMD (JB_WASM_SIMD): eight pixels a step in 16-bit
        lanes, where the loop below vectorises byte by byte. Each channel
@@ -278,22 +382,31 @@ static void widen555_mask(const uint8_t *restrict src, uint8_t *restrict dst, si
 typedef struct widen_job {
     const uint8_t *src;
     uint8_t *dst;
-    size_t src_pitch, dst_pitch, n;
+    size_t src_pitch, dst_pitch, n, rows, step;
     unsigned opaque;
 } widen_job;
 
-enum { WIDEN_SHARED = 1 << 20 };
+/* Software rasterisation already has its workers, often still spinning
+   after the flush. Leave small readbacks on the caller when the backend
+   would instead need a separate pool (and wake it after a GPU wait). */
+static int share_rows(const jb_context *jb, size_t rows, size_t n)
+{
+    size_t threshold = jb->backend->pool != NULL ? 1u << 16 : 1u << 20;
 
-/* Rows first..first+count-1 (jbi_pool_ordered's work: each row is its own,
-   whoever widens it). */
-static void widen_band(void *ctx, int worker, int first, int count)
+    return rows >= 2 && rows <= INT_MAX && rows * n >= threshold;
+}
+
+/* Independent bands write disjoint rows, including the short last band. */
+static void widen_band(void *ctx, int index)
 {
     const widen_job *j = (const widen_job *)ctx;
-    const uint8_t *src = j->src + (size_t)first * j->src_pitch;
-    uint8_t *dst = j->dst + (size_t)first * j->dst_pitch;
-    size_t rows = (size_t)count, k;
+    size_t first = (size_t)index * j->step;
+    const uint8_t *src = j->src + first * j->src_pitch;
+    uint8_t *dst = j->dst + first * j->dst_pitch;
+    size_t rows = j->rows - first, k;
 
-    (void)worker;
+    if (rows > j->step)
+        rows = j->step;
     if (j->src_pitch == 2 * j->n && j->dst_pitch == 4 * j->n) {
         /* Rows end to end: one run. */
         rows *= j->n;
@@ -303,18 +416,32 @@ static void widen_band(void *ctx, int worker, int first, int count)
             widen555_mask(src, dst, rows);
         return;
     }
-    for (k = 0; k < rows; ++k, src += j->src_pitch, dst += j->dst_pitch) {
+#if defined(WIDEN_X86) && !defined(JBI_NO_AVX512)
+    if ((j->n & 15u) == 0 && __builtin_cpu_supports("avx512f") &&
+        __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vbmi")) {
+        (void)widen_lookup(src, dst, j->n, j->opaque, rows, j->src_pitch, j->dst_pitch);
+        return;
+    }
+#endif
+    for (k = 0; k < rows; ++k) {
+        const uint8_t *from = src + k * j->src_pitch;
+        uint8_t *to = dst + k * j->dst_pitch;
+
+#ifdef WIDEN_X86
+        if (k + 2 < rows)
+            prefetch_row(from + 2 * j->src_pitch, j->n);
+#endif
         if (j->opaque)
-            widen555_opaque(src, dst, j->n);
+            widen555_opaque(from, to, j->n);
         else
-            widen555_mask(src, dst, j->n);
+            widen555_mask(from, to, j->n);
     }
 }
 
 /* backend.h's jbi_widen_fn, for a backend that widens as it reads a frame
    out (scanout_rgba): the same bytes as jbi_frame_rgba's, the rows shared
-   between the context's workers (src/api/pool.c) for a frame of
-   WIDEN_SHARED pixels or more. user: the context. */
+   between the context's workers (src/api/pool.c) for a large enough
+   run. user: the context. */
 static void widen_on(jb_context *jb, int made, const uint8_t *src, size_t src_pitch,
                      uint8_t *dst, size_t dst_pitch, size_t rows, size_t n, unsigned opaque)
 {
@@ -327,30 +454,29 @@ static void widen_on(jb_context *jb, int made, const uint8_t *src, size_t src_pi
     j.dst_pitch = dst_pitch;
     j.n = n;
     j.opaque = opaque;
-    if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED) {
+    j.rows = rows;
+    j.step = rows;
+    if (share_rows(jb, rows, n)) {
         jbi_pool *pool = made ? jbi_api_pool_made(jb, &workers) : jbi_api_pool(jb, &workers);
-        int chunk = (int)(rows / (4 * (size_t)workers));
 
-        if (chunk < 1)
-            chunk = 1;
-        /* Without growing anything (made): on the pool only where its job
-           needs no room it lacks, else serially, the same bytes. */
-        if (pool != NULL && (!made || jbi_pool_has_room(pool, (int)rows, chunk))) {
-            jbi_pool_ordered(pool, workers, (int)rows, chunk, widen_band, NULL, &j);
+        if (pool != NULL) {
+            /* Roughly two bands per worker. No merge, chunk marks,
+               allocation or floating-point environment to copy. */
+            j.step = 1 + (rows - 1) / (2 * (size_t)workers);
+            jbi_pool_for(pool, workers, 1 + (int)((rows - 1) / j.step), widen_band, &j);
             return;
         }
     }
-    widen_band(&j, 0, 0, (int)rows);
+    widen_band(&j, 0);
 }
 
 void jbi_widen_prepare(jb_context *jb, size_t rows, size_t n)
 {
     int workers;
 
-    /* Room for 8 chunks a worker (widen_on: a quarter-worker's rows each,
-       rounded down), for up to 127 workers. */
-    if (rows >= 2 && rows <= INT_MAX && rows * n >= WIDEN_SHARED)
-        (void)jbi_pool_reserve(jbi_api_pool(jb, &workers), 1024);
+    /* Only the workers themselves can need memory. */
+    if (share_rows(jb, rows, n))
+        (void)jbi_api_pool(jb, &workers);
 }
 
 void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
@@ -411,8 +537,9 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode)
     }
 }
 
-int jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes)
+uint8_t *jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes)
 {
+    enum { PAD = 63 };
     struct jbi_api *a = jb->api;
     size_t need, reserved;
     int scale = jbi_scale(jb);
@@ -430,18 +557,21 @@ int jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes)
            both widths when widescreen is reserved), so that switching
            widescreen does not allocate again. */
         size_t size = need > reserved ? need : reserved;
-        uint8_t *bigger = jbi_calloc(&jb->alloc, size, 1);
+        /* Align the output for full cache-line stores when widening.
+           Even the largest 8192 by 4096 frame leaves room for padding
+           in a 32-bit size_t. Keep the allocator's pointer in *buf. */
+        uint8_t *bigger = jbi_calloc(&jb->alloc, size + PAD, 1);
 
         if (bigger == NULL) {
             jbi_api_fail(jb, JB_ERROR_OUT_OF_MEMORY, "%s: no memory for a %d x %d frame", fn,
                          a->disp_w * scale, a->disp_h * scale);
-            return 0;
+            return NULL;
         }
         jbi_free(&jb->alloc, *buf);
         *buf = bigger;
         *bytes = size;
     }
-    return 1;
+    return *buf + ((0u - (uintptr_t)*buf) & PAD);
 }
 
 const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes,
@@ -449,24 +579,39 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
 {
     struct jbi_api *a = jb->api;
     int fw = 0, fh = 0, stride = 0, format;
+    unsigned opaque = a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u;
     uint8_t *f;
 
     if (width != NULL)
         *width = 0;
     if (height != NULL)
         *height = 0;
-    if (!jbi_frame_room(jb, fn, buf, bytes))
+    f = jbi_frame_room(jb, fn, buf, bytes);
+    if (f == NULL)
         return NULL;
+    /* The synchronous frame alone may borrow a backend view. Keep our
+       own buffer ready even then: a wait can fail while the device may
+       still be writing that view. A pending frame always owns its bytes. */
+    if (buf == &a->frame && a->frame_view != NULL && !a->display_off && !a->rgb24) {
+        const uint8_t *view = a->frame_view(jb->backend, a->disp_x, a->disp_y, a->disp_w,
+                                            a->disp_h, opaque);
+
+        if (view != NULL) {
+            if (width != NULL)
+                *width = a->disp_w * jbi_scale(jb);
+            if (height != NULL)
+                *height = a->disp_h * jbi_scale(jb);
+            return view;
+        }
+    }
     /* The backend writes 2 (15-bit) or 3 (24-bit) bytes a pixel into the
        start of the buffer (backend.h, scanout), widened here in place
        (jbi_frame_rgba), with A by the frame alpha mode; or, shown and
        15-bit, widens them itself as it reads them out where it can
        (scanout_rgba: no copy of the 15-bit frame first). */
-    f = *buf;
     if (a->display_off ||
         !jbi_scanout_rgba(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
-                          jbi_widen_rows, jb, a->frame_alpha == JB_FRAME_ALPHA_MASK ? 0u : 255u,
-                          f, &fw, &fh)) {
+                          jbi_widen_rows, jb, opaque, f, &fw, &fh)) {
         format = jbi_scanout(jb, a->disp_x, a->disp_y, a->disp_w, a->disp_h, a->rgb24,
                              !a->display_off, f, &fw, &fh, &stride);
         jbi_frame_rgba(f, (size_t)fw * (size_t)fh, format, !a->display_off, a->frame_alpha);

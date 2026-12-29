@@ -5,8 +5,8 @@
  * Thousands of jobs of random sizes (none at all included), chunk sizes
  * and worker counts, most too small for a woken worker to find anything
  * left, some stopped by a merge part of the way, some with no merge at
- * all, with ordinary jobs (jbi_pool_run) between them, and the pool grown
- * from 2 workers to 8 as they go.
+ * all, with independent (jbi_pool_for) and ordinary jobs (jbi_pool_run)
+ * between them, and the pool grown from 2 workers to 8 as they go.
  * Every item must be computed once by one worker, chunk by chunk as the
  * job hands them out, and merged once, in order, on the calling thread,
  * after its chunk was computed; a stopped job must merge nothing after
@@ -107,6 +107,29 @@ static int below(int n)
 
 static job jb;
 
+/* Integer jobs may run anywhere. Reuse the same storage straight after
+   each return, mixing all three kinds of job and varying worker counts. */
+static void independent(void *ctx, int i)
+{
+    job *j = ctx;
+
+    ++j->computed[i];
+    j->value[i] = value_of(i) ^ (uint32_t)j->count;
+}
+
+static void independent_job(jbi_pool *p, int workers, int count)
+{
+    memset(&jb, 0, sizeof jb);
+    jb.count = count;
+    jbi_pool_for(p, workers, count, independent, &jb);
+    for (int i = 0; i < count; ++i) {
+        check("independent item computed once", jb.computed[i], 1);
+        check("independent result ready", jb.value[i], value_of(i) ^ (uint32_t)count);
+    }
+    if (count < MAX_ITEMS)
+        check("past independent job", jb.computed[count], 0);
+}
+
 /* One ordered job on pool p (or NULL) with workers workers, checked; with
    no merge (as jb_frame's widening runs) every item must be computed by
    the time it returns. */
@@ -197,6 +220,7 @@ int main(void)
             fesetround(FE_DOWNWARD);
 #endif
         one_job(k % 7 == 6 ? NULL : p, w, use_down, use_down ? downward : nearest);
+        independent_job(k % 11 == 0 ? NULL : p, w, k % 3 ? k % 17 : k % (MAX_ITEMS + 1));
         if (below(3) == 0) {
             /* Workers in their own mode again; the caller in its. */
             memset(&pl, 0, sizeof pl);

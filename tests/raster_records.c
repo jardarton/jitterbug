@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "raster_records.h"
+#include "raster/edge.h"
 
 typedef int64_t i64;
 typedef uint64_t u64;
@@ -149,6 +150,40 @@ static int edgehi(i64 ax, i64 ay, i64 bx, i64 by, int y)
 {
     i64 dy = by - ay;
     return (int)jbi_w_ceildiv64(ax * dy + ((i64)y * 256 - ay) * (bx - ax), 256 * dy);
+}
+
+/* Compare the slopes with division on every 1x rise, and at
+   extreme scaled deltas, including rows exactly on the endpoints. */
+static void edge_steps(void)
+{
+    static const int dx[] = {-1023, -511, -1, 0, 1, 511, 1023};
+    static const int dxq[] = {-262464, -262463, -65537, -1, 0, 1, 65537, 262463, 262464};
+    static const int dyq[] = {1, 255, 256, 257, 65537, 131071, 131391, 131392};
+
+    for (int dy = 1; dy <= 511; ++dy)
+        for (size_t i = 0; i < sizeof dx / sizeof dx[0]; ++i) {
+            int ax = dx[i] < 0 ? 2046 : -2048;
+            int step = jbi_edge_step(dx[i], dy);
+
+            for (int y = 0; y <= dy; ++y)
+                check(jbi_edge_column(ax, 0, step, y) == edge1x(ax, 0, ax + dx[i], dy, y),
+                      "edge slope", "1x", dx[i], y);
+        }
+    for (int n = 2; n <= MAXN; ++n)
+        for (size_t i = 0; i < sizeof dxq / sizeof dxq[0]; ++i)
+            for (size_t j = 0; j < sizeof dyq / sizeof dyq[0]; ++j) {
+                int ax = (dxq[i] < 0 ? 2046 * 256 + 288 : -2048 * 256 - 288) * n;
+                int bx = ax + dxq[i] * n;
+                i64 step = jbi_hedge_step(bx - ax, dyq[j] * n);
+
+                for (int ay = 0; ay >= -n; ay -= n) {
+                    int by = ay + dyq[j] * n;
+
+                    for (int y = 0; 256 * y <= by; ++y)
+                        check(jbi_hedge_column(ax, ay, step, 256 * y) == edgehi(ax, ay, bx, by, y),
+                              "edge slope", "scaled", n, y);
+                }
+            }
 }
 
 /* The row's covered columns [xl, xr), from a record's sorted vertices. */
@@ -638,6 +673,7 @@ static void set_targets(const Pass *ps, jbi_target *t, jbi_hires *h, uint16_t *h
     t->zw = 0;
     h->zplane = NULL;
     h->zw = 0;
+    h->top = h->end = 0;
 }
 
 static jbi_pass pass_of(const Pass *ps, const jbi_target *t, const jbi_hires *h)
@@ -952,6 +988,42 @@ static void footprints(const Pass *ps, int count, uint16_t *hvram, uint8_t *cols
     free(before);
 }
 
+/* Check both origins, even for triangles whose full range does not
+   fit. The low 64 bits of each coefficient must still agree. */
+static void compact_planes(const jbi_persp_rec *r, const jbi_persp *pp, int x, int y)
+{
+    jbi_persp_weights64 w;
+    jbi_i128 row[6], pt[6];
+
+    jbi_persp_weights(&w, r, x - r->xa, y - r->ya);
+    jbi_persp_row(pp, y, row);
+    jbi_persp_point(pp, row, x, pt);
+    for (int k = 0; k <= r->count; ++k) {
+        uint64_t a, gx, gy;
+
+        jbi_persp_plane64(&a, &gx, &gy, &w, r, k);
+        check(a == jbi_w2_shr(jbi_w_words(pt[k]), 8).lo &&
+                  gx == jbi_w2_shr(jbi_w_words(pp->gx[k]), 8).lo &&
+                  gy == jbi_w2_shr(jbi_w_words(pp->gy[k]), 8).lo,
+              "compact plane agrees with shifted full plane", "persp", x, y);
+    }
+}
+
+static void compact_bounds(void)
+{
+    jbi_persp_rec r = {0};
+
+    r.d0[1] = 1 << 20;
+    r.zeta[0] = r.zeta[1] = INT64_C(1) << 18;
+    r.zeta[2] = (INT64_C(1) << 44) - 1;
+    check(jbi_persp_fits64(&r), "both compact bounds met", "persp", 0, 0);
+    --r.zeta[1];
+    check(!jbi_persp_fits64(&r), "too few bits in W", "persp", 0, 0);
+    ++r.zeta[1];
+    ++r.zeta[2];
+    check(!jbi_persp_fits64(&r), "too many bits in W", "persp", 0, 0);
+}
+
 /* The record's direct evaluation against soft's planes, far and near. */
 static void persp_forms(int count)
 {
@@ -972,6 +1044,8 @@ static void persp_forms(int count)
         if (!jbi_persp_rec_setup(&r, &p, X, Y, (int)(next() & 1), 8))
             continue;
         jbi_persp_planes(&pp, &r);
+        compact_planes(&r, &pp, r.xa, r.ya);
+        compact_planes(&r, &pp, 0, 0);
         for (j = 0; j < 40; ++j) {
             int reach = j < 20 ? 64 : j < 36 ? 1 << 16 : (1 << 24) - 1;
             int x = r.xa + range(-reach, reach), y = r.ya + range(-reach, reach);
@@ -992,6 +1066,47 @@ static void persp_forms(int count)
     }
 }
 
+/* The precise vertices (0,0), (a,y), (a,y+1) in 1/256 pixels give
+   a doubled area a before scaling. With the third red value different
+   by d, the x gradient in GFRAC is trunc(-d y 2^20 / a). Vary both
+   signs across hstep's 2^31 boundary and through non-integral steps. */
+static void scaled_steps(void)
+{
+    static const int ys[] = {1, 31, 2047, 2048, 2049, 6143, 6144, 6145, 130816};
+    jbi_prim p = {0};
+    jbi_pass ps = {0};
+
+    p.kind = JBI_PRIM_TRI;
+    p.flags = JBI_F_GOURAUD;
+    p.clip_x1 = p.clip_y1 = 63;
+    for (int n = 2; n <= MAXN; ++n) {
+        ps.scale = n;
+        for (int a = 1; a <= 9; ++a) {
+            p.u.tri.qx[1] = p.u.tri.qx[2] = a;
+            for (size_t k = 0; k < sizeof ys / sizeof ys[0]; ++k) {
+                int y = ys[k];
+
+                p.u.tri.qy[1] = y;
+                p.u.tri.qy[2] = y + 1;
+                p.u.tri.v[1].y = p.u.tri.v[2].y = (y + 128) / 256;
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    int d = sign * (y == 130816 ? 255 : 1);
+                    i64 g = -(i64)d * y * ((i64)1 << 20) / a;
+                    jbi_i128 num = jbi_w_shl(jbi_w_from64(g), 28);
+                    jbi_w128 want = jbi_w_words(jbi_w_floordiv(num, jbi_w_from64(n)));
+                    jbi_htri_rec r;
+
+                    p.u.tri.v[0].r = p.u.tri.v[1].r = d < 0 ? -d : 0;
+                    p.u.tri.v[2].r = d > 0 ? d : 0;
+                    check(jbi_rec_htri(&r, &p, &ps) &&
+                              r.sx[0].lo == want.lo && r.sx[0].hi == want.hi,
+                          "scaled x step equals floor division", "hstep", a, sign * y);
+                }
+            }
+        }
+    }
+}
+
 int main(void)
 {
     static const Pass passes[] = {
@@ -1003,6 +1118,8 @@ int main(void)
     uint8_t *cols = malloc((size_t)JBI_VRAM_W * MAXN);
     size_t i;
 
+    edge_steps();
+    scaled_steps();
     vram1 = malloc((size_t)JBI_VRAM_W * JBI_VRAM_H * 2);
     if (vram1 == NULL || hvram == NULL || cols == NULL)
         return 2;
@@ -1017,6 +1134,7 @@ int main(void)
         bounds(&passes[i], 1500, hvram, cols);
         footprints(&passes[i], 600, hvram, cols);
     }
+    compact_bounds();
     persp_forms(3000);
     printf("closed forms: %lld triangles drawn (%lld wide), %lld drawing nothing; pixels "
            "compared: %lld affine 1x, %lld narrow, %lld wide, %lld perspective\n",

@@ -97,8 +97,9 @@ struct jbi_api {
     int disp_w, disp_h, rgb24; /* what jb_frame shows */
     int mode_explicit;         /* GP1(08h) sent since GP1(00h) */
     int cfg_w, cfg_h;          /* jb_config's display size */
-    uint8_t *frame;            /* jb_frame's pixels */
+    uint8_t *frame;            /* allocation containing jb_frame's pixels */
     size_t frame_bytes;
+    jbi_frame_view_fn frame_view; /* optional backend-owned pixels */
     int frame_alpha;           /* JB_FRAME_ALPHA_* (jb_set_frame_alpha) */
     /* Depth export (jb_set_depth_export, display.c): on, and
        jb_frame_depth's floats. */
@@ -128,6 +129,9 @@ struct jbi_api {
     /* The friendly scene: camera, lights, fog, the geometry path and its
        own GTE (src/geom/scene.h; set in scene.c, used by the 3D draws). */
     jbi_scene scene;
+    /* World-space set-up for meshes, then for lines and billboards.
+       Unset (width 0) on creation and after any scene change. */
+    jbi_geom_draw world[2];
 
     int threads; /* jb_config.threads as last set: 0 for one per CPU */
     int exact_1x; /* jb_set_exact_1x: 1 by default */
@@ -249,14 +253,14 @@ void jbi_api_command(jb_context *jb, const uint32_t *w, int n);
 void jbi_api_apply_options(jb_context *jb);
 
 /*
- * The structured commands (prim.c), as the range rule and the words apart.
+ * The structured commands (prim.c), with separate checks and emitters.
  * A check fails through jbi_api_fail with fn's name, as the jb_prim_* call
  * of that kind does; with positions 0 it checks everything but the
  * positions (and a rectangle's size only for being >= 0), for the friendly
- * draws, which clip instead. An emitter sends the words of an argument
- * that passed its check with positions, exactly as the jb_prim_* call
- * does, with sp (NULL for none) as the sub-pixel data of a polygon or line
- * (jbi_gp0_subpixel). jbi_polyline_segment is segment i (from v[i] to
+ * draws, which clip instead. An emitter draws a checked argument whose
+ * positions fit, exactly as the jb_prim_* call does. sp supplies optional
+ * sub-pixel data for a polygon or line (core/context.h).
+ * jbi_polyline_segment is segment i (from v[i] to
  * v[i + 1]) of a checked polyline as a line: sending each segment so,
  * each with its own blend mode word, draws what jb_prim_polyline draws.
  */
@@ -285,14 +289,14 @@ void jbi_frame_rgba(uint8_t *f, size_t n, int format, int enabled, int mode);
 const uint8_t *jbi_frame_pixels(jb_context *jb, const char *fn, int *width, int *height);
 
 /*
- * The same into any buffer (display.c): *buf, *bytes its size, grown as
- * jb_frame's is (jbi_frame_room: only for a frame larger than any it has
- * held, or than the reserved size at the scale, failing through
- * jbi_api_fail with fn's name, the old buffer kept). jbi_frame_pixels is
+ * The same into any frame allocation (display.c). Keep *buf for the
+ * allocator and *bytes as the capacity from the aligned pointer returned
+ * by jbi_frame_room. Grow only for a larger frame or reservation, returning
+ * NULL with fn's name on failure, the old buffer kept. jbi_frame_pixels is
  * jbi_frame_into with jb_frame's own buffer; frames in flight (inflight.c)
  * take theirs into their own.
  */
-int jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes);
+uint8_t *jbi_frame_room(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes);
 const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, size_t *bytes,
                               int *width, int *height);
 
@@ -300,11 +304,9 @@ const uint8_t *jbi_frame_into(jb_context *jb, const char *fn, uint8_t **buf, siz
    user is the context, whose workers share a large frame's rows. */
 void jbi_widen_rows(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
                     size_t dst_pitch, size_t rows, size_t n, unsigned opaque);
-/* The same on the workers there are (jbi_api_pool_made), allocating
-   nothing (serially where the pool lacks room for the job): jb_frame_get's,
-   whose submit made the pool and its room where it could
-   (jbi_widen_prepare: for rows of n 15-bit pixels, only where they are
-   widened on workers at all). */
+/* jb_frame_get widens without allocating, on the workers available
+   (jbi_api_pool_made). Its submit starts them where it can, for rows
+   of n 15-bit pixels large enough to share. */
 void jbi_widen_prepare(jb_context *jb, size_t rows, size_t n);
 void jbi_widen_rows_made(void *user, const uint8_t *src, size_t src_pitch, uint8_t *dst,
                          size_t dst_pitch, size_t rows, size_t n, unsigned opaque);

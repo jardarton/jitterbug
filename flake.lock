@@ -3,34 +3,17 @@
     "abi-baseline": {
       "flake": false,
       "locked": {
-        "lastModified": 1797546314,
-        "narHash": "sha256-P+zvyiHK0MUEV1UYQRLQsh5p3FuSVBK3F2EltpRfmuo=",
+        "lastModified": 1798558662,
+        "narHash": "sha256-gkV+DKLKGOPQvwW/Q/1j0n3ATy53GQif+rjFQHbzGTA=",
         "owner": "jardarton",
         "repo": "jitterbug",
-        "rev": "1dece7b65f94fe2fa6fd73a5aa2e3e856af56512",
+        "rev": "51b0c4fd0ea5677ac899c48a89e6022ca7a9806f",
         "type": "github"
       },
       "original": {
         "owner": "jardarton",
         "repo": "jitterbug",
-        "rev": "1dece7b65f94fe2fa6fd73a5aa2e3e856af56512",
-        "type": "github"
-      }
-    },
-    "abi-baseline-2": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797953525,
-        "narHash": "sha256-NUAYKh1/STETt9QLuSnTXCfIUgHOiLrhtX4SuvLZxAQ=",
-        "owner": "jardarton",
-        "repo": "jitterbug",
-        "rev": "03f806b4654230bcf8a283873f8b88dc81569825",
-        "type": "github"
-      },
-      "original": {
-        "owner": "jardarton",
-        "repo": "jitterbug",
-        "rev": "03f806b4654230bcf8a283873f8b88dc81569825",
+        "rev": "51b0c4fd0ea5677ac899c48a89e6022ca7a9806f",
         "type": "github"
       }
     },
@@ -342,7 +325,6 @@
     "root": {
       "inputs": {
         "abi-baseline": "abi-baseline",
-        "abi-baseline-2": "abi-baseline-2",
         "nixpkgs": "nixpkgs",
         "ps1-tests": "ps1-tests",
         "ps1-tests-42352ae": "ps1-tests-42352ae",

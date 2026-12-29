@@ -81,8 +81,7 @@
  * (UTF-8, by Vulkan's rules). Details and log messages are cut to fit,
  * perhaps inside a UTF-8 character, so not every string is valid UTF-8.
  *
- * Later releases: before 1.0 any minor release may change the API and the
- * ABI. From 1.0 until 2.0 every function's signature, struct's layout and
+ * Later releases: until 2.0 every function's signature, struct's layout and
  * constant's value stays as it is, but for the version numbers and for
  * limits, which may rise, never fall. What is new comes as new calls and
  * structs, not as new fields, and a value, flag or size one release
@@ -101,9 +100,9 @@
 extern "C" {
 #endif
 
-/* The version. The build reads it from here. No ABI promise before 1.0. */
-#define JB_VERSION_MAJOR 0
-#define JB_VERSION_MINOR 100
+/* The version. The build reads it from here. */
+#define JB_VERSION_MAJOR 1
+#define JB_VERSION_MINOR 0
 #define JB_VERSION_PATCH 0
 
 #define JB_VERSION_NUMBER(major, minor, patch) (((major) << 16) | ((minor) << 8) | (patch))
@@ -135,9 +134,8 @@ extern "C" {
 #endif
 
 /* The version of the library in use, as JB_VERSION_NUMBER packs it. The
- * library fits this header when its major and minor version are the same:
- *     jb_version() >> 8 == JB_VERSION >> 8
- * From 1.0, when its major version is the same and it is not older:
+ * library fits this header when its major version is the same and it is
+ * not older:
  *     jb_version() >> 16 == JB_VERSION_MAJOR && jb_version() >= JB_VERSION */
 JB_API unsigned JB_CALL jb_version(void);
 

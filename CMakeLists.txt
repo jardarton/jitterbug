@@ -353,6 +353,17 @@ if(PROJECT_VERSION_MAJOR EQUAL 0)
 else()
   set(_jb_soversion ${PROJECT_VERSION_MAJOR})
 endif()
+# A DLL has no soname, and a program's import table names the file, so the
+# file has the soversion: jitterbug-1.dll with every compiler (MinGW's
+# "lib" left out). Import libraries keep the names without it.
+function(jb_dll_name target)
+  get_target_property(_type ${target} TYPE)
+  if(WIN32 AND _type STREQUAL "SHARED_LIBRARY")
+    set_target_properties(${target} PROPERTIES
+      PREFIX ""
+      RUNTIME_OUTPUT_NAME ${target}-${_jb_soversion})
+  endif()
+endfunction()
 # The header is C99. The implementation is C11, for <stdatomic.h>.
 set_target_properties(jitterbug PROPERTIES
   C_STANDARD 11
@@ -362,6 +373,7 @@ set_target_properties(jitterbug PROPERTIES
   DEFINE_SYMBOL JB_BUILD_SHARED
   VERSION ${PROJECT_VERSION}
   SOVERSION ${_jb_soversion})
+jb_dll_name(jitterbug)
 # jb_build_flags' options, as the library's own: linking the target, even
 # as $<BUILD_INTERFACE:...>, would leave an empty $<LINK_ONLY:> in the
 # installed static library's link interface.
@@ -620,6 +632,7 @@ if(TARGET jitterbug_vk)
     DEFINE_SYMBOL JB_VK_BUILD_SHARED
     VERSION ${PROJECT_VERSION}
     SOVERSION ${_jb_soversion})
+  jb_dll_name(jitterbug_vk)
 endif()
 
 # The install (JB_INSTALL): the library, its header, the CMake package

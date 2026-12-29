@@ -129,7 +129,7 @@ Documentation uses British English (colour, rasterise, licence as a noun). The l
 
 ## Changing the API
 
-[docs/stability.md](docs/stability.md) states the compatibility promise that takes effect with 1.0.0. Before 1.0, any minor release may still break the API or ABI, and every break is recorded in [CHANGELOG.md](CHANGELOG.md); from 1.0 onwards, changes in 1.x must keep both compatible.
+[docs/stability.md](docs/stability.md) states the compatibility promise in force since 1.0.0. Changes in 1.x must keep the API and ABI compatible.
 
 ### What may never change in 1.x
 

@@ -1,6 +1,6 @@
 # Stability
 
-> **This policy takes effect with jitterbug 1.0.0.** Until then, any 0.x minor release may break the API or ABI. In 0.100.0, shared libraries use soversion `0.100` and CMake package matching uses `SameMinorVersion`. [CHANGELOG.md](../CHANGELOG.md) records every break.
+> **This policy is in force from jitterbug 1.0.0.** The 0.x releases made no such promise. [CHANGELOG.md](../CHANGELOG.md) records their breaks.
 
 What a program or package that uses jitterbug 1.0 can rely on in every later 1.x release, and what may still change.
 
@@ -45,15 +45,13 @@ Static libraries and WebAssembly builds have the source promise only: to update,
 
 ### Checking the version
 
-From 1.0, a library fits the headers a program was built with when it has the same major version and is not older:
+A library fits the headers a program was built with when it has the same major version and is not older:
 
 ```c
 if (jb_version() >> 16 != JB_VERSION_MAJOR || jb_version() < JB_VERSION) {
     /* another major version, or older than the headers */
 }
 ```
-
-Before 1.0, it fits when the major and minor versions are the same: `jb_version() >> 8 == JB_VERSION >> 8`.
 
 ## How the API grows
 
@@ -131,17 +129,17 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 ## For packagers
 
 - **Upgrade both libraries together.** `libjitterbug` alone is a complete install. If you ship `libjitterbug_vk` too, build both from one source release. If they are separate packages, make the Vulkan one depend on the exact version of the other, as `jitterbug_vk.pc` does.
-- **Sonames** are `libjitterbug.so.1` and `libjitterbug_vk.so.1` for all of 1.x (0.100 uses `0.100`). On macOS the names are `libjitterbug.1.dylib` and `libjitterbug_vk.1.dylib` (`0.100` at 0.100).
+- **Sonames** are `libjitterbug.so.1` and `libjitterbug_vk.so.1` for all of 1.x. On macOS the names are `libjitterbug.1.dylib` and `libjitterbug_vk.1.dylib`.
 - **No ELF symbol versions** are used, for all of 1.x.
-- **CMake:** `find_package(jitterbug 1.N)` accepts any 1.x from 1.N on, and no other major version (0.100 uses `SameMinorVersion`).
-- **Windows:** from 1.0 the DLLs will be `jitterbug-1.dll` and `jitterbug_vk-1.dll`, with MinGW and MSVC alike, and import libraries will keep unversioned names. These names come with 1.0 and are not built yet (0.100 builds `libjitterbug.dll` and `libjitterbug_vk.dll` under MinGW).
+- **CMake:** `find_package(jitterbug 1.N)` accepts any 1.x from 1.N on, and no other major version.
+- **Windows:** the DLLs are `jitterbug-1.dll` and `jitterbug_vk-1.dll` for all of 1.x, with MinGW and MSVC alike. Import libraries keep unversioned names.
 - Programs built against 0.x must be rebuilt for 1.0.
 
 ## What enforces this policy
 
 [docs/testing.md](testing.md#the-abis-tables-and-symbol-lists) describes how the checks work. "CI" is the Ubuntu workflow, run on every push to `main` and every pull request. "Full check" is `nix flake check` on x86-64 Linux, run by hand before a release; it includes everything CI runs on Linux.
 
-`abi` and `old-binary` compare with earlier releases, today 0.9.4 and 0.10.0. From 1.0 on, 1.0.0 replaces both.
+`abi` and `old-binary` compare with earlier releases. 1.0.0 itself was compared with 0.9.4 and 0.10.0, and every later release is compared with 1.0.0.
 
 | Promise | Checks | Where |
 |---|---|---|
@@ -150,7 +148,7 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 | No function disappears | `exports`, `exports_vk` against `tests/abi/*.symbols` | CI for the headers and static libraries. The full Linux check covers Linux and Windows shared libraries. Local macOS checks cover dylibs. |
 | Old programs run with new shared libraries | `abi` (`abidiff`), `old-binary` (a program built with the earlier release, on software and lavapipe) | CI, Linux x86-64 only |
 | Libraries of two releases refuse each other when a context is made | `old-binary`, `vk_entry`; `abi_layout` pins what the two exchange first, and `exports_vk` the two core functions the backend may use | CI; `exports_vk` on shared libraries as above |
-| `JB_CALL` on every function and callback | `windows-dll` | Full check |
+| `JB_CALL` on every function and callback, the Windows DLL names | `windows-dll` | Full check |
 | CMake and pkg-config names, CMake's version rules | `package`, `package-nix` | Full check |
 | `JB_VULKAN_DEVICE`, `JB_VULKAN_LOADER` | `api_backend_*` | CI |
 | Same pixels, texture placement and maths within a release | stored frame hashes, comparisons between the backends, `api_texture`, `geom_float`, `geom_pipeline` ([determinism.md](determinism.md)) | CI for part of the platforms; full check for the rest |
@@ -165,4 +163,3 @@ Platforms are listed in the [README](../README.md#limitations). A later 1.x may 
 - **Old programs outside Linux x86-64:** `abi` and `old-binary` do not run on arm64, macOS or Windows.
 - **Real MSVC and GPUs:** the full check uses MinGW and Wine for Windows, and a software driver for Vulkan. Tests on MSVC and real GPUs are started by hand ([testing.md](testing.md)).
 - **Your side of the contract:** nothing at run time stops a callback from calling jitterbug, or a program from using a context after `fork`.
-- **The Windows DLL names of 1.0,** which do not exist yet.

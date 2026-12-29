@@ -7,7 +7,7 @@ description: >
   the frame/debug APIs.
 ---
 
-# Jitterbug (0.100)
+# Jitterbug (1.0)
 
 `jitterbug` is a C99 PlayStation-GPU-style software (and optional Vulkan)
 renderer with deterministic output and no global state.
@@ -148,8 +148,9 @@ int main(void)
    given (a mesh, say): workers may still read it. Copy a log message to keep
    it. Windows programs built with `/Gv` or `/Gz` define them with `JB_CALL`,
    and use it in their own types of pointers to jitterbug's functions.
-9. **Version check:** compare `jb_version() >> 8 == JB_VERSION >> 8`, not the
-   exact version (from 1.0: same major version, and not older).
+9. **Version check:** the library fits when
+   `jb_version() >> 16 == JB_VERSION_MAJOR && jb_version() >= JB_VERSION`.
+   Do not ask for the exact version.
 10. **Strings in bindings:** paths, labels and Vulkan device names come back
     byte for byte, and long messages are cut, perhaps inside a character: do
     not assume valid UTF-8.

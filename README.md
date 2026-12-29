@@ -77,7 +77,7 @@ Add jitterbug to a CMake project with `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(jitterbug
   GIT_REPOSITORY https://github.com/jardarton/jitterbug.git
-  GIT_TAG v0.100.0
+  GIT_TAG v1.0.0
 )
 FetchContent_MakeAvailable(jitterbug)
 
@@ -85,7 +85,7 @@ target_link_libraries(my_game PRIVATE jitterbug::jitterbug)
 # Or link jitterbug::vulkan for the optional Vulkan backend (brings jitterbug::jitterbug).
 ```
 
-When built as a subproject, tests, tools, examples and install rules default to `OFF`, so only `jitterbug::jitterbug` (and `jitterbug::vulkan` if Vulkan headers and `glslang` are found, or as a stub under Emscripten) is built. For `find_package(jitterbug 0.100)` (with `COMPONENTS vulkan`), `add_subdirectory`, `pkg-config`, Nix and Emscripten (WebAssembly), see [docs/getting-started.md](docs/getting-started.md).
+When built as a subproject, tests, tools, examples and install rules default to `OFF`, so only `jitterbug::jitterbug` (and `jitterbug::vulkan` if Vulkan headers and `glslang` are found, or as a stub under Emscripten) is built. For `find_package(jitterbug 1.0)` (with `COMPONENTS vulkan`), `add_subdirectory`, `pkg-config`, Nix and Emscripten (WebAssembly), see [docs/getting-started.md](docs/getting-started.md).
 
 ## Limitations
 
@@ -93,25 +93,23 @@ What jitterbug does not do, by design or not yet (planned work is tracked in [to
 
 - **A renderer, not an engine.** No windowing, input, audio, physics or scene graph; it produces an RGBA8 frame buffer for your own loop.
 - **No depth buffer for drawing.** Ordering is by back-to-front depth sorting (an ordering table), just as on the console, so intersecting polygons can sort imperfectly. `jb_billboard.sort_point` (paired with a facing-weighted nearest-corner heuristic) helps keep ground-standing billboards in front of their face, per-pixel debug draw IDs (`jb_set_debug_ids` / `jb_frame_ids`) show which draw made the last non-blended write to any pixel ([docs/api.md](docs/api.md#debug-draw-ids), [examples/sort-debug](examples/sort-debug/README.md)), and export-only per-pixel depth (`jb_set_depth_export` / `jb_frame_depth`) lets a host renderer depth-test its own geometry against jitterbug's picture without changing how jitterbug draws ([docs/api.md](docs/api.md#depth-export), [examples/raylib-settings](examples/raylib-settings/README.md)).
-- **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 0.100.
-- **Vulkan backend scope in 0.100.** `jitterbug_vk` matches the software backend's pixels, exported depths and debug draw IDs at 1x–8x and overlaps host building with GPU drawing and read-back via opt-in frames in flight (`jb_frame_submit` / `jb_frame_get`, [docs/performance.md](docs/performance.md#frames-in-flight-090)), but still reads frames back to CPU memory. 16x scaling and a zero-copy `VkImage` hand-off are not in 0.100.
+- **15-bit drawing colour and shared VRAM.** Primitives draw in 15-bit colour (dithered at 1x) into one 1024x512 16-bit VRAM shared by display buffers, palettes and textures (up to 256x256 per page); true-colour drawing is not in 1.0.
+- **Vulkan backend scope in 1.0.** `jitterbug_vk` matches the software backend's pixels, exported depths and debug draw IDs at 1x–8x and overlaps host building with GPU drawing and read-back via opt-in frames in flight (`jb_frame_submit` / `jb_frame_get`, [docs/performance.md](docs/performance.md#frames-in-flight-090)), but still reads frames back to CPU memory. 16x scaling and a zero-copy `VkImage` hand-off are not in 1.0.
 - **Platforms.** Tested on Linux (`x86_64-linux` and `aarch64-linux`), macOS arm64 (Apple silicon — software renderer and Vulkan via MoltenVK; Intel Macs `x86_64-darwin` are not built or tested), WebAssembly (Emscripten, single-threaded and threaded), and Windows x86-64 (MinGW-w64 UCRT under Wine and natively on Windows 10 GPUs, plus native MSVC). See [docs/determinism.md](docs/determinism.md) and [docs/testing.md](docs/testing.md) for exact coverage.
 - **Not a console emulator.** Does not emulate a PlayStation CPU, BIOS, CD-ROM, DMA or GPU timing, and does not run existing PlayStation software — it is a rendering backend you link into your own C/C++ game or native port.
 
 ## Status
 
-**0.100.0** adds Vulkan pipeline cache reuse, optional faster drawing above 1x and support for PAL display heights of 256 and 512 lines. Exact 1x VRAM remains the default. See [Apple M4 measurements](docs/performance.md#0991-to-01000).
+**1.0.0** is the first stable release. Every later 1.x keeps the API and ABI compatible ([compatibility policy](docs/stability.md)). It is also about twice as fast as 0.99.1 in the project's benchmarks on x86-64 Linux ([measurements](docs/performance.md#renderer-performance-after-0991)).
 
-[Upgrading from 0.99.1](CHANGELOG.md#upgrading-from-0991) requires a rebuild. Update both libraries together and use `find_package(jitterbug 0.100)`. If you set the vertical display range with `GP1(07h)`, check the returned frame dimensions.
-
-There is no API or ABI promise before 1.0. [Report API feedback](https://github.com/jardarton/jitterbug/issues) before the [1.0 compatibility policy](docs/stability.md) takes effect. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
+[Upgrading from 0.x](CHANGELOG.md#upgrading-from-01000) requires a rebuild. Update both libraries together and use `find_package(jitterbug 1.0)`. See [CHANGELOG.md](CHANGELOG.md) for release details and [todo.md](todo.md) for the roadmap.
 
 ## Documentation
 
 - [FAQ](FAQ.md) — short answers to common questions
 - [Getting started](docs/getting-started.md) — installing, linking and drawing a first frame
 - [API tour](docs/api.md) — guided tour by task; [include/jitterbug.h](include/jitterbug.h) is the full reference
-- [Stability](docs/stability.md) — API, ABI, pixel and file-format policy from 1.0.0
+- [Stability](docs/stability.md) — API, ABI, pixel and file-format policy for 1.x
 - [Design](docs/design.md) — architecture, VRAM, threading and scope
 - [Formats](docs/formats.md) & [Tools](docs/tools.md) — `.jbt`/`.jbm` formats, `jb-tex`, `jb-mesh`, `jb-view` and `jb-bench`
 - [Agent skill](skills/jitterbug/SKILL.md) — concise guide for coding agents using jitterbug and `jb-view`

@@ -1,8 +1,19 @@
 # Changelog
 
-Notable changes to jitterbug. There is no ABI stability guarantee before 1.0.
+Notable changes to jitterbug. From 1.0.0 the [compatibility policy](docs/stability.md) applies.
 
-## Unreleased
+## 1.0.0 — 2026-12-29
+
+The first stable release. Every later 1.x keeps the API and ABI compatible, as [docs/stability.md](docs/stability.md) sets out. The renderers are also about twice as fast as in 0.99.1 in `jb-bench` on x86-64 Linux: 2.1 to 2.3 times on the CPU and 2.7 times on an integrated AMD GPU, on average.
+
+### Upgrading from 0.100.0
+
+- Update both libraries together and rebuild. No function, struct or constant has changed.
+- The shared library soversion is now `1`. Use `find_package(jitterbug 1.0)`, which accepts any 1.x, or pin `GIT_TAG v1.0.0`.
+- On Windows the DLLs are now `jitterbug-1.dll` and `jitterbug_vk-1.dll`. Import libraries keep their names.
+- If you check the library's version, use `jb_version() >> 16 == JB_VERSION_MAJOR && jb_version() >= JB_VERSION`.
+
+### Changed
 
 - Software and Vulkan now cull hidden triangle rows in long scaled passes and defer exact 1x commands above 1x until needed. The software backend uses a second command bank above 1x.
 - Faster triangle set-up, shading, transfers and frame conversion. See [measurements by workload](docs/performance.md#renderer-performance-after-0991) for the speed-ups, memory costs and test conditions. Public API and stored reference images are unchanged.

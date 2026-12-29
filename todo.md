@@ -37,5 +37,5 @@ Roughly in priority order:
 - **Debug draw IDs and sort diagnostics (deferred from 0.7.0).**
   - **Sort-error overlay:** a reference pass with real depth testing that marks pixels where the painter's-order winner differs from the depth-tested winner. Design: replay the frame's records into a private software context with a depth test added only to the software backend's depth-writing span variants, using integer comparison of depth bits with a tolerance; Vulkan contexts get it from the CPU since IDs match identically across backends (~1,000 lines across 8–10 files). Deferred until debug draw IDs have been used on real scenes.
 - **MDEC-style video decoder.** A decoder for full-motion video matching the console's 15-bit/24-bit look.
-- **Language bindings.** Idiomatic bindings for Rust, Zig and Odin once the C API stabilises towards 1.0.
+- **Language bindings.** Idiomatic bindings for Rust, Zig and Odin.
 - **Real-PS1 backend via PSn00bSDK.** A separate implementation of the low-level calls targeting actual PlayStation hardware directly.

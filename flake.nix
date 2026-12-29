@@ -1826,9 +1826,11 @@
                 sed -E '/^(kernel32|ntdll|advapi32|api-ms-win-crt-[a-z0-9-]+)\.dll$/Id' | xargs)
               [ "$other" = "$2" ] || { echo "$1 needs '$other', expected '$2'"; exit 1; }
             }
-            needs libjitterbug.dll ""
-            needs libjitterbug_vk.dll "libjitterbug.dll"
-            needs tests/test_dll_consumer.exe "libjitterbug.dll libjitterbug_vk.dll"
+            needs jitterbug-1.dll ""
+            needs jitterbug_vk-1.dll "jitterbug-1.dll"
+            needs tests/test_dll_consumer.exe "jitterbug-1.dll jitterbug_vk-1.dll"
+            # The import libraries have no version.
+            ls libjitterbug.dll.a libjitterbug_vk.dll.a
             export HOME=$TMPDIR WINEPREFIX=$TMPDIR/wine WINEDEBUG=-all
             # Where the programs find the DLLs.
             export WINEPATH="Z:''${PWD//\//\\}"

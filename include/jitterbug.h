@@ -486,7 +486,8 @@ enum { JB_SUBDIVISION_OFF = -1 };
  * in memory the device can see, a buffer to read VRAM
  * back (1 MB at first — enough for 1x and 24-bit frames, which read the
  * 1x plane — grown on demand to hold a scaled 15-bit frame, rounded up to
- * whole MB up to 64 MB at 8x, for normally one read-back a frame; if
+ * whole MB up to 64 MB at 8x, or an exported depth or ID plane, up to
+ * 128 MB, for normally one read-back a frame; if
  * growth is refused, the old buffer stays and the frame is read in bands
  * without retrying that rounded size or larger until a scale change
  * succeeds; a scale drop attempts to replace a grown buffer with a 1 MB

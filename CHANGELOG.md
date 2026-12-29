@@ -4,7 +4,7 @@ Notable changes to jitterbug. From 1.0.0 the [compatibility policy](docs/stabili
 
 ## 1.0.0 — 2026-12-29
 
-The first stable release. Every later 1.x keeps the API and ABI compatible, as [docs/stability.md](docs/stability.md) sets out. The renderers are also about twice as fast as in 0.99.1 in `jb-bench` on x86-64 Linux: 2.1 to 2.3 times on the CPU and 2.7 times on an integrated AMD GPU, on average.
+The first stable release. Every later 1.x keeps the API and ABI compatible, as [docs/stability.md](docs/stability.md) sets out. On a Ryzen 7 7700X, `jb-bench` also runs 2.1 to 2.3 times as fast as in 0.99.1 on the CPU, which has AVX-512, and 2.7 times as fast on its integrated GPU, on average. Other processors gain less where a path needs AVX-512.
 
 ### Upgrading from 0.100.0
 

@@ -1461,6 +1461,9 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
                 r = jbi_vk_result(cr);
         }
     }
+    /* Read by the pipelines' constants (shaders.c, short_span). */
+    s->persp_span = span_or(cfg->persp_span, JBI_PERSP_SPAN);
+    s->persp_span_1x = span_or(cfg->persp_span_1x, JBI_PERSP_SPAN_1X);
     if (r == JBI_VK_OK)
         r = jbi_vk_pipelines_create(s, cfg->scale > 1);
     if (r != JBI_VK_OK) {
@@ -1504,8 +1507,6 @@ jbi_backend *jbi_vk_create(const jbi_config *cfg, const jbi_vk_options *opt, int
     s->base.test = &s->test;
     s->base.kind = JBI_BACKEND_VULKAN;
     s->base.device = s->dev.props.deviceName;
-    s->persp_span = span_or(cfg->persp_span, JBI_PERSP_SPAN);
-    s->persp_span_1x = span_or(cfg->persp_span_1x, JBI_PERSP_SPAN_1X);
     /* Cannot fail: the pool is large enough (vk_state.h). */
     (void)jbi_policy_init(&s->policy, JBI_VK_POOL, cfg->exact_1x, vk_event, s);
     s->threads = 1;

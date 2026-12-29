@@ -298,8 +298,9 @@ JB_VK_API jb_result JB_CALL jb_vulkan_context_device(const jb_context *jb,
  *                        caches from another driver, device or release are
  *                        safely ignored by Vulkan.
  *   pipeline_cache_size  length of pipeline_cache in bytes (0 with NULL;
- *                        nonzero with pipeline_cache NULL fails creation
- *                        with JB_ERROR_UNSUPPORTED).
+ *                        nonzero with pipeline_cache NULL refuses the
+ *                        backend with JB_ERROR_UNSUPPORTED, or falls back
+ *                        to software with jb_config.backend_fallback).
  */
 typedef struct jb_vulkan_options {
     const void *pipeline_cache;
